@@ -132,3 +132,7 @@ Full suite green; files outside the original list are recorded under Deviations.
 ### 2026-11-30 (step 15)
 - Done: owner confirmed APK sign-in (AC-16) and mobile Sentry (AC-15). Temporary `[deploy-dev]`/`[regression-dev]`/`[apk-dev]` triggers removed. AC table filled.
 - Next step: final verifier on this commit + Android e2e green → owner approves merge → on main: release locks, apply architecture flags (D-10..D-12, D-08 refined, grants rule, rate-limit design), roadmap 01 = shipped.
+
+### 2026-11-30 (merged)
+- Done: owner approved merge (18:07 IST); PR #1 merged as ad90072 (merge commit, role history kept). Locks released; D-10..D-15 and the grants/dependency/error-tracking rules applied to architecture.md; roadmap 01 = shipped.
+- Next step: dev regression on main; then Parallel planning checkpoint for 02–04.

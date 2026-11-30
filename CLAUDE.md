@@ -10,7 +10,8 @@ Determined by branch: a branch containing <NN-slug> (default `feat/<NN-slug>`) �
 - `pnpm lint` → 0 errors
 - `pnpm typecheck` → 0 errors
 - `pnpm test` → all pass (Vitest + jest-expo)
-- `pnpm test:db` → all pass (pgTAP; runs in CI, no local Docker)
+- `pnpm test:db` → all pass (pgTAP; CI only)
+- `pnpm test:functions` → all pass (Deno, against a running stack; CI only)
 - `pnpm test:e2e` → all pass (Playwright web)
 - `pnpm test:e2e:android` → all pass (Maestro; labelled PRs + nightly)
 - `pnpm build` → exits 0

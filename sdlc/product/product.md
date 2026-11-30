@@ -35,4 +35,4 @@ Today's workaround: registers, stamps, verbal coordination. Cost: slow peak serv
 Online payments and Herbalife integration · inventory/forecasting · weight, medical or health records, coaching · marketing automation and analytics segmentation · public center discovery/marketplace · iOS app and Play Store listing (R1 ships sideloaded Android APKs) · SMS/WhatsApp OTP in R1.
 
 ## Current state
-New product. PRD v0.2 + clickable prototype v0.3 in `Product Requirement /`. No code yet.
+New product. PRD v0.2 + clickable prototype v0.3 in `Product Requirement /`. 01 walking skeleton shipped to dev (30 Nov): phone + PIN sign-in on Android APK and web console; CI, regression and evidence kit in place.
