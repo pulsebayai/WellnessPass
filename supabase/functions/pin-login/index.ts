@@ -1,7 +1,7 @@
 // pin-login (D-10): phone + 6-digit PIN → Supabase session. Auth users have no password; sessions are
 // minted server-side from a magic-link token hash that is never emailed.
-import { createClient } from 'npm:@supabase/supabase-js@2';
-import bcrypt from 'npm:bcryptjs@3';
+import { createClient } from 'npm:@supabase/supabase-js@2.119.2';
+import bcrypt from 'npm:bcryptjs@3.0.3';
 import { normalizePhoneIN } from '../_shared/phone.ts';
 
 // Attempt limit (5) and lock length (15 min) live in public.pin_attempt().
