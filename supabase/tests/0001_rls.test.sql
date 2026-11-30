@@ -1,7 +1,7 @@
 -- AC-8: profiles readable only by owner; anon reads nothing; auth_pins service-role only.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(12);
+select plan(15);
 
 -- fixtures (test numbers only)
 insert into auth.users (id, instance_id, aud, role, email, phone)
@@ -18,6 +18,8 @@ select has_table('public', 'profiles', 'profiles exists');
 select has_table('public', 'auth_pins', 'auth_pins exists');
 select ok((select relrowsecurity from pg_class where oid = 'public.profiles'::regclass), 'RLS on profiles');
 select ok((select relrowsecurity from pg_class where oid = 'public.auth_pins'::regclass), 'RLS on auth_pins');
+select has_table('public', 'auth_rate_limits', 'auth_rate_limits exists');
+select ok((select relrowsecurity from pg_class where oid = 'public.auth_rate_limits'::regclass), 'RLS on auth_rate_limits');
 
 select throws_ok(
   $$ insert into public.profiles (id, display_name, phone_e164) values ('00000000-0000-4000-8000-000000000002', 'x', '+915000000000') $$,
@@ -28,6 +30,7 @@ set local role authenticated;
 select set_config('request.jwt.claims', '{"sub":"00000000-0000-4000-8000-000000000001","role":"authenticated"}', true);
 select results_eq($$ select display_name from public.profiles $$, $$ values ('E2E Member'::text) $$, 'user sees only own profile');
 select throws_ok($$ select * from public.auth_pins $$, '42501', null, 'authenticated cannot read auth_pins');
+select throws_ok($$ select * from public.auth_rate_limits $$, '42501', null, 'authenticated cannot read auth_rate_limits');
 select throws_ok($$ update public.profiles set app_role = 'admin' $$, '42501', null, 'authenticated cannot update profiles');
 select throws_ok($$ insert into public.profiles (id, display_name, phone_e164) values (gen_random_uuid(), 'x', '+919000000009') $$, '42501', null, 'authenticated cannot insert profiles');
 select throws_ok($$ delete from public.profiles $$, '42501', null, 'authenticated cannot delete profiles');
