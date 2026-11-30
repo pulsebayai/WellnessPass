@@ -117,6 +117,82 @@ Deno.test('spoofed X-Forwarded-For prefixes do not create fresh rate-limit bucke
   assert((after ?? 0) - (before ?? 0) <= 1, `spoofed client IPs must not each get a bucket (+${(after ?? 0) - (before ?? 0)})`);
 });
 
+// ---- Issue #5 / D-19: per-IP bucket must key on the real client, whatever headers the client sends. ----
+type Bucket = { key: string; count: number; window_start: string };
+
+async function pinLoginBuckets(): Promise<Map<string, Bucket>> {
+  const { data, error } = await admin.from('auth_rate_limits').select('key, count, window_start').like('key', 'pin-login:%');
+  if (error) throw error;
+  return new Map((data as Bucket[]).map((b) => [b.key, b]));
+}
+
+// Keys that were created or incremented/reset between two snapshots (pruned keys are ignored).
+function touchedKeys(before: Map<string, Bucket>, after: Map<string, Bucket>): string[] {
+  return [...after.values()]
+    .filter((b) => {
+      const p = before.get(b.key);
+      return !p || p.count !== b.count || p.window_start !== b.window_start;
+    })
+    .map((b) => b.key);
+}
+
+// Same masking as the regression.yml diagnostics step: IPv4 → a.b.x.x, IPv6 → first two groups.
+const maskKey = (k: string) =>
+  k.replace(/([0-9a-f]+:[0-9a-f]+):[0-9a-f:]+/i, '$1:…').replace(/(\d+)\.(\d+)\.\d+\.\d+/, '$1.$2.x.x');
+
+// Rate limit is hit before the body is parsed; pin '12' then returns 400 without touching any user.
+async function rawPinLogin(extraHeaders: Record<string, string>) {
+  const res = await fetch(`${URL_}/functions/v1/pin-login`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', apikey: ANON, authorization: `Bearer ${ANON}`, ...extraHeaders },
+    body: JSON.stringify({ phone: '9000000001', pin: '12' }),
+  });
+  await res.body?.cancel();
+  return res.status;
+}
+
+Deno.test('one client maps to one rate-limit bucket whatever IP headers it sends', async () => {
+  const before = await pinLoginBuckets();
+  const statuses: number[] = [];
+  // Spoofed values use the RFC 5737 documentation ranges; no forward secret is sent.
+  for (let i = 0; i < 6; i++) {
+    statuses.push(await rawPinLogin({
+      'x-forwarded-for': `198.51.100.${10 + i}`,
+      'cf-connecting-ip': `203.0.113.${20 + i}`,
+      'x-real-ip': `192.0.2.${30 + i}`,
+      'x-wp-client-ip': `198.51.100.${40 + i}`,
+    }));
+  }
+  const touched = touchedKeys(before, await pinLoginBuckets());
+  assertEquals(
+    touched.length,
+    1,
+    `6 calls from one client must create or increment exactly 1 pin-login bucket; touched: ${JSON.stringify(touched.map(maskKey))}`,
+  );
+  assert(statuses.every((s) => s === 400), `expected 400 invalid_request for every call (got ${statuses})`);
+});
+
+// Hosted only: the local stack sees no public client IP. MAILPIT_URL is set only for the local stack, so local
+// runs report this test as ignored, never as passed.
+Deno.test({ name: 'hosted: the bucket key is the caller\'s public IP (D-19)', ignore: !!MAILPIT, fn: async () => {
+  const ipRes = await fetch('https://checkip.amazonaws.com');
+  const ip = (await ipRes.text()).trim();
+  assert(/^\d{1,3}(\.\d{1,3}){3}$/.test(ip), `could not determine runner public IPv4 (got ${JSON.stringify(maskKey(ip))})`);
+  const expected = `pin-login:${ip}`;
+  const before = await pinLoginBuckets();
+  assertEquals(await rawPinLogin({}), 400);
+  const after = await pinLoginBuckets();
+  const touched = touchedKeys(before, after);
+  assert(
+    after.has(expected) && touched.includes(expected),
+    `expected bucket ${maskKey(expected)} to be created/incremented by this call; touched: ${
+      JSON.stringify(touched.map(maskKey))
+    }; latest pin-login keys: ${
+      JSON.stringify([...after.values()].sort((x, y) => y.window_start.localeCompare(x.window_start)).slice(0, 10).map((b) => maskKey(b.key)))
+    }`,
+  );
+} });
+
 Deno.test('unknown phone and wrong PIN give the same 401 body', async () => {
   const u = await makeUser();
   const wrong = await login(u.local, '907316');
