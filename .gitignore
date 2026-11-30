@@ -12,3 +12,5 @@ playwright-report/
 *.apk
 *.aab
 test-results/
+.next/
+next-env.d.ts

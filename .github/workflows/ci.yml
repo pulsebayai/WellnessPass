@@ -79,6 +79,9 @@ jobs:
         with: { node-version: 22, cache: pnpm }
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: http://127.0.0.1:54321
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: build-placeholder
 
   db:
     name: db (pgTAP, ephemeral)
@@ -137,9 +140,51 @@ jobs:
         uses: actions/upload-artifact@v4
         with: { name: results-functions, path: test-results/, retention-days: '${{ env.RETENTION_DAYS }}' }
 
+  web-e2e:
+    name: web e2e (Playwright, ephemeral)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: supabase/setup-cli@v1
+        with: { version: 3.4.0 }
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: supabase start -x studio,imgproxy,vector,logflare,supavisor,postgres-meta,storage-api,realtime
+      - name: Export local keys
+        run: |
+          supabase status -o env > /tmp/st.env
+          set -a; . /tmp/st.env; set +a
+          {
+            echo "SUPABASE_URL=${API_URL}"
+            echo "SUPABASE_ANON_KEY=${ANON_KEY:-$PUBLISHABLE_KEY}"
+            echo "SUPABASE_SERVICE_ROLE_KEY=${SERVICE_ROLE_KEY:-$SECRET_KEY}"
+            echo "NEXT_PUBLIC_SUPABASE_URL=${API_URL}"
+            echo "NEXT_PUBLIC_SUPABASE_ANON_KEY=${ANON_KEY:-$PUBLISHABLE_KEY}"
+          } >> "$GITHUB_ENV"
+      - name: Serve functions
+        run: |
+          nohup supabase functions serve --env-file supabase/functions/ci.env > /tmp/functions.log 2>&1 &
+          for i in $(seq 1 60); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$SUPABASE_URL/functions/v1/pin-login" -H "apikey: $SUPABASE_ANON_KEY" -H 'content-type: application/json' -d '{}') || true
+            [ "$code" = "400" ] && break; sleep 2
+          done
+      - run: FIXTURE_PIN=482915 node scripts/seed-fixtures.ts
+      - run: pnpm --filter @wp/web build
+      - run: pnpm --filter @wp/web exec playwright install --with-deps chromium
+      - run: mkdir -p test-results && pnpm test:e2e
+      - if: failure()
+        run: tail -100 /tmp/functions.log
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: results-web-e2e, path: test-results/, retention-days: '${{ env.RETENTION_DAYS }}' }
+
   summary:
     name: evidence summary
-    needs: [changes, lint, typecheck, unit, build, db, functions]
+    needs: [changes, lint, typecheck, unit, build, db, functions, web-e2e]
     if: always() && needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
