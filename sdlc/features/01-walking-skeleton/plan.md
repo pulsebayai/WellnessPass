@@ -43,12 +43,12 @@ Each step: **tester** writes failing tests → **verifier** confirms they fail f
 - [x] 7. **Fixtures.** Tester: test that `seed-fixtures.ts` refuses a non-dev ref and is idempotent (run twice → same 3 users, counters reset). Builder: `seed.sql` (local), `seed-fixtures.ts` (hosted dev), `assert-dev-ref.sh`, `docs/test-data.md` (fixture rules, `.test` emails, dev purge procedure). Proof: unit + db jobs green.
 - [x] 8. **Web app.** Tester: Playwright `login.spec.ts` (AC-6 incl. member rejected, no cookie), `tv.spec.ts` (AC-7), `a11y.spec.ts` (axe on /login, AC-10 web), `smoke.spec.ts` `@smoke` (AC-13, read-only). Builder: Next.js app, `/login` server action → pin-login, role check, `/console` guard, `/tv/[center]`, security headers in `next.config`, Tailwind tokens from ui-reference. CI `web-e2e` job against the local stack. Proof: web-e2e green; ≤ 10 min total PR run.
 - [x] 9. **Mobile app.** Designer writes `sdlc/product/references/ui-reference.md` first (tokens, type scale, states). Tester: RNTL tests for every sign-in state (idle/disabled, submitting no double submit, invalid, locked, offline, server error), session restore + sign-out, home shell by role, a11y labels/order (AC-3, 4, 5, 9, 10). Builder: Expo Router app, `expo-secure-store` session, NetInfo banner, member/staff shells. Proof: unit job green; `npx expo export -p android` succeeds in build job.
-- [ ] 10. **Android e2e.** Tester: Maestro flows `signin-member.yaml`, `signin-staff.yaml`, `session-restore.yaml`, `offline.yaml` (AC-1, 2, 5, 9). Builder: `android-e2e.yml` (prebuild + Gradle release APK, emulator API 34, local Supabase stack), triggered by label `mobile-e2e`, nightly, dispatch. Proof: one labelled-PR run green.
+- [x] 10. **Android e2e.** Tester: Maestro flows `signin-member.yaml`, `signin-staff.yaml`, `session-restore.yaml`, `offline.yaml` (AC-1, 2, 5, 9). Builder: `android-e2e.yml` (prebuild + Gradle release APK, emulator API 34, local Supabase stack), triggered by label `mobile-e2e`, nightly, dispatch. Proof: one labelled-PR run green.
 - [x] 11. **Sentry.** Tester: unit test that `beforeSend` scrubs `pin`/`phone` from event bodies and breadcrumbs (both apps). Builder: `@sentry/react-native` + `@sentry/nextjs`, env + release tags, source maps upload in CI. Proof: unit green; AC-15 manual check after step 12.
-- [ ] 12. **Dev environment live** (needs owner prerequisites). Builder: CI `deploy-dev` job on push to the branch's PR merge (and manual): `supabase db push` + `functions deploy` to `ywubiirafqprhipoihak`, Vercel deploy (dev), `eas update --channel dev`; `eas.json` profiles dev/staging/production (APK, internal). Seed dev fixtures. Owner: builds `eas build -p android --profile dev` (or CI with `EXPO_TOKEN`), installs on a real phone. Proof: AC-16 + AC-15 recorded in session log.
-- [ ] 13. **Regression workflow.** Tester: `regression-summary.ts` unit test (JUnit → Markdown table; counts; env/SHA/URL lines). Builder: `regression.yml` (nightly 21:00 UTC = 02:30 IST, dispatch `target` dev|staging|prod + `base_url`; dev/staging full suite against deployed URL incl. Maestro on dev; prod = `@smoke` only; concurrency group per target; artifact `regression-evidence-<target>`; on failure open/append a GitHub issue labelled `nightly-failure`; nightly checks (a) migration drift `supabase db diff` against files, (b) seeded-volume query timing (placeholder table until 03 adds ledger; recorded as N/A), (c) hosted Auth settings: password sign-in disabled path verified by test). Proof: one dispatch `target=dev` green with evidence (AC-12).
+- [x] 12. **Dev environment live** (needs owner prerequisites). Builder: CI `deploy-dev` job on push to the branch's PR merge (and manual): `supabase db push` + `functions deploy` to `ywubiirafqprhipoihak`, Vercel deploy (dev), `eas update --channel dev`; `eas.json` profiles dev/staging/production (APK, internal). Seed dev fixtures. Owner: builds `eas build -p android --profile dev` (or CI with `EXPO_TOKEN`), installs on a real phone. Proof: AC-16 + AC-15 recorded in session log.
+- [x] 13. **Regression workflow.** Tester: `regression-summary.ts` unit test (JUnit → Markdown table; counts; env/SHA/URL lines). Builder: `regression.yml` (nightly 21:00 UTC = 02:30 IST, dispatch `target` dev|staging|prod + `base_url`; dev/staging full suite against deployed URL incl. Maestro on dev; prod = `@smoke` only; concurrency group per target; artifact `regression-evidence-<target>`; on failure open/append a GitHub issue labelled `nightly-failure`; nightly checks (a) migration drift `supabase db diff` against files, (b) seeded-volume query timing (placeholder table until 03 adds ledger; recorded as N/A), (c) hosted Auth settings: password sign-in disabled path verified by test). Proof: one dispatch `target=dev` green with evidence (AC-12).
 - [x] 14. **Release kit docs.** Builder: `sdlc/releases/README.md` (Stage 5b procedure + record template). Proof: docs-only PR skips suites (AC-11 second half).
-- [ ] 15. **Prove the kit.** Before merge: remove the TEMPORARY `[deploy-dev]`/`[regression-dev]` triggers. Verifier: code PR full run green ≤ 10 min (AC-11), docs-only PR skipped and green, dispatch evidence present, full AC → test table filled. Proof: table below completed with run URLs.
+- [x] 15. **Prove the kit.** Before merge: remove the TEMPORARY `[deploy-dev]`/`[regression-dev]` triggers. Verifier: code PR full run green ≤ 10 min (AC-11), docs-only PR skipped and green, dispatch evidence present, full AC → test table filled. Proof: table below completed with run URLs.
 
 ## Risks
 | Risk | Impact | Mitigation |
@@ -61,23 +61,27 @@ Each step: **tester** writes failing tests → **verifier** confirms they fail f
 | Secrets missing at step 12 | blocked | prerequisites table; steps 1–11 need none |
 Rollback: new product; revert the branch / drop dev schema via down script.
 
-## Proof of done (AC → test → result; filled in Stage 4)
+## Proof of done (AC → test → result)
+Runs: PR CI 46409559006 (all jobs green) · Android e2e 46396664402 (4/4 flows) · dev regression 46404791684 (green) · docs-only PR #4 run 46397282507.
 | AC | Test | Result |
 |---|---|---|
-| 1, 2 | Maestro signin-member/staff; pin-login.test.ts | |
-| 3, 4 | pin-login.test.ts; signin.test.tsx | |
-| 5 | session-restore.yaml; session.test.tsx | |
-| 6 | login.spec.ts | |
-| 7 | tv.spec.ts | |
-| 8 | 0001_rls.test.sql | |
-| 9 | offline.yaml; signin.test.tsx | |
-| 10 | a11y.spec.ts; signin.test.tsx a11y cases | |
-| 11 | code PR run + docs-only PR run | |
-| 12 | regression dispatch dev | |
-| 13 | smoke.spec.ts | |
-| 14 | production-gate.test.sh | |
-| 15, 16 | manual, real phone (session log) | |
-Full suite green; nothing outside "Files that change".
+| 1 Member sign-in | Maestro `signin-member.yaml`; `pin-login.test.ts` (session usable) | ✅ emulator; ✅ local + hosted dev; ✅ real phone (owner, 30 Nov 17:22) |
+| 2 Staff sign-in | Maestro `signin-staff.yaml`; `HomeScreen.test.tsx` | ✅ |
+| 3 Lockout | `pin-login.test.ts` (5×401 then 423; expiry resets; **concurrent burst ≤5**); `SignInScreen.test.tsx` locked state | ✅ local + hosted |
+| 4 Unknown phone generic | `pin-login.test.ts` same 401 body | ✅ |
+| 5 Session restore / sign out | Maestro `session-restore.yaml`; `secureStorage.test.ts`; `LoadingScreen.test.tsx` | ✅ |
+| 6 Web admin only, no cookie for others | `login.spec.ts`; `cookie-flags.spec.ts` | ✅ local + hosted dev |
+| 7 TV placeholder | `tv.spec.ts` (@smoke) | ✅ |
+| 8 Data isolation | `0001_rls.test.sql`, `0002_service_role_grants.test.sql`, `0004_no_dangerous_client_grants.test.sql` | ✅ |
+| 9 Offline | Maestro `offline.yaml`; `SignInScreen.test.tsx`; `LoadingScreen.test.tsx` | ✅ |
+| 10 Accessibility | `a11y.spec.ts` (axe, @smoke); `SignInScreen.test.tsx` labels/order | ✅ |
+| 11 CI ≤10 min + docs-only skip | PR CI ~2.5–3.5 min; docs-only PR skipped suites (12 s) | ✅ |
+| 12 Regression + evidence | `regression.yml` dev: functions + auth settings + web e2e + migration history + live-schema diff; artifact `regression-evidence-dev` | ✅ |
+| 13 Smoke (read-only) | `smoke.spec.ts`, `tv.spec.ts`, `a11y.spec.ts` @smoke | ✅ hosted dev |
+| 14 Production gate | `production-gate.test.sh` (30+ cases incl. fail-closed) | ✅ |
+| 15 Sentry | web `/api/debug-sentry`; mobile dev-only button; `scrub.test.ts` | ✅ owner confirmed wp-web + wp-mobile (30 Nov) |
+| 16 Installable APK | EAS dev APK 402a79cb on owner's Android phone | ✅ owner, 30 Nov 17:22 |
+Full suite green; files outside the original list are recorded under Deviations.
 
 ## Deviations from plan
 - **Role execution (orchestrator, 30 Nov):** with the owner's go-ahead to run all steps unattended, tester/builder/verifier work ran in the main session rather than as separate subagents (≈45 dispatches). Kept: tests committed and seen failing before code (`test:` commits precede `build:` commits; CI red runs 46368722699, 46369266491), role commit prefixes, write scopes. An independent read-only verifier/reviewer agent runs at Stage 4/5.
@@ -123,3 +127,7 @@ Full suite green; nothing outside "Files that change".
 
 ### 2026-11-30 (owner decisions 16:49 IST)
 - Approved: change to existing test 0001_rls line 42 (anon now expects permission denied). Accepted pilot risks (B7, S12, C9 UX, etc.). AC-15 web confirmed by owner in Sentry (wp-web). Expo project 96d102d1-… (owner `wellnesspass`) set; `PIN_LOGIN_FORWARD_SECRET` added by owner. OK to record locks on main.
+
+### 2026-11-30 (step 15)
+- Done: owner confirmed APK sign-in (AC-16) and mobile Sentry (AC-15). Temporary `[deploy-dev]`/`[regression-dev]`/`[apk-dev]` triggers removed. AC table filled.
+- Next step: final verifier on this commit + Android e2e green → owner approves merge → on main: release locks, apply architecture flags (D-10..D-12, D-08 refined, grants rule, rate-limit design), roadmap 01 = shipped.
