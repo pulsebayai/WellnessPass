@@ -60,6 +60,17 @@ jobs:
         env:
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         run: deno test --allow-all --reporter=junit --junit-path=test-results/junit-functions.xml supabase/tests/functions/pin-login.test.ts supabase/tests/functions/auth-settings.test.ts
+      - name: Rate-limit bucket diagnostics (issue #5; IPs masked)
+        if: always() && env.TARGET != 'prod'
+        env:
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          curl -fsS "$SUPABASE_URL/rest/v1/auth_rate_limits?select=key,count,window_start&order=window_start.desc&limit=8" \
+            -H "apikey: $SUPABASE_SERVICE_ROLE_KEY" -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY" \
+          | python3 -c 'import json,re,sys
+          rows=json.load(sys.stdin)
+          mask=lambda k: re.sub(r"(\d+)\.(\d+)\.\d+\.\d+", r"\1.\2.x.x", re.sub(r"([0-9a-f]+:[0-9a-f]+):[0-9a-f:]+", r"\1:…", k))
+          [print(mask(r["key"]), r["count"], r["window_start"]) for r in rows]' | tee test-results/rate-limit-buckets.txt
       - name: Web e2e (full) against deployed URL
         if: always() && env.TARGET != 'prod'
         env:
