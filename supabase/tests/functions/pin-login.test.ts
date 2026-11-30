@@ -145,6 +145,70 @@ Deno.test('Supabase password grant cannot be used to bypass the lockout', async 
   }
 });
 
+// Issue #11 / D-26: bcrypt cost 10 → 8; a successful login rehashes a non-cost-8 hash to cost 8.
+// bcryptjs 3 writes `$2b$`; `$2a$` is accepted in case the builder's hasher writes the older prefix.
+const COST_8 = /^\$2[ab]\$08\$/;
+const pinHashOf = async (id: string) =>
+  (await admin.from('auth_pins').select('pin_hash').eq('user_id', id).single()).data!.pin_hash as string;
+
+Deno.test('D-26: correct PIN rehashes a cost-10 hash to cost 8; the PIN still works', async () => {
+  const u = await makeUser(); // makeUser stores a cost-10 hash
+  assert(/^\$2[ab]\$10\$/.test(await pinHashOf(u.id)), 'precondition: cost-10 hash');
+  assertEquals((await login(u.local, PIN)).status, 200);
+  const h = await pinHashOf(u.id);
+  assert(COST_8.test(h), `hash rehashed to cost 8 after a successful login (got prefix ${h.slice(0, 7)})`);
+  assert(bcrypt.compareSync(PIN, h), 'new hash verifies the same PIN');
+  assertEquals((await login(u.local, PIN)).status, 200, 'login still succeeds with the rehashed PIN');
+});
+
+Deno.test('D-26: a wrong PIN never changes the stored hash', async () => {
+  const u = await makeUser();
+  const before = await pinHashOf(u.id);
+  assertEquals((await login(u.local, '907316')).status, 401);
+  assertEquals(await pinHashOf(u.id), before, 'hash untouched after a failed attempt');
+});
+
+Deno.test('D-26: a correct PIN on a cost-8 hash leaves the hash as is (no needless rehash)', async () => {
+  const u = await makeUser();
+  const h8 = bcrypt.hashSync(PIN, 8);
+  const up = await admin.from('auth_pins').update({ pin_hash: h8 }).eq('user_id', u.id);
+  if (up.error) throw up.error;
+  assertEquals((await login(u.local, PIN)).status, 200);
+  assertEquals(await pinHashOf(u.id), h8);
+});
+
+// Issue #11: on hosted, a burst of concurrent bcrypts in one worker hit 546 WORKER_LIMIT (run 46422522802).
+// Hosted only (local functions serve has no worker CPU limit, so it would pass vacuously).
+// Per-IP budget (D-13, 60/min, fixed window that restarts on the first hit after 60 s): the tests above make
+// about 42 pin-login calls, and after issue #5 the whole hosted suite shares one bucket (the runner's IP), so
+// 30 more could pass the limit and turn into 429s. This test therefore stays last before cleanup and first
+// waits 61 s with no pin-login calls, so any open window has expired and the burst starts a fresh one.
+Deno.test({
+  name: 'D-26: a 30-request wrong-PIN burst gives only 401/423, at most 5 evaluated (hosted only)',
+  ignore: !!MAILPIT,
+  fn: async () => {
+    const u = await makeUser();
+    await new Promise((r) => setTimeout(r, 61_000));
+    // Tolerates non-JSON bodies (a 546 WORKER_LIMIT is not JSON) so the failure message lists every status.
+    const attempt = async () => {
+      const res = await fetch(`${URL_}/functions/v1/pin-login`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', apikey: ANON, authorization: `Bearer ${ANON}` },
+        body: JSON.stringify({ phone: u.local, pin: '907316' }),
+      });
+      const text = await res.text();
+      let body: { code?: string } | null = null;
+      try { body = JSON.parse(text); } catch { /* non-JSON error body */ }
+      return { status: res.status, body };
+    };
+    const burst = await Promise.all(Array.from({ length: 30 }, attempt));
+    const statuses = JSON.stringify(burst.map((r) => [r.status, r.body?.code]));
+    assertEquals(burst.filter((r) => r.status !== 401 && r.status !== 423).length, 0, `only 401/423 expected; statuses ${statuses}`);
+    const invalid = burst.filter((r) => r.status === 401).length;
+    assert(invalid <= 5, `at most 5 attempts may be evaluated before the lock (got ${invalid}); statuses ${statuses}`);
+  },
+});
+
 Deno.test({
   name: 'cleanup: delete users created by this run',
   sanitizeResources: false,
