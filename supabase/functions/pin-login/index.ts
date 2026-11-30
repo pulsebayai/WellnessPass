@@ -98,7 +98,8 @@ Deno.serve(async (req) => {
     if (bcrypt.getRounds(cur.data.pin_hash) !== BCRYPT_COST) {
       const rehash = await admin.from('auth_pins')
         .update({ pin_hash: bcrypt.hashSync(pin, BCRYPT_COST) })
-        .eq('user_id', userId);
+        .eq('user_id', userId)
+        .eq('pin_hash', cur.data.pin_hash); // compare-and-swap: 0 rows if the PIN changed meanwhile
       if (rehash.error) console.error('pin-login: rehash failed', rehash.error.code);
     }
     return null;
