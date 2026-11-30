@@ -2,8 +2,11 @@
 // request (which also hits third parties like Sentry and breaks their CORS), get a bypass cookie for our
 // own origin once and reuse it via storageState.
 import { request, type FullConfig } from '@playwright/test';
+import os from 'node:os';
+import path from 'node:path';
 
-export const STORAGE = '../../test-results/.auth/bypass.json';
+// Outside test-results/ so the bypass cookie is never uploaded as evidence (review S1).
+export const STORAGE = path.join(process.env.RUNNER_TEMP ?? os.tmpdir(), 'wp-vercel-bypass.json');
 
 export default async function globalSetup(config: FullConfig) {
   const baseURL = config.projects[0]?.use.baseURL as string;

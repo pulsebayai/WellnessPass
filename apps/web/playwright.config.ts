@@ -1,4 +1,5 @@
 import { defineConfig, devices } from '@playwright/test';
+import { STORAGE } from './e2e/global-setup';
 
 const baseURL = process.env.WP_BASE_URL ?? 'http://localhost:3000';
 const local = baseURL.startsWith('http://localhost');
@@ -20,10 +21,11 @@ export default defineConfig({
   ],
   use: {
     baseURL,
-    trace: 'retain-on-failure',
+    // Hosted runs: no traces (they would record the fixture PIN and session tokens — review S2).
+    trace: local ? 'retain-on-failure' : 'off',
     screenshot: 'only-on-failure',
     // Vercel protection bypass cookie for our origin only (see e2e/global-setup.ts).
-    storageState: '../../test-results/.auth/bypass.json',
+    storageState: STORAGE,
   },
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
   webServer: local
