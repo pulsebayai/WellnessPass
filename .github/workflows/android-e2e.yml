@@ -26,7 +26,7 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: pnpm }
       - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: '17' }
+        with: { distribution: temurin, java-version: '17', cache: gradle }
       - run: pnpm install --frozen-lockfile
       - name: Export local keys
         run: |
@@ -48,6 +48,7 @@ jobs:
           WP_E2E: '1'
           EXPO_PUBLIC_SUPABASE_URL: http://10.0.2.2:54321
           NODE_ENV: production
+          SENTRY_DISABLE_AUTO_UPLOAD: 'true'
         run: |
           npx expo prebuild -p android --no-install --clean
           cd android && ./gradlew assembleRelease --no-daemon -q
