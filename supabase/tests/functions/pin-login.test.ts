@@ -7,17 +7,24 @@ import bcrypt from 'npm:bcryptjs@3';
 const URL_ = Deno.env.get('SUPABASE_URL')!;
 const ANON = Deno.env.get('SUPABASE_ANON_KEY')!;
 const SERVICE = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
-const MAILPIT = Deno.env.get('MAILPIT_URL') ?? 'http://127.0.0.1:54324';
+// Mail capture exists only on the local stack; hosted runs skip the no-email assertion (proved locally).
+const MAILPIT = Deno.env.get('MAILPIT_URL');
 const admin = createClient(URL_, SERVICE, { auth: { persistSession: false } });
 const PIN = '482915';
-let seq = 50;
+const created: string[] = [];
+// Random test numbers in +91 90000 50000–99999 so hosted re-runs never collide; users are deleted afterwards.
+const nextPhone = () => `+91900005${String(Math.floor(Math.random() * 50000)).padStart(4, '0').slice(-4)}`;
 
 async function makeUser(role = 'member') {
-  const n = String(seq++).padStart(5, '0');
-  const phone = `+9190000${n}`;
-  const { data, error } = await admin.auth.admin.createUser({ phone, phone_confirm: true });
-  if (error) throw error;
-  const id = data.user.id;
+  let phone = nextPhone();
+  let res = await admin.auth.admin.createUser({ phone, phone_confirm: true });
+  for (let i = 0; res.error && i < 3; i++) {
+    phone = nextPhone();
+    res = await admin.auth.admin.createUser({ phone, phone_confirm: true });
+  }
+  if (res.error) throw res.error;
+  const id = res.data.user.id;
+  created.push(id);
   const email = `u-${id}@users.wellnesspass.invalid`;
   await admin.auth.admin.updateUserById(id, { email, email_confirm: true });
   const p1 = await admin.from('profiles').insert({ id, display_name: `E2E ${role}`, phone_e164: phone, app_role: role });
@@ -37,6 +44,7 @@ async function login(phone: string, pin: string) {
 }
 
 async function mailCount(): Promise<number> {
+  if (!MAILPIT) return 0;
   const r = await fetch(`${MAILPIT}/api/v1/messages`);
   const j = await r.json();
   return j.total ?? j.messages_count ?? 0;
@@ -105,4 +113,12 @@ Deno.test('Supabase password grant cannot be used to bypass the lockout', async 
     await res.body?.cancel();
     assert(res.status >= 400, `password grant must fail (got ${res.status})`);
   }
+});
+
+Deno.test({
+  name: 'cleanup: delete users created by this run',
+  sanitizeResources: false,
+  fn: async () => {
+    for (const id of created) await admin.auth.admin.deleteUser(id);
+  },
 });
