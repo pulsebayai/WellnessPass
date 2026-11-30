@@ -19,8 +19,8 @@ describe('scrubEvent', () => {
       breadcrumbs: [{ message: 'POST pin-login {"phone":"9000000001","pin":"482915"}', data: { url: '/functions/v1/pin-login' } }],
     });
     expect(e.message).toBe('login failed for [phone] and [phone]');
-    expect(e.breadcrumbs[0].message).not.toMatch(/9000000001|482915/);
-    expect(e.breadcrumbs[0].data.url).toBe('/functions/v1/pin-login');
+    expect(e.breadcrumbs[0]!.message).not.toMatch(/9000000001|482915/);
+    expect(e.breadcrumbs[0]!.data.url).toBe('/functions/v1/pin-login');
   });
 
   it('returns the same shape and does not throw on null/undefined/cycles', () => {
