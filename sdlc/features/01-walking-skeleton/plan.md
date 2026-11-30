@@ -1,0 +1,98 @@
+# Plan: Walking skeleton
+Spec: ./spec.md · Status: draft · Holds: schema lock
+Drafted by planner · reviewed by architect (architecture/schema compliance) · annotated by tester (tests first)
+Pinned at scaffold (30 Nov 2026, from npm): expo 58.1 · jest-expo 58.0 · next 16.4 · @supabase/supabase-js 2.119 · @supabase/ssr 0.12 · supabase CLI 3.4 · @sentry/react-native 8.37 · @sentry/nextjs 11.20 · @playwright/test 1.65 · vitest 5.1. Exact versions live in the lockfile.
+
+## Owner prerequisites (before the step that needs them; secrets go into GitHub/EAS/Vercel settings, never into chat or the repo)
+| Needed by | Item |
+|---|---|
+| Step 4 | GitHub: allow Actions; add the `mobile-e2e` label |
+| Step 12 | GitHub secrets: `SUPABASE_ACCESS_TOKEN` (free-tier account), `DEV_PROJECT_REF=ywubiirafqprhipoihak`, `DEV_DB_PASSWORD`, `DEV_SERVICE_ROLE_KEY`, `DEV_ANON_KEY` |
+| Step 12 | `EXPO_TOKEN`; EAS project created under your Expo account (`eas init`, run by you on your Mac) |
+| Step 12 | `VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID` |
+| Step 11 | `SENTRY_AUTH_TOKEN`, `SENTRY_ORG`; DSNs for projects `wp-mobile`, `wp-web` |
+| Step 12 | One Android phone (Android 10+) with "install unknown apps" allowed for the browser |
+
+## Files that change
+| Path | New/Mod | Why |
+|---|---|---|
+| `package.json`, `pnpm-workspace.yaml`, `tsconfig.base.json`, `eslint.config.mjs`, `.prettierrc`, `.nvmrc` | new | monorepo + verification scripts |
+| `packages/domain/**` | new | phone/PIN rules |
+| `supabase/config.toml`, `supabase/migrations/0001_profiles_and_pins.sql`, `supabase/migrations/down/0001_down.sql`, `supabase/seed.sql` | new | schema (schema lock) |
+| `supabase/functions/pin-login/**` | new | D-10 sign-in |
+| `apps/web/**` (excluding `e2e/`) | new | login, console shell, TV placeholder, headers, Sentry |
+| `apps/mobile/**` (excluding `.maestro/`) | new | sign-in, home shells, secure session, offline, Sentry |
+| `scripts/seed-fixtures.ts`, `scripts/regression-summary.ts`, `scripts/assert-dev-ref.sh` | new | fixtures + evidence |
+| `.github/workflows/ci.yml`, `regression.yml`, `android-e2e.yml` | new | PR suite, nightly/dispatch, Maestro |
+| `.claude/settings.json`, `.claude/hooks/production-gate.sh`, `.claude/agents/sdlc-*.md` (7) | new | model pin, gate hook, roles |
+| `REVIEW.md`, `sdlc/releases/README.md`, `docs/test-data.md` | new | review rules, release procedure, fixture hygiene + dev purge |
+| Tests (tester only): `packages/domain/**/*.test.ts`, `supabase/tests/**`, `apps/web/e2e/**`, `apps/mobile/src/**/*.test.tsx`, `apps/mobile/.maestro/**`, `scripts/tests/**` | new | ACs |
+
+## Migrations
+`0001_profiles_and_pins.sql` exactly as in spec.md (enum `app_role`, `profiles`, `auth_pins`, RLS). Down script for dev/staging only.
+
+## Steps
+Each step: **tester** writes failing tests → **verifier** confirms they fail for the expected reason → **builder** implements → **verifier** runs the loop + diff-scope check → commit + push. "CI" means proof comes from the GitHub Actions run on the branch (D-08).
+
+- [ ] 1. **Monorepo scaffold** (builder only; config, no behaviour). pnpm workspace, TS strict, ESLint + Prettier, root scripts `lint · typecheck · test · test:db · test:e2e · test:e2e:android · build` (empty packages pass). Proof: `pnpm lint && pnpm typecheck && pnpm test && pnpm build` exit 0 locally.
+- [ ] 2. **Agents, hook, review rules.** Tester: `scripts/tests/production-gate.test.sh` covering every AC-14 command (blocked) and 6 safe commands (allowed). Builder: `.claude/hooks/production-gate.sh`, `.claude/settings.json` (`model: opus`, `ANTHROPIC_DEFAULT_OPUS_MODEL=claude-opus-5-5`, PreToolUse hook), 7 agent files, `REVIEW.md`. Proof: hook test passes (AC-14).
+- [ ] 3. **Domain rules.** Tester: Vitest cases for `normalizePhoneIN` (10-digit, +91, 0-prefix, spaces, invalid, non-6–9 start) and `isValidPin` (length, digits, banned PINs). Builder: implement. Proof: `pnpm test` green.
+- [ ] 4. **PR CI.** Builder: `ci.yml` with a `changes` job (paths filter: docs = `sdlc/**`, `**/*.md`) and parallel jobs lint · typecheck · unit · build (+ db, functions, web-e2e added by later steps); JUnit reporters; `regression-summary.ts` writes the job summary; artifacts `if: always()`, 30-day retention; concurrency per ref. Proof: CI green on the branch, summary visible.
+- [ ] 5. **Schema + RLS.** Tester: pgTAP `supabase/tests/0001_rls.test.sql` (AC-8: own-row read, anon none, `auth_pins` invisible to `authenticated`, phone check constraint). Builder: `supabase init`, migration 0001 + down, CI `db` job (`supabase start` → `db reset` → `test db`). Proof: db job green; test seen red before the migration.
+- [ ] 6. **pin-login + D-10 spike.** Tester: Deno tests `supabase/tests/functions/pin-login.test.ts` (success → valid session usable for `select` on own profile; wrong PIN ×5 → 423; locked + correct PIN → 423; after lock expiry → success + reset; unknown phone → same 401 body; password grant with any password → fails; **no email captured in the local mail catcher**). Builder: Edge Function per spec; CI `functions` job (`supabase functions serve` + `deno test`). Proof: functions job green. **If session minting via magic link fails → stop, `Blocked - needs architect` (fallback: custom-JWT Auth hook).**
+- [ ] 7. **Fixtures.** Tester: test that `seed-fixtures.ts` refuses a non-dev ref and is idempotent (run twice → same 3 users, counters reset). Builder: `seed.sql` (local), `seed-fixtures.ts` (hosted dev), `assert-dev-ref.sh`, `docs/test-data.md` (fixture rules, `.test` emails, dev purge procedure). Proof: unit + db jobs green.
+- [ ] 8. **Web app.** Tester: Playwright `login.spec.ts` (AC-6 incl. member rejected, no cookie), `tv.spec.ts` (AC-7), `a11y.spec.ts` (axe on /login, AC-10 web), `smoke.spec.ts` `@smoke` (AC-13, read-only). Builder: Next.js app, `/login` server action → pin-login, role check, `/console` guard, `/tv/[center]`, security headers in `next.config`, Tailwind tokens from ui-reference. CI `web-e2e` job against the local stack. Proof: web-e2e green; ≤ 10 min total PR run.
+- [ ] 9. **Mobile app.** Designer writes `sdlc/product/references/ui-reference.md` first (tokens, type scale, states). Tester: RNTL tests for every sign-in state (idle/disabled, submitting no double submit, invalid, locked, offline, server error), session restore + sign-out, home shell by role, a11y labels/order (AC-3, 4, 5, 9, 10). Builder: Expo Router app, `expo-secure-store` session, NetInfo banner, member/staff shells. Proof: unit job green; `npx expo export -p android` succeeds in build job.
+- [ ] 10. **Android e2e.** Tester: Maestro flows `signin-member.yaml`, `signin-staff.yaml`, `session-restore.yaml`, `offline.yaml` (AC-1, 2, 5, 9). Builder: `android-e2e.yml` (prebuild + Gradle release APK, emulator API 34, local Supabase stack), triggered by label `mobile-e2e`, nightly, dispatch. Proof: one labelled-PR run green.
+- [ ] 11. **Sentry.** Tester: unit test that `beforeSend` scrubs `pin`/`phone` from event bodies and breadcrumbs (both apps). Builder: `@sentry/react-native` + `@sentry/nextjs`, env + release tags, source maps upload in CI. Proof: unit green; AC-15 manual check after step 12.
+- [ ] 12. **Dev environment live** (needs owner prerequisites). Builder: CI `deploy-dev` job on push to the branch's PR merge (and manual): `supabase db push` + `functions deploy` to `ywubiirafqprhipoihak`, Vercel deploy (dev), `eas update --channel dev`; `eas.json` profiles dev/staging/production (APK, internal). Seed dev fixtures. Owner: builds `eas build -p android --profile dev` (or CI with `EXPO_TOKEN`), installs on a real phone. Proof: AC-16 + AC-15 recorded in session log.
+- [ ] 13. **Regression workflow.** Tester: `regression-summary.ts` unit test (JUnit → Markdown table; counts; env/SHA/URL lines). Builder: `regression.yml` (nightly 21:00 UTC = 02:30 IST, dispatch `target` dev|staging|prod + `base_url`; dev/staging full suite against deployed URL incl. Maestro on dev; prod = `@smoke` only; concurrency group per target; artifact `regression-evidence-<target>`; on failure open/append a GitHub issue labelled `nightly-failure`; nightly checks (a) migration drift `supabase db diff` against files, (b) seeded-volume query timing (placeholder table until 03 adds ledger; recorded as N/A), (c) hosted Auth settings: password sign-in disabled path verified by test). Proof: one dispatch `target=dev` green with evidence (AC-12).
+- [ ] 14. **Release kit docs.** Builder: `sdlc/releases/README.md` (Stage 5b procedure + record template). Proof: docs-only PR skips suites (AC-11 second half).
+- [ ] 15. **Prove the kit.** Verifier: code PR full run green ≤ 10 min (AC-11), docs-only PR skipped and green, dispatch evidence present, full AC → test table filled. Proof: table below completed with run URLs.
+
+## Risks
+| Risk | Impact | Mitigation |
+|---|---|---|
+| Magic-link session minting rejected or sends mail (step 6) | sign-in design fails | spike-first test; architect fallback (custom-JWT hook); stop rather than improvise |
+| CI over 10 min (supabase start ~2–3 min per job) | slow feedback | cache Docker images + pnpm store; db/functions/web-e2e parallel; measure in step 8 |
+| Maestro/emulator flakiness | false nightly failures | wait on UI state, never sleep; flaky test → quarantine only with owner approval |
+| EAS free build queue | slow APK delivery | Gradle APK built in CI for e2e; EAS only for installable builds |
+| Free-tier dev pauses | nightly fails | nightly itself keeps it active; failure issue tells owner |
+| Secrets missing at step 12 | blocked | prerequisites table; steps 1–11 need none |
+Rollback: new product; revert the branch / drop dev schema via down script.
+
+## Proof of done (AC → test → result; filled in Stage 4)
+| AC | Test | Result |
+|---|---|---|
+| 1, 2 | Maestro signin-member/staff; pin-login.test.ts | |
+| 3, 4 | pin-login.test.ts; signin.test.tsx | |
+| 5 | session-restore.yaml; session.test.tsx | |
+| 6 | login.spec.ts | |
+| 7 | tv.spec.ts | |
+| 8 | 0001_rls.test.sql | |
+| 9 | offline.yaml; signin.test.tsx | |
+| 10 | a11y.spec.ts; signin.test.tsx a11y cases | |
+| 11 | code PR run + docs-only PR run | |
+| 12 | regression dispatch dev | |
+| 13 | smoke.spec.ts | |
+| 14 | production-gate.test.sh | |
+| 15, 16 | manual, real phone (session log) | |
+Full suite green; nothing outside "Files that change".
+
+## Deviations from plan
+(none yet)
+
+## Session log
+### 2026-11-30
+- Done: Stage 0 approved; intent + spec approved; repo pushed.
+- In progress: plan.md draft (this file).
+- Blocked / failing: none.
+- Next step: owner approves plan → step 1.
+- Decisions made (flag for architecture.md at merge): D-10, D-11, D-12, D-08 refined (see spec.md).
+
+#### planner · plan draft · 2026-11-30
+- Read: intent.md, spec.md, architecture.md
+- Produced: plan.md
+- State: done
+- Assumptions / open issues: [Certain] steps 1–11 need no secrets · [Likely] PR CI fits 10 min with parallel jobs · [Uncertain] magic-link minting works on hosted dev exactly as on the local stack (re-checked in step 12)
+- Next: owner — approve plan; then tester — step 2 tests (step 1 is config only)
