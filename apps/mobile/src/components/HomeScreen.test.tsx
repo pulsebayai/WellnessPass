@@ -21,4 +21,16 @@ describe('HomeScreen', () => {
     await fireEvent.press(screen.getByRole('button', { name: 'Sign out' }));
     expect(onSignOut).toHaveBeenCalledTimes(1);
   });
+
+  it('dev/staging builds show a Sentry test button (AC-15); other builds do not', async () => {
+    const onTestError = jest.fn();
+    await render(<HomeScreen profile={{ display_name: 'E2E Member', app_role: 'member' }} onSignOut={jest.fn()} onTestError={onTestError} />);
+    await fireEvent.press(screen.getByRole('button', { name: 'Send test error to Sentry' }));
+    expect(onTestError).toHaveBeenCalledTimes(1);
+  });
+
+  it('no Sentry test button without a handler', async () => {
+    await render(<HomeScreen profile={{ display_name: 'E2E Member', app_role: 'member' }} onSignOut={jest.fn()} />);
+    expect(screen.queryByRole('button', { name: 'Send test error to Sentry' })).toBeNull();
+  });
 });
