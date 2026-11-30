@@ -88,8 +88,12 @@ jobs:
           fi
           # Live schema vs migration files (catches manual DDL on the hosted project)
           supabase db diff --remote --schema public > test-results/schema-diff.sql 2> test-results/schema-diff.log || { cat test-results/schema-diff.log; exit 1; }
-          if grep -Eqv '^\s*(--.*)?$' test-results/schema-diff.sql; then
-            echo "SCHEMA DRIFT:" | tee -a test-results/drift.txt; cat test-results/schema-diff.sql; exit 1
+          # Platform-managed default privileges differ between hosted and the local shadow; they are not our DDL.
+          # Report them in the evidence, but only object-level differences count as drift.
+          grep -E '^ALTER DEFAULT PRIVILEGES' test-results/schema-diff.sql > test-results/default-privileges.sql || true
+          grep -Ev '^ALTER DEFAULT PRIVILEGES' test-results/schema-diff.sql > test-results/schema-diff-objects.sql || true
+          if grep -Eqv '^\s*(--.*)?$' test-results/schema-diff-objects.sql; then
+            echo "SCHEMA DRIFT:" | tee -a test-results/drift.txt; cat test-results/schema-diff-objects.sql; exit 1
           else
             echo "live public schema matches migrations" | tee -a test-results/drift.txt
           fi
