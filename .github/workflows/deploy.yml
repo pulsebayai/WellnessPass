@@ -81,7 +81,10 @@ jobs:
           url=$(grep -Eo 'https://[a-z0-9.-]+\.vercel\.app' /tmp/vercel.txt | head -1)
           echo "Deployed $url" >> "$GITHUB_STEP_SUMMARY"
           if [ -n "$WEB_ALIAS" ] && [ "$TARGET" != prod ]; then
-            npx --yes vercel@latest alias set "$url" "$WEB_ALIAS" --token "$VERCEL_TOKEN" --scope "$VERCEL_ORG_ID"
+            # REST API (the CLI alias command needs a user-scoped token)
+            dep_id=$(curl -fsS "https://api.vercel.com/v13/deployments/${url#https://}?teamId=$VERCEL_ORG_ID" -H "Authorization: Bearer $VERCEL_TOKEN" | python3 -c 'import json,sys;print(json.load(sys.stdin)["id"])')
+            curl -fsS -X POST "https://api.vercel.com/v2/deployments/$dep_id/aliases?teamId=$VERCEL_ORG_ID" \
+              -H "Authorization: Bearer $VERCEL_TOKEN" -H 'content-type: application/json' -d "{\"alias\":\"$WEB_ALIAS\"}" > /dev/null
             echo "Alias https://$WEB_ALIAS" >> "$GITHUB_STEP_SUMMARY"
           fi
 
