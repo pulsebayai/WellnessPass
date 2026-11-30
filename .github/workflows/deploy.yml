@@ -44,7 +44,7 @@ jobs:
         run: |
           supabase link --project-ref "$PROJECT_REF"
           supabase db push --remote --yes -p "$SUPABASE_DB_PASSWORD"
-          supabase functions deploy pin-login --project-ref "$PROJECT_REF" --no-verify-jwt
+          supabase functions deploy pin-login --remote="$PROJECT_REF" --no-verify-jwt --yes
 
       - name: Seed fixtures (non-prod only)
         if: env.TARGET != 'prod'
