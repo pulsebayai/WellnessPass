@@ -1,7 +1,7 @@
 -- AC-8: profiles readable only by owner; anon reads nothing; auth_pins service-role only.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(15);
+select plan(19);
 
 -- fixtures (test numbers only)
 insert into auth.users (id, instance_id, aud, role, email, phone)
@@ -42,5 +42,10 @@ select set_config('request.jwt.claims', '{"role":"anon"}', true);
 select is((select count(*) from public.profiles), 0::bigint, 'anon reads no profiles');
 select throws_ok($$ select * from public.auth_pins $$, '42501', null, 'anon cannot read auth_pins');
 
+reset role;
+select ok(not has_function_privilege('anon', 'public.hit_rate_limit(text, int)', 'EXECUTE'), 'anon cannot call hit_rate_limit');
+select ok(not has_function_privilege('authenticated', 'public.hit_rate_limit(text, int)', 'EXECUTE'), 'authenticated cannot call hit_rate_limit');
+select ok(not has_table_privilege('anon', 'public.profiles', 'SELECT'), 'anon has no SELECT grant on profiles');
+select ok(not has_function_privilege('authenticated', 'public.pin_attempt(uuid, boolean)', 'EXECUTE'), 'authenticated cannot call pin_attempt');
 select * from finish();
 rollback;

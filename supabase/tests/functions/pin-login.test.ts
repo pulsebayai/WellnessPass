@@ -44,15 +44,13 @@ async function login(phone: string, pin: string) {
 }
 
 async function mailCount(): Promise<number> {
-  if (!MAILPIT) return 0;
   const r = await fetch(`${MAILPIT}/api/v1/messages`);
   const j = await r.json();
   return j.total ?? j.messages_count ?? 0;
 }
 
-Deno.test('correct PIN returns a session usable for reading own profile, and sends no email', async () => {
+Deno.test('correct PIN returns a session usable for reading own profile', async () => {
   const u = await makeUser();
-  const before = await mailCount();
   const r = await login(u.local, PIN);
   assertEquals(r.status, 200);
   assert(r.body.access_token && r.body.refresh_token, 'tokens returned');
@@ -61,8 +59,15 @@ Deno.test('correct PIN returns a session usable for reading own profile, and sen
   const { data, error } = await client.from('profiles').select('id, app_role');
   assertEquals(error, null);
   assertEquals(data, [{ id: u.id, app_role: 'member' }]);
-  assertEquals(await mailCount(), before, 'no email sent during session minting');
 });
+
+// Mail capture exists only on the local stack: hosted runs report this test as ignored, never as passed.
+Deno.test({ name: 'session minting sends no email (local stack only)', ignore: !MAILPIT, fn: async () => {
+  const u = await makeUser();
+  const before = await mailCount();
+  assertEquals((await login(u.local, PIN)).status, 200);
+  assertEquals(await mailCount(), before, 'no email sent during session minting');
+} });
 
 Deno.test('phone formats are normalised (+91 prefix, spaces)', async () => {
   const u = await makeUser('staff');
@@ -85,6 +90,30 @@ Deno.test('after the lock expires the correct PIN succeeds and resets the counte
   assertEquals((await login(u.local, PIN)).status, 200);
   const { data } = await admin.from('auth_pins').select('failed_attempts, locked_until').eq('user_id', u.id).single();
   assertEquals(data, { failed_attempts: 0, locked_until: null });
+});
+
+Deno.test('a concurrent burst of wrong PINs cannot exceed the attempt limit', async () => {
+  const u = await makeUser();
+  const burst = await Promise.all(Array.from({ length: 20 }, () => login(u.local, '907316')));
+  const invalid = burst.filter((r) => r.status === 401).length;
+  assert(invalid <= 5, `at most 5 attempts may be evaluated before the lock (got ${invalid})`);
+  assertEquals(burst.filter((r) => r.status !== 401 && r.status !== 423).length, 0, 'only 401/423 expected');
+  const after = await login(u.local, PIN);
+  assertEquals(after.status, 423, 'correct PIN is rejected once locked');
+});
+
+Deno.test('spoofed X-Forwarded-For prefixes do not create fresh rate-limit buckets', async () => {
+  const { count: before } = await admin.from('auth_rate_limits').select('*', { count: 'exact', head: true });
+  for (let i = 0; i < 5; i++) {
+    const res = await fetch(`${URL_}/functions/v1/pin-login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', apikey: ANON, authorization: `Bearer ${ANON}`, 'x-forwarded-for': `203.0.113.${i}` },
+      body: JSON.stringify({ phone: '9000099998', pin: '907316' }),
+    });
+    await res.body?.cancel();
+  }
+  const { count: after } = await admin.from('auth_rate_limits').select('*', { count: 'exact', head: true });
+  assert((after ?? 0) - (before ?? 0) <= 1, `spoofed client IPs must not each get a bucket (+${(after ?? 0) - (before ?? 0)})`);
 });
 
 Deno.test('unknown phone and wrong PIN give the same 401 body', async () => {

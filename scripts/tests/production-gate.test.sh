@@ -3,6 +3,10 @@
 set -uo pipefail
 HOOK="$(cd "$(dirname "$0")/../.." && pwd)/.claude/hooks/production-gate.sh"
 fail=0
+run_raw() { # $1 expected exit, $2 raw stdin
+  printf '%s' "$2" | bash "$HOOK" >/dev/null 2>&1; local got=$?
+  if [ "$got" != "$1" ]; then echo "FAIL (want $1 got $got): raw $2"; fail=1; else echo "ok   (exit $got): raw input"; fi
+}
 run() { # $1 expected exit, $2 command
   local json; json=$(python3 -c 'import json,sys;print(json.dumps({"tool_name":"Bash","tool_input":{"command":sys.argv[1]}}))' "$2")
   echo "$json" | bash "$HOOK" >/dev/null 2>&1; local got=$?
@@ -20,7 +24,19 @@ run 2 "git push -u origin HEAD:main"
 run 2 "git push --force origin main"
 run 2 "supabase db push --remote=rryzbijeosprdxpscxsx -p x"
 run 2 "WP_LINKED_REF=rryzbijeosprdxpscxsx supabase db push --remote -p x"
+run 2 "supabase db push --db-url postgres://postgres:x@db.rryzbijeosprdxpscxsx.supabase.co:5432/postgres"
+run 2 "supabase functions deploy pin-login --project-ref rryzbijeosprdxpscxsx"
+run 2 "supabase functions deploy pin-login --remote=rryzbijeosprdxpscxsx --yes"
+run 2 "supabase secrets set FOO=bar --project-ref rryzbijeosprdxpscxsx"
+run 2 "npx vercel deploy --prebuilt --target=production"
+run 2 "vercel promote https://x.vercel.app"
+run 2 "git push origin +main"
+run 2 "gh pr merge 1 --squash"
+run_raw 2 "not json at all"
 # allowed
+run 0 "supabase db push --db-url postgresql://postgres:postgres@127.0.0.1:54322/postgres"
+run 0 "supabase functions deploy pin-login --remote=ywubiirafqprhipoihak --yes"
+run 0 "supabase secrets set FOO=bar --project-ref ywubiirafqprhipoihak"
 run 0 "supabase db push --remote=ywubiirafqprhipoihak -p x"
 run 0 "WP_LINKED_REF=ywubiirafqprhipoihak supabase db push --remote -p x"
 run 0 "git push -u origin feat/01-walking-skeleton"
