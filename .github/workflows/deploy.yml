@@ -67,6 +67,10 @@ jobs:
           SENTRY_ORG: ${{ vars.SENTRY_ORG }}
           WEB_ALIAS: ${{ vars.WEB_ALIAS }}
         run: |
+          # Make sure the Vercel project builds apps/web with access to packages/ (idempotent).
+          curl -fsS -X PATCH "https://api.vercel.com/v9/projects/$VERCEL_PROJECT_ID?teamId=$VERCEL_ORG_ID" \
+            -H "Authorization: Bearer $VERCEL_TOKEN" -H 'content-type: application/json' \
+            -d '{"rootDirectory":"apps/web","framework":"nextjs","sourceFilesOutsideRootDirectory":true}' > /dev/null
           VENV=$([ "$TARGET" = prod ] && echo production || echo preview)
           PROD_FLAG=$([ "$TARGET" = prod ] && echo "--prod" || echo "")
           npx --yes vercel@latest pull --yes --environment=$VENV --token "$VERCEL_TOKEN"
