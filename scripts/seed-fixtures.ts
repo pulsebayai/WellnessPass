@@ -29,7 +29,7 @@ const FIXTURES = [
 ] as const;
 
 const admin = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
-const pinHash = bcrypt.hashSync(pin, 10);
+const pinHash = bcrypt.hashSync(pin, 8); // BCRYPT_COST in supabase/functions/_shared/pin.ts (D-26)
 
 for (const f of FIXTURES) {
   const existing = await admin.from('profiles').select('id').eq('phone_e164', f.phone).maybeSingle();

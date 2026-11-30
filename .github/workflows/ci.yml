@@ -138,7 +138,7 @@ jobs:
             [ "$code" = "400" ] && break; sleep 2
           done
           echo "pin-login readiness: $code"
-      - run: mkdir -p test-results && deno test --allow-all --reporter=junit --junit-path=test-results/junit-functions.xml supabase/tests/functions
+      - run: mkdir -p test-results && deno test --allow-all --reporter=junit --junit-path=test-results/junit-functions.xml supabase/functions/_shared supabase/tests/functions
       - if: failure()
         run: tail -100 /tmp/functions.log
       - if: always()
