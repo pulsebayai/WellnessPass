@@ -1,0 +1,81 @@
+name: android-e2e
+on:
+  pull_request:
+    types: [labeled, synchronize, opened, reopened]
+  workflow_dispatch:
+  workflow_call:
+concurrency:
+  group: android-e2e-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  maestro:
+    name: Android e2e (Maestro, emulator, ephemeral stack)
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'mobile-e2e')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      FIXTURE_PIN: '482915'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: supabase/setup-cli@v1
+        with: { version: 3.4.0 }
+      - name: Start local Supabase (retries once if runner ports collide)
+        run: supabase start -x studio,imgproxy,vector,logflare,supavisor,postgres-meta,storage-api,realtime || { supabase stop --no-backup || true; sleep 10; supabase start -x studio,imgproxy,vector,logflare,supavisor,postgres-meta,storage-api,realtime; }
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: pnpm }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+      - run: pnpm install --frozen-lockfile
+      - name: Export local keys
+        run: |
+          supabase status -o env > /tmp/st.env
+          set -a; . /tmp/st.env; set +a
+          {
+            echo "SUPABASE_URL=${API_URL}"
+            echo "SUPABASE_SERVICE_ROLE_KEY=${SERVICE_ROLE_KEY:-$SECRET_KEY}"
+            echo "EXPO_PUBLIC_SUPABASE_ANON_KEY=${ANON_KEY:-$PUBLISHABLE_KEY}"
+          } >> "$GITHUB_ENV"
+      - name: Serve functions
+        run: |
+          nohup supabase functions serve --env-file supabase/functions/ci.env > /tmp/functions.log 2>&1 &
+          sleep 15
+      - run: node scripts/seed-fixtures.ts
+      - name: Build release APK (E2E variant)
+        working-directory: apps/mobile
+        env:
+          WP_E2E: '1'
+          EXPO_PUBLIC_SUPABASE_URL: http://10.0.2.2:54321
+          NODE_ENV: production
+          SENTRY_DISABLE_AUTO_UPLOAD: 'true'
+        run: |
+          npx expo prebuild -p android --no-install --clean
+          cd android && ./gradlew assembleRelease --no-daemon -q
+      - name: Install Maestro
+        run: |
+          curl -fsSL "https://get.maestro.mobile.dev" | bash
+          echo "$HOME/.maestro/bin" >> "$GITHUB_PATH"
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Run Maestro on emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          disable-animations: true
+          script: |
+            adb install -r apps/mobile/android/app/build/outputs/apk/release/app-release.apk
+            mkdir -p test-results
+            maestro test apps/mobile/.maestro -e FIXTURE_PIN=$FIXTURE_PIN --format junit --output test-results/junit-android-e2e.xml
+      - if: failure()
+        run: tail -80 /tmp/functions.log
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: results-android-e2e, path: test-results/, retention-days: 30 }

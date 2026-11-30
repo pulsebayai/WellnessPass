@@ -1,0 +1,15 @@
+@import 'tailwindcss';
+
+@theme {
+  --color-cream: #f6f6ef;
+  --color-paper: #fffefa;
+  --color-ink: #173b32;
+  --color-green: #245c48;
+  --color-lime: #c8df85;
+  --color-mint: #dcebe1;
+  --color-muted: #5c6e65;
+  --color-line: #e3e8de;
+  --color-danger: #9b2c1f;
+}
+
+body { background: var(--color-cream); color: var(--color-ink); }

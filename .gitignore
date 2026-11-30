@@ -1,6 +1,7 @@
 .DS_Store
 node_modules/
 .env*
+!supabase/functions/ci.env
 !.env.example
 .expo/
 dist/
@@ -10,3 +11,7 @@ test-results/
 playwright-report/
 *.apk
 *.aab
+test-results/
+.next/
+next-env.d.ts
+*.tsbuildinfo

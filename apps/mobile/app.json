@@ -1,0 +1,50 @@
+{
+  "expo": {
+    "name": "Wellness Pass",
+    "slug": "wellnesspass",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#E6F4FE",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false,
+      "package": "com.pulsebay.wellnesspass",
+      "softwareKeyboardLayoutMode": "pan"
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "scheme": "wellnesspass",
+    "plugins": [
+      "expo-router",
+      "expo-secure-store",
+      "@sentry/react-native/expo",
+      "expo-updates"
+    ],
+    "experiments": {
+      "typedRoutes": true
+    },
+    "platforms": [
+      "android"
+    ],
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "extra": {
+      "eas": {
+        "projectId": "96d102d1-9494-4f8c-a643-10fa4931f381"
+      }
+    },
+    "updates": {
+      "url": "https://u.expo.dev/96d102d1-9494-4f8c-a643-10fa4931f381",
+      "fallbackToCacheTimeout": 0
+    },
+    "owner": "wellnesspass"
+  }
+}

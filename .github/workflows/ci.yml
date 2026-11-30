@@ -1,0 +1,210 @@
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+env:
+  RETENTION_DAYS: 30
+jobs:
+  changes:
+    name: what changed
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          predicate-quantifier: every
+          filters: |
+            code:
+              - '**'
+              - '!sdlc/**'
+              - '!**/*.md'
+      - run: echo "code changed = ${{ steps.filter.outputs.code }}" >> "$GITHUB_STEP_SUMMARY"
+
+  lint:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+
+  typecheck:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+
+  unit:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: mkdir -p test-results && pnpm test
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: results-unit, path: test-results/, retention-days: '${{ env.RETENTION_DAYS }}' }
+
+  build:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: http://127.0.0.1:54321
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: build-placeholder
+
+  db:
+    name: db (pgTAP, ephemeral)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: supabase/setup-cli@v1
+        with: { version: 3.4.0 }
+      - name: Start local Supabase (retries once if runner ports collide)
+        run: supabase start -x studio,imgproxy,vector,logflare,supavisor,postgres-meta,storage-api,realtime,edge-runtime || { supabase stop --no-backup || true; sleep 10; supabase start -x studio,imgproxy,vector,logflare,supavisor,postgres-meta,storage-api,realtime,edge-runtime; }
+      - run: mkdir -p test-results && supabase test db 2>&1 | tee test-results/db.tap; test ${PIPESTATUS[0]} -eq 0
+      - if: always()
+        name: TAP to JUnit
+        run: npx --yes tap-junit@5 -i test-results/db.tap -o test-results -n junit-db.xml || true
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: results-db, path: test-results/, retention-days: '${{ env.RETENTION_DAYS }}' }
+
+  functions:
+    name: functions (pin-login, ephemeral)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: supabase/setup-cli@v1
+        with: { version: 3.4.0 }
+      - uses: denoland/setup-deno@v2
+        with: { deno-version: v2.x }
+      # start the stack before pnpm install so its ports are not taken by ephemeral sockets
+      - name: Start local Supabase (retries once if runner ports collide)
+        run: supabase start -x studio,imgproxy,vector,logflare,supavisor,postgres-meta,storage-api,realtime || { supabase stop --no-backup || true; sleep 10; supabase start -x studio,imgproxy,vector,logflare,supavisor,postgres-meta,storage-api,realtime; }
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - name: Export local keys
+        run: |
+          supabase status -o env > /tmp/st.env
+          set -a; . /tmp/st.env; set +a
+          echo "SUPABASE_URL=${API_URL}" >> "$GITHUB_ENV"
+          echo "SUPABASE_ANON_KEY=${ANON_KEY:-$PUBLISHABLE_KEY}" >> "$GITHUB_ENV"
+          echo "SUPABASE_SERVICE_ROLE_KEY=${SERVICE_ROLE_KEY:-$SECRET_KEY}" >> "$GITHUB_ENV"
+          echo "MAILPIT_URL=${MAILPIT_URL:-${INBUCKET_URL:-http://127.0.0.1:54324}}" >> "$GITHUB_ENV"
+      - name: Serve functions
+        run: |
+          nohup supabase functions serve --env-file supabase/functions/ci.env > /tmp/functions.log 2>&1 &
+          for i in $(seq 1 60); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$SUPABASE_URL/functions/v1/pin-login" -H "apikey: $SUPABASE_ANON_KEY" -H 'content-type: application/json' -d '{}') || true
+            [ "$code" = "400" ] && break; sleep 2
+          done
+          echo "pin-login readiness: $code"
+      - run: mkdir -p test-results && deno test --allow-all --reporter=junit --junit-path=test-results/junit-functions.xml supabase/tests/functions
+      - if: failure()
+        run: tail -100 /tmp/functions.log
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: results-functions, path: test-results/, retention-days: '${{ env.RETENTION_DAYS }}' }
+
+  web-e2e:
+    name: web e2e (Playwright, ephemeral)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: supabase/setup-cli@v1
+        with: { version: 3.4.0 }
+      # start the stack before pnpm install so its ports are not taken by ephemeral sockets
+      - name: Start local Supabase (retries once if runner ports collide)
+        run: supabase start -x studio,imgproxy,vector,logflare,supavisor,postgres-meta,storage-api,realtime || { supabase stop --no-backup || true; sleep 10; supabase start -x studio,imgproxy,vector,logflare,supavisor,postgres-meta,storage-api,realtime; }
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - name: Export local keys
+        run: |
+          supabase status -o env > /tmp/st.env
+          set -a; . /tmp/st.env; set +a
+          {
+            echo "SUPABASE_URL=${API_URL}"
+            echo "SUPABASE_ANON_KEY=${ANON_KEY:-$PUBLISHABLE_KEY}"
+            echo "SUPABASE_SERVICE_ROLE_KEY=${SERVICE_ROLE_KEY:-$SECRET_KEY}"
+            echo "NEXT_PUBLIC_SUPABASE_URL=${API_URL}"
+            echo "NEXT_PUBLIC_SUPABASE_ANON_KEY=${ANON_KEY:-$PUBLISHABLE_KEY}"
+          } >> "$GITHUB_ENV"
+      - name: Serve functions
+        run: |
+          nohup supabase functions serve --env-file supabase/functions/ci.env > /tmp/functions.log 2>&1 &
+          for i in $(seq 1 60); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$SUPABASE_URL/functions/v1/pin-login" -H "apikey: $SUPABASE_ANON_KEY" -H 'content-type: application/json' -d '{}') || true
+            [ "$code" = "400" ] && break; sleep 2
+          done
+      - run: FIXTURE_PIN=482915 node scripts/seed-fixtures.ts
+      - run: pnpm --filter @wp/web build
+      - run: pnpm --filter @wp/web exec playwright install --with-deps chromium
+      - run: mkdir -p test-results && pnpm test:e2e
+      - if: failure()
+        run: tail -100 /tmp/functions.log
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: results-web-e2e, path: test-results/, retention-days: '${{ env.RETENTION_DAYS }}' }
+
+  summary:
+    name: evidence summary
+    needs: [changes, lint, typecheck, unit, build, db, functions, web-e2e]
+    if: always() && needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/download-artifact@v4
+        with: { path: all-results, pattern: results-* }
+      - name: Write summary
+        env:
+          WP_ENV: ci
+          WP_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: node scripts/regression-summary.ts all-results | tee summary.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with: { name: ci-evidence, path: summary.md, retention-days: '${{ env.RETENTION_DAYS }}' }
+      - name: Fail if any required job failed
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1

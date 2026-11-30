@@ -1,0 +1,24 @@
+# AC-5: session survives an app restart; sign out returns to sign-in
+appId: com.pulsebay.wellnesspass
+name: Session restore and sign out
+---
+- launchApp:
+    clearState: true
+- tapOn: { id: "phone-input" }
+- inputText: "9000000001"
+- tapOn: { id: "pin-input" }
+- inputText: ${FIXTURE_PIN}
+- hideKeyboard
+- tapOn: { id: "signin-button" }
+- extendedWaitUntil:
+    visible: "Hello, E2E Member"
+    timeout: 20000
+- stopApp
+- launchApp
+- extendedWaitUntil:
+    visible: "Hello, E2E Member"
+    timeout: 20000
+- tapOn: { id: "signout-button" }
+- extendedWaitUntil:
+    visible: { id: "signin-button" }
+    timeout: 10000

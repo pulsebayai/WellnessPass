@@ -1,0 +1,15 @@
+# AC-2: fixture staff signs in and sees the staff shell
+appId: com.pulsebay.wellnesspass
+name: Staff signs in
+---
+- launchApp:
+    clearState: true
+- tapOn: { id: "phone-input" }
+- inputText: "9000000002"
+- tapOn: { id: "pin-input" }
+- inputText: ${FIXTURE_PIN}
+- hideKeyboard
+- tapOn: { id: "signin-button" }
+- extendedWaitUntil:
+    visible: "No center assigned"
+    timeout: 20000

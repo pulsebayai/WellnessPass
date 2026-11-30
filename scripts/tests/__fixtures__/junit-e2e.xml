@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites tests="4" failures="0" skipped="0" errors="1" time="9.1">
+  <testsuite name="login.spec.ts" tests="4" failures="0" errors="1" skipped="0" time="9.1"></testsuite>
+</testsuites>
