@@ -43,7 +43,7 @@ jobs:
       - name: Database migrations + Edge Functions
         run: |
           supabase link --project-ref "$PROJECT_REF"
-          supabase db push --remote -p "$SUPABASE_DB_PASSWORD"
+          supabase db push --remote --yes -p "$SUPABASE_DB_PASSWORD"
           supabase functions deploy pin-login --project-ref "$PROJECT_REF" --no-verify-jwt
 
       - name: Seed fixtures (non-prod only)
