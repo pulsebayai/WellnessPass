@@ -16,9 +16,18 @@ Member (global identity) 1─* CenterMembership *─1 Center · Subscription (pe
 - **R1 sign-in: phone + PIN, no SMS (D-02, D-10).** The center admin creates the member after checking the phone in person; activation code + PIN set-up arrive in 03. Auth users have **no password** (synthetic email `u-<uuid>@users.wellnesspass.invalid`); Edge Function `pin-login` checks the PIN (bcrypt in service-only `auth_pins`) and mints the session server-side via a magic-link token hash that is never emailed. Staff and admins (web console too) use the same phone + PIN.
 - Lockout: 5 failed attempts → 15 min, counted atomically in `public.pin_attempt()` under a row lock. Per-IP limit 60/min (secondary): right-most X-Forwarded-For entry, or the browser IP forwarded by the web console with `PIN_LOGIN_FORWARD_SECRET`. Accepted pilot risks: lockout reveals that a phone has an account; anyone can trigger a 15-min lockout for a known phone.
 - Sign-outs use `scope: 'local'` (never revoke a user's other devices). Web role is checked before any session cookie is written; cookies are httpOnly, SameSite=Lax, Secure. OTP (SMS/WhatsApp) is a later roadmap item; the identity model (phone as key) does not change.
-- Roles: `member`, `staff` (center), `center_admin` (center), `platform_admin`. Every row carries `center_id`; RLS restricts staff and admins to their assigned centers. Platform-admin actions are audited.
+- Roles (D-16, built in 02): `member`, `staff` (center), `center_admin` (center), `platform_admin`. No separate "center owner" role in R1. Every row carries `center_id`; RLS restricts staff and admins to their assigned centers. Platform-admin actions are audited.
+
+  | Can do | Member | Staff | Center admin | Platform admin |
+  |---|---|---|---|---|
+  | Own profile, balance, visits | ✓ | — | — | — |
+  | Queue actions at their center | — | ✓ | ✓ | — |
+  | Members, credits, refunds at their center | — | refunds only | ✓ | — |
+  | Overrides | — | — | ✓ (with reason) | ✓ (with reason, audited) |
+  | Create centers, assign center admins | — | — | — | ✓ |
 
 ## Cross-cutting rules
+- **Membership validity (D-17):** credits never expire by date; a membership is inactive only when a center admin pauses it manually (with reason, audited) or it has 0 credits for ordering purposes.
 - **Credits:** tea = 0, shake = 1. **Exactly 1 credit is debited when the combined tea + shake order is accepted** (D-03). Cancel or no-show → **no automatic refund**; only staff (or admin) can post a compensating `refund` entry, with a mandatory reason, audited. Unrefunded no-shows stay debited. Balance = SUM(ledger) per member + center, and the DB rejects a debit that would take it below 0 (row lock). Tea-only orders are rejected by a DB constraint.
 - **Order states:** tea `queued → preparing → served → completed`. Completed is set by the member ("Done with tea") or by staff. Shake: `locked → queued → preparing → served`. The shake unlocks only when tea is completed. Visit completes when the shake is served.
 - Every mutation goes through a server function with an idempotency key; one active visit per member per center.
@@ -72,3 +81,6 @@ All seven roles on Opus 5.5 (`.claude/agents/`); builder never edits test paths,
 | 2026-11-30 | D-13 Per-IP pin-login limit 60/min with trusted IP (right-most XFF or secret-forwarded browser IP) | Shared center Wi-Fi and Vercel egress; per-phone lockout is primary | 01 |
 | 2026-11-30 | D-14 Client roles never hold TRUNCATE/TRIGGER/REFERENCES; service_role granted explicitly | Hosted default privileges differ from local (found by drift check) | 01 |
 | 2026-11-30 | D-15 Pilot risk acceptance: account-existence via lockout, nuisance lockouts, small timing gap, inline locked UX | Owner accepted for pilot | 01 |
+| 2026-11-30 | D-16 Roles and permissions matrix (member / staff / center_admin / platform_admin; no center owner role in R1) | Owner accepted default proposal; closes PRD §12 roles item | 02 |
+| 2026-11-30 | D-17 Credits never expire; admins can pause a membership manually | Owner decision; closes PRD §12 expiry/pause item | 03 |
+| 2026-11-30 | D-18 Build order: 02 → 03 → 04 sequential; Batch A 05∥06; Batch B 07∥08; max 2 parallel | Schema dependency chain; owner review capacity ~8 h/day | — |
