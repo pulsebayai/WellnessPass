@@ -25,13 +25,17 @@ describe('SignInScreen', () => {
     const submit = jest.fn(() => new Promise<SignInResult>((r) => (resolve = r)));
     await render(<SignInScreen online submit={submit} />);
     await fill();
-    await fireEvent.press(button());
-    await fireEvent.press(button());
+    // fireEvent resolves with the handler's promise, which stays pending until we resolve it.
+    const first = fireEvent.press(button());
+    await new Promise((r) => setTimeout(r, 0));
+    await fireEvent.press(button()); // disabled while submitting → handler not called
     expect(submit).toHaveBeenCalledTimes(1);
     expect(submit).toHaveBeenCalledWith('+919000000001', '482915');
     expect(screen.getByText('Signing in…')).toBeOnTheScreen();
     expect(screen.getByLabelText('PIN')).toBeDisabled();
     resolve({ ok: true });
+    await first;
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Sign in' })).toBeOnTheScreen());
   });
 
   it('shows the generic invalid message as an alert and clears the PIN', async () => {
