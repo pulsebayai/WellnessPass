@@ -166,13 +166,25 @@ async function rawPinLogin(extraHeaders: Record<string, string>) {
   return res.status;
 }
 
+// Same call, but keeps the status and the first 120 chars of the body (whitespace collapsed) for diagnostics, so a
+// platform-edge rejection (non-function response) is visible in assertion messages.
+async function rawPinLoginDetail(extraHeaders: Record<string, string>) {
+  const res = await fetch(`${URL_}/functions/v1/pin-login`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', apikey: ANON, authorization: `Bearer ${ANON}`, ...extraHeaders },
+    body: JSON.stringify({ phone: '9000000001', pin: '12' }),
+  });
+  const text = (await res.text().catch((e) => `<body read failed: ${e}>`)).replace(/\s+/g, ' ').trim();
+  return { status: res.status, body: maskKey(text.slice(0, 120)) };
+}
+
 Deno.test('one client maps to one rate-limit bucket whatever IP headers it sends', async () => {
   const since = Date.now();
   const before = await pinLoginBuckets(since);
-  const statuses: number[] = [];
+  const responses: { status: number; body: string }[] = [];
   // Spoofed values use the RFC 5737 documentation ranges; no forward secret is sent.
   for (let i = 0; i < 6; i++) {
-    statuses.push(await rawPinLogin({
+    responses.push(await rawPinLoginDetail({
       'x-forwarded-for': `198.51.100.${10 + i}`,
       'cf-connecting-ip': `203.0.113.${20 + i}`,
       'x-real-ip': `192.0.2.${30 + i}`,
@@ -180,12 +192,19 @@ Deno.test('one client maps to one rate-limit bucket whatever IP headers it sends
     }));
   }
   const touched = touchedKeys(before, await pinLoginBuckets(since));
+  const seen = JSON.stringify(responses.map((r) => [r.status, r.body]));
+  // Bucket count is asserted first (the security property); responses are reported in both messages.
   assertEquals(
     touched.length,
     1,
-    `6 calls from one client must create or increment exactly 1 pin-login bucket; touched: ${JSON.stringify(touched.map(maskKey))}`,
+    `6 calls from one client must create or increment exactly 1 pin-login bucket; touched: ${
+      JSON.stringify(touched.map(maskKey))
+    }; responses [status, body≤120]: ${seen}`,
   );
-  assert(statuses.every((s) => s === 400), `expected 400 invalid_request for every call (got ${statuses})`);
+  assert(
+    responses.every((r) => r.status === 400),
+    `expected 400 invalid_request for every call; responses [status, body≤120]: ${seen}`,
+  );
 });
 
 // Hosted only: the local stack sees no public client IP. MAILPIT_URL is set only for the local stack, so local
