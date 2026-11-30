@@ -115,3 +115,8 @@ Full suite green; nothing outside "Files that change".
 - State: done
 - Assumptions / open issues: [Certain] steps 1–11 need no secrets · [Likely] PR CI fits 10 min with parallel jobs · [Uncertain] magic-link minting works on hosted dev exactly as on the local stack (re-checked in step 12)
 - Next: owner — approve plan; then tester — step 2 tests (step 1 is config only)
+
+### 2026-11-30 (review fixes)
+- Done: independent review (sdlc-reviewer) → fixes for B1–B6, B9, B10, S1–S10, C2, C3, C11, C12. Android e2e 4/4 on emulator (run 46396664402). Dev regression green incl. concurrent-lockout and spoofed-XFF tests on hosted, migration history + live-schema diff (run 46404791684). Drift check surfaced hosted default privileges granting TRUNCATE/TRIGGER/REFERENCES to client roles → migration 0004 + pgTAP 0004.
+- Blocked / failing: PR CI `db` job — existing test `0001_rls.test.sql` line 42 expects anon to read 0 rows; after 0003 revokes anon SELECT it gets "permission denied". Changing an existing test needs owner approval (core rule 12); auto-mode correctly refused the edit.
+- Next step: owner decides on the test change; Expo project ID → APK (AC-16); Sentry check (AC-15); PIN_LOGIN_FORWARD_SECRET; record schema/architecture lock = 01 on main; step 15 + merge.
