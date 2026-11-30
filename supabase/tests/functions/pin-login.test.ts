@@ -1,8 +1,8 @@
 // AC-1..AC-4 (server side) + D-10 spike: run against the local stack (`supabase start` + functions serve).
 // Env: SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY, MAILPIT_URL (default http://127.0.0.1:54324)
 import { assert, assertEquals } from 'jsr:@std/assert@1';
-import { createClient } from 'npm:@supabase/supabase-js@2';
-import bcrypt from 'npm:bcryptjs@3';
+import { createClient } from 'npm:@supabase/supabase-js@2.119.2';
+import bcrypt from 'npm:bcryptjs@3.0.3';
 
 const URL_ = Deno.env.get('SUPABASE_URL')!;
 const ANON = Deno.env.get('SUPABASE_ANON_KEY')!;

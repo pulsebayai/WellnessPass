@@ -1,6 +1,6 @@
 // Step 7: seeding is idempotent and resets lock state. Runs in the functions job (local stack).
 import { assertEquals } from 'jsr:@std/assert@1';
-import { createClient } from 'npm:@supabase/supabase-js@2';
+import { createClient } from 'npm:@supabase/supabase-js@2.119.2';
 
 const admin = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, { auth: { persistSession: false } });
 const FIXTURES = ['+919000000001', '+919000000002', '+919000000003'];
