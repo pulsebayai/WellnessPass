@@ -10,7 +10,7 @@ export function HomeScreen({ profile, onSignOut }: Props) {
     <View style={s.screen}>
       <View style={s.header}>
         <Text style={s.brand}>WELLNESS PASS</Text>
-        <Pressable accessibilityRole="button" accessibilityLabel="Sign out" onPress={onSignOut} style={s.signOut}>
+        <Pressable testID="signout-button" accessibilityRole="button" accessibilityLabel="Sign out" onPress={onSignOut} style={s.signOut}>
           <Text style={s.signOutText}>Sign out</Text>
         </Pressable>
       </View>

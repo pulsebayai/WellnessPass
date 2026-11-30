@@ -52,16 +52,16 @@ export function SignInScreen({ online, submit }: Props) {
       <Text style={s.label}>Phone number</Text>
       <View style={s.phoneRow}>
         <Text style={s.prefix} importantForAccessibility="no">+91</Text>
-        <TextInput accessibilityLabel="Phone number" style={s.phoneInput} keyboardType="phone-pad" maxLength={14}
+        <TextInput testID="phone-input" accessibilityLabel="Phone number" style={s.phoneInput} keyboardType="phone-pad" maxLength={14}
           value={phone} onChangeText={setPhone} editable={!busy} aria-disabled={busy} />
       </View>
       <Text style={s.label}>PIN</Text>
-      <TextInput accessibilityLabel="PIN" style={s.input} keyboardType="number-pad" secureTextEntry maxLength={6}
+      <TextInput testID="pin-input" accessibilityLabel="PIN" style={s.input} keyboardType="number-pad" secureTextEntry maxLength={6}
         value={pin} onChangeText={(t) => setPin(t.replace(/\D/g, '').slice(0, 6))} editable={!busy} aria-disabled={busy} />
       {error && (
         <Text style={s.error} accessibilityRole="alert" accessibilityLiveRegion="polite">{error}</Text>
       )}
-      <Pressable accessibilityRole="button" accessibilityLabel={busy ? 'Signing in…' : 'Sign in'}
+      <Pressable testID="signin-button" accessibilityRole="button" accessibilityLabel={busy ? 'Signing in…' : 'Sign in'}
         accessibilityState={{ disabled: !ready, busy }} disabled={!ready} onPress={onPress}
         style={[s.button, !ready && s.buttonDisabled]}>
         {busy && <ActivityIndicator color={colors.paper} />}
