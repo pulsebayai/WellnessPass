@@ -5,7 +5,11 @@ import { LoadingScreen } from '../components/LoadingScreen';
 import { SignInScreen } from '../components/SignInScreen';
 import { signInWithPin, signOutLocal } from '../lib/auth';
 import { supabase, type Profile } from '../lib/supabase';
+import { Sentry } from '../lib/sentry';
 import { useOnline } from '../lib/useOnline';
+
+const DEBUG_ENV = ['dev', 'staging'].includes(process.env.EXPO_PUBLIC_WP_ENV ?? '');
+const sendTestError = () => Sentry.captureException(new Error('Wellness Pass Sentry test error (mobile)'));
 
 export default function Index() {
   const online = useOnline();
@@ -35,5 +39,5 @@ export default function Index() {
   if (!profile) {
     return <LoadingScreen online={online} state={profileError ? 'error' : 'loading'} onRetry={loadProfile} onSignOut={signOutLocal} />;
   }
-  return <HomeScreen profile={profile} onSignOut={signOutLocal} />;
+  return <HomeScreen profile={profile} onSignOut={signOutLocal} onTestError={DEBUG_ENV ? sendTestError : undefined} />;
 }
