@@ -3,8 +3,7 @@ name: deploy
 # GitHub "prod" environment (required reviewer = owner) and the local production-gate hook.
 on:
   push:
-    # TEMPORARY until 01 merges: feature-branch commits whose message contains [deploy-dev] deploy to dev
-    branches: [main, 'feat/01-walking-skeleton']
+    branches: [main]
   workflow_dispatch:
     inputs:
       target:
@@ -24,7 +23,7 @@ permissions:
 jobs:
   deploy:
     # prod only ever deploys main (review S6)
-    if: (inputs.target != 'prod' || github.ref == 'refs/heads/main') && (github.event_name != 'push' || github.ref == 'refs/heads/main' || contains(github.event.head_commit.message, '[deploy-dev]'))
+    if: inputs.target != 'prod' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: ${{ inputs.target || 'dev' }}
     env:
@@ -111,8 +110,7 @@ jobs:
           EXPO_PUBLIC_WP_ENV=$TARGET npx --yes eas-cli@27.11.0 update --channel "$CH" --message "${{ github.sha }}" --non-interactive
 
       - name: Installable APK (EAS Build)
-        # TEMPORARY until 01 merges: '[apk-dev]' in a branch commit message also builds an APK
-        if: (inputs.mobile || contains(github.event.head_commit.message, '[apk-dev]')) && vars.EAS_PROJECT_READY == 'true'
+        if: inputs.mobile && vars.EAS_PROJECT_READY == 'true'
         working-directory: apps/mobile
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
