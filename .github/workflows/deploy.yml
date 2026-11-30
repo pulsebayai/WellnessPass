@@ -77,10 +77,11 @@ jobs:
           PROD_FLAG=$([ "$TARGET" = prod ] && echo "--prod" || echo "")
           npx --yes vercel@latest pull --yes --environment=$VENV --token "$VERCEL_TOKEN"
           npx --yes vercel@latest build $PROD_FLAG --token "$VERCEL_TOKEN"
-          url=$(npx --yes vercel@latest deploy --prebuilt $PROD_FLAG --token "$VERCEL_TOKEN")
+          npx --yes vercel@latest deploy --prebuilt $PROD_FLAG --token "$VERCEL_TOKEN" | tee /tmp/vercel.txt
+          url=$(grep -Eo 'https://[a-z0-9.-]+\.vercel\.app' /tmp/vercel.txt | head -1)
           echo "Deployed $url" >> "$GITHUB_STEP_SUMMARY"
           if [ -n "$WEB_ALIAS" ] && [ "$TARGET" != prod ]; then
-            npx --yes vercel@latest alias set "$url" "$WEB_ALIAS" --token "$VERCEL_TOKEN"
+            npx --yes vercel@latest alias set "$url" "$WEB_ALIAS" --token "$VERCEL_TOKEN" --scope "$VERCEL_ORG_ID"
             echo "Alias https://$WEB_ALIAS" >> "$GITHUB_STEP_SUMMARY"
           fi
 
