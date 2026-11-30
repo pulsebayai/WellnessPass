@@ -96,8 +96,9 @@ Deno.test('a concurrent burst of wrong PINs cannot exceed the attempt limit', as
   const u = await makeUser();
   const burst = await Promise.all(Array.from({ length: 20 }, () => login(u.local, '907316')));
   const invalid = burst.filter((r) => r.status === 401).length;
-  assert(invalid <= 5, `at most 5 attempts may be evaluated before the lock (got ${invalid})`);
-  assertEquals(burst.filter((r) => r.status !== 401 && r.status !== 423).length, 0, 'only 401/423 expected');
+  const statuses = JSON.stringify(burst.map((r) => [r.status, r.body?.code]));
+  assert(invalid <= 5, `at most 5 attempts may be evaluated before the lock (got ${invalid}); statuses ${statuses}`);
+  assertEquals(burst.filter((r) => r.status !== 401 && r.status !== 423).length, 0, `only 401/423 expected; statuses ${statuses}`);
   const after = await login(u.local, PIN);
   assertEquals(after.status, 423, 'correct PIN is rejected once locked');
 });
