@@ -6,6 +6,9 @@ const local = baseURL.startsWith('http://localhost');
 export default defineConfig({
   testDir: './e2e',
   outputDir: '../../test-results/playwright-output',
+  globalSetup: './e2e/global-setup.ts',
+  // Hosted runs include cold starts and India↔region latency; assertions get more headroom than locally.
+  expect: { timeout: local ? 5_000 : 15_000 },
   fullyParallel: false,
   workers: 1,
   retries: 0,
@@ -19,10 +22,8 @@ export default defineConfig({
     baseURL,
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
-    // Vercel deployment protection bypass for automated runs against hosted dev/staging.
-    extraHTTPHeaders: process.env.VERCEL_AUTOMATION_BYPASS_SECRET
-      ? { 'x-vercel-protection-bypass': process.env.VERCEL_AUTOMATION_BYPASS_SECRET, 'x-vercel-set-bypass-cookie': 'true' }
-      : undefined,
+    // Vercel protection bypass cookie for our origin only (see e2e/global-setup.ts).
+    storageState: '../../test-results/.auth/bypass.json',
   },
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
   webServer: local
