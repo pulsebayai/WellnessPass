@@ -4,8 +4,7 @@ import { createClient } from 'npm:@supabase/supabase-js@2';
 import bcrypt from 'npm:bcryptjs@3';
 import { normalizePhoneIN } from '../_shared/phone.ts';
 
-const MAX_ATTEMPTS = 5;
-const LOCK_MINUTES = 15;
+// Attempt limit (5) and lock length (15 min) live in public.pin_attempt().
 // Per-IP limit is a secondary control (per-phone lockout is primary). 60/min because center Wi-Fi and the
 // web console (calls come from Vercel) share IPs. See plan.md Deviations.
 const IP_LIMIT = Number(Deno.env.get('PIN_LOGIN_IP_LIMIT') ?? '60');
@@ -18,13 +17,32 @@ const anonKey = Deno.env.get('SUPABASE_ANON_KEY')!;
 const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
 const admin = createClient(url, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } });
 
+const FORWARD_SECRET = Deno.env.get('PIN_LOGIN_FORWARD_SECRET') ?? '';
+
+function safeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length || a.length === 0) return false;
+  let d = 0;
+  for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return d === 0;
+}
+
+// Client IP for rate limiting. The right-most X-Forwarded-For entry is added by the platform gateway;
+// anything to its left is client-controlled. The web console forwards the browser IP with a shared secret.
+function clientIp(req: Request): string {
+  const fwdSecret = req.headers.get('x-wp-forward-secret') ?? '';
+  const fwdIp = req.headers.get('x-wp-client-ip') ?? '';
+  if (FORWARD_SECRET && fwdIp && safeEqual(fwdSecret, FORWARD_SECRET)) return `web:${fwdIp}`;
+  const xff = (req.headers.get('x-forwarded-for') ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+  return xff.at(-1) ?? 'unknown';
+}
+
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
 Deno.serve(async (req) => {
   if (req.method !== 'POST') return json(405, { code: 'method_not_allowed' });
 
-  const ip = (req.headers.get('x-forwarded-for') ?? 'unknown').split(',')[0]!.trim();
+  const ip = clientIp(req);
   const rl = await admin.rpc('hit_rate_limit', { p_key: `pin-login:${ip}`, p_window_seconds: IP_WINDOW_SECONDS });
   if (rl.error) return json(500, { code: 'error' });
   if ((rl.data as number) > IP_LIMIT) return json(429, { code: 'rate_limited' });
@@ -52,26 +70,19 @@ Deno.serve(async (req) => {
     return json(401, { code: 'invalid' });
   }
 
-  const now = Date.now();
+  // Cheap pre-check so locked accounts skip bcrypt; the authoritative check is atomic in pin_attempt().
   const lockedUntil = pins.data.locked_until ? Date.parse(pins.data.locked_until) : null;
-  if (lockedUntil && lockedUntil > now) {
-    return json(423, { code: 'locked', retryAfterMin: Math.ceil((lockedUntil - now) / 60000) });
+  if (lockedUntil && lockedUntil > Date.now()) {
+    return json(423, { code: 'locked', retryAfterMin: Math.ceil((lockedUntil - Date.now()) / 60000) });
   }
 
   const userId = prof.data.id;
-  if (!bcrypt.compareSync(pin, pins.data.pin_hash)) {
-    const prior = lockedUntil && lockedUntil <= now ? 0 : pins.data.failed_attempts;
-    const failed = prior + 1;
-    const lock = failed >= MAX_ATTEMPTS ? new Date(now + LOCK_MINUTES * 60000).toISOString() : null;
-    await admin.from('auth_pins')
-      .update({ failed_attempts: failed, locked_until: lock, updated_at: new Date().toISOString() })
-      .eq('user_id', userId);
-    return json(401, { code: 'invalid' });
-  }
-
-  await admin.from('auth_pins')
-    .update({ failed_attempts: 0, locked_until: null, updated_at: new Date().toISOString() })
-    .eq('user_id', userId);
+  const ok = bcrypt.compareSync(pin, pins.data.pin_hash);
+  const attempt = await admin.rpc('pin_attempt', { p_user_id: userId, p_ok: ok }).single();
+  if (attempt.error || !attempt.data) return json(500, { code: 'error' });
+  const { result, retry_after_min } = attempt.data as { result: string; retry_after_min: number | null };
+  if (result === 'locked') return json(423, { code: 'locked', retryAfterMin: retry_after_min ?? 15 });
+  if (result !== 'ok') return json(401, { code: 'invalid' });
 
   const user = await admin.auth.admin.getUserById(userId);
   const email = user.data.user?.email;

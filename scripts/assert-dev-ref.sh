@@ -2,7 +2,8 @@
 # Exits 3 unless $1 (a Supabase URL or project ref) is local or an approved non-production ref.
 set -euo pipefail
 target="${1:-}"
-SAFE_REFS="${WP_NONPROD_REFS:-ywubiirafqprhipoihak}"
+# Hard-coded on purpose: never derived from the target (review S5). Add the staging ref when it exists.
+SAFE_REFS="ywubiirafqprhipoihak"
 case "$target" in
   http://127.0.0.1:*|http://localhost:*) exit 0 ;;
 esac

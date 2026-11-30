@@ -1,17 +1,17 @@
 import type { Session } from '@supabase/supabase-js';
-import { useEffect, useState } from 'react';
-import { ActivityIndicator, View } from 'react-native';
+import { useCallback, useEffect, useState } from 'react';
 import { HomeScreen } from '../components/HomeScreen';
+import { LoadingScreen } from '../components/LoadingScreen';
 import { SignInScreen } from '../components/SignInScreen';
-import { signInWithPin } from '../lib/auth';
+import { signInWithPin, signOutLocal } from '../lib/auth';
 import { supabase, type Profile } from '../lib/supabase';
-import { colors } from '../lib/theme';
 import { useOnline } from '../lib/useOnline';
 
 export default function Index() {
   const online = useOnline();
   const [session, setSession] = useState<Session | null | undefined>(undefined);
   const [profile, setProfile] = useState<Profile | null>(null);
+  const [profileError, setProfileError] = useState(false);
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => setSession(data.session));
@@ -19,18 +19,21 @@ export default function Index() {
     return () => data.subscription.unsubscribe();
   }, []);
 
-  useEffect(() => {
+  const loadProfile = useCallback(async () => {
     if (!session) { setProfile(null); return; }
-    supabase.from('profiles').select('display_name, app_role').maybeSingle().then(({ data }) => setProfile(data as Profile | null));
+    setProfileError(false);
+    const { data, error } = await supabase.from('profiles').select('display_name, app_role').maybeSingle();
+    if (error || !data) setProfileError(true);
+    else setProfile(data as Profile);
   }, [session]);
 
-  if (session === undefined || (session && !profile)) {
-    return (
-      <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.cream }}>
-        <ActivityIndicator accessibilityLabel="Loading" color={colors.green} />
-      </View>
-    );
+  // Load on sign-in, and retry automatically when the connection comes back.
+  useEffect(() => { void loadProfile(); }, [loadProfile, online]);
+
+  if (session === undefined) return <LoadingScreen online={online} state="loading" onRetry={loadProfile} onSignOut={signOutLocal} />;
+  if (!session) return <SignInScreen online={online} submit={signInWithPin} />;
+  if (!profile) {
+    return <LoadingScreen online={online} state={profileError ? 'error' : 'loading'} onRetry={loadProfile} onSignOut={signOutLocal} />;
   }
-  if (!session || !profile) return <SignInScreen online={online} submit={signInWithPin} />;
-  return <HomeScreen profile={profile} onSignOut={() => supabase.auth.signOut()} />;
+  return <HomeScreen profile={profile} onSignOut={signOutLocal} />;
 }

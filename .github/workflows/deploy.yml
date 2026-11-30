@@ -23,7 +23,8 @@ permissions:
   contents: read
 jobs:
   deploy:
-    if: github.event_name != 'push' || github.ref == 'refs/heads/main' || contains(github.event.head_commit.message, '[deploy-dev]')
+    # prod only ever deploys main (review S6)
+    if: (inputs.target != 'prod' || github.ref == 'refs/heads/main') && (github.event_name != 'push' || github.ref == 'refs/heads/main' || contains(github.event.head_commit.message, '[deploy-dev]'))
     runs-on: ubuntu-latest
     environment: ${{ inputs.target || 'dev' }}
     env:
@@ -31,6 +32,7 @@ jobs:
       SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
       SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
       PROJECT_REF: ${{ vars.SUPABASE_PROJECT_REF }}
+      PIN_LOGIN_FORWARD_SECRET: ${{ secrets.PIN_LOGIN_FORWARD_SECRET }}
     steps:
       - uses: actions/checkout@v4
       - uses: supabase/setup-cli@v1
@@ -45,6 +47,9 @@ jobs:
           supabase link --project-ref "$PROJECT_REF"
           supabase db push --remote --yes -p "$SUPABASE_DB_PASSWORD"
           supabase functions deploy pin-login --remote="$PROJECT_REF" --no-verify-jwt --yes
+          if [ -n "$PIN_LOGIN_FORWARD_SECRET" ]; then
+            supabase secrets set PIN_LOGIN_FORWARD_SECRET="$PIN_LOGIN_FORWARD_SECRET" --remote="$PROJECT_REF" --yes > /dev/null
+          fi
 
       - name: Seed fixtures (non-prod only)
         if: env.TARGET != 'prod'
@@ -52,7 +57,6 @@ jobs:
           SUPABASE_URL: ${{ vars.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           FIXTURE_PIN: ${{ secrets.FIXTURE_PIN }}
-          WP_NONPROD_REFS: ${{ vars.SUPABASE_PROJECT_REF }}
         run: node scripts/seed-fixtures.ts
 
       - name: Web (Vercel)
@@ -74,10 +78,16 @@ jobs:
             -H "Authorization: Bearer $VERCEL_TOKEN" -H 'content-type: application/json' \
             -d '{"rootDirectory":"apps/web","framework":"nextjs","sourceFilesOutsideRootDirectory":true}' > /dev/null
           VENV=$([ "$TARGET" = prod ] && echo production || echo preview)
+          # Server-only runtime secret for forwarding the browser IP to pin-login (review B3)
+          if [ -n "$PIN_LOGIN_FORWARD_SECRET" ]; then
+            curl -fsS -X POST "https://api.vercel.com/v10/projects/$VERCEL_PROJECT_ID/env?upsert=true&teamId=$VERCEL_ORG_ID" \
+              -H "Authorization: Bearer $VERCEL_TOKEN" -H 'content-type: application/json' \
+              -d "{\"key\":\"PIN_LOGIN_FORWARD_SECRET\",\"value\":\"$PIN_LOGIN_FORWARD_SECRET\",\"type\":\"encrypted\",\"target\":[\"$VENV\"]}" > /dev/null
+          fi
           PROD_FLAG=$([ "$TARGET" = prod ] && echo "--prod" || echo "")
-          npx --yes vercel@latest pull --yes --environment=$VENV --token "$VERCEL_TOKEN"
-          npx --yes vercel@latest build $PROD_FLAG --token "$VERCEL_TOKEN"
-          npx --yes vercel@latest deploy --prebuilt $PROD_FLAG --token "$VERCEL_TOKEN" | tee /tmp/vercel.txt
+          npx --yes vercel@68.0.0 pull --yes --environment=$VENV --token "$VERCEL_TOKEN"
+          npx --yes vercel@68.0.0 build $PROD_FLAG --token "$VERCEL_TOKEN"
+          npx --yes vercel@68.0.0 deploy --prebuilt $PROD_FLAG --token "$VERCEL_TOKEN" | tee /tmp/vercel.txt
           url=$(grep -Eo 'https://[a-z0-9.-]+\.vercel\.app' /tmp/vercel.txt | head -1)
           echo "Deployed $url" >> "$GITHUB_STEP_SUMMARY"
           if [ -n "$WEB_ALIAS" ] && [ "$TARGET" != prod ]; then
@@ -98,7 +108,7 @@ jobs:
           EXPO_PUBLIC_SENTRY_DSN: ${{ vars.SENTRY_DSN_MOBILE }}
         run: |
           CH=$([ "$TARGET" = prod ] && echo production || echo "$TARGET")
-          EXPO_PUBLIC_WP_ENV=$TARGET npx --yes eas-cli@latest update --channel "$CH" --message "${{ github.sha }}" --non-interactive
+          EXPO_PUBLIC_WP_ENV=$TARGET npx --yes eas-cli@27.11.0 update --channel "$CH" --message "${{ github.sha }}" --non-interactive
 
       - name: Installable APK (EAS Build)
         if: inputs.mobile && vars.EAS_PROJECT_READY == 'true'
@@ -109,7 +119,7 @@ jobs:
           PROFILE=$([ "$TARGET" = prod ] && echo production || echo "$TARGET")
           ENVNAME=$([ "$TARGET" = prod ] && echo production || ([ "$TARGET" = staging ] && echo preview || echo development))
           for kv in "EXPO_PUBLIC_SUPABASE_URL=${{ vars.SUPABASE_URL }}" "EXPO_PUBLIC_SUPABASE_ANON_KEY=${{ vars.SUPABASE_ANON_KEY }}" "EXPO_PUBLIC_SENTRY_DSN=${{ vars.SENTRY_DSN_MOBILE }}"; do
-            npx --yes eas-cli@latest env:create --environment "$ENVNAME" --name "${kv%%=*}" --value "${kv#*=}" --visibility plaintext --force --non-interactive
+            npx --yes eas-cli@27.11.0 env:create --environment "$ENVNAME" --name "${kv%%=*}" --value "${kv#*=}" --visibility plaintext --force --non-interactive
           done
-          npx --yes eas-cli@latest build -p android --profile "$PROFILE" --non-interactive --no-wait | tee /tmp/eas.txt
+          npx --yes eas-cli@27.11.0 build -p android --profile "$PROFILE" --non-interactive --no-wait | tee /tmp/eas.txt
           grep -Eo 'https://expo.dev/[^ ]+' /tmp/eas.txt | head -1 | sed 's/^/EAS build: /' >> "$GITHUB_STEP_SUMMARY"

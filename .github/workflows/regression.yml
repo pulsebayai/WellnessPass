@@ -55,7 +55,6 @@ jobs:
         env:
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           FIXTURE_PIN: ${{ secrets.FIXTURE_PIN }}
-          WP_NONPROD_REFS: ${{ vars.SUPABASE_PROJECT_REF }}
         run: node scripts/seed-fixtures.ts
       - uses: denoland/setup-deno@v2
         if: env.TARGET != 'prod'
@@ -83,17 +82,24 @@ jobs:
           supabase migration list --remote -p "$SUPABASE_DB_PASSWORD" | tee test-results/migrations.txt
           # a local-only row means the file exists but is not applied remotely (or vice versa)
           if awk -F'|' 'NR>2 && NF>=2 { l=$1; r=$2; gsub(/ /,"",l); gsub(/ /,"",r); if (l=="" || r=="") bad=1 } END { exit bad }' test-results/migrations.txt; then
-            echo "migrations in sync" | tee -a test-results/drift.txt
+            echo "migration history in sync" | tee -a test-results/drift.txt
           else
-            echo "MIGRATION DRIFT" | tee -a test-results/drift.txt; exit 1
+            echo "MIGRATION HISTORY DRIFT" | tee -a test-results/drift.txt; exit 1
+          fi
+          # Live schema vs migration files (catches manual DDL on the hosted project)
+          supabase db diff --linked --schema public -p "$SUPABASE_DB_PASSWORD" > test-results/schema-diff.sql 2> test-results/schema-diff.log || { cat test-results/schema-diff.log; exit 1; }
+          if grep -Eqv '^\s*(--.*)?$' test-results/schema-diff.sql; then
+            echo "SCHEMA DRIFT (see schema-diff.sql)" | tee -a test-results/drift.txt; exit 1
+          else
+            echo "live public schema matches migrations" | tee -a test-results/drift.txt
           fi
       - name: (b) Query timing on seeded volume
         if: always() && env.TARGET != 'prod'
         run: echo "N/A until 03-members-wallet adds the ledger (recorded per architecture.md)" | tee test-results/timing.txt
 
-      - name: Show Playwright failure context
+      - name: Show Playwright failure summary (error details only, no page snapshot)
         if: failure()
-        run: find test-results -name error-context.md -exec sh -c 'echo "=== $1"; head -60 "$1"' _ {} \; 2>/dev/null || true
+        run: find test-results -name error-context.md -exec sh -c 'echo "=== $1"; sed -n "/^# Error details/,/^# Page snapshot/p" "$1" | head -25' _ {} \; 2>/dev/null || true
       - name: Evidence summary
         if: always()
         env:
@@ -106,14 +112,27 @@ jobs:
         uses: actions/upload-artifact@v4
         with: { name: 'regression-evidence-${{ env.TARGET }}', path: test-results/, retention-days: 30 }
       - name: Notify owner on failure
-        if: failure()
+        if: failure() && github.event_name != 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           title="Regression failed: ${TARGET} $(date -u +%F)"
           gh api repos/${{ github.repository }}/issues -f title="$title" -f body="Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" -f "labels[]=nightly-failure"
 
+  # Maestro runs the APK against an ephemeral local stack (architect decision: hosted-backend behaviour is
+  # covered by the functions + web suites above against the deployed env). Runs nightly and on dev dispatch.
   android:
-    name: android e2e (nightly)
-    if: github.event_name == 'schedule'
+    name: android e2e
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.target == 'dev')
     uses: ./.github/workflows/android-e2e.yml
+
+  notify-android:
+    needs: android
+    if: failure() && github.event_name != 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/${{ github.repository }}/issues -f title="Android regression failed: $(date -u +%F)" \
+            -f body="Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }} (artifact results-android-e2e)" -f "labels[]=nightly-failure"

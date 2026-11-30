@@ -1,7 +1,7 @@
 'use server';
 import { redirect } from 'next/navigation';
 import { normalizePhoneIN } from '@wp/domain';
-import { pinLogin, supabaseServer } from '@/lib/supabase-server';
+import { pinLogin, supabaseServer, supabaseWithToken } from '@/lib/supabase-server';
 
 export type LoginState = { error?: string };
 
@@ -23,19 +23,25 @@ export async function signIn(_prev: LoginState, form: FormData): Promise<LoginSt
     return { error: MESSAGES[r.code] ?? MESSAGES.error };
   }
 
+  // Check the role BEFORE writing any cookie (review B4). A rejected sign-in revokes only the session
+  // just minted (scope 'local'), never the user's sessions on other devices.
+  const probe = supabaseWithToken(r.access_token);
+  const { data: profile } = await probe.from('profiles').select('app_role').maybeSingle();
+  if (!profile || !['admin', 'platform_admin'].includes(profile.app_role)) {
+    const throwaway = supabaseWithToken(r.access_token);
+    await throwaway.auth.setSession({ access_token: r.access_token, refresh_token: r.refresh_token });
+    await throwaway.auth.signOut({ scope: 'local' });
+    return { error: 'This console is for center admins.' };
+  }
+
   const supabase = await supabaseServer();
   const { error } = await supabase.auth.setSession({ access_token: r.access_token, refresh_token: r.refresh_token });
   if (error) return { error: MESSAGES.error };
-  const { data: profile } = await supabase.from('profiles').select('app_role').maybeSingle();
-  if (!profile || !['admin', 'platform_admin'].includes(profile.app_role)) {
-    await supabase.auth.signOut();
-    return { error: 'This console is for center admins.' };
-  }
   redirect('/console');
 }
 
 export async function signOut() {
   const supabase = await supabaseServer();
-  await supabase.auth.signOut();
+  await supabase.auth.signOut({ scope: 'local' });
   redirect('/login');
 }
