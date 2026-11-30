@@ -98,9 +98,44 @@ jobs:
         uses: actions/upload-artifact@v4
         with: { name: results-db, path: test-results/, retention-days: '${{ env.RETENTION_DAYS }}' }
 
+  functions:
+    name: functions (pin-login, ephemeral)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: supabase/setup-cli@v1
+        with: { version: 3.4.0 }
+      - uses: denoland/setup-deno@v2
+        with: { deno-version: v2.x }
+      - run: supabase start -x studio,imgproxy,vector,logflare,supavisor,postgres-meta,storage-api,realtime
+      - name: Export local keys
+        run: |
+          supabase status -o env > /tmp/st.env
+          set -a; . /tmp/st.env; set +a
+          echo "SUPABASE_URL=${API_URL}" >> "$GITHUB_ENV"
+          echo "SUPABASE_ANON_KEY=${ANON_KEY:-$PUBLISHABLE_KEY}" >> "$GITHUB_ENV"
+          echo "SUPABASE_SERVICE_ROLE_KEY=${SERVICE_ROLE_KEY:-$SECRET_KEY}" >> "$GITHUB_ENV"
+          echo "MAILPIT_URL=${MAILPIT_URL:-${INBUCKET_URL:-http://127.0.0.1:54324}}" >> "$GITHUB_ENV"
+      - name: Serve functions
+        run: |
+          nohup supabase functions serve --env-file supabase/functions/ci.env > /tmp/functions.log 2>&1 &
+          for i in $(seq 1 60); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$SUPABASE_URL/functions/v1/pin-login" -H "apikey: $SUPABASE_ANON_KEY" -H 'content-type: application/json' -d '{}') || true
+            [ "$code" = "400" ] && break; sleep 2
+          done
+          echo "pin-login readiness: $code"
+      - run: mkdir -p test-results && deno test --allow-all --reporter=junit --junit-path=test-results/junit-functions.xml supabase/tests/functions
+      - if: failure()
+        run: tail -100 /tmp/functions.log
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: results-functions, path: test-results/, retention-days: '${{ env.RETENTION_DAYS }}' }
+
   summary:
     name: evidence summary
-    needs: [changes, lint, typecheck, unit, build, db]
+    needs: [changes, lint, typecheck, unit, build, db, functions]
     if: always() && needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
