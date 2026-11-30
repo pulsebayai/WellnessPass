@@ -297,3 +297,11 @@ Full regression (unit, db, functions, web e2e, Android e2e) green on the last co
 - Assumptions / open issues: [Certain] hosted locked case skips until step 2 passes the dev service key · Nits: pacer throws (safe) if a non-dev URL had a key; reject+abort share one case
 - Next: builder — step 2 (test wiring part 1)
 
+
+#### builder · step 2 (test wiring part 1) · 2026-11-30
+- Read: CLAUDE.md, architecture.md (Test paths), plan.md (step 2, Files table, Decisions + architect rulings, latest handoffs), `apps/web/package.json`, `packages/domain/package.json`, root `package.json`, `apps/web/tsconfig.json`, `.github/workflows/regression.yml`.
+- Produced: `apps/web/package.json` (devDep `vitest` `^5.1.0` = domain's specifier, lock resolves the same 5.1.2 build; script `test` with junit → `test-results/junit-web.xml`); new `apps/web/vitest.config.ts` (node env, `@/` → `apps/web`, include `lib/**/*.test.ts`, `passWithNoTests: true`); `pnpm-lock.yaml` (+3 lines, importer entry only); `.github/workflows/regression.yml` (drift `--schema public,private` + evidence line "live public+private schema matches migrations"; Playwright step `SUPABASE_SERVICE_ROLE_KEY: ${{ env.TARGET == 'dev' && secrets.SUPABASE_SERVICE_ROLE_KEY || '' }}`). `ci.yml` unchanged.
+- Proof (local): `pnpm install --frozen-lockfile` ok · `pnpm lint` 0 · `pnpm typecheck` 0 · `pnpm test` exit 0 (domain 31/31; `apps/web test` listed: "No test files found, exiting with code 0"; mobile + scripts green) · `pnpm build` exit 0 · `actionlint` 1.7.x (pip `actionlint-py`) clean on all workflows. CI pending on push.
+- State: done, awaiting verifier (checkbox not ticked).
+- Assumptions: [Certain] identical specifier keeps one vitest version (lock shows the same peer-resolved 5.1.2 for both importers) · [Likely] Vite's non-blocking warning "ESM syntax in a file loaded as CommonJS (vitest.config.ts)" is harmless: `apps/web` has no `"type": "module"` and the plan names `vitest.config.ts`; changing package type or renaming to `.mts` was out of scope · [Certain] hosted dev regression now passes the service key, so the step-1 locked case runs there; staging/prod get `''` and skip.
+- Next: verifier — step 2 (local commands + CI green on the pushed head).

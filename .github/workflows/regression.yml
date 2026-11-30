@@ -75,6 +75,8 @@ jobs:
         if: always() && env.TARGET != 'prod'
         env:
           FIXTURE_PIN: ${{ secrets.FIXTURE_PIN }}
+          # Service key for test-only data setup (throwaway users), dev only; never staging/prod.
+          SUPABASE_SERVICE_ROLE_KEY: ${{ env.TARGET == 'dev' && secrets.SUPABASE_SERVICE_ROLE_KEY || '' }}
         run: pnpm --filter @wp/web exec playwright test
       - uses: supabase/setup-cli@v1
         if: always() && env.TARGET != 'prod'
@@ -94,7 +96,7 @@ jobs:
             echo "MIGRATION HISTORY DRIFT" | tee -a test-results/drift.txt; exit 1
           fi
           # Live schema vs migration files (catches manual DDL on the hosted project)
-          supabase db diff --remote --schema public > test-results/schema-diff.sql 2> test-results/schema-diff.log || { cat test-results/schema-diff.log; exit 1; }
+          supabase db diff --remote --schema public,private > test-results/schema-diff.sql 2> test-results/schema-diff.log || { cat test-results/schema-diff.log; exit 1; }
           # Platform-managed default privileges differ between hosted and the local shadow; they are not our DDL.
           # Report them in the evidence, but only object-level differences count as drift.
           grep -E '^ALTER DEFAULT PRIVILEGES' test-results/schema-diff.sql > test-results/default-privileges.sql || true
@@ -102,7 +104,7 @@ jobs:
           if grep -Eqv '^\s*(--.*)?$' test-results/schema-diff-objects.sql; then
             echo "SCHEMA DRIFT:" | tee -a test-results/drift.txt; cat test-results/schema-diff-objects.sql; exit 1
           else
-            echo "live public schema matches migrations" | tee -a test-results/drift.txt
+            echo "live public+private schema matches migrations" | tee -a test-results/drift.txt
           fi
       - name: (b) Query timing on seeded volume
         if: always() && env.TARGET != 'prod'
