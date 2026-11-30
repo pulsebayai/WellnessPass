@@ -64,12 +64,10 @@ Deno.test('phone formats are normalised (+91 prefix, spaces)', async () => {
 
 Deno.test('5 wrong PINs lock the account; correct PIN during lock is rejected', async () => {
   const u = await makeUser();
-  for (let i = 0; i < 4; i++) assertEquals((await login(u.local, '907316')).status, 401);
-  const fifth = await login(u.local, '907316');
-  assertEquals(fifth.status, 423);
-  assertEquals(fifth.body.code, 'locked');
-  assert(fifth.body.retryAfterMin >= 14 && fifth.body.retryAfterMin <= 15);
+  for (let i = 0; i < 5; i++) assertEquals((await login(u.local, '907316')).status, 401);
   const sixth = await login(u.local, PIN);
+  assertEquals(sixth.body.code, 'locked');
+  assert(sixth.body.retryAfterMin >= 14 && sixth.body.retryAfterMin <= 15);
   assertEquals(sixth.status, 423);
 });
 
