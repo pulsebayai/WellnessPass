@@ -1,5 +1,5 @@
 # Spec: Walking skeleton
-Intent: ./intent.md · Status: draft · Holds: **schema lock** (first migration)
+Intent: ./intent.md · Status: approved · Holds: **schema lock** (first migration)
 Sections: architect (technical) · designer (UX) · tester (test strategy) · planner (AC check vs intent)
 
 ## User stories & acceptance criteria
@@ -74,10 +74,11 @@ Visual direction from prototype v0.3 (`references/ui-reference.md`, to be writte
 | 16 | manual | real-phone install, logged in plan.md | — | — |
 Domain functions get Vitest unit tests (`packages/domain/**/*.test.ts`). Fixtures: only `+91 90000 0000x` numbers, display names "E2E Member/Staff/Admin".
 
-## Proposed architecture changes
-1. **Sign-in mechanism detail:** synthetic email + Edge Function session minting (above) refines D-02. **Needs your approval** (adds D-10).
-2. **Hosting on free tiers** (D-11, owner decision 30 Nov): the Supabase project `ywubiirafqprhipoihak` is on a separate free-tier account. Risks: [Likely] free projects pause after about 7 days of inactivity (the nightly run keeps dev active); [Likely] free tier allows 2 active projects, so staging + prod need either a second free account or a paid plan; [Likely] no automated daily backups on free, which is **not acceptable for prod real-member ledgers**. Proposal: dev on free now; decide prod hosting before the R1 release gate (roadmap note).
-3. **Pushes come from the owner's machine** (D-12): this workspace cannot `git push` (blocked). Each step's commits are pushed by the owner (or by Claude Code CLI on the Mac).
+## Proposed architecture changes (approved 2026-11-30; applied to architecture.md at merge)
+1. **D-10 Sign-in mechanism:** auth users have no password; Edge Function `pin-login` checks lockout + bcrypt PIN, then mints the session via server-side magic link (synthetic email). Spike first; fallback custom-JWT Auth hook.
+2. **D-11 Hosting:** dev + staging on the dedicated free-tier Supabase account (dev ref `ywubiirafqprhipoihak`, ap-south-1 confirmed by owner); **prod on the Pulsebay Ai Pro org** (ap-south-1) for backups. Risk: free projects pause after ~7 days idle [Likely]; the nightly run keeps dev active, and staging is exercised at each release.
+3. **D-12 Working copy and pushes:** Claude works in its cloud clone of `pulsebayai/WellnessPass` and pushes **feature branches only**. Merges to main and anything touching prod need the owner's explicit OK in chat. The owner syncs the Mac copy with `git pull`.
+4. **D-08 refined:** Docker image registries are unreachable from Claude's workspace too, so `supabase start` (DB tests, Edge Function tests, web e2e against a local stack) runs only in GitHub Actions. Locally: lint, typecheck, unit, build.
 
 ## Risks & areas of concern
 - The magic-link session-minting path is the riskiest assumption → spike first.
