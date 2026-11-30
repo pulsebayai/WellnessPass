@@ -1,7 +1,7 @@
 // AC-10 (web): no serious/critical axe violations on the sign-in page; errors are announced.
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
-import { PHONES, signIn } from './helpers';
+import { formAlert, PHONES, signIn } from './helpers';
 
 test('@smoke /login has no serious or critical axe violations', async ({ page }) => {
   await page.goto('/login');
@@ -12,5 +12,5 @@ test('@smoke /login has no serious or critical axe violations', async ({ page })
 
 test('error message uses role=alert so screen readers announce it', async ({ page }) => {
   await signIn(page, PHONES.staff, '907316');
-  await expect(page.getByRole('alert')).toBeVisible();
+  await expect(formAlert(page)).toBeVisible();
 });

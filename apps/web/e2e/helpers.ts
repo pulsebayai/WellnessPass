@@ -15,3 +15,6 @@ export function collectConsoleErrors(page: Page): string[] {
   page.on('pageerror', (e) => errors.push(e.message));
   return errors;
 }
+
+// Next.js renders an empty route announcer with role="alert"; the form error is the non-empty one.
+export const formAlert = (page: Page) => page.getByRole('alert').filter({ hasText: /\S/ });
