@@ -112,11 +112,12 @@ jobs:
         with: { version: 3.4.0 }
       - uses: denoland/setup-deno@v2
         with: { deno-version: v2.x }
+      # start the stack before pnpm install so its ports are not taken by ephemeral sockets
+      - run: supabase start -x studio,imgproxy,vector,logflare,supavisor,postgres-meta,storage-api,realtime
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: pnpm }
       - run: pnpm install --frozen-lockfile
-      - run: supabase start -x studio,imgproxy,vector,logflare,supavisor,postgres-meta,storage-api,realtime
       - name: Export local keys
         run: |
           supabase status -o env > /tmp/st.env
@@ -149,11 +150,12 @@ jobs:
       - uses: actions/checkout@v4
       - uses: supabase/setup-cli@v1
         with: { version: 3.4.0 }
+      # start the stack before pnpm install so its ports are not taken by ephemeral sockets
+      - run: supabase start -x studio,imgproxy,vector,logflare,supavisor,postgres-meta,storage-api,realtime
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: pnpm }
       - run: pnpm install --frozen-lockfile
-      - run: supabase start -x studio,imgproxy,vector,logflare,supavisor,postgres-meta,storage-api,realtime
       - name: Export local keys
         run: |
           supabase status -o env > /tmp/st.env
