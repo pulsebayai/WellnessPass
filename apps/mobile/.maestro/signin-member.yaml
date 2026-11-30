@@ -1,0 +1,16 @@
+# AC-1: fixture member signs in on the APK and sees the member home shell
+appId: com.pulsebay.wellnesspass
+name: Member signs in
+---
+- launchApp:
+    clearState: true
+- tapOn: { id: "phone-input" }
+- inputText: "9000000001"
+- tapOn: { id: "pin-input" }
+- inputText: ${FIXTURE_PIN}
+- hideKeyboard
+- tapOn: { id: "signin-button" }
+- extendedWaitUntil:
+    visible: "Hello, E2E Member"
+    timeout: 20000
+- assertVisible: "No center yet"

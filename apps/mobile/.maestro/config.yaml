@@ -1,0 +1,3 @@
+# Maestro workspace config. FIXTURE_PIN is passed with -e FIXTURE_PIN=... (482915 on the CI stack).
+flows:
+  - "*.yaml"

@@ -1,0 +1,19 @@
+# AC-9: no network → banner shown and Sign in disabled
+appId: com.pulsebay.wellnesspass
+name: Offline sign-in is blocked
+---
+- launchApp:
+    clearState: true
+- setAirplaneMode: enabled
+- extendedWaitUntil:
+    visible: "No connection"
+    timeout: 15000
+- tapOn: { id: "phone-input" }
+- inputText: "9000000001"
+- tapOn: { id: "pin-input" }
+- inputText: ${FIXTURE_PIN}
+- hideKeyboard
+- assertVisible:
+    id: "signin-button"
+    enabled: false
+- setAirplaneMode: disabled
