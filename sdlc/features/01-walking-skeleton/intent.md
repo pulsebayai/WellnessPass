@@ -37,3 +37,5 @@ Centers, roles beyond member/staff/admin flags (02) · admin onboarding, activat
 ## Resolved
 - Expo (EAS), Vercel and Sentry accounts exist, dedicated to Wellness Pass. **Sentry is in scope** for mobile + web error tracking. Owner performs all logins; secrets go into GitHub/EAS/Vercel env settings, never into the repo.
 - GitHub remote: https://github.com/pulsebayai/WellnessPass (reachable, empty).
+
+_Docs-only PR proof for AC-11 (CI must skip the suites)._
