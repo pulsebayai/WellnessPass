@@ -92,7 +92,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: supabase/setup-cli@v1
         with: { version: 3.4.0 }
-      - run: supabase start -x studio,imgproxy,vector,logflare,supavisor,postgres-meta,storage-api,realtime,edge-runtime
+      - name: Start local Supabase (one retry: runner ephemeral ports can collide with 5432x)
+        run: supabase start -x studio,imgproxy,vector,logflare,supavisor,postgres-meta,storage-api,realtime,edge-runtime || { supabase stop --no-backup || true; sleep 10; supabase start -x studio,imgproxy,vector,logflare,supavisor,postgres-meta,storage-api,realtime,edge-runtime; }
       - run: mkdir -p test-results && supabase test db 2>&1 | tee test-results/db.tap; test ${PIPESTATUS[0]} -eq 0
       - if: always()
         name: TAP to JUnit
@@ -113,7 +114,8 @@ jobs:
       - uses: denoland/setup-deno@v2
         with: { deno-version: v2.x }
       # start the stack before pnpm install so its ports are not taken by ephemeral sockets
-      - run: supabase start -x studio,imgproxy,vector,logflare,supavisor,postgres-meta,storage-api,realtime
+      - name: Start local Supabase (one retry: runner ephemeral ports can collide with 5432x)
+        run: supabase start -x studio,imgproxy,vector,logflare,supavisor,postgres-meta,storage-api,realtime || { supabase stop --no-backup || true; sleep 10; supabase start -x studio,imgproxy,vector,logflare,supavisor,postgres-meta,storage-api,realtime; }
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: pnpm }
@@ -151,7 +153,8 @@ jobs:
       - uses: supabase/setup-cli@v1
         with: { version: 3.4.0 }
       # start the stack before pnpm install so its ports are not taken by ephemeral sockets
-      - run: supabase start -x studio,imgproxy,vector,logflare,supavisor,postgres-meta,storage-api,realtime
+      - name: Start local Supabase (one retry: runner ephemeral ports can collide with 5432x)
+        run: supabase start -x studio,imgproxy,vector,logflare,supavisor,postgres-meta,storage-api,realtime || { supabase stop --no-backup || true; sleep 10; supabase start -x studio,imgproxy,vector,logflare,supavisor,postgres-meta,storage-api,realtime; }
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: pnpm }
