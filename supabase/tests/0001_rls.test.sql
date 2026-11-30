@@ -39,7 +39,7 @@ select throws_ok($$ delete from public.profiles $$, '42501', null, 'authenticate
 reset role;
 set local role anon;
 select set_config('request.jwt.claims', '{"role":"anon"}', true);
-select is((select count(*) from public.profiles), 0::bigint, 'anon reads no profiles');
+select throws_ok($$ select * from public.profiles $$, '42501', null, 'anon cannot read profiles at all (no grant, stricter than RLS-only)');
 select throws_ok($$ select * from public.auth_pins $$, '42501', null, 'anon cannot read auth_pins');
 
 reset role;
