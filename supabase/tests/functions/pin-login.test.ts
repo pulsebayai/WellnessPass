@@ -120,10 +120,25 @@ Deno.test('spoofed X-Forwarded-For prefixes do not create fresh rate-limit bucke
 // ---- Issue #5 / D-19: per-IP bucket must key on the real client, whatever headers the client sends. ----
 type Bucket = { key: string; count: number; window_start: string };
 
-async function pinLoginBuckets(): Promise<Map<string, Bucket>> {
-  const { data, error } = await admin.from('auth_rate_limits').select('key, count, window_start').like('key', 'pin-login:%');
+// Snapshot only recently active buckets, so the hosted PostgREST row cap (1000) cannot hide the touched row behind
+// old, unpruned buckets. A bucket touched at time t >= since either gets window_start = t (new key or window reset)
+// or keeps a window_start > t - 60 s (increment inside the 60 s window); both are >= since - 60 s, so a cutoff of
+// since - 5 min (extra margin for runner/DB clock skew) contains every touched bucket in both snapshots. Call with
+// the same `since` for the before and after snapshots.
+const SNAPSHOT_CAP = 1000;
+async function pinLoginBuckets(since: number): Promise<Map<string, Bucket>> {
+  const cutoff = new Date(since - 5 * 60_000).toISOString();
+  const { data, error } = await admin
+    .from('auth_rate_limits')
+    .select('key, count, window_start')
+    .like('key', 'pin-login:%')
+    .gte('window_start', cutoff)
+    .order('window_start', { ascending: false })
+    .limit(SNAPSHOT_CAP);
   if (error) throw error;
-  return new Map((data as Bucket[]).map((b) => [b.key, b]));
+  const rows = data as Bucket[];
+  assert(rows.length < SNAPSHOT_CAP, `bucket snapshot hit the ${SNAPSHOT_CAP}-row cap; it may be incomplete`);
+  return new Map(rows.map((b) => [b.key, b]));
 }
 
 // Keys that were created or incremented/reset between two snapshots (pruned keys are ignored).
@@ -152,7 +167,8 @@ async function rawPinLogin(extraHeaders: Record<string, string>) {
 }
 
 Deno.test('one client maps to one rate-limit bucket whatever IP headers it sends', async () => {
-  const before = await pinLoginBuckets();
+  const since = Date.now();
+  const before = await pinLoginBuckets(since);
   const statuses: number[] = [];
   // Spoofed values use the RFC 5737 documentation ranges; no forward secret is sent.
   for (let i = 0; i < 6; i++) {
@@ -163,7 +179,7 @@ Deno.test('one client maps to one rate-limit bucket whatever IP headers it sends
       'x-wp-client-ip': `198.51.100.${40 + i}`,
     }));
   }
-  const touched = touchedKeys(before, await pinLoginBuckets());
+  const touched = touchedKeys(before, await pinLoginBuckets(since));
   assertEquals(
     touched.length,
     1,
@@ -179,9 +195,10 @@ Deno.test({ name: 'hosted: the bucket key is the caller\'s public IP (D-19)', ig
   const ip = (await ipRes.text()).trim();
   assert(/^\d{1,3}(\.\d{1,3}){3}$/.test(ip), `could not determine runner public IPv4 (got ${JSON.stringify(maskKey(ip))})`);
   const expected = `pin-login:${ip}`;
-  const before = await pinLoginBuckets();
+  const since = Date.now();
+  const before = await pinLoginBuckets(since);
   assertEquals(await rawPinLogin({}), 400);
-  const after = await pinLoginBuckets();
+  const after = await pinLoginBuckets(since);
   const touched = touchedKeys(before, after);
   assert(
     after.has(expected) && touched.includes(expected),
