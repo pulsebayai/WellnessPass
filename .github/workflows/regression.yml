@@ -79,8 +79,8 @@ jobs:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
           SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
         run: |
-          supabase link --project-ref "${{ vars.SUPABASE_PROJECT_REF }}" -p "$SUPABASE_DB_PASSWORD"
-          supabase migration list -p "$SUPABASE_DB_PASSWORD" | tee test-results/migrations.txt
+          supabase link --project-ref "${{ vars.SUPABASE_PROJECT_REF }}"
+          supabase migration list --remote -p "$SUPABASE_DB_PASSWORD" | tee test-results/migrations.txt
           # a local-only row means the file exists but is not applied remotely (or vice versa)
           if awk -F'|' 'NR>2 && NF>=2 { l=$1; r=$2; gsub(/ /,"",l); gsub(/ /,"",r); if (l=="" || r=="") bad=1 } END { exit bad }' test-results/migrations.txt; then
             echo "migrations in sync" | tee -a test-results/drift.txt
