@@ -4,6 +4,10 @@ name: deploy
 on:
   push:
     branches: [main]
+    # docs-only merges do not redeploy
+    paths-ignore:
+      - 'sdlc/**'
+      - '**/*.md'
   workflow_dispatch:
     inputs:
       target:
