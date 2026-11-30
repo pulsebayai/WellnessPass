@@ -1,0 +1,85 @@
+// pin-login (D-10): phone + 6-digit PIN → Supabase session. Auth users have no password; sessions are
+// minted server-side from a magic-link token hash that is never emailed.
+import { createClient } from 'npm:@supabase/supabase-js@2';
+import bcrypt from 'npm:bcryptjs@3';
+import { normalizePhoneIN } from '../_shared/phone.ts';
+
+const MAX_ATTEMPTS = 5;
+const LOCK_MINUTES = 15;
+const IP_LIMIT = Number(Deno.env.get('PIN_LOGIN_IP_LIMIT') ?? '10');
+const IP_WINDOW_SECONDS = 60;
+// bcrypt hash of a random value; used so unknown phones take the same time as wrong PINs.
+const DUMMY_HASH = '$2b$10$CwTycUXWue0Thq9StjUM0uJ8.lZ6F2Ti2P7C8M3H1rR6X5rHq9wGe';
+
+const url = Deno.env.get('SUPABASE_URL')!;
+const anonKey = Deno.env.get('SUPABASE_ANON_KEY')!;
+const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
+const admin = createClient(url, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } });
+
+const json = (status: number, body: unknown) =>
+  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+Deno.serve(async (req) => {
+  if (req.method !== 'POST') return json(405, { code: 'method_not_allowed' });
+
+  const ip = (req.headers.get('x-forwarded-for') ?? 'unknown').split(',')[0]!.trim();
+  const rl = await admin.rpc('hit_rate_limit', { p_key: `pin-login:${ip}`, p_window_seconds: IP_WINDOW_SECONDS });
+  if (rl.error) return json(500, { code: 'error' });
+  if ((rl.data as number) > IP_LIMIT) return json(429, { code: 'rate_limited' });
+
+  let phoneIn = '', pin = '';
+  try {
+    const b = await req.json();
+    phoneIn = String(b.phone ?? '');
+    pin = String(b.pin ?? '');
+  } catch {
+    return json(400, { code: 'invalid_request' });
+  }
+  const phone = normalizePhoneIN(phoneIn);
+  if (!phone.ok || !/^\d{6}$/.test(pin)) return json(400, { code: 'invalid_request' });
+
+  const prof = await admin.from('profiles').select('id').eq('phone_e164', phone.e164).maybeSingle();
+  if (prof.error) return json(500, { code: 'error' });
+  const pins = prof.data
+    ? await admin.from('auth_pins').select('pin_hash, failed_attempts, locked_until').eq('user_id', prof.data.id).maybeSingle()
+    : { data: null, error: null };
+  if (pins.error) return json(500, { code: 'error' });
+
+  if (!prof.data || !pins.data) {
+    try { bcrypt.compareSync(pin, DUMMY_HASH); } catch { /* timing only */ }
+    return json(401, { code: 'invalid' });
+  }
+
+  const now = Date.now();
+  const lockedUntil = pins.data.locked_until ? Date.parse(pins.data.locked_until) : null;
+  if (lockedUntil && lockedUntil > now) {
+    return json(423, { code: 'locked', retryAfterMin: Math.ceil((lockedUntil - now) / 60000) });
+  }
+
+  const userId = prof.data.id;
+  if (!bcrypt.compareSync(pin, pins.data.pin_hash)) {
+    const prior = lockedUntil && lockedUntil <= now ? 0 : pins.data.failed_attempts;
+    const failed = prior + 1;
+    const lock = failed >= MAX_ATTEMPTS ? new Date(now + LOCK_MINUTES * 60000).toISOString() : null;
+    await admin.from('auth_pins')
+      .update({ failed_attempts: failed, locked_until: lock, updated_at: new Date().toISOString() })
+      .eq('user_id', userId);
+    return json(401, { code: 'invalid' });
+  }
+
+  await admin.from('auth_pins')
+    .update({ failed_attempts: 0, locked_until: null, updated_at: new Date().toISOString() })
+    .eq('user_id', userId);
+
+  const user = await admin.auth.admin.getUserById(userId);
+  const email = user.data.user?.email;
+  if (user.error || !email) return json(500, { code: 'error' });
+  const link = await admin.auth.admin.generateLink({ type: 'magiclink', email });
+  if (link.error) return json(500, { code: 'error' });
+
+  const anon = createClient(url, anonKey, { auth: { persistSession: false, autoRefreshToken: false } });
+  const verified = await anon.auth.verifyOtp({ token_hash: link.data.properties.hashed_token, type: 'email' });
+  if (verified.error || !verified.data.session) return json(500, { code: 'error' });
+  const s = verified.data.session;
+  return json(200, { access_token: s.access_token, refresh_token: s.refresh_token, expires_at: s.expires_at });
+});
