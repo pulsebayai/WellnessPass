@@ -80,9 +80,27 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
 
+  db:
+    name: db (pgTAP, ephemeral)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: supabase/setup-cli@v1
+        with: { version: 3.4.0 }
+      - run: supabase start -x studio,imgproxy,vector,logflare,supavisor,postgres-meta,storage-api,realtime,edge-runtime
+      - run: mkdir -p test-results && supabase test db 2>&1 | tee test-results/db.tap; test ${PIPESTATUS[0]} -eq 0
+      - if: always()
+        name: TAP to JUnit
+        run: npx --yes tap-junit@5 -i test-results/db.tap -o test-results -n junit-db.xml || true
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: results-db, path: test-results/, retention-days: '${{ env.RETENTION_DAYS }}' }
+
   summary:
     name: evidence summary
-    needs: [changes, lint, typecheck, unit, build]
+    needs: [changes, lint, typecheck, unit, build, db]
     if: always() && needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
