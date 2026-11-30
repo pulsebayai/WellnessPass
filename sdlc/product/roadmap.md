@@ -11,6 +11,7 @@ Updated: 2026-11-30 · Architecture lock: none · Schema lock: none
 | 06 | tv-display | Center TV token board via Realtime, no personal data (DSP-01) | Queue transparency | 04 | tv route, realtime channel | no | — | R1 | planned |
 | 07 | admin-override-guest | Guest/single visit; override with permission + reason; audit view (ADM-03/04) | Credit accuracy | 03 | ledger, audit, admin screens | no | — | R1 | planned |
 | 08 | ops-config | Queue monitor + daily counts; center config for flavors, counters, plan templates (OPS-01/02) | Adoption | 05 | center config, admin dashboard | no | — | R1 | planned |
+**Must fix before the R1 release gate:** issue #5, pin-login per-IP limit keyed on Supabase gateway addresses, not clients (per-phone lockout unaffected). Fix: trusted client-IP header if one exists, else global failed-attempt cap + per-phone limits (D-16).
 Later: SMS/WhatsApp OTP · iOS build · Play Store listing · offline queue resilience · membership expiry/pause policy (decision pending, PRD §12) · queue priority/reorder rules (strict FIFO assumed until decided)
 
 ## Releases
