@@ -3,7 +3,8 @@ name: deploy
 # GitHub "prod" environment (required reviewer = owner) and the local production-gate hook.
 on:
   push:
-    branches: [main]
+    # TEMPORARY until 01 merges: feature-branch commits whose message contains [deploy-dev] deploy to dev
+    branches: [main, 'feat/01-walking-skeleton']
   workflow_dispatch:
     inputs:
       target:
@@ -22,6 +23,7 @@ permissions:
   contents: read
 jobs:
   deploy:
+    if: github.event_name != 'push' || github.ref == 'refs/heads/main' || contains(github.event.head_commit.message, '[deploy-dev]')
     runs-on: ubuntu-latest
     environment: ${{ inputs.target || 'dev' }}
     env:

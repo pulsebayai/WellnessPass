@@ -2,6 +2,9 @@ name: regression
 # Nightly full regression against dev (02:30 IST) + manual runs per environment.
 # dev/staging: full suite against the deployed URLs. prod: @smoke only (read-only, no data writes).
 on:
+  push:
+    # TEMPORARY until 01 merges: feature-branch commits whose message contains [regression-dev] run regression on dev
+    branches: ['feat/01-walking-skeleton']
   schedule:
     - cron: '0 21 * * *'
   workflow_dispatch:
@@ -24,6 +27,7 @@ env:
 jobs:
   suite:
     name: regression (${{ inputs.target || 'dev' }})
+    if: github.event_name != 'push' || contains(github.event.head_commit.message, '[regression-dev]')
     runs-on: ubuntu-latest
     environment: ${{ inputs.target || 'dev' }}
     env:
