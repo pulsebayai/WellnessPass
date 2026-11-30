@@ -6,7 +6,9 @@ import { normalizePhoneIN } from '../_shared/phone.ts';
 
 const MAX_ATTEMPTS = 5;
 const LOCK_MINUTES = 15;
-const IP_LIMIT = Number(Deno.env.get('PIN_LOGIN_IP_LIMIT') ?? '10');
+// Per-IP limit is a secondary control (per-phone lockout is primary). 60/min because center Wi-Fi and the
+// web console (calls come from Vercel) share IPs. See plan.md Deviations.
+const IP_LIMIT = Number(Deno.env.get('PIN_LOGIN_IP_LIMIT') ?? '60');
 const IP_WINDOW_SECONDS = 60;
 // bcrypt hash of a random value; used so unknown phones take the same time as wrong PINs.
 const DUMMY_HASH = '$2b$10$CwTycUXWue0Thq9StjUM0uJ8.lZ6F2Ti2P7C8M3H1rR6X5rHq9wGe';

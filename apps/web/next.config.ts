@@ -9,7 +9,7 @@ const csp = [
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data:",
   "font-src 'self'",
-  `connect-src 'self' ${supabase} ${supabase.replace(/^http/, 'ws')} https://*.ingest.sentry.io https://*.ingest.de.sentry.io`,
+  `connect-src 'self' ${supabase} ${supabase.replace(/^http/, 'ws')} https://*.ingest.sentry.io https://*.ingest.us.sentry.io https://*.ingest.de.sentry.io`,
   "frame-ancestors 'none'",
   "base-uri 'self'",
   "form-action 'self'",

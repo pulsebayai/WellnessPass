@@ -91,6 +91,9 @@ jobs:
         if: always() && env.TARGET != 'prod'
         run: echo "N/A until 03-members-wallet adds the ledger (recorded per architecture.md)" | tee test-results/timing.txt
 
+      - name: Show Playwright failure context
+        if: failure()
+        run: find test-results -name error-context.md -exec sh -c 'echo "=== $1"; head -60 "$1"' _ {} \; 2>/dev/null || true
       - name: Evidence summary
         if: always()
         env:
