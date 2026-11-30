@@ -1,0 +1,12 @@
+.DS_Store
+node_modules/
+.env*
+!.env.example
+.expo/
+dist/
+.next/
+coverage/
+test-results/
+playwright-report/
+*.apk
+*.aab
