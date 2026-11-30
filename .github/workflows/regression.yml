@@ -87,7 +87,7 @@ jobs:
             echo "MIGRATION HISTORY DRIFT" | tee -a test-results/drift.txt; exit 1
           fi
           # Live schema vs migration files (catches manual DDL on the hosted project)
-          supabase db diff --linked --schema public -p "$SUPABASE_DB_PASSWORD" > test-results/schema-diff.sql 2> test-results/schema-diff.log || { cat test-results/schema-diff.log; exit 1; }
+          supabase db diff --remote --schema public > test-results/schema-diff.sql 2> test-results/schema-diff.log || { cat test-results/schema-diff.log; exit 1; }
           if grep -Eqv '^\s*(--.*)?$' test-results/schema-diff.sql; then
             echo "SCHEMA DRIFT (see schema-diff.sql)" | tee -a test-results/drift.txt; exit 1
           else
