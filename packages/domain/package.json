@@ -7,7 +7,7 @@
   "types": "src/index.ts",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "vitest run --passWithNoTests --reporter=default --reporter=junit --outputFile.junit=../../test-results/junit-domain.xml"
+    "test": "vitest run --reporter=default --reporter=junit --outputFile.junit=../../test-results/junit-domain.xml"
   },
   "devDependencies": { "vitest": "^5.1.0", "typescript": "~5.9.0" }
 }
