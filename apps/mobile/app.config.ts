@@ -1,10 +1,14 @@
 import type { ConfigContext, ExpoConfig } from 'expo/config';
 
-// WP_E2E=1 builds allow cleartext HTTP so the emulator can reach the local Supabase stack (10.0.2.2).
-export default ({ config }: ConfigContext): ExpoConfig => ({
-  ...(config as ExpoConfig),
-  plugins: [
-    ...(config.plugins ?? []),
-    ['expo-build-properties', { android: { usesCleartextTraffic: process.env.WP_E2E === '1' } }],
-  ],
-});
+// WP_E2E=1 builds allow cleartext HTTP so the emulator can reach the local Supabase stack (10.0.2.2)
+// and turn EAS Update off (no update server in CI).
+export default ({ config }: ConfigContext): ExpoConfig => {
+  const e2e = process.env.WP_E2E === '1';
+  const projectId = (config.extra?.eas?.projectId as string | undefined) ?? '';
+  const updatesReady = !e2e && !projectId.startsWith('REPLACE');
+  return {
+    ...(config as ExpoConfig),
+    updates: { ...(config.updates ?? {}), enabled: updatesReady },
+    plugins: [...(config.plugins ?? []), ['expo-build-properties', { android: { usesCleartextTraffic: e2e } }]],
+  };
+};

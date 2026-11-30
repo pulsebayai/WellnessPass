@@ -1,0 +1,112 @@
+name: regression
+# Nightly full regression against dev (02:30 IST) + manual runs per environment.
+# dev/staging: full suite against the deployed URLs. prod: @smoke only (read-only, no data writes).
+on:
+  schedule:
+    - cron: '0 21 * * *'
+  workflow_dispatch:
+    inputs:
+      target:
+        type: choice
+        options: [dev, staging, prod]
+        default: dev
+      base_url:
+        description: Web URL to test (defaults to the environment's WEB_URL variable)
+        required: false
+permissions:
+  contents: read
+  issues: write
+concurrency:
+  group: regression-${{ inputs.target || 'dev' }}
+  cancel-in-progress: false
+env:
+  TARGET: ${{ inputs.target || 'dev' }}
+jobs:
+  suite:
+    name: regression (${{ inputs.target || 'dev' }})
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.target || 'dev' }}
+    env:
+      WP_BASE_URL: ${{ inputs.base_url || vars.WEB_URL }}
+      SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+      SUPABASE_ANON_KEY: ${{ vars.SUPABASE_ANON_KEY }}
+      VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @wp/web exec playwright install --with-deps chromium
+      - run: mkdir -p test-results
+
+      # ---------- prod: smoke only ----------
+      - name: Smoke (prod)
+        if: env.TARGET == 'prod'
+        run: pnpm --filter @wp/web exec playwright test --grep @smoke
+
+      # ---------- dev / staging: full suite ----------
+      - name: Seed fixtures
+        if: env.TARGET != 'prod'
+        env:
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          FIXTURE_PIN: ${{ secrets.FIXTURE_PIN }}
+          WP_NONPROD_REFS: ${{ vars.SUPABASE_PROJECT_REF }}
+        run: node scripts/seed-fixtures.ts
+      - uses: denoland/setup-deno@v2
+        if: env.TARGET != 'prod'
+        with: { deno-version: v2.x }
+      - name: Functions + Auth settings against hosted
+        if: env.TARGET != 'prod'
+        env:
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: deno test --allow-all --reporter=junit --junit-path=test-results/junit-functions.xml supabase/tests/functions/pin-login.test.ts supabase/tests/functions/auth-settings.test.ts
+      - name: Web e2e (full) against deployed URL
+        if: always() && env.TARGET != 'prod'
+        env:
+          FIXTURE_PIN: ${{ secrets.FIXTURE_PIN }}
+        run: pnpm --filter @wp/web exec playwright test
+      - uses: supabase/setup-cli@v1
+        if: always() && env.TARGET != 'prod'
+        with: { version: 3.4.0 }
+      - name: (a) Migration drift — every migration file applied, no schema diff
+        if: always() && env.TARGET != 'prod'
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+        run: |
+          supabase link --project-ref "${{ vars.SUPABASE_PROJECT_REF }}" -p "$SUPABASE_DB_PASSWORD"
+          supabase migration list -p "$SUPABASE_DB_PASSWORD" | tee test-results/migrations.txt
+          # a local-only row means the file exists but is not applied remotely (or vice versa)
+          if awk -F'|' 'NR>2 && NF>=2 { l=$1; r=$2; gsub(/ /,"",l); gsub(/ /,"",r); if (l=="" || r=="") bad=1 } END { exit bad }' test-results/migrations.txt; then
+            echo "migrations in sync" | tee -a test-results/drift.txt
+          else
+            echo "MIGRATION DRIFT" | tee -a test-results/drift.txt; exit 1
+          fi
+      - name: (b) Query timing on seeded volume
+        if: always() && env.TARGET != 'prod'
+        run: echo "N/A until 03-members-wallet adds the ledger (recorded per architecture.md)" | tee test-results/timing.txt
+
+      - name: Evidence summary
+        if: always()
+        env:
+          WP_ENV: ${{ env.TARGET }}
+          WP_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          node scripts/regression-summary.ts test-results | tee test-results/summary.md >> "$GITHUB_STEP_SUMMARY"
+          for f in drift timing; do [ -f test-results/$f.txt ] && { echo; echo "**$f:** $(cat test-results/$f.txt)"; } >> test-results/summary.md; done
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: 'regression-evidence-${{ env.TARGET }}', path: test-results/, retention-days: 30 }
+      - name: Notify owner on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="Regression failed: ${TARGET} $(date -u +%F)"
+          gh api repos/${{ github.repository }}/issues -f title="$title" -f body="Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" -f "labels[]=nightly-failure"
+
+  android:
+    name: android e2e (nightly)
+    if: github.event_name == 'schedule'
+    uses: ./.github/workflows/android-e2e.yml
