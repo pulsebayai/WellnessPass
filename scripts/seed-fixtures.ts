@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { createClient } from '@supabase/supabase-js';
 import bcrypt from 'bcryptjs';
+// Direct file import: root does not depend on @wp/domain, and its index uses extensionless imports Node cannot strip-load.
+import { BCRYPT_COST } from '../packages/domain/src/pin.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const url = process.env.SUPABASE_URL ?? '';
@@ -29,7 +31,7 @@ const FIXTURES = [
 ] as const;
 
 const admin = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
-const pinHash = bcrypt.hashSync(pin, 10);
+const pinHash = bcrypt.hashSync(pin, BCRYPT_COST); // D-26
 
 for (const f of FIXTURES) {
   const existing = await admin.from('profiles').select('id').eq('phone_e164', f.phone).maybeSingle();

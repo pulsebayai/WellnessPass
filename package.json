@@ -10,7 +10,7 @@
     "typecheck": "pnpm -r --if-present typecheck",
     "test": "pnpm -r --if-present test && bash scripts/tests/run.sh",
     "test:db": "supabase test db",
-    "test:functions": "deno test --allow-all supabase/tests/functions",
+    "test:functions": "deno test --allow-all supabase/functions/_shared supabase/tests/functions",
     "test:e2e": "pnpm --filter @wp/web --if-present test:e2e",
     "test:e2e:android": "maestro test apps/mobile/.maestro",
     "build": "pnpm -r --if-present build",

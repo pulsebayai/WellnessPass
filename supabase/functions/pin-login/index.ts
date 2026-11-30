@@ -3,14 +3,16 @@
 import { createClient } from 'npm:@supabase/supabase-js@2.119.2';
 import bcrypt from 'npm:bcryptjs@3.0.3';
 import { normalizePhoneIN } from '../_shared/phone.ts';
+import { BCRYPT_COST } from '../_shared/pin.ts';
+import { singleFlight } from '../_shared/single-flight.ts';
 
 // Attempt limit (5) and lock length (15 min) live in public.pin_attempt().
 // Per-IP limit is a secondary control (per-phone lockout is primary). 60/min because center Wi-Fi and the
 // web console (calls come from Vercel) share IPs. See plan.md Deviations.
 const IP_LIMIT = Number(Deno.env.get('PIN_LOGIN_IP_LIMIT') ?? '60');
 const IP_WINDOW_SECONDS = 60;
-// bcrypt hash of a random value; used so unknown phones take the same time as wrong PINs.
-const DUMMY_HASH = '$2b$10$CwTycUXWue0Thq9StjUM0uJ8.lZ6F2Ti2P7C8M3H1rR6X5rHq9wGe';
+// bcrypt hash (cost BCRYPT_COST) of a random value; used so unknown phones take the same time as wrong PINs.
+const DUMMY_HASH = '$2b$08$uepVCF4EFsKFIlhvth1CE.pqlI/o0YHSNv8x2K0bHMLn93SE5bS1q';
 
 const url = Deno.env.get('SUPABASE_URL')!;
 const anonKey = Deno.env.get('SUPABASE_ANON_KEY')!;
@@ -77,12 +79,32 @@ Deno.serve(async (req) => {
   }
 
   const userId = prof.data.id;
-  const ok = bcrypt.compareSync(pin, pins.data.pin_hash);
-  const attempt = await admin.rpc('pin_attempt', { p_user_id: userId, p_ok: ok }).single();
-  if (attempt.error || !attempt.data) return json(500, { code: 'error' });
-  const { result, retry_after_min } = attempt.data as { result: string; retry_after_min: number | null };
-  if (result === 'locked') return json(423, { code: 'locked', retryAfterMin: retry_after_min ?? 15 });
-  if (result !== 'ok') return json(401, { code: 'invalid' });
+  // D-26: at most one bcrypt at a time per user per worker. A queued attempt re-reads the hash and lock once it
+  // holds the flight, so a burst for a locked user returns 423 without bcrypt.
+  const denied = await singleFlight(userId, async (): Promise<Response | null> => {
+    const cur = await admin.from('auth_pins').select('pin_hash, locked_until').eq('user_id', userId).maybeSingle();
+    if (cur.error || !cur.data) return json(500, { code: 'error' });
+    const until = cur.data.locked_until ? Date.parse(cur.data.locked_until) : null;
+    if (until && until > Date.now()) {
+      return json(423, { code: 'locked', retryAfterMin: Math.ceil((until - Date.now()) / 60000) });
+    }
+    const ok = bcrypt.compareSync(pin, cur.data.pin_hash);
+    const attempt = await admin.rpc('pin_attempt', { p_user_id: userId, p_ok: ok }).single();
+    if (attempt.error || !attempt.data) return json(500, { code: 'error' });
+    const { result, retry_after_min } = attempt.data as { result: string; retry_after_min: number | null };
+    if (result === 'locked') return json(423, { code: 'locked', retryAfterMin: retry_after_min ?? 15 });
+    if (result !== 'ok') return json(401, { code: 'invalid' });
+    // D-26: move older hashes to the current cost after a successful login. A failure is logged, not fatal.
+    if (bcrypt.getRounds(cur.data.pin_hash) !== BCRYPT_COST) {
+      const rehash = await admin.from('auth_pins')
+        .update({ pin_hash: bcrypt.hashSync(pin, BCRYPT_COST) })
+        .eq('user_id', userId)
+        .eq('pin_hash', cur.data.pin_hash); // compare-and-swap: 0 rows if the PIN changed meanwhile
+      if (rehash.error) console.error('pin-login: rehash failed', rehash.error.code);
+    }
+    return null;
+  });
+  if (denied) return denied;
 
   const user = await admin.auth.admin.getUserById(userId);
   const email = user.data.user?.email;
