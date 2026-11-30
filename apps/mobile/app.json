@@ -38,12 +38,13 @@
     },
     "extra": {
       "eas": {
-        "projectId": "REPLACE_WITH_EAS_PROJECT_ID"
+        "projectId": "96d102d1-9494-4f8c-a643-10fa4931f381"
       }
     },
     "updates": {
-      "url": "https://u.expo.dev/REPLACE_WITH_EAS_PROJECT_ID",
+      "url": "https://u.expo.dev/96d102d1-9494-4f8c-a643-10fa4931f381",
       "fallbackToCacheTimeout": 0
-    }
+    },
+    "owner": "wellnesspass"
   }
 }
