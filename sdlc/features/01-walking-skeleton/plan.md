@@ -1,5 +1,5 @@
 # Plan: Walking skeleton
-Spec: ./spec.md · Status: draft · Holds: schema lock
+Spec: ./spec.md · Status: approved · Holds: schema lock
 Drafted by planner · reviewed by architect (architecture/schema compliance) · annotated by tester (tests first)
 Pinned at scaffold (30 Nov 2026, from npm): expo 58.1 · jest-expo 58.0 · next 16.4 · @supabase/supabase-js 2.119 · @supabase/ssr 0.12 · supabase CLI 3.4 · @sentry/react-native 8.37 · @sentry/nextjs 11.20 · @playwright/test 1.65 · vitest 5.1. Exact versions live in the lockfile.
 

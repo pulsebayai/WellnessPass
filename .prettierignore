@@ -1,0 +1,8 @@
+node_modules
+pnpm-lock.yaml
+.next
+.expo
+dist
+coverage
+sdlc
+"Product Requirement "
