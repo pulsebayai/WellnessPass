@@ -89,7 +89,7 @@ jobs:
           # Live schema vs migration files (catches manual DDL on the hosted project)
           supabase db diff --remote --schema public > test-results/schema-diff.sql 2> test-results/schema-diff.log || { cat test-results/schema-diff.log; exit 1; }
           if grep -Eqv '^\s*(--.*)?$' test-results/schema-diff.sql; then
-            echo "SCHEMA DRIFT (see schema-diff.sql)" | tee -a test-results/drift.txt; exit 1
+            echo "SCHEMA DRIFT:" | tee -a test-results/drift.txt; cat test-results/schema-diff.sql; exit 1
           else
             echo "live public schema matches migrations" | tee -a test-results/drift.txt
           fi
