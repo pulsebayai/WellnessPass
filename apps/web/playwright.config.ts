@@ -5,6 +5,7 @@ const local = baseURL.startsWith('http://localhost');
 
 export default defineConfig({
   testDir: './e2e',
+  outputDir: '../../test-results/playwright-output',
   fullyParallel: false,
   workers: 1,
   retries: 0,
