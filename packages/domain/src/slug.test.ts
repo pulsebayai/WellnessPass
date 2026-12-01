@@ -1,5 +1,5 @@
 // 02 step 3 (FR-9, AC-3 domain side): center identifier rule shared by browser, console-admin (Deno copy) and the M1 check.
-// The RESERVED_SLUGS ↔ M1 migration comparison is added in step 4, when the migration file exists (T-4).
+// The RESERVED_SLUGS ↔ M1 migration comparison (step 4, T-4) is at the end of this file.
 import { describe, expect, it } from 'vitest';
 import { RESERVED_SLUGS, isValidCenterSlug, slugify } from './slug';
 
@@ -72,5 +72,21 @@ describe('slugify', () => {
     for (const name of ['E2E Tmp 1', 'E2E Center Two', 'Café Lawspet', 'E2E Tmp run-42 7']) {
       expect(isValidCenterSlug(slugify(name))).toBe(true);
     }
+  });
+});
+
+// 02 step 4 (P-1 ruling, T-4): the domain list and the DB check must be the same set. Reads the M1 migration
+// (dynamic `?raw` import, so only this case fails while the file is missing).
+describe('RESERVED_SLUGS ↔ M1 migration', () => {
+  it('RESERVED_SLUGS equals the M1 slug check list', async () => {
+    const { default: sql } = await import('../../../supabase/migrations/20261201000001_centers_roles.sql?raw');
+    const m = /slug\s+not\s+in\s*\(([^)]*)\)/i.exec(sql);
+    expect(m, 'M1 has a `slug not in (…)` check').not.toBeNull();
+    const fromSql = (m?.[1] ?? '')
+      .split(',')
+      .map((s) => s.trim().replace(/^'(.*)'$/, '$1'))
+      .filter((s) => s.length > 0);
+    expect(new Set(fromSql).size).toBe(fromSql.length);
+    expect([...fromSql].sort()).toEqual([...RESERVED_SLUGS].sort());
   });
 });
