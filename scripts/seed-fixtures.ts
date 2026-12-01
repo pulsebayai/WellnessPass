@@ -34,22 +34,16 @@ const CENTERS = [
   { slug: 'e2e-center-b', name: 'E2E Center B' },
 ] as const;
 
-// legacyRole: 01's profiles.app_role, written only while the column exists (P-8; step 15 drops it with M4).
-const FIXTURES: ReadonlyArray<{ phone: string; name: string; legacyRole: string; assignments: Assignment[] }> = [
-  { phone: '+919000000001', name: 'E2E Member', legacyRole: 'member', assignments: [] },
-  { phone: '+919000000002', name: 'E2E Staff', legacyRole: 'staff', assignments: [{ role: 'staff', center: 'e2e-center' }] },
-  { phone: '+919000000003', name: 'E2E Admin', legacyRole: 'admin', assignments: [{ role: 'center_admin', center: 'e2e-center' }] },
-  { phone: '+919000000004', name: 'E2E Platform Admin', legacyRole: 'platform_admin', assignments: [{ role: 'platform_admin', center: null }] },
-  { phone: '+919000000005', name: 'E2E Staff B', legacyRole: 'staff', assignments: [{ role: 'staff', center: 'e2e-center-b' }] },
+const FIXTURES: ReadonlyArray<{ phone: string; name: string; assignments: Assignment[] }> = [
+  { phone: '+919000000001', name: 'E2E Member', assignments: [] },
+  { phone: '+919000000002', name: 'E2E Staff', assignments: [{ role: 'staff', center: 'e2e-center' }] },
+  { phone: '+919000000003', name: 'E2E Admin', assignments: [{ role: 'center_admin', center: 'e2e-center' }] },
+  { phone: '+919000000004', name: 'E2E Platform Admin', assignments: [{ role: 'platform_admin', center: null }] },
+  { phone: '+919000000005', name: 'E2E Staff B', assignments: [{ role: 'staff', center: 'e2e-center-b' }] },
 ];
 
 const admin = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
 const pinHash = bcrypt.hashSync(pin, BCRYPT_COST); // D-26
-
-// 42703 = undefined column: app_role is gone (M4), so stop writing it.
-const legacy = await admin.from('profiles').select('app_role').limit(1);
-if (legacy.error && legacy.error.code !== '42703') throw legacy.error;
-const hasAppRole = !legacy.error;
 
 const centerIds = new Map<string, string>();
 for (const c of CENTERS) {
@@ -72,9 +66,7 @@ for (const f of FIXTURES) {
     const upd = await admin.auth.admin.updateUserById(id, { email: `u-${id}@users.wellnesspass.invalid`, email_confirm: true });
     if (upd.error) throw upd.error;
   }
-  const profile: Record<string, unknown> = { id, display_name: f.name, phone_e164: f.phone };
-  if (hasAppRole) profile.app_role = f.legacyRole;
-  const p = await admin.from('profiles').upsert(profile);
+  const p = await admin.from('profiles').upsert({ id, display_name: f.name, phone_e164: f.phone });
   if (p.error) throw p.error;
 
   const want = f.assignments.map((a) => ({ role: a.role, center_id: a.center === null ? null : centerIds.get(a.center)! }));
