@@ -954,3 +954,6 @@ Runs: CI 46661181888 on f2e012f (last code commit; all 9 jobs) · Android 466731
 - State: step 20 unblocked; tester → builder → verifier (CI `functions`); hosted A-36 proof at step 34.
 - Assumptions: [Certain] `*` without credentials lets no other origin act with a user's token · [Likely] hosted Supabase functions add no CORS (if they do: `Blocked - needs architect`, downgrade the hosted assertion only) · [Likely] GoTrue answers the local anon-key JWT (no `sub`) with 4xx, so it maps to 401 · [Likely] hosted anon/publishable key fails the pre-check or GoTrue → 401 either way.
 - Next: tester — step 20 case changes; builder — A-35 config + pre-check.
+
+#### tester · step 20 A-35/A-36 cases · 2026-12-02
+- Read: A-35, A-36, architect tester note. Produced: `console-admin.test.ts` — exact 401 `{ok:false,code:'unauthorized'}`; bad-JWT adds `Token <jwt>` and 4097-char token; CORS case renamed (A-36, `Origin: https://evil.example`, preflight OPTIONS; ACAO null|`*`, no ACAC everywhere; ACAO null + OPTIONS not 2xx hosted only); `call()` gains `authorization`/`headers` opts. State: lint/typecheck 0, deno check OK (jsr offline: stubbed types, deleted); not run (CI only). Expected red: garbage/oversized/non-Bearer get platform `UNAUTHORIZED_*` body. Assumptions: [Likely] local gateway does not echo Origin. Next: builder — A-35 config + pre-check.

@@ -4,7 +4,7 @@
 // verifications, 7 with the local-only 429 case). Data: throwaway personas and e2e-tmp-<runId>-<n> centers from
 // test-utils/personas.ts; the last test deactivates this run's centers and deletes this run's users.
 // Env: SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY.
-import { assert, assertEquals, assertMatch, assertNotEquals } from 'jsr:@std/assert@1';
+import { assert, assertEquals, assertMatch } from 'jsr:@std/assert@1';
 import { Personas, type Persona, type TmpCenter } from './test-utils/personas.ts';
 import { sessionFor, type TestSession, userClient } from './test-utils/session.ts';
 
@@ -49,10 +49,16 @@ function ctx(): Promise<Ctx> {
 
 type Res = { status: number; body: any; text: string; headers: Headers };
 
-/** POSTs to console-admin. `token` null → no Authorization header. `raw` sends the string as the body. */
-async function call(token: string | null, body: unknown, opts: { method?: string; raw?: string } = {}): Promise<Res> {
-  const headers: Record<string, string> = { apikey: ANON, 'content-type': 'application/json' };
+/** POSTs to console-admin. `token` null → no Authorization header. `raw` sends the string as the body.
+ * `authorization` replaces the whole header value; `headers` adds request headers (e.g. Origin). */
+async function call(
+  token: string | null,
+  body: unknown,
+  opts: { method?: string; raw?: string; authorization?: string; headers?: Record<string, string> } = {},
+): Promise<Res> {
+  const headers: Record<string, string> = { apikey: ANON, 'content-type': 'application/json', ...opts.headers };
   if (token !== null) headers.authorization = `Bearer ${token}`;
+  if (opts.authorization !== undefined) headers.authorization = opts.authorization;
   const method = opts.method ?? 'POST';
   const res = await fetch(FN, {
     method,
@@ -102,11 +108,10 @@ async function center(id: string) {
   return data;
 }
 
-/** 401 from the function ({ok:false, code:'unauthorized'}) or from the platform's verify_jwt layer (its own body). */
+/** A-35: every 401 comes from the function itself, exactly {ok:false, code:'unauthorized'} (no platform body). */
 function assertUnauthorized(r: Res, label: string) {
   assertEquals(r.status, 401, `${label}: status (body ${r.text.slice(0, 200)})`);
-  assertNotEquals(r.body?.ok, true, `${label}: never ok`);
-  if (typeof r.body?.code === 'string') assertEquals(r.body.code, 'unauthorized', `${label}: code`);
+  assertEquals(r.body, { ok: false, code: 'unauthorized' }, `${label}: body`);
 }
 
 function tamper(jwt: string): string {
@@ -124,15 +129,20 @@ Deno.test('no Authorization header → 401 unauthorized, nothing written', async
   assertEquals(await count('centers', { slug: ids.slug }), 0, 'no center created');
 });
 
-Deno.test('bad JWT (garbage, tampered signature, anon key without a user) → 401, nothing written', async () => {
+Deno.test('bad JWT (garbage, tampered signature, anon key without a user, non-Bearer scheme, oversized) → 401, nothing written', async () => {
   const c = await ctx();
-  for (const [label, token] of [
-    ['garbage', 'not-a-jwt'],
-    ['tampered signature', tamper(c.pa.s.accessToken)],
-    ['anon key', ANON],
+  const seg = (n: number) => 'A'.repeat(n);
+  const oversized = `${seg(1365)}.${seg(1365)}.${seg(1365)}`; // three base64url segments, 4097 chars (A-35: ≤ 4096)
+  assertEquals(oversized.length, 4097);
+  for (const [label, authorization] of [
+    ['garbage', 'Bearer not-a-jwt'],
+    ['tampered signature', `Bearer ${tamper(c.pa.s.accessToken)}`],
+    ['anon key', `Bearer ${ANON}`],
+    ['Authorization without "Bearer "', `Token ${c.pa.s.accessToken}`],
+    ['oversized token (4097 chars)', `Bearer ${oversized}`],
   ] as const) {
     const ids = personas.nextCenterIds();
-    const r = await call(token, createBody(ids));
+    const r = await call(null, createBody(ids), { authorization });
     assertUnauthorized(r, label);
     assertEquals(await count('centers', { slug: ids.slug }), 0, `${label}: no center created`);
   }
@@ -399,19 +409,31 @@ Deno.test('AC-12: two concurrent identical center.create calls → identical 200
 // ---------------------------------------------------------------------------------------------------------------
 // Transport guards
 
-Deno.test('responses carry no Access-Control-Allow-Origin (200, 403, 405, OPTIONS)', async () => {
+Deno.test('responses carry no permissive CORS (A-36)', async () => {
   const c = await ctx();
-  const ok = await call(c.pa.s.accessToken, createBody(personas.nextCenterIds()));
+  const ORIGIN = 'https://evil.example';
+  const headers = { origin: ORIGIN };
+  const ok = await call(c.pa.s.accessToken, createBody(personas.nextCenterIds()), { headers });
   assertEquals(ok.status, 200, ok.text.slice(0, 200));
-  const forbidden = await call(c.m.s.accessToken, createBody(personas.nextCenterIds()));
+  const forbidden = await call(c.m.s.accessToken, createBody(personas.nextCenterIds()), { headers });
   assertEquals(forbidden.status, 403);
-  const get = await call(c.pa.s.accessToken, null, { method: 'GET' });
+  const get = await call(c.pa.s.accessToken, null, { method: 'GET', headers });
   assertEquals(get.status, 405);
-  const opt = await call(c.pa.s.accessToken, null, { method: 'OPTIONS', raw: '' });
-  assert(opt.status < 200 || opt.status >= 300, `OPTIONS must not succeed (got ${opt.status})`);
+  assertEquals(get.body, { ok: false, code: 'method_not_allowed' });
+  const opt = await call(c.pa.s.accessToken, null, {
+    method: 'OPTIONS',
+    raw: '',
+    headers: { ...headers, 'access-control-request-method': 'POST' },
+  });
   for (const [label, r] of [['200', ok], ['403', forbidden], ['405', get], ['OPTIONS', opt]] as const) {
-    assertEquals(r.headers.get('access-control-allow-origin'), null, `${label}: no Access-Control-Allow-Origin`);
+    const acao = r.headers.get('access-control-allow-origin');
+    // Every stack: never echo the Origin; a platform-added `*` is accepted (A-36).
+    assert(acao === null || acao === '*', `${label}: Access-Control-Allow-Origin must be absent or '*' (got ${acao})`);
+    assertEquals(r.headers.get('access-control-allow-credentials'), null, `${label}: no Access-Control-Allow-Credentials`);
+    // Hosted only (local OPTIONS/CORS may come from the CLI gateway): no ACAO at all.
+    if (!LOCAL) assertEquals(acao, null, `${label}: hosted sends no Access-Control-Allow-Origin`);
   }
+  if (!LOCAL) assert(opt.status < 200 || opt.status >= 300, `hosted OPTIONS must not succeed (got ${opt.status})`);
 });
 
 Deno.test('/rest/v1/rpc/my_center_ids → 404 (schema private is not exposed by the Data API)', async () => {
