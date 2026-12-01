@@ -1,0 +1,163 @@
+-- Isolation prelude (02 step 6, architect ruling A-3). Shared by 0008_isolation_matrix and, from 03 on,
+-- every 0NNN_isolation_<feature>.test.sql. Named .psql so `supabase test db` (pg_prove --ext .sql --ext .pg)
+-- never collects it as a test. Load it inside the test transaction, after `create extension pgtap`:
+--     \ir test-utils/isolation_prelude.psql
+-- DATA ONLY: it references no step-6 object (helpers, policies, view), so it loads while step 6 is red.
+-- It prints nothing (no top-level SELECT), so the TAP stream stays clean.
+--
+-- Personas (spec §Isolation matrix): anon · M member (no role) · S staff@A · CA center_admin@A ·
+-- PA platform_admin · T staff@A with must_change_pin · CA* center_admin@C (C inactive).
+-- Extra fixture users: SB staff@B only · R removed staff@A (revoked row only).
+-- Centers: A, B active (each with staff), C inactive. Test numbers +91 90000 008xx only (docs/test-data.md).
+--
+-- Contract for test files:
+--   pg_temp.fx(label) → uuid of a fixture (persona, center 'A'/'B'/'C', assignment 'ra:<persona>@<center>' or 'ra:PA')
+--   pg_temp.as(persona) → sets role (anon / authenticated) and request.jwt.claims (sub = persona id);
+--       stays in effect until `reset role` or the next pg_temp.as()
+--   pg_temp.check_rows(sql, expected labels[], description) → TAP line; runs sql (one uuid column) as the current
+--       role, maps fixture ids to labels (non-fixture ids are ignored) and compares sets; 42501 = not ok
+--   pg_temp.check_denied(sql, description) → TAP line; ok only on 42501. Any other error is not ok, except
+--       42P01/42883 (missing object), which aborts the file. An unexpected success is rolled back.
+--   pg_temp.run_matrix(object) → TAP lines for every pg_temp.iso_matrix row of that object, using
+--       pg_temp.iso_sql (object, op, sql). Both tables are created by the test file:
+--         iso_matrix (ord int identity, object text, op text, persona text, expected text)
+--             expected = '42501' (denied) or a comma list of labels ('' = 0 rows)
+--         iso_sql (object text, op text, sql text)
+
+-- fixtures ------------------------------------------------------------------------------------------------
+insert into auth.users (id, instance_id, aud, role, email, phone) values
+  ('00000000-0000-4000-8000-000000000801', '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'u-801@users.wellnesspass.invalid', '919000000801'),
+  ('00000000-0000-4000-8000-000000000802', '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'u-802@users.wellnesspass.invalid', '919000000802'),
+  ('00000000-0000-4000-8000-000000000803', '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'u-803@users.wellnesspass.invalid', '919000000803'),
+  ('00000000-0000-4000-8000-000000000804', '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'u-804@users.wellnesspass.invalid', '919000000804'),
+  ('00000000-0000-4000-8000-000000000805', '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'u-805@users.wellnesspass.invalid', '919000000805'),
+  ('00000000-0000-4000-8000-000000000806', '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'u-806@users.wellnesspass.invalid', '919000000806'),
+  ('00000000-0000-4000-8000-000000000807', '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'u-807@users.wellnesspass.invalid', '919000000807'),
+  ('00000000-0000-4000-8000-000000000808', '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'u-808@users.wellnesspass.invalid', '919000000808');
+
+insert into public.profiles (id, display_name, phone_e164) values
+  ('00000000-0000-4000-8000-000000000801', 'E2E Iso Member',   '+919000000801'),
+  ('00000000-0000-4000-8000-000000000802', 'E2E Iso Staff A',  '+919000000802'),
+  ('00000000-0000-4000-8000-000000000803', 'E2E Iso Admin A',  '+919000000803'),
+  ('00000000-0000-4000-8000-000000000804', 'E2E Iso Platform', '+919000000804'),
+  ('00000000-0000-4000-8000-000000000805', 'E2E Iso Pending',  '+919000000805'),
+  ('00000000-0000-4000-8000-000000000806', 'E2E Iso Admin C',  '+919000000806'),
+  ('00000000-0000-4000-8000-000000000807', 'E2E Iso Staff B',  '+919000000807'),
+  ('00000000-0000-4000-8000-000000000808', 'E2E Iso Removed',  '+919000000808');
+
+-- every user has a pin row, so auth_pins reads distinguish "hidden" from "absent"
+insert into public.auth_pins (user_id, pin_hash, must_change_pin) values
+  ('00000000-0000-4000-8000-000000000801', 'x', false),
+  ('00000000-0000-4000-8000-000000000802', 'x', false),
+  ('00000000-0000-4000-8000-000000000803', 'x', false),
+  ('00000000-0000-4000-8000-000000000804', 'x', false),
+  ('00000000-0000-4000-8000-000000000805', 'x', true),
+  ('00000000-0000-4000-8000-000000000806', 'x', false),
+  ('00000000-0000-4000-8000-000000000807', 'x', false),
+  ('00000000-0000-4000-8000-000000000808', 'x', false);
+
+insert into public.centers (id, slug, name, is_active) values
+  ('00000000-0000-4000-8000-0000000c0801', 'e2e-iso-a', 'E2E Iso A', true),
+  ('00000000-0000-4000-8000-0000000c0802', 'e2e-iso-b', 'E2E Iso B', true),
+  ('00000000-0000-4000-8000-0000000c0803', 'e2e-iso-c', 'E2E Iso C', false);
+
+insert into public.role_assignments (id, user_id, role, center_id, created_by, revoked_at, revoked_by) values
+  ('00000000-0000-4000-8000-00000000a801', '00000000-0000-4000-8000-000000000802', 'staff',          '00000000-0000-4000-8000-0000000c0801', '00000000-0000-4000-8000-000000000803', null, null),
+  ('00000000-0000-4000-8000-00000000a802', '00000000-0000-4000-8000-000000000803', 'center_admin',   '00000000-0000-4000-8000-0000000c0801', '00000000-0000-4000-8000-000000000804', null, null),
+  ('00000000-0000-4000-8000-00000000a803', '00000000-0000-4000-8000-000000000804', 'platform_admin', null,                                   null,                                   null, null),
+  ('00000000-0000-4000-8000-00000000a804', '00000000-0000-4000-8000-000000000805', 'staff',          '00000000-0000-4000-8000-0000000c0801', '00000000-0000-4000-8000-000000000803', null, null),
+  ('00000000-0000-4000-8000-00000000a805', '00000000-0000-4000-8000-000000000806', 'center_admin',   '00000000-0000-4000-8000-0000000c0803', '00000000-0000-4000-8000-000000000804', null, null),
+  ('00000000-0000-4000-8000-00000000a806', '00000000-0000-4000-8000-000000000807', 'staff',          '00000000-0000-4000-8000-0000000c0802', '00000000-0000-4000-8000-000000000804', null, null),
+  ('00000000-0000-4000-8000-00000000a807', '00000000-0000-4000-8000-000000000808', 'staff',          '00000000-0000-4000-8000-0000000c0801', '00000000-0000-4000-8000-000000000803', now(), '00000000-0000-4000-8000-000000000803');
+
+-- label ↔ id map (readable by every role, so checks can run under the persona's role)
+create temp table iso_fx (label text primary key, id uuid not null unique);
+insert into pg_temp.iso_fx (label, id) values
+  ('M',        '00000000-0000-4000-8000-000000000801'),
+  ('S',        '00000000-0000-4000-8000-000000000802'),
+  ('CA',       '00000000-0000-4000-8000-000000000803'),
+  ('PA',       '00000000-0000-4000-8000-000000000804'),
+  ('T',        '00000000-0000-4000-8000-000000000805'),
+  ('CA*',      '00000000-0000-4000-8000-000000000806'),
+  ('SB',       '00000000-0000-4000-8000-000000000807'),
+  ('R',        '00000000-0000-4000-8000-000000000808'),
+  ('A',        '00000000-0000-4000-8000-0000000c0801'),
+  ('B',        '00000000-0000-4000-8000-0000000c0802'),
+  ('C',        '00000000-0000-4000-8000-0000000c0803'),
+  ('ra:S@A',   '00000000-0000-4000-8000-00000000a801'),
+  ('ra:CA@A',  '00000000-0000-4000-8000-00000000a802'),
+  ('ra:PA',    '00000000-0000-4000-8000-00000000a803'),
+  ('ra:T@A',   '00000000-0000-4000-8000-00000000a804'),
+  ('ra:CA*@C', '00000000-0000-4000-8000-00000000a805'),
+  ('ra:SB@B',  '00000000-0000-4000-8000-00000000a806'),
+  ('ra:R@A',   '00000000-0000-4000-8000-00000000a807');
+grant select on pg_temp.iso_fx to public;
+
+-- helpers (plpgsql: bodies are resolved at call time, so nothing here needs step-6 objects) ------------------
+create function pg_temp.fx(p_label text) returns uuid language plpgsql stable as $$
+declare v uuid;
+begin
+  select f.id into strict v from pg_temp.iso_fx f where f.label = p_label;
+  return v;
+end $$;
+
+create function pg_temp."as"(p_persona text) returns void language plpgsql as $$
+begin
+  perform set_config('role', 'none', true);  -- back to the session user, then switch
+  if p_persona = 'anon' then
+    perform set_config('request.jwt.claims', '{"role":"anon"}', true);
+    perform set_config('role', 'anon', true);
+  else
+    perform set_config('request.jwt.claims',
+      json_build_object('sub', pg_temp.fx(p_persona), 'role', 'authenticated')::text, true);
+    perform set_config('role', 'authenticated', true);
+  end if;
+end $$;
+
+create function pg_temp.check_rows(p_sql text, p_expected text[], p_desc text) returns text language plpgsql as $$
+declare v_have text[];
+begin
+  begin
+    execute format('select coalesce(array_agg(f.label order by f.label), ''{}'') '
+                   'from (%s) as q(id) join pg_temp.iso_fx f on f.id = q.id', p_sql) into v_have;
+  exception when insufficient_privilege then
+    return ok(false, p_desc) || E'\n' || diag(format('    denied (42501: %s); want {%s}', sqlerrm, array_to_string(p_expected, ',')));
+  end;
+  return is(v_have, array(select e from unnest(p_expected) e order by e), p_desc);
+end $$;
+
+create function pg_temp.check_denied(p_sql text, p_desc text) returns text language plpgsql as $$
+begin
+  begin
+    execute p_sql;
+    raise exception 'statement succeeded' using errcode = 'WP001';  -- rolls the unexpected write back
+  exception
+    when insufficient_privilege then
+      return ok(true, p_desc);
+    when undefined_table or undefined_function then
+      raise;  -- missing object: abort the file (structural red, not an isolation result)
+    when others then
+      return ok(false, p_desc) || E'\n' || diag(format('    want 42501, got %s: %s', sqlstate, sqlerrm));
+  end;
+end $$;
+
+create function pg_temp.run_matrix(p_object text) returns setof text language plpgsql as $$
+declare r record;
+begin
+  for r in
+    select m.ord, m.object, m.op, m.persona, m.expected, s.sql
+      from pg_temp.iso_matrix m
+      join pg_temp.iso_sql s on s.object = m.object and s.op = m.op
+     where m.object = p_object
+     order by m.ord
+  loop
+    perform pg_temp."as"(r.persona);
+    if r.expected = '42501' then
+      return next pg_temp.check_denied(r.sql, format('%s %s %s → 42501', r.persona, r.object, r.op));
+    else
+      return next pg_temp.check_rows(r.sql, string_to_array(r.expected, ','),
+                                     format('%s %s %s = {%s}', r.persona, r.object, r.op, r.expected));
+    end if;
+    perform set_config('role', 'none', true);
+  end loop;
+end $$;
