@@ -55,6 +55,8 @@ jobs:
           npx expo prebuild -p android --no-install --clean
           cd android && ./gradlew assembleRelease --no-daemon -q
       - name: Install Maestro
+        env:
+          MAESTRO_VERSION: 2.13.0
         run: |
           curl -fsSL "https://get.maestro.mobile.dev" | bash
           echo "$HOME/.maestro/bin" >> "$GITHUB_PATH"
