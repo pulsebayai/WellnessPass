@@ -138,7 +138,8 @@ create table public.role_assignments (
   revoked_at timestamptz,
   revoked_by uuid references auth.users (id) on delete set null,
   constraint role_assignments_scope check ((role = 'platform_admin') = (center_id is null)),
-  constraint role_assignments_revoked_after check (revoked_at is null or revoked_at >= created_at)
+  constraint role_assignments_revoked_after check (revoked_at is null or revoked_at >= created_at),
+  constraint role_assignments_revoked_pair check (revoked_by is null or revoked_at is not null)  -- A-33
 );
 create unique index role_assignments_one_active_per_center on public.role_assignments (user_id, center_id)
   where revoked_at is null and center_id is not null;
@@ -326,7 +327,8 @@ drop type public.app_role;
   - **A:** nightly drift check diffs `--schema public,private` (today `public` only, so D-24 drift would go unseen).
   - **B:** `regression.yml` waits 60 s between the hosted pin-login-heavy steps (functions → Playwright).
   - **A:** Playwright env gets `SUPABASE_SERVICE_ROLE_KEY` for the cleanup helper and `globalTeardown`. It is set only for the PR ephemeral stack (local key) and for hosted **dev**; `regression.yml` never sets it for staging or prod. `admin-db.ts` refuses to run unless the URL is local or the dev ref `ywubiirafqprhipoihak`.
-- No other change: `apps/web/proxy.ts` [Likely], `android-e2e.yml`, `scripts/sync-domain.sh`. The functions job already serves every function and runs all of `supabase/tests/functions` [Certain].
+- `apps/web/proxy.ts` changes per plan P-4 ruling, narrowed by A-29 (cookies expired only for a definitively dead session, `lib/auth-errors.ts` `isDeadSession`). `apps/web/lib/access.ts` returns a three-way result (admitted / not admitted / `ACCESS_ERROR`) per A-30.
+- No other change: `android-e2e.yml`, `scripts/sync-domain.sh`. The functions job already serves every function and runs all of `supabase/tests/functions` [Certain].
 
 **Existing tests whose expectations change** (tester edits, owner approval; none weakened):
 
