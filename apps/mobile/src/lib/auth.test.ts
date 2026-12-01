@@ -1,0 +1,91 @@
+// 02 step 1 — characterization of 01's signInWithPin status mapping (expected GREEN on 01 code).
+// No 403 case on purpose: step 30 maps 403 pin_change_required; pinning today's 403 → 'error' here
+// would force an unapproved test change later.
+import { signInWithPin } from './auth';
+import { supabase } from './supabase';
+
+jest.mock('./supabase', () => ({
+  SUPABASE_URL: 'http://fake.test',
+  SUPABASE_ANON_KEY: 'anon-key',
+  supabase: { auth: { setSession: jest.fn(), signOut: jest.fn() } },
+}));
+
+const setSession = supabase.auth.setSession as unknown as jest.Mock;
+const fetchMock = jest.fn();
+const PHONE = '+919000000001';
+const PIN = '482915';
+
+const reply = (status: number, body: unknown) =>
+  fetchMock.mockResolvedValueOnce({ ok: status >= 200 && status < 300, status, json: async () => body });
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  fetchMock.mockReset();
+  globalThis.fetch = fetchMock as unknown as typeof fetch;
+  setSession.mockResolvedValue({ data: {}, error: null });
+});
+
+describe('signInWithPin (01 characterization)', () => {
+  it('200 → {ok:true} and setSession called with both tokens', async () => {
+    reply(200, { access_token: 'at-1', refresh_token: 'rt-1' });
+    await expect(signInWithPin(PHONE, PIN)).resolves.toEqual({ ok: true });
+    expect(setSession).toHaveBeenCalledWith({ access_token: 'at-1', refresh_token: 'rt-1' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('http://fake.test/functions/v1/pin-login');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(String(init.body))).toEqual({ phone: PHONE, pin: PIN });
+  });
+
+  it('401 invalid → invalid', async () => {
+    reply(401, { code: 'invalid' });
+    await expect(signInWithPin(PHONE, PIN)).resolves.toEqual({ ok: false, code: 'invalid' });
+    expect(setSession).not.toHaveBeenCalled();
+  });
+
+  it('400 invalid_request → invalid', async () => {
+    reply(400, { code: 'invalid_request' });
+    await expect(signInWithPin(PHONE, PIN)).resolves.toEqual({ ok: false, code: 'invalid' });
+    expect(setSession).not.toHaveBeenCalled();
+  });
+
+  it('423 → locked + retryAfterMin', async () => {
+    reply(423, { code: 'locked', retryAfterMin: 12 });
+    await expect(signInWithPin(PHONE, PIN)).resolves.toEqual({ ok: false, code: 'locked', retryAfterMin: 12 });
+    expect(setSession).not.toHaveBeenCalled();
+  });
+
+  it('429 → rate_limited', async () => {
+    reply(429, { code: 'rate_limited' });
+    await expect(signInWithPin(PHONE, PIN)).resolves.toEqual({ ok: false, code: 'rate_limited' });
+    expect(setSession).not.toHaveBeenCalled();
+  });
+
+  it('fetch rejects or aborts → error', async () => {
+    fetchMock.mockRejectedValueOnce(new TypeError('Network request failed'));
+    await expect(signInWithPin(PHONE, PIN)).resolves.toEqual({ ok: false, code: 'error' });
+
+    // Abort: the request never answers; the 15 s client timeout aborts it.
+    jest.useFakeTimers();
+    try {
+      fetchMock.mockImplementationOnce(
+        (_url: string, init: RequestInit) =>
+          new Promise((_resolve, reject) => {
+            init.signal?.addEventListener('abort', () => reject(Object.assign(new Error('Aborted'), { name: 'AbortError' })));
+          }),
+      );
+      const pending = signInWithPin(PHONE, PIN);
+      await jest.advanceTimersByTimeAsync(15_000);
+      await expect(pending).resolves.toEqual({ ok: false, code: 'error' });
+    } finally {
+      jest.useRealTimers();
+    }
+    expect(setSession).not.toHaveBeenCalled();
+  });
+
+  it('setSession error → error', async () => {
+    reply(200, { access_token: 'at-2', refresh_token: 'rt-2' });
+    setSession.mockResolvedValueOnce({ data: {}, error: { message: 'invalid refresh token' } });
+    await expect(signInWithPin(PHONE, PIN)).resolves.toEqual({ ok: false, code: 'error' });
+  });
+});

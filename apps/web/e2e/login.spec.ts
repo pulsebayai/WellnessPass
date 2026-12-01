@@ -5,8 +5,10 @@ import { formAlert, PHONES, signIn } from './helpers';
 test('admin signs in and sees the console shell', async ({ page }) => {
   await signIn(page, PHONES.admin);
   await expect(page).toHaveURL(/\/console$/);
-  await expect(page.getByRole('heading', { name: 'Console' })).toBeVisible();
-  await expect(page.getByText('Nothing here yet')).toBeVisible();
+  // 02 approved test change #8 (spec Test strategy §4; plan T-3): the 01 placeholder ("Console" / "Nothing here yet")
+  // becomes the Staff landing content for the active center, rendered at /console itself (no redirect).
+  await expect(page.getByRole('heading', { level: 1, name: 'Staff', exact: true })).toBeVisible();
+  await expect(page.getByRole('main').getByText('E2E Center', { exact: true }).first()).toBeVisible();
 });
 
 test('member is rejected and gets no session cookie', async ({ page, context }) => {

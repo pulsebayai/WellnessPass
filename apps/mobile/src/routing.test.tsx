@@ -1,0 +1,339 @@
+// 02 step 1 — characterization of 01's launch routing in src/app/index.tsx (expected GREEN on 01 code).
+// Lives outside src/app because Expo Router treats every file under app/ as a route.
+// The Supabase fake is table-keyed and column-agnostic on purpose: step 14 changes the query shape
+// (profiles + my_role_assignments in parallel) and these cases must stay green unchanged.
+import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import Index from './app/index';
+// 02 step 14 additions (imports only added; the step-1 lines above are unchanged).
+import { act } from '@testing-library/react-native';
+import { AppState, type AppStateStatus } from 'react-native';
+
+type TableResult = { rows?: unknown[]; error?: { message: string } | null };
+type FakeDb = {
+  session: unknown;
+  tables: Record<string, TableResult>;
+  calls: string[];
+};
+
+jest.mock('./lib/supabase', () => {
+  const db: FakeDb = { session: null, tables: {}, calls: [] };
+  const result = (table: string, single: boolean) => {
+    const t = db.tables[table] ?? { rows: [] };
+    if (t.error) return { data: null, error: t.error };
+    const rows = t.rows ?? [];
+    return { data: single ? (rows[0] ?? null) : rows, error: null };
+  };
+  // Any query-builder method returns the chain; awaiting it yields the rows, maybeSingle/single the first row.
+  const chain = (table: string): unknown =>
+    new Proxy(
+      {},
+      {
+        get(_target, prop) {
+          if (prop === 'then') {
+            return (resolve: (v: unknown) => unknown, reject: (e: unknown) => unknown) =>
+              Promise.resolve(result(table, false)).then(resolve, reject);
+          }
+          if (prop === 'maybeSingle' || prop === 'single') return () => Promise.resolve(result(table, true));
+          return () => chain(table);
+        },
+      },
+    );
+  const supabase = {
+    from: jest.fn((table: string) => {
+      db.calls.push(table);
+      return chain(table);
+    }),
+    auth: {
+      getSession: jest.fn(async () => ({ data: { session: db.session }, error: null })),
+      onAuthStateChange: jest.fn(() => ({ data: { subscription: { unsubscribe: jest.fn() } } })),
+      signOut: jest.fn(async () => ({ error: null })),
+      setSession: jest.fn(async () => ({ data: {}, error: null })),
+    },
+  };
+  return { supabase, SUPABASE_URL: 'http://fake.test', SUPABASE_ANON_KEY: 'anon', mockDb: db };
+});
+jest.mock('./lib/sentry', () => ({ Sentry: { captureException: jest.fn() } }));
+jest.mock('./lib/useOnline', () => ({ useOnline: jest.fn(() => true) }));
+
+const { mockDb, supabase } = jest.requireMock('./lib/supabase') as {
+  mockDb: FakeDb;
+  supabase: { from: jest.Mock; auth: { signOut: jest.Mock } };
+};
+
+const SESSION = { access_token: 'at', refresh_token: 'rt', user: { id: '00000000-0000-4000-8000-000000000001' } };
+const MEMBER_PROFILE = { display_name: 'E2E Member', app_role: 'member' };
+const profileCalls = () => mockDb.calls.filter((t) => t === 'profiles').length;
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  mockDb.session = null;
+  mockDb.calls = [];
+  mockDb.tables = { profiles: { rows: [MEMBER_PROFILE] }, my_role_assignments: { rows: [] } };
+});
+
+describe('launch routing (01 characterization)', () => {
+  it('signed out → SignInScreen', async () => {
+    await render(<Index />);
+    expect(await screen.findByLabelText('Phone number')).toBeOnTheScreen();
+    expect(screen.getByLabelText('PIN')).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'Sign in' })).toBeOnTheScreen();
+  });
+
+  it('member profile → Member home with "E2E Member"', async () => {
+    mockDb.session = SESSION;
+    await render(<Index />);
+    expect(await screen.findByText(/E2E Member/)).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeOnTheScreen();
+    expect(screen.queryByLabelText('Phone number')).toBeNull();
+    expect(screen.queryByText("We couldn't load your account.")).toBeNull();
+  });
+
+  it('profile load error → LoadingScreen error with "Try again" and "Sign out"; Try again re-queries', async () => {
+    mockDb.session = SESSION;
+    mockDb.tables.profiles = { error: { message: 'network down' } };
+    await render(<Index />);
+    expect(await screen.findByText("We couldn't load your account.")).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeOnTheScreen();
+
+    // The next read succeeds: Try again must query profiles again and land on Member home.
+    const before = profileCalls();
+    mockDb.tables.profiles = { rows: [MEMBER_PROFILE] };
+    await fireEvent.press(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(profileCalls()).toBeGreaterThan(before));
+    expect(await screen.findByText(/E2E Member/)).toBeOnTheScreen();
+    expect(supabase.auth.signOut).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// 02 step 14 — mobile mode + staff home (AC-28, AC-4c, AC-11 mobile, UX-AC-3, UX-AC-24 A, P-11).
+// Additions only. These cases swap in a richer fake for `from` (records `.eq()` and applies it as a
+// filter; `maybeSingle` on > 1 row errors like PostgREST) and make `signOut` emit SIGNED_OUT through
+// `onAuthStateChange` like supabase-js. The original implementations are restored after each case.
+// ---------------------------------------------------------------------------------------------
+type Row = Record<string, unknown>;
+const { useOnline } = jest.requireMock('./lib/useOnline') as { useOnline: jest.Mock };
+const auth = (supabase as unknown as { auth: Record<string, jest.Mock> }).auth;
+const originalFrom = supabase.from.getMockImplementation();
+const originalOnAuth = auth.onAuthStateChange!.getMockImplementation();
+const originalSignOut = auth.signOut!.getMockImplementation();
+
+const USER_ID = SESSION.user.id;
+const OTHER_ID = '00000000-0000-4000-8000-000000000002';
+const CENTER_A = 'aaaaaaaa-0000-4000-8000-00000000000a';
+const CENTER_B = 'bbbbbbbb-0000-4000-8000-00000000000b';
+const assignment = (role: string, centerId: string | null, centerName: string | null, slug: string | null): Row => ({
+  id: `ra-${role}-${slug ?? 'none'}`,
+  role,
+  center_id: centerId,
+  center_name: centerName,
+  center_slug: slug,
+  center_location: null,
+  center_timezone: centerId ? 'Asia/Kolkata' : null,
+});
+const STAFF_AT_A = assignment('staff', CENTER_A, 'E2E Center', 'e2e-center');
+const ENDED = 'Your staff access has ended. Ask your center admin if this is wrong.';
+const ACCESS_CHANGED = 'Your access changed. Please sign in again.';
+
+let eqCalls: Array<[string, string, unknown]> = [];
+let authCallback: ((event: string, session: unknown) => void) | null = null;
+let appStateHandlers: Array<(s: AppStateStatus) => void> = [];
+
+const richFrom = (table: string) => {
+  mockDb.calls.push(table);
+  const filters: Array<[string, unknown]> = [];
+  const run = (single: boolean) => {
+    const t = mockDb.tables[table] ?? { rows: [] };
+    if (t.error) return { data: null, error: t.error };
+    const rows = ((t.rows ?? []) as Row[]).filter((r) => filters.every(([c, v]) => !(c in r) || r[c] === v));
+    if (!single) return { data: rows, error: null };
+    if (rows.length > 1) return { data: null, error: { code: 'PGRST116', message: 'JSON object requested, multiple (or no) rows returned' } };
+    return { data: rows[0] ?? null, error: null };
+  };
+  const chain: unknown = new Proxy(
+    {},
+    {
+      get(_target, prop) {
+        if (prop === 'then') {
+          return (resolve: (v: unknown) => unknown, reject: (e: unknown) => unknown) =>
+            Promise.resolve(run(false)).then(resolve, reject);
+        }
+        if (prop === 'maybeSingle') return () => Promise.resolve(run(true));
+        if (prop === 'single') {
+          return () => {
+            const r = run(true);
+            return Promise.resolve(r.data === null && !r.error ? { data: null, error: { code: 'PGRST116', message: '0 rows' } } : r);
+          };
+        }
+        if (prop === 'eq') {
+          return (col: string, val: unknown) => {
+            filters.push([col, val]);
+            eqCalls.push([table, col, val]);
+            return chain;
+          };
+        }
+        return () => chain;
+      },
+    },
+  );
+  return chain;
+};
+
+const foreground = async () => {
+  await act(async () => {
+    appStateHandlers.forEach((h) => h('active'));
+  });
+};
+const callsTo = (table: string) => mockDb.calls.filter((t) => t === table).length;
+
+describe('mobile mode + staff home (02 step 14)', () => {
+  beforeEach(() => {
+    eqCalls = [];
+    authCallback = null;
+    appStateHandlers = [];
+    mockDb.session = SESSION;
+    useOnline.mockReturnValue(true);
+    supabase.from.mockImplementation(richFrom);
+    auth.onAuthStateChange!.mockImplementation((cb: (event: string, session: unknown) => void) => {
+      authCallback = cb;
+      return { data: { subscription: { unsubscribe: jest.fn() } } };
+    });
+    auth.signOut!.mockImplementation(async () => {
+      mockDb.session = null;
+      authCallback?.('SIGNED_OUT', null);
+      return { error: null };
+    });
+    jest.spyOn(AppState, 'addEventListener').mockImplementation((type: string, handler: (s: AppStateStatus) => void) => {
+      if (type === 'change') appStateHandlers.push(handler);
+      return {
+        remove: () => {
+          appStateHandlers = appStateHandlers.filter((h) => h !== handler);
+        },
+      } as ReturnType<typeof AppState.addEventListener>;
+    });
+    mockDb.tables = {
+      profiles: { rows: [{ id: USER_ID, display_name: 'E2E Staff' }] },
+      my_role_assignments: { rows: [STAFF_AT_A] },
+    };
+  });
+
+  afterEach(() => {
+    supabase.from.mockImplementation(originalFrom);
+    auth.onAuthStateChange!.mockImplementation(originalOnAuth);
+    auth.signOut!.mockImplementation(originalSignOut);
+    useOnline.mockReturnValue(true);
+    jest.restoreAllMocks();
+  });
+
+  it('staff assignment → Staff home listing E2E Center', async () => {
+    await render(<Index />);
+    expect(await screen.findByText('Your centers')).toBeOnTheScreen();
+    expect(screen.getByText('Hello, E2E Staff')).toBeOnTheScreen();
+    expect(screen.getByLabelText('E2E Center, Staff, Active')).toBeOnTheScreen();
+    expect(screen.queryByText('No center yet')).toBeNull();
+    expect(screen.queryByText('No center assigned')).toBeNull();
+  });
+
+  it('platform_admin-only → Member home', async () => {
+    // app_role is a legacy 01 column (dropped in M4); kept here only so this guard is also green on 01 code.
+    mockDb.tables.profiles = { rows: [{ id: USER_ID, display_name: 'E2E Platform Admin', app_role: 'member' }] };
+    mockDb.tables.my_role_assignments = { rows: [assignment('platform_admin', null, null, null)] };
+    await render(<Index />);
+    expect(await screen.findByText('Hello, E2E Platform Admin')).toBeOnTheScreen();
+    expect(screen.getByText('No center yet')).toBeOnTheScreen();
+    expect(screen.queryByText('Your centers')).toBeNull();
+    expect(screen.queryByText(ENDED)).toBeNull();
+  });
+
+  it('AppState active re-reads profiles and my_role_assignments', async () => {
+    await render(<Index />);
+    await screen.findByText('Hello, E2E Staff');
+    await waitFor(() => expect(callsTo('my_role_assignments')).toBeGreaterThan(0));
+    const before = { p: callsTo('profiles'), r: callsTo('my_role_assignments') };
+    await foreground();
+    await waitFor(() => {
+      expect(callsTo('profiles')).toBeGreaterThan(before.p);
+      expect(callsTo('my_role_assignments')).toBeGreaterThan(before.r);
+    });
+  });
+
+  it('assignments drop to none on foreground → Member home + "Your staff access has ended…" once', async () => {
+    await render(<Index />);
+    expect(await screen.findByText('Your centers')).toBeOnTheScreen();
+
+    // Role removed (or the center deactivated: the view then returns no row, AC-4c) while signed in.
+    mockDb.tables.my_role_assignments = { rows: [] };
+    await foreground();
+    expect(await screen.findByText(ENDED)).toBeOnTheScreen();
+    expect(screen.getByText('Hello, E2E Staff')).toBeOnTheScreen();
+    expect(screen.getByText('No center yet')).toBeOnTheScreen();
+    expect(screen.queryByText('Your centers')).toBeNull();
+    expect(screen.queryByLabelText('E2E Center, Staff, Active')).toBeNull();
+
+    // Another foreground does not duplicate it; once dismissed it does not come back in this run.
+    await foreground();
+    expect(screen.getAllByText(ENDED)).toHaveLength(1);
+    await fireEvent.press(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(screen.queryByText(ENDED)).toBeNull();
+    await foreground();
+    await waitFor(() => expect(screen.getByText('No center yet')).toBeOnTheScreen());
+    expect(screen.queryByText(ENDED)).toBeNull();
+  });
+
+  it('own profile read returns 0 rows → signOut({scope:"local"}) and SignIn shows "Your access changed. Please sign in again."', async () => {
+    mockDb.tables.profiles = { rows: [] }; // AC-16: temporary-PIN gate (or account gone) → every read is empty
+    mockDb.tables.my_role_assignments = { rows: [] };
+    await render(<Index />);
+    expect(await screen.findByText(ACCESS_CHANGED)).toBeOnTheScreen();
+    expect(auth.signOut).toHaveBeenCalledWith({ scope: 'local' });
+    expect(screen.getByLabelText('Phone number')).toBeOnTheScreen();
+    expect(screen.queryByText("We couldn't load your account.")).toBeNull();
+    expect(screen.queryByText(/^Hello,/)).toBeNull();
+  });
+
+  it('offline after load → last centers + "Offline: showing last known centers"', async () => {
+    await render(<Index />);
+    expect(await screen.findByLabelText('E2E Center, Staff, Active')).toBeOnTheScreen();
+
+    // Connection lost: every read now fails; a foreground re-read must not drop the last loaded centers.
+    mockDb.tables.profiles = { error: { message: 'Network request failed' } };
+    mockDb.tables.my_role_assignments = { error: { message: 'Network request failed' } };
+    useOnline.mockReturnValue(false);
+    await screen.rerender(<Index />);
+    await foreground();
+    expect(await screen.findByText('Offline: showing last known centers')).toBeOnTheScreen();
+    expect(screen.getByText('No connection')).toBeOnTheScreen();
+    expect(screen.getByLabelText('E2E Center, Staff, Active')).toBeOnTheScreen();
+    expect(screen.queryByText("We couldn't load your account.")).toBeNull();
+    expect(auth.signOut).not.toHaveBeenCalled();
+  });
+
+  it('center admin whose RLS returns other profiles too → own profile read uses .eq("id", session.user.id) and Staff home renders', async () => {
+    // P-11 guard: a CA can read their staff's profiles, so an unfiltered maybeSingle() gets 2 rows and errors.
+    mockDb.tables.profiles = {
+      rows: [
+        { id: OTHER_ID, display_name: 'E2E Staff' },
+        { id: USER_ID, display_name: 'E2E Admin' },
+      ],
+    };
+    mockDb.tables.my_role_assignments = { rows: [assignment('center_admin', CENTER_A, 'E2E Center', 'e2e-center')] };
+    await render(<Index />);
+    expect(await screen.findByText('Hello, E2E Admin')).toBeOnTheScreen();
+    expect(eqCalls).toContainEqual(['profiles', 'id', USER_ID]);
+    expect(screen.getByLabelText('E2E Center, Center admin, Active')).toBeOnTheScreen();
+    expect(screen.getByText('Manage staff on the web console.')).toBeOnTheScreen();
+  });
+
+  it('second center appears and disappears with the assignments (UX-AC-23, unit level)', async () => {
+    mockDb.tables.my_role_assignments = { rows: [assignment('staff', CENTER_B, 'E2E Center B', 'e2e-center-b'), STAFF_AT_A] };
+    await render(<Index />);
+    expect(await screen.findByLabelText('E2E Center B, Staff, Active')).toBeOnTheScreen();
+    expect(screen.getByLabelText('E2E Center, Staff, Active')).toBeOnTheScreen();
+    mockDb.tables.my_role_assignments = { rows: [STAFF_AT_A] };
+    await foreground();
+    await waitFor(() => expect(screen.queryByLabelText('E2E Center B, Staff, Active')).toBeNull());
+    expect(screen.getByLabelText('E2E Center, Staff, Active')).toBeOnTheScreen();
+    expect(screen.queryByText(ENDED)).toBeNull();
+  });
+});

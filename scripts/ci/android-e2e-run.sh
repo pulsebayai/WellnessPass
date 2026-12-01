@@ -23,8 +23,12 @@ adb install -r apps/mobile/android/app/build/outputs/apk/release/app-release.apk
 device_state device-state-pre.txt
 
 maestro --version || true
+# SUPABASE_URL / SERVICE_ROLE_KEY: the EPHEMERAL local stack exported by android-e2e.yml (never a hosted
+# key); used only by .maestro/scripts/fixture-role.js, which refuses non-localhost URLs (02 step 14).
 maestro test apps/mobile/.maestro \
   -e FIXTURE_PIN="${FIXTURE_PIN}" \
+  -e SUPABASE_URL="${SUPABASE_URL:-}" \
+  -e SERVICE_ROLE_KEY="${SUPABASE_SERVICE_ROLE_KEY:-}" \
   --format junit --output "$out/junit-android-e2e.xml" \
   --debug-output "$out/maestro"
 rc=$?

@@ -13,5 +13,5 @@ onFlowStart:
 - hideKeyboard
 - tapOn: { id: "signin-button" }
 - extendedWaitUntil:
-    visible: "No center assigned"
+    visible: "E2E Center"
     timeout: 20000

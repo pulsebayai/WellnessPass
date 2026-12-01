@@ -1,25 +1,19 @@
 'use client';
 import { useActionState, useEffect, useState } from 'react';
+import { OfflineBanner, useOnline } from '@/components/ui/OfflineBanner';
 import { signIn, type LoginState } from './actions';
 
 export function LoginForm() {
   const [state, action, pending] = useActionState<LoginState, FormData>(signIn, {});
   const [phone, setPhone] = useState('');
   const [pin, setPin] = useState('');
-  const [online, setOnline] = useState(true);
-  useEffect(() => {
-    const update = () => setOnline(navigator.onLine);
-    update();
-    window.addEventListener('online', update);
-    window.addEventListener('offline', update);
-    return () => { window.removeEventListener('online', update); window.removeEventListener('offline', update); };
-  }, []);
+  const online = useOnline();
   useEffect(() => { if (state.error) setPin(''); }, [state]);
   const ready = phone.replace(/\D/g, '').length >= 10 && /^\d{6}$/.test(pin);
 
   return (
     <form action={action} className="flex flex-col gap-4" noValidate>
-      {!online && <p role="status" className="rounded-lg bg-lime px-3 py-2 text-sm">No connection</p>}
+      <OfflineBanner online={online} />
       <label className="flex flex-col gap-1 text-sm font-medium" htmlFor="phone">
         Phone number
         <span className="flex items-center rounded-xl border border-line bg-paper focus-within:ring-2 focus-within:ring-green">

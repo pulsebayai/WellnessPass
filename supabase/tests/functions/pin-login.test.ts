@@ -27,7 +27,7 @@ async function makeUser(role = 'member') {
   created.push(id);
   const email = `u-${id}@users.wellnesspass.invalid`;
   await admin.auth.admin.updateUserById(id, { email, email_confirm: true });
-  const p1 = await admin.from('profiles').insert({ id, display_name: `E2E ${role}`, phone_e164: phone, app_role: role });
+  const p1 = await admin.from('profiles').insert({ id, display_name: `E2E ${role}`, phone_e164: phone });
   if (p1.error) throw p1.error;
   const p2 = await admin.from('auth_pins').insert({ user_id: id, pin_hash: bcrypt.hashSync(PIN, 10) });
   if (p2.error) throw p2.error;
@@ -56,9 +56,12 @@ Deno.test('correct PIN returns a session usable for reading own profile', async 
   assert(r.body.access_token && r.body.refresh_token, 'tokens returned');
   const client = createClient(URL_, ANON, { auth: { persistSession: false } });
   await client.auth.setSession({ access_token: r.body.access_token, refresh_token: r.body.refresh_token });
-  const { data, error } = await client.from('profiles').select('id, app_role');
+  const { data, error } = await client.from('profiles').select('id');
   assertEquals(error, null);
-  assertEquals(data, [{ id: u.id, app_role: 'member' }]);
+  assertEquals(data, [{ id: u.id }]);
+  const roles = await client.from('my_role_assignments').select('id');
+  assertEquals(roles.error, null);
+  assertEquals(roles.data, []);
 });
 
 // Mail capture exists only on the local stack: hosted runs report this test as ignored, never as passed.

@@ -1,0 +1,36 @@
+# UX-AC-23 (AC-28): staff with roles at two centers sees both names; after one role is removed and the
+# app returns to the foreground, only the other remains. Ephemeral CI stack only (fixture-role.js refuses
+# anything but localhost). Fixture …0005 E2E Staff B (staff @ E2E Center B) gets a 2nd role @ E2E Center.
+appId: com.pulsebay.wellnesspass
+name: Staff with two centers
+onFlowStart:
+  - setAirplaneMode: disabled
+  - runScript: { file: scripts/fixture-role.js, env: { ACTION: ensure, PHONE: "+919000000005", CENTER: e2e-center-b } }
+  - runScript: { file: scripts/fixture-role.js, env: { ACTION: ensure, PHONE: "+919000000005", CENTER: e2e-center } }
+onFlowComplete:
+  # Restore the seeded state (…0005: staff @ E2E Center B only), even when the flow fails.
+  - runScript: { file: scripts/fixture-role.js, env: { ACTION: revoke, PHONE: "+919000000005", CENTER: e2e-center } }
+  - runScript: { file: scripts/fixture-role.js, env: { ACTION: ensure, PHONE: "+919000000005", CENTER: e2e-center-b } }
+---
+- launchApp:
+    clearState: true
+- tapOn: { id: "phone-input" }
+- inputText: "9000000005"
+- tapOn: { id: "pin-input" }
+- inputText: ${FIXTURE_PIN}
+- hideKeyboard
+- tapOn: { id: "signin-button" }
+- extendedWaitUntil:
+    visible: "Your centers"
+    timeout: 20000
+- assertVisible: "E2E Center"
+- assertVisible: "E2E Center B"
+- runScript: { file: scripts/fixture-role.js, env: { ACTION: revoke, PHONE: "+919000000005", CENTER: e2e-center-b } }
+- pressKey: Home
+- launchApp:
+    stopApp: false
+- extendedWaitUntil:
+    notVisible: "E2E Center B"
+    timeout: 20000
+- assertVisible: "Your centers"
+- assertVisible: "E2E Center"

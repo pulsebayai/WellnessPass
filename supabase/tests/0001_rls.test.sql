@@ -8,9 +8,9 @@ insert into auth.users (id, instance_id, aud, role, email, phone)
 values
   ('00000000-0000-4000-8000-000000000001', '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'u-1@users.wellnesspass.invalid', '919000000001'),
   ('00000000-0000-4000-8000-000000000002', '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'u-2@users.wellnesspass.invalid', '919000000002');
-insert into public.profiles (id, display_name, phone_e164, app_role) values
-  ('00000000-0000-4000-8000-000000000001', 'E2E Member', '+919000000001', 'member'),
-  ('00000000-0000-4000-8000-000000000002', 'E2E Staff', '+919000000002', 'staff');
+insert into public.profiles (id, display_name, phone_e164) values
+  ('00000000-0000-4000-8000-000000000001', 'E2E Member', '+919000000001'),
+  ('00000000-0000-4000-8000-000000000002', 'E2E Staff', '+919000000002');
 insert into public.auth_pins (user_id, pin_hash) values
   ('00000000-0000-4000-8000-000000000001', 'x');
 
@@ -31,7 +31,7 @@ select set_config('request.jwt.claims', '{"sub":"00000000-0000-4000-8000-0000000
 select results_eq($$ select display_name from public.profiles $$, $$ values ('E2E Member'::text) $$, 'user sees only own profile');
 select throws_ok($$ select * from public.auth_pins $$, '42501', null, 'authenticated cannot read auth_pins');
 select throws_ok($$ select * from public.auth_rate_limits $$, '42501', null, 'authenticated cannot read auth_rate_limits');
-select throws_ok($$ update public.profiles set app_role = 'admin' $$, '42501', null, 'authenticated cannot update profiles');
+select throws_ok($$ update public.profiles set display_name = 'x' $$, '42501', null, 'authenticated cannot update profiles');
 select throws_ok($$ insert into public.profiles (id, display_name, phone_e164) values (gen_random_uuid(), 'x', '+919000000009') $$, '42501', null, 'authenticated cannot insert profiles');
 select throws_ok($$ delete from public.profiles $$, '42501', null, 'authenticated cannot delete profiles');
 

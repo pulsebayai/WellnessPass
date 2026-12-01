@@ -1,0 +1,42 @@
+// Console navigation: one config array (spec UX §9; 07 ∥ 08 each add an entry here, nothing else).
+export type ConsoleRole = 'platform_admin' | 'center_admin';
+
+export type NavItem =
+  | {
+      kind: 'link';
+      label: string;
+      href: string;
+      roles: readonly ConsoleRole[];
+      /** Shown disabled with this hint while the viewer has no active center (UX-AC-5). */
+      needsCenter?: string;
+    }
+  | { kind: 'soon'; label: string };
+
+export const NAV_ITEMS: readonly NavItem[] = [
+  { kind: 'link', label: 'Centers', href: '/console/centers', roles: ['platform_admin'] },
+  {
+    kind: 'link',
+    label: 'Staff',
+    href: '/console/staff',
+    roles: ['platform_admin', 'center_admin'],
+    needsCenter: 'Create a center first',
+  },
+  { kind: 'soon', label: 'Members' },
+  { kind: 'soon', label: 'Credits' },
+  { kind: 'soon', label: 'Queue' },
+  { kind: 'soon', label: 'Settings' },
+];
+
+export type ResolvedNavItem =
+  | { kind: 'link'; label: string; href: string }
+  | { kind: 'disabled'; label: string; hint: string };
+
+/** The nav a viewer sees: role-filtered links; center-bound links disabled without an active center. */
+export function navFor(role: ConsoleRole, hasActiveCenter: boolean): ResolvedNavItem[] {
+  return NAV_ITEMS.flatMap((item): ResolvedNavItem[] => {
+    if (item.kind === 'soon') return [{ kind: 'disabled', label: item.label, hint: 'soon' }];
+    if (!item.roles.includes(role)) return [];
+    if (item.needsCenter && !hasActiveCenter) return [{ kind: 'disabled', label: item.label, hint: item.needsCenter }];
+    return [{ kind: 'link', label: item.label, href: item.href }];
+  });
+}

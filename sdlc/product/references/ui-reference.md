@@ -20,4 +20,13 @@ Touch targets ≥ 48 dp (staff ≥ 56 dp for queue actions in 05). Primary butto
 - **Offline:** lime banner at top "No connection" with icon; actions that need the server disabled.
 - **Empty:** dashed-border card, one sentence of what happens next.
 - **Locked:** card with minutes remaining + "Ask your center admin".
-Status always uses text + icon, never colour alone. Active center name is shown wherever a balance appears (from 03).
+- **Dialog (web):** paper modal 420 px, radius 18, title + one-line consequence, primary first in tab order, Cancel always present; focus trapped, Esc closes, focus returns to the trigger. Destructive dialogs default-focus Cancel and use danger text on `#f7e8df` for the confirm button.
+- **Reason field:** label "Reason", required for audited destructive or reversing actions, 3–200 characters trimmed (matches the DB/API), error "Enter a reason (at least 3 characters)."
+- **One-time secret panel:** large monospaced digits (28 px, spaced), "It won't be shown again.", single "Done"; digits announced one by one; gone from the DOM after Done.
+- **Masked phone:** `+91 •••••• 1234` in lists, tables, toasts and panels (read as "phone ending 1 2 3 4"); the full number only on a person's detail view and in entry fields. Lists are rendered masked on the server.
+- **Session ended:** when access changes (role removed, PIN reset, session revoked), sign out locally and show the sign-in screen with the info line "Your access changed. Please sign in again." (polite, not an error).
+- **Status badge:** `● Active` (green on mint), `○ Inactive` (muted on line), `! Must set PIN` (ink on lime); text + icon always.
+- **Toast:** ink background, paper text, bottom centre, `role="status"`, 4 s; never the only place an error appears.
+- **Console width:** designed ≥ 1024 px, usable at 768 px, < 768 px stacked rows + "Menu" button.
+
+Status always uses text + icon, never colour alone. Active center name is shown wherever a balance appears (from 03) and on every console page (header label); the Android staff home lists the assigned center names (a mobile active-center choice arrives in 04/05).

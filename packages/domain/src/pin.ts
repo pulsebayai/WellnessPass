@@ -12,3 +12,22 @@ export function isValidPin(pin: string): boolean {
   const desc = d.every((v, i) => i === 0 || v === (d[i - 1]! + 9) % 10);
   return !asc && !desc;
 }
+
+/** Uniform integer in [0, max) from crypto.getRandomValues (rejection sampling; no non-crypto source). */
+function cryptoRandomInt(max: number): number {
+  const limit = Math.floor(0x1_0000_0000 / max) * max;
+  const buf = new Uint32Array(1);
+  for (;;) {
+    globalThis.crypto.getRandomValues(buf);
+    const v = buf[0]!;
+    if (v < limit) return v % max;
+  }
+}
+
+/** Suggests a temporary PIN: draws 6-digit candidates until one passes isValidPin. The source can be injected for tests. */
+export function suggestPin(randomInt: (max: number) => number = cryptoRandomInt): string {
+  for (;;) {
+    const pin = String(randomInt(1_000_000)).padStart(PIN_LENGTH, '0');
+    if (isValidPin(pin)) return pin;
+  }
+}

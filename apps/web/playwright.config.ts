@@ -3,11 +3,16 @@ import { STORAGE } from './e2e/global-setup';
 
 const baseURL = process.env.WP_BASE_URL ?? 'http://localhost:3000';
 const local = baseURL.startsWith('http://localhost');
+// One id per `playwright test` run (02 plan step 12): names throwaway centers e2e-tmp-<runId>-<n> and the ledger files
+// that global-teardown reads. Set here in the main process, so every worker inherits the same value.
+process.env.WP_E2E_RUN_ID ||= `${Date.now().toString(36)}${Math.floor(Math.random() * 1296).toString(36)}`;
 
 export default defineConfig({
   testDir: './e2e',
   outputDir: '../../test-results/playwright-output',
   globalSetup: './e2e/global-setup.ts',
+  // Deletes this run's throwaway +91 90000 5xxxx users and deactivates its e2e-tmp centers (service key only).
+  globalTeardown: './e2e/global-teardown.ts',
   // Hosted runs include cold starts and India↔region latency; assertions get more headroom than locally.
   expect: { timeout: local ? 5_000 : 15_000 },
   fullyParallel: false,
@@ -27,7 +32,11 @@ export default defineConfig({
     // Vercel protection bypass cookie for our origin only (see e2e/global-setup.ts).
     storageState: STORAGE,
   },
-  projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+  projects: [
+    // Signs in the fixture center admin and platform admin once (storageState files outside test-results/; T-2).
+    { name: 'setup', testMatch: /auth\.setup\.ts$/, use: { ...devices['Desktop Chrome'] } },
+    { name: 'chromium', use: { ...devices['Desktop Chrome'] }, dependencies: ['setup'] },
+  ],
   webServer: local
     ? { command: 'pnpm start', url: baseURL, reuseExistingServer: true, timeout: 120_000 }
     : undefined,
