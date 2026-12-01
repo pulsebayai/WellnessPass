@@ -791,9 +791,25 @@ Full regression (unit, db, functions, web e2e, Android e2e) green on the last co
 - Owner-visible note for the A PR (A-23): a platform admin who attaches a center role to their own account cannot remove it later (no self-removal, single platform admin) — accepted for R1.
 - Step 17(a): origin/main (c869dc8) already contained in the branch — no rebase needed.
 
+#### designer · milestone-A review UX items (access-check error, stale-center naming) · 2026-12-01
+- Read: CLAUDE.md, architecture.md, spec.md (UX §1, §2, §8, §10; AC-24/25), plan.md (steps 11–16 handoffs, step-13 ruling), `apps/web/app/console/layout.tsx`, `apps/web/lib/access.ts` (read only).
+- Produced: spec.md UX only — §2 "Access check error" state ((a) layout page without shell, (b) in-shell page error, (c) server actions, (d) `/login` reuses §10 `error` copy); §2 stale-center naming rule (supersedes my step-13 rule); §1 admission-error copy after a saved PIN; §10 note; new UX-AC-27 (error state ♿) and UX-AC-28 (stale naming). No commit.
+- State: code gaps for builder: `readAccess` today maps every read error to NOT_ADMITTED → sign-out (must split "definite no" vs "error"); `staleNotice` looks the cookie center up for every role (must skip for `center_admin`). Tester: UX-AC-27/28 not yet in Test strategy §1 map.
+- Assumptions: [Certain] PA reads every center, CA's readable set ≠ eligible set (M1 `centers_select`) · [Likely] `ConsoleAccess` needs a third "error" outcome (architect/builder own the type) · [Likely] the layout error page can render as a client error UI without `error.tsx` swallowing `redirect()` (builder to confirm).
+- Next: architect — accept rule + decide where the error outcome lives (A or B); tester — tests for UX-AC-27/28; builder — fix.
+
 #### architect · milestone-A review rulings A-29..A-34 · 2026-12-01
 - Read: CLAUDE.md, architecture.md, spec.md (M1, Existing code affected, designer's uncommitted UX §2/§10 + UX-AC-27/28), plan.md (P-4 ruling, A-14/A-21, step 17), `apps/web/proxy.ts`, `lib/access.ts`, `console/layout.tsx`, `access-changed/route.ts`, `login/actions.ts`, M1, `vitest.config.ts`, auth-js 2.119.2 error guards.
 - Produced: plan.md rulings A-29..A-34, step 17r (tests-first list), step 17(b) pre-check A-32, step 20 guard A-31; spec.md M1 `role_assignments_revoked_pair` + Existing code affected (proxy/access); architecture.md D-25 history note (02 holds the lock). Designer's uncommitted edits left unstaged.
 - State: 17r open (tester → builder); 17(c) re-runs on the 17r head; A-21's 03 flag superseded by A-33.
 - Assumptions: [Certain] M1 is on no hosted env · [Likely] `has_table_privilege` is `t` on hosted dev · [Likely] no e2e for UX-AC-27 is acceptable (vt + reviewer) · [Uncertain] GoTrue status for a deleted session on hosted (401 vs 403) — both are dead under A-29.
 - Next: tester — 17r tests; builder — 17r; orchestrator — pass A-32 query to the owner.
+
+#### step 17(b) dev pre-check #1 · 2026-12-01 19:05 IST (owner ran it in the SQL editor, read-only transaction, project ywubiirafqprhipoihak)
+- nonfixture_staff_admin = 0 · platform_admins = 0 · bad_display_names = 0 · has_table_privilege('postgres','auth.sessions','DELETE') = true
+- Pre-check #2 is due on the merge day.
+
+#### reviewer · milestone A · 2026-12-01 (orchestrator records)
+- Read: git diff origin/main...4cca023 (99 files)
+- Result: no security blocker; Important 1 (proxy expires cookies on transient Auth errors) and Important 2 (DB read errors treated as access lost) → architect A-29/A-30 + designer UX-AC-27/28 → step 17r. Nits: A-31 (confirmed), A-32 (pre-check, done), A-33 (fix now in 17r), A-34 (cascade kept, D-25 note), stale-notice naming (UX-AC-28), plan Files table gaps (planner, with 17r), commit prefixes: from now on log commits use `plan:` instead of `chore(sdlc):`.
+
