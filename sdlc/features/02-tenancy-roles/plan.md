@@ -639,3 +639,10 @@ Full regression (unit, db, functions, web e2e, Android e2e) green on the last co
 - Process (orchestrator): the step-11 tester again wrote a throwaway implementation in /tmp despite the rule (deleted, not committed). Rule restated: testers write no implementation, not even throwaway; propose adding it to .claude/agents/sdlc-tester.md via a small PR on main (owner OK).
 - Next: builder — step 11
 
+
+#### builder · step 11 (web access libraries) · 2026-12-01
+- Read: CLAUDE.md, architecture.md, plan.md (step 11, P-1/P-3/P-4/P-11 + architect rulings, tester + verifier step-11 handoffs), spec.md (AC-24, AC-25, API → Reads, Web server actions, UX §2 states), `apps/web/lib/{access,active-center}.test.ts`, `supabase-server.ts`, `cookies.ts`, `app/login/actions.ts`, `packages/domain/src/roles.ts`.
+- Produced: `apps/web/lib/active-center.ts` (`ACTIVE_CENTER_COOKIE`, `activeCenterCookieOptions()` httpOnly/Lax/Secure in production/path `/console`/30 days, `resolveActiveCenter`, `writeActiveCenter`); `apps/web/lib/access.ts` (`Admitted`, `probeAccess(token)` on `supabaseWithToken` only, user from `auth.getUser(token)`; `getConsoleAccess` in React `cache()` on `supabaseServer()`; `requireConsoleAccess` → `redirect('/console/access-changed')`). Shared read: own profile `.eq('id', userId)` (P-11; 0 rows or error → not admitted, which covers the pending-PIN gate) → `my_role_assignments` (no user filter; the view is self-scoped) → for a platform admin `centers` `is_active=eq.true` by name → `consoleAccess()`. No callers changed (steps 12/13).
+- State: local `pnpm lint` 0, `pnpm typecheck` 0, `pnpm test` exit 0 (web 54/54 incl. access 8/8 + active-center 5/5; domain 201; mobile 30), `pnpm build` exit 0. No deviations from plan.
+- Assumptions: [Likely] `resolveActiveCenter([], cookie)` → `{center:null, stale:false}` (no fallback center, so no "Showing <other>" banner; test asserts only `center`) · [Certain] `access.ts` imports nothing that writes cookies on the probe path · [Likely] no `'use server'`/`server-only` marker needed (lib modules imported only by server code, as `supabase-server.ts`).
+- Next: verifier — step 11; then tester — step 12.
