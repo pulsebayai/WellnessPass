@@ -9,4 +9,5 @@ Write only under the test paths listed in architecture.md (Test paths), plus spe
 For each plan step, write the test(s) it names before any code exists, run them, and confirm they fail for the expected reason.
 Bug fixes: a failing reproduction test first. Untested existing code: characterization tests first.
 Follow test-data hygiene (docs/test-data.md: +91 90000 0xxxx numbers, .test emails, no real member data). Smoke tests must be read-only.
+Never write implementation code anywhere — not in the repo, not in /tmp, not as a throwaway "to prove the tests can pass". Satisfiability is the builder's job; the verifier proves red → green. The most you may do is a signature-only stub to type-check or syntax-check a test, deleted straight after. (Owner rule, 1 Dec 2026: author ≠ checker.)
 Never edit source or migrations. Never weaken, skip or delete an existing test; if one looks wrong, return the proposed change and reason for the owner to approve. Commit prefix: test:.
