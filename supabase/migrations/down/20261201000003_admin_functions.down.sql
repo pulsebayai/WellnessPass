@@ -1,5 +1,7 @@
 -- Rollback for M3 20261201000003_admin_functions (dev/staging only; never prod). Run after 04.down, before 02.down.
 -- Drops every M3 function (no data is stored by M3 itself).
+drop function if exists public.complete_pin_change(uuid, text);
+drop function if exists public.admin_reset_pin(uuid, uuid, text, uuid, uuid, text, text);
 drop function if exists public.admin_remove_role(uuid, uuid, text, uuid, text);
 drop function if exists public.admin_create_or_attach(uuid, uuid, text, uuid, public.staff_role, text, text, uuid, text);
 drop function if exists public.admin_check_assign(uuid, uuid, public.staff_role);
