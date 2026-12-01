@@ -980,3 +980,9 @@ Runs: CI 46661181888 on f2e012f (last code commit; all 9 jobs) · Android 466731
 - State: lint/typecheck 0; `deno check` OK (jsr offline: signature-only `@std/assert` stub via import map in /tmp, deleted). CI red: see below.
 - Assumptions: [Likely] "reads [] from role_assignments for that center" means active rows (`revoked_at is null`): the own-row policy still shows the revoked row to its owner · [Likely] request `phone` is E.164 `+91…`; display names "E2E Tmp <runId> <n>" · [Likely] `account_conflict` leaves the orphan (not created by this request) · [Uncertain] old refresh token refused (spec Risks; hosted proof at step 34) · green before code (guards): the functions-log case and teardown.
 - Next: verifier — CI red check; builder — step 21.
+
+#### verifier · step 21 red · 2026-12-02 (orchestrator records)
+- Read: 3031325, CI 46722006438
+- State: red for the expected reason — functions: console-admin.test.ts 37 tests, 17 new cases fail at the first request with 400 invalid_request (actions not dispatched yet); step-20 cases unchanged and green; 2 guards (functions log, teardown) pass; all other jobs green.
+- Next: builder — step 21 (tester notes 1–8; compensation deletes only a GoTrue user this request created)
+
