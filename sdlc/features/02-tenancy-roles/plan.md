@@ -454,3 +454,10 @@ Full regression (unit, db, functions, web e2e, Android e2e) green on the last co
 - State: done, awaiting CI red + verifier, then builder.
 - Assumptions: [Likely] `actor_gate` returns `forbidden` for staff and for a center_admin of inactive centers only (spec says "no active role"; the tests assert only the public `forbidden` result, never `actor_gate` directly) · [Likely] AC-1 timezone default is applied by console-admin (all calls pass a timezone; null timezone not tested) · [Certain] responses are compared as exact jsonb: `{ok:true,centerId,slug}`, `{ok:true,centerId,isActive}`, `{ok:false,code}` with no extra keys · [Likely] the reason is stored as passed (tests pass pre-trimmed reasons).
 - Next: verifier — CI `db` red for the reason above; builder — step 7: `private.idem_claim(uuid,uuid,text,text) → jsonb`, `private.idem_complete(uuid,uuid,jsonb)`, `private.actor_gate(uuid) → text`, `public.idempotent_response(uuid,uuid,text) → jsonb`, `public.admin_create_center(p_actor uuid, p_request_id uuid, p_request_hash text, p_name text, p_slug text, p_location text, p_timezone text) → jsonb`, `public.admin_set_center_active(p_actor uuid, p_request_id uuid, p_request_hash text, p_center_id uuid, p_active boolean, p_reason text) → jsonb`; all plpgsql SECURITY DEFINER search_path '', EXECUTE service_role only; use `p_actor`, never `auth.uid()`; replay must come before gate and no_change.
+
+#### verifier · step 7 red · 2026-12-01 (orchestrator records)
+- Read: 37a86bf, CI 46562644753
+- State: red for the expected reason — 0010: tests 1–10 fail, then abort `function public.admin_create_center(uuid, uuid, text, text, text, text, text) does not exist` (planned 120, ran 10); 0001–0009 ok; other jobs green.
+- Process (orchestrator): testers in steps 6–7 drafted implementation SQL in /tmp to prove satisfiability. Deleted; from step 8 on testers must not write implementation drafts (author ≠ checker); builders implement only from spec + tests.
+- Next: builder — step 7
+
