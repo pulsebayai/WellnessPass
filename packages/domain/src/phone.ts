@@ -14,3 +14,9 @@ export function normalizePhoneIN(input: string): PhoneResult {
   if (!/^[6-9]\d{9}$/.test(digits)) return { ok: false, error: 'invalid_phone' };
   return { ok: true, e164: `+91${digits}` };
 }
+
+/** Masks an Indian E.164 number for lists: only the last 4 digits are shown (`+91 •••••• 1234`). Anything else → `'•••'`. */
+export function maskPhoneIN(e164: string): string {
+  const m = /^\+91[6-9]\d{5}(\d{4})$/.exec(e164);
+  return m ? `+91 •••••• ${m[1]}` : '•••';
+}
