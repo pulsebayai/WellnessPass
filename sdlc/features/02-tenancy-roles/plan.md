@@ -825,3 +825,9 @@ Full regression (unit, db, functions, web e2e, Android e2e) green on the last co
 - Expected CI red: `unit` + `typecheck` (above); `db` 0006 `not ok 29/30` ('threw no exception'); `web-e2e` UX-AC-28 banner text = "E2E Tmp … is no longer available…" (CA reads the staff center today).
 - Assumptions: [Likely] Postgres check message text exact (`new row for relation "role_assignments" violates check constraint "role_assignments_revoked_pair"`) · [Certain] BEFORE UPDATE trigger lets a revoked_by-only change through on an active row, so the check (not 42501) decides · [Likely] builder's `staleNotice` keeps reading cookies via `next/headers` and `supabaseServer()` from `./supabase-server`.
 - Next: verifier — CI red check; builder — step 17r.
+
+#### verifier · step 17r red · 2026-12-01 (orchestrator records)
+- Read: 4b717e6, CI 46659401512
+- State: red for the expected reasons — unit 17 failures (auth-errors/stale-notice module missing; proxy deletes cookies on transient errors; access returns not-admitted instead of error; signIn shows "This console is for center admins."); typecheck/build: 4 TS errors in the new tests only; db 0006 #29–30 "caught: no exception" (revoked-pair check missing). web e2e did not run (build failed on the new tests) → builder pushes the new modules first (without the layout switch) to show the UX-AC-28 Playwright red, then the rest. Tester deviation: access-changed ACCESS_ERROR case already green (guard).
+- Next: builder — step 17r (two pushes)
+
