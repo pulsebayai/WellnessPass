@@ -1,42 +1,81 @@
-import { Pressable, StyleSheet, Text, View } from 'react-native';
-import type { Profile } from '../lib/supabase';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { colors, radius } from '../lib/theme';
+import { OfflineBanner } from './OfflineBanner';
+import { StaffHome, type HomeCenter } from './StaffHome';
 
-type Props = { profile: Profile; onSignOut: () => void; onTestError?: () => void };
+export type { HomeCenter } from './StaffHome';
 
-export function HomeScreen({ profile, onSignOut, onTestError }: Props) {
-  const staff = profile.app_role !== 'member';
+type Props = {
+  displayName: string;
+  mode: 'member' | 'staff';
+  centers: readonly HomeCenter[];
+  onSignOut: () => void;
+  onTestError?: () => void;
+  /** false → "No connection" banner (and, on Staff home, the last-known-centers line). Default: online. */
+  online?: boolean;
+  /** One-time info on Member home after staff access ended in this run (UX §6). */
+  notice?: string | null;
+  onDismissNotice?: () => void;
+};
+
+export function HomeScreen({ displayName, mode, centers, onSignOut, onTestError, online = true, notice, onDismissNotice }: Props) {
+  const staff = mode === 'staff';
   return (
-    <View style={s.screen}>
+    <ScrollView style={s.screen} contentContainerStyle={s.content}>
+      {!online && <OfflineBanner />}
       <View style={s.header}>
         <Text style={s.brand}>WELLNESS PASS</Text>
         <Pressable testID="signout-button" accessibilityRole="button" accessibilityLabel="Sign out" onPress={onSignOut} style={s.signOut}>
           <Text style={s.signOutText}>Sign out</Text>
         </Pressable>
       </View>
-      <Text style={s.greeting} accessibilityRole="header">Hello, {profile.display_name}</Text>
-      <View style={s.empty}>
-        <Text style={s.emptyTitle}>{staff ? 'No center assigned' : 'No center yet'}</Text>
-        <Text style={s.emptyBody}>
-          {staff ? 'Ask the center admin to assign you to a center.' : 'Your center admin will add you to a center.'}
-        </Text>
-      </View>
+      {staff && <Text style={s.eyebrow}>Staff</Text>}
+      <Text style={s.greeting} accessibilityRole="header">Hello, {displayName}</Text>
+      {staff ? (
+        <StaffHome centers={centers} offline={!online} />
+      ) : (
+        <>
+          {notice ? (
+            <View style={s.notice} accessibilityLiveRegion="polite">
+              <View style={s.noticeRow}>
+                <Text style={s.noticeIcon} importantForAccessibility="no" accessibilityElementsHidden>i</Text>
+                <Text style={s.noticeText}>{notice}</Text>
+              </View>
+              <Pressable accessibilityRole="button" accessibilityLabel="Dismiss" onPress={onDismissNotice} style={s.dismiss}>
+                <Text style={s.dismissText}>Dismiss</Text>
+              </Pressable>
+            </View>
+          ) : null}
+          <View style={s.empty}>
+            <Text style={s.emptyTitle}>No center yet</Text>
+            <Text style={s.emptyBody}>Your center admin will add you to a center.</Text>
+          </View>
+        </>
+      )}
       {onTestError && (
         <Pressable accessibilityRole="button" accessibilityLabel="Send test error to Sentry" onPress={onTestError} style={s.debug}>
           <Text style={s.debugText}>Send test error to Sentry (dev only)</Text>
         </Pressable>
       )}
-    </View>
+    </ScrollView>
   );
 }
 
 const s = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: colors.cream, padding: 24, paddingTop: 56 },
+  screen: { flex: 1, backgroundColor: colors.cream },
+  content: { padding: 24, paddingTop: 56 },
   header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 24 },
   brand: { color: colors.green, fontWeight: '700', letterSpacing: 2, fontSize: 12 },
   signOut: { minHeight: 48, minWidth: 48, justifyContent: 'center', paddingHorizontal: 12 },
   signOutText: { color: colors.green, fontWeight: '600' },
+  eyebrow: { color: colors.muted, fontSize: 12, fontWeight: '700', letterSpacing: 1, textTransform: 'uppercase', marginBottom: 4 },
   greeting: { color: colors.ink, fontSize: 28, fontWeight: '600', marginBottom: 16 },
+  notice: { backgroundColor: colors.mint, borderRadius: radius.input, padding: 16, marginBottom: 16 },
+  noticeRow: { flexDirection: 'row', gap: 8 },
+  noticeIcon: { color: colors.ink, fontWeight: '700' },
+  noticeText: { flex: 1, color: colors.ink, fontSize: 16 },
+  dismiss: { alignSelf: 'flex-end', minHeight: 48, minWidth: 48, justifyContent: 'center', paddingHorizontal: 12 },
+  dismissText: { color: colors.green, fontWeight: '600' },
   empty: { borderWidth: 1, borderStyle: 'dashed', borderColor: colors.line, borderRadius: radius.card, backgroundColor: colors.paper, padding: 24 },
   emptyTitle: { color: colors.ink, fontSize: 20, fontWeight: '600', marginBottom: 6 },
   emptyBody: { color: colors.muted, fontSize: 16 },

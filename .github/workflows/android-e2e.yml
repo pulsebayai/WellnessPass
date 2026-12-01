@@ -73,7 +73,9 @@ jobs:
           script: |
             adb install -r apps/mobile/android/app/build/outputs/apk/release/app-release.apk
             mkdir -p test-results
-            maestro test apps/mobile/.maestro -e FIXTURE_PIN=$FIXTURE_PIN --format junit --output test-results/junit-android-e2e.xml
+            # SUPABASE_URL / SERVICE_ROLE_KEY: the EPHEMERAL local stack started above (never a hosted key);
+            # used only by .maestro/scripts/fixture-role.js, which refuses non-localhost URLs.
+            maestro test apps/mobile/.maestro -e FIXTURE_PIN=$FIXTURE_PIN -e SUPABASE_URL=$SUPABASE_URL -e SERVICE_ROLE_KEY=$SUPABASE_SERVICE_ROLE_KEY --format junit --output test-results/junit-android-e2e.xml
       - if: failure()
         run: tail -80 /tmp/functions.log
       - if: always()

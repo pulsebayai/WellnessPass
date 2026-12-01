@@ -8,4 +8,5 @@ export const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
   auth: { storage: secureStorage, persistSession: true, autoRefreshToken: true, detectSessionInUrl: false },
 });
 
-export type Profile = { display_name: string; app_role: 'member' | 'staff' | 'admin' | 'platform_admin' };
+/** Own profile (always read with `.eq('id', session.user.id)`, P-11). Role comes from `my_role_assignments`. */
+export type Profile = { display_name: string };
