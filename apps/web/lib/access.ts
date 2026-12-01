@@ -18,7 +18,22 @@ export type Admitted = {
   staleCenter: boolean;
 };
 
-type Client = ReturnType<typeof supabaseWithToken> | Awaited<ReturnType<typeof supabaseServer>>;
+/** Admission read failed without a definite answer (A-30): never "access lost", never a sign-out. */
+export type AccessError = { error: 'unavailable' };
+export const ACCESS_ERROR: AccessError = Object.freeze({ error: 'unavailable' }) as AccessError;
+export function isAccessError(x: unknown): x is AccessError {
+  return typeof x === 'object' && x !== null && (x as { error?: unknown }).error === 'unavailable';
+}
+
+/** Thrown by requireConsoleAccess() on an admission error; server actions map it to `{ ok: false }`. */
+export class ConsoleUnavailableError extends Error {
+  constructor() {
+    super('console_access_unavailable');
+    this.name = 'ConsoleUnavailableError';
+  }
+}
+
+type Client =ReturnType<typeof supabaseWithToken> | Awaited<ReturnType<typeof supabaseServer>>;
 
 const NOT_ADMITTED: ConsoleAccess = { admitted: false };
 
