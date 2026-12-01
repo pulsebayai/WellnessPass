@@ -614,3 +614,10 @@ Full regression (unit, db, functions, web e2e, Android e2e) green on the last co
 - State: step 10 unblocked; builder fix attempt 1 of 3 not yet used.
 - Assumptions: [Certain] existing `login.spec` / `cookie-flags.spec` are the red proof (CI 46599995677) · [Certain] Maestro flows sign in only …0001/…0002 (1 visible profile each), and the routing fake applies no filters, so neither would catch a missing mobile filter; the step-14 case is the guard · [Likely] `supabaseWithToken(token).auth.getUser(token)` returns the user without writing a cookie.
 - Next: builder — step 10 P-11 fix (3 source files), push; verifier — CI `functions`, `unit`, `web-e2e` green.
+
+#### builder · step 10 fix attempt 1 (P-11) · 2026-12-01
+- Read: plan.md P-11 (26a0ba7).
+- Produced: `.eq('id', <own id>)` on the three own-profile reads — `apps/web/app/login/actions.ts` (id from `probe.auth.getUser(access_token)`; no user → rejected as before), `apps/web/app/console/page.tsx` (`user.id`), `apps/mobile/src/app/index.tsx` (`session.user.id`). Nothing else.
+- State: local lint/typecheck/test green; CI below in the orchestrator's verifier entry.
+- Assumptions: [Certain] `getUser(jwt)` validates the just-minted token with GoTrue (one extra call per console sign-in).
+- Next: verifier — step 10 (CI all jobs incl. `web e2e` login.spec/cookie-flags and `functions` seed-fixtures).

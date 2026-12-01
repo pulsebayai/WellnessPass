@@ -26,7 +26,11 @@ export async function signIn(_prev: LoginState, form: FormData): Promise<LoginSt
   // Check the role BEFORE writing any cookie (review B4). A rejected sign-in revokes only the session
   // just minted (scope 'local'), never the user's sessions on other devices.
   const probe = supabaseWithToken(r.access_token);
-  const { data: profile } = await probe.from('profiles').select('app_role').maybeSingle();
+  // Filter by own id (P-11): center and platform admins can also read the profiles they manage.
+  const { data: { user } } = await probe.auth.getUser(r.access_token);
+  const { data: profile } = user
+    ? await probe.from('profiles').select('app_role').eq('id', user.id).maybeSingle()
+    : { data: null };
   if (!profile || !['admin', 'platform_admin'].includes(profile.app_role)) {
     const throwaway = supabaseWithToken(r.access_token);
     await throwaway.auth.setSession({ access_token: r.access_token, refresh_token: r.refresh_token });

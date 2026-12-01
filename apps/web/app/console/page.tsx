@@ -8,7 +8,7 @@ export default async function ConsolePage() {
   const supabase = await supabaseServer();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) redirect('/login');
-  const { data: profile } = await supabase.from('profiles').select('display_name, app_role').maybeSingle();
+  const { data: profile } = await supabase.from('profiles').select('display_name, app_role').eq('id', user.id).maybeSingle();
   if (!profile || !['admin', 'platform_admin'].includes(profile.app_role)) redirect('/login');
 
   return (

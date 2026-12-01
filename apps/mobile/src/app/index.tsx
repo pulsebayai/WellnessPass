@@ -26,7 +26,7 @@ export default function Index() {
   const loadProfile = useCallback(async () => {
     if (!session) { setProfile(null); return; }
     setProfileError(false);
-    const { data, error } = await supabase.from('profiles').select('display_name, app_role').maybeSingle();
+    const { data, error } = await supabase.from('profiles').select('display_name, app_role').eq('id', session.user.id).maybeSingle();
     if (error || !data) setProfileError(true);
     else setProfile(data as Profile);
   }, [session]);
