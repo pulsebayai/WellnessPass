@@ -297,7 +297,7 @@ drop type public.app_role;
 ```
 
 ### Down scripts (reverse order; dev/staging only)
-- `…04.down`: recreate `public.app_role` enum (`member, staff, admin, platform_admin`), add `app_role … not null default 'member'`, backfill (platform_admin if an active platform_admin row exists, else `admin` for an active center_admin, else `staff`), `grant usage on type public.app_role to service_role`.
+- `…04.down`: recreate `public.app_role` enum (`member, staff, admin, platform_admin`), add `app_role … not null default 'member'`, backfill (platform_admin if an active platform_admin row exists, else `admin` for an active center_admin, else `staff` for an active staff row, else `member` — 01's column default; amended at step 16, A-28), `grant usage on type public.app_role to service_role`.
 - `…03.down`: drop every M3 function.
 - `…02.down`: drop `idempotency_keys`, `audit_events` (**destroys audit history**; header says dev/staging only), `private.audit_events_immutable`.
 - `…01.down`: drop the view; drop policies `centers_select`, `role_assignments_select`, `profiles_select_managed`, `auth_pins_select_managed`; `revoke select (user_id) on auth_pins from authenticated`; recreate 01 `profiles_select_own` (`id = (select auth.uid())`); drop `profiles_display_name_len`; drop `auth_pins.must_change_pin`; drop `role_assignments`, `centers`, all `private` functions, schema `private`, type `staff_role`.
