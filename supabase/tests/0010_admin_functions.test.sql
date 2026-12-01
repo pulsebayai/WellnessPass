@@ -5,6 +5,7 @@
 -- AC-20 (exactly 1 audit row per success, 0 on error, 0 after rollback).
 -- Steps 8 and 9 append the account/role and reset sections to this file; this center section must stay green.
 -- Step 7b (A-11..A-14) appends section "7b" (56 cases) after the center section; the 120 center cases are unchanged.
+-- Step 8 (M3 part 2, A-11 / A-12 / A-15) appends section "8" (account / role functions); sections 7 and 7b unchanged.
 --
 -- Calls run as service_role with service-role claims (as the console-admin Edge Function will), so a function
 -- that reads auth.uid() instead of p_actor fails here. Business errors must RETURN {"ok":false,"code":…};
@@ -14,7 +15,7 @@
 -- PP (platform_admin with must_change_pin) and PA2 (second platform admin). Test numbers +91 90000 010xx only.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(176);
+select plan(387);
 
 \ir test-utils/isolation_prelude.psql
 
@@ -499,6 +500,560 @@ select is((select jsonb_build_object('n', count(*), 'response', min(response::te
              from public.idempotency_keys where actor_id = pg_temp.fx('PA') and key = pg_temp.k(723)),
   '{"n": 1, "response": {"ok": false, "code": "slug_taken"}, "audit": 0}'::jsonb,
   '7b A-11: key 723 → 1 idempotency row holding slug_taken, 0 audit rows');
+
+-- ====================================================================================================== 8 ===
+-- Step 8 (M3 part 2): public.admin_check_assign, public.admin_create_or_attach, public.admin_remove_role.
+-- AC-6..AC-10, AC-12, AC-16, AC-20 (SQL side). A-11: target locks come after the claim, so already_assigned,
+-- not_found (assignment), already_removed, cannot_remove_self and target-based forbidden may leave an idempotency
+-- row; those cases assert "no profiles, pins, assignments or audit rows" only. Codes that depend only on inputs
+-- and the actor (gate, invalid_*, null id / role → invalid_request, reason_required, actor-based forbidden,
+-- center not_found / center_inactive) are decided before the claim and write nothing at all (A-12, spec M3).
+-- A-15: a center admin acts only at centers where they hold center_admin: CA at A on active B → forbidden;
+-- CA* (admin only of inactive C) on C → forbidden.
+-- Signatures (spec M3; every admin_* starts with p_actor uuid, p_request_id uuid, p_request_hash text):
+--   admin_check_assign(p_actor uuid, p_center_id uuid, p_role public.staff_role) returns text  ('ok' or a code)
+--   admin_create_or_attach(p_actor, p_request_id, p_request_hash, p_center_id uuid, p_role public.staff_role,
+--       p_phone_e164 text, p_display_name text, p_new_user_id uuid, p_temp_pin_hash text) returns jsonb
+--   admin_remove_role(p_actor, p_request_id, p_request_hash, p_assignment_id uuid, p_reason text) returns jsonb
+-- p_new_user_id stands for the GoTrue user console-admin creates first, so this file pre-creates auth.users rows
+-- (no profile) for every new-phone call. Keys 8xx / 9xx. Test numbers +91 90000 011xx (personas), 012xx (new).
+create temp table t8_audit0 as select count(*) as n from public.audit_events;
+
+-- personas: E1 member (no role, existing account), CA2 center_admin@A, S2 / S3 / S4 staff@A, SC staff@C,
+-- E2 staff@B, R2 revoked staff@A; PA2 (above) also gets center_admin@B
+insert into auth.users (id, instance_id, aud, role, email, phone)
+select ('00000000-0000-4000-8000-0000000011' || n)::uuid, '00000000-0000-0000-0000-000000000000', 'authenticated',
+       'authenticated', 'u-11' || n || '@users.wellnesspass.invalid', '9190000011' || n
+  from unnest(array['21', '22', '23', '24', '25', '26', '27', '28']) n;
+insert into public.profiles (id, display_name, phone_e164) values
+  ('00000000-0000-4000-8000-000000001121', 'E2E Tmp Existing 1121', '+919000001121'),
+  ('00000000-0000-4000-8000-000000001122', 'E2E Tmp Admin A2 1122', '+919000001122'),
+  ('00000000-0000-4000-8000-000000001123', 'E2E Tmp Staff A2 1123', '+919000001123'),
+  ('00000000-0000-4000-8000-000000001124', 'E2E Tmp Staff A3 1124', '+919000001124'),
+  ('00000000-0000-4000-8000-000000001125', 'E2E Tmp Staff A4 1125', '+919000001125'),
+  ('00000000-0000-4000-8000-000000001126', 'E2E Tmp Staff C 1126',  '+919000001126'),
+  ('00000000-0000-4000-8000-000000001127', 'E2E Tmp Staff B2 1127', '+919000001127'),
+  ('00000000-0000-4000-8000-000000001128', 'E2E Tmp Removed 1128',  '+919000001128');
+insert into public.auth_pins (user_id, pin_hash, must_change_pin, failed_attempts)
+select ('00000000-0000-4000-8000-0000000011' || n)::uuid, 'e2e-t10-hash-11' || n, false,
+       case when n = '21' then 2 else 0 end
+  from unnest(array['21', '22', '23', '24', '25', '26', '27', '28']) n;
+insert into public.role_assignments (id, user_id, role, center_id, created_by, revoked_at, revoked_by) values
+  ('00000000-0000-4000-8000-00000000b122', '00000000-0000-4000-8000-000000001122', 'center_admin', '00000000-0000-4000-8000-0000000c0801', '00000000-0000-4000-8000-000000000804', null, null),
+  ('00000000-0000-4000-8000-00000000b123', '00000000-0000-4000-8000-000000001123', 'staff',        '00000000-0000-4000-8000-0000000c0801', '00000000-0000-4000-8000-000000000803', null, null),
+  ('00000000-0000-4000-8000-00000000b124', '00000000-0000-4000-8000-000000001124', 'staff',        '00000000-0000-4000-8000-0000000c0801', '00000000-0000-4000-8000-000000000803', null, null),
+  ('00000000-0000-4000-8000-00000000b125', '00000000-0000-4000-8000-000000001002', 'center_admin', '00000000-0000-4000-8000-0000000c0802', '00000000-0000-4000-8000-000000000804', null, null),
+  ('00000000-0000-4000-8000-00000000b126', '00000000-0000-4000-8000-000000001125', 'staff',        '00000000-0000-4000-8000-0000000c0801', '00000000-0000-4000-8000-000000000803', null, null),
+  ('00000000-0000-4000-8000-00000000b127', '00000000-0000-4000-8000-000000001126', 'staff',        '00000000-0000-4000-8000-0000000c0803', '00000000-0000-4000-8000-000000000804', null, null),
+  ('00000000-0000-4000-8000-00000000b128', '00000000-0000-4000-8000-000000001127', 'staff',        '00000000-0000-4000-8000-0000000c0802', '00000000-0000-4000-8000-000000000804', null, null),
+  ('00000000-0000-4000-8000-00000000b129', '00000000-0000-4000-8000-000000001128', 'staff',        '00000000-0000-4000-8000-0000000c0801', '00000000-0000-4000-8000-000000000803', now(), '00000000-0000-4000-8000-000000000803');
+insert into pg_temp.iso_fx (label, id) values
+  ('E1',  '00000000-0000-4000-8000-000000001121'), ('CA2', '00000000-0000-4000-8000-000000001122'),
+  ('S2',  '00000000-0000-4000-8000-000000001123'), ('S3',  '00000000-0000-4000-8000-000000001124'),
+  ('S4',  '00000000-0000-4000-8000-000000001125'), ('SC',  '00000000-0000-4000-8000-000000001126'),
+  ('E2',  '00000000-0000-4000-8000-000000001127'), ('R2',  '00000000-0000-4000-8000-000000001128'),
+  ('ra:PP',     '00000000-0000-4000-8000-00000000b001'), ('ra:PA2',    '00000000-0000-4000-8000-00000000b002'),
+  ('ra:CA2@A',  '00000000-0000-4000-8000-00000000b122'), ('ra:S2@A',   '00000000-0000-4000-8000-00000000b123'),
+  ('ra:S3@A',   '00000000-0000-4000-8000-00000000b124'), ('ra:PA2@B',  '00000000-0000-4000-8000-00000000b125'),
+  ('ra:S4@A',   '00000000-0000-4000-8000-00000000b126'), ('ra:SC@C',   '00000000-0000-4000-8000-00000000b127'),
+  ('ra:E2@B',   '00000000-0000-4000-8000-00000000b128'), ('ra:R2@A',   '00000000-0000-4000-8000-00000000b129');
+
+-- step-8 helpers ------------------------------------------------------------------------------------------
+-- new account n → pre-created GoTrue user id, phone +91 90000 012nn
+create function pg_temp.u8(p_n int) returns uuid language sql immutable as $$
+  select ('00000000-0000-4000-8000-0000000012' || lpad(p_n::text, 2, '0'))::uuid $$;
+create function pg_temp.ph8(p_n int) returns text language sql immutable as $$
+  select '+9190000012' || lpad(p_n::text, 2, '0') $$;
+-- bcrypt-shaped test value for the spec regex ^\$2[aby]\$[0-9]{2}\$.{53}$ (not a hash of any PIN)
+create function pg_temp.bh(p_cost text) returns text language sql immutable as $$
+  select '$2b$' || p_cost || '$' || rpad('E2EtestOnlyNotARealBcryptHash', 53, 'x') $$;
+-- center label → uuid; 'NULL' → null, 'UNKNOWN' → an id no center has
+create function pg_temp.c8(p_label text) returns uuid language sql stable as $$
+  select case p_label when 'NULL' then null::uuid when 'UNKNOWN' then '00000000-0000-4000-8000-0000000cdead'::uuid
+                      else pg_temp.fx(p_label) end $$;
+create function pg_temp.e8(p_code text) returns jsonb language sql immutable as $$
+  select jsonb_build_object('ok', false, 'code', p_code) $$;
+
+insert into auth.users (id, instance_id, aud, role, email, phone)
+select pg_temp.u8(n), '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated',
+       'u-' || (1200 + n) || '@users.wellnesspass.invalid', ltrim(pg_temp.ph8(n), '+')
+  from generate_series(1, 80) n;
+
+create function pg_temp.sql_check(p_actor text, p_center uuid, p_role text) returns text language sql as $$
+  select format('select to_jsonb(public.admin_check_assign(%L::uuid, %L::uuid, %L::public.staff_role))',
+                pg_temp.fx(p_actor), p_center, p_role) $$;
+create function pg_temp.sql_coa_raw(p_actor uuid, p_key uuid, p_hash text, p_center uuid, p_role text, p_phone text,
+                                    p_name text, p_new uuid, p_pin_hash text) returns text language sql as $$
+  select format('select public.admin_create_or_attach(%L::uuid, %L::uuid, %L::text, %L::uuid, %L::public.staff_role, '
+                '%L::text, %L::text, %L::uuid, %L::text)',
+                p_actor, p_key, p_hash, p_center, p_role, p_phone, p_name, p_new, p_pin_hash) $$;
+create function pg_temp.sql_coa(p_actor text, p_key int, p_hash int, p_center uuid, p_role text, p_phone text,
+                                p_name text, p_new uuid, p_pin_hash text) returns text language sql as $$
+  select pg_temp.sql_coa_raw(pg_temp.fx(p_actor), pg_temp.k(p_key), pg_temp.h(p_hash), p_center, p_role, p_phone,
+                             p_name, p_new, p_pin_hash) $$;
+create function pg_temp.sql_rm_raw(p_actor uuid, p_key uuid, p_hash text, p_assignment uuid, p_reason text)
+returns text language sql as $$
+  select format('select public.admin_remove_role(%L::uuid, %L::uuid, %L::text, %L::uuid, %L::text)',
+                p_actor, p_key, p_hash, p_assignment, p_reason) $$;
+create function pg_temp.sql_rm(p_actor text, p_key int, p_hash int, p_assignment uuid, p_reason text)
+returns text language sql as $$
+  select pg_temp.sql_rm_raw(pg_temp.fx(p_actor), pg_temp.k(p_key), pg_temp.h(p_hash), p_assignment, p_reason) $$;
+
+-- fingerprint of everything an account / role function may write (idempotency_keys optional)
+create function pg_temp.state8(p_idem boolean) returns text language sql as $$
+  select concat_ws(' | ',
+    'profiles ' || (select count(*) || ' ' || md5(coalesce(string_agg(p::text, ',' order by p.id), '')) from public.profiles p),
+    'pins ' || (select count(*) || ' ' || md5(coalesce(string_agg(a::text, ',' order by a.user_id), '')) from public.auth_pins a),
+    'assignments ' || (select count(*) || ' ' || md5(coalesce(string_agg(r::text, ',' order by r.id), ''))
+                         from public.role_assignments r),
+    'audit ' || (select count(*) from public.audit_events),
+    case when p_idem then 'idem ' || (select count(*) from public.idempotency_keys) end) $$;
+create function pg_temp.counts8() returns jsonb language sql as $$
+  select jsonb_build_object('profiles', (select count(*) from public.profiles), 'pins', (select count(*) from public.auth_pins),
+                            'assignments', (select count(*) from public.role_assignments),
+                            'audit', (select count(*) from public.audit_events),
+                            'idem', (select count(*) from public.idempotency_keys)) $$;
+create function pg_temp.delta8(p_a jsonb, p_b jsonb) returns jsonb language sql immutable as $$
+  select jsonb_object_agg(k, (p_b ->> k)::bigint - (p_a ->> k)::bigint) from jsonb_object_keys(p_a) k $$;
+
+-- 2 TAP lines: exact body, then "nothing written" (p_idem: also no idempotency row, i.e. decided before the claim)
+create function pg_temp.expect8(p_desc text, p_sql text, p_body jsonb, p_idem boolean) returns setof text
+language plpgsql as $$
+declare s0 text; r jsonb;
+begin
+  s0 := pg_temp.state8(p_idem);
+  r := pg_temp.call(p_sql);
+  return next is(r, p_body, p_desc || ' → ' || coalesce(p_body ->> 'code', p_body::text));
+  return next is(pg_temp.state8(p_idem), s0, p_desc || ': writes nothing'
+    || case when p_idem then ' (no profiles, pins, assignments, audit or idempotency rows)'
+            else ' (no profiles, pins, assignments or audit rows)' end);
+end $$;
+
+create temp table t8_fns (sig text primary key);
+insert into pg_temp.t8_fns (sig) values
+  ('public.admin_check_assign(uuid, uuid, public.staff_role)'),
+  ('public.admin_create_or_attach(uuid, uuid, text, uuid, public.staff_role, text, text, uuid, text)'),
+  ('public.admin_remove_role(uuid, uuid, text, uuid, text)');
+
+-- AC-8 matrix: actor × role × center. Each row runs admin_check_assign, then admin_create_or_attach for a new
+-- phone; both must give `expected` ('ok' = success). All error codes here are decided before the claim.
+create temp table t8_matrix (n int primary key, actor text, role text, center text, expected text);
+insert into pg_temp.t8_matrix (n, actor, role, center, expected) values
+  ( 1, 'PA',  'staff',          'A',       'ok'),
+  ( 2, 'PA',  'center_admin',   'A',       'ok'),
+  ( 3, 'PA',  'staff',          'B',       'ok'),
+  ( 4, 'PA',  'center_admin',   'B',       'ok'),
+  ( 5, 'PA',  'staff',          'C',       'center_inactive'),
+  ( 6, 'PA',  'center_admin',   'C',       'center_inactive'),
+  ( 7, 'PA',  'staff',          'UNKNOWN', 'not_found'),
+  ( 8, 'PA',  'platform_admin', 'A',       'invalid_role'),
+  ( 9, 'CA',  'staff',          'A',       'ok'),
+  (10, 'CA',  'center_admin',   'A',       'forbidden'),
+  (11, 'CA',  'staff',          'B',       'forbidden'),
+  (12, 'CA',  'center_admin',   'B',       'forbidden'),
+  (13, 'CA',  'staff',          'C',       'forbidden'),
+  (14, 'CA',  'staff',          'UNKNOWN', 'forbidden'),
+  (15, 'CA*', 'staff',          'C',       'forbidden'),
+  (16, 'CA*', 'staff',          'A',       'forbidden'),
+  (17, 'S',   'staff',          'A',       'forbidden'),
+  (18, 'M',   'staff',          'A',       'forbidden'),
+  (19, 'SB',  'staff',          'B',       'forbidden'),
+  (20, 'R',   'staff',          'A',       'forbidden'),
+  (21, 'T',   'staff',          'A',       'pin_change_required'),
+  (22, 'PP',  'staff',          'A',       'pin_change_required'),
+  (23, 'M',   'platform_admin', 'A',       'forbidden'),
+  (24, 'PA',  'staff',          'NULL',    'invalid_request'),
+  (25, 'PA',  'NULL',           'A',       'invalid_request');
+
+create function pg_temp.run_check_matrix() returns setof text language plpgsql as $$
+declare m record; r jsonb;
+begin
+  for m in select * from pg_temp.t8_matrix order by n loop
+    r := pg_temp.call(pg_temp.sql_check(m.actor, pg_temp.c8(m.center), nullif(m.role, 'NULL')));
+    return next is(r #>> '{}', m.expected,
+      format('AC-8 admin_check_assign #%s: %s assigns %s at %s → %s', m.n, m.actor, m.role, m.center, m.expected));
+  end loop;
+end $$;
+
+create function pg_temp.run_assign_matrix() returns setof text language plpgsql as $$
+declare m record; r jsonb; c0 jsonb; s0 text; v_desc text;
+begin
+  for m in select * from pg_temp.t8_matrix order by n loop
+    v_desc := format('AC-8 create_or_attach #%s: %s assigns %s at %s (new phone)', m.n, m.actor, m.role, m.center);
+    c0 := pg_temp.counts8();
+    s0 := pg_temp.state8(true);
+    r := pg_temp.call(pg_temp.sql_coa(m.actor, 800 + m.n, 800 + m.n, pg_temp.c8(m.center), nullif(m.role, 'NULL'),
+                                      pg_temp.ph8(m.n), 'E2E Tmp ' || (1200 + m.n), pg_temp.u8(m.n), pg_temp.bh('08')));
+    insert into pg_temp.t10_r (label, r) values ('m' || m.n, r);
+    if m.expected = 'ok' then
+      return next is(r - 'assignmentId', jsonb_build_object('ok', true, 'userId', pg_temp.u8(m.n), 'existingAccount', false),
+                     v_desc || ' → {ok:true, userId = p_new_user_id, assignmentId, existingAccount:false}');
+      return next is(pg_temp.delta8(c0, pg_temp.counts8()),
+                     '{"profiles": 1, "pins": 1, "assignments": 1, "audit": 1, "idem": 1}'::jsonb,
+                     v_desc || ': writes 1 profile, 1 auth_pins row, 1 assignment, 1 audit row, 1 idempotency row');
+    else
+      return next is(r, pg_temp.e8(m.expected), v_desc || ' → ' || m.expected);
+      return next is(pg_temp.state8(true), s0,
+                     v_desc || ': writes nothing (no profiles, pins, assignments, audit or idempotency rows)');
+    end if;
+  end loop;
+end $$;
+
+-- catalog: signatures, attributes, EXECUTE (7) ------------------------------------------------------------
+select is(pg_temp.returns_of('public.admin_check_assign(uuid, uuid, public.staff_role)'), 'text',
+  'public.admin_check_assign(p_actor uuid, p_center_id uuid, p_role staff_role) returns text');
+select is(pg_temp.returns_of('public.admin_create_or_attach(uuid, uuid, text, uuid, public.staff_role, text, text, uuid, text)'), 'jsonb',
+  'public.admin_create_or_attach(p_actor, p_request_id, p_request_hash, p_center_id, p_role, p_phone_e164, p_display_name, p_new_user_id, p_temp_pin_hash) returns jsonb');
+select is(pg_temp.returns_of('public.admin_remove_role(uuid, uuid, text, uuid, text)'), 'jsonb',
+  'public.admin_remove_role(p_actor, p_request_id, p_request_hash, p_assignment_id, p_reason) returns jsonb');
+select is_empty($$
+  select f.sig from pg_temp.t8_fns f left join pg_proc p on p.oid = to_regprocedure(f.sig)
+   where p.oid is null
+      or not (p.prosecdef and p.prolang = (select oid from pg_language where lanname = 'plpgsql')
+              and coalesce(p.proconfig @> array['search_path=""'], false))
+$$, 'M3 step-8 functions exist and are plpgsql, SECURITY DEFINER, search_path '''' (missing or wrong listed)');
+select is_empty($$
+  select f.sig from pg_temp.t8_fns f
+   where to_regprocedure(f.sig) is null
+      or not has_function_privilege('service_role', to_regprocedure(f.sig), 'EXECUTE')
+      or has_function_privilege('anon', to_regprocedure(f.sig), 'EXECUTE')
+      or has_function_privilege('authenticated', to_regprocedure(f.sig), 'EXECUTE')
+      or pg_temp.public_execute(to_regprocedure(f.sig))
+$$, 'M3 step-8 functions: EXECUTE for service_role only (not public, anon, authenticated)');
+set local role anon;
+select throws_ok($$ select public.admin_check_assign(gen_random_uuid(), gen_random_uuid(), 'staff'::public.staff_role) $$,
+  '42501', null, 'anon EXECUTE admin_check_assign → 42501');
+reset role;
+select pg_temp."as"('PA');
+select throws_ok($$ select public.admin_remove_role(gen_random_uuid(), gen_random_uuid(), repeat('a', 64),
+                    gen_random_uuid(), 'E2E reason') $$,
+  '42501', null, 'authenticated (even a platform admin) EXECUTE admin_remove_role → 42501');
+reset role;
+
+-- AC-8 admin_check_assign matrix, read-only (26) ----------------------------------------------------------
+create temp table t8_s0 as select pg_temp.state8(true) as s;
+select * from pg_temp.run_check_matrix();
+select is(pg_temp.state8(true), (select s from pg_temp.t8_s0),
+  'admin_check_assign is read-only: 25 calls wrote no profiles, pins, assignments, audit or idempotency rows');
+
+-- AC-6 / AC-8 admin_create_or_attach matrix, same codes as admin_check_assign (50) -------------------------
+select * from pg_temp.run_assign_matrix();
+
+-- AC-6 new account in detail: row 9 (CA → staff at own active A), row 2 (PA → center_admin) (13) -----------
+select is((select jsonb_build_object('display_name', display_name, 'phone_e164', phone_e164)
+             from public.profiles where id = pg_temp.u8(9)),
+  jsonb_build_object('display_name', 'E2E Tmp 1209', 'phone_e164', pg_temp.ph8(9)),
+  'AC-6: new account → profiles row (id = p_new_user_id) with the given name and phone');
+select is((select jsonb_build_object('pin_hash', pin_hash, 'must_change_pin', must_change_pin,
+                                     'failed_attempts', failed_attempts, 'locked_until', locked_until)
+             from public.auth_pins where user_id = pg_temp.u8(9)),
+  jsonb_build_object('pin_hash', pg_temp.bh('08'), 'must_change_pin', true, 'failed_attempts', 0, 'locked_until', null),
+  'AC-6: new account → auth_pins with the temporary hash as passed (cost 08 accepted), must_change_pin=true, counters clear');
+select is((select jsonb_build_object('id', id, 'role', role, 'center_id', center_id, 'created_by', created_by,
+                                     'revoked_at', revoked_at, 'revoked_by', revoked_by)
+             from public.role_assignments where user_id = pg_temp.u8(9)),
+  jsonb_build_object('id', (select r ->> 'assignmentId' from pg_temp.t10_r where label = 'm9'), 'role', 'staff',
+                     'center_id', pg_temp.fx('A'), 'created_by', pg_temp.fx('CA'), 'revoked_at', null, 'revoked_by', null),
+  'AC-6: exactly one active staff assignment at A, created_by = actor, id = response assignmentId');
+select is((select to_jsonb(a) - 'id' - 'occurred_at' from public.audit_events a
+            where a.actor_id = pg_temp.fx('CA') and a.request_id = pg_temp.k(809)),
+  jsonb_build_object('actor_id', pg_temp.fx('CA'), 'actor_role', 'center_admin', 'action', 'account.created',
+    'object_type', 'account', 'object_id', pg_temp.u8(9), 'center_id', pg_temp.fx('A'), 'reason', null, 'before', null,
+    'after', jsonb_build_object('user_id', pg_temp.u8(9), 'role', 'staff', 'center_id', pg_temp.fx('A'), 'must_change_pin', true),
+    'request_id', pg_temp.k(809)),
+  'AC-6: 1 account.created row: center_admin, account/user id, center A, after = {user_id, role, center_id, must_change_pin:true} only');
+select ok((select coalesce(a.after::text, '') || coalesce(a.before::text, '') from public.audit_events a
+            where a.actor_id = pg_temp.fx('CA') and a.request_id = pg_temp.k(809))
+          !~ '9000001209|E2E Tmp 1209|\$2[aby]\$|E2EtestOnly',
+  'AC-6 / AC-33: the account.created row holds no PIN hash, phone or name');
+select is((select jsonb_build_object('hash', request_hash, 'response', response) from public.idempotency_keys
+            where actor_id = pg_temp.fx('CA') and key = pg_temp.k(809)),
+  jsonb_build_object('hash', pg_temp.h(809), 'response', (select r from pg_temp.t10_r where label = 'm9')),
+  'AC-12: the create_or_attach response is stored under (actor, key) with the request hash');
+select * from pg_temp.expect8('AC-12: create_or_attach replay, same key 809 + same hash',
+  pg_temp.sql_coa('CA', 809, 809, pg_temp.fx('A'), 'staff', pg_temp.ph8(9), 'E2E Tmp 1209', pg_temp.u8(9), pg_temp.bh('08')),
+  (select r from pg_temp.t10_r where label = 'm9'), true);
+select * from pg_temp.expect8('AC-12: create_or_attach, same key 809 + different hash',
+  pg_temp.sql_coa('CA', 809, 899, pg_temp.fx('A'), 'staff', pg_temp.ph8(59), 'E2E Tmp 1259', pg_temp.u8(59), pg_temp.bh('08')),
+  pg_temp.e8('idempotency_conflict'), true);
+select is((select jsonb_build_object('actor_role', actor_role, 'action', action, 'object_id', object_id, 'after', after)
+             from public.audit_events where actor_id = pg_temp.fx('PA') and request_id = pg_temp.k(802)),
+  jsonb_build_object('actor_role', 'platform_admin', 'action', 'account.created', 'object_id', pg_temp.u8(2),
+    'after', jsonb_build_object('user_id', pg_temp.u8(2), 'role', 'center_admin', 'center_id', pg_temp.fx('A'), 'must_change_pin', true)),
+  'AC-6 / AC-8: platform admin → center_admin at A: account.created with actor_role platform_admin, role center_admin');
+select pg_temp."as"('CA');
+select is((select count(*)::int from public.profiles where id = pg_temp.u8(9)), 1,
+  'AC-6 / AC-22: the center admin reads the new staff profile through RLS');
+select is((select must_change_pin from public.auth_pins where user_id = pg_temp.u8(9)), true,
+  'AC-6 / AC-35: the center admin sees must_change_pin=true for the new staff ("! Must set PIN")');
+reset role;
+
+-- AC-7 existing phone: attach, PIN / name / must_change_pin unchanged, p_new_user_id ignored (12) ---------
+create temp table t8_c850 as select pg_temp.counts8() as c;
+insert into pg_temp.t10_r values ('e1',
+  pg_temp.call(pg_temp.sql_coa('CA', 850, 850, pg_temp.fx('A'), 'staff', '+919000001121', 'E2E Tmp Other 1250',
+                               pg_temp.u8(50), pg_temp.bh('08'))));
+select is((select r - 'assignmentId' from pg_temp.t10_r where label = 'e1'),
+  jsonb_build_object('ok', true, 'userId', pg_temp.fx('E1'), 'existingAccount', true),
+  'AC-7: existing phone → {ok:true, userId = the existing account, assignmentId, existingAccount:true}');
+select is((select jsonb_build_object('id', id, 'role', role, 'created_by', created_by) from public.role_assignments
+            where user_id = pg_temp.fx('E1') and center_id = pg_temp.fx('A') and revoked_at is null),
+  jsonb_build_object('id', (select r ->> 'assignmentId' from pg_temp.t10_r where label = 'e1'), 'role', 'staff',
+                     'created_by', pg_temp.fx('CA')),
+  'AC-7: the role is attached to the existing account (staff at A, created_by = actor)');
+select is((select jsonb_build_object('display_name', display_name, 'phone_e164', phone_e164) from public.profiles
+            where id = pg_temp.fx('E1')),
+  '{"display_name": "E2E Tmp Existing 1121", "phone_e164": "+919000001121"}'::jsonb,
+  'AC-7: display_name unchanged (the passed name is ignored)');
+select is((select jsonb_build_object('pin_hash', pin_hash, 'must_change_pin', must_change_pin, 'failed_attempts', failed_attempts)
+             from public.auth_pins where user_id = pg_temp.fx('E1')),
+  '{"pin_hash": "e2e-t10-hash-1121", "must_change_pin": false, "failed_attempts": 2}'::jsonb,
+  'AC-7: pin_hash, must_change_pin and counters unchanged (the temporary hash is ignored)');
+select is((select jsonb_build_object('profiles', (select count(*) from public.profiles where id = pg_temp.u8(50)),
+                                     'pins', (select count(*) from public.auth_pins where user_id = pg_temp.u8(50)),
+                                     'assignments', (select count(*) from public.role_assignments where user_id = pg_temp.u8(50)))),
+  '{"profiles": 0, "pins": 0, "assignments": 0}'::jsonb, 'AC-7: p_new_user_id is ignored (no rows for it)');
+select is((select to_jsonb(a) - 'id' - 'occurred_at' from public.audit_events a
+            where a.actor_id = pg_temp.fx('CA') and a.request_id = pg_temp.k(850)),
+  jsonb_build_object('actor_id', pg_temp.fx('CA'), 'actor_role', 'center_admin', 'action', 'role.assigned',
+    'object_type', 'role_assignment', 'object_id', (select r ->> 'assignmentId' from pg_temp.t10_r where label = 'e1'),
+    'center_id', pg_temp.fx('A'), 'reason', null, 'before', null,
+    'after', jsonb_build_object('user_id', pg_temp.fx('E1'), 'role', 'staff', 'center_id', pg_temp.fx('A'), 'existing_account', true),
+    'request_id', pg_temp.k(850)),
+  'AC-7: 1 role.assigned row: role_assignment/id, center A, after = {user_id, role, center_id, existing_account:true} only');
+select is(pg_temp.delta8((select c from pg_temp.t8_c850), pg_temp.counts8()),
+  '{"profiles": 0, "pins": 0, "assignments": 1, "audit": 1, "idem": 1}'::jsonb,
+  'AC-7: attach writes 1 assignment, 1 audit row, 1 idempotency row and no profile or pin row');
+insert into pg_temp.t10_r values ('e2',
+  pg_temp.call(pg_temp.sql_coa('PA', 851, 851, pg_temp.fx('A'), 'center_admin', '+919000001127', 'E2E Tmp 1251',
+                               pg_temp.u8(51), pg_temp.bh('08'))));
+select is((select r - 'assignmentId' from pg_temp.t10_r where label = 'e2'),
+  jsonb_build_object('ok', true, 'userId', pg_temp.fx('E2'), 'existingAccount', true),
+  'AC-7 / AC-8: platform admin attaches center_admin at A to staff of B → existingAccount:true');
+select is((select array_agg(ra.role::text || '@' || f.label order by f.label) from public.role_assignments ra
+             join pg_temp.iso_fx f on f.id = ra.center_id
+            where ra.user_id = pg_temp.fx('E2') and ra.revoked_at is null),
+  array['center_admin@A', 'staff@B'], 'AC-7: a role at another center does not block; both active roles kept');
+select is((select jsonb_build_object('actor_role', actor_role, 'action', action, 'after', after) from public.audit_events
+            where actor_id = pg_temp.fx('PA') and request_id = pg_temp.k(851)),
+  jsonb_build_object('actor_role', 'platform_admin', 'action', 'role.assigned',
+    'after', jsonb_build_object('user_id', pg_temp.fx('E2'), 'role', 'center_admin', 'center_id', pg_temp.fx('A'), 'existing_account', true)),
+  'AC-7: role.assigned row for the platform admin attach (actor_role platform_admin, role center_admin)');
+insert into pg_temp.t10_r values ('r2',
+  pg_temp.call(pg_temp.sql_coa('CA', 852, 852, pg_temp.fx('A'), 'staff', '+919000001128', 'E2E Tmp 1252',
+                               pg_temp.u8(52), pg_temp.bh('08'))));
+select is((select r - 'assignmentId' from pg_temp.t10_r where label = 'r2'),
+  jsonb_build_object('ok', true, 'userId', pg_temp.fx('R2'), 'existingAccount', true),
+  'AC-7 / AC-9: a removed staff member can be attached again at the same center');
+select is((select jsonb_build_object('rows', count(*), 'active', count(*) filter (where revoked_at is null),
+                                     'old_still_revoked', bool_or(id = pg_temp.fx('ra:R2@A') and revoked_at is not null))
+             from public.role_assignments where user_id = pg_temp.fx('R2') and center_id = pg_temp.fx('A')),
+  '{"rows": 2, "active": 1, "old_still_revoked": true}'::jsonb,
+  'AC-7 / AC-10: re-attach adds a new row; the revoked row is kept and stays revoked');
+
+-- AC-9 one active role per person per center: already_assigned + currentRole (10) -------------------------
+select * from pg_temp.expect8('AC-9: platform admin assigns center_admin at A to S (staff at A)',
+  pg_temp.sql_coa('PA', 855, 855, pg_temp.fx('A'), 'center_admin', '+919000000802', 'E2E Tmp 1255', pg_temp.u8(55), pg_temp.bh('08')),
+  '{"ok": false, "code": "already_assigned", "currentRole": "staff"}'::jsonb, false);
+select * from pg_temp.expect8('AC-9: center admin assigns staff at A to S (same role)',
+  pg_temp.sql_coa('CA', 856, 856, pg_temp.fx('A'), 'staff', '+919000000802', 'E2E Tmp 1256', pg_temp.u8(56), pg_temp.bh('08')),
+  '{"ok": false, "code": "already_assigned", "currentRole": "staff"}'::jsonb, false);
+select * from pg_temp.expect8('AC-9: platform admin assigns staff at A to CA (center_admin at A)',
+  pg_temp.sql_coa('PA', 857, 857, pg_temp.fx('A'), 'staff', '+919000000803', 'E2E Tmp 1257', pg_temp.u8(57), pg_temp.bh('08')),
+  '{"ok": false, "code": "already_assigned", "currentRole": "center_admin"}'::jsonb, false);
+select * from pg_temp.expect8('AC-9: center admin assigns staff at A to E2 (center_admin at A since the attach above)',
+  pg_temp.sql_coa('CA', 858, 858, pg_temp.fx('A'), 'staff', '+919000001127', 'E2E Tmp 1258', pg_temp.u8(58), pg_temp.bh('08')),
+  '{"ok": false, "code": "already_assigned", "currentRole": "center_admin"}'::jsonb, false);
+select is((select response from public.idempotency_keys where actor_id = pg_temp.fx('PA') and key = pg_temp.k(855)),
+  '{"ok": false, "code": "already_assigned", "currentRole": "staff"}'::jsonb,
+  'A-11: already_assigned (decided under the phone lock, after the claim) is stored as the key''s response');
+select is(pg_temp.call(pg_temp.sql_coa('PA', 855, 855, pg_temp.fx('A'), 'center_admin', '+919000000802', 'E2E Tmp 1255',
+                                       pg_temp.u8(55), pg_temp.bh('08'))),
+  '{"ok": false, "code": "already_assigned", "currentRole": "staff"}'::jsonb, 'A-11: replay key 855 → already_assigned again');
+
+-- new-phone requirements: hash regex (any 2-digit cost), new user id, name → invalid_request (15) ----------
+select * from pg_temp.expect8('new phone with temp hash "x"',
+  pg_temp.sql_coa('PA', 860, 860, pg_temp.fx('B'), 'staff', pg_temp.ph8(60), 'E2E Tmp 1260', pg_temp.u8(60), 'x'),
+  pg_temp.e8('invalid_request'), false);
+select * from pg_temp.expect8('new phone with a 1-digit bcrypt cost ("$2b$8$…")',
+  pg_temp.sql_coa('PA', 861, 861, pg_temp.fx('B'), 'staff', pg_temp.ph8(61), 'E2E Tmp 1261', pg_temp.u8(61),
+                  '$2b$8$' || rpad('E2EtestOnlyNotARealBcryptHash', 53, 'x')),
+  pg_temp.e8('invalid_request'), false);
+select * from pg_temp.expect8('new phone with a null temp hash',
+  pg_temp.sql_coa('PA', 862, 862, pg_temp.fx('B'), 'staff', pg_temp.ph8(62), 'E2E Tmp 1262', pg_temp.u8(62), null),
+  pg_temp.e8('invalid_request'), false);
+select * from pg_temp.expect8('new phone with a null p_new_user_id',
+  pg_temp.sql_coa('PA', 863, 863, pg_temp.fx('B'), 'staff', pg_temp.ph8(63), 'E2E Tmp 1263', null, pg_temp.bh('08')),
+  pg_temp.e8('invalid_request'), false);
+select * from pg_temp.expect8('new phone with a blank name "   "',
+  pg_temp.sql_coa('PA', 864, 864, pg_temp.fx('B'), 'staff', pg_temp.ph8(64), '   ', pg_temp.u8(64), pg_temp.bh('08')),
+  pg_temp.e8('invalid_request'), false);
+select * from pg_temp.expect8('new phone with an 81-char name',
+  pg_temp.sql_coa('PA', 865, 865, pg_temp.fx('B'), 'staff', pg_temp.ph8(65), 'E2E Tmp ' || repeat('n', 73), pg_temp.u8(65), pg_temp.bh('08')),
+  pg_temp.e8('invalid_request'), false);
+insert into pg_temp.t10_r values ('cost10',
+  pg_temp.call(pg_temp.sql_coa('PA', 866, 866, pg_temp.fx('B'), 'staff', pg_temp.ph8(66), 'E2E Tmp 1266', pg_temp.u8(66), pg_temp.bh('10'))));
+select is((select r - 'assignmentId' from pg_temp.t10_r where label = 'cost10'),
+  jsonb_build_object('ok', true, 'userId', pg_temp.u8(66), 'existingAccount', false), 'new phone with cost 10 hash → ok');
+select is((select pin_hash from public.auth_pins where user_id = pg_temp.u8(66)), pg_temp.bh('10'),
+  'the cost-10 temporary hash is stored as passed');
+select is((select pin_hash from public.auth_pins where user_id = pg_temp.u8(1)), pg_temp.bh('08'),
+  'the cost-08 temporary hash (D-26 BCRYPT_COST) is stored as passed');
+
+-- invalid_phone: input-only, before the claim (10) ---------------------------------------------------------
+select * from pg_temp.expect8('phone null',
+  pg_temp.sql_coa('PA', 870, 870, pg_temp.fx('B'), 'staff', null, 'E2E Tmp 1270', pg_temp.u8(70), pg_temp.bh('08')),
+  pg_temp.e8('invalid_phone'), true);
+select * from pg_temp.expect8('phone "9000001271" (not E.164)',
+  pg_temp.sql_coa('PA', 871, 871, pg_temp.fx('B'), 'staff', '9000001271', 'E2E Tmp 1271', pg_temp.u8(71), pg_temp.bh('08')),
+  pg_temp.e8('invalid_phone'), true);
+select * from pg_temp.expect8('phone "+15551234567" (not +91)',
+  pg_temp.sql_coa('PA', 872, 872, pg_temp.fx('B'), 'staff', '+15551234567', 'E2E Tmp 1272', pg_temp.u8(72), pg_temp.bh('08')),
+  pg_temp.e8('invalid_phone'), true);
+select * from pg_temp.expect8('phone "+91900000127" (9 digits)',
+  pg_temp.sql_coa('PA', 873, 873, pg_temp.fx('B'), 'staff', '+91900000127', 'E2E Tmp 1273', pg_temp.u8(73), pg_temp.bh('08')),
+  pg_temp.e8('invalid_phone'), true);
+select * from pg_temp.expect8('phone "+915000001274" (not a mobile prefix)',
+  pg_temp.sql_coa('PA', 874, 874, pg_temp.fx('B'), 'staff', '+915000001274', 'E2E Tmp 1274', pg_temp.u8(74), pg_temp.bh('08')),
+  pg_temp.e8('invalid_phone'), true);
+
+-- A-12 create_or_attach: null actor, malformed hash → invalid_request, not stored (4) ----------------------
+select * from pg_temp.expect8('A-12: create_or_attach with null p_actor',
+  pg_temp.sql_coa_raw(null, pg_temp.k(875), pg_temp.h(875), pg_temp.fx('B'), 'staff', pg_temp.ph8(75), 'E2E Tmp 1275',
+                      pg_temp.u8(75), pg_temp.bh('08')),
+  pg_temp.e8('invalid_request'), true);
+select * from pg_temp.expect8('A-12: create_or_attach with an uppercase request hash',
+  pg_temp.sql_coa_raw(pg_temp.fx('PA'), pg_temp.k(876), upper(pg_temp.h(876)), pg_temp.fx('B'), 'staff', pg_temp.ph8(76),
+                      'E2E Tmp 1276', pg_temp.u8(76), pg_temp.bh('08')),
+  pg_temp.e8('invalid_request'), true);
+
+-- AC-10 remove: CA removes staff S2 at own A (7) -----------------------------------------------------------
+create temp table t8_c900 as
+  select pg_temp.counts8() as c,
+         (select md5(string_agg(r::text, ',' order by r.id)) from public.role_assignments r
+           where r.id <> '00000000-0000-4000-8000-00000000b123') as others,
+         (select md5(string_agg(p::text, ',' order by p.id)) from public.profiles p) ||
+         (select md5(string_agg(a::text, ',' order by a.user_id)) from public.auth_pins a) as people;
+insert into pg_temp.t10_r values ('rm900',
+  pg_temp.call(pg_temp.sql_rm('CA', 900, 900, pg_temp.fx('ra:S2@A'), 'E2E left the center')));
+select is((select r from pg_temp.t10_r where label = 'rm900'),
+  jsonb_build_object('ok', true, 'assignmentId', pg_temp.fx('ra:S2@A')), 'AC-10: CA removes staff at A → {ok:true, assignmentId}');
+select is((select jsonb_build_object('revoked', revoked_at is not null, 'revoked_by', revoked_by, 'role', role)
+             from public.role_assignments where id = pg_temp.fx('ra:S2@A')),
+  jsonb_build_object('revoked', true, 'revoked_by', pg_temp.fx('CA'), 'role', 'staff'),
+  'AC-10: the row is kept with revoked_at set and revoked_by = actor');
+select is((select to_jsonb(a) - 'id' - 'occurred_at' from public.audit_events a
+            where a.actor_id = pg_temp.fx('CA') and a.request_id = pg_temp.k(900)),
+  jsonb_build_object('actor_id', pg_temp.fx('CA'), 'actor_role', 'center_admin', 'action', 'role.removed',
+    'object_type', 'role_assignment', 'object_id', pg_temp.fx('ra:S2@A'), 'center_id', pg_temp.fx('A'),
+    'reason', 'E2E left the center',
+    'before', jsonb_build_object('user_id', pg_temp.fx('S2'), 'role', 'staff', 'center_id', pg_temp.fx('A'), 'revoked', false),
+    'after', '{"revoked": true}'::jsonb, 'request_id', pg_temp.k(900)),
+  'AC-10: 1 role.removed row: role_assignment/id, center A, reason, before {user_id,role,center_id,revoked:false}, after {revoked:true}');
+select is(pg_temp.delta8((select c from pg_temp.t8_c900), pg_temp.counts8()),
+  '{"profiles": 0, "pins": 0, "assignments": 0, "audit": 1, "idem": 1}'::jsonb,
+  'AC-10 / AC-20: remove writes exactly 1 audit row and 1 idempotency row, no new assignment');
+select is((select md5(string_agg(r::text, ',' order by r.id)) from public.role_assignments r
+            where r.id <> '00000000-0000-4000-8000-00000000b123'), (select others from pg_temp.t8_c900),
+  'AC-10: no other assignment changed');
+select is((select md5(string_agg(p::text, ',' order by p.id)) from public.profiles p) ||
+          (select md5(string_agg(a::text, ',' order by a.user_id)) from public.auth_pins a),
+  (select people from pg_temp.t8_c900), 'AC-10: profiles and auth_pins unchanged (the account is kept)');
+select pg_temp."as"('S2');
+select pg_temp.check_rows('select id from public.my_role_assignments', '{}',
+  'AC-11: after the revoke commits, the removed staff''s next query reads 0 my_role_assignments rows');
+reset role;
+
+-- AC-10 remove: replay, state-dependent codes (after the claim) (18) ---------------------------------------
+select * from pg_temp.expect8('AC-12: remove replay, same key 900 + same hash',
+  pg_temp.sql_rm('CA', 900, 900, pg_temp.fx('ra:S2@A'), 'E2E left the center'),
+  (select r from pg_temp.t10_r where label = 'rm900'), true);
+select * from pg_temp.expect8('AC-10: CA removes S2 again with a new key',
+  pg_temp.sql_rm('CA', 901, 901, pg_temp.fx('ra:S2@A'), 'E2E left the center'), pg_temp.e8('already_removed'), false);
+select * from pg_temp.expect8('AC-8 / AC-10: CA removes another center_admin at A',
+  pg_temp.sql_rm('CA', 902, 902, pg_temp.fx('ra:CA2@A'), 'E2E left the center'), pg_temp.e8('forbidden'), false);
+select * from pg_temp.expect8('AC-10 / A-15: CA at A removes staff at active B',
+  pg_temp.sql_rm('CA', 903, 903, pg_temp.fx('ra:SB@B'), 'E2E left the center'), pg_temp.e8('forbidden'), false);
+select * from pg_temp.expect8('AC-10 / A-15: CA at A removes the center_admin of inactive C',
+  pg_temp.sql_rm('CA', 904, 904, pg_temp.fx('ra:CA*@C'), 'E2E left the center'), pg_temp.e8('forbidden'), false);
+select * from pg_temp.expect8('AC-10: CA removes own center_admin assignment',
+  pg_temp.sql_rm('CA', 905, 905, pg_temp.fx('ra:CA@A'), 'E2E left the center'), pg_temp.e8('cannot_remove_self'), false);
+select * from pg_temp.expect8('AC-10: platform admin PA2 removes own center_admin role at B',
+  pg_temp.sql_rm('PA2', 906, 906, pg_temp.fx('ra:PA2@B'), 'E2E left the center'), pg_temp.e8('cannot_remove_self'), false);
+select * from pg_temp.expect8('AC-10: CA removes an already revoked row at A',
+  pg_temp.sql_rm('CA', 908, 908, pg_temp.fx('ra:R@A'), 'E2E left the center'), pg_temp.e8('already_removed'), false);
+select * from pg_temp.expect8('AC-10: platform admin removes an already revoked row',
+  pg_temp.sql_rm('PA', 909, 909, pg_temp.fx('ra:R@A'), 'E2E left the center'), pg_temp.e8('already_removed'), false);
+
+-- AC-8: no function removes platform_admin (2) -------------------------------------------------------------
+create temp table t8_s907 as select pg_temp.state8(false) as s;
+insert into pg_temp.t10_r values ('rm907',
+  pg_temp.call(pg_temp.sql_rm('PA', 907, 907, pg_temp.fx('ra:PA2'), 'E2E left the center')));
+select ok((select (r ->> 'ok') = 'false' and (r ->> 'code') in ('forbidden', 'invalid_role') from pg_temp.t10_r where label = 'rm907'),
+  'AC-8: platform admin removing another platform admin''s platform_admin row → forbidden or invalid_role (spec M3 / AC-8)');
+select is(pg_temp.state8(false), (select s from pg_temp.t8_s907),
+  'AC-8: … writes nothing (no profiles, pins, assignments or audit rows)');
+
+-- AC-10 remove: input-only codes, before the claim (8) -----------------------------------------------------
+select * from pg_temp.expect8('AC-10: remove S4 with reason null',
+  pg_temp.sql_rm('CA', 910, 910, pg_temp.fx('ra:S4@A'), null), pg_temp.e8('reason_required'), true);
+select * from pg_temp.expect8('AC-10: remove S4 with reason "ab"',
+  pg_temp.sql_rm('CA', 911, 911, pg_temp.fx('ra:S4@A'), 'ab'), pg_temp.e8('reason_required'), true);
+select * from pg_temp.expect8('AC-10: remove S4 with reason "   ab   " (2 chars after trim)',
+  pg_temp.sql_rm('CA', 912, 912, pg_temp.fx('ra:S4@A'), '   ab   '), pg_temp.e8('reason_required'), true);
+select * from pg_temp.expect8('AC-10: remove S4 with a 201-char reason',
+  pg_temp.sql_rm('CA', 913, 913, pg_temp.fx('ra:S4@A'), repeat('r', 201)), pg_temp.e8('reason_required'), true);
+
+-- AC-10 remove: unknown assignment → not_found, stored and replayed (A-11) (4) -----------------------------
+select * from pg_temp.expect8('AC-10: platform admin removes an unknown assignment id',
+  pg_temp.sql_rm('PA', 914, 914, '00000000-0000-4000-8000-00000000bdea', 'E2E left the center'), pg_temp.e8('not_found'), false);
+select is(pg_temp.call(pg_temp.sql_rm('PA', 914, 914, '00000000-0000-4000-8000-00000000bdea', 'E2E left the center')),
+  pg_temp.e8('not_found'), 'A-11: replay key 914 → not_found');
+select is((select response from public.idempotency_keys where actor_id = pg_temp.fx('PA') and key = pg_temp.k(914)),
+  pg_temp.e8('not_found'), 'A-11: key 914 holds not_found as its stored response');
+
+-- AC-10 / AC-16 remove: gate before anything else (14) -----------------------------------------------------
+select * from pg_temp.expect8('AC-10: staff S removes S4',
+  pg_temp.sql_rm('S', 915, 915, pg_temp.fx('ra:S4@A'), 'E2E left the center'), pg_temp.e8('forbidden'), true);
+select * from pg_temp.expect8('AC-10: member M removes S4',
+  pg_temp.sql_rm('M', 916, 916, pg_temp.fx('ra:S4@A'), 'E2E left the center'), pg_temp.e8('forbidden'), true);
+select * from pg_temp.expect8('AC-16: pending staff T removes S4',
+  pg_temp.sql_rm('T', 917, 917, pg_temp.fx('ra:S4@A'), 'E2E left the center'), pg_temp.e8('pin_change_required'), true);
+select * from pg_temp.expect8('AC-10 / A-15: CA* (admin only of inactive C) removes staff SC at C',
+  pg_temp.sql_rm('CA*', 918, 918, pg_temp.fx('ra:SC@C'), 'E2E left the center'), pg_temp.e8('forbidden'), true);
+select * from pg_temp.expect8('AC-10: staff S removes own assignment (gate before cannot_remove_self)',
+  pg_temp.sql_rm('S', 919, 919, pg_temp.fx('ra:S@A'), 'E2E left the center'), pg_temp.e8('forbidden'), true);
+select * from pg_temp.expect8('AC-16: pending platform admin PP removes S4',
+  pg_temp.sql_rm('PP', 920, 920, pg_temp.fx('ra:S4@A'), 'E2E left the center'), pg_temp.e8('pin_change_required'), true);
+select * from pg_temp.expect8('AC-10: staff of B (SB) removes S4',
+  pg_temp.sql_rm('SB', 921, 921, pg_temp.fx('ra:S4@A'), 'E2E left the center'), pg_temp.e8('forbidden'), true);
+
+-- A-12 remove: null actor, malformed hash, null assignment id → invalid_request, not stored (6) ------------
+select * from pg_temp.expect8('A-12: remove with null p_actor',
+  pg_temp.sql_rm_raw(null, pg_temp.k(922), pg_temp.h(922), pg_temp.fx('ra:S4@A'), 'E2E left the center'),
+  pg_temp.e8('invalid_request'), true);
+select * from pg_temp.expect8('A-12: remove with a 63-char request hash',
+  pg_temp.sql_rm_raw(pg_temp.fx('PA'), pg_temp.k(923), left(pg_temp.h(923), 63), pg_temp.fx('ra:S4@A'), 'E2E left the center'),
+  pg_temp.e8('invalid_request'), true);
+select * from pg_temp.expect8('A-12: remove with null p_assignment_id',
+  pg_temp.sql_rm('PA', 924, 924, null, 'E2E left the center'), pg_temp.e8('invalid_request'), true);
+
+-- AC-10 platform admin removes staff / center_admin anywhere (4) -------------------------------------------
+select is(pg_temp.call(pg_temp.sql_rm('PA', 930, 930, pg_temp.fx('ra:S3@A'), 'E2E moved away')),
+  jsonb_build_object('ok', true, 'assignmentId', pg_temp.fx('ra:S3@A')), 'AC-10: platform admin removes staff at A → ok');
+select is((select jsonb_build_object('actor_role', actor_role, 'action', action, 'center_id', center_id, 'reason', reason)
+             from public.audit_events where actor_id = pg_temp.fx('PA') and request_id = pg_temp.k(930)),
+  jsonb_build_object('actor_role', 'platform_admin', 'action', 'role.removed', 'center_id', pg_temp.fx('A'), 'reason', 'E2E moved away'),
+  'AC-10: role.removed row with actor_role platform_admin and the reason');
+select is(pg_temp.call(pg_temp.sql_rm('PA', 931, 931, pg_temp.fx('ra:CA2@A'), 'E2E moved away')),
+  jsonb_build_object('ok', true, 'assignmentId', pg_temp.fx('ra:CA2@A')), 'AC-8 / AC-10: platform admin removes a center_admin at A → ok');
+select is((select jsonb_build_object('revoked', revoked_at is not null, 'revoked_by', revoked_by)
+             from public.role_assignments where id = pg_temp.fx('ra:CA2@A')),
+  jsonb_build_object('revoked', true, 'revoked_by', pg_temp.fx('PA')), 'AC-10: the center_admin row is revoked by the platform admin');
+
+-- AC-20 totals for section 8 (1) ---------------------------------------------------------------------------
+select is((select count(*)::int from public.audit_events) - (select n::int from pg_temp.t8_audit0), 12,
+  'AC-20: section 8 wrote exactly 12 audit rows (5 matrix creates, 3 attaches, cost-10 create, 3 removals); none for any error, check or replay');
 
 select * from finish();
 rollback;
