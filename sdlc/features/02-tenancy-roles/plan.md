@@ -554,3 +554,16 @@ Full regression (unit, db, functions, web e2e, Android e2e) green on the last co
 - State: done, awaiting CI red + verifier, then builder.
 - Assumptions: [Likely] self-reset `forbidden`, bad temp hash `invalid_request`, null `p_center_id` / `p_user_id` are input/actor-only → decided before the claim, not stored (A-11/A-12 rule) · [Likely] audit `locked` = `locked_until > now()` (test target has a future lock, so `locked_until is not null` also passes) · [Likely] the hosted/local GoTrue `auth.sessions` accepts an insert of `(id, user_id)` only · [Uncertain] a pending PA2-style target with a center role: the test uses an active platform admin with center_admin at B → `forbidden` (target-based, stored) · [Certain] `complete_pin_change` bad hash: test accepts false or a raise, asserts no write.
 - Next: verifier — CI red check (`db`: 0010 ok 1–387, not ok 388–392, ok 393–394, abort at `admin_reset_pin`; 0011 not ok 1–5, abort at `complete_pin_change`; 0001–0009, 0012 unchanged); builder — step 9 (`admin_reset_pin` with `for share` after the claim, `complete_pin_change`; `delete from auth.sessions` per spec, fallback rule above).
+
+#### verifier · step 8 · 2026-12-01 (orchestrator records)
+- Read: d0a120e (red CI 46595250857), 94c1918 (A-16/A-17 pinning), e975260 (green CI 46596384326; pgTAP Files=10 Tests=927)
+- State: PASS — A-15 per-center authZ; center admins never create/remove center_admin; platform_admin never assignable/removable; only bcrypt hash stored, must_change_pin=true; attach leaves PIN/profile untouched; 1 audit row per success, no PII; claim-then-lock; phone advisory lock + unique backstop; full rollback. Deviations 1–4 accepted.
+- Process: builder ticked step 8 itself (accurate; left as is) — builders must not tick.
+- Notes for step 20 (console-admin): (a) orphaned GoTrue user when the RPC returns existingAccount/already_assigned/error — the function must delete it; (b) a platform admin can attach a center role to their own account (audited) — architect to confirm intended; (c) reject unknown role strings with invalid_role before the RPC (A-17.3). Nits for architect: hash regex accepts cost 00–99; display name stored untrimmed.
+
+#### verifier · step 9 red · 2026-12-01 (orchestrator records)
+- Read: 9637276, CI 46597639495
+- State: red for the expected reasons — 0010: 1–387 ok, 388–392 fail, abort `admin_reset_pin(...) does not exist` (planned 479); 0011: 1–5 fail, abort `complete_pin_change(uuid, text) does not exist` (planned 31); others ok.
+- Contingency: only 0010 #404 depends on `delete from auth.sessions`; if the builder must take the spec fallback, it stops with `Blocked - needs tester` and the owner decides (9th test change).
+- Next: builder — step 9
+
