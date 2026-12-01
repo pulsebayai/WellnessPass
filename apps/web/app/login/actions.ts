@@ -2,7 +2,7 @@
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { normalizePhoneIN } from '@wp/domain';
-import { probeAccess, requireConsoleAccess } from '@/lib/access';
+import { ConsoleUnavailableError, isAccessError, probeAccess, requireConsoleAccess } from '@/lib/access';
 import { ACTIVE_CENTER_COOKIE, resolveActiveCenter, writeActiveCenter } from '@/lib/active-center';
 import { pinLogin, supabaseServer, supabaseWithToken } from '@/lib/supabase-server';
 
@@ -14,6 +14,17 @@ const MESSAGES: Record<string, string> = {
   rate_limited: 'Too many attempts. Please wait a minute and try again.',
   error: 'Something went wrong. Try again.',
 };
+
+/** Best-effort local sign-out of a session minted for a sign-in that is not completed; errors ignored. */
+async function revokeThrowaway(accessToken: string, refreshToken: string) {
+  try {
+    const throwaway = supabaseWithToken(accessToken);
+    await throwaway.auth.setSession({ access_token: accessToken, refresh_token: refreshToken });
+    await throwaway.auth.signOut({ scope: 'local' });
+  } catch {
+    // ignored: the session expires on its own; no cookie was written
+  }
+}
 
 export async function signIn(_prev: LoginState, form: FormData): Promise<LoginState> {
   const phone = normalizePhoneIN(String(form.get('phone') ?? ''));
@@ -29,12 +40,11 @@ export async function signIn(_prev: LoginState, form: FormData): Promise<LoginSt
   // Admission BEFORE any cookie is written (AC-24, review B4): probeAccess reads with the bare token and never
   // writes cookies. A rejected sign-in revokes only the session just minted (scope 'local'), never the user's
   // sessions on other devices.
+  // An admission error (A-30) is not a rejection: same throwaway sign-out, but the §10 `error` copy.
   const access = await probeAccess(r.access_token);
-  if (!access.admitted) {
-    const throwaway = supabaseWithToken(r.access_token);
-    await throwaway.auth.setSession({ access_token: r.access_token, refresh_token: r.refresh_token });
-    await throwaway.auth.signOut({ scope: 'local' });
-    return { error: 'This console is for center admins.' };
+  if (isAccessError(access) || !access.admitted) {
+    await revokeThrowaway(r.access_token, r.refresh_token);
+    return { error: isAccessError(access) ? MESSAGES.error : 'This console is for center admins.' };
   }
 
   const supabase = await supabaseServer();
@@ -52,7 +62,14 @@ export async function signIn(_prev: LoginState, form: FormData): Promise<LoginSt
  * eligible centers, re-read from the server on every request, never used for authZ.
  */
 export async function switchCenter(centerId: string): Promise<{ ok: boolean }> {
-  const access = await requireConsoleAccess();
+  let access;
+  try {
+    access = await requireConsoleAccess();
+  } catch (e) {
+    // Admission error (A-30): no cookie write, no sign-out. Redirects (lost admission) still propagate.
+    if (e instanceof ConsoleUnavailableError) return { ok: false };
+    throw e;
+  }
   if (typeof centerId !== 'string' || !access.centers.some((c) => c.id === centerId)) return { ok: false };
   await writeActiveCenter(centerId);
   return { ok: true };

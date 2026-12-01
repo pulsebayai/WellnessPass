@@ -57,7 +57,8 @@ create table public.role_assignments (
   revoked_at timestamptz,
   revoked_by uuid references auth.users (id) on delete set null,
   constraint role_assignments_scope check ((role = 'platform_admin') = (center_id is null)),
-  constraint role_assignments_revoked_after check (revoked_at is null or revoked_at >= created_at)
+  constraint role_assignments_revoked_after check (revoked_at is null or revoked_at >= created_at),
+  constraint role_assignments_revoked_pair check (revoked_by is null or revoked_at is not null)  -- A-33
 );
 create unique index role_assignments_one_active_per_center on public.role_assignments (user_id, center_id)
   where revoked_at is null and center_id is not null;

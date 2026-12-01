@@ -8,7 +8,9 @@ import { supabaseServer } from '@/lib/supabase-server';
 // Session alive, admission lost (P-4): requireConsoleAccess() redirects here because Server Components cannot
 // write cookies. Re-check first, so a cross-site link cannot sign an admitted user out.
 export async function GET(request: NextRequest) {
-  if (await getConsoleAccess()) return NextResponse.redirect(new URL('/console', request.url));
+  // Admitted, or a transient admission error (A-30: never sign out on an error) → back to the console.
+  const access = await getConsoleAccess();
+  if (access) return NextResponse.redirect(new URL('/console', request.url));
 
   // Revokes only this browser's session (never the user's other devices) and queues the session cookie deletions.
   const supabase = await supabaseServer();

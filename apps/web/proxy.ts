@@ -1,6 +1,7 @@
 import { createServerClient } from '@supabase/ssr';
 import { NextResponse, type NextRequest } from 'next/server';
 import { ACTIVE_CENTER_COOKIE, activeCenterCookieOptions } from './lib/active-center';
+import { isDeadSession } from './lib/auth-errors';
 import { SUPABASE_AUTH_COOKIE, sessionCookieOptions } from './lib/cookies';
 
 // Refreshes the Supabase session cookie and sends signed-out users from /console to /login.
@@ -18,11 +19,14 @@ export async function proxy(request: NextRequest) {
       },
     },
   });
-  const { data: { user } } = await supabase.auth.getUser();
+  const { data: { user }, error } = await supabase.auth.getUser();
   if (!user && request.nextUrl.pathname.startsWith('/console')) {
+    if (authCookies.length === 0) return NextResponse.redirect(new URL('/login', request.url));
+    // Transient Auth failure (A-29): keep every cookie. A plain redirect carries no Set-Cookie, not even the
+    // deletions queued through setAll above, so a reload or a new sign-in recovers.
+    if (!isDeadSession(error)) return NextResponse.redirect(new URL('/login', request.url));
     // Session dead but its cookie still present (e.g. PIN reset deleted auth.sessions, P-4 ruling): show the
     // notice and expire the stale cookies on this redirect (a plain redirect drops the deletions queued above).
-    if (authCookies.length === 0) return NextResponse.redirect(new URL('/login', request.url));
     const redirect = NextResponse.redirect(new URL('/login?notice=access_changed', request.url));
     for (const { name } of authCookies) redirect.cookies.set(name, '', { ...sessionCookieOptions(), maxAge: 0 });
     redirect.cookies.set(ACTIVE_CENTER_COOKIE, '', { ...activeCenterCookieOptions(), maxAge: 0 });
