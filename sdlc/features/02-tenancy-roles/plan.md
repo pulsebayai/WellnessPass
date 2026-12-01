@@ -890,3 +890,12 @@ Runs: CI 46661181888 on f2e012f (last code commit; all 9 jobs) · Android 466731
 
 - UX-AC-27 screen rendering (unavailable.tsx) has no automated test by ruling A-30 → manual check on staging before the release gate (added to the release checklist).
 
+
+### 2026-12-01 (milestone B)
+
+#### Tester — step 18 (scrub PIN-like keys)
+- Read: CLAUDE.md, architecture.md (Test paths, Error tracking), plan.md (step 18, T-1 allowance), `packages/domain/src/scrub.ts` + `scrub.test.ts` (read only).
+- Produced (test paths only): `packages/domain/src/scrub.test.ts` + 'redacts PIN-like keys: tempPin, newPin, currentPin, temp_pin in request bodies, extra and breadcrumb data' (request.data, nested extra, breadcrumb data; non-PIN keys `note`/`url` kept; no `48291x` value left anywhere in the event). Existing 5 cases unchanged.
+- State: red locally (Vitest, pure unit, T-1 allowance): 1 failed | 5 passed — `AssertionError: expected '482915' to be '[redacted]'` at the `tempPin` assertion (today `SENSITIVE_KEYS` matches only `^pin$`-style keys). `pnpm typecheck` 0, `pnpm lint` 0.
+- Assumptions: [Certain] red reason is the key regex, not the test (values are plain strings with no `pin:` prefix, so `scrubText` does not touch them) · [Likely] `/pin/i` will not over-redact any existing case (no existing key contains "pin" except the already-redacted ones; `url` value `/functions/v1/pin-login` is a value, not a key).
+- Next: builder — step 18 (`scrub.ts` redacts any key matching `/pin/i`); may push `build:` together with this `test:` commit per T-1; verifier records this local red.
