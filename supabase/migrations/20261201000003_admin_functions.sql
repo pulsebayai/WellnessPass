@@ -1,6 +1,7 @@
 -- M3 admin functions (feature 02-tenancy-roles, schema lock held by 02). Spec: Data model → M3.
 -- Part 1 (step 7): idempotency core (private.idem_claim, private.idem_complete, public.idempotent_response),
 -- private.actor_gate, public.admin_create_center, public.admin_set_center_active.
+-- Part 2 (step 8): public.admin_check_assign, public.admin_create_or_attach, public.admin_remove_role.
 -- Every function: plpgsql, SECURITY DEFINER (owner postgres), search_path '', qualified names; EXECUTE revoked
 -- from public, anon, authenticated and granted to service_role only (called by the console-admin Edge Function).
 -- The actor is always p_actor (verified by console-admin), never auth.uid().
@@ -270,3 +271,246 @@ $$;
 revoke execute on function public.admin_set_center_active(uuid, uuid, text, uuid, boolean, text)
   from public, anon, authenticated;
 grant execute on function public.admin_set_center_active(uuid, uuid, text, uuid, boolean, text) to service_role;
+
+-- Part 2 (step 8): public.admin_check_assign, public.admin_create_or_attach, public.admin_remove_role.
+
+-- Read-only pre-check for account.create_or_attach (console-admin calls it before creating a GoTrue user, so a
+-- forbidden call never creates one). Returns 'ok' or the code admin_create_or_attach would return at (2)/(3):
+-- invalid_request (null actor, center or role), pin_change_required / forbidden (gate), invalid_role
+-- (platform_admin is never assigned here), forbidden (a center admin assigns staff only, and only at centers where
+-- they hold center_admin, A-15), not_found / center_inactive (platform admin, unknown or inactive center).
+create function public.admin_check_assign(p_actor uuid, p_center_id uuid, p_role public.staff_role)
+returns text
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_gate text;
+  v_active boolean;
+begin
+  if p_actor is null then
+    return 'invalid_request';
+  end if;
+  v_gate := private.actor_gate(p_actor);
+  if v_gate in ('pin_change_required', 'forbidden') then
+    return v_gate;
+  end if;
+  if p_center_id is null or p_role is null then
+    return 'invalid_request';
+  end if;
+  if p_role = 'platform_admin' then
+    return 'invalid_role';
+  end if;
+  if v_gate = 'center_admin' then
+    -- per-center authZ (A-15); an admin centre is always an existing, active one
+    if p_role <> 'staff'
+       or not (p_center_id = any (array(select private.user_center_ids(p_actor, '{center_admin}')))) then
+      return 'forbidden';
+    end if;
+    return 'ok';
+  end if;
+  select c.is_active into v_active from public.centers c where c.id = p_center_id;
+  if not found then
+    return 'not_found';
+  end if;
+  if not v_active then
+    return 'center_inactive';
+  end if;
+  return 'ok';
+end;
+$$;
+revoke execute on function public.admin_check_assign(uuid, uuid, public.staff_role) from public, anon, authenticated;
+grant execute on function public.admin_check_assign(uuid, uuid, public.staff_role) to service_role;
+
+-- account.create_or_attach. Before the claim (not stored): the admin_check_assign codes, invalid_phone.
+-- After the claim, under pg_advisory_xact_lock(hashtext(phone)) (stored, A-11): existing phone → attach (name,
+-- temporary hash and p_new_user_id ignored, AC-7); new phone → invalid_name (A-17), invalid_request (missing
+-- p_new_user_id or a hash not matching ^\$2[aby]\$[0-9]{2}\$.{53}$); already_assigned + currentRole (AC-9).
+-- Name and phone never enter the audit row (banned keys, A-13).
+create function public.admin_create_or_attach(p_actor uuid, p_request_id uuid, p_request_hash text,
+                                              p_center_id uuid, p_role public.staff_role, p_phone_e164 text,
+                                              p_display_name text, p_new_user_id uuid, p_temp_pin_hash text)
+returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_resp jsonb;
+  v_code text;
+  v_gate text;
+  v_user uuid;
+  v_existing boolean;
+  v_current public.staff_role;
+  v_assignment uuid;
+begin
+  if p_actor is null or p_request_id is null or p_request_hash is null or p_request_hash !~ '^[0-9a-f]{64}$' then
+    return jsonb_build_object('ok', false, 'code', 'invalid_request');
+  end if;
+
+  -- (1) replay
+  v_resp := public.idempotent_response(p_actor, p_request_id, p_request_hash);
+  if v_resp is not null then
+    return v_resp;
+  end if;
+
+  -- (2) gate, (3) authZ + validation: exactly the admin_check_assign codes, then the phone
+  v_code := public.admin_check_assign(p_actor, p_center_id, p_role);
+  if v_code <> 'ok' then
+    return jsonb_build_object('ok', false, 'code', v_code);
+  end if;
+  v_gate := private.actor_gate(p_actor);
+  if p_phone_e164 is null or p_phone_e164 !~ '^\+91[6-9][0-9]{9}$' then
+    return jsonb_build_object('ok', false, 'code', 'invalid_phone');
+  end if;
+
+  -- (4) claim
+  v_resp := private.idem_claim(p_actor, p_request_id, 'account.create_or_attach', p_request_hash);
+  if v_resp is not null then
+    return v_resp;
+  end if;
+
+  -- (5) phone lock, state-dependent codes, mutation
+  perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext(p_phone_e164));
+  select p.id into v_user from public.profiles p where p.phone_e164 = p_phone_e164;
+  v_existing := found;
+
+  if v_existing then
+    select ra.role into v_current from public.role_assignments ra
+     where ra.user_id = v_user and ra.center_id = p_center_id and ra.revoked_at is null;
+    if found then
+      v_resp := jsonb_build_object('ok', false, 'code', 'already_assigned', 'currentRole', v_current);
+    end if;
+  elsif p_display_name is null or char_length(btrim(p_display_name)) not between 2 and 80 then
+    v_resp := jsonb_build_object('ok', false, 'code', 'invalid_name');
+  elsif p_new_user_id is null or p_temp_pin_hash is null
+        or p_temp_pin_hash !~ '^\$2[aby]\$[0-9]{2}\$.{53}$' then
+    v_resp := jsonb_build_object('ok', false, 'code', 'invalid_request');
+  end if;
+  if v_resp is not null then
+    perform private.idem_complete(p_actor, p_request_id, v_resp);
+    return v_resp;
+  end if;
+
+  if not v_existing then
+    v_user := p_new_user_id;
+    insert into public.profiles (id, display_name, phone_e164) values (v_user, p_display_name, p_phone_e164);
+    insert into public.auth_pins (user_id, pin_hash, must_change_pin) values (v_user, p_temp_pin_hash, true);
+  end if;
+
+  begin
+    insert into public.role_assignments (user_id, role, center_id, created_by)
+    values (v_user, p_role, p_center_id, p_actor)
+    returning id into v_assignment;
+  exception when unique_violation then
+    -- backstop for the partial unique index (AC-9); the phone lock normally decides this above
+    select ra.role into v_current from public.role_assignments ra
+     where ra.user_id = v_user and ra.center_id = p_center_id and ra.revoked_at is null;
+    if not found or not v_existing then
+      raise;
+    end if;
+    v_resp := jsonb_build_object('ok', false, 'code', 'already_assigned', 'currentRole', v_current);
+    perform private.idem_complete(p_actor, p_request_id, v_resp);
+    return v_resp;
+  end;
+
+  -- (6) audit
+  if v_existing then
+    insert into public.audit_events (actor_id, actor_role, action, object_type, object_id, center_id, reason,
+                                     before, after, request_id)
+    values (p_actor, v_gate, 'role.assigned', 'role_assignment', v_assignment, p_center_id, null, null,
+            jsonb_build_object('user_id', v_user, 'role', p_role, 'center_id', p_center_id, 'existing_account', true),
+            p_request_id);
+  else
+    insert into public.audit_events (actor_id, actor_role, action, object_type, object_id, center_id, reason,
+                                     before, after, request_id)
+    values (p_actor, v_gate, 'account.created', 'account', v_user, p_center_id, null, null,
+            jsonb_build_object('user_id', v_user, 'role', p_role, 'center_id', p_center_id, 'must_change_pin', true),
+            p_request_id);
+  end if;
+
+  -- (7) complete
+  v_resp := jsonb_build_object('ok', true, 'userId', v_user, 'assignmentId', v_assignment,
+                               'existingAccount', v_existing);
+  perform private.idem_complete(p_actor, p_request_id, v_resp);
+  return v_resp;
+end;
+$$;
+revoke execute on function public.admin_create_or_attach(uuid, uuid, text, uuid, public.staff_role, text, text, uuid, text)
+  from public, anon, authenticated;
+grant execute on function public.admin_create_or_attach(uuid, uuid, text, uuid, public.staff_role, text, text, uuid, text)
+  to service_role;
+
+-- role.remove. Before the claim (not stored): invalid_request (null p_assignment_id), reason_required.
+-- After the claim, under select … for update on the assignment (stored, A-11): not_found, cannot_remove_self
+-- (every actor), forbidden (target-based: a platform_admin row always, A-16; a center admin may remove only staff
+-- at centers where they hold center_admin), already_removed. The row is kept: revoked_at, revoked_by.
+create function public.admin_remove_role(p_actor uuid, p_request_id uuid, p_request_hash text,
+                                         p_assignment_id uuid, p_reason text)
+returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_resp jsonb;
+  v_gate text;
+  v_row public.role_assignments%rowtype;
+begin
+  if p_actor is null or p_request_id is null or p_request_hash is null or p_request_hash !~ '^[0-9a-f]{64}$' then
+    return jsonb_build_object('ok', false, 'code', 'invalid_request');
+  end if;
+
+  -- (1) replay
+  v_resp := public.idempotent_response(p_actor, p_request_id, p_request_hash);
+  if v_resp is not null then
+    return v_resp;
+  end if;
+
+  -- (2) gate, (3) validation
+  v_gate := private.actor_gate(p_actor);
+  if v_gate in ('pin_change_required', 'forbidden') then
+    return jsonb_build_object('ok', false, 'code', v_gate);
+  end if;
+  if p_assignment_id is null then
+    return jsonb_build_object('ok', false, 'code', 'invalid_request');
+  end if;
+  if p_reason is null or char_length(btrim(p_reason)) not between 3 and 200 then
+    return jsonb_build_object('ok', false, 'code', 'reason_required');
+  end if;
+
+  -- (4) claim
+  v_resp := private.idem_claim(p_actor, p_request_id, 'role.remove', p_request_hash);
+  if v_resp is not null then
+    return v_resp;
+  end if;
+
+  -- (5) target lock, state-dependent codes, mutation
+  select * into v_row from public.role_assignments ra where ra.id = p_assignment_id for update;
+  if not found then
+    v_resp := jsonb_build_object('ok', false, 'code', 'not_found');
+  elsif v_row.user_id = p_actor then
+    v_resp := jsonb_build_object('ok', false, 'code', 'cannot_remove_self');
+  elsif v_row.role = 'platform_admin'
+        or (v_gate = 'center_admin'
+            and (v_row.role <> 'staff'
+                 or not (v_row.center_id = any (array(select private.user_center_ids(p_actor, '{center_admin}')))))) then
+    v_resp := jsonb_build_object('ok', false, 'code', 'forbidden');
+  elsif v_row.revoked_at is not null then
+    v_resp := jsonb_build_object('ok', false, 'code', 'already_removed');
+  end if;
+  if v_resp is not null then
+    perform private.idem_complete(p_actor, p_request_id, v_resp);
+    return v_resp;
+  end if;
+
+  update public.role_assignments set revoked_at = pg_catalog.now(), revoked_by = p_actor where id = p_assignment_id;
+
+  -- (6) audit
+  insert into public.audit_events (actor_id, actor_role, action, object_type, object_id, center_id, reason,
+                                   before, after, request_id)
+  values (p_actor, v_gate, 'role.removed', 'role_assignment', p_assignment_id, v_row.center_id, p_reason,
+          jsonb_build_object('user_id', v_row.user_id, 'role', v_row.role, 'center_id', v_row.center_id,
+                             'revoked', false),
+          '{"revoked": true}'::jsonb, p_request_id);
+
+  -- (7) complete
+  v_resp := jsonb_build_object('ok', true, 'assignmentId', p_assignment_id);
+  perform private.idem_complete(p_actor, p_request_id, v_resp);
+  return v_resp;
+end;
+$$;
+revoke execute on function public.admin_remove_role(uuid, uuid, text, uuid, text) from public, anon, authenticated;
+grant execute on function public.admin_remove_role(uuid, uuid, text, uuid, text) to service_role;
