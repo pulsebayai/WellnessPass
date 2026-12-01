@@ -1,6 +1,8 @@
 # AC-9: no network → banner shown and Sign in disabled
 appId: com.pulsebay.wellnesspass
 name: Offline sign-in is blocked
+onFlowComplete:
+  - setAirplaneMode: disabled
 ---
 - launchApp:
     clearState: true
@@ -16,4 +18,3 @@ name: Offline sign-in is blocked
 - assertVisible:
     id: "signin-button"
     enabled: false
-- setAirplaneMode: disabled

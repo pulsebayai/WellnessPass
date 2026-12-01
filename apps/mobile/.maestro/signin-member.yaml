@@ -1,6 +1,8 @@
 # AC-1: fixture member signs in on the APK and sees the member home shell
 appId: com.pulsebay.wellnesspass
 name: Member signs in
+onFlowStart:
+  - setAirplaneMode: disabled
 ---
 - launchApp:
     clearState: true

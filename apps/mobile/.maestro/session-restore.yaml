@@ -1,6 +1,8 @@
 # AC-5: session survives an app restart; sign out returns to sign-in
 appId: com.pulsebay.wellnesspass
 name: Session restore and sign out
+onFlowStart:
+  - setAirplaneMode: disabled
 ---
 - launchApp:
     clearState: true

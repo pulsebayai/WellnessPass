@@ -1,6 +1,8 @@
 # AC-2: fixture staff signs in and sees the staff shell
 appId: com.pulsebay.wellnesspass
 name: Staff signs in
+onFlowStart:
+  - setAirplaneMode: disabled
 ---
 - launchApp:
     clearState: true
