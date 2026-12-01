@@ -1,5 +1,6 @@
 // Removes PINs, phone numbers and tokens from error-tracking payloads (Sentry beforeSend / beforeBreadcrumb).
-const SENSITIVE_KEYS = /^(pin|pin_hash|phone|phone_e164|password|authorization|apikey|cookies?)$|token|secret/i;
+// Any key containing "pin" (pin, pin_hash, tempPin, newPin, currentPin, temp_pin, ...) is redacted.
+const SENSITIVE_KEYS = /^(phone|phone_e164|password|authorization|apikey|cookies?)$|pin|token|secret/i;
 // Indian mobile numbers with or without +91/91, spaced or not; not part of a longer digit run.
 const PHONE = /(?<!\d)(?:\+?91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}(?!\d)/g;
 const PIN_FIELD = /("?pin"?\s*[:=]\s*"?)\d{4,8}/gi;
