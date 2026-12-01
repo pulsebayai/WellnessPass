@@ -1,6 +1,9 @@
 'use server';
+import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { normalizePhoneIN } from '@wp/domain';
+import { probeAccess } from '@/lib/access';
+import { ACTIVE_CENTER_COOKIE, resolveActiveCenter, writeActiveCenter } from '@/lib/active-center';
 import { pinLogin, supabaseServer, supabaseWithToken } from '@/lib/supabase-server';
 
 export type LoginState = { error?: string };
@@ -23,15 +26,11 @@ export async function signIn(_prev: LoginState, form: FormData): Promise<LoginSt
     return { error: MESSAGES[r.code] ?? MESSAGES.error };
   }
 
-  // Check the role BEFORE writing any cookie (review B4). A rejected sign-in revokes only the session
-  // just minted (scope 'local'), never the user's sessions on other devices.
-  const probe = supabaseWithToken(r.access_token);
-  // Filter by own id (P-11): center and platform admins can also read the profiles they manage.
-  const { data: { user } } = await probe.auth.getUser(r.access_token);
-  const { data: profile } = user
-    ? await probe.from('profiles').select('app_role').eq('id', user.id).maybeSingle()
-    : { data: null };
-  if (!profile || !['admin', 'platform_admin'].includes(profile.app_role)) {
+  // Admission BEFORE any cookie is written (AC-24, review B4): probeAccess reads with the bare token and never
+  // writes cookies. A rejected sign-in revokes only the session just minted (scope 'local'), never the user's
+  // sessions on other devices.
+  const access = await probeAccess(r.access_token);
+  if (!access.admitted) {
     const throwaway = supabaseWithToken(r.access_token);
     await throwaway.auth.setSession({ access_token: r.access_token, refresh_token: r.refresh_token });
     await throwaway.auth.signOut({ scope: 'local' });
@@ -41,6 +40,10 @@ export async function signIn(_prev: LoginState, form: FormData): Promise<LoginSt
   const supabase = await supabaseServer();
   const { error } = await supabase.auth.setSession({ access_token: r.access_token, refresh_token: r.refresh_token });
   if (error) return { error: MESSAGES.error };
+  // Active center: a UI preference only (AC-25), written after admission and the session.
+  const store = await cookies();
+  const { center } = resolveActiveCenter(access.centers, store.get(ACTIVE_CENTER_COOKIE)?.value);
+  if (center) await writeActiveCenter(center.id);
   redirect('/console');
 }
 

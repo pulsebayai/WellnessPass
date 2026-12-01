@@ -1,15 +1,11 @@
-import { redirect } from 'next/navigation';
-import { supabaseServer } from '@/lib/supabase-server';
+import { requireConsoleAccess } from '@/lib/access';
 import { signOut } from '../login/actions';
 
 const NAV = ['Members', 'Credits', 'Queue', 'Settings'];
 
 export default async function ConsolePage() {
-  const supabase = await supabaseServer();
-  const { data: { user } } = await supabase.auth.getUser();
-  if (!user) redirect('/login');
-  const { data: profile } = await supabase.from('profiles').select('display_name, app_role').eq('id', user.id).maybeSingle();
-  if (!profile || !['admin', 'platform_admin'].includes(profile.app_role)) redirect('/login');
+  // Admission re-checked on every request (AC-24); lost → /console/access-changed (P-3/P-4).
+  const access = await requireConsoleAccess();
 
   return (
     <div className="flex min-h-screen">
@@ -28,7 +24,7 @@ export default async function ConsolePage() {
         </header>
         <section className="rounded-2xl border border-dashed border-line bg-paper p-10 text-center">
           <p className="font-medium">Nothing here yet</p>
-          <p className="text-sm text-muted">Signed in as {profile.display_name}. Members, credits and queues arrive in the next features.</p>
+          <p className="text-sm text-muted">Signed in as {access.displayName}. Members, credits and queues arrive in the next features.</p>
         </section>
       </main>
     </div>
