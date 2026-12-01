@@ -6,6 +6,8 @@
 -- Steps 8 and 9 append the account/role and reset sections to this file; this center section must stay green.
 -- Step 7b (A-11..A-14) appends section "7b" (56 cases) after the center section; the 120 center cases are unchanged.
 -- Step 8 (M3 part 2, A-11 / A-12 / A-15) appends section "8" (account / role functions); sections 7 and 7b unchanged.
+-- Step 9 (M3 part 3) appends section "9" (admin_reset_pin, 92 cases); sections 7, 7b and 8 unchanged. Its single
+-- [Uncertain: auth.sessions delete] line is the only one that depends on the spec's sessions-delete (fallback rule).
 --
 -- Calls run as service_role with service-role claims (as the console-admin Edge Function will), so a function
 -- that reads auth.uid() instead of p_actor fails here. Business errors must RETURN {"ok":false,"code":…};
@@ -15,7 +17,7 @@
 -- PP (platform_admin with must_change_pin) and PA2 (second platform admin). Test numbers +91 90000 010xx only.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(387);
+select plan(479);
 
 \ir test-utils/isolation_prelude.psql
 
@@ -1054,6 +1056,305 @@ select is((select jsonb_build_object('revoked', revoked_at is not null, 'revoked
 -- AC-20 totals for section 8 (1) ---------------------------------------------------------------------------
 select is((select count(*)::int from public.audit_events) - (select n::int from pg_temp.t8_audit0), 12,
   'AC-20: section 8 wrote exactly 12 audit rows (5 matrix creates, 3 attaches, cost-10 create, 3 removals); none for any error, check or replay');
+
+
+-- =========================================================================================================
+-- Step 9 (M3 part 3): public.admin_reset_pin. AC-17 (allow / deny matrix, effect, one account.pin_reset row),
+-- AC-12 (replay / idempotency_conflict), AC-16 (pending actor; target gated after the reset), AC-20.
+-- Signature (spec M3): admin_reset_pin(p_actor uuid, p_request_id uuid, p_request_hash text, p_center_id uuid,
+--     p_user_id uuid, p_temp_pin_hash text, p_reason text) returns jsonb  → {ok:true, userId}
+-- A-11 / A-12 / A-15 order: codes that depend only on the inputs and the actor (null ids → invalid_request,
+-- hash regex → invalid_request, reason_required, gate, CA not admin at p_center_id → forbidden, self → forbidden)
+-- are decided before the claim and write nothing at all (no idempotency row). Target-state codes (`for share` of
+-- the target's active assignment at p_center_id after the claim: not_found, target-based forbidden) are stored.
+-- [Uncertain] ONE assertion depends on `delete from auth.sessions` inside the definer (spec Risks): it is tagged
+-- "[Uncertain: auth.sessions delete]". If the spec fallback is taken (builder removes the delete), only that line
+-- goes red: the builder logs `Blocked - needs tester`, and the tester proposes removing that single line to the
+-- owner (plan step 9 / T-3, possible 9th change). No other line here touches auth.sessions except the guard
+-- "another user's session is untouched" (green either way).
+-- Keys 14xx. Test numbers +91 90000 014xx only.
+create temp table t9_audit0 as select count(*) as n from public.audit_events;
+
+-- personas: P1 staff@A (locked, with 2 sessions) · P2 staff@A · P3 center_admin@A · P4 staff@A + center_admin@B
+-- P5 staff@B · P6 staff@A (never reset successfully; holds the guard session)
+insert into auth.users (id, instance_id, aud, role, email, phone)
+select ('00000000-0000-4000-8000-0000000014' || n)::uuid, '00000000-0000-0000-0000-000000000000', 'authenticated',
+       'authenticated', 'u-14' || n || '@users.wellnesspass.invalid', '9190000014' || n
+  from unnest(array['01', '02', '03', '04', '05', '06']) n;
+insert into public.profiles (id, display_name, phone_e164) values
+  ('00000000-0000-4000-8000-000000001401', 'E2E Tmp Reset 1401', '+919000001401'),
+  ('00000000-0000-4000-8000-000000001402', 'E2E Tmp Reset 1402', '+919000001402'),
+  ('00000000-0000-4000-8000-000000001403', 'E2E Tmp Reset 1403', '+919000001403'),
+  ('00000000-0000-4000-8000-000000001404', 'E2E Tmp Reset 1404', '+919000001404'),
+  ('00000000-0000-4000-8000-000000001405', 'E2E Tmp Reset 1405', '+919000001405'),
+  ('00000000-0000-4000-8000-000000001406', 'E2E Tmp Reset 1406', '+919000001406');
+insert into public.auth_pins (user_id, pin_hash, must_change_pin, failed_attempts, locked_until, updated_at)
+select ('00000000-0000-4000-8000-0000000014' || n)::uuid, 'e2e-t10-hash-14' || n, false,
+       case when n = '01' then 5 when n = '06' then 2 else 0 end,
+       case when n = '01' then now() + interval '10 minutes' end,
+       timestamptz '2026-11-01 00:00:00+00'
+  from unnest(array['01', '02', '03', '04', '05', '06']) n;
+insert into public.role_assignments (id, user_id, role, center_id, created_by) values
+  ('00000000-0000-4000-8000-00000000b401', '00000000-0000-4000-8000-000000001401', 'staff',        '00000000-0000-4000-8000-0000000c0801', '00000000-0000-4000-8000-000000000803'),
+  ('00000000-0000-4000-8000-00000000b402', '00000000-0000-4000-8000-000000001402', 'staff',        '00000000-0000-4000-8000-0000000c0801', '00000000-0000-4000-8000-000000000803'),
+  ('00000000-0000-4000-8000-00000000b403', '00000000-0000-4000-8000-000000001403', 'center_admin', '00000000-0000-4000-8000-0000000c0801', '00000000-0000-4000-8000-000000000804'),
+  ('00000000-0000-4000-8000-00000000b404', '00000000-0000-4000-8000-000000001404', 'staff',        '00000000-0000-4000-8000-0000000c0801', '00000000-0000-4000-8000-000000000803'),
+  ('00000000-0000-4000-8000-00000000b414', '00000000-0000-4000-8000-000000001404', 'center_admin', '00000000-0000-4000-8000-0000000c0802', '00000000-0000-4000-8000-000000000804'),
+  ('00000000-0000-4000-8000-00000000b405', '00000000-0000-4000-8000-000000001405', 'staff',        '00000000-0000-4000-8000-0000000c0802', '00000000-0000-4000-8000-000000000804'),
+  ('00000000-0000-4000-8000-00000000b406', '00000000-0000-4000-8000-000000001406', 'staff',        '00000000-0000-4000-8000-0000000c0801', '00000000-0000-4000-8000-000000000803');
+insert into pg_temp.iso_fx (label, id) values
+  ('P1', '00000000-0000-4000-8000-000000001401'), ('P2', '00000000-0000-4000-8000-000000001402'),
+  ('P3', '00000000-0000-4000-8000-000000001403'), ('P4', '00000000-0000-4000-8000-000000001404'),
+  ('P5', '00000000-0000-4000-8000-000000001405'), ('P6', '00000000-0000-4000-8000-000000001406'),
+  ('ra:P1@A', '00000000-0000-4000-8000-00000000b401'), ('ra:P2@A', '00000000-0000-4000-8000-00000000b402'),
+  ('ra:P3@A', '00000000-0000-4000-8000-00000000b403'), ('ra:P4@A', '00000000-0000-4000-8000-00000000b404'),
+  ('ra:P4@B', '00000000-0000-4000-8000-00000000b414'), ('ra:P5@B', '00000000-0000-4000-8000-00000000b405'),
+  ('ra:P6@A', '00000000-0000-4000-8000-00000000b406');
+-- refresh sessions (only id + user_id, so the insert fits the hosted GoTrue table and any later column set)
+insert into auth.sessions (id, user_id) values
+  ('00000000-0000-4000-8000-00000000d401', '00000000-0000-4000-8000-000000001401'),
+  ('00000000-0000-4000-8000-00000000d402', '00000000-0000-4000-8000-000000001401'),
+  ('00000000-0000-4000-8000-00000000d406', '00000000-0000-4000-8000-000000001406');
+
+-- step-9 helpers ------------------------------------------------------------------------------------------
+create function pg_temp.sql_reset_raw(p_actor uuid, p_key uuid, p_hash text, p_center uuid, p_user uuid,
+                                      p_pin_hash text, p_reason text) returns text language sql as $$
+  select format('select public.admin_reset_pin(%L::uuid, %L::uuid, %L::text, %L::uuid, %L::uuid, %L::text, %L::text)',
+                p_actor, p_key, p_hash, p_center, p_user, p_pin_hash, p_reason) $$;
+create function pg_temp.sql_reset(p_actor text, p_key int, p_hash int, p_center uuid, p_user uuid, p_pin_hash text,
+                                  p_reason text) returns text language sql as $$
+  select pg_temp.sql_reset_raw(pg_temp.fx(p_actor), pg_temp.k(p_key), pg_temp.h(p_hash), p_center, p_user,
+                               p_pin_hash, p_reason) $$;
+create function pg_temp.pins9(p_user uuid) returns jsonb language sql as $$
+  select jsonb_build_object('pin_hash', pin_hash, 'must_change_pin', must_change_pin,
+                            'failed_attempts', failed_attempts, 'locked_until', locked_until)
+    from public.auth_pins where user_id = p_user $$;
+create function pg_temp.ok9(p_user uuid) returns jsonb language sql immutable as $$
+  select jsonb_build_object('ok', true, 'userId', p_user) $$;
+
+-- catalog: signature, attributes, EXECUTE (5) -------------------------------------------------------------
+select is(pg_temp.returns_of('public.admin_reset_pin(uuid, uuid, text, uuid, uuid, text, text)'), 'jsonb',
+  'public.admin_reset_pin(p_actor, p_request_id, p_request_hash, p_center_id, p_user_id, p_temp_pin_hash, p_reason) returns jsonb');
+select is_empty($$
+  select 1 from (select to_regprocedure('public.admin_reset_pin(uuid, uuid, text, uuid, uuid, text, text)') as f) x
+    left join pg_proc p on p.oid = x.f
+   where p.oid is null
+      or not (p.prosecdef and p.prolang = (select oid from pg_language where lanname = 'plpgsql')
+              and coalesce(p.proconfig @> array['search_path=""'], false))
+$$, 'admin_reset_pin exists and is plpgsql, SECURITY DEFINER, search_path ''''');
+select ok(coalesce((select has_function_privilege('service_role', f, 'EXECUTE')
+                           and not has_function_privilege('anon', f, 'EXECUTE')
+                           and not has_function_privilege('authenticated', f, 'EXECUTE')
+                           and not pg_temp.public_execute(f)
+                      from (select to_regprocedure('public.admin_reset_pin(uuid, uuid, text, uuid, uuid, text, text)') as f) x
+                     where f is not null), false),
+  'admin_reset_pin: EXECUTE for service_role only (not public, anon, authenticated)');
+set local role anon;
+select throws_ok($$ select public.admin_reset_pin(gen_random_uuid(), gen_random_uuid(), repeat('a', 64), gen_random_uuid(),
+                    gen_random_uuid(), 'x', 'E2E forgot PIN') $$,
+  '42501', null, 'anon EXECUTE admin_reset_pin → 42501');
+reset role;
+select pg_temp."as"('PA');
+select throws_ok($$ select public.admin_reset_pin(gen_random_uuid(), gen_random_uuid(), repeat('a', 64), gen_random_uuid(),
+                    gen_random_uuid(), 'x', 'E2E forgot PIN') $$,
+  '42501', null, 'authenticated (even a platform admin) EXECUTE admin_reset_pin → 42501');
+reset role;
+
+-- AC-17 effect: CA resets staff-only P1 at own active A (18) ----------------------------------------------
+select pg_temp."as"('P1');
+select pg_temp.check_rows('select id from public.my_role_assignments', '{ra:P1@A}',
+  'AC-16 sanity: P1 before the reset reads my_role_assignments {staff@A}');
+reset role;
+select is((select count(*)::int from auth.sessions where user_id = pg_temp.fx('P1')), 2,
+  'precondition: P1 holds 2 auth.sessions rows before the reset');
+create temp table t9_c1401 as
+  select pg_temp.counts8() as c,
+         (select md5(string_agg(a::text, ',' order by a.user_id)) from public.auth_pins a
+           where a.user_id <> pg_temp.fx('P1')) as other_pins,
+         (select md5(string_agg(p::text, ',' order by p.id)) from public.profiles p) ||
+         (select md5(string_agg(r::text, ',' order by r.id)) from public.role_assignments r) as people;
+insert into pg_temp.t10_r values ('rp1',
+  pg_temp.call(pg_temp.sql_reset('CA', 1401, 1401, pg_temp.fx('A'), pg_temp.fx('P1'), pg_temp.bh('08'), 'E2E forgot PIN')));
+select is((select r from pg_temp.t10_r where label = 'rp1'), pg_temp.ok9(pg_temp.fx('P1')),
+  'AC-17: CA resets the PIN of staff-only P1 at own active A → {ok:true, userId}');
+select is(pg_temp.pins9(pg_temp.fx('P1')),
+  jsonb_build_object('pin_hash', pg_temp.bh('08'), 'must_change_pin', true, 'failed_attempts', 0, 'locked_until', null),
+  'AC-17: new temporary hash as passed, must_change_pin=true, failed_attempts 0, locked_until null (lockout cleared)');
+select is((select updated_at from public.auth_pins where user_id = pg_temp.fx('P1')), now(),
+  'AC-17: auth_pins.updated_at = now()');
+select is((select to_jsonb(a) - 'id' - 'occurred_at' from public.audit_events a
+            where a.actor_id = pg_temp.fx('CA') and a.request_id = pg_temp.k(1401)),
+  jsonb_build_object('actor_id', pg_temp.fx('CA'), 'actor_role', 'center_admin', 'action', 'account.pin_reset',
+    'object_type', 'account', 'object_id', pg_temp.fx('P1'), 'center_id', pg_temp.fx('A'), 'reason', 'E2E forgot PIN',
+    'before', '{"must_change_pin": false, "locked": true}'::jsonb,
+    'after', '{"must_change_pin": true, "locked": false}'::jsonb, 'request_id', pg_temp.k(1401)),
+  'AC-17: 1 account.pin_reset row: center_admin, account/user id, center A, reason, before {must_change_pin:false, locked:true}, after {must_change_pin:true, locked:false}');
+select ok((select coalesce(a.after::text, '') || coalesce(a.before::text, '') from public.audit_events a
+            where a.actor_id = pg_temp.fx('CA') and a.request_id = pg_temp.k(1401))
+          !~ '9000001401|E2E Tmp Reset|\$2[aby]\$|E2EtestOnly|e2e-t10-hash',
+  'AC-17 / AC-33: the account.pin_reset row holds no PIN hash, phone or name');
+select is(pg_temp.delta8((select c from pg_temp.t9_c1401), pg_temp.counts8()),
+  '{"profiles": 0, "pins": 0, "assignments": 0, "audit": 1, "idem": 1}'::jsonb,
+  'AC-17 / AC-20: reset writes exactly 1 audit row and 1 idempotency row (auth_pins updated, not inserted)');
+select is((select md5(string_agg(a::text, ',' order by a.user_id)) from public.auth_pins a
+            where a.user_id <> pg_temp.fx('P1')), (select other_pins from pg_temp.t9_c1401),
+  'AC-17: no other auth_pins row changed');
+select is((select md5(string_agg(p::text, ',' order by p.id)) from public.profiles p) ||
+          (select md5(string_agg(r::text, ',' order by r.id)) from public.role_assignments r),
+  (select people from pg_temp.t9_c1401), 'AC-17: profiles and role_assignments unchanged (P1 keeps staff at A)');
+select is((select jsonb_build_object('hash', request_hash, 'response', response) from public.idempotency_keys
+            where actor_id = pg_temp.fx('CA') and key = pg_temp.k(1401)),
+  jsonb_build_object('hash', pg_temp.h(1401), 'response', (select r from pg_temp.t10_r where label = 'rp1')),
+  'AC-12: the reset response is stored under (actor, key) with the request hash');
+select is((select count(*)::int from auth.sessions where user_id = pg_temp.fx('P1')), 0,
+  'AC-17 [Uncertain: auth.sessions delete]: the target''s auth.sessions rows are 0 after the reset (refresh sessions revoked)');
+select is((select count(*)::int from auth.sessions where user_id = pg_temp.fx('P6')), 1,
+  'AC-17: another user''s auth.sessions row is untouched');
+select pg_temp."as"('P1');
+select pg_temp.check_rows('select id from public.my_role_assignments', '{}',
+  'AC-16: after the reset, P1''s existing claims read 0 my_role_assignments rows');
+reset role;
+select * from pg_temp.expect8('AC-12: reset replay, same key 1401 + same hash',
+  pg_temp.sql_reset('CA', 1401, 1401, pg_temp.fx('A'), pg_temp.fx('P1'), pg_temp.bh('08'), 'E2E forgot PIN'),
+  (select r from pg_temp.t10_r where label = 'rp1'), true);
+select * from pg_temp.expect8('AC-12: reset, same key 1401 + different hash',
+  pg_temp.sql_reset('CA', 1401, 1499, pg_temp.fx('A'), pg_temp.fx('P6'), pg_temp.bh('08'), 'E2E forgot PIN'),
+  pg_temp.e8('idempotency_conflict'), true);
+
+-- AC-17 platform admin: any non-PA center role at the given center (7) ------------------------------------
+select is(pg_temp.call(pg_temp.sql_reset('PA', 1410, 1410, pg_temp.fx('A'), pg_temp.fx('P2'), pg_temp.bh('08'), 'E2E new phone')),
+  pg_temp.ok9(pg_temp.fx('P2')), 'AC-17: platform admin resets staff P2 at A → ok');
+select is((select jsonb_build_object('actor_role', actor_role, 'action', action, 'object_id', object_id,
+                                     'center_id', center_id, 'reason', reason)
+             from public.audit_events where actor_id = pg_temp.fx('PA') and request_id = pg_temp.k(1410)),
+  jsonb_build_object('actor_role', 'platform_admin', 'action', 'account.pin_reset', 'object_id', pg_temp.fx('P2'),
+                     'center_id', pg_temp.fx('A'), 'reason', 'E2E new phone'),
+  'AC-17: account.pin_reset row with actor_role platform_admin, center A and the reason');
+select is((select must_change_pin from public.auth_pins where user_id = pg_temp.fx('P2')), true,
+  'AC-17: P2 must_change_pin=true');
+select is(pg_temp.call(pg_temp.sql_reset('PA', 1411, 1411, pg_temp.fx('A'), pg_temp.fx('P3'), pg_temp.bh('08'), 'E2E new phone')),
+  pg_temp.ok9(pg_temp.fx('P3')), 'AC-17: platform admin resets center_admin P3 at A → ok');
+select is((select jsonb_build_object('before', before, 'after', after) from public.audit_events
+            where actor_id = pg_temp.fx('PA') and request_id = pg_temp.k(1411)),
+  '{"before": {"must_change_pin": false, "locked": false}, "after": {"must_change_pin": true, "locked": false}}'::jsonb,
+  'AC-17: unlocked target → before {must_change_pin:false, locked:false}, after {must_change_pin:true, locked:false}');
+select is(pg_temp.call(pg_temp.sql_reset('PA', 1412, 1412, pg_temp.fx('B'), pg_temp.fx('P5'), pg_temp.bh('10'), 'E2E new phone')),
+  pg_temp.ok9(pg_temp.fx('P5')), 'AC-17: platform admin resets staff P5 at B (cost-10 hash) → ok');
+select is((select pin_hash from public.auth_pins where user_id = pg_temp.fx('P5')), pg_temp.bh('10'),
+  'AC-17: the cost-10 temporary hash is stored as passed');
+
+-- AC-17 target-based forbidden: decided after the claim, stored (A-11) (7) --------------------------------
+select * from pg_temp.expect8('AC-17: CA resets center_admin P3 at A',
+  pg_temp.sql_reset('CA', 1420, 1420, pg_temp.fx('A'), pg_temp.fx('P3'), pg_temp.bh('08'), 'E2E forgot PIN'),
+  pg_temp.e8('forbidden'), false);
+select is((select response from public.idempotency_keys where actor_id = pg_temp.fx('CA') and key = pg_temp.k(1420)),
+  pg_temp.e8('forbidden'), 'A-11: target-based forbidden is stored as key 1420''s response');
+select * from pg_temp.expect8('AC-17: CA resets P4 (staff at A, center_admin at B: holds center_admin anywhere)',
+  pg_temp.sql_reset('CA', 1421, 1421, pg_temp.fx('A'), pg_temp.fx('P4'), pg_temp.bh('08'), 'E2E forgot PIN'),
+  pg_temp.e8('forbidden'), false);
+select * from pg_temp.expect8('AC-17: platform admin resets PA2 (platform admin, center_admin at B) at B',
+  pg_temp.sql_reset('PA', 1422, 1422, pg_temp.fx('B'), pg_temp.fx('PA2'), pg_temp.bh('08'), 'E2E forgot PIN'),
+  pg_temp.e8('forbidden'), false);
+
+-- AC-17 self → forbidden; input + actor only, before the claim (4) ----------------------------------------
+select * from pg_temp.expect8('AC-17: CA resets own PIN at A',
+  pg_temp.sql_reset('CA', 1425, 1425, pg_temp.fx('A'), pg_temp.fx('CA'), pg_temp.bh('08'), 'E2E forgot PIN'),
+  pg_temp.e8('forbidden'), true);
+select * from pg_temp.expect8('AC-17: platform admin PA2 resets own PIN at B (holds center_admin at B)',
+  pg_temp.sql_reset('PA2', 1426, 1426, pg_temp.fx('B'), pg_temp.fx('PA2'), pg_temp.bh('08'), 'E2E forgot PIN'),
+  pg_temp.e8('forbidden'), true);
+
+-- AC-17 target without an active role at the center → not_found, stored and replayed (A-11) (12) ---------
+select * from pg_temp.expect8('AC-17: CA resets SB (staff only at B) at A',
+  pg_temp.sql_reset('CA', 1430, 1430, pg_temp.fx('A'), pg_temp.fx('SB'), pg_temp.bh('08'), 'E2E forgot PIN'),
+  pg_temp.e8('not_found'), false);
+select is(pg_temp.call(pg_temp.sql_reset('CA', 1430, 1430, pg_temp.fx('A'), pg_temp.fx('SB'), pg_temp.bh('08'), 'E2E forgot PIN')),
+  pg_temp.e8('not_found'), 'A-11: replay key 1430 → not_found');
+select is((select response from public.idempotency_keys where actor_id = pg_temp.fx('CA') and key = pg_temp.k(1430)),
+  pg_temp.e8('not_found'), 'A-11: key 1430 holds not_found as its stored response');
+select * from pg_temp.expect8('AC-17: platform admin resets member M (no role) at A',
+  pg_temp.sql_reset('PA', 1431, 1431, pg_temp.fx('A'), pg_temp.fx('M'), pg_temp.bh('08'), 'E2E forgot PIN'),
+  pg_temp.e8('not_found'), false);
+select * from pg_temp.expect8('AC-17: platform admin resets R (revoked staff at A) at A',
+  pg_temp.sql_reset('PA', 1432, 1432, pg_temp.fx('A'), pg_temp.fx('R'), pg_temp.bh('08'), 'E2E forgot PIN'),
+  pg_temp.e8('not_found'), false);
+select * from pg_temp.expect8('AC-17: platform admin resets an unknown user id at A',
+  pg_temp.sql_reset('PA', 1433, 1433, pg_temp.fx('A'), '00000000-0000-4000-8000-00000000dead', pg_temp.bh('08'), 'E2E forgot PIN'),
+  pg_temp.e8('not_found'), false);
+select * from pg_temp.expect8('AC-17: platform admin resets P5 (staff only at B) at A',
+  pg_temp.sql_reset('PA', 1434, 1434, pg_temp.fx('A'), pg_temp.fx('P5'), pg_temp.bh('08'), 'E2E forgot PIN'),
+  pg_temp.e8('not_found'), false);
+
+-- AC-17 / AC-16 / A-15 actor gate and per-center authZ, before the claim (14) -----------------------------
+select * from pg_temp.expect8('AC-17: staff S resets P6',
+  pg_temp.sql_reset('S', 1440, 1440, pg_temp.fx('A'), pg_temp.fx('P6'), pg_temp.bh('08'), 'E2E forgot PIN'),
+  pg_temp.e8('forbidden'), true);
+select * from pg_temp.expect8('AC-17: member M resets P6',
+  pg_temp.sql_reset('M', 1441, 1441, pg_temp.fx('A'), pg_temp.fx('P6'), pg_temp.bh('08'), 'E2E forgot PIN'),
+  pg_temp.e8('forbidden'), true);
+select * from pg_temp.expect8('AC-17: staff of B (SB) resets P5 at B',
+  pg_temp.sql_reset('SB', 1442, 1442, pg_temp.fx('B'), pg_temp.fx('P5'), pg_temp.bh('08'), 'E2E forgot PIN'),
+  pg_temp.e8('forbidden'), true);
+select * from pg_temp.expect8('AC-16: pending staff T resets P6',
+  pg_temp.sql_reset('T', 1443, 1443, pg_temp.fx('A'), pg_temp.fx('P6'), pg_temp.bh('08'), 'E2E forgot PIN'),
+  pg_temp.e8('pin_change_required'), true);
+select * from pg_temp.expect8('AC-16: pending platform admin PP resets P6',
+  pg_temp.sql_reset('PP', 1444, 1444, pg_temp.fx('A'), pg_temp.fx('P6'), pg_temp.bh('08'), 'E2E forgot PIN'),
+  pg_temp.e8('pin_change_required'), true);
+select * from pg_temp.expect8('AC-17 / A-15: CA at A resets staff P5 at active B',
+  pg_temp.sql_reset('CA', 1445, 1445, pg_temp.fx('B'), pg_temp.fx('P5'), pg_temp.bh('08'), 'E2E forgot PIN'),
+  pg_temp.e8('forbidden'), true);
+select * from pg_temp.expect8('AC-17 / A-15: CA* (admin only of inactive C) resets staff SC at C',
+  pg_temp.sql_reset('CA*', 1446, 1446, pg_temp.fx('C'), pg_temp.fx('SC'), pg_temp.bh('08'), 'E2E forgot PIN'),
+  pg_temp.e8('forbidden'), true);
+
+-- AC-17 reason_required, before the claim (8) -------------------------------------------------------------
+select * from pg_temp.expect8('AC-17: reset P6 with reason null',
+  pg_temp.sql_reset('CA', 1450, 1450, pg_temp.fx('A'), pg_temp.fx('P6'), pg_temp.bh('08'), null),
+  pg_temp.e8('reason_required'), true);
+select * from pg_temp.expect8('AC-17: reset P6 with reason "ab"',
+  pg_temp.sql_reset('CA', 1451, 1451, pg_temp.fx('A'), pg_temp.fx('P6'), pg_temp.bh('08'), 'ab'),
+  pg_temp.e8('reason_required'), true);
+select * from pg_temp.expect8('AC-17: reset P6 with reason "   ab   " (2 chars after trim)',
+  pg_temp.sql_reset('CA', 1452, 1452, pg_temp.fx('A'), pg_temp.fx('P6'), pg_temp.bh('08'), '   ab   '),
+  pg_temp.e8('reason_required'), true);
+select * from pg_temp.expect8('AC-17: reset P6 with a 201-char reason',
+  pg_temp.sql_reset('CA', 1453, 1453, pg_temp.fx('A'), pg_temp.fx('P6'), pg_temp.bh('08'), repeat('r', 201)),
+  pg_temp.e8('reason_required'), true);
+
+-- AC-17 bad temporary hash → invalid_request, input-only, before the claim (6) ----------------------------
+select * from pg_temp.expect8('AC-17: reset P6 with temp hash "x"',
+  pg_temp.sql_reset('CA', 1455, 1455, pg_temp.fx('A'), pg_temp.fx('P6'), 'x', 'E2E forgot PIN'),
+  pg_temp.e8('invalid_request'), true);
+select * from pg_temp.expect8('AC-17: reset P6 with a 1-digit bcrypt cost ("$2b$8$…")',
+  pg_temp.sql_reset('CA', 1456, 1456, pg_temp.fx('A'), pg_temp.fx('P6'),
+                    '$2b$8$' || rpad('E2EtestOnlyNotARealBcryptHash', 53, 'x'), 'E2E forgot PIN'),
+  pg_temp.e8('invalid_request'), true);
+select * from pg_temp.expect8('AC-17: reset P6 with a null temp hash',
+  pg_temp.sql_reset('CA', 1457, 1457, pg_temp.fx('A'), pg_temp.fx('P6'), null, 'E2E forgot PIN'),
+  pg_temp.e8('invalid_request'), true);
+
+-- A-12 reset: null actor / key, malformed request hash, null ids → invalid_request, not stored (10) -------
+select * from pg_temp.expect8('A-12: reset with null p_actor',
+  pg_temp.sql_reset_raw(null, pg_temp.k(1460), pg_temp.h(1460), pg_temp.fx('A'), pg_temp.fx('P6'), pg_temp.bh('08'), 'E2E forgot PIN'),
+  pg_temp.e8('invalid_request'), true);
+select * from pg_temp.expect8('A-12: reset with null p_request_id',
+  pg_temp.sql_reset_raw(pg_temp.fx('CA'), null, pg_temp.h(1461), pg_temp.fx('A'), pg_temp.fx('P6'), pg_temp.bh('08'), 'E2E forgot PIN'),
+  pg_temp.e8('invalid_request'), true);
+select * from pg_temp.expect8('A-12: reset with an uppercase request hash',
+  pg_temp.sql_reset_raw(pg_temp.fx('CA'), pg_temp.k(1462), upper(pg_temp.h(1462)), pg_temp.fx('A'), pg_temp.fx('P6'),
+                        pg_temp.bh('08'), 'E2E forgot PIN'),
+  pg_temp.e8('invalid_request'), true);
+select * from pg_temp.expect8('A-12: reset with null p_center_id',
+  pg_temp.sql_reset('PA', 1463, 1463, null, pg_temp.fx('P6'), pg_temp.bh('08'), 'E2E forgot PIN'),
+  pg_temp.e8('invalid_request'), true);
+select * from pg_temp.expect8('A-12: reset with null p_user_id',
+  pg_temp.sql_reset('PA', 1464, 1464, pg_temp.fx('A'), null, pg_temp.bh('08'), 'E2E forgot PIN'),
+  pg_temp.e8('invalid_request'), true);
+
+-- AC-20 totals for section 9 (1) ---------------------------------------------------------------------------
+select is((select count(*)::int from public.audit_events) - (select n::int from pg_temp.t9_audit0), 4,
+  'AC-20: section 9 wrote exactly 4 audit rows (4 successful resets); none for any error or replay');
 
 select * from finish();
 rollback;
