@@ -244,6 +244,7 @@ Not automatable: UX-19 TalkBack reading (manual, release checklist) and Metric 4
 Full regression (unit, db, functions, web e2e, Android e2e) green on the last commit of each PR; files outside "Files that change" recorded under Deviations.
 
 ## Deviations from plan
+- Step 4 (builder): M1 part 1 also carries two grant lines from the spec M1 Grants table that belong to objects created in step 4, so step 6 does not have to reopen them: `grant usage on type public.staff_role to authenticated, service_role` and `grant usage on schema private to authenticated, service_role` (spec M1 block). Trigger functions revoke EXECUTE from `public, anon, authenticated` (spec: `public`; superset, no effect on the step-6 0009 assertion). Table grants revoke all from `service_role` too before granting SELECT, INSERT, UPDATE (needed: local/hosted default privileges give service_role DELETE/TRUNCATE, which 0005 denies).
 
 ## Session log
 ### 2026-11-30
@@ -370,4 +371,12 @@ Full regression (unit, db, functions, web e2e, Android e2e) green on the last co
 - Read: eb19b2f, CI 46555681632
 - State: red for the expected reasons — db: 0005 `relation "public.centers" does not exist` (41/41), 0006 `not ok 1/2 staff_role` then same error; unit: slug.test.ts ENOENT on the M1 file only. Other jobs green.
 - Next: builder — step 4 (M1 migration + down script)
+
+#### builder · step 4 (M1 part 1) · 2026-12-01
+- Read: CLAUDE.md, architecture.md (grants rule, D-14), plan.md (step 4, A-1, migrations table, tester + verifier step-4 entries), spec.md Data model M1 + down scripts, `supabase/tests/0005_centers.test.sql`, `0006_role_assignments.test.sql`, `0002`/`0004`, `packages/domain/src/slug.test.ts`, migrations 0001–0004 + down/.
+- Produced: `supabase/migrations/20261201000001_centers_roles.sql` (part 1: schema `private` + usage grant; `staff_role` + usage; `centers` + `centers_name_lower_key` + `private.centers_before_write` (invoker, `search_path=''`: timezone 22023 `invalid_timezone`, id/slug/created_at 42501, `deactivated_at` from `is_active` on INSERT or change); `role_assignments` + 2 partial unique + 2 indexes + `private.role_assignments_before_update` (step 0 FK set-null exception requires ≥ 1 actor column value→null and nothing else changed; then revoked-immutable; then only-revocation); RLS enabled on both **before** the grants (A-1); revoke all from anon/authenticated/service_role, grant authenticated SELECT, service_role SELECT/INSERT/UPDATE; `auth_pins.must_change_pin`; `profiles_display_name_len`) and `supabase/migrations/down/20261201000001_centers_roles.down.sql` (step-4 part; step 6 completes it). No helpers, policies, view or auth_pins column grant (step 6).
+- Proof (local): `pnpm lint` 0 · `pnpm typecheck` 0 · `pnpm test` exit 0 (domain 201/201 incl. RESERVED_SLUGS ↔ M1, web 41/41, scripts ok). pgTAP: CI only (D-08). Note: the first local run still failed with ENOENT `/supabase/migrations/…` because vitest's persistent transform cache (`node_modules/.vitest-cache`) held the red-run resolution; deleting that cache fixed it (CI starts clean; not a test defect).
+- State: done, awaiting CI `db` + verifier (checkbox not ticked). Deviations: grant extras listed under Deviations.
+- Assumptions: [Likely] RI `on delete set null` runs as two separate updates for created_by and revoked_by, each passing the step-0 exception · [Likely] TRUNCATE privilege is checked before FK checks (service_role → 42501) · [Certain] trigger functions need no EXECUTE grant at fire time.
+- Next: verifier — step 4 green check (CI `db`: 0005 41/41, 0006 28/28, 0001/0002/0004 unchanged).
 
