@@ -117,6 +117,161 @@ Deno.test('spoofed X-Forwarded-For prefixes do not create fresh rate-limit bucke
   assert((after ?? 0) - (before ?? 0) <= 1, `spoofed client IPs must not each get a bucket (+${(after ?? 0) - (before ?? 0)})`);
 });
 
+// ---- Issue #5 / D-19: per-IP bucket must key on the real client, whatever headers the client sends. ----
+type Bucket = { key: string; count: number; window_start: string };
+
+// Snapshot only recently active buckets, so the hosted PostgREST row cap (1000) cannot hide the touched row behind
+// old, unpruned buckets. A bucket touched at time t >= since either gets window_start = t (new key or window reset)
+// or keeps a window_start > t - 60 s (increment inside the 60 s window); both are >= since - 60 s, so a cutoff of
+// since - 5 min (extra margin for runner/DB clock skew) contains every touched bucket in both snapshots. Call with
+// the same `since` for the before and after snapshots.
+const SNAPSHOT_CAP = 1000;
+async function pinLoginBuckets(since: number): Promise<Map<string, Bucket>> {
+  const cutoff = new Date(since - 5 * 60_000).toISOString();
+  const { data, error } = await admin
+    .from('auth_rate_limits')
+    .select('key, count, window_start')
+    .like('key', 'pin-login:%')
+    .gte('window_start', cutoff)
+    .order('window_start', { ascending: false })
+    .limit(SNAPSHOT_CAP);
+  if (error) throw error;
+  const rows = data as Bucket[];
+  assert(rows.length < SNAPSHOT_CAP, `bucket snapshot hit the ${SNAPSHOT_CAP}-row cap; it may be incomplete`);
+  return new Map(rows.map((b) => [b.key, b]));
+}
+
+// Keys that were created or incremented/reset between two snapshots (pruned keys are ignored).
+function touchedKeys(before: Map<string, Bucket>, after: Map<string, Bucket>): string[] {
+  return [...after.values()]
+    .filter((b) => {
+      const p = before.get(b.key);
+      return !p || p.count !== b.count || p.window_start !== b.window_start;
+    })
+    .map((b) => b.key);
+}
+
+// Same masking as the regression.yml diagnostics step: IPv4 → a.b.x.x, IPv6 → first two groups.
+const maskKey = (k: string) =>
+  k.replace(/([0-9a-f]+:[0-9a-f]+):[0-9a-f:]+/i, '$1:…').replace(/(\d+)\.(\d+)\.\d+\.\d+/, '$1.$2.x.x');
+
+// Rate limit is hit before the body is parsed; pin '12' then returns 400 without touching any user.
+async function rawPinLogin(extraHeaders: Record<string, string>) {
+  const res = await fetch(`${URL_}/functions/v1/pin-login`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', apikey: ANON, authorization: `Bearer ${ANON}`, ...extraHeaders },
+    body: JSON.stringify({ phone: '9000000001', pin: '12' }),
+  });
+  await res.body?.cancel();
+  return res.status;
+}
+
+// Same call, but keeps the status and the first 120 chars of the body (whitespace collapsed) for diagnostics, so a
+// platform-edge rejection (non-function response) is visible in assertion messages.
+async function rawPinLoginDetail(extraHeaders: Record<string, string>) {
+  const res = await fetch(`${URL_}/functions/v1/pin-login`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', apikey: ANON, authorization: `Bearer ${ANON}`, ...extraHeaders },
+    body: JSON.stringify({ phone: '9000000001', pin: '12' }),
+  });
+  const text = (await res.text().catch((e) => `<body read failed: ${e}>`)).replace(/\s+/g, ' ').trim();
+  return { status: res.status, body: maskKey(text.slice(0, 120)) };
+}
+
+// Issue #5 T1 was split (owner-approved 30 Nov 2026) after hosted run 46460898645: the platform edge answers a
+// client-supplied cf-connecting-ip with a 403 HTML page before the function runs. T1a + T1b together send 6 calls,
+// the same per-IP budget the original T1 used.
+const SPOOF_RANGES = /^pin-login:(198\.51\.100|203\.0\.113|192\.0\.2)\./; // RFC 5737 values sent by T1a/T1b
+const fmtResponses = (rs: { status: number; body: string }[]) =>
+  `responses [status, body≤120]: ${JSON.stringify(rs.map((r) => [r.status, r.body]))}`;
+// True when the body is the function's own JSON reply (e.g. {"code":"invalid_request"}).
+const isFunctionJson = (body: string) => {
+  try {
+    const j = JSON.parse(body);
+    return typeof j === 'object' && j !== null && typeof j.code === 'string';
+  } catch {
+    return false;
+  }
+};
+
+Deno.test('T1a: one client maps to one rate-limit bucket whatever x-forwarded-for / x-real-ip / x-wp-client-ip it sends', async () => {
+  const since = Date.now();
+  const before = await pinLoginBuckets(since);
+  const responses: { status: number; body: string }[] = [];
+  // Spoofed values use the RFC 5737 documentation ranges; no forward secret, no cf-connecting-ip.
+  for (let i = 0; i < 3; i++) {
+    responses.push(await rawPinLoginDetail({
+      'x-forwarded-for': `198.51.100.${10 + i}`,
+      'x-real-ip': `192.0.2.${30 + i}`,
+      'x-wp-client-ip': `198.51.100.${40 + i}`,
+    }));
+  }
+  const touched = touchedKeys(before, await pinLoginBuckets(since));
+  // Bucket count is asserted first (the security property); responses are reported in both messages.
+  assertEquals(
+    touched.length,
+    1,
+    `3 calls from one client must create or increment exactly 1 pin-login bucket; touched: ${
+      JSON.stringify(touched.map(maskKey))
+    }; ${fmtResponses(responses)}`,
+  );
+  assert(!SPOOF_RANGES.test(touched[0]), `bucket must not be named by a spoofed value; ${fmtResponses(responses)}`);
+  assert(
+    responses.every((r) => r.status === 400),
+    `expected 400 invalid_request for every call; ${fmtResponses(responses)}`,
+  );
+});
+
+Deno.test('T1b: a spoofed cf-connecting-ip is rejected by the platform or lands in the caller\'s own bucket, never a spoofed one', async () => {
+  const since = Date.now();
+  const before = await pinLoginBuckets(since);
+  const responses: { status: number; body: string }[] = [];
+  for (let i = 0; i < 3; i++) {
+    responses.push(await rawPinLoginDetail({
+      'x-forwarded-for': `198.51.100.${10 + i}`,
+      'cf-connecting-ip': `203.0.113.${20 + i}`,
+      'x-real-ip': `192.0.2.${30 + i}`,
+      'x-wp-client-ip': `198.51.100.${40 + i}`,
+    }));
+  }
+  const touched = touchedKeys(before, await pinLoginBuckets(since));
+  const ctx = `touched: ${JSON.stringify(touched.map(maskKey))}; ${fmtResponses(responses)}`;
+  // Security property first: no bucket named by any spoofed value, and at most the caller's one bucket.
+  assertEquals(touched.filter((k) => SPOOF_RANGES.test(k)).length, 0, `a spoofed value named a bucket; ${ctx}`);
+  assert(touched.length <= 1, `calls from one client touched more than 1 pin-login bucket; ${ctx}`);
+  // Each call: either rejected before the function (not 400, not the function's JSON) or the function's 400.
+  for (const r of responses) {
+    const platformRejected = r.status !== 400 && !isFunctionJson(r.body);
+    const reachedFunction = r.status === 400 && isFunctionJson(r.body);
+    assert(platformRejected || reachedFunction, `unexpected response ${JSON.stringify([r.status, r.body])}; ${ctx}`);
+  }
+  // Bucket counts unchanged iff no call reached the function.
+  const reached = responses.filter((r) => r.status === 400).length;
+  assertEquals(touched.length, reached > 0 ? 1 : 0, `bucket changes must match calls that reached the function; ${ctx}`);
+});
+
+// Hosted only: the local stack sees no public client IP. MAILPIT_URL is set only for the local stack, so local
+// runs report this test as ignored, never as passed.
+Deno.test({ name: 'hosted: the bucket key is the caller\'s public IP (D-19)', ignore: !!MAILPIT, fn: async () => {
+  const ipRes = await fetch('https://checkip.amazonaws.com');
+  const ip = (await ipRes.text()).trim();
+  assert(/^\d{1,3}(\.\d{1,3}){3}$/.test(ip), `could not determine runner public IPv4 (got ${JSON.stringify(maskKey(ip))})`);
+  const expected = `pin-login:${ip}`;
+  const since = Date.now();
+  const before = await pinLoginBuckets(since);
+  assertEquals(await rawPinLogin({}), 400);
+  const after = await pinLoginBuckets(since);
+  const touched = touchedKeys(before, after);
+  assert(
+    after.has(expected) && touched.includes(expected),
+    `expected bucket ${maskKey(expected)} to be created/incremented by this call; touched: ${
+      JSON.stringify(touched.map(maskKey))
+    }; latest pin-login keys: ${
+      JSON.stringify([...after.values()].sort((x, y) => y.window_start.localeCompare(x.window_start)).slice(0, 10).map((b) => maskKey(b.key)))
+    }`,
+  );
+} });
+
 Deno.test('unknown phone and wrong PIN give the same 401 body', async () => {
   const u = await makeUser();
   const wrong = await login(u.local, '907316');
