@@ -1,4 +1,5 @@
 import type { StaffRole } from './roles';
+import { RESERVED_SLUGS } from './slug';
 
 /** API → Error codes (spec.md). Every code returned by pin-login, pin-change and console-admin. */
 export const ERROR_CODES = [
@@ -47,6 +48,8 @@ export type ErrorCopyContext = {
   retryAfterMin?: number;
   /** no_change: required. */
   direction?: 'deactivate' | 'reactivate';
+  /** invalid_slug: the slug as submitted (A-8); reserved → reserved copy, else/missing → format copy. */
+  slug?: string;
 };
 
 const GENERIC = 'Something went wrong. Try again.';
@@ -57,10 +60,11 @@ function need(value: string | undefined, field: string, code: ErrorCode): string
   return value;
 }
 
-function roleWord(role: StaffRole | undefined, code: ErrorCode): string {
+/** currentRole comes from the server response; anything else → undefined (A-9: generic copy, no throw). */
+function roleWord(role: StaffRole | undefined): string | undefined {
   if (role === 'staff') return 'staff';
   if (role === 'center_admin') return 'a center admin';
-  throw new Error(`errorCopy(${code}) needs ctx.currentRole staff or center_admin`);
+  return undefined;
 }
 
 /** The only source of UX §10 copy (spec.md). Pure; web and mobile both import it. */
@@ -100,8 +104,9 @@ export function errorCopy(code: ErrorCode, ctx: ErrorCopyContext): string {
         ? 'Enter their full name (up to 80 characters).'
         : 'Enter a name of 2–80 characters.';
     case 'invalid_slug':
-      // §10 reserved variant ("This identifier is reserved. Try another.") has no ctx selector yet (open, architect).
-      return 'Use 3–40 lowercase letters, numbers or hyphens.';
+      return ctx.slug !== undefined && (RESERVED_SLUGS as readonly string[]).includes(ctx.slug)
+        ? 'This identifier is reserved. Try another.'
+        : 'Use 3–40 lowercase letters, numbers or hyphens.';
     case 'invalid_timezone':
       return 'Choose a timezone from the list.';
     case 'invalid_phone':
@@ -131,7 +136,9 @@ export function errorCopy(code: ErrorCode, ctx: ErrorCopyContext): string {
         : `${center} is inactive.`;
     }
     case 'already_assigned': {
-      const base = `This person is already ${roleWord(ctx.currentRole, code)} at ${need(ctx.center, 'center', code)}.`;
+      const role = roleWord(ctx.currentRole);
+      if (role === undefined) return GENERIC;
+      const base = `This person is already ${role} at ${need(ctx.center, 'center', code)}.`;
       return ctx.requestedRole !== undefined && ctx.requestedRole !== ctx.currentRole
         ? `${base} Remove that role first to change it.`
         : base;

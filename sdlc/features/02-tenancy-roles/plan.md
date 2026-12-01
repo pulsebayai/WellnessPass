@@ -342,3 +342,11 @@ Full regression (unit, db, functions, web e2e, Android e2e) green on the last co
 - State: done, awaiting builder (combined push per T-1) and verifier.
 - Assumptions: [Certain] reserved copy and format copy are the A-8 literal strings · [Likely] the typecheck red is acceptable as in step 3 (new ctx field, closes with the build commit) · [Certain] `platform_admin` is a valid `StaffRole`, so that case typechecks today.
 - Next: builder — step 3b (`slug?: string` in `ErrorCopyContext`, import `RESERVED_SLUGS`, reserved branch, `currentRole` generic fallback, remove the "open, architect" comment).
+
+#### builder · step 3b (errorCopy follow-ups) · 2026-12-01
+- Read: CLAUDE.md, architecture.md, plan.md (step 3b, architect A-8..A-10, tester 3b handoff), `packages/domain/src/{errorCopy,slug}.ts`, `errorCopy.test.ts`, `apps/web/lib/error-copy.test.ts`.
+- Produced: `packages/domain/src/errorCopy.ts` only — `slug?: string` in `ErrorCopyContext`; imports `RESERVED_SLUGS` from `./slug`; `invalid_slug` → "This identifier is reserved. Try another." when `ctx.slug` is reserved (exact match, no normalising), else/missing → format copy; `roleWord` returns undefined instead of throwing, so `already_assigned` with missing or non-staff/center_admin `currentRole` → "Something went wrong. Try again." (checked before `center`; missing `center` still throws per A-9(1)); "open, architect" comment removed.
+- Proof (local): `pnpm lint` 0 · `pnpm typecheck` 0 · `pnpm test` exit 0 (domain 200/200, web 41/41) · `pnpm build` exit 0. No fix attempts needed.
+- State: done, awaiting verifier (checkbox not ticked). No deviations.
+- Assumptions: [Certain] reserved check is case-sensitive on the slug as sent (A-8: no trim/lowercase) · [Likely] the generic fallback takes precedence over a missing `center` when `currentRole` is also invalid (server-body fault reported first).
+- Next: verifier — step 3b.
