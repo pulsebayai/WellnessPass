@@ -496,3 +496,9 @@ Full regression (unit, db, functions, web e2e, Android e2e) green on the last co
 - State: done, awaiting CI red + verifier, then builder.
 - Assumptions: [Likely] PostgREST serves the two parallel RPCs on separate connections (a pass does not prove the race was hit every iteration) · [Likely] deleting the throwaway PA cascades its revoked assignment without tripping the role_assignments update trigger (delete, not update) · [Certain] `raise exception` without errcode is P0001; the A-12(5) case matches the message only.
 - Next: verifier — CI red check; builder — step 7b (`p_center_id is null` → `invalid_request` before the claim; A-13 name/location patterns before the claim; header comment).
+
+#### verifier · step 7b red · 2026-12-01 (orchestrator records)
+- Read: a69e20d, CI 46592672954
+- State: red for the expected reasons — 0010 176 tests, failed 121–123, 125, 127, 129 only (null p_center_id → not_found today; name/location with phone/bcrypt pattern → 23514 today); all guard cases (A-11 replay, A-12, idem_claim raise) green; Deno concurrency test ran and passed (guard); 0001–0009 ok.
+- Next: builder — step 7b (two M3 edits)
+
