@@ -2,9 +2,13 @@
 // itself (Bearer shape check, then GoTrue getUser), so the actor is always a live Auth user and every 401 is ours. Each action calls exactly one
 // service-role SQL function that does authZ, the mutation, one audit row and idempotency in one transaction.
 // POST {action, idempotencyKey (uuid), ...params}. No CORS headers: only the web server calls it.
-// Never log request bodies, PINs, phones or names.
+// Never log request bodies, PINs, phones or names. The temporary PIN (tempPin) is excluded from the request hash,
+// bcrypt-hashed (BCRYPT_COST) before it reaches SQL and never returned, logged or stored in clear (AC-33).
 import { createClient } from 'npm:@supabase/supabase-js@2.119.2';
+import bcrypt from 'npm:bcryptjs@3.0.3';
 import { json } from '../_shared/http.ts';
+import { normalizePhoneIN } from '../_shared/phone.ts';
+import { BCRYPT_COST, isValidPin } from '../_shared/pin.ts';
 import { isValidCenterSlug } from '../_shared/slug.ts';
 
 // Spec NFR: 120 calls per minute per actor (key console-admin:<actor_id>), fixed 60 s window in hit_rate_limit.
@@ -51,8 +55,14 @@ const MAX_AUTH_HEADER = 4096;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 type Params = Record<string, unknown>;
-/** Either an early validation code (nothing sent to SQL) or one SQL function call. */
-type Plan = { code: string } | { fn: string; args: Record<string, unknown> };
+/** account.create_or_attach input after the synchronous checks (phone and PIN are checked after admin_check_assign). */
+type AttachInput = { centerId: string; role: 'staff' | 'center_admin'; displayName: string | null; phone: string | null; tempPin: string | null };
+/** Either an early validation code (nothing sent to SQL), one SQL function call (`tempPin` → bcrypt into
+ * `p_temp_pin_hash`), or the account.create_or_attach sequence (GoTrue + SQL, compensated). */
+type Plan =
+  | { code: string }
+  | { fn: string; args: Record<string, unknown>; tempPin?: string }
+  | { attach: AttachInput };
 
 const BAD = Symbol('bad');
 /** Optional string param: absent/null → null; string → itself; any other type → BAD. */
@@ -67,7 +77,9 @@ function setActive(p: Params, active: boolean): Plan {
   return { fn: 'admin_set_center_active', args: { p_center_id: p.centerId, p_active: active, p_reason: reason } };
 }
 
-// Step 20: center actions. Step 21 adds account.create_or_attach, role.remove, account.reset_pin.
+const isUuid = (v: unknown): v is string => typeof v === 'string' && UUID_RE.test(v);
+
+// Step 20: center actions. Step 21: account.create_or_attach, role.remove, account.reset_pin.
 const ACTIONS: Record<string, (p: Params) => Plan> = {
   'center.create': (p) => {
     const name = optString(p.name);
@@ -80,6 +92,27 @@ const ACTIONS: Record<string, (p: Params) => Plan> = {
   },
   'center.deactivate': (p) => setActive(p, false),
   'center.reactivate': (p) => setActive(p, true),
+  'account.create_or_attach': (p) => {
+    const displayName = optString(p.displayName);
+    const phone = optString(p.phone);
+    const tempPin = optString(p.tempPin);
+    if (!isUuid(p.centerId) || displayName === BAD || phone === BAD || tempPin === BAD) return { code: 'invalid_request' };
+    // Unknown strings never reach the staff_role enum cast; platform_admin is never assigned here.
+    if (p.role !== 'staff' && p.role !== 'center_admin') return { code: 'invalid_role' };
+    return { attach: { centerId: p.centerId, role: p.role, displayName, phone, tempPin } };
+  },
+  'role.remove': (p) => {
+    const reason = optString(p.reason);
+    if (!isUuid(p.assignmentId) || reason === BAD) return { code: 'invalid_request' };
+    return { fn: 'admin_remove_role', args: { p_assignment_id: p.assignmentId, p_reason: reason } };
+  },
+  'account.reset_pin': (p) => {
+    const reason = optString(p.reason);
+    const tempPin = optString(p.tempPin);
+    if (!isUuid(p.centerId) || !isUuid(p.userId) || reason === BAD || tempPin === BAD) return { code: 'invalid_request' };
+    if (tempPin === null || !isValidPin(tempPin)) return { code: 'weak_pin' };
+    return { fn: 'admin_reset_pin', args: { p_center_id: p.centerId, p_user_id: p.userId, p_reason: reason }, tempPin };
+  },
 };
 
 /** A-5: JSON with object keys sorted recursively and no whitespace. */
@@ -118,6 +151,113 @@ async function actorFrom(req: Request): Promise<string | Response> {
   return data.user?.id ?? fail('unauthorized');
 }
 
+type RpcResult = { data: unknown; error: { code?: string } | null };
+
+/** Maps an SQL function result: ok → 200 verbatim; a known code → its status, body verbatim; anything else → 500. */
+function sqlResponse(fn: string, res: RpcResult): Response {
+  if (res.error) {
+    console.error('console-admin: sql failed', fn, res.error.code);
+    return fail('error');
+  }
+  const out = res.data as { ok?: unknown; code?: unknown } | null;
+  if (out?.ok === true) return json(200, out);
+  if (out && typeof out.code === 'string' && Object.hasOwn(STATUS, out.code)) return json(STATUS[out.code], out);
+  console.error('console-admin: unexpected sql result', fn);
+  return fail('error');
+}
+
+/** Id of the profile holding the phone, null when none, or 'error' when the read failed. */
+async function profileIdByPhone(e164: string): Promise<string | null | 'error'> {
+  const { data, error } = await admin.from('profiles').select('id').eq('phone_e164', e164).maybeSingle();
+  if (error) {
+    console.error('console-admin: profile lookup failed', error.code);
+    return 'error';
+  }
+  return (data?.id as string | undefined) ?? null;
+}
+
+/** Deletes a GoTrue user this request created (compensation). Never logs the phone. */
+async function deleteCreated(userId: string): Promise<void> {
+  const { error } = await admin.auth.admin.deleteUser(userId);
+  if (error) console.error('console-admin: compensation deleteUser failed', userId, (error as { status?: number }).status ?? 0);
+}
+
+const isPhoneExists = (e: { code?: string; status?: number; message?: string }) =>
+  e.code === 'phone_exists' || (e.status === 422 && /phone.*(already|exists)/i.test(e.message ?? ''));
+
+/** Spec API → console-admin, account.create_or_attach: idempotent_response → admin_check_assign → isValidPin
+ * (existing phones too, so the answer is no oracle) → phone → new phone only: GoTrue createUser + synthetic email
+ * (01 sequence) → bcrypt → admin_create_or_attach. Compensation: a GoTrue user created by THIS request is deleted
+ * unless SQL answered ok with exactly that user (SQL error, not-ok, existingAccount or another user). */
+async function createOrAttach(base: Record<string, unknown>, a: AttachInput): Promise<Response> {
+  // Replay first: a retry (any tempPin, A-5) gets the stored response and never creates a second GoTrue user.
+  const replay = await admin.rpc('idempotent_response', base);
+  if (replay.error || replay.data !== null) return sqlResponse('idempotent_response', replay);
+
+  // Read-only authZ pre-check, so a refused call never creates a GoTrue user.
+  const check = await admin.rpc('admin_check_assign', { p_actor: base.p_actor, p_center_id: a.centerId, p_role: a.role });
+  if (check.error) return sqlResponse('admin_check_assign', check);
+  if (check.data !== 'ok') {
+    if (typeof check.data === 'string' && Object.hasOwn(STATUS, check.data)) return fail(check.data);
+    console.error('console-admin: unexpected sql result', 'admin_check_assign');
+    return fail('error');
+  }
+
+  if (a.tempPin === null || !isValidPin(a.tempPin)) return fail('weak_pin');
+  const phone = a.phone === null ? null : normalizePhoneIN(a.phone);
+  if (phone === null || !phone.ok) return fail('invalid_phone');
+  const e164 = phone.e164;
+
+  let existing = await profileIdByPhone(e164);
+  if (existing === 'error') return fail('error');
+
+  let created: string | null = null;
+  let pinHash: string | null = null;
+  if (existing === null) {
+    const cu = await admin.auth.admin.createUser({ phone: e164, phone_confirm: true });
+    if (cu.error) {
+      if (!isPhoneExists(cu.error)) {
+        console.error('console-admin: createUser failed', (cu.error as { status?: number }).status ?? 0);
+        return fail('error');
+      }
+      // GoTrue knows the phone. A profile written meanwhile → attach; none → orphan (runbook: docs/test-data.md).
+      existing = await profileIdByPhone(e164);
+      if (existing === 'error') return fail('error');
+      if (existing === null) {
+        console.error('console-admin: account_conflict — GoTrue user without profile (see docs/test-data.md)');
+        return fail('account_conflict');
+      }
+    } else {
+      created = cu.data.user.id;
+      const up = await admin.auth.admin.updateUserById(created, {
+        email: `u-${created}@users.wellnesspass.invalid`,
+        email_confirm: true,
+      });
+      if (up.error) {
+        console.error('console-admin: synthetic email failed', (up.error as { status?: number }).status ?? 0);
+        await deleteCreated(created);
+        return fail('error');
+      }
+      pinHash = bcrypt.hashSync(a.tempPin, BCRYPT_COST);
+    }
+  }
+
+  const res = await admin.rpc('admin_create_or_attach', {
+    ...base,
+    p_center_id: a.centerId,
+    p_role: a.role,
+    p_phone_e164: e164,
+    p_display_name: a.displayName,
+    p_new_user_id: created,
+    p_temp_pin_hash: pinHash,
+  });
+  if (created !== null) {
+    const out = res.data as { ok?: unknown; userId?: unknown } | null;
+    if (res.error || out?.ok !== true || out.userId !== created) await deleteCreated(created);
+  }
+  return sqlResponse('admin_create_or_attach', res);
+}
+
 Deno.serve(async (req) => {
   if (req.method !== 'POST') return fail('method_not_allowed');
 
@@ -147,20 +287,9 @@ Deno.serve(async (req) => {
   const plan = handler(p);
   if ('code' in plan) return fail(plan.code);
 
-  const hash = await requestHash(p);
-  const res = await admin.rpc(plan.fn, {
-    p_actor: actor,
-    p_request_id: p.idempotencyKey.toLowerCase(),
-    p_request_hash: hash,
-    ...plan.args,
-  });
-  if (res.error) {
-    console.error('console-admin: sql failed', plan.fn, res.error.code);
-    return fail('error');
-  }
-  const out = res.data as { ok?: unknown; code?: unknown } | null;
-  if (out?.ok === true) return json(200, out);
-  if (out && typeof out.code === 'string' && Object.hasOwn(STATUS, out.code)) return json(STATUS[out.code], out);
-  console.error('console-admin: unexpected sql result', plan.fn);
-  return fail('error');
+  const base = { p_actor: actor, p_request_id: p.idempotencyKey.toLowerCase(), p_request_hash: await requestHash(p) };
+  if ('attach' in plan) return createOrAttach(base, plan.attach);
+  const args: Record<string, unknown> = { ...base, ...plan.args };
+  if (plan.tempPin !== undefined) args.p_temp_pin_hash = bcrypt.hashSync(plan.tempPin, BCRYPT_COST);
+  return sqlResponse(plan.fn, await admin.rpc(plan.fn, args));
 });
