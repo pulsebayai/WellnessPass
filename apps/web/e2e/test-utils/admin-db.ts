@@ -1,12 +1,17 @@
-// Service-role helper for Playwright tests that need throwaway data (02 plan step 1; grows in step 12).
+// Service-role helper for Playwright tests that need throwaway data (02 plan step 1; grown in step 12: throwaway
+// centers, role assignments, center (de)activation, must_change_pin flag, PIN reset via admin_reset_pin, run ledger).
 // Safety: refuses to run unless SUPABASE_URL is the local stack or hosted dev (ywubiirafqprhipoihak).
 // Staging/prod never get a service key, so tests that need this helper skip there (`hasServiceKey()`).
 // Test data hygiene (docs/test-data.md): random +91 90000 5xxxx numbers, "E2E Tmp <n>" names, deleted afterwards.
 import { BCRYPT_COST } from '@wp/domain';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { createHash, randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 // bcryptjs is a root devDependency (also used by scripts/seed-fixtures.ts); resolved from the workspace root.
 import bcrypt from 'bcryptjs';
-import { FIXTURE_PIN } from '../helpers';
+import { FIXTURE_PIN, PHONES } from '../helpers';
 import { IpBudget, type OpenWindow } from './ip-budget';
 
 const DEV_REF = 'ywubiirafqprhipoihak';
@@ -59,6 +64,7 @@ export async function createThrowawayUser(): Promise<ThrowawayUser> {
   if (res.error || !res.data.user) throw new Error(`admin-db: createUser failed: ${res.error?.message ?? 'no user'}`);
   const id = res.data.user.id;
   created.push(id);
+  recordInLedger('users', id);
   const email = `u-${id}@users.wellnesspass.invalid`;
   const upd = await admin.auth.admin.updateUserById(id, { email, email_confirm: true });
   if (upd.error) throw new Error(`admin-db: set synthetic email failed: ${upd.error.message}`);
@@ -69,6 +75,30 @@ export async function createThrowawayUser(): Promise<ThrowawayUser> {
   const p2 = await admin.from('auth_pins').insert({ user_id: id, pin_hash: bcrypt.hashSync(FIXTURE_PIN, BCRYPT_COST) });
   if (p2.error) throw new Error(`admin-db: insert auth_pins failed: ${p2.error.message}`);
   return { id, phoneE164, local: phoneE164.slice(3), name };
+}
+
+// ---------- run ledger (read by global-teardown.ts) ----------
+// Playwright restarts the worker after a failure, so in-memory lists are lost; every created user and center is
+// also appended to a per-run file so the global teardown can clean up what the workers did not.
+
+/** This run's id (set once in playwright.config.ts; a fallback keeps a stand-alone process consistent). */
+export function runId(): string {
+  process.env.WP_E2E_RUN_ID ||= Date.now().toString(36);
+  return process.env.WP_E2E_RUN_ID;
+}
+
+export function ledgerPath(kind: 'users' | 'centers', id = runId()): string {
+  return path.join(process.env.RUNNER_TEMP ?? os.tmpdir(), `wp-e2e-${id}-${kind}.txt`);
+}
+
+function recordInLedger(kind: 'users' | 'centers', id: string): void {
+  fs.appendFileSync(ledgerPath(kind), `${id}\n`);
+}
+
+export function readLedger(kind: 'users' | 'centers', id = runId()): string[] {
+  const file = ledgerPath(kind, id);
+  if (!fs.existsSync(file)) return [];
+  return [...new Set(fs.readFileSync(file, 'utf8').split('\n').map((l) => l.trim()).filter(Boolean))];
 }
 
 /** Deletes every user this process created (profiles and pins cascade). Safe to call more than once. */
@@ -108,3 +138,109 @@ export const pinLoginBudget = new IpBudget({
   bucket: 'pin-login:* (runner IP, via web server)',
   readWindow: hasServiceKey() ? readPinLoginWindow : undefined,
 });
+
+// ---------- step 12: centers, roles, PIN state ----------
+
+export type ThrowawayCenter = { id: string; slug: string; name: string };
+
+const createdCenters: string[] = [];
+let centerSeq = 0;
+
+/**
+ * Inserts an active center `e2e-tmp-<runId>-<n>` / `E2E Tmp <runId> <n>` (spec Fixtures). Never deleted: it is
+ * deactivated by deactivateThrowawayCenters() / global-teardown (role assignments reference it).
+ */
+export async function createThrowawayCenter(): Promise<ThrowawayCenter> {
+  centerSeq += 1;
+  // Random part: the worker restarts after a failed test and its counter starts again at 1.
+  const n = `${Math.floor(Math.random() * 9000) + 1000}${centerSeq}`;
+  const slug = `e2e-tmp-${runId()}-${n}`;
+  const name = `E2E Tmp ${runId()} ${n}`;
+  const { data, error } = await adminDb().from('centers').insert({ slug, name, is_active: true }).select('id').single();
+  if (error || !data) throw new Error(`admin-db: insert center failed: ${error?.message ?? 'no row'}`);
+  const id = String(data.id);
+  createdCenters.push(id);
+  recordInLedger('centers', id);
+  return { id, slug, name };
+}
+
+/** Center (de)activation as the service role (the console action arrives in B). */
+export async function setCenterActive(centerId: string, active: boolean): Promise<void> {
+  const { error } = await adminDb().from('centers').update({ is_active: active }).eq('id', centerId);
+  if (error) throw new Error(`admin-db: set center is_active=${active} failed: ${error.message}`);
+}
+
+/** Deactivates every still-active center this process created. Safe to call more than once. */
+export async function deactivateThrowawayCenters(): Promise<void> {
+  const ids = createdCenters.splice(0);
+  if (!ids.length) return;
+  const { error } = await adminDb().from('centers').update({ is_active: false }).in('id', ids).eq('is_active', true);
+  if (error) throw new Error(`admin-db: deactivate throwaway centers failed: ${error.message}`);
+}
+
+export type StaffRole = 'staff' | 'center_admin' | 'platform_admin';
+
+/** Inserts an active role assignment; returns its id. `centerId` is null only for platform_admin. */
+export async function assignRole(userId: string, role: StaffRole, centerId: string | null): Promise<string> {
+  const { data, error } = await adminDb()
+    .from('role_assignments')
+    .insert({ user_id: userId, role, center_id: centerId })
+    .select('id')
+    .single();
+  if (error || !data) throw new Error(`admin-db: assign ${role} failed: ${error?.message ?? 'no row'}`);
+  return String(data.id);
+}
+
+/** Revokes an assignment (sets revoked_at; rows are never deleted). Throws if it was not active. */
+export async function revokeRole(assignmentId: string): Promise<void> {
+  const { data, error } = await adminDb()
+    .from('role_assignments')
+    .update({ revoked_at: new Date().toISOString() })
+    .eq('id', assignmentId)
+    .is('revoked_at', null)
+    .select('id');
+  if (error) throw new Error(`admin-db: revoke assignment failed: ${error.message}`);
+  if (!data?.length) throw new Error('admin-db: revoke assignment: no active assignment with that id');
+}
+
+/** Sets must_change_pin=true without touching sessions or the hash (AC-24 "flagged after sign-in"). */
+export async function flagPinChange(userId: string): Promise<void> {
+  const { data, error } = await adminDb().from('auth_pins').update({ must_change_pin: true }).eq('user_id', userId).select('user_id');
+  if (error) throw new Error(`admin-db: flag must_change_pin failed: ${error.message}`);
+  if (!data?.length) throw new Error('admin-db: flag must_change_pin: no auth_pins row');
+}
+
+/** Profile id of a seeded fixture user, by local 10-digit phone (e.g. PHONES.platformAdmin). */
+export async function fixtureUserId(local: string): Promise<string> {
+  const { data, error } = await adminDb().from('profiles').select('id').eq('phone_e164', `+91${local}`).single();
+  if (error || !data) throw new Error(`admin-db: fixture …${local.slice(-4)} not found: ${error?.message ?? 'no row'}`);
+  return String(data.id);
+}
+
+/**
+ * Resets a user's PIN through the real SQL function `admin_reset_pin` (as console-admin will in B): temporary PIN
+ * hash stored, must_change_pin=true, the user's auth.sessions deleted, one audit row. Actor defaults to the fixture
+ * platform admin (…0004; a center admin may not reset another center admin). Returns the temporary PIN.
+ */
+export async function resetPin(o: { centerId: string; userId: string; actorId?: string; reason?: string }): Promise<string> {
+  const actorId = o.actorId ?? (await fixtureUserId(PHONES.platformAdmin));
+  let tempPin = FIXTURE_PIN;
+  while (tempPin === FIXTURE_PIN) tempPin = String(Math.floor(Math.random() * 1_000_000)).padStart(6, '0');
+  const requestId = randomUUID();
+  const hash = createHash('sha256')
+    .update(JSON.stringify({ action: 'account.reset_pin', centerId: o.centerId, requestId, userId: o.userId }))
+    .digest('hex');
+  const { data, error } = await adminDb().rpc('admin_reset_pin', {
+    p_actor: actorId,
+    p_request_id: requestId,
+    p_request_hash: hash,
+    p_center_id: o.centerId,
+    p_user_id: o.userId,
+    p_temp_pin_hash: bcrypt.hashSync(tempPin, BCRYPT_COST),
+    p_reason: o.reason ?? 'E2E reset test',
+  });
+  if (error) throw new Error(`admin-db: admin_reset_pin failed: ${error.message}`);
+  const res = data as { ok?: boolean; code?: string } | null;
+  if (!res?.ok) throw new Error(`admin-db: admin_reset_pin returned ${res?.code ?? 'no body'}`);
+  return tempPin;
+}
