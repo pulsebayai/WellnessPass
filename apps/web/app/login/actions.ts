@@ -2,7 +2,7 @@
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { normalizePhoneIN } from '@wp/domain';
-import { probeAccess } from '@/lib/access';
+import { probeAccess, requireConsoleAccess } from '@/lib/access';
 import { ACTIVE_CENTER_COOKIE, resolveActiveCenter, writeActiveCenter } from '@/lib/active-center';
 import { pinLogin, supabaseServer, supabaseWithToken } from '@/lib/supabase-server';
 
@@ -45,6 +45,17 @@ export async function signIn(_prev: LoginState, form: FormData): Promise<LoginSt
   const { center } = resolveActiveCenter(access.centers, store.get(ACTIVE_CENTER_COOKIE)?.value);
   if (center) await writeActiveCenter(center.id);
   redirect('/console');
+}
+
+/**
+ * Changes the active center (AC-25, UX-AC-4). A UI preference only: written only for an id in the caller's
+ * eligible centers, re-read from the server on every request, never used for authZ.
+ */
+export async function switchCenter(centerId: string): Promise<{ ok: boolean }> {
+  const access = await requireConsoleAccess();
+  if (typeof centerId !== 'string' || !access.centers.some((c) => c.id === centerId)) return { ok: false };
+  await writeActiveCenter(centerId);
+  return { ok: true };
 }
 
 export async function signOut() {

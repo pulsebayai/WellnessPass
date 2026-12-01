@@ -1,32 +1,12 @@
+import { CentersSection } from '@/components/console/CentersTable';
+import { StaffSection } from '@/components/console/StaffTable';
 import { requireConsoleAccess } from '@/lib/access';
-import { signOut } from '../login/actions';
 
-const NAV = ['Members', 'Credits', 'Queue', 'Settings'];
-
+// Console landing, rendered at /console itself (no redirect; approved test change #8): Staff for the active center,
+// or Centers for a platform admin without one (UX-AC-5). A center admin always has an active center.
 export default async function ConsolePage() {
   // Admission re-checked on every request (AC-24); lost → /console/access-changed (P-3/P-4).
   const access = await requireConsoleAccess();
-
-  return (
-    <div className="flex min-h-screen">
-      <nav aria-label="Console" className="w-56 border-r border-line bg-paper p-4">
-        <p className="mb-6 text-sm font-semibold uppercase tracking-widest text-green">Wellness Pass</p>
-        <ul className="flex flex-col gap-1">
-          {NAV.map((n) => (
-            <li key={n}><span aria-disabled="true" className="block rounded-lg px-3 py-2 text-muted">{n} · soon</span></li>
-          ))}
-        </ul>
-      </nav>
-      <main className="flex-1 p-8">
-        <header className="mb-8 flex items-center justify-between">
-          <h1 className="text-2xl font-semibold">Console</h1>
-          <form action={signOut}><button className="rounded-lg border border-line px-3 py-2">Sign out</button></form>
-        </header>
-        <section className="rounded-2xl border border-dashed border-line bg-paper p-10 text-center">
-          <p className="font-medium">Nothing here yet</p>
-          <p className="text-sm text-muted">Signed in as {access.displayName}. Members, credits and queues arrive in the next features.</p>
-        </section>
-      </main>
-    </div>
-  );
+  if (access.activeCenter) return <StaffSection center={access.activeCenter} viewerId={access.userId} retryHref="/console" />;
+  return <CentersSection retryHref="/console" />;
 }
