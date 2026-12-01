@@ -53,6 +53,8 @@ jobs:
           if [ -n "$PIN_LOGIN_FORWARD_SECRET" ]; then
             supabase secrets set PIN_LOGIN_FORWARD_SECRET="$PIN_LOGIN_FORWARD_SECRET" --remote="$PROJECT_REF" --yes > /dev/null
           fi
+          # D-19: hosted per-IP limit keys on the platform-set client IP (local stack keeps X-Forwarded-For)
+          supabase secrets set PIN_LOGIN_CLIENT_IP_HEADER=cf-connecting-ip --remote="$PROJECT_REF" --yes > /dev/null
 
       - name: Seed fixtures (non-prod only)
         if: env.TARGET != 'prod'
