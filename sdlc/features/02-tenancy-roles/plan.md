@@ -502,3 +502,10 @@ Full regression (unit, db, functions, web e2e, Android e2e) green on the last co
 - State: red for the expected reasons — 0010 176 tests, failed 121–123, 125, 127, 129 only (null p_center_id → not_found today; name/location with phone/bcrypt pattern → 23514 today); all guard cases (A-11 replay, A-12, idem_claim raise) green; Deno concurrency test ran and passed (guard); 0001–0009 ok.
 - Next: builder — step 7b (two M3 edits)
 
+
+#### builder · step 7b (M3 null ids and unsafe text) · 2026-12-01
+- Read: CLAUDE.md, architecture.md, plan.md (step 7b, A-11..A-15, tester + verifier 7b handoffs), spec.md M3 (amended order (0)–(7)), `0010_admin_functions.test.sql` 7b section, M3 migration, M2 `audit_no_phone_or_hash`.
+- Produced: `supabase/migrations/20261201000003_admin_functions.sql` edited in place (M3 not on any hosted env). `admin_set_center_active`: `p_center_id is null` joins the `p_active is null` check → `invalid_request` at (3), before the claim, not stored (A-12(4)). `admin_create_center`: one local constant `c_unsafe` = the two M2 patterns (`\+91[6-9][0-9]{9}|\$2[aby]\$`); name matching → `invalid_name` (with the length check), location matching → `invalid_request` (with the 200-char check), both at (3) before the claim (A-13). Header comment updated to the A-11 order (0)–(7) and lock order; function comments list the new codes. No down-script, test or other file changes.
+- State: local `pnpm lint`, `pnpm typecheck`, `pnpm test` green (domain 201, web 41, mobile 6 suites). CI `db` + `functions` result: see orchestrator record. Checkbox left for the verifier.
+- Assumptions: [Certain] the regex literals behave as in M2 (standard_conforming_strings on; same text) · [Likely] the patterns live in two places (M2 CHECK, M3 constant) — sharing one SQL function would mean editing M2, outside this step's file list.
+- Next: verifier — step 7b green (CI `db` 0010 176/176, 0001–0009 unchanged; `functions`).

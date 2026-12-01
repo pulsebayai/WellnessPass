@@ -5,8 +5,12 @@
 -- from public, anon, authenticated and granted to service_role only (called by the console-admin Edge Function).
 -- The actor is always p_actor (verified by console-admin), never auth.uid().
 -- Business errors RETURN {"ok":false,"code":…}; unexpected errors raise (rollback, Edge Function 500).
--- Order inside each admin_*: (1) idempotent_response replay → (2) actor_gate → (3) authZ + validation (no write)
--- → (4) idem_claim → (5) mutation (unique_violation mapped to a code) → (6) one audit row → (7) idem_complete.
+-- Order inside each admin_* (A-11): (0) null actor / request id / hash or malformed hash → invalid_request (not
+-- stored) → (1) idempotent_response replay → (2) actor_gate → (3) authZ + validation that depends only on the
+-- inputs and the actor, null id/flag parameters included (return code, no write, not stored) → (4) idem_claim →
+-- (5) lock the target, decide state-dependent codes (stored by idem_complete, replayed for that key), mutate
+-- (unique_violation mapped to a code, stored the same way) → (6) one audit row → (7) idem_complete.
+-- Lock order is always idempotency key (4) → target (5).
 
 -- Private helpers -------------------------------------------------------------------------------------------
 
@@ -98,8 +102,10 @@ $$;
 revoke execute on function public.idempotent_response(uuid, uuid, text) from public, anon, authenticated;
 grant execute on function public.idempotent_response(uuid, uuid, text) to service_role;
 
--- center.create (platform admin). Codes: invalid_name, invalid_slug, invalid_timezone (before the claim);
--- slug_taken, name_taken (unique violations after the claim, stored as the key's response).
+-- center.create (platform admin). Codes: invalid_name, invalid_slug, invalid_timezone, invalid_request (before
+-- the claim); slug_taken, name_taken (unique violations after the claim, stored as the key's response).
+-- name / location are copied into the audit row, so text matching the audit_no_phone_or_hash patterns (M2) is
+-- rejected here (A-13): name → invalid_name, location → invalid_request. The CHECK stays as the backstop.
 create function public.admin_create_center(p_actor uuid, p_request_id uuid, p_request_hash text,
                                            p_name text, p_slug text, p_location text, p_timezone text)
 returns jsonb
@@ -110,6 +116,8 @@ declare
   v_tz text := coalesce(p_timezone, 'Asia/Kolkata');
   v_id uuid;
   v_constraint text;
+  -- Exactly the audit_no_phone_or_hash patterns (M2): an Indian mobile in E.164 or a bcrypt hash prefix.
+  c_unsafe constant text := '\+91[6-9][0-9]{9}|\$2[aby]\$';
 begin
   if p_actor is null or p_request_id is null or p_request_hash is null or p_request_hash !~ '^[0-9a-f]{64}$' then
     return jsonb_build_object('ok', false, 'code', 'invalid_request');
@@ -129,7 +137,7 @@ begin
   if v_gate <> 'platform_admin' then
     return jsonb_build_object('ok', false, 'code', 'forbidden');
   end if;
-  if p_name is null or char_length(btrim(p_name)) not between 2 and 80 then
+  if p_name is null or char_length(btrim(p_name)) not between 2 and 80 or p_name ~ c_unsafe then
     return jsonb_build_object('ok', false, 'code', 'invalid_name');
   end if;
   if p_slug is null or char_length(p_slug) not between 3 and 40 or p_slug !~ '^[a-z0-9]+(-[a-z0-9]+)*$'
@@ -139,7 +147,7 @@ begin
   if not exists (select 1 from pg_catalog.pg_timezone_names where name = v_tz) then
     return jsonb_build_object('ok', false, 'code', 'invalid_timezone');
   end if;
-  if p_location is not null and char_length(p_location) > 200 then
+  if p_location is not null and (char_length(p_location) > 200 or p_location ~ c_unsafe) then
     return jsonb_build_object('ok', false, 'code', 'invalid_request');
   end if;
 
@@ -185,7 +193,8 @@ revoke execute on function public.admin_create_center(uuid, uuid, text, text, te
   from public, anon, authenticated;
 grant execute on function public.admin_create_center(uuid, uuid, text, text, text, text, text) to service_role;
 
--- center.deactivate / center.reactivate (platform admin; owner R2). reason_required before the claim;
+-- center.deactivate / center.reactivate (platform admin; owner R2). invalid_request (null p_center_id or
+-- p_active, A-12) and reason_required before the claim, not stored;
 -- not_found and no_change are decided after the claim under a row lock, so two concurrent requests for the
 -- same center cannot both write. Assignments are untouched; the centers trigger sets/clears deactivated_at.
 create function public.admin_set_center_active(p_actor uuid, p_request_id uuid, p_request_hash text,
@@ -216,7 +225,7 @@ begin
   if v_gate <> 'platform_admin' then
     return jsonb_build_object('ok', false, 'code', 'forbidden');
   end if;
-  if p_active is null then
+  if p_center_id is null or p_active is null then
     return jsonb_build_object('ok', false, 'code', 'invalid_request');
   end if;
   if p_reason is null or char_length(btrim(p_reason)) not between 3 and 200 then
