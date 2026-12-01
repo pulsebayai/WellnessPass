@@ -4,6 +4,7 @@
 appId: com.pulsebay.wellnesspass
 name: Staff with two centers
 onFlowStart:
+  - setAirplaneMode: disabled
   - runScript: { file: scripts/fixture-role.js, env: { ACTION: ensure, PHONE: "+919000000005", CENTER: e2e-center-b } }
   - runScript: { file: scripts/fixture-role.js, env: { ACTION: ensure, PHONE: "+919000000005", CENTER: e2e-center } }
 onFlowComplete:

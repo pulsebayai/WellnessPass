@@ -273,6 +273,9 @@ Runs: PR A CI … · PR A Android e2e … · PR B CI … · PR B Android e2e …
 | UX-21 | pw `centers.spec` → 22 | B | |
 | UX-22 | pw `people.spec` → 24 | B | |
 | UX-23 | jx `HomeScreen` (sort) + mo `staff-multi-center` (ephemeral only) → 14 | A | |
+| UX-27 | vt `auth-errors`, `proxy`, `access` (append), `access-changed-route`, `login-actions` → 17r; no pw (A-30) | A ((c) B) | |
+| UX-28 | vt `stale-notice` + pw `console-shell` (UX-AC-28 case) → 17r | A | |
+| A-33 | pg `0006` (`role_assignments_revoked_pair`, 23514) → 17r | A | |
 | UX-24 | jx `routing` + mo `access-changed` (A branch) → 14; mo `access-changed` reset branch → 30 | A/B | |
 | UX-25 | vt `errorCopy.test` + `apps/web/lib/error-copy.test` → 3; pw `error-copy.spec` (reachable codes) → 32 | A/B | |
 | UX-26 | pw `staff.spec` (flag) → 23; `pin-change.spec` (back to ● Active) → 29 | B | |
@@ -813,3 +816,12 @@ Full regression (unit, db, functions, web e2e, Android e2e) green on the last co
 - Read: git diff origin/main...4cca023 (99 files)
 - Result: no security blocker; Important 1 (proxy expires cookies on transient Auth errors) and Important 2 (DB read errors treated as access lost) → architect A-29/A-30 + designer UX-AC-27/28 → step 17r. Nits: A-31 (confirmed), A-32 (pre-check, done), A-33 (fix now in 17r), A-34 (cascade kept, D-25 note), stale-notice naming (UX-AC-28), plan Files table gaps (planner, with 17r), commit prefixes: from now on log commits use `plan:` instead of `chore(sdlc):`.
 
+
+#### tester · step 17r (A-29, A-30, A-33, UX-AC-27/28; tests first) · 2026-12-01
+- Read: CLAUDE.md, architecture.md (Test paths), plan.md (step 17r, A-29..A-34, designer + architect + reviewer entries), spec.md (UX §1/§2/§10, UX-AC-27/28, M1 A-33), `proxy.ts`, `lib/{access,cookies,active-center,supabase-server}.ts`, `console/layout.tsx`, `access-changed/route.ts`, `login/actions.ts`, `vitest.config.ts`, `access.test.ts`, `console-shell.spec.ts`, `test-utils/admin-db.ts`, `0006_role_assignments.test.sql`, M1 trigger.
+- Produced (test paths + maps only): new vt `apps/web/lib/{auth-errors,proxy,access-changed-route,login-actions,stale-notice}.test.ts`; `access.test.ts` append-only (17 cases, faults injected by wrapping the unchanged fake; imports added at the end); pw `console-shell.spec.ts` UX-AC-28 case (CA …0003 storageState, throwaway center + staff role revoked in `finally`, 0 pin-login calls; `fixtureUserId` import added); pg `0006` +5 (plan 28 → 33; actor …0605); Maestro `access-changed.yaml` + `staff-multi-center.yaml` `onFlowStart: - setAirplaneMode: disabled` (verifier step-14 follow-up). spec Test strategy §1 + plan AC map rows UX-27, UX-28, A-33. No existing assertion changed.
+- Local red (Vitest, web): 5 files failed / 3 passed, 17 failed / 68 passed. auth-errors + stale-notice: module not found. proxy 3 × 'expected "/login?notice=access_changed" to be "/login"' (retryable, 500, 429). access 12 × 'expected { admitted: false } (or null) to deeply equal { error: "unavailable" }', thrown read → 'promise rejected "TypeError: fetch failed"', ConsoleUnavailableError undefined. login-actions: '"This console is for center admins."' received; switchCenter: no `ConsoleUnavailableError` export. Guards green. `pnpm lint` 0; `typecheck` red only on the missing module/exports (4 lines) until the build.
+- Deviation: `access-changed-route` ACCESS_ERROR case is **green before build** (today's route treats any truthy `getConsoleAccess()` result as admitted → `/console`, no sign-out), not red as planned; kept as a guard that the builder's typed branch keeps it.
+- Expected CI red: `unit` + `typecheck` (above); `db` 0006 `not ok 29/30` ('threw no exception'); `web-e2e` UX-AC-28 banner text = "E2E Tmp … is no longer available…" (CA reads the staff center today).
+- Assumptions: [Likely] Postgres check message text exact (`new row for relation "role_assignments" violates check constraint "role_assignments_revoked_pair"`) · [Certain] BEFORE UPDATE trigger lets a revoked_by-only change through on an active row, so the check (not 42501) decides · [Likely] builder's `staleNotice` keeps reading cookies via `next/headers` and `supabaseServer()` from `./supabase-server`.
+- Next: verifier — CI red check; builder — step 17r.

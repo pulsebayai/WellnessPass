@@ -19,6 +19,7 @@ import {
   deactivateThrowawayCenters,
   deleteThrowawayUsers,
   fixtureCenterId,
+  fixtureUserId,
   flagPinChange,
   hasServiceKey,
   pinLoginBudget,
@@ -414,6 +415,38 @@ test.describe('console shell and active center: platform admin …0004 (storageS
       await expect(page.getByText(STALE)).toHaveCount(0);
     } finally {
       await setCentersActive(restore, true);
+    }
+  });
+});
+
+// ======================= step 17r: stale-center naming rule (UX-AC-28, designer §2, A-30) =======================
+// A center admin never sees the old center's name, even when RLS lets them read it (here: a staff role there).
+// Fixture CA …0003 (storageState, 0 pin-login calls) gets a throwaway staff role at a throwaway center, revoked in
+// `finally` so the fixture's roles are back to seeded state; the center is deactivated in afterAll.
+test.describe('stale-center naming: center admin …0003 with a staff role elsewhere (UX-AC-28)', () => {
+  test.use({ storageState: storageFor('ca') });
+
+  test.afterAll(async () => {
+    if (!hasServiceKey()) return;
+    await deactivateThrowawayCenters();
+  });
+
+  test('UX-AC-28: CA at E2E Center, staff at throwaway B, cookie = B → exact no-name banner; B\'s name absent', async ({ page, context }) => {
+    test.skip(!hasServiceKey(), NEEDS_KEY);
+    const b = await createThrowawayCenter();
+    const caId = await fixtureUserId(PHONES.admin);
+    const staffAtB = await assignRole(caId, 'staff', b.id);
+    try {
+      await setActiveCenterCookie(context, b.id);
+      await page.goto('/console');
+      await expect(page).toHaveURL(/\/console$/);
+      await expect(centerLabel(page, 'E2E Center')).toBeVisible();
+      const banner = page.getByRole('status').filter({ hasText: STALE });
+      await expect(banner).toHaveText('The center you were viewing is no longer available to you. Showing E2E Center.');
+      await expect(page.getByText(b.name), "B's name appears nowhere").toHaveCount(0);
+      await expect(page.locator('body'), 'raw cookie id never rendered').not.toContainText(b.id);
+    } finally {
+      await revokeRole(staffAtB);
     }
   });
 });

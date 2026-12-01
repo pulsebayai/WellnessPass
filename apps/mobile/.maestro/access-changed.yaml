@@ -4,6 +4,7 @@
 appId: com.pulsebay.wellnesspass
 name: Staff access ended
 onFlowStart:
+  - setAirplaneMode: disabled
   - runScript: { file: scripts/fixture-role.js, env: { ACTION: ensure, PHONE: "+919000000002", CENTER: e2e-center } }
 onFlowComplete:
   - runScript: { file: scripts/fixture-role.js, env: { ACTION: ensure, PHONE: "+919000000002", CENTER: e2e-center } }

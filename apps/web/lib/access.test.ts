@@ -299,3 +299,187 @@ describe('own-profile read (P-11)', () => {
     }
   });
 });
+
+// ======================= 02 step 17r (A-30): a failed admission read is an error, never "access lost" =======================
+// Only a definite answer (own profile 0 rows, no admitting role, Auth says the session is dead) means not admitted;
+// any read error, null data, thrown exception or transient Auth failure → ACCESS_ERROR, and nobody is signed out.
+// Faults are injected per test by wrapping the shared fake client (the fake above is unchanged).
+import {
+  AuthApiError as RealAuthApiError,
+  AuthRetryableFetchError as RealAuthRetryableFetchError,
+  AuthSessionMissingError as RealAuthSessionMissingError,
+} from '@supabase/supabase-js';
+import { redirect as nextRedirect } from 'next/navigation';
+import { ConsoleUnavailableError, requireConsoleAccess } from './access';
+
+const UNAVAILABLE = { error: 'unavailable' };
+type Fault = 'error' | 'null' | 'throw';
+
+/** A PostgREST-like query whose result is a fault: `{data:null, error}`, `{data:null, error:null}` or a rejection. */
+function faultQuery(table: string, fault: Fault) {
+  const q: Record<string, unknown> = {};
+  for (const m of ['select', 'eq', 'neq', 'is', 'in', 'match', 'order', 'limit', 'maybeSingle', 'single']) q[m] = () => q;
+  q.then = (ok?: (v: unknown) => unknown, fail?: (e: unknown) => unknown) => {
+    world.log.push({ client: 'token', table, filters: [] });
+    const p =
+      fault === 'throw'
+        ? Promise.reject(new TypeError('fetch failed'))
+        : Promise.resolve(
+            fault === 'error'
+              ? { data: null, error: { code: 'PGRST000', message: 'Could not connect with the database' } }
+              : { data: null, error: null },
+          );
+    return p.then(ok, fail);
+  };
+  return q;
+}
+
+function faultyClient(kind: 'token' | 'server', token: string | undefined, faults: Record<string, Fault>, authError?: unknown) {
+  const base = fakeClient(kind, token);
+  const from = (table: string) => (faults[table] ? faultQuery(table, faults[table]!) : base.from(table));
+  if (authError !== undefined) {
+    base.auth.getUser = vi.fn(async () => ({ data: { user: null }, error: authError })) as typeof base.auth.getUser;
+  }
+  return { ...base, from };
+}
+
+const injectToken = (faults: Record<string, Fault>, authError?: unknown) =>
+  vi.mocked(supabaseWithToken).mockImplementation(((t: string) => faultyClient('token', t, faults, authError)) as never);
+const injectServer = (faults: Record<string, Fault>, authError?: unknown) =>
+  vi.mocked(supabaseServer).mockImplementation((async () => faultyClient('server', undefined, faults, authError)) as never);
+
+describe('probeAccess: errors are not "not admitted" (A-30)', () => {
+  beforeEach(() => {
+    vi.mocked(supabaseWithToken).mockImplementation(((t: string) => fakeClient('token', t)) as never);
+  });
+
+  it('profiles read error → ACCESS_ERROR', async () => {
+    setPersona(CA_ID, [assignment('center_admin', CENTER, 'ra-ca')]);
+    injectToken({ profiles: 'error' });
+    expect(await probeAccess(tokenFor(CA_ID))).toEqual(UNAVAILABLE);
+  });
+
+  it('my_role_assignments read error → ACCESS_ERROR', async () => {
+    setPersona(CA_ID, [assignment('center_admin', CENTER, 'ra-ca')]);
+    injectToken({ my_role_assignments: 'error' });
+    expect(await probeAccess(tokenFor(CA_ID))).toEqual(UNAVAILABLE);
+  });
+
+  it('my_role_assignments data null without an error → ACCESS_ERROR', async () => {
+    setPersona(CA_ID, [assignment('center_admin', CENTER, 'ra-ca')]);
+    injectToken({ my_role_assignments: 'null' });
+    expect(await probeAccess(tokenFor(CA_ID))).toEqual(UNAVAILABLE);
+  });
+
+  it('platform admin: centers read error → ACCESS_ERROR', async () => {
+    setPersona(PA_ID, [assignment('platform_admin', null, 'ra-pa')]);
+    injectToken({ centers: 'error' });
+    expect(await probeAccess(tokenFor(PA_ID))).toEqual(UNAVAILABLE);
+  });
+
+  it('a read that throws → ACCESS_ERROR (no exception escapes)', async () => {
+    setPersona(CA_ID, [assignment('center_admin', CENTER, 'ra-ca')]);
+    injectToken({ my_role_assignments: 'throw' });
+    await expect(probeAccess(tokenFor(CA_ID))).resolves.toEqual(UNAVAILABLE);
+  });
+
+  it('getUser(token) AuthRetryableFetchError → ACCESS_ERROR', async () => {
+    setPersona(CA_ID, [assignment('center_admin', CENTER, 'ra-ca')]);
+    injectToken({}, new RealAuthRetryableFetchError('fetch failed', 0));
+    expect(await probeAccess(tokenFor(CA_ID))).toEqual(UNAVAILABLE);
+  });
+
+  it('getUser(token) AuthApiError 401 → { admitted: false } (definite)', async () => {
+    setPersona(CA_ID, [assignment('center_admin', CENTER, 'ra-ca')]);
+    injectToken({}, new RealAuthApiError('invalid JWT', 401, 'bad_jwt'));
+    expect(await probeAccess(tokenFor(CA_ID))).toEqual({ admitted: false });
+  });
+
+  it('profile 0 rows (no error) → { admitted: false } (definite) [guard]', async () => {
+    setPersona(CA_ID, [assignment('center_admin', CENTER, 'ra-ca')]);
+    world.tables.profiles = [];
+    expect(await probeAccess(tokenFor(CA_ID))).toEqual({ admitted: false });
+  });
+
+  it('no cookie is written on any error path', async () => {
+    setPersona(PA_ID, [assignment('platform_admin', null, 'ra-pa')]);
+    jar.set('wp_active_center', CENTER.id);
+    for (const faults of [{ profiles: 'error' }, { my_role_assignments: 'throw' }, { centers: 'error' }] as Record<string, Fault>[]) {
+      injectToken(faults);
+      await probeAccess(tokenFor(PA_ID));
+    }
+    injectToken({}, new RealAuthRetryableFetchError('fetch failed', 503));
+    await probeAccess(tokenFor(PA_ID));
+    expect(cookieWrites()).toBe(0);
+    expect(supabaseServer).not.toHaveBeenCalled();
+  });
+});
+
+describe('getConsoleAccess: errors are not "access lost" (A-30)', () => {
+  beforeEach(() => {
+    vi.mocked(supabaseServer).mockImplementation((async () => fakeClient('server')) as never);
+  });
+
+  it('profiles read error → ACCESS_ERROR', async () => {
+    setPersona(CA_ID, [assignment('center_admin', CENTER, 'ra-ca')]);
+    injectServer({ profiles: 'error' });
+    expect(await getConsoleAccess()).toEqual(UNAVAILABLE);
+  });
+
+  it('my_role_assignments read error → ACCESS_ERROR', async () => {
+    setPersona(CA_ID, [assignment('center_admin', CENTER, 'ra-ca')]);
+    injectServer({ my_role_assignments: 'error' });
+    expect(await getConsoleAccess()).toEqual(UNAVAILABLE);
+  });
+
+  it('platform admin: centers read error → ACCESS_ERROR', async () => {
+    setPersona(PA_ID, [assignment('platform_admin', null, 'ra-pa')]);
+    injectServer({ centers: 'error' });
+    expect(await getConsoleAccess()).toEqual(UNAVAILABLE);
+  });
+
+  it('getUser() AuthRetryableFetchError → ACCESS_ERROR', async () => {
+    setPersona(CA_ID, [assignment('center_admin', CENTER, 'ra-ca')]);
+    injectServer({}, new RealAuthRetryableFetchError('Service Unavailable', 503));
+    expect(await getConsoleAccess()).toEqual(UNAVAILABLE);
+  });
+
+  it('getUser() AuthSessionMissingError → null', async () => {
+    setPersona(CA_ID, [assignment('center_admin', CENTER, 'ra-ca')]);
+    injectServer({}, new RealAuthSessionMissingError());
+    expect(await getConsoleAccess()).toBeNull();
+  });
+
+  it('no cookie is written on an error path', async () => {
+    setPersona(CA_ID, [assignment('center_admin', CENTER, 'ra-ca')]);
+    jar.set('wp_active_center', CENTER.id);
+    injectServer({ my_role_assignments: 'error' });
+    await getConsoleAccess();
+    expect(cookieWrites()).toBe(0);
+  });
+});
+
+describe('requireConsoleAccess (A-30)', () => {
+  beforeEach(() => {
+    vi.mocked(supabaseServer).mockImplementation((async () => fakeClient('server')) as never);
+  });
+
+  it('ACCESS_ERROR → throws ConsoleUnavailableError (message console_access_unavailable); redirect not called', async () => {
+    setPersona(CA_ID, [assignment('center_admin', CENTER, 'ra-ca')]);
+    injectServer({ my_role_assignments: 'error' });
+    const err = await requireConsoleAccess().then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(ConsoleUnavailableError);
+    expect((err as Error).message).toBe('console_access_unavailable');
+    expect(nextRedirect).not.toHaveBeenCalled();
+    expect(cookieWrites()).toBe(0);
+  });
+
+  it("not admitted → redirect('/console/access-changed') [guard]", async () => {
+    setPersona(OTHER_ID, [assignment('staff', CENTER, 'ra-staff')]);
+    await expect(requireConsoleAccess()).rejects.toMatchObject({ digest: expect.stringContaining('/console/access-changed') });
+    expect(nextRedirect).toHaveBeenCalledWith('/console/access-changed');
+  });
+});

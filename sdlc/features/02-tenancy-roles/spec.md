@@ -622,6 +622,9 @@ Not an API code (rendered by `ConsoleShell`, not `errorCopy`): **stale active ce
 | UX-22 | pw `people.spec` | B | – | pw |
 | UX-23 | mo `staff-multi-center` (ephemeral only); jx `HomeScreen` (sort) | A | – | mo |
 | UX-25 | vt `apps/web/lib/error-copy.test.ts` (every §10 code) + pw for reachable codes (`slug_taken`, `already_assigned`, `reason_required`, `weak_pin`, `center_inactive`) | B | – | pw |
+| UX-27 (A-29/A-30) | vt `lib/auth-errors.test.ts` (`isDeadSession` table), `lib/proxy.test.ts` (transient → `/login`, no Set-Cookie; dead → notice + expiry), `lib/access.test.ts` (read errors / thrown / retryable Auth → `ACCESS_ERROR`; `requireConsoleAccess` throws `ConsoleUnavailableError`), `lib/access-changed-route.test.ts`, `lib/login-actions.test.ts` (`signIn` §10 `error` copy, no cookie; `switchCenter` `{ok:false}`). No pw (no fault injection on a PR or hosted stack); layout page (a) by reviewer read [Likely acceptable]; (b) in-shell page errors with B pages | A ((c) B) | – | – |
+| UX-28 | vt `lib/stale-notice.test.ts` (CA: no-name copy, 0 `centers` reads; PA named / lookup error / non-uuid); pw `console-shell` (CA …0003 with a staff role at a throwaway center, cookie = it → exact no-name banner) | A | – | pw |
+| A-33 | pg `0006_role_assignments` (`role_assignments_revoked_pair`: active row with `revoked_by` → 23514 on insert and update; revocation + actor delete guards) | A | – | – |
 
 ### 2. Isolation matrix (AC-21) [Likely]
 - **One table-driven file**, `0008_isolation_matrix.test.sql`. A prelude creates personas anon, M, S, CA, PA, T, CA\* and centers A, B (active, with staff) and C (inactive), all with `+91 90000 0xxxx` numbers. `pg_temp.as(persona)` sets the role and JWT claims. Each matrix row in §Isolation matrix is a `values` row `(object, op, persona, expected)` checked by `pg_temp.check_rows` (set equality) or `pg_temp.check_denied` (42501).

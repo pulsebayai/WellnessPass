@@ -3,7 +3,7 @@
 -- Runs as the migration owner (postgres). Test data only: +91 90000 006xx numbers (docs/test-data.md).
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(28);
+select plan(33);
 
 select has_type('public', 'staff_role', 'type public.staff_role exists');
 select enum_has_labels('public', 'staff_role', array['staff', 'center_admin', 'platform_admin'], 'staff_role labels');
@@ -98,6 +98,25 @@ select throws_ok($$ update public.profiles set display_name = '   ' where id = '
   '23514', null, 'profiles_display_name_len rejects a blank name');
 select throws_ok(format($$ update public.profiles set display_name = %L where id = '00000000-0000-4000-8000-000000000601' $$, repeat('n', 81)),
   '23514', null, 'profiles_display_name_len rejects 81 characters');
+
+-- A-33 (step 17r): an active row never carries revoked_by (role_assignments_revoked_pair: revoked_by null or revoked_at set).
+-- X2 is a second actor with an auth user only. 602 has no role at B yet; a003 (601 @ A) is still active here.
+insert into auth.users (id, instance_id, aud, role, email, phone) values
+  ('00000000-0000-4000-8000-000000000605', '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'u-605@users.wellnesspass.invalid', '919000000605');
+select throws_ok($$ insert into public.role_assignments (user_id, role, center_id, revoked_by) values
+  ('00000000-0000-4000-8000-000000000602', 'staff', '00000000-0000-4000-8000-0000000c0602', '00000000-0000-4000-8000-000000000605') $$,
+  '23514', 'new row for relation "role_assignments" violates check constraint "role_assignments_revoked_pair"',
+  'insert an active row with revoked_by set and revoked_at null → 23514 role_assignments_revoked_pair');
+select throws_ok($$ update public.role_assignments set revoked_by = '00000000-0000-4000-8000-000000000605'
+  where id = '00000000-0000-4000-8000-00000000a003' $$,
+  '23514', 'new row for relation "role_assignments" violates check constraint "role_assignments_revoked_pair"',
+  'update an active row set revoked_by = <uid>, revoked_at stays null → 23514 role_assignments_revoked_pair');
+select lives_ok($$ update public.role_assignments set revoked_at = now(), revoked_by = '00000000-0000-4000-8000-000000000605'
+  where id = '00000000-0000-4000-8000-00000000a003' $$, 'revocation setting both revoked_at and revoked_by → lives (guard)');
+select lives_ok($$ delete from auth.users where id = '00000000-0000-4000-8000-000000000605' $$, 'deleting the revoking actor X2 succeeds (guard)');
+select ok((select revoked_by is null and revoked_at is not null
+  from public.role_assignments where id = '00000000-0000-4000-8000-00000000a003'),
+  'deleting the revoking actor still nulls revoked_by on a revoked row (guard)');
 
 select * from finish();
 rollback;
