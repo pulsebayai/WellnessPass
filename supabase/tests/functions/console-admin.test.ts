@@ -3,10 +3,15 @@
 // nightly. 0 pin-login calls: sessions come from test-utils/session.ts (magic-link hash + verifyOtp; 6 token
 // verifications, 7 with the local-only 429 case). Data: throwaway personas and e2e-tmp-<runId>-<n> centers from
 // test-utils/personas.ts; the last test deactivates this run's centers and deletes this run's users.
+// Step 21 (part 2, below the transport guards): account.create_or_attach, role.remove, account.reset_pin (AC-6..11,
+// 16, 17, 33); 0 pin-login calls, +2 token verifications (removed staff, reset target). Accounts created through
+// the API use fresh +91 90000 5xxxx phones and are deleted by the cleanup test.
 // Env: SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY.
 import { assert, assertEquals, assertMatch } from 'jsr:@std/assert@1';
+import bcrypt from 'npm:bcryptjs@3.0.3';
+import { BCRYPT_COST, suggestPin } from '../../functions/_shared/pin.ts';
 import { Personas, type Persona, type TmpCenter } from './test-utils/personas.ts';
-import { sessionFor, type TestSession, userClient } from './test-utils/session.ts';
+import { sessionFor, syntheticEmail, type TestSession, userClient } from './test-utils/session.ts';
 
 const URL_ = Deno.env.get('SUPABASE_URL') ?? '';
 const ANON = Deno.env.get('SUPABASE_ANON_KEY') ?? '';
@@ -445,6 +450,614 @@ Deno.test('/rest/v1/rpc/my_center_ids → 404 (schema private is not exposed by 
   });
   const text = await res.text();
   assertEquals(res.status, 404, text.slice(0, 200));
+});
+
+// ===============================================================================================================
+// Part 2 (step 21): account.create_or_attach, role.remove, account.reset_pin
+// Spec API → console-admin (create_or_attach sequence + compensation), Error codes; M3 function rows; AC-6..11,
+// AC-16, AC-17, AC-33. Every request of this part goes through post(), which records the response text and the
+// idempotency key, so the AC-33 checks below cover all of them.
+
+/** Valid temporary PINs used in this part (each must never appear in a response, table row or log). */
+const secretPins = new Set<string>();
+/** Response texts and idempotency keys of every part-2 request. */
+const part2Texts: string[] = [];
+const part2Keys: string[] = [];
+/** Phones handed to console-admin for new accounts (all fresh +91 90000 5xxxx; their GoTrue users are deleted). */
+const apiPhones: string[] = [];
+
+function newPin(): string {
+  const pin = suggestPin();
+  secretPins.add(pin);
+  return pin;
+}
+
+async function post(token: string, body: Record<string, unknown>): Promise<Res> {
+  if (typeof body.idempotencyKey === 'string') part2Keys.push(body.idempotencyKey);
+  const r = await call(token, body);
+  part2Texts.push(r.text);
+  return r;
+}
+
+/** Ids of GoTrue users whose phone is `e164` (GoTrue stores it without the leading +). */
+async function authIdsByPhone(e164: string): Promise<string[]> {
+  const want = e164.replace(/^\+/, '');
+  const ids: string[] = [];
+  for (let page = 1; ; page++) {
+    const { data, error } = await admin.auth.admin.listUsers({ page, perPage: 1000 });
+    if (error) throw new Error(`listUsers: ${error.message}`);
+    for (const u of data.users) if ((u.phone ?? '').replace(/^\+/, '') === want) ids.push(u.id);
+    if (data.users.length < 1000) return ids;
+  }
+}
+
+/** A +91 90000 5xxxx phone with no profile and no GoTrue user yet (recorded for cleanup). */
+async function freshPhone(): Promise<string> {
+  for (let i = 0; i < 20; i++) {
+    const phone = `+91900005${String(Math.floor(Math.random() * 10000)).padStart(4, '0')}`;
+    if (apiPhones.includes(phone)) continue;
+    const p = await admin.from('profiles').select('id', { count: 'exact', head: true }).eq('phone_e164', phone);
+    if (p.error) throw new Error(`freshPhone: ${p.error.message}`);
+    if ((p.count ?? 0) === 0 && (await authIdsByPhone(phone)).length === 0) {
+      apiPhones.push(phone);
+      return phone;
+    }
+  }
+  throw new Error('freshPhone: no free +91 90000 5xxxx test number after 20 draws');
+}
+
+function attachBody(p: { centerId: string; role: string; displayName: string; phone: string; tempPin: string }) {
+  return { action: 'account.create_or_attach', idempotencyKey: crypto.randomUUID(), ...p };
+}
+
+async function auditFor(key: string) {
+  const { data, error } = await admin.from('audit_events')
+    .select('actor_id, actor_role, action, object_type, object_id, center_id, reason, before, after, request_id')
+    .eq('request_id', key);
+  if (error) throw new Error(`audit read: ${error.message}`);
+  return data;
+}
+
+async function pinRow(userId: string) {
+  const { data, error } = await admin.from('auth_pins')
+    .select('pin_hash, must_change_pin, failed_attempts, locked_until').eq('user_id', userId).single();
+  if (error) throw new Error(`auth_pins read: ${error.message}`);
+  return data as { pin_hash: string; must_change_pin: boolean; failed_attempts: number; locked_until: string | null };
+}
+
+async function activeRoles(userId: string): Promise<{ id: string; role: string; center_id: string | null }[]> {
+  const { data, error } = await admin.from('role_assignments').select('id, role, center_id')
+    .eq('user_id', userId).is('revoked_at', null);
+  if (error) throw new Error(`role_assignments read: ${error.message}`);
+  return data as { id: string; role: string; center_id: string | null }[];
+}
+
+async function profileCountByPhone(phone: string): Promise<number> {
+  const { count: n, error } = await admin.from('profiles').select('id', { count: 'exact', head: true }).eq('phone_e164', phone);
+  if (error) throw new Error(`profiles count: ${error.message}`);
+  return n ?? -1;
+}
+
+/** Serialised row/body must hold no temporary PIN, phone (national digits), display name or bcrypt hash. */
+function assertNoPersonalData(text: string, s: { pin?: string; phone?: string; name?: string }, label: string) {
+  if (s.pin) assert(!text.includes(s.pin), `${label}: holds the temporary PIN`);
+  if (s.phone) assert(!text.includes(s.phone.slice(3)), `${label}: holds the phone`);
+  if (s.name) assert(!text.includes(s.name), `${label}: holds the display name`);
+  assert(!/\$2[aby]\$/.test(text), `${label}: holds a bcrypt hash`);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// AC-6 / AC-7 / AC-12: account.create_or_attach happy paths
+
+Deno.test('AC-6: center admin adds staff with a new phone → 200; GoTrue user, bcrypt hash at BCRYPT_COST, must_change_pin, staff row, 1 account.created row without PIN / phone / name', async () => {
+  const c = await ctx();
+  const phone = await freshPhone();
+  const displayName = personas.nextCenterIds().name;
+  const tempPin = newPin();
+  const body = attachBody({ centerId: c.x.id, role: 'staff', displayName, phone, tempPin });
+  const r = await post(c.ca.s.accessToken, body);
+  assertEquals(r.status, 200, r.text.slice(0, 200));
+  assertMatch(String(r.body?.userId), UUID_RE);
+  assertMatch(String(r.body?.assignmentId), UUID_RE);
+  const userId = r.body.userId as string;
+  const assignmentId = r.body.assignmentId as string;
+  personas.track(userId);
+  assertEquals(r.body, { ok: true, userId, assignmentId, existingAccount: false });
+
+  // GoTrue: the 01 sequence (phone confirmed, synthetic .invalid email confirmed), exactly one user for the phone
+  const u = await admin.auth.admin.getUserById(userId);
+  assertEquals(u.error, null);
+  assertEquals((u.data.user?.phone ?? '').replace(/^\+/, ''), phone.slice(1), 'GoTrue phone');
+  assertEquals(u.data.user?.email, syntheticEmail(userId), 'synthetic email');
+  assert(u.data.user?.phone_confirmed_at, 'phone confirmed');
+  assert(u.data.user?.email_confirmed_at, 'email confirmed');
+  assertEquals(await authIdsByPhone(phone), [userId], 'exactly one GoTrue user for the phone');
+
+  const prof = await admin.from('profiles').select('display_name, phone_e164').eq('id', userId).single();
+  assertEquals(prof.data, { display_name: displayName, phone_e164: phone });
+
+  const pins = await pinRow(userId);
+  assert(bcrypt.compareSync(tempPin, pins.pin_hash), 'stored hash verifies the temporary PIN');
+  assertEquals(bcrypt.getRounds(pins.pin_hash), BCRYPT_COST, 'bcrypt cost = BCRYPT_COST (D-26)');
+  assertEquals([pins.must_change_pin, pins.failed_attempts, pins.locked_until], [true, 0, null]);
+
+  const ra = await admin.from('role_assignments').select('id, user_id, role, center_id, created_by, revoked_at').eq('user_id', userId);
+  assertEquals(ra.data, [{ id: assignmentId, user_id: userId, role: 'staff', center_id: c.x.id, created_by: c.ca.id, revoked_at: null }]);
+
+  const audit = await auditFor(body.idempotencyKey);
+  assertEquals(audit, [{
+    actor_id: c.ca.id, actor_role: 'center_admin', action: 'account.created', object_type: 'account', object_id: userId,
+    center_id: c.x.id, reason: null, before: null,
+    after: { user_id: userId, role: 'staff', center_id: c.x.id, must_change_pin: true }, request_id: body.idempotencyKey,
+  }]);
+  assertNoPersonalData(JSON.stringify(audit), { pin: tempPin, phone, name: displayName }, 'audit row');
+
+  const idem = await admin.from('idempotency_keys').select('action, request_hash, response')
+    .eq('actor_id', c.ca.id).eq('key', body.idempotencyKey);
+  assertEquals(idem.error, null);
+  assertEquals(idem.data?.length, 1, '1 idempotency row');
+  assertEquals(idem.data![0].request_hash, await requestHash(body), 'A-5 hash (tempPin excluded)');
+  assertEquals(idem.data![0].response, r.body, 'stored response = returned body');
+  assertNoPersonalData(JSON.stringify(idem.data![0].response), { pin: tempPin }, 'stored response');
+});
+
+Deno.test('AC-8 / AC-12: platform admin adds a center_admin (new phone); replay → identical body; same key with another tempPin → stored response (tempPin not hashed); same key, other name → 409 idempotency_conflict; 1 GoTrue user, 1 audit row', async () => {
+  const c = await ctx();
+  const phone = await freshPhone();
+  const displayName = personas.nextCenterIds().name;
+  const body = attachBody({ centerId: c.x.id, role: 'center_admin', displayName, phone, tempPin: newPin() });
+  const first = await post(c.pa.s.accessToken, body);
+  assertEquals(first.status, 200, first.text.slice(0, 200));
+  const userId = first.body.userId as string;
+  personas.track(userId);
+  assertEquals(first.body, { ok: true, userId, assignmentId: first.body.assignmentId, existingAccount: false });
+  assertEquals((await activeRoles(userId)).map((x) => [x.role, x.center_id]), [['center_admin', c.x.id]]);
+
+  const again = await post(c.pa.s.accessToken, body);
+  assertEquals([again.status, again.body], [200, first.body], 'replay → stored response');
+  const otherPin = await post(c.pa.s.accessToken, { ...body, tempPin: newPin() });
+  assertEquals([otherPin.status, otherPin.body], [200, first.body], 'A-5: tempPin is not part of the hash');
+  const otherName = await post(c.pa.s.accessToken, { ...body, displayName: personas.nextCenterIds().name });
+  assertEquals(otherName.status, 409, otherName.text.slice(0, 200));
+  assertEquals(otherName.body, { ok: false, code: 'idempotency_conflict' });
+
+  assertEquals(await authIdsByPhone(phone), [userId], 'replays create no second GoTrue user');
+  const audit = await auditFor(body.idempotencyKey);
+  assertEquals(audit.length, 1, '1 audit row for the key');
+  assertEquals([audit[0].actor_id, audit[0].actor_role, audit[0].action], [c.pa.id, 'platform_admin', 'account.created']);
+  const pins = await pinRow(userId);
+  assert(bcrypt.compareSync(body.tempPin, pins.pin_hash), 'the first request\'s temporary PIN is the stored one');
+});
+
+Deno.test('AC-7: existing phone → attach; PIN, name and must_change_pin unchanged (old PIN still verifies), existingAccount:true, 1 role.assigned row, no new GoTrue user', async () => {
+  const c = await ctx();
+  const OLD_PIN = newPin();
+  const u = await personas.user({ pinHash: bcrypt.hashSync(OLD_PIN, BCRYPT_COST) });
+  const before = await pinRow(u.id);
+  const tempPin = newPin();
+  const body = attachBody({ centerId: c.x.id, role: 'staff', displayName: personas.nextCenterIds().name, phone: u.phone, tempPin });
+  const r = await post(c.ca.s.accessToken, body);
+  assertEquals(r.status, 200, r.text.slice(0, 200));
+  assertMatch(String(r.body?.assignmentId), UUID_RE);
+  assertEquals(r.body, { ok: true, userId: u.id, assignmentId: r.body.assignmentId, existingAccount: true });
+
+  const after = await pinRow(u.id);
+  assertEquals(after, before, 'auth_pins unchanged (hash, must_change_pin, counters)');
+  assert(bcrypt.compareSync(OLD_PIN, after.pin_hash), 'old PIN still verifies');
+  assert(!bcrypt.compareSync(tempPin, after.pin_hash), 'temporary PIN ignored');
+  const prof = await admin.from('profiles').select('display_name').eq('id', u.id).single();
+  assertEquals(prof.data, { display_name: u.displayName }, 'name unchanged');
+  assertEquals(await authIdsByPhone(u.phone), [u.id], 'no new GoTrue user');
+  assertEquals((await activeRoles(u.id)).map((x) => [x.id, x.role, x.center_id]), [[r.body.assignmentId, 'staff', c.x.id]]);
+
+  const audit = await auditFor(body.idempotencyKey);
+  assertEquals(audit, [{
+    actor_id: c.ca.id, actor_role: 'center_admin', action: 'role.assigned', object_type: 'role_assignment',
+    object_id: r.body.assignmentId, center_id: c.x.id, reason: null, before: null,
+    after: { user_id: u.id, role: 'staff', center_id: c.x.id, existing_account: true }, request_id: body.idempotencyKey,
+  }]);
+  assertNoPersonalData(JSON.stringify(audit), { pin: tempPin, phone: u.phone, name: u.displayName }, 'audit row');
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// create_or_attach refusals: nothing written, no GoTrue user
+
+Deno.test('weak_pin: tempPin 123456 / 111111 → 400 for a new phone and for an existing phone; no GoTrue user, no role, nothing written', async () => {
+  const c = await ctx();
+  for (const weak of ['123456', '111111']) {
+    const phone = await freshPhone();
+    const body = attachBody({ centerId: c.x.id, role: 'staff', displayName: personas.nextCenterIds().name, phone, tempPin: weak });
+    const r = await post(c.ca.s.accessToken, body);
+    assertEquals(r.status, 400, `new phone ${weak}: status (body ${r.text.slice(0, 200)})`);
+    assertEquals(r.body, { ok: false, code: 'weak_pin' }, `new phone ${weak}`);
+    assertEquals(await authIdsByPhone(phone), [], `new phone ${weak}: no GoTrue user`);
+    assertEquals(await profileCountByPhone(phone), 0, `new phone ${weak}: no profile`);
+    assertEquals(await count('audit_events', { request_id: body.idempotencyKey }), 0, `new phone ${weak}: no audit row`);
+    assertEquals(await count('idempotency_keys', { actor_id: c.ca.id, key: body.idempotencyKey }), 0, `new phone ${weak}: no idempotency row`);
+
+    // existing phone: same answer, so the response is no oracle for whether the phone has an account
+    const ex = attachBody({ centerId: c.x.id, role: 'staff', displayName: personas.nextCenterIds().name, phone: c.m.phone, tempPin: weak });
+    const r2 = await post(c.ca.s.accessToken, ex);
+    assertEquals(r2.status, 400, `existing phone ${weak}: status (body ${r2.text.slice(0, 200)})`);
+    assertEquals(r2.body, { ok: false, code: 'weak_pin' }, `existing phone ${weak}`);
+    assertEquals(await activeRoles(c.m.id), [], `existing phone ${weak}: member got no role`);
+    assertEquals(await count('audit_events', { request_id: ex.idempotencyKey }), 0, `existing phone ${weak}: no audit row`);
+  }
+});
+
+Deno.test('invalid_role (unknown string, platform_admin), invalid_phone, non-uuid centerId → 400 before any account is created; nothing written', async () => {
+  const c = await ctx();
+  const cases: [string, string, Record<string, unknown>, string][] = [
+    ['role "owner" (unknown string, rejected before the RPC)', c.pa.s.accessToken, { role: 'owner' }, 'invalid_role'],
+    ['role "platform_admin" (never assigned)', c.pa.s.accessToken, { role: 'platform_admin' }, 'invalid_role'],
+    ['center admin, role "owner"', c.ca.s.accessToken, { role: 'owner' }, 'invalid_role'],
+    ['phone "12345"', c.ca.s.accessToken, { phone: '12345' }, 'invalid_phone'],
+    ['centerId not a uuid', c.ca.s.accessToken, { centerId: 'not-a-uuid' }, 'invalid_request'],
+  ];
+  for (const [label, token, override, code] of cases) {
+    const phone = await freshPhone();
+    const body = { ...attachBody({ centerId: c.x.id, role: 'staff', displayName: personas.nextCenterIds().name, phone, tempPin: newPin() }), ...override };
+    const r = await post(token, body);
+    assertEquals(r.status, 400, `${label}: status (body ${r.text.slice(0, 200)})`);
+    assertEquals(r.body, { ok: false, code }, label);
+    assertEquals(await authIdsByPhone(phone), [], `${label}: no GoTrue user`);
+    assertEquals(await profileCountByPhone(phone), 0, `${label}: no profile`);
+    assertEquals(await count('audit_events', { request_id: body.idempotencyKey }), 0, `${label}: no audit row`);
+  }
+});
+
+Deno.test('AC-8 / AC-4(d): forbidden, pin_change_required, center_inactive, not_found → no GoTrue user (count by phone), nothing written; platform admin → staff at another active center ok', async () => {
+  const c = await ctx();
+  const y = await personas.center(true);
+  const cases: [string, string, string, string, number, string][] = [
+    ['center admin → center_admin at own center', c.ca.s.accessToken, c.x.id, 'center_admin', 403, 'forbidden'],
+    ['center admin → staff at another center', c.ca.s.accessToken, y.id, 'staff', 403, 'forbidden'],
+    ['staff → staff', c.st.s.accessToken, c.x.id, 'staff', 403, 'forbidden'],
+    ['member → staff', c.m.s.accessToken, c.x.id, 'staff', 403, 'forbidden'],
+    ['pending-PIN center admin → staff', c.t.s.accessToken, c.x.id, 'staff', 403, 'pin_change_required'],
+    ['platform admin → staff at an inactive center', c.pa.s.accessToken, c.off.id, 'staff', 409, 'center_inactive'],
+    ['platform admin → staff at an unknown center', c.pa.s.accessToken, crypto.randomUUID(), 'staff', 404, 'not_found'],
+  ];
+  for (const [label, token, centerId, role, status, code] of cases) {
+    const phone = await freshPhone();
+    const body = attachBody({ centerId, role, displayName: personas.nextCenterIds().name, phone, tempPin: newPin() });
+    const r = await post(token, body);
+    assertEquals(r.status, status, `${label}: status (body ${r.text.slice(0, 200)})`);
+    assertEquals(r.body, { ok: false, code }, label);
+    assertEquals(await authIdsByPhone(phone), [], `${label}: no GoTrue user`);
+    assertEquals(await profileCountByPhone(phone), 0, `${label}: no profile`);
+    assertEquals(await count('audit_events', { request_id: body.idempotencyKey }), 0, `${label}: no audit row`);
+  }
+
+  const phone = await freshPhone();
+  const ok = await post(c.pa.s.accessToken, attachBody({ centerId: y.id, role: 'staff', displayName: personas.nextCenterIds().name, phone, tempPin: newPin() }));
+  assertEquals(ok.status, 200, ok.text.slice(0, 200));
+  personas.track(ok.body.userId);
+  assertEquals((await activeRoles(ok.body.userId)).map((x) => [x.role, x.center_id]), [['staff', y.id]]);
+});
+
+Deno.test('AC-9: second role at the same center → 409 already_assigned + currentRole, nothing written', async () => {
+  const c = await ctx();
+  const body = attachBody({ centerId: c.x.id, role: 'center_admin', displayName: personas.nextCenterIds().name, phone: c.st.phone, tempPin: newPin() });
+  const r = await post(c.pa.s.accessToken, body);
+  assertEquals(r.status, 409, r.text.slice(0, 200));
+  assertEquals(r.body, { ok: false, code: 'already_assigned', currentRole: 'staff' });
+  assertEquals((await activeRoles(c.st.id)).map((x) => [x.role, x.center_id]), [['staff', c.x.id]], 'still only staff at X');
+  assertEquals(await authIdsByPhone(c.st.phone), [c.st.id], 'no new GoTrue user');
+  assertEquals(await count('audit_events', { request_id: body.idempotencyKey }), 0, 'no audit row');
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// GoTrue compensation and orphans (spec API → console-admin "Compensation")
+
+Deno.test('compensation: SQL not-ok after GoTrue create → the GoTrue user is deleted (new phone + invalid_name)', async () => {
+  const c = await ctx();
+  for (const [label, displayName] of [['1-char name', 'x'], ['81-char name', 'n'.repeat(81)], ['blank name', '   ']] as const) {
+    const phone = await freshPhone();
+    const body = attachBody({ centerId: c.x.id, role: 'staff', displayName, phone, tempPin: newPin() });
+    const r = await post(c.ca.s.accessToken, body);
+    assertEquals(r.status, 400, `${label}: status (body ${r.text.slice(0, 200)})`);
+    assertEquals(r.body, { ok: false, code: 'invalid_name' }, label);
+    assertEquals(await authIdsByPhone(phone), [], `${label}: GoTrue user created for this request is deleted`);
+    assertEquals(await profileCountByPhone(phone), 0, `${label}: no profile`);
+    assertEquals(await count('audit_events', { request_id: body.idempotencyKey }), 0, `${label}: no audit row`);
+  }
+});
+
+Deno.test('compensation: SQL answers existingAccount:true or already_assigned for a phone GoTrue did not know → no GoTrue user is left for it; the existing account is untouched', async () => {
+  const c = await ctx();
+  // A profile whose phone differs from its GoTrue user's phone: GoTrue has no user with the profile phone, so a
+  // GoTrue-first implementation creates one, and SQL then attaches to the existing profile instead.
+  const u1 = await personas.user();
+  const pb = await freshPhone();
+  const up1 = await admin.from('profiles').update({ phone_e164: pb }).eq('id', u1.id);
+  assertEquals(up1.error, null);
+  const b1 = attachBody({ centerId: c.x.id, role: 'staff', displayName: personas.nextCenterIds().name, phone: pb, tempPin: newPin() });
+  const r1 = await post(c.ca.s.accessToken, b1);
+  assertEquals(r1.status, 200, r1.text.slice(0, 200));
+  assertEquals(r1.body, { ok: true, userId: u1.id, assignmentId: r1.body.assignmentId, existingAccount: true });
+  assertEquals(await authIdsByPhone(pb), [], 'existingAccount: no GoTrue user left for the profile phone');
+  assertEquals((await admin.auth.admin.getUserById(u1.id)).error, null, 'the existing GoTrue user is kept');
+
+  const u2 = await personas.user({ role: 'staff', centerId: c.x.id });
+  const pc = await freshPhone();
+  const up2 = await admin.from('profiles').update({ phone_e164: pc }).eq('id', u2.id);
+  assertEquals(up2.error, null);
+  const b2 = attachBody({ centerId: c.x.id, role: 'center_admin', displayName: personas.nextCenterIds().name, phone: pc, tempPin: newPin() });
+  const r2 = await post(c.pa.s.accessToken, b2);
+  assertEquals(r2.status, 409, r2.text.slice(0, 200));
+  assertEquals(r2.body, { ok: false, code: 'already_assigned', currentRole: 'staff' });
+  assertEquals(await authIdsByPhone(pc), [], 'already_assigned: no GoTrue user left for the profile phone');
+  assertEquals((await admin.auth.admin.getUserById(u2.id)).error, null, 'the existing GoTrue user is kept');
+  assertEquals(await count('audit_events', { request_id: b2.idempotencyKey }), 0, 'no audit row');
+});
+
+Deno.test('orphan GoTrue user with the phone but no profile → 409 account_conflict; the orphan is kept (not ours to delete), nothing written', async () => {
+  const c = await ctx();
+  const po = await freshPhone();
+  const orphan = await admin.auth.admin.createUser({ phone: po, phone_confirm: true });
+  assertEquals(orphan.error, null);
+  const orphanId = orphan.data.user!.id;
+  personas.track(orphanId);
+  const body = attachBody({ centerId: c.x.id, role: 'staff', displayName: personas.nextCenterIds().name, phone: po, tempPin: newPin() });
+  const r = await post(c.ca.s.accessToken, body);
+  assertEquals(r.status, 409, r.text.slice(0, 200));
+  assertEquals(r.body, { ok: false, code: 'account_conflict' });
+  assertEquals(await authIdsByPhone(po), [orphanId], 'orphan kept, no second user');
+  assertEquals(await profileCountByPhone(po), 0, 'no profile');
+  assertEquals(await activeRoles(orphanId), [], 'no role');
+  assertEquals(await count('audit_events', { request_id: body.idempotencyKey }), 0, 'no audit row');
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// AC-10 / AC-11: role.remove
+
+Deno.test('AC-10 / AC-11: role.remove → row kept with revoked_at/revoked_by, 1 role.removed row; the removed user\'s same access token reads no active role, no my_role_assignments row and not the center', async () => {
+  const c = await ctx();
+  const r = await personas.user({ role: 'staff', centerId: c.x.id });
+  const s = await sessionFor(r.id, admin);
+  const [asg] = await activeRoles(r.id);
+  const uc = userClient(s);
+  const activeAtX = () => uc.from('role_assignments').select('id').eq('center_id', c.x.id).is('revoked_at', null);
+  assertEquals((await activeAtX()).data, [{ id: asg.id }], 'sanity: reads own active role before');
+  assertEquals((await uc.from('my_role_assignments').select('id')).data?.length, 1, 'sanity: 1 my_role_assignments row');
+  assertEquals((await uc.from('centers').select('id').eq('id', c.x.id)).data, [{ id: c.x.id }], 'sanity: reads X');
+
+  const send = (reason: string, assignmentId = asg.id) =>
+    post(c.ca.s.accessToken, { action: 'role.remove', idempotencyKey: crypto.randomUUID(), assignmentId, reason });
+  for (const [label, reason] of [['2 chars', 'ab'], ['blank', '    '], ['201 chars', 'r'.repeat(201)]] as const) {
+    const bad = await send(reason);
+    assertEquals(bad.status, 400, `reason ${label}: status (body ${bad.text.slice(0, 200)})`);
+    assertEquals(bad.body, { ok: false, code: 'reason_required' }, `reason ${label}`);
+  }
+  assertEquals((await activeRoles(r.id)).length, 1, 'still active after reason_required');
+
+  const key = crypto.randomUUID();
+  const ok = await post(c.ca.s.accessToken, { action: 'role.remove', idempotencyKey: key, assignmentId: asg.id, reason: REASON });
+  assertEquals(ok.status, 200, ok.text.slice(0, 200));
+  assertEquals(ok.body, { ok: true, assignmentId: asg.id });
+  const row = await admin.from('role_assignments').select('revoked_at, revoked_by').eq('id', asg.id).single();
+  assert(row.data?.revoked_at, 'revoked_at set, row kept');
+  assertEquals(row.data?.revoked_by, c.ca.id);
+  assertEquals(await auditFor(key), [{
+    actor_id: c.ca.id, actor_role: 'center_admin', action: 'role.removed', object_type: 'role_assignment',
+    object_id: asg.id, center_id: c.x.id, reason: REASON,
+    before: { user_id: r.id, role: 'staff', center_id: c.x.id, revoked: false }, after: { revoked: true }, request_id: key,
+  }]);
+
+  // AC-11: same access token, next PostgREST reads
+  const a = await activeAtX();
+  assertEquals([a.error, a.data], [null, []], 'no active role at X');
+  const m = await uc.from('my_role_assignments').select('id');
+  assertEquals([m.error, m.data], [null, []], 'no my_role_assignments row');
+  const x = await uc.from('centers').select('id').eq('id', c.x.id);
+  assertEquals([x.error, x.data], [null, []], 'center X no longer readable');
+
+  const again = await send(REASON);
+  assertEquals(again.status, 409, again.text.slice(0, 200));
+  assertEquals(again.body, { ok: false, code: 'already_removed' });
+  const nf = await send(REASON, crypto.randomUUID());
+  assertEquals(nf.status, 404, nf.text.slice(0, 200));
+  assertEquals(nf.body, { ok: false, code: 'not_found' });
+  assertEquals(await count('audit_events', { object_id: asg.id }), 1, 'exactly 1 role.removed row for the assignment');
+});
+
+Deno.test('AC-10: remove matrix — own assignment → cannot_remove_self (center admin, platform admin); center admin removing a center_admin or acting as staff → forbidden; non-uuid id → invalid_request; platform admin removes a center_admin → ok', async () => {
+  const c = await ctx();
+  const [caOwn] = (await activeRoles(c.ca.id)).filter((x) => x.center_id === c.x.id);
+  const [paOwn] = (await activeRoles(c.pa.id)).filter((x) => x.role === 'platform_admin');
+  const ca2 = await personas.user({ role: 'center_admin', centerId: c.x.id });
+  const [ca2Row] = await activeRoles(ca2.id);
+  const rm = (token: string, assignmentId: string) =>
+    post(token, { action: 'role.remove', idempotencyKey: crypto.randomUUID(), assignmentId, reason: REASON });
+  const cases: [string, Res, number, string][] = [
+    ['center admin, own assignment', await rm(c.ca.s.accessToken, caOwn.id), 403, 'cannot_remove_self'],
+    ['platform admin, own platform_admin row', await rm(c.pa.s.accessToken, paOwn.id), 403, 'cannot_remove_self'],
+    ['center admin removes a center_admin', await rm(c.ca.s.accessToken, ca2Row.id), 403, 'forbidden'],
+    ['staff removes a center_admin', await rm(c.st.s.accessToken, ca2Row.id), 403, 'forbidden'],
+    ['assignmentId not a uuid', await rm(c.ca.s.accessToken, 'not-a-uuid'), 400, 'invalid_request'],
+  ];
+  for (const [label, r, status, code] of cases) {
+    assertEquals(r.status, status, `${label}: status (body ${r.text.slice(0, 200)})`);
+    assertEquals(r.body, { ok: false, code }, label);
+  }
+  assertEquals((await activeRoles(c.ca.id)).some((x) => x.id === caOwn.id), true, 'CA role kept');
+  assertEquals((await activeRoles(c.pa.id)).some((x) => x.id === paOwn.id), true, 'PA role kept');
+  assertEquals((await activeRoles(ca2.id)).length, 1, 'ca2 role kept after refusals');
+
+  const ok = await rm(c.pa.s.accessToken, ca2Row.id);
+  assertEquals(ok.status, 200, ok.text.slice(0, 200));
+  assertEquals(ok.body, { ok: true, assignmentId: ca2Row.id });
+  assertEquals(await activeRoles(ca2.id), [], 'platform admin removed the center_admin');
+});
+
+Deno.test({
+  name: 'D-25: platform admin attaches a center role to own account (existing phone, PIN unchanged); that role is then cannot_remove_self for them (local stack only: never touches the fixture platform admin)',
+  ignore: !LOCAL,
+  fn: async () => {
+    const c = await ctx();
+    const before = await pinRow(c.pa.id);
+    const body = attachBody({ centerId: c.x.id, role: 'staff', displayName: personas.nextCenterIds().name, phone: c.pa.phone, tempPin: newPin() });
+    const r = await post(c.pa.s.accessToken, body);
+    let assignmentId: string | null = null;
+    try {
+      assertEquals(r.status, 200, r.text.slice(0, 200));
+      assignmentId = r.body.assignmentId as string;
+      assertEquals(r.body, { ok: true, userId: c.pa.id, assignmentId, existingAccount: true });
+      assertEquals(await pinRow(c.pa.id), before, 'PA auth_pins unchanged');
+      const a = await auditFor(body.idempotencyKey);
+      assertEquals(a.map((x) => [x.actor_id, x.actor_role, x.action]), [[c.pa.id, 'platform_admin', 'role.assigned']]);
+      const self = await post(c.pa.s.accessToken, { action: 'role.remove', idempotencyKey: crypto.randomUUID(), assignmentId, reason: REASON });
+      assertEquals(self.status, 403, self.text.slice(0, 200));
+      assertEquals(self.body, { ok: false, code: 'cannot_remove_self' });
+    } finally {
+      // keep the platform admin's roles as they were for the rest of the file
+      const id = assignmentId ?? (await activeRoles(c.pa.id)).find((x) => x.center_id === c.x.id)?.id;
+      if (id) await admin.from('role_assignments').update({ revoked_at: new Date().toISOString() }).eq('id', id);
+    }
+  },
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// AC-16 / AC-17: account.reset_pin
+
+type ResetRun = { target: Persona & { s: TestSession }; oldPin: string; tempPin: string; key: string; r: Res };
+let resetP: Promise<ResetRun> | null = null;
+/** One reset by the center admin of a locked staff member at X who holds a live session (shared by two tests). */
+function resetOnce(): Promise<ResetRun> {
+  resetP ??= (async () => {
+    const c = await ctx();
+    const oldPin = newPin();
+    const t = await personas.user({ role: 'staff', centerId: c.x.id, pinHash: bcrypt.hashSync(oldPin, BCRYPT_COST) });
+    const s = await sessionFor(t.id, admin);
+    const lock = await admin.from('auth_pins')
+      .update({ failed_attempts: 5, locked_until: new Date(Date.now() + 10 * 60_000).toISOString() }).eq('user_id', t.id);
+    if (lock.error) throw new Error(`lock target: ${lock.error.message}`);
+    const tempPin = newPin();
+    const key = crypto.randomUUID();
+    const r = await post(c.ca.s.accessToken, {
+      action: 'account.reset_pin', idempotencyKey: key, centerId: c.x.id, userId: t.id, tempPin, reason: REASON,
+    });
+    return { target: { ...t, s }, oldPin, tempPin, key, r };
+  })();
+  return resetP;
+}
+
+Deno.test('AC-17: account.reset_pin → 200 {ok,userId}; new temporary hash at BCRYPT_COST, must_change_pin, lockout cleared, 1 account.pin_reset row; AC-16: the old access token reads nothing', async () => {
+  const c = await ctx();
+  const { target, oldPin, tempPin, key, r } = await resetOnce();
+  assertEquals(r.status, 200, r.text.slice(0, 200));
+  assertEquals(r.body, { ok: true, userId: target.id });
+  const pins = await pinRow(target.id);
+  assert(bcrypt.compareSync(tempPin, pins.pin_hash), 'new temporary PIN verifies');
+  assert(!bcrypt.compareSync(oldPin, pins.pin_hash), 'old PIN no longer verifies');
+  assertEquals(bcrypt.getRounds(pins.pin_hash), BCRYPT_COST, 'bcrypt cost = BCRYPT_COST');
+  assertEquals([pins.must_change_pin, pins.failed_attempts, pins.locked_until], [true, 0, null], 'pending + lockout cleared');
+  const audit = await auditFor(key);
+  assertEquals(audit, [{
+    actor_id: c.ca.id, actor_role: 'center_admin', action: 'account.pin_reset', object_type: 'account',
+    object_id: target.id, center_id: c.x.id, reason: REASON,
+    before: { must_change_pin: false, locked: true }, after: { must_change_pin: true, locked: false }, request_id: key,
+  }]);
+  assertNoPersonalData(JSON.stringify(audit), { pin: tempPin, phone: target.phone, name: target.displayName }, 'audit row');
+  const idem = await admin.from('idempotency_keys').select('request_hash').eq('actor_id', c.ca.id).eq('key', key);
+  assertEquals(idem.data?.[0]?.request_hash, await requestHash({
+    action: 'account.reset_pin', idempotencyKey: key, centerId: c.x.id, userId: target.id, tempPin, reason: REASON,
+  }), 'A-5 hash (tempPin excluded)');
+
+  const uc = userClient(target.s);
+  const prof = await uc.from('profiles').select('id');
+  assertEquals([prof.error, prof.data], [null, []], 'old token: own profile no longer readable');
+  const my = await uc.from('my_role_assignments').select('id');
+  assertEquals([my.error, my.data], [null, []], 'old token: no my_role_assignments row');
+});
+
+Deno.test('AC-17 [Uncertain, spec Risks; step-9 fallback rule]: after account.reset_pin the target\'s old refresh token no longer works', async () => {
+  const { target, r } = await resetOnce();
+  assertEquals(r.status, 200, r.text.slice(0, 200));
+  const res = await fetch(`${URL_}/auth/v1/token?grant_type=refresh_token`, {
+    method: 'POST',
+    headers: { apikey: ANON, 'content-type': 'application/json' },
+    body: JSON.stringify({ refresh_token: target.s.refreshToken }),
+  });
+  const text = await res.text();
+  assert(res.status >= 400 && res.status < 500, `old refresh token must be refused with 4xx (got ${res.status}: ${text.slice(0, 200)})`);
+  assert(!text.includes('access_token'), 'no new session issued');
+});
+
+Deno.test('AC-17 matrix: own PIN → forbidden; center admin → center_admin target → forbidden; target without a role at the center → not_found; reason_required; weak_pin; non-uuid userId → invalid_request; nothing changes; platform admin → center_admin target ok', async () => {
+  const c = await ctx();
+  const ca2 = await personas.user({ role: 'center_admin', centerId: c.x.id });
+  const stBefore = await pinRow(c.st.id);
+  const caBefore = await pinRow(c.ca.id);
+  const reset = (token: string, p: Record<string, unknown>) =>
+    post(token, { action: 'account.reset_pin', idempotencyKey: crypto.randomUUID(), centerId: c.x.id, tempPin: newPin(), reason: REASON, ...p });
+  const cases: [string, Res, number, string][] = [
+    ['center admin resets own PIN', await reset(c.ca.s.accessToken, { userId: c.ca.id }), 403, 'forbidden'],
+    ['center admin resets a center_admin', await reset(c.ca.s.accessToken, { userId: ca2.id }), 403, 'forbidden'],
+    ['staff resets staff', await reset(c.st.s.accessToken, { userId: c.st.id }), 403, 'forbidden'],
+    ['target without a role at X', await reset(c.ca.s.accessToken, { userId: c.m.id }), 404, 'not_found'],
+    ['reason 2 chars', await reset(c.ca.s.accessToken, { userId: c.st.id, reason: 'ab' }), 400, 'reason_required'],
+    ['reason missing', await reset(c.ca.s.accessToken, { userId: c.st.id, reason: undefined }), 400, 'reason_required'],
+    ['tempPin 123456', await reset(c.ca.s.accessToken, { userId: c.st.id, tempPin: '123456' }), 400, 'weak_pin'],
+    ['userId not a uuid', await reset(c.ca.s.accessToken, { userId: 'not-a-uuid' }), 400, 'invalid_request'],
+  ];
+  for (const [label, r, status, code] of cases) {
+    assertEquals(r.status, status, `${label}: status (body ${r.text.slice(0, 200)})`);
+    assertEquals(r.body, { ok: false, code }, label);
+  }
+  assertEquals(await pinRow(c.st.id), stBefore, 'staff auth_pins unchanged by refused resets');
+  assertEquals(await pinRow(c.ca.id), caBefore, 'center admin auth_pins unchanged');
+  assertEquals((await pinRow(ca2.id)).must_change_pin, false, 'ca2 not reset by the center admin');
+
+  const tempPin = newPin();
+  const ok = await reset(c.pa.s.accessToken, { userId: ca2.id, tempPin });
+  assertEquals(ok.status, 200, ok.text.slice(0, 200));
+  assertEquals(ok.body, { ok: true, userId: ca2.id });
+  const after = await pinRow(ca2.id);
+  assertEquals(after.must_change_pin, true);
+  assert(bcrypt.compareSync(tempPin, after.pin_hash), 'platform admin reset stored the temporary PIN');
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// AC-33: the temporary PIN is shown once and stored nowhere
+
+Deno.test('AC-33: no temporary PIN in any part-2 response body, idempotency_keys row or audit_events row', async () => {
+  assert(secretPins.size >= 10, `expected the part-2 tests to have sent temporary PINs (got ${secretPins.size})`);
+  assert(part2Texts.length >= 20, `expected part-2 responses (got ${part2Texts.length})`);
+  for (const [i, text] of part2Texts.entries()) {
+    for (const pin of secretPins) assert(!text.includes(pin), `response #${i} holds a temporary PIN`);
+  }
+  const idem = await admin.from('idempotency_keys').select('actor_id, key, action, response').in('key', part2Keys);
+  assertEquals(idem.error, null);
+  assert((idem.data?.length ?? 0) >= 10, `expected stored idempotency rows (got ${idem.data?.length})`);
+  const audit = await admin.from('audit_events')
+    .select('actor_id, actor_role, action, object_type, object_id, center_id, reason, before, after, request_id')
+    .in('request_id', part2Keys);
+  assertEquals(audit.error, null);
+  assert((audit.data?.length ?? 0) >= 5, `expected audit rows (got ${audit.data?.length})`);
+  for (const [label, rows] of [['idempotency_keys', idem.data], ['audit_events', audit.data]] as const) {
+    for (const row of rows ?? []) {
+      const text = JSON.stringify(row);
+      for (const pin of secretPins) assert(!text.includes(pin), `${label} row holds a temporary PIN`);
+      assert(!/\$2[aby]\$/.test(text), `${label} row holds a bcrypt hash`);
+    }
+  }
+});
+
+Deno.test({
+  name: 'AC-33: temporary PINs and phones never reach the local functions log (/tmp/functions.log, written by ci.yml; local stack only, fails if the file is missing)',
+  ignore: !LOCAL,
+  fn: async () => {
+    assert(secretPins.size >= 10, `expected temporary PINs from the part-2 tests (got ${secretPins.size})`);
+    const log = await Deno.readTextFile('/tmp/functions.log');
+    for (const pin of secretPins) assert(!log.includes(pin), 'functions log holds a temporary PIN');
+    for (const phone of apiPhones) assert(!log.includes(phone.slice(3)), 'functions log holds a phone number');
+  },
+});
+
+Deno.test('part 2 teardown: register every GoTrue user holding a phone this part sent (deleted by the cleanup test)', async () => {
+  for (const phone of apiPhones) for (const id of await authIdsByPhone(phone)) personas.track(id);
 });
 
 // ---------------------------------------------------------------------------------------------------------------

@@ -98,6 +98,11 @@ export class Personas {
     return u;
   }
 
+  /** Registers an auth user created outside this class (e.g. through console-admin) for deletion by cleanup(). */
+  track(userId: string): void {
+    if (!this.users.includes(userId)) this.users.push(userId);
+  }
+
   /** Deactivates this run's active centers, revokes a throwaway PA, deletes this run's users. Returns problems. */
   async cleanup(): Promise<string[]> {
     const problems: string[] = [];
