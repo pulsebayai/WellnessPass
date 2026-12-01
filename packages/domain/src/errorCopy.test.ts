@@ -4,6 +4,7 @@
 // invalid_request on sign_in keeps the 01 copy).
 import { describe, expect, it } from 'vitest';
 import { ERROR_CODES, errorCopy, type ErrorCode } from './errorCopy';
+import { RESERVED_SLUGS } from './slug';
 
 type Surface = 'sign_in' | 'set_pin' | 'center' | 'person' | 'console';
 const ALL: Surface[] = ['sign_in', 'set_pin', 'center', 'person', 'console'];
@@ -198,5 +199,58 @@ describe('errorCopy: no_change', () => {
   });
   it('no_change without direction throws', () => {
     expect(() => errorCopy('no_change', { surface: 'center', center: 'E2E Center' })).toThrow();
+  });
+});
+
+// 02 step 3b (architect A-8): invalid_slug reserved variant, derived from ctx.slug (sent exactly as submitted).
+describe('errorCopy: invalid_slug reserved variant (A-8)', () => {
+  const RESERVED = 'This identifier is reserved. Try another.';
+  const FORMAT = 'Use 3–40 lowercase letters, numbers or hyphens.';
+
+  it('invalid_slug with slug demo → reserved copy', () => {
+    expect(errorCopy('invalid_slug', { surface: 'center', slug: 'demo' })).toBe(RESERVED);
+  });
+
+  it.each(RESERVED_SLUGS)('invalid_slug with reserved slug %s → reserved copy', (slug) => {
+    expect(errorCopy('invalid_slug', { surface: 'center', slug })).toBe(RESERVED);
+  });
+
+  it('slug ab → format copy', () => {
+    expect(errorCopy('invalid_slug', { surface: 'center', slug: 'ab' })).toBe(FORMAT);
+  });
+
+  it('no slug → format copy, no throw', () => {
+    expect(() => errorCopy('invalid_slug', { surface: 'center' })).not.toThrow();
+    expect(errorCopy('invalid_slug', { surface: 'center' })).toBe(FORMAT);
+  });
+});
+
+// 02 step 3b (architect A-9): already_assigned edge cases.
+describe('errorCopy: already_assigned fallbacks (A-9)', () => {
+  it('without requestedRole → no suffix', () => {
+    expect(errorCopy('already_assigned', { surface: 'person', center: 'E2E Center', currentRole: 'staff' })).toBe(
+      'This person is already staff at E2E Center.',
+    );
+    expect(errorCopy('already_assigned', { surface: 'person', center: 'E2E Center', currentRole: 'center_admin' })).toBe(
+      'This person is already a center admin at E2E Center.',
+    );
+  });
+
+  it('missing currentRole (malformed server body) → generic copy, no throw', () => {
+    const call = () => errorCopy('already_assigned', { surface: 'person', center: 'E2E Center', requestedRole: 'staff' });
+    expect(call).not.toThrow();
+    expect(call()).toBe('Something went wrong. Try again.');
+  });
+
+  it('currentRole platform_admin (not a center role) → generic copy, no throw', () => {
+    const call = () =>
+      errorCopy('already_assigned', {
+        surface: 'person',
+        center: 'E2E Center',
+        currentRole: 'platform_admin',
+        requestedRole: 'staff',
+      });
+    expect(call).not.toThrow();
+    expect(call()).toBe('Something went wrong. Try again.');
   });
 });

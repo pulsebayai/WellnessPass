@@ -32,6 +32,7 @@ const SECTION_10: Row[] = [
   { code: 'invalid_name', ctx: { surface: 'center' }, copy: 'Enter a name of 2–80 characters.' },
   { code: 'invalid_name', ctx: { surface: 'person' }, copy: 'Enter their full name (up to 80 characters).' },
   { code: 'invalid_slug', ctx: { surface: 'center' }, copy: 'Use 3–40 lowercase letters, numbers or hyphens.' },
+  { code: 'invalid_slug', ctx: { surface: 'center', slug: 'demo' }, copy: 'This identifier is reserved. Try another.' }, // step 3b, A-8
   { code: 'invalid_timezone', ctx: { surface: 'center' }, copy: 'Choose a timezone from the list.' },
   { code: 'invalid_phone', ctx: { surface: 'person' }, copy: 'Enter a 10-digit Indian mobile number.' },
   { code: 'invalid_role', ctx: { surface: 'person' }, copy: "This role can't be assigned here." },
