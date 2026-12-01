@@ -267,3 +267,79 @@ export async function setCentersActive(ids: string[], active: boolean): Promise<
   const { error } = await adminDb().from('centers').update({ is_active: active }).in('id', ids);
   if (error) throw new Error(`admin-db: set ${ids.length} centers is_active=${active} failed: ${error.message}`);
 }
+
+// ---------- step 22: centers and people created through the console (B) ----------
+
+/**
+ * Records a center created through the console (by slug) for cleanup: deactivateThrowawayCenters() in the spec's
+ * afterAll and global-teardown (only slugs `e2e-tmp-<runId>-*` there; a local "e2e-center-two" is deactivated by
+ * the spec itself). Returns the row as a ThrowawayCenter.
+ */
+export async function trackCenterBySlug(slug: string): Promise<ThrowawayCenter & { isActive: boolean }> {
+  const { data, error } = await adminDb().from('centers').select('id, slug, name, is_active').eq('slug', slug).maybeSingle();
+  if (error) throw new Error(`admin-db: read center ${slug} failed: ${error.message}`);
+  if (!data) throw new Error(`admin-db: center ${slug} not found`);
+  const id = String(data.id);
+  if (!createdCenters.includes(id)) createdCenters.push(id);
+  recordInLedger('centers', id);
+  return { id, slug: String(data.slug), name: String(data.name), isActive: Boolean(data.is_active) };
+}
+
+/** True when a center with this exact name (case/trim-insensitive, like the DB index) already exists. */
+export async function centerNameExists(name: string): Promise<boolean> {
+  const { data, error } = await adminDb().from('centers').select('name');
+  if (error) throw new Error(`admin-db: read centers failed: ${error.message}`);
+  const key = name.trim().toLowerCase();
+  return (data ?? []).some((r) => String(r.name).trim().toLowerCase() === key);
+}
+
+/**
+ * Records a user created through the console (by E.164 phone, +91 90000 5xxxx only) for deletion by
+ * deleteThrowawayUsers() / global-teardown. Returns the user id, or null when no profile holds the phone.
+ */
+export async function trackUserByPhone(phoneE164: string): Promise<string | null> {
+  if (!/^\+91900005\d{4}$/.test(phoneE164)) throw new Error('admin-db: trackUserByPhone accepts +91 90000 5xxxx only');
+  const { data, error } = await adminDb().from('profiles').select('id').eq('phone_e164', phoneE164).maybeSingle();
+  if (error) throw new Error(`admin-db: read profile by phone failed: ${error.message}`);
+  if (!data) return null;
+  const id = String(data.id);
+  if (!created.includes(id)) created.push(id);
+  recordInLedger('users', id);
+  return id;
+}
+
+/** A random unused-looking +91 90000 5xxxx number (not created in GoTrue). */
+export function throwawayPhone(): string {
+  return nextPhone();
+}
+
+export type AuditRow = { action: string; actor_id: string | null; actor_role: string; center_id: string | null; reason: string | null };
+
+/** Audit rows for one object, oldest first (service role; clients cannot read audit_events). */
+export async function auditRowsFor(objectId: string): Promise<AuditRow[]> {
+  const { data, error } = await adminDb()
+    .from('audit_events')
+    .select('action, actor_id, actor_role, center_id, reason')
+    .eq('object_id', objectId)
+    .order('id');
+  if (error) throw new Error(`admin-db: read audit_events failed: ${error.message}`);
+  return (data ?? []) as AuditRow[];
+}
+
+/** Active role assignments of one user (id, role, center_id). */
+export async function activeAssignments(userId: string): Promise<{ id: string; role: string; center_id: string | null }[]> {
+  const { data, error } = await adminDb()
+    .from('role_assignments')
+    .select('id, role, center_id')
+    .eq('user_id', userId)
+    .is('revoked_at', null);
+  if (error) throw new Error(`admin-db: read role_assignments failed: ${error.message}`);
+  return (data ?? []).map((r) => ({ id: String(r.id), role: String(r.role), center_id: r.center_id ? String(r.center_id) : null }));
+}
+
+/** must_change_pin of one user (service role). */
+export async function mustChangePin(userId: string): Promise<boolean> {
+  const { data, error } = await adminDb().from('auth_pins').select('must_change_pin').eq('user_id', userId).single();
+  if (error || !data) throw new Error(`admin-db: read auth_pins failed: ${error?.message ?? 'no row'}`);
+  return Boolean(data.must_change_pin);
+}
