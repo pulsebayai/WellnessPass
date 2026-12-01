@@ -1,5 +1,5 @@
-// console-admin (FR-4, D-22): privileged console writes. verify_jwt is on (config.jsonc) and the function also
-// verifies the caller with GoTrue (getUser), so the actor is always a live Auth user. Each action calls exactly one
+// console-admin (FR-4, D-22): privileged console writes. verify_jwt is off (A-35): the function verifies the caller
+// itself (Bearer shape check, then GoTrue getUser), so the actor is always a live Auth user and every 401 is ours. Each action calls exactly one
 // service-role SQL function that does authZ, the mutation, one audit row and idempotency in one transaction.
 // POST {action, idempotencyKey (uuid), ...params}. No CORS headers: only the web server calls it.
 // Never log request bodies, PINs, phones or names.
@@ -44,6 +44,9 @@ const STATUS: Record<string, number> = {
 };
 
 const fail = (code: string) => json(STATUS[code] ?? 500, { ok: false, code });
+
+const BEARER_RE = /^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/;
+const MAX_AUTH_HEADER = 4096;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -98,7 +101,9 @@ async function requestHash(body: Params): Promise<string> {
 
 /** Verified actor id, or the response to return (401, or 500 when Auth itself failed). */
 async function actorFrom(req: Request): Promise<string | Response> {
-  const m = /^Bearer\s+(\S+)$/i.exec(req.headers.get('authorization') ?? '');
+  // A-35: cheap shape check (no GoTrue or DB call) before getUser; verify_jwt is off, the function owns every 401.
+  const header = req.headers.get('authorization') ?? '';
+  const m = header.length <= MAX_AUTH_HEADER ? BEARER_RE.exec(header) : null;
   if (!m) return fail('unauthorized');
   const { data, error } = await admin.auth.getUser(m[1]);
   if (error) {

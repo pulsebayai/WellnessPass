@@ -957,3 +957,10 @@ Runs: CI 46661181888 on f2e012f (last code commit; all 9 jobs) · Android 466731
 
 #### tester · step 20 A-35/A-36 cases · 2026-12-02
 - Read: A-35, A-36, architect tester note. Produced: `console-admin.test.ts` — exact 401 `{ok:false,code:'unauthorized'}`; bad-JWT adds `Token <jwt>` and 4097-char token; CORS case renamed (A-36, `Origin: https://evil.example`, preflight OPTIONS; ACAO null|`*`, no ACAC everywhere; ACAO null + OPTIONS not 2xx hosted only); `call()` gains `authorization`/`headers` opts. State: lint/typecheck 0, deno check OK (jsr offline: stubbed types, deleted); not run (CI only). Expected red: garbage/oversized/non-Bearer get platform `UNAUTHORIZED_*` body. Assumptions: [Likely] local gateway does not echo Origin. Next: builder — A-35 config + pre-check.
+
+#### builder · step 20 fix attempt 1 (A-35) · 2026-12-02
+- Read: A-35/A-36 (e863e0a), tester update 6ce092a (read only).
+- Produced: `config.jsonc` `"console-admin": {"verify_jwt": false}` (comment updated); `deploy.yml` console-admin `--no-verify-jwt`; `console-admin/index.ts` Authorization pre-check `^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$`, header ≤ 4096 chars, else 401 `unauthorized` with no GoTrue/DB call; nothing else changed.
+- State: local lint/typecheck/test/build 0; `deno check` clean. Proof: CI `functions`.
+- Assumptions: [Likely] the 4096 limit applies to the whole header value (ruling: "length ≤ 4096") · [Certain] the scheme match is case-sensitive `Bearer ` with one space, exactly the ruling's regex.
+- Next: verifier — step 20.

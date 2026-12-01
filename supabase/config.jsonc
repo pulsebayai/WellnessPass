@@ -497,9 +497,9 @@
   },
 
   // pin-login is called before sign-in; protected by per-phone lockout + per-IP rate limit.
-  // console-admin needs a signed-in caller (the function also checks the user with getUser).
+  // console-admin verifies the caller itself (Bearer shape check + getUser), so every 401 has its own body (A-35).
   "functions": {
     "pin-login": { "verify_jwt": false },
-    "console-admin": { "verify_jwt": true }
+    "console-admin": { "verify_jwt": false }
   }
 }
