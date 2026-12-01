@@ -244,3 +244,26 @@ export async function resetPin(o: { centerId: string; userId: string; actorId?: 
   if (!res?.ok) throw new Error(`admin-db: admin_reset_pin returned ${res?.code ?? 'no body'}`);
   return tempPin;
 }
+
+// ---------- step 13: fixture center ids, bulk (de)activation for UX-AC-5 ----------
+
+/** Id of a seeded fixture center by slug ('e2e-center' | 'e2e-center-b'). */
+export async function fixtureCenterId(slug: 'e2e-center' | 'e2e-center-b'): Promise<string> {
+  const { data, error } = await adminDb().from('centers').select('id').eq('slug', slug).single();
+  if (error || !data) throw new Error(`admin-db: fixture center ${slug} not found: ${error?.message ?? 'no row'}`);
+  return String(data.id);
+}
+
+/** Ids of every currently active center (UX-AC-5 records them before deactivating, then restores exactly these). */
+export async function activeCenterIds(): Promise<string[]> {
+  const { data, error } = await adminDb().from('centers').select('id').eq('is_active', true);
+  if (error) throw new Error(`admin-db: read active centers failed: ${error.message}`);
+  return (data ?? []).map((r) => String(r.id));
+}
+
+/** Sets is_active on the given centers (service role). No-op for an empty list. */
+export async function setCentersActive(ids: string[], active: boolean): Promise<void> {
+  if (!ids.length) return;
+  const { error } = await adminDb().from('centers').update({ is_active: active }).in('id', ids);
+  if (error) throw new Error(`admin-db: set ${ids.length} centers is_active=${active} failed: ${error.message}`);
+}
