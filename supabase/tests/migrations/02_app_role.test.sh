@@ -3,6 +3,7 @@
 # - backfills one platform_admin assignment + one system audit row per platform_admin profile;
 # - drops profiles.app_role and type public.app_role;
 # - aborts when a staff/admin profile has a phone outside ^\+9190000[0-9]{5}$ (app_role left intact);
+# - migrations newer than M4 are rolled back first (newest first, own down script + repair --status reverted);
 # - the 02 downs (04 → 01) run cleanly, 04.down restores app_role, then the ups apply again.
 # Local ephemeral stack only (CI db job, after `supabase test db`). Writes data: refuses any non-local DB.
 # Test data: +91 90000 0xxxx numbers only. The abort case uses +910000000001 (cannot be anyone's number) in
@@ -15,6 +16,16 @@ cd "$root"
 M3=20261201000003
 VERSIONS_02=(20261201000001 20261201000002 20261201000003 20261201000004)
 DOWN_DIR="$root/supabase/migrations/down"
+M4=20261201000004
+# Migrations newer than M4 (e.g. 20261202000001, 03's later), newest first. Discovered from the files so the
+# test keeps working as features add migrations; each must have a down script (checked before rolling back).
+NEWER_VERSIONS=()
+while IFS= read -r v; do [ -n "$v" ] && NEWER_VERSIONS+=("$v"); done < <(
+  for f in "$root"/supabase/migrations/*.sql; do
+    b="$(basename "$f")"; v="${b%%_*}"
+    case "$v" in *[!0-9]*|'') continue ;; esac
+    if [ "$v" -gt "$M4" ]; then echo "$v"; fi
+  done | sort -r)
 
 if [ -z "${DB_URL:-}" ]; then
   DB_URL="$(supabase status -o env 2>/dev/null | sed -n 's/^DB_URL="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p')"
@@ -125,6 +136,16 @@ q "insert into public.centers (id, slug, name) values ('00000000-0000-4000-8000-
      ('$STAFF', 'staff',        '00000000-0000-4000-8000-0000000c0001'),
      ('$ADMIN', 'center_admin', '00000000-0000-4000-8000-0000000c0001');" \
   || fail "add center roles before the downs" "could not insert center + staff/center_admin assignments"
+
+# Roll back every migration newer than M4 first (newest first), so the 02 downs run on the M4 shape and
+# `supabase migration up` re-applies all of them in order. No pass() here: the assertion count stays 1..29.
+for v in "${NEWER_VERSIONS[@]}"; do
+  f="$(ls "$DOWN_DIR"/"$v"_*.down.sql 2>/dev/null | head -n1 || true)"
+  [ -n "$f" ] || fail "down script for newer migration $v exists" "no $DOWN_DIR/${v}_*.down.sql; every migration newer than $M4 needs a down script"
+  out="$(psql "$DB_URL" -X -q -v ON_ERROR_STOP=1 -1 -f "$f" 2>&1)" || fail "newer down $(basename "$f") runs cleanly" "$out"
+  out="$(supabase migration repair --local --status reverted "$v" 2>&1)" \
+    || fail "migration repair marks newer migration $v reverted" "$out"
+done
 
 for i in 3 2 1 0; do
   v="${VERSIONS_02[$i]}"
