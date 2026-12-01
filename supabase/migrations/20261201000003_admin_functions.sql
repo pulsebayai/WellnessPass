@@ -1,0 +1,263 @@
+-- M3 admin functions (feature 02-tenancy-roles, schema lock held by 02). Spec: Data model → M3.
+-- Part 1 (step 7): idempotency core (private.idem_claim, private.idem_complete, public.idempotent_response),
+-- private.actor_gate, public.admin_create_center, public.admin_set_center_active.
+-- Every function: plpgsql, SECURITY DEFINER (owner postgres), search_path '', qualified names; EXECUTE revoked
+-- from public, anon, authenticated and granted to service_role only (called by the console-admin Edge Function).
+-- The actor is always p_actor (verified by console-admin), never auth.uid().
+-- Business errors RETURN {"ok":false,"code":…}; unexpected errors raise (rollback, Edge Function 500).
+-- Order inside each admin_*: (1) idempotent_response replay → (2) actor_gate → (3) authZ + validation (no write)
+-- → (4) idem_claim → (5) mutation (unique_violation mapped to a code) → (6) one audit row → (7) idem_complete.
+
+-- Private helpers -------------------------------------------------------------------------------------------
+
+-- Claims (p_actor, p_key). Inserted → null (proceed). Existing row: same action + hash → its stored response;
+-- otherwise idempotency_conflict. A concurrent identical claim waits on the primary key until the first
+-- transaction commits, then sees its stored response (READ COMMITTED: the follow-up select takes a new snapshot).
+-- About 1% of fresh claims prune rows older than 7 days.
+create function private.idem_claim(p_actor uuid, p_key uuid, p_action text, p_hash text) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_row public.idempotency_keys%rowtype;
+begin
+  insert into public.idempotency_keys (actor_id, key, action, request_hash)
+  values (p_actor, p_key, p_action, p_hash)
+  on conflict (actor_id, key) do nothing;
+  if found then
+    if pg_catalog.random() < 0.01 then
+      delete from public.idempotency_keys where created_at < pg_catalog.now() - interval '7 days';
+    end if;
+    return null;
+  end if;
+
+  select * into v_row from public.idempotency_keys where actor_id = p_actor and key = p_key;
+  if v_row.action is distinct from p_action or v_row.request_hash is distinct from p_hash then
+    return jsonb_build_object('ok', false, 'code', 'idempotency_conflict');
+  end if;
+  if v_row.response is null then
+    -- Cannot happen after a commit (idem_complete runs on every path after a claim).
+    raise exception 'idem_claim: claimed key has no stored response';
+  end if;
+  return v_row.response;
+end;
+$$;
+revoke execute on function private.idem_claim(uuid, uuid, text, text) from public, anon, authenticated;
+grant execute on function private.idem_claim(uuid, uuid, text, text) to service_role;
+
+-- Stores the final response of a claimed key; called on every path after a successful claim, errors included.
+create function private.idem_complete(p_actor uuid, p_key uuid, p_response jsonb) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  update public.idempotency_keys set response = p_response where actor_id = p_actor and key = p_key;
+  if not found then
+    raise exception 'idem_complete: key was not claimed';
+  end if;
+end;
+$$;
+revoke execute on function private.idem_complete(uuid, uuid, jsonb) from public, anon, authenticated;
+grant execute on function private.idem_complete(uuid, uuid, jsonb) to service_role;
+
+-- 'pin_change_required' if the actor's PIN change is pending; else 'platform_admin', or 'center_admin' for an
+-- active center_admin role at an active center; else 'forbidden' (staff, members, admins of inactive centers).
+create function private.actor_gate(p_actor uuid) returns text
+language plpgsql security definer set search_path = '' as $$
+begin
+  if private.user_pin_pending(p_actor) then
+    return 'pin_change_required';
+  end if;
+  if private.user_is_platform_admin(p_actor) then
+    return 'platform_admin';
+  end if;
+  if exists (select 1 from private.user_center_ids(p_actor, '{center_admin}')) then
+    return 'center_admin';
+  end if;
+  return 'forbidden';
+end;
+$$;
+revoke execute on function private.actor_gate(uuid) from public, anon, authenticated;
+grant execute on function private.actor_gate(uuid) to service_role;
+
+-- Public functions ------------------------------------------------------------------------------------------
+
+-- Replay check: stored response for (actor, key) with the same hash; idempotency_conflict for another hash;
+-- null when the key is unknown for this actor (keys are per actor).
+create function public.idempotent_response(p_actor uuid, p_request_id uuid, p_request_hash text) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_row public.idempotency_keys%rowtype;
+begin
+  select * into v_row from public.idempotency_keys where actor_id = p_actor and key = p_request_id;
+  if not found then
+    return null;
+  end if;
+  if v_row.request_hash is distinct from p_request_hash then
+    return jsonb_build_object('ok', false, 'code', 'idempotency_conflict');
+  end if;
+  return v_row.response;
+end;
+$$;
+revoke execute on function public.idempotent_response(uuid, uuid, text) from public, anon, authenticated;
+grant execute on function public.idempotent_response(uuid, uuid, text) to service_role;
+
+-- center.create (platform admin). Codes: invalid_name, invalid_slug, invalid_timezone (before the claim);
+-- slug_taken, name_taken (unique violations after the claim, stored as the key's response).
+create function public.admin_create_center(p_actor uuid, p_request_id uuid, p_request_hash text,
+                                           p_name text, p_slug text, p_location text, p_timezone text)
+returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_resp jsonb;
+  v_gate text;
+  v_tz text := coalesce(p_timezone, 'Asia/Kolkata');
+  v_id uuid;
+  v_constraint text;
+begin
+  if p_actor is null or p_request_id is null or p_request_hash is null or p_request_hash !~ '^[0-9a-f]{64}$' then
+    return jsonb_build_object('ok', false, 'code', 'invalid_request');
+  end if;
+
+  -- (1) replay
+  v_resp := public.idempotent_response(p_actor, p_request_id, p_request_hash);
+  if v_resp is not null then
+    return v_resp;
+  end if;
+
+  -- (2) gate, (3) authZ + validation
+  v_gate := private.actor_gate(p_actor);
+  if v_gate = 'pin_change_required' then
+    return jsonb_build_object('ok', false, 'code', 'pin_change_required');
+  end if;
+  if v_gate <> 'platform_admin' then
+    return jsonb_build_object('ok', false, 'code', 'forbidden');
+  end if;
+  if p_name is null or char_length(btrim(p_name)) not between 2 and 80 then
+    return jsonb_build_object('ok', false, 'code', 'invalid_name');
+  end if;
+  if p_slug is null or char_length(p_slug) not between 3 and 40 or p_slug !~ '^[a-z0-9]+(-[a-z0-9]+)*$'
+     or p_slug = any (array['demo','admin','api','console','login','tv','new']) then
+    return jsonb_build_object('ok', false, 'code', 'invalid_slug');
+  end if;
+  if not exists (select 1 from pg_catalog.pg_timezone_names where name = v_tz) then
+    return jsonb_build_object('ok', false, 'code', 'invalid_timezone');
+  end if;
+  if p_location is not null and char_length(p_location) > 200 then
+    return jsonb_build_object('ok', false, 'code', 'invalid_request');
+  end if;
+
+  -- (4) claim
+  v_resp := private.idem_claim(p_actor, p_request_id, 'center.create', p_request_hash);
+  if v_resp is not null then
+    return v_resp;
+  end if;
+
+  -- (5) mutation
+  begin
+    insert into public.centers (slug, name, location, timezone)
+    values (p_slug, p_name, p_location, v_tz)
+    returning id into v_id;
+  exception when unique_violation then
+    get stacked diagnostics v_constraint = constraint_name;
+    if v_constraint = 'centers_slug_key' then
+      v_resp := jsonb_build_object('ok', false, 'code', 'slug_taken');
+    elsif v_constraint = 'centers_name_lower_key' then
+      v_resp := jsonb_build_object('ok', false, 'code', 'name_taken');
+    else
+      raise;
+    end if;
+    perform private.idem_complete(p_actor, p_request_id, v_resp);
+    return v_resp;
+  end;
+
+  -- (6) audit
+  insert into public.audit_events (actor_id, actor_role, action, object_type, object_id, center_id, reason,
+                                   before, after, request_id)
+  values (p_actor, v_gate, 'center.created', 'center', v_id, v_id, null, null,
+          jsonb_build_object('slug', p_slug, 'name', p_name, 'location', p_location,
+                             'timezone', v_tz, 'is_active', true),
+          p_request_id);
+
+  -- (7) complete
+  v_resp := jsonb_build_object('ok', true, 'centerId', v_id, 'slug', p_slug);
+  perform private.idem_complete(p_actor, p_request_id, v_resp);
+  return v_resp;
+end;
+$$;
+revoke execute on function public.admin_create_center(uuid, uuid, text, text, text, text, text)
+  from public, anon, authenticated;
+grant execute on function public.admin_create_center(uuid, uuid, text, text, text, text, text) to service_role;
+
+-- center.deactivate / center.reactivate (platform admin; owner R2). reason_required before the claim;
+-- not_found and no_change are decided after the claim under a row lock, so two concurrent requests for the
+-- same center cannot both write. Assignments are untouched; the centers trigger sets/clears deactivated_at.
+create function public.admin_set_center_active(p_actor uuid, p_request_id uuid, p_request_hash text,
+                                               p_center_id uuid, p_active boolean, p_reason text)
+returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_resp jsonb;
+  v_gate text;
+  v_action text;
+  v_current boolean;
+begin
+  if p_actor is null or p_request_id is null or p_request_hash is null or p_request_hash !~ '^[0-9a-f]{64}$' then
+    return jsonb_build_object('ok', false, 'code', 'invalid_request');
+  end if;
+
+  -- (1) replay
+  v_resp := public.idempotent_response(p_actor, p_request_id, p_request_hash);
+  if v_resp is not null then
+    return v_resp;
+  end if;
+
+  -- (2) gate, (3) authZ + validation
+  v_gate := private.actor_gate(p_actor);
+  if v_gate = 'pin_change_required' then
+    return jsonb_build_object('ok', false, 'code', 'pin_change_required');
+  end if;
+  if v_gate <> 'platform_admin' then
+    return jsonb_build_object('ok', false, 'code', 'forbidden');
+  end if;
+  if p_active is null then
+    return jsonb_build_object('ok', false, 'code', 'invalid_request');
+  end if;
+  if p_reason is null or char_length(btrim(p_reason)) not between 3 and 200 then
+    return jsonb_build_object('ok', false, 'code', 'reason_required');
+  end if;
+  v_action := case when p_active then 'center.reactivate' else 'center.deactivate' end;
+
+  -- (4) claim
+  v_resp := private.idem_claim(p_actor, p_request_id, v_action, p_request_hash);
+  if v_resp is not null then
+    return v_resp;
+  end if;
+
+  -- (5) mutation under a row lock
+  select c.is_active into v_current from public.centers c where c.id = p_center_id for update;
+  if not found then
+    v_resp := jsonb_build_object('ok', false, 'code', 'not_found');
+  elsif v_current = p_active then
+    v_resp := jsonb_build_object('ok', false, 'code', 'no_change');
+  end if;
+  if v_resp is not null then
+    perform private.idem_complete(p_actor, p_request_id, v_resp);
+    return v_resp;
+  end if;
+
+  update public.centers set is_active = p_active where id = p_center_id;
+
+  -- (6) audit
+  insert into public.audit_events (actor_id, actor_role, action, object_type, object_id, center_id, reason,
+                                   before, after, request_id)
+  values (p_actor, v_gate, case when p_active then 'center.reactivated' else 'center.deactivated' end,
+          'center', p_center_id, p_center_id, p_reason,
+          jsonb_build_object('is_active', v_current), jsonb_build_object('is_active', p_active),
+          p_request_id);
+
+  -- (7) complete
+  v_resp := jsonb_build_object('ok', true, 'centerId', p_center_id, 'isActive', p_active);
+  perform private.idem_complete(p_actor, p_request_id, v_resp);
+  return v_resp;
+end;
+$$;
+revoke execute on function public.admin_set_center_active(uuid, uuid, text, uuid, boolean, text)
+  from public, anon, authenticated;
+grant execute on function public.admin_set_center_active(uuid, uuid, text, uuid, boolean, text) to service_role;
