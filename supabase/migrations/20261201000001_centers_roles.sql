@@ -1,6 +1,6 @@
 -- M1 centers and center-scoped roles (feature 02-tenancy-roles, schema lock held by 02). Spec: Data model → M1.
 -- Part 1 (step 4): schema private, staff_role, centers, role_assignments, triggers, RLS on, table grants,
--- auth_pins.must_change_pin, profiles_display_name_len. Part 2 (step 6) adds helpers, policies, view, remaining grants.
+-- auth_pins.must_change_pin, profiles_display_name_len. Part 2 (step 6, below): helpers, policies, view, remaining grants.
 
 -- private schema first: the trigger functions live there. Not exposed by the Data API.
 create schema private;
@@ -108,3 +108,122 @@ grant select, insert, update on public.role_assignments to service_role;
 alter table public.auth_pins add column must_change_pin boolean not null default false;
 alter table public.profiles add constraint profiles_display_name_len
   check (char_length(btrim(display_name)) between 1 and 80);
+
+-- Part 2 (step 6): RLS helpers, policies, view my_role_assignments, remaining grants. Spec: Data model → M1.
+-- Helpers read assignments live (no role claims in the JWT). All are SQL, STABLE, SECURITY DEFINER (owner
+-- postgres, which owns the tables and so is not subject to their RLS: no policy recursion), search_path ''.
+-- EXECUTE: the three user_* helpers are service_role only; the five caller-scoped helpers are also EXECUTE for
+-- authenticated, because policies run with the caller's privileges (D-24: private is not exposed by the Data
+-- API, so they cannot be called as RPCs). Each revokes the default PUBLIC EXECUTE first.
+
+create function private.user_pin_pending(p_user uuid) returns boolean
+language sql stable security definer set search_path = '' as $$
+  select exists (select 1 from public.auth_pins ap where ap.user_id = p_user and ap.must_change_pin)
+$$;
+revoke execute on function private.user_pin_pending(uuid) from public, anon, authenticated;
+grant execute on function private.user_pin_pending(uuid) to service_role;
+
+create function private.user_center_ids(p_user uuid, p_roles public.staff_role[]) returns setof uuid
+language sql stable security definer set search_path = '' as $$
+  select ra.center_id
+    from public.role_assignments ra
+    join public.centers c on c.id = ra.center_id
+   where ra.user_id = p_user
+     and ra.revoked_at is null
+     and ra.role = any (p_roles)
+     and c.is_active
+     and not private.user_pin_pending(p_user)
+$$;
+revoke execute on function private.user_center_ids(uuid, public.staff_role[]) from public, anon, authenticated;
+grant execute on function private.user_center_ids(uuid, public.staff_role[]) to service_role;
+
+create function private.user_is_platform_admin(p_user uuid) returns boolean
+language sql stable security definer set search_path = '' as $$
+  select exists (select 1 from public.role_assignments ra
+                  where ra.user_id = p_user and ra.role = 'platform_admin' and ra.revoked_at is null)
+         and not private.user_pin_pending(p_user)
+$$;
+revoke execute on function private.user_is_platform_admin(uuid) from public, anon, authenticated;
+grant execute on function private.user_is_platform_admin(uuid) to service_role;
+
+create function private.pin_change_pending() returns boolean
+language sql stable security definer set search_path = '' as $$
+  select private.user_pin_pending((select auth.uid()))
+$$;
+revoke execute on function private.pin_change_pending() from public, anon, authenticated;
+grant execute on function private.pin_change_pending() to authenticated, service_role;
+
+create function private.my_center_ids(p_roles public.staff_role[] default '{staff,center_admin}')
+returns setof uuid
+language sql stable security definer set search_path = '' as $$
+  select private.user_center_ids((select auth.uid()), p_roles)
+$$;
+revoke execute on function private.my_center_ids(public.staff_role[]) from public, anon, authenticated;
+grant execute on function private.my_center_ids(public.staff_role[]) to authenticated, service_role;
+
+create function private.is_platform_admin() returns boolean
+language sql stable security definer set search_path = '' as $$
+  select private.user_is_platform_admin((select auth.uid()))
+$$;
+revoke execute on function private.is_platform_admin() from public, anon, authenticated;
+grant execute on function private.is_platform_admin() to authenticated, service_role;
+
+-- For 03+ policies.
+create function private.has_center_role(p_center uuid, p_roles public.staff_role[] default '{staff,center_admin}')
+returns boolean
+language sql stable security definer set search_path = '' as $$
+  select p_center in (select private.my_center_ids(p_roles))
+$$;
+revoke execute on function private.has_center_role(uuid, public.staff_role[]) from public, anon, authenticated;
+grant execute on function private.has_center_role(uuid, public.staff_role[]) to authenticated, service_role;
+
+create function private.visible_profile_ids() returns setof uuid
+language sql stable security definer set search_path = '' as $$
+  select ra.user_id
+    from public.role_assignments ra
+   where ra.revoked_at is null
+     and ((select private.is_platform_admin())
+          or ra.center_id in (select private.my_center_ids('{center_admin}')))
+$$;
+revoke execute on function private.visible_profile_ids() from public, anon, authenticated;
+grant execute on function private.visible_profile_ids() to authenticated, service_role;
+
+-- Policies: SELECT only, to authenticated; no write policies. Helpers and auth.uid() wrapped in (select …)
+-- so each runs once per statement.
+create policy centers_select on public.centers
+  for select to authenticated
+  using ((select private.is_platform_admin()) or id in (select private.my_center_ids()));
+
+create policy role_assignments_select on public.role_assignments
+  for select to authenticated
+  using ((user_id = (select auth.uid()) and not (select private.pin_change_pending()))
+         or (select private.is_platform_admin())
+         or center_id in (select private.my_center_ids('{center_admin}')));
+
+drop policy profiles_select_own on public.profiles;
+create policy profiles_select_own on public.profiles
+  for select to authenticated
+  using (id = (select auth.uid()) and not (select private.pin_change_pending()));
+
+create policy profiles_select_managed on public.profiles
+  for select to authenticated
+  using (id in (select private.visible_profile_ids()));
+
+-- AC-35: the pending-PIN flag of visible users; other auth_pins columns stay ungranted (42501).
+create policy auth_pins_select_managed on public.auth_pins
+  for select to authenticated
+  using (user_id in (select private.visible_profile_ids()));
+grant select (user_id, must_change_pin) on public.auth_pins to authenticated;
+
+-- The caller's active roles at active centers (platform_admin has no center). security_invoker: the RLS of
+-- role_assignments and centers applies, so a pending-PIN user reads 0 rows.
+create view public.my_role_assignments with (security_invoker = true) as
+  select ra.id, ra.role, ra.center_id,
+         c.name as center_name, c.slug as center_slug, c.location as center_location, c.timezone as center_timezone
+    from public.role_assignments ra
+    left join public.centers c on c.id = ra.center_id
+   where ra.user_id = (select auth.uid())
+     and ra.revoked_at is null
+     and (ra.role = 'platform_admin' or c.is_active);
+revoke all on public.my_role_assignments from anon, authenticated, service_role;
+grant select on public.my_role_assignments to authenticated, service_role;
