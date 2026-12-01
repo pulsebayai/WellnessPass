@@ -4,6 +4,7 @@
 -- AC-1, AC-2, AC-5 (SQL side), AC-12 (replay / idempotency_conflict), AC-16 (pending-PIN actor),
 -- AC-20 (exactly 1 audit row per success, 0 on error, 0 after rollback).
 -- Steps 8 and 9 append the account/role and reset sections to this file; this center section must stay green.
+-- Step 7b (A-11..A-14) appends section "7b" (56 cases) after the center section; the 120 center cases are unchanged.
 --
 -- Calls run as service_role with service-role claims (as the console-admin Edge Function will), so a function
 -- that reads auth.uid() instead of p_actor fails here. Business errors must RETURN {"ok":false,"code":…};
@@ -13,7 +14,7 @@
 -- PP (platform_admin with must_change_pin) and PA2 (second platform admin). Test numbers +91 90000 010xx only.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(120);
+select plan(176);
 
 \ir test-utils/isolation_prelude.psql
 
@@ -363,6 +364,141 @@ select is((select jsonb_build_object(
 -- AC-20 totals (1) ----------------------------------------------------------------------------------------
 select is((select count(*)::int from public.audit_events) - (select n::int from pg_temp.t10_audit0), 5,
   'AC-20: the center section wrote exactly 5 audit rows (create 1, deactivate, reactivate, create 4, PA2 create); none for any error or replay');
+
+-- ===================================================================================================== 7b ===
+-- Step 7b (architect A-11..A-14; spec M3 amended: order (0)–(7), state-dependent codes stored and replayed).
+-- Red drivers: null p_center_id → invalid_request before the claim (A-12(4)); name / location matching the M2
+-- audit patterns → invalid_name / invalid_request before the claim (A-13). Every other case pins behaviour
+-- confirmed in A-11 / A-12 and is expected green on 4f22a00. Keys 7xx, slugs e2e-tmp-t10-7xx, names E2E Tmp 17xx.
+-- Y: an inactive center used by the A-11 replay cases (C stays inactive for later sections).
+insert into public.centers (id, slug, name, is_active) values
+  ('00000000-0000-4000-8000-0000000c1011', 'e2e-tmp-t10-y', 'E2E Tmp 1011', false);
+insert into pg_temp.iso_fx (label, id) values ('Y', '00000000-0000-4000-8000-0000000c1011');
+
+-- raw builders: actor, key and hash passed as values (null / malformed allowed)
+create function pg_temp.sql_create_raw(p_actor uuid, p_key uuid, p_hash text, p_name text, p_slug text,
+                                       p_location text, p_tz text) returns text language sql as $$
+  select format('select public.admin_create_center(%L::uuid, %L::uuid, %L::text, %L::text, %L::text, %L::text, %L::text)',
+                p_actor, p_key, p_hash, p_name, p_slug, p_location, p_tz) $$;
+create function pg_temp.sql_set_raw(p_actor uuid, p_key uuid, p_hash text, p_center uuid, p_active boolean,
+                                    p_reason text) returns text language sql as $$
+  select format('select public.admin_set_center_active(%L::uuid, %L::uuid, %L::text, %L::uuid, %L::boolean, %L::text)',
+                p_actor, p_key, p_hash, p_center, p_active, p_reason) $$;
+
+-- 7b red drivers (10) ---------------------------------------------------------------------------------------
+select * from pg_temp.expect('7b A-12(4): set_center_active with null p_center_id',
+  pg_temp.sql_set('PA', 701, 701, null, false, 'E2E closing for test'), 'invalid_request', true);
+select * from pg_temp.expect('7b A-13: create name "E2E +919000001099" (audit phone pattern)',
+  pg_temp.sql_create('PA', 702, 702, 'E2E +919000001099', 'e2e-tmp-t10-702', null, 'Asia/Kolkata'), 'invalid_name', true);
+select * from pg_temp.expect('7b A-13: create name containing "$2b$" (audit hash pattern)',
+  pg_temp.sql_create('PA', 703, 703, 'E2E Tmp $2b$ 1703', 'e2e-tmp-t10-703', null, 'Asia/Kolkata'), 'invalid_name', true);
+select * from pg_temp.expect('7b A-13: create location "Lawspet +919000001099" (audit phone pattern)',
+  pg_temp.sql_create('PA', 704, 704, 'E2E Tmp 1704', 'e2e-tmp-t10-704', 'Lawspet +919000001099', 'Asia/Kolkata'), 'invalid_request', true);
+select * from pg_temp.expect('7b A-13: create location containing "$2b$" (audit hash pattern)',
+  pg_temp.sql_create('PA', 705, 705, 'E2E Tmp 1705', 'e2e-tmp-t10-705', 'E2E Street $2b$ 5', 'Asia/Kolkata'), 'invalid_request', true);
+
+-- 7b guards A-12(1): malformed actor / key / hash → invalid_request, not stored, before the replay (24) --------
+select * from pg_temp.expect('7b A-12(1): create with null p_actor',
+  pg_temp.sql_create_raw(null, pg_temp.k(711), pg_temp.h(711), 'E2E Tmp 1711', 'e2e-tmp-t10-711', null, 'Asia/Kolkata'), 'invalid_request', true);
+select * from pg_temp.expect('7b A-12(1): create with null p_request_id',
+  pg_temp.sql_create_raw(pg_temp.fx('PA'), null, pg_temp.h(712), 'E2E Tmp 1712', 'e2e-tmp-t10-712', null, 'Asia/Kolkata'), 'invalid_request', true);
+select * from pg_temp.expect('7b A-12(1): create with null p_request_hash',
+  pg_temp.sql_create_raw(pg_temp.fx('PA'), pg_temp.k(713), null, 'E2E Tmp 1713', 'e2e-tmp-t10-713', null, 'Asia/Kolkata'), 'invalid_request', true);
+select * from pg_temp.expect('7b A-12(1): create with an uppercase hash',
+  pg_temp.sql_create_raw(pg_temp.fx('PA'), pg_temp.k(714), upper(pg_temp.h(714)), 'E2E Tmp 1714', 'e2e-tmp-t10-714', null, 'Asia/Kolkata'), 'invalid_request', true);
+select * from pg_temp.expect('7b A-12(1): create with a 63-char hash',
+  pg_temp.sql_create_raw(pg_temp.fx('PA'), pg_temp.k(715), left(pg_temp.h(715), 63), 'E2E Tmp 1715', 'e2e-tmp-t10-715', null, 'Asia/Kolkata'), 'invalid_request', true);
+select * from pg_temp.expect('7b A-12(1): set_center_active with null p_actor',
+  pg_temp.sql_set_raw(null, pg_temp.k(716), pg_temp.h(716), pg_temp.fx('X'), false, 'E2E closing for test'), 'invalid_request', true);
+select * from pg_temp.expect('7b A-12(1): set_center_active with null p_request_id',
+  pg_temp.sql_set_raw(pg_temp.fx('PA'), null, pg_temp.h(717), pg_temp.fx('X'), false, 'E2E closing for test'), 'invalid_request', true);
+select * from pg_temp.expect('7b A-12(1): set_center_active with null p_request_hash',
+  pg_temp.sql_set_raw(pg_temp.fx('PA'), pg_temp.k(718), null, pg_temp.fx('X'), false, 'E2E closing for test'), 'invalid_request', true);
+select * from pg_temp.expect('7b A-12(1): set_center_active with an uppercase hash',
+  pg_temp.sql_set_raw(pg_temp.fx('PA'), pg_temp.k(719), upper(pg_temp.h(719)), pg_temp.fx('X'), false, 'E2E closing for test'), 'invalid_request', true);
+select * from pg_temp.expect('7b A-12(1): set_center_active with a 63-char hash',
+  pg_temp.sql_set_raw(pg_temp.fx('PA'), pg_temp.k(740), left(pg_temp.h(740), 63), pg_temp.fx('X'), false, 'E2E closing for test'), 'invalid_request', true);
+select * from pg_temp.expect('7b A-12(1) before replay: create with stored key 1 + its hash uppercased (not the stored response, not idempotency_conflict)',
+  pg_temp.sql_create_raw(pg_temp.fx('PA'), pg_temp.k(1), upper(pg_temp.h(1)), 'E2E Tmp 1001', 'e2e-tmp-t10-1', 'E2E Test Street 1', 'Asia/Kolkata'), 'invalid_request', true);
+select * from pg_temp.expect('7b A-12(1) before replay: set_center_active with stored key 2 + its hash cut to 63 chars',
+  pg_temp.sql_set_raw(pg_temp.fx('PA'), pg_temp.k(2), left(pg_temp.h(2), 63), pg_temp.fx('X'), false, 'E2E closing for test'), 'invalid_request', true);
+
+-- 7b guards A-12(2): null p_active, location length (6) ----------------------------------------------------
+select * from pg_temp.expect('7b A-12(2): set_center_active with null p_active',
+  pg_temp.sql_set('PA', 741, 741, pg_temp.fx('X'), null, 'E2E closing for test'), 'invalid_request', true);
+select * from pg_temp.expect('7b A-12(2): create with a 201-char location',
+  pg_temp.sql_create('PA', 742, 742, 'E2E Tmp 1742', 'e2e-tmp-t10-742', 'E2E ' || repeat('l', 197), 'Asia/Kolkata'), 'invalid_request', true);
+insert into pg_temp.t10_r values ('loc200',
+  pg_temp.call(pg_temp.sql_create('PA', 743, 743, 'E2E Tmp 1743', 'e2e-tmp-t10-743', 'E2E ' || repeat('l', 196), 'Asia/Kolkata')));
+select is((select r - 'centerId' from pg_temp.t10_r where label = 'loc200'),
+  '{"ok": true, "slug": "e2e-tmp-t10-743"}'::jsonb, '7b A-12(2): create with a 200-char location → ok');
+select is((select char_length(location) from public.centers where slug = 'e2e-tmp-t10-743'), 200,
+  '7b A-12(2): the 200-char location is stored as passed');
+
+-- 7b guards A-12(3): null timezone → Asia/Kolkata in SQL (2) -----------------------------------------------
+insert into pg_temp.t10_r values ('tznull',
+  pg_temp.call(pg_temp.sql_create('PA', 744, 744, 'E2E Tmp 1744', 'e2e-tmp-t10-744', null, null)));
+select is((select r - 'centerId' from pg_temp.t10_r where label = 'tznull'),
+  '{"ok": true, "slug": "e2e-tmp-t10-744"}'::jsonb, '7b A-12(3): create with null p_timezone → ok');
+select is((select jsonb_build_object('timezone', c.timezone,
+                                     'audit_timezone', (select a.after ->> 'timezone' from public.audit_events a
+                                                         where a.object_id = c.id and a.action = 'center.created'))
+             from public.centers c where c.slug = 'e2e-tmp-t10-744'),
+  '{"timezone": "Asia/Kolkata", "audit_timezone": "Asia/Kolkata"}'::jsonb,
+  '7b A-12(3): null p_timezone → center and center.created row carry Asia/Kolkata (the single default)');
+
+-- 7b guard A-12(5): a claimed key without a stored response raises (1) -------------------------------------
+insert into public.idempotency_keys (actor_id, key, action, request_hash)
+  values ('00000000-0000-4000-8000-000000000804', '00000000-0000-4000-8000-0000000e0745', 'center.create',
+          encode(sha256(convert_to('e2e-t10-request-745', 'UTF8')), 'hex'));
+select throws_ok(format('select private.idem_claim(%L::uuid, %L::uuid, %L::text, %L::text)',
+                        pg_temp.fx('PA'), pg_temp.k(745), 'center.create', pg_temp.h(745)),
+  null::char(5), 'idem_claim: claimed key has no stored response',
+  '7b A-12(5): idem_claim on a claimed key whose response is null raises (no silent second write)');
+
+-- 7b guards A-11: state-dependent codes are stored and replayed for that key (13) --------------------------
+create temp table t10_7b_a0 as select count(*) as n from public.audit_events;
+insert into pg_temp.t10_r values ('k720',
+  pg_temp.call(pg_temp.sql_set('PA', 720, 720, pg_temp.fx('Y'), false, 'E2E closing for test')));
+select is((select r from pg_temp.t10_r where label = 'k720'),
+  '{"ok": false, "code": "no_change"}'::jsonb, '7b A-11: deactivate inactive Y with key 720 → no_change');
+select is((select jsonb_build_object('n', count(*), 'response', min(response::text)::jsonb) from public.idempotency_keys
+            where actor_id = pg_temp.fx('PA') and key = pg_temp.k(720)),
+  '{"n": 1, "response": {"ok": false, "code": "no_change"}}'::jsonb,
+  '7b A-11: no_change is stored as the response of key 720 (1 idempotency row)');
+select is(pg_temp.call(pg_temp.sql_set('PA', 721, 721, pg_temp.fx('Y'), true, 'E2E reopening for test')),
+  jsonb_build_object('ok', true, 'centerId', pg_temp.fx('Y'), 'isActive', true),
+  '7b A-11: reactivate Y with key 721 → ok');
+select is(pg_temp.call(pg_temp.sql_set('PA', 720, 720, pg_temp.fx('Y'), false, 'E2E closing for test')),
+  '{"ok": false, "code": "no_change"}'::jsonb,
+  '7b A-11: replay key 720 + same hash after Y changed → the stored no_change (the response to a request is fixed)');
+select is((select jsonb_build_object(
+             'y_active', (select is_active from public.centers where id = pg_temp.fx('Y')),
+             'audit_delta', (select count(*) from public.audit_events) - (select n from pg_temp.t10_7b_a0),
+             'y_audit', (select count(*) from public.audit_events where object_id = pg_temp.fx('Y')))),
+  '{"y_active": true, "audit_delta": 1, "y_audit": 1}'::jsonb,
+  '7b A-11: the replay did not deactivate Y; audit delta 1 (the key-721 reactivation only)');
+select * from pg_temp.expect('7b A-11: key 720 + other hash',
+  pg_temp.sql_set('PA', 720, 746, pg_temp.fx('Y'), false, 'E2E closing for test'), 'idempotency_conflict', true);
+select is(pg_temp.call(pg_temp.sql_set('PA', 722, 722, '00000000-0000-4000-8000-0000000cbeef', false, 'E2E closing unknown')),
+  '{"ok": false, "code": "not_found"}'::jsonb, '7b A-11: unknown center uuid with key 722 → not_found');
+select is(pg_temp.call(pg_temp.sql_set('PA', 722, 722, '00000000-0000-4000-8000-0000000cbeef', false, 'E2E closing unknown')),
+  '{"ok": false, "code": "not_found"}'::jsonb, '7b A-11: replay key 722 → not_found');
+select is((select jsonb_build_object(
+             'audit', (select count(*) from public.audit_events where request_id = pg_temp.k(722)),
+             'idem', (select count(*) from public.idempotency_keys where actor_id = pg_temp.fx('PA') and key = pg_temp.k(722)),
+             'response', (select response from public.idempotency_keys where actor_id = pg_temp.fx('PA') and key = pg_temp.k(722)))),
+  '{"audit": 0, "idem": 1, "response": {"ok": false, "code": "not_found"}}'::jsonb,
+  '7b A-11: key 722 wrote 0 audit rows and 1 idempotency row holding not_found');
+select is(pg_temp.call(pg_temp.sql_create('PA', 723, 723, 'E2E Tmp 1723', 'e2e-iso-a', null, 'Asia/Kolkata')),
+  '{"ok": false, "code": "slug_taken"}'::jsonb, '7b A-11: create with slug of A and key 723 → slug_taken');
+select is(pg_temp.call(pg_temp.sql_create('PA', 723, 723, 'E2E Tmp 1723', 'e2e-iso-a', null, 'Asia/Kolkata')),
+  '{"ok": false, "code": "slug_taken"}'::jsonb, '7b A-11: replay key 723 → slug_taken');
+select is((select jsonb_build_object('n', count(*), 'response', min(response::text)::jsonb,
+                                     'audit', (select count(*) from public.audit_events where request_id = pg_temp.k(723)))
+             from public.idempotency_keys where actor_id = pg_temp.fx('PA') and key = pg_temp.k(723)),
+  '{"n": 1, "response": {"ok": false, "code": "slug_taken"}, "audit": 0}'::jsonb,
+  '7b A-11: key 723 → 1 idempotency row holding slug_taken, 0 audit rows');
 
 select * from finish();
 rollback;
