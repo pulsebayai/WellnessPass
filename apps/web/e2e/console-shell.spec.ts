@@ -194,21 +194,21 @@ const picker = (page: Page) => page.getByLabel('Active center');
 const nav = (page: Page) => page.getByRole('navigation');
 const staffRow = (page: Page, name: string) => page.getByRole('main').getByRole('row').filter({ hasText: name });
 
-/** Throwaway center admin of two fresh centers, each with one throwaway staff member; signed in (1 paced call). */
+/** Throwaway center admin of two fresh centers (sorted by name), each with one throwaway staff member; signed in (1 paced call). */
 async function signedInTwoCenterAdmin(page: Page) {
-  const centers = [await createThrowawayCenter(), await createThrowawayCenter()].sort(byName);
+  const [first, second] = [await createThrowawayCenter(), await createThrowawayCenter()].sort(byName) as [ThrowawayCenter, ThrowawayCenter];
   const admin = await createThrowawayUser();
-  const assignments: string[] = [];
-  const staff: ThrowawayUser[] = [];
-  for (const c of centers) {
-    assignments.push(await assignRole(admin.id, 'center_admin', c.id));
-    const s = await createThrowawayUser();
-    await assignRole(s.id, 'staff', c.id);
-    staff.push(s);
-  }
+  const setUp = async (c: ThrowawayCenter) => {
+    const assignmentId = await assignRole(admin.id, 'center_admin', c.id);
+    const staff = await createThrowawayUser();
+    await assignRole(staff.id, 'staff', c.id);
+    return { center: c, assignmentId, staff };
+  };
+  const a = await setUp(first);
+  const b = await setUp(second);
   await signInPaced(page, admin.local, pinLoginBudget);
   await expect(page, 'the two-center admin is admitted after sign-in').toHaveURL(/\/console$/);
-  return { centers, assignments, staff };
+  return { a, b };
 }
 
 test.describe('console shell and active center: center admin …0003 (storageState)', () => {
@@ -276,8 +276,8 @@ test.describe('console shell and active center: throwaway center admins (2 paced
 
   test('UX-AC-4: CA with a second admin center: select "Active center", switching updates label and Staff list', async ({ page, context }) => {
     test.skip(!hasServiceKey(), NEEDS_KEY);
-    const { centers, staff } = await signedInTwoCenterAdmin(page);
-    const [first, second] = centers;
+    const { a, b } = await signedInTwoCenterAdmin(page);
+    const [first, second, staff] = [a.center, b.center, [a.staff, b.staff] as const];
 
     await expect(picker(page)).toBeVisible();
     await expect(picker(page).locator('option')).toHaveText([first.name, second.name]);
@@ -315,14 +315,14 @@ test.describe('console shell and active center: throwaway center admins (2 paced
 
   test('A-4: CA whose role at the active center is removed falls back to the other center with the stale banner', async ({ page, context }) => {
     test.skip(!hasServiceKey(), NEEDS_KEY);
-    const { centers, assignments, staff } = await signedInTwoCenterAdmin(page);
-    const [first, second] = centers;
+    const { a, b } = await signedInTwoCenterAdmin(page);
+    const [first, second, staff] = [a.center, b.center, [a.staff, b.staff] as const];
     await setActiveCenterCookie(context, second.id);
     await page.goto('/console');
     await expect(centerLabel(page, second.name)).toBeVisible();
     await expect(page.getByText(STALE), 'no banner while the cookie is eligible').toHaveCount(0);
 
-    await revokeRole(assignments[1]);
+    await revokeRole(b.assignmentId);
     await page.goto('/console');
     await expect(page).toHaveURL(/\/console$/);
     await expect(centerLabel(page, first.name)).toBeVisible();
@@ -371,7 +371,8 @@ test.describe('console shell and active center: platform admin …0004 (storageS
     await page.goto('/console');
     const banner = page.getByText(STALE);
     await expect(banner).toHaveText(new RegExp(`^${esc(gone.name)} is no longer available to you\\. Showing .+\\.$`));
-    const other = /Showing (.+)\.$/.exec((await banner.textContent())!.trim())![1];
+    const other = /Showing (.+)\.$/.exec((await banner.textContent())?.trim() ?? '')?.[1] ?? '';
+    expect(other, 'fallback center named').not.toBe('');
     expect(other).not.toBe(gone.name);
     await expect(centerLabel(page, other), 'label names the fallback center').toBeVisible();
   });
