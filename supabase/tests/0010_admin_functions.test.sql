@@ -887,10 +887,10 @@ select * from pg_temp.expect8('new phone with a null p_new_user_id',
   pg_temp.e8('invalid_request'), false);
 select * from pg_temp.expect8('new phone with a blank name "   "',
   pg_temp.sql_coa('PA', 864, 864, pg_temp.fx('B'), 'staff', pg_temp.ph8(64), '   ', pg_temp.u8(64), pg_temp.bh('08')),
-  pg_temp.e8('invalid_request'), false);
+  pg_temp.e8('invalid_name'), false);
 select * from pg_temp.expect8('new phone with an 81-char name',
   pg_temp.sql_coa('PA', 865, 865, pg_temp.fx('B'), 'staff', pg_temp.ph8(65), 'E2E Tmp ' || repeat('n', 73), pg_temp.u8(65), pg_temp.bh('08')),
-  pg_temp.e8('invalid_request'), false);
+  pg_temp.e8('invalid_name'), false);
 insert into pg_temp.t10_r values ('cost10',
   pg_temp.call(pg_temp.sql_coa('PA', 866, 866, pg_temp.fx('B'), 'staff', pg_temp.ph8(66), 'E2E Tmp 1266', pg_temp.u8(66), pg_temp.bh('10'))));
 select is((select r - 'assignmentId' from pg_temp.t10_r where label = 'cost10'),
@@ -989,8 +989,8 @@ select * from pg_temp.expect8('AC-10: platform admin removes an already revoked 
 create temp table t8_s907 as select pg_temp.state8(false) as s;
 insert into pg_temp.t10_r values ('rm907',
   pg_temp.call(pg_temp.sql_rm('PA', 907, 907, pg_temp.fx('ra:PA2'), 'E2E left the center')));
-select ok((select (r ->> 'ok') = 'false' and (r ->> 'code') in ('forbidden', 'invalid_role') from pg_temp.t10_r where label = 'rm907'),
-  'AC-8: platform admin removing another platform admin''s platform_admin row → forbidden or invalid_role (spec M3 / AC-8)');
+select is((select r from pg_temp.t10_r where label = 'rm907'), pg_temp.e8('forbidden'),
+  'AC-8 / A-16: platform admin removing another platform admin''s platform_admin row → forbidden (target-based, stored)');
 select is(pg_temp.state8(false), (select s from pg_temp.t8_s907),
   'AC-8: … writes nothing (no profiles, pins, assignments or audit rows)');
 
