@@ -1169,3 +1169,7 @@ Runs: CI 46661181888 on f2e012f (last code commit; all 9 jobs) · Android 466731
 - State: local `deno check supabase/functions/pin-login/index.ts` clean (temporary Deno 2.9.6 outside the repo, deleted); `pnpm lint` 0, `typecheck` 0, `test` (domain 202, web 109, mobile 42). Proof: CI `functions` (see orchestrator entry).
 - Assumptions: [Certain] pending check uses the in-flight re-read (A-6), so a flag set between the outer read and the flight is honoured · [Likely] a pending + locked account still gets 423 first (lock checks precede the pending check, as in 01).
 - Next: verifier — step 27 green check (CI `functions`: pin-login-pending 4/4, pin-login unchanged).
+
+#### orchestrator · owner decision · 2026-12-02 08:15 IST
+- Owner approved the change to an existing test: console-admin.test.ts AC-33 (l.1101–1102) matches temporary PINs and phones only with digit boundaries and ignores the leading log timestamp; a real leak (e.g. `"pin":"482913"`) must still fail. Plus ci.yml uploads /tmp/functions.log from the functions job on failure (same retention). Tester does the test change; builder the ci.yml line (step 27a).
+- Owner merged PR #29 (nightly cron `17 21 * * *` = 02:47 IST); first scheduled run checked 03 Dec 03:20 IST.
