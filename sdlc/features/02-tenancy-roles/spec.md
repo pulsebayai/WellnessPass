@@ -616,7 +616,7 @@ Not an API code (rendered by `ConsoleShell`, not `errorCopy`): **stale active ce
 | UX-7, 8 | pw `pin-change.spec`; jx `SetPinScreen`; server `weak_pin` copy via vt `error-copy` | B | – | pw |
 | UX-9, 12, 21 | pw `centers.spec` | B | – | pw |
 | UX-10, 11, 13, 14 | pw `staff.spec` (UX-14: double click → 1 audit row, checked with the service-role helper) | B | – | pw |
-| UX-15–18 | pw `console-a11y.spec` (focus order and trap, Esc, 2 px focus ring computed style, live-region text, axe on every page and dialog) | A+B | axe on `/login?notice=…` | pw |
+| UX-15–18 | pw `console-a11y.spec` (focus order and trap, Esc, 2 px focus ring computed style, live-region text, axe on every page and dialog); UX-16 web field errors ("!", `aria-describedby`, focus, one alert) also in pw `error-copy.spec` | A+B | axe on `/login?notice=…` | pw |
 | UX-19 | jx (labels, reading order, `minHeight ≥ 48`) + **manual** TalkBack item on the release checklist | A+B | – | – |
 | UX-20 | pw `offline.spec` (`context.setOffline`); jx `SetPinScreen` | B | – | pw |
 | UX-22 | pw `people.spec` | B | – | pw |
