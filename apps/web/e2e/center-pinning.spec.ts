@@ -263,13 +263,12 @@ test.describe('Add staff / Reset PIN pin the dialog center: throwaway center adm
       const d = await openResetPin(s.page, person.name, 'E2E pinning check');
       const since = await auditWatermark();
       await revokeRole(s.xRole);
+      // The server action's answer (a POST), not the UI: a wrong-center reset refreshes the list to that center and
+      // can unmount the row's dialog (and its panel) before any UI check sees it.
+      const answered = s.page.waitForResponse((r) => r.request().method() === 'POST' && new URL(r.url()).pathname.startsWith('/console'));
       await d.getByRole('button', { name: 'Reset PIN', exact: true }).click();
-      await expect(
-        d.getByRole('alert').filter({ hasText: /\S/ }).or(s.page.getByText(/^New temporary PIN for /)).first(),
-        'the server answered',
-      ).toBeVisible();
-      // DB first (soft): a reset written at another center refreshes the list to that center, which can unmount the
-      // row's dialog before the UI checks run; these name the wrong-center write directly.
+      await answered;
+      // DB first (soft), so the red names the wrong-center write even when the dialog is already gone.
       expect.soft(await mustChangePin(person.id), 'target PIN unchanged: nothing pending').toBe(false);
       expect
         .soft(
