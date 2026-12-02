@@ -1458,3 +1458,8 @@ Runs: CI 46661181888 on f2e012f (last code commit; all 9 jobs) · Android 466731
 - State: PASS (owner decisions pending)
 - Assumptions / open issues: [Certain] scopes respected; run.sh stricter. [Certain] all earlier F1 forms + env -S, command, node -e require, cp/ln then run, $(ls …), nohup/timeout, python subprocess, uppercase URL, double URL are blocked; normal dev commands allowed; assert-dev-ref accepts what CI/deploy pass. Residual (Low, deliberate obfuscation only): brace expansion, quote/backslash splitting, variable/runtime-built names, JS string concat, perl; F2 decoy. **F4b (usability): any bare `*` glob + a runner word is blocked** (e.g. `rm -rf test-results/* && pnpm test`) → proposed narrowing: count only glob tokens whose directory part can be `scripts/` or `.`.
 - Next: owner — OK on the hook change + residuals; builder narrows F4b if approved
+
+#### orchestrator · owner decisions · step 33 hook · 2026-12-02
+- Owner approved the production-gate bootstrap rule for merge, accepting the residual deliberate-obfuscation bypasses (script's own --confirm-env + service-key guard is the second line) and F2.
+- Owner chose to narrow F4b: only glob tokens whose directory part can be `scripts/` or `.` (current folder) count toward "could be the script". Tester adds the false-block cases first (allowed: `rm -rf test-results/* && pnpm test`, `ls -la apps/* && pnpm test`, `npx prettier --check 'apps/**/*.ts'`; still blocked: `node scripts/b*.ts` and `node ./b*` with a prod URL), then builder.
+- Next: tester — step 33 F4b
