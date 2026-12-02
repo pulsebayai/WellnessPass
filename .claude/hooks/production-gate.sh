@@ -43,14 +43,22 @@ if has 'git push'; then
 fi
 has 'gh pr merge|pulls/[0-9]+/merge' && block "merging a pull request"
 # 02 step 33: bootstrap-platform-admin only against local or SAFE_REFS (--confirm-env is not the owner's OK).
-if has '(^|[;&|( ])(node|tsx|npx|pnpm|bun|deno)( [^;&|]*)? [^ ;&|]*bootstrap-platform-admin'; then
-  urls=$(printf '%s' "$cmd" | grep -Eo "SUPABASE_URL=['\"]?[^ '\";&|]*" | sed -E "s/^SUPABASE_URL=['\"]?//")
+# Triggers when the script is named (anywhere, quoted bodies too) or a glob token could expand to it, and any runner
+# word appears (incl. /usr/bin/node, $(which node), bash -c / sh -c); `cat` / `git diff` that only name it pass.
+bp_named() {
+  has 'bootstrap-platform-admin' && return 0
+  local t; while IFS= read -r t; do
+    [[ bootstrap-platform-admin.ts == ${t##*/} ]] && return 0
+  done < <(printf '%s' "$cmd" | tr "\"'\`;&|()=<>" ' ' | grep -Eo '[^[:space:]]*[]*?[][^[:space:]]*')
+  return 1
+}
+if bp_named && has '(^|[^A-Za-z0-9_.-])(node(js)?|tsx|ts-node|npx|pnpm|yarn|npm|bunx?|deno|env|exec|eval|xargs|source|which|command|(ba|da|z)?sh)([^A-Za-z0-9_-]|$)'; then
+  urls=$(printf '%s' "$cmd" | grep -Eo "SUPABASE_URL=['\"]?[^[:space:]'\";&|]*" | sed -E "s/^SUPABASE_URL=['\"]?//")
   [ -z "$urls" ] && block "bootstrap-platform-admin without an inline SUPABASE_URL (the owner runs it on staging/prod at release)"
-  for u in $urls; do
-    printf '%s' "$u" | grep -Eq '^http://(127\.0\.0\.1|localhost)(:[0-9]+)?(/|$)' && continue
-    r=$(printf '%s' "$u" | sed -nE 's#^https://([a-z0-9]+)\.supabase\.co/?$#\1#p')
-    [ -n "$r" ] && printf ' %s ' "$SAFE_REFS" | grep -q " $r " && continue
+  while IFS= read -r u; do
+    [[ "$u" =~ ^http://(127\.0\.0\.1|localhost):[0-9]+/?$ ]] && continue
+    [[ "$u" =~ ^https://([a-z0-9]{20})\.supabase\.co/?$ ]] && printf ' %s ' "$SAFE_REFS" | grep -q " ${BASH_REMATCH[1]} " && continue
     block "bootstrap-platform-admin against a non-local, non-dev project (the owner runs it on staging/prod at release)"
-  done
+  done <<< "$urls"
 fi
 exit 0
