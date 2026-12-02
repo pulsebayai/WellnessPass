@@ -82,6 +82,38 @@ test('refuses a non-local, non-dev SUPABASE_URL without --confirm-env=<ref>, bef
   }
 });
 
+// 02 step 33 follow-up, verifier F3: look-alike targets are neither local nor dev, so the script must refuse them
+// (no --confirm-env can match: they are not https://<ref>.supabase.co) before any network call, i.e. before the
+// service-role key could be sent to that host.
+const DEV_REF = 'ywubiirafqprhipoihak';
+const LOOK_ALIKES = [
+  `https://${DEV_REF}.supabase.co.evil.com`,
+  `https://${DEV_REF}.supabase.com`,
+  `https://${DEV_REF}.supabase.co@${PROD_LIKE_REF}.supabase.co`,
+  `https://${DEV_REF}.supabase.co:443@evil.com`,
+  'http://127.0.0.1:1@x.supabase.co',
+  'http://localhost:1@x.supabase.co',
+  'http://127.0.0.1.evil.com:54321',
+  `http://${DEV_REF}.supabase.co`,
+  `HTTPS://${DEV_REF.toUpperCase()}.SUPABASE.CO.EVIL.COM`,
+  'HTTP://127.0.0.1:1@X.SUPABASE.CO',
+];
+
+test('refuses look-alike SUPABASE_URLs (suffix, userinfo, other TLD, http, uppercase) before any network call', () => {
+  for (const url of LOOK_ALIKES) {
+    for (const args of [['--phone', PHONE, '--name', NAME], ['--phone', PHONE, '--name', NAME, `--confirm-env=${DEV_REF}`]]) {
+      const label = `${url} ${args.slice(4).join(' ')}`.trim();
+      const r = run(args, url);
+      assert.notEqual(r.status, 0, `${label}: exited 0`);
+      assert.notEqual(r.status, null, `${label}: killed by a signal`);
+      assert.doesNotMatch(r.stderr, /ERR_MODULE_NOT_FOUND|Cannot find module/, `${label}: script missing`);
+      assert.match(r.stderr, /refusing/i, `${label}: stderr has no refusal (stderr: ${r.stderr})`);
+      assert.equal(r.network, '', `${label}: made a network call before refusing:\n${r.network}`);
+      assertNoPin(r, label);
+    }
+  }
+});
+
 test('never prints a PIN on refusal', () => {
   for (const c of REFUSALS) {
     const r = run(c.args, c.url);

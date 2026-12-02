@@ -51,4 +51,40 @@ run 2 "SUPABASE_URL=https://rryzbijeosprdxpscxsx.supabase.co node scripts/bootst
 run 2 "SUPABASE_URL=https://rryzbijeosprdxpscxsx.supabase.co SUPABASE_SERVICE_ROLE_KEY=x node scripts/bootstrap-platform-admin.ts --phone +919000051234 --name 'E2E Tmp Bootstrap' --confirm-env=rryzbijeosprdxpscxsx"
 run 0 "SUPABASE_URL=http://127.0.0.1:54321 node scripts/bootstrap-platform-admin.ts --phone +919000051234 --name 'E2E Tmp Bootstrap'"
 run 0 "SUPABASE_URL=https://ywubiirafqprhipoihak.supabase.co node scripts/bootstrap-platform-admin.ts --phone +919000051234 --name 'E2E Tmp Bootstrap'"
+# 02 step 33 follow-up, verifier F1: other ways to start the script against a non-local, non-dev project must be blocked
+# too (wrapped in bash -c / sh -c, absolute or substituted interpreter path, globbed script path).
+PROD_URL="https://rryzbijeosprdxpscxsx.supabase.co"
+LOCAL_URL="http://127.0.0.1:54321"
+DEV_URL="https://ywubiirafqprhipoihak.supabase.co"
+BA_ARGS="--phone +919000051234 --name E2E-Tmp-Bootstrap"
+for U in "$PROD_URL"; do
+  run 2 "bash -c 'SUPABASE_URL=$U node scripts/bootstrap-platform-admin.ts $BA_ARGS'"
+  run 2 "SUPABASE_URL=$U bash -c 'node scripts/bootstrap-platform-admin.ts $BA_ARGS'"
+  run 2 "sh -c \"SUPABASE_URL=$U node scripts/bootstrap-platform-admin.ts $BA_ARGS\""
+  run 2 "SUPABASE_URL=$U sh -c \"node scripts/bootstrap-platform-admin.ts $BA_ARGS\""
+  run 2 "SUPABASE_URL=$U /usr/bin/node scripts/bootstrap-platform-admin.ts $BA_ARGS"
+  run 2 "SUPABASE_URL=$U \"\$(which node)\" scripts/bootstrap-platform-admin.ts $BA_ARGS"
+  run 2 "SUPABASE_URL=$U \$(which node) scripts/bootstrap-platform-admin.ts $BA_ARGS"
+  run 2 "SUPABASE_URL=$U node scripts/bootstrap-platform-*.ts $BA_ARGS"
+  run 2 "SUPABASE_URL=$U npx tsx ./scripts/bootstrap-platform-admin.ts $BA_ARGS"
+  run 2 "SUPABASE_URL=$LOCAL_URL bash -c 'SUPABASE_URL=$U /usr/bin/node scripts/bootstrap-platform-admin.ts $BA_ARGS'"
+done
+# Look-alike targets (verifier F3) must be blocked by the hook as well.
+run 2 "SUPABASE_URL=https://ywubiirafqprhipoihak.supabase.co.evil.com node scripts/bootstrap-platform-admin.ts $BA_ARGS"
+run 2 "SUPABASE_URL=https://ywubiirafqprhipoihak.supabase.co@rryzbijeosprdxpscxsx.supabase.co node scripts/bootstrap-platform-admin.ts $BA_ARGS"
+run 2 "SUPABASE_URL=http://127.0.0.1:1@x.supabase.co node scripts/bootstrap-platform-admin.ts $BA_ARGS"
+run 2 "SUPABASE_URL=http://localhost.evil.com:54321 node scripts/bootstrap-platform-admin.ts $BA_ARGS"
+# Guards: the same forms against local / dev stay allowed; commands that only read or lint the repo stay allowed.
+for U in "$LOCAL_URL" "$DEV_URL"; do
+  run 0 "bash -c 'SUPABASE_URL=$U node scripts/bootstrap-platform-admin.ts $BA_ARGS'"
+  run 0 "SUPABASE_URL=$U bash -c 'node scripts/bootstrap-platform-admin.ts $BA_ARGS'"
+  run 0 "sh -c \"SUPABASE_URL=$U node scripts/bootstrap-platform-admin.ts $BA_ARGS\""
+  run 0 "SUPABASE_URL=$U /usr/bin/node scripts/bootstrap-platform-admin.ts $BA_ARGS"
+  run 0 "SUPABASE_URL=$U \"\$(which node)\" scripts/bootstrap-platform-admin.ts $BA_ARGS"
+  run 0 "SUPABASE_URL=$U node scripts/bootstrap-platform-*.ts $BA_ARGS"
+  run 0 "SUPABASE_URL=$U npx tsx ./scripts/bootstrap-platform-admin.ts $BA_ARGS"
+done
+run 0 "pnpm lint"
+run 0 "git diff scripts/bootstrap-platform-admin.ts"
+run 0 "cat scripts/bootstrap-platform-admin.ts"
 [ "$fail" = 0 ] && echo "production-gate: all cases pass" || { echo "production-gate: FAILURES"; exit 1; }
