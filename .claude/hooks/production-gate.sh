@@ -47,16 +47,19 @@ has 'gh pr merge|pulls/[0-9]+/merge' && block "merging a pull request"
 # word appears (incl. /usr/bin/node, $(which node), bash -c / sh -c); `cat` / `git diff` that only name it pass.
 bp_named() {
   has 'bootstrap-platform-admin' && return 0
-  # F4b: a glob token counts only if its directory part can be scripts/ or the current folder: empty, ".",
-  # scripts, ./scripts, a glob in the leading directory segment (e.g. */b*), or ".." anywhere (fail closed).
-  # Under a fixed first folder (apps/**/*.ts, test-results/*) it cannot reach scripts/, so it does not count.
+  # F4b: a glob token counts if its directory part could reach scripts/ or the current folder: empty or ".",
+  # "$", "~" or ".." anywhere, any segment named scripts, a glob in any segment of an absolute path, or a glob
+  # in the leading segment of a relative path (fail closed). apps/**/*.ts and /var/log/* do not count.
   local t d s; while IFS= read -r t; do
     [[ bootstrap-platform-admin.ts == ${t##*/} ]] || continue
     d=""; [[ "$t" == */* ]] && d="${t%/*}"
     while [[ "$d" == */ ]]; do d="${d%/}"; done
-    case "$d" in ''|.|scripts|./scripts) return 0 ;; esac
-    [[ "$d" == *..* ]] && return 0
+    case "$d" in ''|.) return 0 ;; esac
+    [[ "$d" == *'$'* || "$d" == *'~'* || "$d" == *..* ]] && return 0
+    [[ "/$d/" == */scripts/* ]] && return 0
+    if [[ "$d" == /* ]]; then [[ "$d" == *[]*?[]* ]] && return 0; continue; fi
     s="$d"; while [[ "$s" == ./* ]]; do s="${s#./}"; while [[ "$s" == /* ]]; do s="${s#/}"; done; done
+    [[ -z "$s" ]] && return 0
     s="${s%%/*}"; [[ "$s" == *[]*?[]* ]] && return 0
   done < <(printf '%s' "$cmd" | tr "\"'\`;&|()=<>" ' ' | grep -Eo '[^[:space:]]*[]*?[][^[:space:]]*')
   return 1
