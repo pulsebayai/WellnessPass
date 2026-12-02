@@ -45,4 +45,10 @@ run 0 "eas build -p android --profile dev"
 run 0 "eas update --channel dev --message x"
 run 0 "vercel deploy"
 run 0 "pnpm test"
+# 02 step 33 (owner decision 2): bootstrap-platform-admin.ts against a non-local, non-dev project needs the owner's
+# explicit OK (blocked; --confirm-env is the script's own guard, not the owner's OK); local / dev allowed.
+run 2 "SUPABASE_URL=https://rryzbijeosprdxpscxsx.supabase.co node scripts/bootstrap-platform-admin.ts --phone +919000051234 --name 'E2E Tmp Bootstrap'"
+run 2 "SUPABASE_URL=https://rryzbijeosprdxpscxsx.supabase.co SUPABASE_SERVICE_ROLE_KEY=x node scripts/bootstrap-platform-admin.ts --phone +919000051234 --name 'E2E Tmp Bootstrap' --confirm-env=rryzbijeosprdxpscxsx"
+run 0 "SUPABASE_URL=http://127.0.0.1:54321 node scripts/bootstrap-platform-admin.ts --phone +919000051234 --name 'E2E Tmp Bootstrap'"
+run 0 "SUPABASE_URL=https://ywubiirafqprhipoihak.supabase.co node scripts/bootstrap-platform-admin.ts --phone +919000051234 --name 'E2E Tmp Bootstrap'"
 [ "$fail" = 0 ] && echo "production-gate: all cases pass" || { echo "production-gate: FAILURES"; exit 1; }
