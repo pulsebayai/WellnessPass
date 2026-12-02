@@ -1495,3 +1495,10 @@ Runs: CI 46661181888 on f2e012f (last code commit; all 9 jobs) · Android 466731
 - State: local `bash scripts/tests/run.sh` green (production-gate 87/87), `pnpm lint` 0; ad-hoc: `wellnesspass/scripts/b*.ts` and `apps/scripts/b*.ts` exit 2, `apps/**/*.ts` exit 0. Fix attempt 1 of 3.
 - Assumptions: [Certain] the 4 F4b allowed cases and the 2 new guards stay exit 0 · [Likely] blocking any `scripts` segment (e.g. `apps/scripts/b*.ts`) is acceptable fail-closed over-blocking · [Uncertain] none.
 - Next: tester — add a guard case `SUPABASE_URL=<prod> node wellnesspass/scripts/b*.ts …` → exit 2 (parent-folder cwd); verifier — step 33 F4b follow-up (CI `unit`).
+
+#### tester · step 33 F4b follow-up guards (scripts-segment globs) · 2026-12-02
+- Read: CLAUDE.md, architecture.md (Test paths), builder step 33 F4b follow-up handoff + Deviation, `scripts/tests/production-gate.test.sh`.
+- Produced: `scripts/tests/production-gate.test.sh` — 3 cases appended (existing 87 untouched): prod URL `node wellnesspass/scripts/b*.ts` → 2, `node apps/scripts/b*.ts` → 2 (fail closed), `ls apps/web/e2e/* && pnpm test` → 0.
+- State: tests-after by orchestrator decision — the builder already implemented the rule, so these are guards and pass on first run (no red phase). Local `bash scripts/tests/run.sh` exit 0, production-gate 90/90.
+- Assumptions: [Certain] cases match the builder's Deviation (any `scripts` segment counts) · [Likely] `apps/scripts/` over-block is accepted per that Deviation.
+- Next: verifier — step 33 F4b follow-up (CI `unit`); then step 33 checkbox.

@@ -118,4 +118,9 @@ run 2 "SUPABASE_URL=$PROD_URL node /tmp/scripts/b*.ts $BA_ARGS"
 # non-scripts leading folder.
 run 0 "ls /var/log/* && pnpm test"
 run 0 "npx prettier --check 'packages/*/src/*.ts'"
+# 02 step 33 F4b follow-up guards (builder Deviation: any `scripts` directory segment counts). Parent-folder cwd form and
+# a nested scripts folder stay blocked (fail closed); a relative glob under a fixed non-scripts folder stays allowed.
+run 2 "SUPABASE_URL=$PROD_URL node wellnesspass/scripts/b*.ts $BA_ARGS"
+run 2 "SUPABASE_URL=$PROD_URL node apps/scripts/b*.ts $BA_ARGS"
+run 0 "ls apps/web/e2e/* && pnpm test"
 [ "$fail" = 0 ] && echo "production-gate: all cases pass" || { echo "production-gate: FAILURES"; exit 1; }
