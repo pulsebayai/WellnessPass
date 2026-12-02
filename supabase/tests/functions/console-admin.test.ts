@@ -809,6 +809,53 @@ Deno.test('orphan GoTrue user with the phone but no profile → 409 account_conf
   assertEquals(await count('audit_events', { request_id: body.idempotencyKey }), 0, 'no audit row');
 });
 
+// A-40 (step 21b): concurrent creates of one new phone. The loser's GoTrue createUser answers phone_exists before the
+// winner's SQL has committed the profile; the bounded profile re-read must route it to the existing-phone path.
+// The race is not hit on every run, so these may pass before the fix; they are kept as guards (3 iterations each).
+
+Deno.test('A-40: two concurrent identical create_or_attach (new phone, same idempotencyKey) → both 200 with identical body; 1 GoTrue user, 1 profile, 1 audit row (3 iterations)', async () => {
+  const c = await ctx();
+  for (let i = 0; i < 3; i++) {
+    const phone = await freshPhone();
+    const body = attachBody({ centerId: c.x.id, role: 'staff', displayName: personas.nextCenterIds().name, phone, tempPin: newPin() });
+    const [a, b] = await Promise.all([post(c.ca.s.accessToken, body), post(c.ca.s.accessToken, body)]);
+    if (a.body?.userId) personas.track(a.body.userId);
+    if (b.body?.userId) personas.track(b.body.userId);
+    assertEquals([a.status, b.status], [200, 200], `iteration ${i}: statuses (${a.text.slice(0, 120)} | ${b.text.slice(0, 120)})`);
+    assertEquals(b.body, a.body, `iteration ${i}: identical bodies`);
+    assertEquals(a.body.existingAccount, false, `iteration ${i}: the stored response is the creating one`);
+    assertEquals(await authIdsByPhone(phone), [a.body.userId], `iteration ${i}: exactly 1 GoTrue user for the phone`);
+    assertEquals(await profileCountByPhone(phone), 1, `iteration ${i}: 1 profile`);
+    assertEquals((await auditFor(body.idempotencyKey)).length, 1, `iteration ${i}: 1 audit row`);
+    assertEquals((await activeRoles(a.body.userId)).map((x) => [x.role, x.center_id]), [['staff', c.x.id]], `iteration ${i}: 1 staff role`);
+  }
+});
+
+Deno.test('A-40: two concurrent creates of one new phone, different keys, same center + role → one 200, the other 409 already_assigned (never account_conflict); 1 GoTrue user, 1 audit row (3 iterations)', async () => {
+  const c = await ctx();
+  for (let i = 0; i < 3; i++) {
+    const phone = await freshPhone();
+    const p = { centerId: c.x.id, role: 'staff', displayName: personas.nextCenterIds().name, phone };
+    const b1 = attachBody({ ...p, tempPin: newPin() });
+    const b2 = attachBody({ ...p, tempPin: newPin() });
+    const rs = await Promise.all([post(c.ca.s.accessToken, b1), post(c.ca.s.accessToken, b2)]);
+    for (const r of rs) if (r.body?.userId) personas.track(r.body.userId);
+    const label = `iteration ${i} (${rs[0].text.slice(0, 120)} | ${rs[1].text.slice(0, 120)})`;
+    assert(rs.every((r) => r.body?.code !== 'account_conflict'), `${label}: account_conflict for a healthy concurrent create`);
+    assertEquals(rs.map((r) => r.status).sort(), [200, 409], `${label}: statuses`);
+    const w = rs.findIndex((r) => r.status === 200);
+    const win = rs[w];
+    const lose = rs[1 - w];
+    assertEquals(win.body, { ok: true, userId: win.body.userId, assignmentId: win.body.assignmentId, existingAccount: false }, `${label}: winner`);
+    assertEquals(lose.body, { ok: false, code: 'already_assigned', currentRole: 'staff' }, `${label}: loser`);
+    assertEquals(await authIdsByPhone(phone), [win.body.userId], `${label}: exactly 1 GoTrue user for the phone`);
+    assertEquals(await profileCountByPhone(phone), 1, `${label}: 1 profile`);
+    assertEquals((await auditFor([b1, b2][w].idempotencyKey)).length, 1, `${label}: 1 audit row for the winner`);
+    assertEquals((await auditFor([b1, b2][1 - w].idempotencyKey)).length, 0, `${label}: 0 audit rows for the loser`);
+    assertEquals((await activeRoles(win.body.userId)).map((x) => [x.role, x.center_id]), [['staff', c.x.id]], `${label}: 1 staff role`);
+  }
+});
+
 // ---------------------------------------------------------------------------------------------------------------
 // AC-10 / AC-11: role.remove
 
