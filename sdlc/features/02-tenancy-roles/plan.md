@@ -1314,3 +1314,8 @@ Runs: CI 46661181888 on f2e012f (last code commit; all 9 jobs) · Android 466731
 - State: SetPinScreen file 20/20 three times in a row, no overlapping-act warning; `pnpm --filter @wp/mobile test` 77/77; lint 0; typecheck 0. The case still fails if the timeout fires before 14 s ('Saving…' assertion) or never fires (`await pressed` hangs).
 - Assumptions: [Certain] test-only change, no source touched · [Likely] the same "press act waits for the async handler" behaviour explains 01's double-tap pattern.
 - Next: verifier — step 30.
+
+#### orchestrator · step 30 Maestro red · 2026-12-02
+- android-e2e 46865695073 on dedccd7: attempt 1 was cancelled by the builder's dispatch on the same ref (concurrency group = ref, cancel-in-progress) — orchestrator error: the run should have finished before the builder dispatched. Attempt 2 (same SHA, test-only): 2/7 failed for the expected reason — "Forced PIN change" and "Staff access ended" (reset branch), both `Assertion is false: "Set a new PIN" is visible`; the other 5 passed. Maestro red confirmed, after the build but on a pre-build SHA.
+- Builder 8c878d5: Android 46867186694 7/7; CI 46867187854 red on one jest case (test-side act overlap) → builder Blocked. Tester 95d250f fixed the 15 s case (press act left open, clock advanced inside it; no assertion change). CI 46873958845 9/9 green.
+- Next: verifier — step 30
