@@ -268,15 +268,18 @@ test.describe('Add staff / Reset PIN pin the dialog center: throwaway center adm
         d.getByRole('alert').filter({ hasText: /\S/ }).or(s.page.getByText(/^New temporary PIN for /)).first(),
         'the server answered',
       ).toBeVisible();
+      // DB first (soft): a reset written at another center refreshes the list to that center, which can unmount the
+      // row's dialog before the UI checks run; these name the wrong-center write directly.
+      expect.soft(await mustChangePin(person.id), 'target PIN unchanged: nothing pending').toBe(false);
+      expect
+        .soft(
+          (await auditRowsFor(person.id)).filter((a) => a.action === 'account.pin_reset').map((a) => a.center_id),
+          'no account.pin_reset row for the target (at any center)',
+        )
+        .toEqual([]);
+      expect.soft(await auditByActorSince(s.admin.id, since), 'no audit row by the center admin').toEqual([]);
       await expectNoSuccessPanel(s.page);
       await expectDialogAlert(d, FORBIDDEN);
-
-      expect(await mustChangePin(person.id), 'target PIN unchanged: nothing pending').toBe(false);
-      expect(
-        (await auditRowsFor(person.id)).filter((a) => a.action === 'account.pin_reset').map((a) => a.center_id),
-        'no account.pin_reset row for the target (at any center)',
-      ).toEqual([]);
-      expect(await auditByActorSince(s.admin.id, since), 'no audit row by the center admin').toEqual([]);
     } finally {
       await s.context.close();
     }
