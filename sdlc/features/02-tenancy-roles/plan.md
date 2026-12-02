@@ -1408,3 +1408,12 @@ Runs: CI 46661181888 on f2e012f (last code commit; all 9 jobs) · Android 466731
 - CI 46887221617 on 35925a7: unit red (vt 11/17 as above), web e2e 3 failed / 129 passed (T1, T2 red on 'no "can now sign in." panel': the add succeeded at the fallback center; T3 red with 0 dialog alerts: the reset succeeded at E2E Center and the refresh to that center unmounted the row dialog; T4 ×2 green = guards); all other jobs green. Follow-up commit: T3 checks the DB first with `expect.soft` (must_change_pin, pin_reset row, actor audit) so the red names the wrong-center write; no assertion weakened.
 - CI 46888308281 on 6ae0054: T3 then failed earlier at the UI 'server answered' wait (panel unmounted before the check, a race in the red state only). Follow-up: T3 waits for the server action's POST response instead, then DB (soft) → UI checks; T1/T2 unchanged.
 - Next: orchestrator — CI red confirmation; then builder — step 32b.
+
+#### verifier · step 33 · 2026-12-02
+- Produced: none (read-only). Red f258e78 (CI 46884122527). Green 9431527 (CI 46885512532: 9/9; bootstrap-platform-admin 3/3 ran; scripts 7/7; gate "all cases pass").
+- State: PASS (step not ticked: F1/F3 fixes + owner OK on the hook pending)
+- Assumptions / open issues: [Certain] args → env guard → imports; no key printed; PIN once on stdout after the audit insert; audit `after` {user_id, role, must_change_pin}; compensation deletes only its own user; Deviations 1–5 accepted. Hook append-only. Findings: **F1 Medium** — rule misses `bash -c '…'`, absolute interpreter paths, `"$(which node)"`, glob paths → fix before owner OK. **F3 Low (pre-existing, assert-dev-ref.sh l.10)** — unanchored `\.supabase\.co.*` accepts `<dev>.supabase.co.evil.com` (would send the service key there) and userinfo forms → anchor / parse with URL. F2 Low (decoy inline URL after sourcing a prod env; NEXT_PUBLIC_SUPABASE_URL match) and F4 Low (harmless commands naming the script are blocked) → owner to accept or not.
+
+#### orchestrator · step 32b red · 2026-12-02
+- Tester 35925a7 + 6ae0054 + f442f78 (T3 waits for the action POST, DB checks as expect.soft; no assertion weakened): apps/web/e2e/center-pinning.spec.ts (5), apps/web/lib/console-actions-center.test.ts (17). CI 46889317295: vitest 11 failed / 115, Playwright 3 failed / 129; others green. RED: T1, T2 (add written at the fallback center), T3 (reset written at E2E Center: must_change_pin true, pin_reset audit row) — confirms A-43 incl. resetPin; T5 11 red. GUARD: T4 ×2, T5 6.
+- Next: builder — step 32b; then tester — step 33 F1/F3
