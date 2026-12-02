@@ -3,7 +3,8 @@ name: regression
 # dev/staging: full suite against the deployed URLs. prod: @smoke only (read-only, no data writes).
 on:
   schedule:
-    - cron: '0 21 * * *'
+    # Off the hour: GitHub delays/drops top-of-hour schedules (the 0 21 run fired ~12 h late or not at all, 1–2 Dec 2026).
+    - cron: '17 21 * * *'
   workflow_dispatch:
     inputs:
       target:
