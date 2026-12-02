@@ -63,7 +63,7 @@ Deno.serve(async (req) => {
   // D-26: at most one bcrypt at a time per user per worker. A queued attempt re-reads the hash and lock once it
   // holds the flight, so a burst for a locked user returns 423 without bcrypt.
   const denied = await singleFlight(userId, async (): Promise<Response | null> => {
-    const cur = await admin.from('auth_pins').select('pin_hash, locked_until').eq('user_id', userId).maybeSingle();
+    const cur = await admin.from('auth_pins').select('pin_hash, locked_until, must_change_pin').eq('user_id', userId).maybeSingle();
     if (cur.error || !cur.data) return json(500, { code: 'error' });
     const until = cur.data.locked_until ? Date.parse(cur.data.locked_until) : null;
     if (until && until > Date.now()) {
@@ -75,6 +75,9 @@ Deno.serve(async (req) => {
     const { result, retry_after_min } = attempt.data as { result: string; retry_after_min: number | null };
     if (result === 'locked') return json(423, { code: 'locked', retryAfterMin: retry_after_min ?? 15 });
     if (result !== 'ok') return json(401, { code: 'invalid' });
+    // D-21 / AC-13: a temporary PIN never gets a session. pin_attempt above already reset the counters; no rehash,
+    // because pin-change writes the fresh hash.
+    if (cur.data.must_change_pin) return json(403, { code: 'pin_change_required' });
     // D-26: move older hashes to the current cost after a successful login. A failure is logged, not fatal.
     if (bcrypt.getRounds(cur.data.pin_hash) !== BCRYPT_COST) {
       const rehash = await admin.from('auth_pins')

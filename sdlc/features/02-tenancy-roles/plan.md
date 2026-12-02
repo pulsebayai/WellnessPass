@@ -1162,3 +1162,10 @@ Runs: CI 46661181888 on f2e012f (last code commit; all 9 jobs) · Android 466731
 #### orchestrator · step 27 red · 2026-12-02
 - Tester 968b904: new supabase/tests/functions/pin-login-pending.test.ts (3 cases + cleanup; 3 paced pin-login calls). CI 46796744160 (head 968b904): only functions (+ evidence summary) failed; pin-login-pending 2 failures "expected 403, got 200" (cases 1 and 3); case 2 (wrong PIN on pending → 401, counted) passes before code → guard. console-admin 39/39 (no AC-33 flake). Red confirmed for the expected reason.
 - Next: builder — step 27
+
+#### builder · step 27 (pin-login pending check, AC-13) · 2026-12-02
+- Read: CLAUDE.md, architecture.md (D-21, D-26), plan.md (step 27, A-6, tester · step 27, orchestrator · step 27 red), spec AC-13, `supabase/functions/pin-login/index.ts`, `supabase/tests/functions/pin-login-pending.test.ts`.
+- Produced: `supabase/functions/pin-login/index.ts` only — the single-flight re-read also selects `must_change_pin`; after `pin_attempt(p_ok)` returns 'ok' (so a correct temporary PIN resets failed_attempts/locked_until), a pending account returns `json(403, { code: 'pin_change_required' })` before the D-26 rehash and before `mintSession` (hash byte-identical, no session). Wrong PIN, lockout (pre-check, in-flight re-check, pin_attempt), rate limit and clientIp unchanged; no new logging. No test paths touched; checkbox not ticked.
+- State: local `deno check supabase/functions/pin-login/index.ts` clean (temporary Deno 2.9.6 outside the repo, deleted); `pnpm lint` 0, `typecheck` 0, `test` (domain 202, web 109, mobile 42). Proof: CI `functions` (see orchestrator entry).
+- Assumptions: [Certain] pending check uses the in-flight re-read (A-6), so a flag set between the outer read and the flight is honoured · [Likely] a pending + locked account still gets 423 first (lock checks precede the pending check, as in 01).
+- Next: verifier — step 27 green check (CI `functions`: pin-login-pending 4/4, pin-login unchanged).
