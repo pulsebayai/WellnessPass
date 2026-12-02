@@ -343,3 +343,31 @@ export async function mustChangePin(userId: string): Promise<boolean> {
   if (error || !data) throw new Error(`admin-db: read auth_pins failed: ${error?.message ?? 'no row'}`);
   return Boolean(data.must_change_pin);
 }
+
+// ---------- step 29: pin-change bucket (web forced PIN change) ----------
+
+/** Busiest open pin-change window (any `pin-change:*` key) from auth_rate_limits; local + dev only. */
+export async function readPinChangeWindow(): Promise<OpenWindow | null> {
+  const { data, error } = await adminDb()
+    .from('auth_rate_limits')
+    .select('key, count, window_start')
+    .like('key', 'pin-change:%')
+    .order('window_start', { ascending: false })
+    .limit(20);
+  if (error) throw new Error(`admin-db: read auth_rate_limits failed: ${error.message}`);
+  const openSince = Date.now() - 60_000;
+  const open = (data ?? [])
+    .map((r) => ({ count: Number(r.count), windowStart: new Date(String(r.window_start)) }))
+    .filter((r) => r.windowStart.getTime() > openSince)
+    .sort((a, b) => b.count - a.count);
+  return open[0] ?? null;
+}
+
+/**
+ * Pacer for pin-change calls made by the web server's `changePin` action (bucket `pin-change:<ip>`, separate from
+ * pin-login's). One per worker, like pinLoginBudget.
+ */
+export const pinChangeBudget = new IpBudget({
+  bucket: 'pin-change:* (runner IP, via web server)',
+  readWindow: hasServiceKey() ? readPinChangeWindow : undefined,
+});
