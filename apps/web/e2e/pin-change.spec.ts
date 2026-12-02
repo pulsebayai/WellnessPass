@@ -207,7 +207,7 @@ test.describe('web forced PIN change (AC-27, UX-AC-7/8, UX-AC-26)', () => {
     expect(watch.writes, 'no sb- / wp_active_center Set-Cookie before a valid PIN').toEqual([]);
 
     // Valid → pin-change, admission, then the cookies.
-    expect(await saveValidPin(page, valid), `admitted center admin lands on /console (alert: ${await formAlert(page).textContent().catch(() => '')})`).toBe('console');
+    expect(await saveValidPin(page, valid), `admitted center admin lands on /console (alert: ${(await formAlert(page).allTextContents()).join(' ')})`).toBe('console');
     await expect(page).toHaveURL(/\/console$/);
     expect((await sessionCookies(context)).some((n) => /^sb-/.test(n)), 'sb- session cookie written').toBe(true);
     const active = (await context.cookies()).filter((c) => c.name === 'wp_active_center').map((c) => c.value);
