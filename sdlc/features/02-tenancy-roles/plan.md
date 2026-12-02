@@ -1502,3 +1502,10 @@ Runs: CI 46661181888 on f2e012f (last code commit; all 9 jobs) · Android 466731
 - State: tests-after by orchestrator decision — the builder already implemented the rule, so these are guards and pass on first run (no red phase). Local `bash scripts/tests/run.sh` exit 0, production-gate 90/90.
 - Assumptions: [Certain] cases match the builder's Deviation (any `scripts` segment counts) · [Likely] `apps/scripts/` over-block is accepted per that Deviation.
 - Next: verifier — step 33 F4b follow-up (CI `unit`); then step 33 checkbox.
+
+#### tester · step 33 final verifier F1 (dot-only cwd glob cases) · 2026-12-02
+- Read: CLAUDE.md, architecture.md (Test paths), verifier step 33 final Finding 1, `scripts/tests/production-gate.test.sh`.
+- Produced: `scripts/tests/production-gate.test.sh` — 7 cases appended (existing 90 untouched), prod URL inline: `node ././b*`, `./././b*`, `.//./b*`, `././/b*.ts`, `././/scripts/../b*.ts` → 2; guards `ls ./apps/* && pnpm test`, `ls ././apps/* && pnpm test` → 0.
+- State: local production-gate 93 ok / 4 red. Red (exit 0, want 2): `././b*`, `./././b*`, `.//./b*`, `././/b*.ts` — `bp_named` treats a dir part of only `.`/empty segments as a fixed relative path. Already green (guards): `././/scripts/../b*.ts` (has `..`), both `ls ./apps/*` forms.
+- Assumptions: [Certain] a directory part made only of `.` and empty segments is the cwd and must count (fail closed) · [Likely] the builder normalises by stripping `./` and empty segments before the leading-segment rule.
+- Next: builder — step 33 F1 in `.claude/hooks/production-gate.sh` `bp_named`; verifier — CI `unit`.

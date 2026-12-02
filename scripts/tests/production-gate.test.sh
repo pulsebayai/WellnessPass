@@ -123,4 +123,13 @@ run 0 "npx prettier --check 'packages/*/src/*.ts'"
 run 2 "SUPABASE_URL=$PROD_URL node wellnesspass/scripts/b*.ts $BA_ARGS"
 run 2 "SUPABASE_URL=$PROD_URL node apps/scripts/b*.ts $BA_ARGS"
 run 0 "ls apps/web/e2e/* && pnpm test"
+# 02 step 33 final verifier F1: a directory part made only of . segments (and empty segments from //) is the cwd, which
+# may be scripts/, so it counts (fail closed); .. anywhere counts too. Fixed non-scripts folders after ./ stay allowed.
+run 2 "SUPABASE_URL=$PROD_URL node ././b* $BA_ARGS"
+run 2 "SUPABASE_URL=$PROD_URL node ./././b* $BA_ARGS"
+run 2 "SUPABASE_URL=$PROD_URL node .//./b* $BA_ARGS"
+run 2 "SUPABASE_URL=$PROD_URL node ././/b*.ts $BA_ARGS"
+run 2 "SUPABASE_URL=$PROD_URL node ././/scripts/../b*.ts $BA_ARGS"
+run 0 "ls ./apps/* && pnpm test"
+run 0 "ls ././apps/* && pnpm test"
 [ "$fail" = 0 ] && echo "production-gate: all cases pass" || { echo "production-gate: FAILURES"; exit 1; }
