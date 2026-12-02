@@ -5,7 +5,7 @@
 //     onBack(): called by "Back to sign in" (status-driven returns are asserted through SignInScreen below)
 //   <SignInScreen online submit changePin /> routes to SetPinScreen on pin_change_required and back again.
 // Fixtures: +91 90000 00001 (test number), temporary PIN 739146, new PIN 593017 (both pass isValidPin).
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import { StyleSheet } from 'react-native';
 import { SetPinScreen } from './SetPinScreen';
 import { SignInScreen, type SignInResult } from './SignInScreen';
@@ -282,16 +282,15 @@ describe('SignInScreen ↔ SetPinScreen routing (UX §5)', () => {
     await signInToSetPin(changePin);
     jest.useFakeTimers();
     await enter(NEW, NEW);
-    void fireEvent.press(save());
-    await act(async () => {
-      await jest.advanceTimersByTimeAsync(14_000);
-    });
+    // The press act() stays open until onSave settles, i.e. until the 15 s timeout here, so the clock is advanced
+    // inside that scope rather than in a second act() (overlapping act() calls are unsupported, RNTL 14).
+    const pressed = fireEvent.press(save());
+    await jest.advanceTimersByTimeAsync(14_000);
     expect(changePin).toHaveBeenCalledTimes(1);
     expect(screen.getByText(TITLE)).toBeOnTheScreen();
     expect(screen.getByText('Saving…')).toBeOnTheScreen();
-    await act(async () => {
-      await jest.advanceTimersByTimeAsync(1_000);
-    });
+    await jest.advanceTimersByTimeAsync(1_000);
+    await pressed;
     await expectSignInStep();
     expect(screen.getByText(NETWORK)).toBeOnTheScreen();
   });
