@@ -1,6 +1,7 @@
 import { maskPhoneIN, type ConsoleCenter } from '@wp/domain';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { AddPersonButton } from './AddPersonDialog';
+import { PersonLink } from './PersonLink';
 import { PersonRowActions } from './PersonRowActions';
 import { supabaseServer } from '@/lib/supabase-server';
 
@@ -97,25 +98,31 @@ export type StaffTableActions = {
 
 /** Center admins never manage center admins (D-16, AC-8); nobody acts on their own row. The server rejects both
  * anyway (console-admin SQL authZ); this only decides what is offered. */
-function rowAction(r: StaffRow, viewerId: string, viewerRole: StaffTableActions['viewerRole']): 'none' | 'managed' | 'actions' {
+export function rowAction(r: Pick<StaffRow, 'userId' | 'role'>, viewerId: string, viewerRole: StaffTableActions['viewerRole']): 'none' | 'managed' | 'actions' {
   if (r.userId === viewerId) return 'none';
   if (viewerRole === 'center_admin' && r.role === 'center_admin') return 'managed';
   return 'actions';
 }
 
-/** People table (spec UX §4b, §3c); B adds Reset PIN and Remove (step 23), the name link comes with step 24. */
+/** Name links to person detail (step 24). `switchCenterId`: make that center active first (center detail, §3c). */
+export type StaffTableLinks = { switchCenterId?: string };
+
+/** People table (spec UX §4b, §3c); B adds Reset PIN and Remove (step 23) and name links to person detail (step 24). */
 export function StaffTable({
   rows,
   viewerId,
   caption,
   showRole = true,
   actions,
+  links,
 }: {
   rows: StaffRow[];
   viewerId: string;
   caption: string;
   showRole?: boolean;
   actions?: StaffTableActions;
+  /** Absent → names are plain text (inactive center detail: its people can't be opened). */
+  links?: StaffTableLinks;
 }) {
   return (
     <div className="overflow-x-auto rounded-3xl border border-line bg-paper">
@@ -139,7 +146,7 @@ export function StaffTable({
           {rows.map((r) => (
             <tr key={r.id} className="border-b border-line last:border-b-0">
               <td className="px-4 py-3 font-medium">
-                {r.name}
+                {links ? <PersonLink href={`/console/people/${r.id}`} name={r.name} switchCenterId={links.switchCenterId} /> : r.name}
                 {r.userId === viewerId && <span className="ml-2 rounded-full bg-mint px-2 py-0.5 text-xs text-green">You</span>}
               </td>
               {showRole && <td className="px-4 py-3">{ROLE_LABEL[r.role]}</td>}
@@ -215,6 +222,7 @@ export async function StaffSection({
           viewerId={viewerId}
           caption={`Staff at ${center.name}`}
           actions={{ viewerRole, centerName: center.name }}
+          links={{}}
         />
       )}
     </section>

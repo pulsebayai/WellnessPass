@@ -25,23 +25,27 @@ export function PersonRowActions({
   person,
   centerName,
   resetCenterId,
+  backToStaffAfterRemove = false,
 }: {
   person: PersonRef;
   centerName: string;
   /** Platform admin on a center's detail page: the center to reset at. Otherwise the server's active center. */
   resetCenterId?: string;
+  /** Person detail (§4c): after Remove go back to Staff (the toast stays) instead of refreshing this page. */
+  backToStaffAfterRemove?: boolean;
 }) {
   const router = useRouter();
   const toast = useToast();
   const online = useOnline();
   const [open, setOpen] = useState<'remove' | 'reset' | null>(null);
   const ctx: ErrorCopyContext = { surface: 'person', name: person.name, center: centerName };
+  const afterRemove = () => (backToStaffAfterRemove ? router.push('/console/staff') : router.refresh());
 
   const confirmRemove = async (reason: string, idempotencyKey: string): Promise<ConfirmOutcome> => {
     const r = await removeRole({ idempotencyKey, assignmentId: person.assignmentId, reason });
     if (r.ok) {
       toast(`${person.name} removed from ${centerName}.`);
-      router.refresh();
+      afterRemove();
       return { done: true };
     }
     switch (r.code) {
@@ -50,7 +54,7 @@ export function PersonRowActions({
       case 'already_removed':
         // State already reached: info toast, list refreshes.
         toast(errorCopy('already_removed', ctx));
-        router.refresh();
+        afterRemove();
         return { done: true };
       case 'not_found':
         router.refresh();
