@@ -1452,3 +1452,9 @@ Runs: CI 46661181888 on f2e012f (last code commit; all 9 jobs) · Android 466731
 - State: built; awaiting CI and verifier; checkbox left for the verifier; owner OK on the hook still required before merge.
 - Assumptions: [Certain] all 7 red F1 forms and 9 red F3 look-alikes now refused · [Likely] false blocks accepted as before (F4): any command naming the script with a runner word and no safe inline URL, e.g. `pnpm exec eslint scripts/bootstrap-…`, a commit message naming it · [Uncertain] residual bypasses by indirection (`f=…; node scripts/$f`, brace expansion `bootstrap-{platform-admin,x}.ts`, npm scripts) not covered → owner decision (orchestrator note).
 - Next: verifier — step 33 follow-up (CI `unit`); owner — F2/F4 acceptance and hook OK.
+
+#### verifier · step 33 F1/F3 re-verification · 2026-12-02
+- Produced: none (read-only). Red 05bfcc9 (CI 46892377701). Green 05f90b5 (CI 46893954972: 9/9; gate 66/66, assert-dev-ref 26/26, node:test 8/8).
+- State: PASS (owner decisions pending)
+- Assumptions / open issues: [Certain] scopes respected; run.sh stricter. [Certain] all earlier F1 forms + env -S, command, node -e require, cp/ln then run, $(ls …), nohup/timeout, python subprocess, uppercase URL, double URL are blocked; normal dev commands allowed; assert-dev-ref accepts what CI/deploy pass. Residual (Low, deliberate obfuscation only): brace expansion, quote/backslash splitting, variable/runtime-built names, JS string concat, perl; F2 decoy. **F4b (usability): any bare `*` glob + a runner word is blocked** (e.g. `rm -rf test-results/* && pnpm test`) → proposed narrowing: count only glob tokens whose directory part can be `scripts/` or `.`.
+- Next: owner — OK on the hook change + residuals; builder narrows F4b if approved
