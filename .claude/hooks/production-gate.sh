@@ -42,4 +42,15 @@ if has 'git push'; then
   fi
 fi
 has 'gh pr merge|pulls/[0-9]+/merge' && block "merging a pull request"
+# 02 step 33: bootstrap-platform-admin only against local or SAFE_REFS (--confirm-env is not the owner's OK).
+if has '(^|[;&|( ])(node|tsx|npx|pnpm|bun|deno)( [^;&|]*)? [^ ;&|]*bootstrap-platform-admin'; then
+  urls=$(printf '%s' "$cmd" | grep -Eo "SUPABASE_URL=['\"]?[^ '\";&|]*" | sed -E "s/^SUPABASE_URL=['\"]?//")
+  [ -z "$urls" ] && block "bootstrap-platform-admin without an inline SUPABASE_URL (the owner runs it on staging/prod at release)"
+  for u in $urls; do
+    printf '%s' "$u" | grep -Eq '^http://(127\.0\.0\.1|localhost)(:[0-9]+)?(/|$)' && continue
+    r=$(printf '%s' "$u" | sed -nE 's#^https://([a-z0-9]+)\.supabase\.co/?$#\1#p')
+    [ -n "$r" ] && printf ' %s ' "$SAFE_REFS" | grep -q " $r " && continue
+    block "bootstrap-platform-admin against a non-local, non-dev project (the owner runs it on staging/prod at release)"
+  done
+fi
 exit 0
