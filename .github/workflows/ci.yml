@@ -152,6 +152,9 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v4
         with: { name: results-functions, path: test-results/, retention-days: '${{ env.RETENTION_DAYS }}' }
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with: { name: functions-log, path: /tmp/functions.log, retention-days: '${{ env.RETENTION_DAYS }}', if-no-files-found: warn }
 
   web-e2e:
     name: web e2e (Playwright, ephemeral)

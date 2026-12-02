@@ -1190,3 +1190,10 @@ Runs: CI 46661181888 on f2e012f (last code commit; all 9 jobs) · Android 466731
 #### orchestrator · AC-33 matcher · 2026-12-02
 - Tester bebd567 (owner-approved test change), CI 46798256574 green (functions 84/0; console-admin 39/39). Deviation accepted: phones match with an optional +91/91 inside the digit boundary so E.164 still counts as a leak (stricter than the literal brief). Residual: a PIN embedded in a longer digit run is no longer caught; no code path prints one.
 - Next: builder — step 27a (ci.yml uploads /tmp/functions.log on failure); then verifier for bebd567 + 27a; then tester — step 28
+
+#### builder · step 27a (functions log artifact) · 2026-12-02
+- Read: CLAUDE.md, architecture.md (Release & regression policy, evidence), plan.md (orchestrator · owner decision 08:15 IST, orchestrator · AC-33 matcher), `.github/workflows/ci.yml`.
+- Produced: `.github/workflows/ci.yml` only — functions job gets one `if: failure()` `actions/upload-artifact@v4` step (`functions-log`, `/tmp/functions.log`, `retention-days: ${{ env.RETENTION_DAYS }}` = 30, `if-no-files-found: warn`), after the results upload. regression.yml untouched (step 31). No test paths touched.
+- State: YAML parses (python yaml); `pnpm lint` 0. Proof: CI run for this commit (see orchestrator entry).
+- Assumptions: [Certain] artifact only on failure, so green runs are unchanged · [Likely] the log holds no PINs/phones (AC-33 asserts that on every run), so uploading it is safe.
+- Next: verifier — bebd567 + 27a; then tester — step 28.
