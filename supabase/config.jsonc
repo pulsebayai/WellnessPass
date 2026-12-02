@@ -500,6 +500,8 @@
   // console-admin verifies the caller itself (Bearer shape check + getUser), so every 401 has its own body (A-35).
   "functions": {
     "pin-login": { "verify_jwt": false },
+    // pin-change runs before sign-in too (temporary PIN, D-21): same lockout and per-IP limit as pin-login.
+    "pin-change": { "verify_jwt": false },
     "console-admin": { "verify_jwt": false }
   }
 }
