@@ -2,8 +2,11 @@
 // minted server-side from a magic-link token hash that is never emailed.
 import { createClient } from 'npm:@supabase/supabase-js@2.119.2';
 import bcrypt from 'npm:bcryptjs@3.0.3';
+import { clientIp } from '../_shared/client-ip.ts';
+import { json } from '../_shared/http.ts';
 import { normalizePhoneIN } from '../_shared/phone.ts';
 import { BCRYPT_COST } from '../_shared/pin.ts';
+import { mintSession } from '../_shared/session.ts';
 import { singleFlight } from '../_shared/single-flight.ts';
 
 // Attempt limit (5) and lock length (15 min) live in public.pin_attempt().
@@ -18,50 +21,6 @@ const url = Deno.env.get('SUPABASE_URL')!;
 const anonKey = Deno.env.get('SUPABASE_ANON_KEY')!;
 const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
 const admin = createClient(url, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } });
-
-const FORWARD_SECRET = Deno.env.get('PIN_LOGIN_FORWARD_SECRET') ?? '';
-
-function safeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length || a.length === 0) return false;
-  let d = 0;
-  for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return d === 0;
-}
-
-const CLIENT_IP_HEADER = (Deno.env.get('PIN_LOGIN_CLIENT_IP_HEADER') ?? '').trim().toLowerCase();
-
-const IPV4 = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
-function isIp(v: string): boolean {
-  if (v.length === 0 || v.length > 45) return false;
-  if (IPV4.test(v)) return true;
-  if (!v.includes(':') || !/^[0-9a-fA-F:.]+$/.test(v)) return false;
-  try {
-    new URL(`http://[${v}]/`); // WHATWG IPv6 parser: rejects malformed addresses
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-// Client IP for rate limiting (D-19). Order: (1) the web console's browser IP, forwarded with a shared
-// secret; (2) hosted: the platform-set header named in PIN_LOGIN_CLIENT_IP_HEADER (cf-connecting-ip), only
-// if it is a valid IPv4/IPv6 address, else one shared `no-client-ip` bucket, never X-Forwarded-For (on hosted
-// its right-most entry is a Supabase gateway address, issue #5); (3) local stack (header not configured): the
-// right-most X-Forwarded-For entry, added by the gateway; anything to its left is client-controlled.
-function clientIp(req: Request): string {
-  const fwdSecret = req.headers.get('x-wp-forward-secret') ?? '';
-  const fwdIp = req.headers.get('x-wp-client-ip') ?? '';
-  if (FORWARD_SECRET && fwdIp && safeEqual(fwdSecret, FORWARD_SECRET)) return `web:${fwdIp}`;
-  if (CLIENT_IP_HEADER) {
-    const v = req.headers.get(CLIENT_IP_HEADER) ?? '';
-    return isIp(v) ? v : 'no-client-ip';
-  }
-  const xff = (req.headers.get('x-forwarded-for') ?? '').split(',').map((s) => s.trim()).filter(Boolean);
-  return xff.at(-1) ?? 'unknown';
-}
-
-const json = (status: number, body: unknown) =>
-  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
 Deno.serve(async (req) => {
   if (req.method !== 'POST') return json(405, { code: 'method_not_allowed' });
@@ -128,15 +87,7 @@ Deno.serve(async (req) => {
   });
   if (denied) return denied;
 
-  const user = await admin.auth.admin.getUserById(userId);
-  const email = user.data.user?.email;
-  if (user.error || !email) return json(500, { code: 'error' });
-  const link = await admin.auth.admin.generateLink({ type: 'magiclink', email });
-  if (link.error) return json(500, { code: 'error' });
-
-  const anon = createClient(url, anonKey, { auth: { persistSession: false, autoRefreshToken: false } });
-  const verified = await anon.auth.verifyOtp({ token_hash: link.data.properties.hashed_token, type: 'email' });
-  if (verified.error || !verified.data.session) return json(500, { code: 'error' });
-  const s = verified.data.session;
-  return json(200, { access_token: s.access_token, refresh_token: s.refresh_token, expires_at: s.expires_at });
+  const session = await mintSession(admin, url, anonKey, userId);
+  if (!session) return json(500, { code: 'error' });
+  return json(200, session);
 });
