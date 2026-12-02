@@ -1,0 +1,298 @@
+'use client';
+import { useId, useRef, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { errorCopy, isValidPin, suggestPin, type ErrorCopyContext } from '@wp/domain';
+import { removeRole, resetPin } from '@/app/console/actions';
+import { ConfirmWithReasonDialog, type ConfirmOutcome } from '@/components/ui/ConfirmWithReasonDialog';
+import { FieldError, inputClass, Modal, nextKey, primaryButtonClass, secondaryButtonClass } from '@/components/ui/Modal';
+import { useOnline } from '@/components/ui/OfflineBanner';
+import { useToast } from '@/components/ui/Toast';
+import { OneTimePinPanel } from './OneTimePinPanel';
+
+// Row actions "Reset PIN" and "Remove" (spec UX §4b, §3c). Only shown where the viewer may act; the server
+// (console-admin SQL) rejects anything else anyway (D-22). Props carry the masked phone only, never the full number
+// (AC-34). The reset PIN is suggested here (suggestPin, owner R4), sent once in the action body and shown once from
+// client state; "Done" unmounts the dialog (AC-33).
+
+const ROW_BUTTON =
+  'h-12 rounded-xl border border-line px-4 text-sm font-medium text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-green disabled:opacity-50';
+const ROW_DANGER =
+  'h-12 rounded-xl bg-[#f7e8df] px-4 text-sm font-semibold text-danger focus:outline-none focus-visible:ring-2 focus-visible:ring-green disabled:opacity-50';
+
+export type PersonRef = { assignmentId: string; userId: string; name: string; maskedPhone: string };
+
+export function PersonRowActions({
+  person,
+  centerName,
+  resetCenterId,
+}: {
+  person: PersonRef;
+  centerName: string;
+  /** Platform admin on a center's detail page: the center to reset at. Otherwise the server's active center. */
+  resetCenterId?: string;
+}) {
+  const router = useRouter();
+  const toast = useToast();
+  const online = useOnline();
+  const [open, setOpen] = useState<'remove' | 'reset' | null>(null);
+  const ctx: ErrorCopyContext = { surface: 'person', name: person.name, center: centerName };
+
+  const confirmRemove = async (reason: string, idempotencyKey: string): Promise<ConfirmOutcome> => {
+    const r = await removeRole({ idempotencyKey, assignmentId: person.assignmentId, reason });
+    if (r.ok) {
+      toast(`${person.name} removed from ${centerName}.`);
+      router.refresh();
+      return { done: true };
+    }
+    switch (r.code) {
+      case 'reason_required':
+        return { reasonError: errorCopy('reason_required', ctx) };
+      case 'already_removed':
+        // State already reached: info toast, list refreshes.
+        toast(errorCopy('already_removed', ctx));
+        router.refresh();
+        return { done: true };
+      case 'not_found':
+        router.refresh();
+        return { alert: errorCopy('not_found', ctx) };
+      case 'forbidden':
+        return { alert: errorCopy('forbidden', ctx), reload: true };
+      case 'cannot_remove_self':
+      case 'rate_limited':
+      case 'idempotency_conflict':
+      case 'invalid_request':
+        return { alert: errorCopy(r.code, ctx) };
+      default:
+        return { alert: errorCopy('error', ctx) };
+    }
+  };
+
+  const close = () => setOpen(null);
+  const reload = () => {
+    setOpen(null);
+    router.refresh();
+  };
+
+  return (
+    <div className="flex flex-wrap gap-2">
+      <button type="button" disabled={!online} onClick={() => setOpen('reset')} className={ROW_BUTTON}>
+        Reset PIN<span className="sr-only"> for {person.name}</span>
+      </button>
+      <button type="button" disabled={!online} onClick={() => setOpen('remove')} className={ROW_DANGER}>
+        Remove<span className="sr-only"> {person.name}</span>
+      </button>
+      {open === 'remove' && (
+        <ConfirmWithReasonDialog
+          title={`Remove ${person.name} from ${centerName}?`}
+          consequence="They lose access here at once. Their account and other centers are not affected."
+          confirmLabel="Remove"
+          busyLabel="Removing…"
+          tone="danger"
+          surface="person"
+          onConfirm={confirmRemove}
+          onClose={close}
+          onReload={reload}
+        />
+      )}
+      {open === 'reset' && <ResetPinDialog person={person} centerName={centerName} resetCenterId={resetCenterId} onClose={close} onReload={reload} />}
+    </div>
+  );
+}
+
+type Field = 'reason' | 'pin';
+
+/** Reset PIN (spec UX §4b): consequence + Reason + Temporary PIN (as §4a), then the one-time PIN panel. */
+function ResetPinDialog({
+  person,
+  centerName,
+  resetCenterId,
+  onClose,
+  onReload,
+}: {
+  person: PersonRef;
+  centerName: string;
+  resetCenterId?: string;
+  onClose: () => void;
+  onReload: () => void;
+}) {
+  const id = useId();
+  const router = useRouter();
+  const online = useOnline();
+  const keyState = useRef({ key: crypto.randomUUID(), sent: null as string | null });
+  const inFlight = useRef(false);
+  const reasonRef = useRef<HTMLTextAreaElement>(null);
+  const pinRef = useRef<HTMLInputElement>(null);
+  const [reason, setReason] = useState('');
+  const [pin, setPin] = useState(() => suggestPin());
+  const [errors, setErrors] = useState<Partial<Record<Field, string>>>({});
+  const [alert, setAlert] = useState<{ text: string; reload: boolean } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [shownPin, setShownPin] = useState<string | null>(null);
+  const ctx: ErrorCopyContext = { surface: 'person', name: person.name, center: centerName };
+  const titleId = `${id}-title`;
+
+  const showErrors = (next: Partial<Record<Field, string>>) => {
+    setErrors(next);
+    if (next.reason) reasonRef.current?.focus();
+    else if (next.pin) pinRef.current?.focus();
+  };
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (inFlight.current || !online) return;
+    setAlert(null);
+    const trimmed = reason.trim();
+    const local: Partial<Record<Field, string>> = {};
+    if (trimmed.length < 3 || trimmed.length > 200) local.reason = errorCopy('reason_required', ctx);
+    if (!isValidPin(pin)) local.pin = errorCopy('weak_pin', ctx);
+    showErrors(local);
+    if (Object.keys(local).length > 0) return;
+
+    const values = { userId: person.userId, centerId: resetCenterId, tempPin: pin, reason: trimmed };
+    inFlight.current = true;
+    setBusy(true);
+    let r: Awaited<ReturnType<typeof resetPin>>;
+    try {
+      r = await resetPin({ ...values, idempotencyKey: nextKey(keyState.current, values) });
+    } catch {
+      r = { ok: false, code: 'error' };
+    }
+    inFlight.current = false;
+    setBusy(false);
+    if (r.ok) {
+      setShownPin(pin);
+      setPin('');
+      setReason('');
+      router.refresh();
+      return;
+    }
+    switch (r.code) {
+      case 'reason_required':
+        showErrors({ reason: errorCopy('reason_required', ctx) });
+        return;
+      case 'weak_pin':
+        showErrors({ pin: errorCopy('weak_pin', ctx) });
+        return;
+      case 'not_found':
+        showErrors({});
+        router.refresh();
+        setAlert({ text: errorCopy('not_found', ctx), reload: false });
+        return;
+      case 'forbidden':
+        showErrors({});
+        setAlert({ text: errorCopy('forbidden', ctx), reload: true });
+        return;
+      case 'rate_limited':
+      case 'idempotency_conflict':
+      case 'invalid_request':
+        showErrors({});
+        setAlert({ text: errorCopy(r.code, ctx), reload: false });
+        return;
+      default:
+        showErrors({});
+        setAlert({ text: errorCopy('error', ctx), reload: false });
+    }
+  };
+
+  if (shownPin) {
+    return (
+      <Modal labelledBy={titleId} onClose={onClose}>
+        <OneTimePinPanel
+          titleId={titleId}
+          heading={`New temporary PIN for ${person.name}`}
+          maskedPhone={person.maskedPhone}
+          pin={shownPin}
+          note="Any lockout is cleared."
+          onDone={onClose}
+        />
+      </Modal>
+    );
+  }
+
+  const describedBy = (f: Field, help?: string) =>
+    [help ?? null, errors[f] ? `${id}-${f}-error` : null].filter(Boolean).join(' ') || undefined;
+
+  return (
+    <Modal labelledBy={titleId} onClose={onClose} busy={busy} initialFocus={reasonRef}>
+      <form onSubmit={submit} noValidate>
+        <h2 id={titleId} className="text-xl font-semibold">
+          {`Reset PIN for ${person.name}?`}
+        </h2>
+        <p className="mt-2 text-sm">
+          Their current PIN stops working and they are signed out. They sign in with a new temporary PIN and must change it.
+        </p>
+
+        <label htmlFor={`${id}-reason`} className="mt-4 block text-sm font-medium">
+          Reason
+        </label>
+        <textarea
+          id={`${id}-reason`}
+          ref={reasonRef}
+          name="reason"
+          rows={3}
+          maxLength={200}
+          value={reason}
+          disabled={busy}
+          aria-invalid={errors.reason ? true : undefined}
+          aria-describedby={describedBy('reason')}
+          onChange={(e) => setReason(e.target.value)}
+          className={`${inputClass} h-auto py-2`}
+        />
+        <FieldError id={`${id}-reason-error`} text={errors.reason} />
+
+        <label htmlFor={`${id}-pin`} className="mt-4 block text-sm font-medium">
+          Temporary PIN
+        </label>
+        <div className="flex items-center gap-3">
+          <input
+            id={`${id}-pin`}
+            ref={pinRef}
+            type="text"
+            inputMode="numeric"
+            maxLength={6}
+            autoComplete="off"
+            spellCheck={false}
+            value={pin}
+            disabled={busy}
+            aria-invalid={errors.pin ? true : undefined}
+            aria-describedby={describedBy('pin', `${id}-pin-help`)}
+            onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))}
+            className={`${inputClass} font-mono tracking-widest`}
+          />
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => setPin(suggestPin())}
+            className="mt-1 whitespace-nowrap text-sm font-medium text-green underline focus:outline-none focus-visible:ring-2 focus-visible:ring-green"
+          >
+            New suggestion
+          </button>
+        </div>
+        <p id={`${id}-pin-help`} className="mt-1 text-xs text-muted">
+          Hand this over in person. They must change it at first sign-in. It doesn&apos;t expire.
+        </p>
+        <FieldError id={`${id}-pin-error`} text={errors.pin} />
+
+        {alert && (
+          <div role="alert" className="mt-3">
+            <FieldError id={`${id}-alert`} text={alert.text} />
+            {alert.reload && (
+              <button type="button" onClick={onReload} className="mt-1 text-sm font-medium text-green underline">
+                Reload
+              </button>
+            )}
+          </div>
+        )}
+
+        <div className="mt-6 flex flex-wrap gap-3">
+          <button type="submit" disabled={busy || !online} className={primaryButtonClass}>
+            {busy ? 'Saving…' : 'Reset PIN'}
+          </button>
+          <button type="button" disabled={busy} onClick={onClose} className={secondaryButtonClass}>
+            Cancel
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}

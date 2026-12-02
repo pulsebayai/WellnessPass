@@ -1,6 +1,6 @@
 'use server';
 import { redirect } from 'next/navigation';
-import { normalizePhoneIN, type ErrorCode, type StaffRole } from '@wp/domain';
+import { isValidPin, normalizePhoneIN, type ErrorCode, type StaffRole } from '@wp/domain';
 import { ConsoleUnavailableError, requireConsoleAccess, type Admitted } from '@/lib/access';
 import { consoleAdmin, type ConsoleAction } from '@/lib/supabase-server';
 
@@ -115,4 +115,50 @@ export async function addPerson(input: AddPersonInput): Promise<ActionResult<{ e
   });
   if (!r.ok) return r;
   return { ok: true, existingAccount: r.existingAccount === true };
+}
+
+export type RemoveRoleInput = { idempotencyKey: string; assignmentId: string; reason: string };
+
+/** Removes one role assignment (soft revoke, audited). The SQL function decides who may remove it (D-22): a center
+ * admin never removes a center admin or their own role, whatever the UI shows. */
+export async function removeRole(input: RemoveRoleInput): Promise<ActionResult> {
+  const access = await admit();
+  if (failed(access)) return access;
+  if (!isUuid(input?.idempotencyKey) || !isUuid(input.assignmentId)) return { ok: false, code: 'invalid_request' };
+  const reason = str(input.reason).trim();
+  if (!validReason(reason)) return { ok: false, code: 'reason_required' };
+  const r = await call('role.remove', { idempotencyKey: input.idempotencyKey, assignmentId: input.assignmentId, reason });
+  return r.ok ? { ok: true } : r;
+}
+
+export type ResetPinInput = {
+  idempotencyKey: string;
+  userId: string;
+  /** Center admins reset from a center's detail page (platform admin): that center. Otherwise ignored, the
+   * server-side active center is used. */
+  centerId?: string;
+  tempPin: string;
+  reason: string;
+};
+
+/** Sets a new temporary PIN (suggested in the browser, owner R4), clears the lockout, signs the person out. Never
+ * returns the PIN. */
+export async function resetPin(input: ResetPinInput): Promise<ActionResult> {
+  const access = await admit();
+  if (failed(access)) return access;
+  if (!isUuid(input?.idempotencyKey) || !isUuid(input.userId)) return { ok: false, code: 'invalid_request' };
+  let centerId: string;
+  if (access.role === 'platform_admin' && input.centerId !== undefined) {
+    if (!isUuid(input.centerId)) return { ok: false, code: 'invalid_request' };
+    centerId = input.centerId;
+  } else {
+    if (!access.activeCenter) return { ok: false, code: 'invalid_request' };
+    centerId = access.activeCenter.id;
+  }
+  const reason = str(input.reason).trim();
+  if (!validReason(reason)) return { ok: false, code: 'reason_required' };
+  const tempPin = str(input.tempPin);
+  if (!isValidPin(tempPin)) return { ok: false, code: 'weak_pin' };
+  const r = await call('account.reset_pin', { idempotencyKey: input.idempotencyKey, centerId, userId: input.userId, tempPin, reason });
+  return r.ok ? { ok: true } : r;
 }

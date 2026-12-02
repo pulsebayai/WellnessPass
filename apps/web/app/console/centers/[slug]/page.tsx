@@ -10,7 +10,7 @@ import { supabaseServer } from '@/lib/supabase-server';
 
 // Center detail (spec UX §3c), platform admin only (AC-26). Step 22: "+ Add center admin" and Deactivate on an active
 // center; an inactive center shows only "Reactivate center" and a read-only admin table (UX-AC-21). Reset PIN and
-// Remove on admin rows arrive with step 23.
+// Remove on admin rows (step 23) only on an active center.
 export default async function CenterDetailPage({ params }: { params: Promise<{ slug: string }> }) {
   const access = await requireConsoleAccess();
   if (access.role !== 'platform_admin') redirect('/console');
@@ -89,7 +89,13 @@ export default async function CenterDetailPage({ params }: { params: Promise<{ s
           No center admin yet. Add one so they can set up staff.
         </p>
       ) : (
-        <StaffTable rows={admins} viewerId={access.userId} caption={`Center admins of ${center.name}`} showRole={false} />
+        <StaffTable
+          rows={admins}
+          viewerId={access.userId}
+          caption={`Center admins of ${center.name}`}
+          showRole={false}
+          actions={center.is_active ? { viewerRole: 'platform_admin', centerName: center.name, resetCenterId: center.id } : undefined}
+        />
       )}
 
       {center.is_active ? (

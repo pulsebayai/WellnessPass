@@ -2,10 +2,10 @@ import Link from 'next/link';
 import { StaffSection } from '@/components/console/StaffTable';
 import { requireConsoleAccess } from '@/lib/access';
 
-// Staff at the server-side active center (spec UX §4b), read-only in milestone A (P-7).
+// Staff at the server-side active center (spec UX §4b): "+ Add staff" and row actions (step 23).
 export default async function StaffPage() {
   const access = await requireConsoleAccess();
-  if (access.activeCenter) return <StaffSection center={access.activeCenter} viewerId={access.userId} retryHref="/console/staff" />;
+  if (access.activeCenter) return <StaffSection center={access.activeCenter} viewerId={access.userId} viewerRole={access.role} retryHref="/console/staff" />;
 
   // Platform admin without an active center (UX-AC-5).
   return (
