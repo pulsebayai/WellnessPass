@@ -104,4 +104,18 @@ run 2 "SUPABASE_URL=$PROD_URL node ./scripts/boot* $BA_ARGS"
 run 2 "SUPABASE_URL=$PROD_URL node b*.ts $BA_ARGS"
 run 2 "SUPABASE_URL=$PROD_URL node */b*.ts $BA_ARGS"
 run 2 "SUPABASE_URL=$PROD_URL node apps/../scripts/b*.ts $BA_ARGS"
+# 02 step 33 F4b follow-up (orchestrator): absolute and variable paths. A relative path whose leading segment is a fixed
+# name other than scripts (no .., $, ~) cannot reach scripts/ and does not count; an absolute path counts if any segment
+# is a glob or its last directory segment is scripts; anything with $, ~, .., an empty or . directory counts (fail closed).
+run 2 "SUPABASE_URL=$PROD_URL node /home/claude/wellnesspass/scripts/b*.ts $BA_ARGS"
+run 2 "SUPABASE_URL=$PROD_URL node ~/wellnesspass/scripts/b*.ts $BA_ARGS"
+run 2 "SUPABASE_URL=$PROD_URL node \$PWD/scripts/b*.ts $BA_ARGS"
+run 2 "SUPABASE_URL=$PROD_URL node \"\$HOME\"/x/scripts/boot* $BA_ARGS"
+run 2 "SUPABASE_URL=$PROD_URL node /abs/path/*/b*.ts $BA_ARGS"
+run 2 "SUPABASE_URL=$PROD_URL node \${DIR}/b*.ts $BA_ARGS"
+run 2 "SUPABASE_URL=$PROD_URL node /tmp/scripts/b*.ts $BA_ARGS"
+# Guards: absolute path with only fixed segments whose last directory is not scripts; relative globs under a fixed
+# non-scripts leading folder.
+run 0 "ls /var/log/* && pnpm test"
+run 0 "npx prettier --check 'packages/*/src/*.ts'"
 [ "$fail" = 0 ] && echo "production-gate: all cases pass" || { echo "production-gate: FAILURES"; exit 1; }

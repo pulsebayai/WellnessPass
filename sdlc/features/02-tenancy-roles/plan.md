@@ -1479,3 +1479,11 @@ Runs: CI 46661181888 on f2e012f (last code commit; all 9 jobs) · Android 466731
 - State: local `bash scripts/tests/run.sh` green (production-gate 78/78), `pnpm lint` 0. Fix attempt 1 of 3 used locally (first cut counted `apps/**` as a glob directory and failed the 2 prettier RED cases).
 - Assumptions: [Certain] all 8 GUARD cases still exit 2 (`scripts//b*.ts`, `././*/b*.ts` also blocked) · [Likely] leading-segment reading of note 1 is the intended one (note 2 + RED cases) · [Uncertain] none.
 - Next: verifier — step 33 F4b (CI `unit`); then step 33 checkbox.
+
+#### tester · step 33 F4b follow-up (absolute/variable-path globs) · 2026-12-02
+- Read: CLAUDE.md, architecture.md (Test paths), builder step 33 F4b handoff + Deviation, orchestrator regression note, `.claude/hooks/production-gate.sh` (read only), `scripts/tests/production-gate.test.sh`.
+- Produced (test paths only; existing 78 cases untouched): `production-gate.test.sh` +9 cases. RED 7 (exit 0 today, want 2; all with the prod URL inline): `node /home/claude/wellnesspass/scripts/b*.ts`, `node ~/wellnesspass/scripts/b*.ts`, `node $PWD/scripts/b*.ts`, `node "$HOME"/x/scripts/boot*`, `node /abs/path/*/b*.ts`, `node ${DIR}/b*.ts`, `node /tmp/scripts/b*.ts`. GUARD 2 (exit 0 today, must stay 0): `ls /var/log/* && pnpm test`, `npx prettier --check 'packages/*/src/*.ts'`; plus the 4 F4b allowed cases already present stay 0.
+- State: red (7 fail, 80 ok locally), awaiting builder.
+- Assumptions: [Certain] the first three were blocked before 226cbde (regression from narrowing to the leading segment) · [Likely] `/tmp/scripts/` must count (fail closed: last dir segment `scripts`, cwd/repo location not provable) · [Uncertain] none.
+- Builder notes: (1) Rule for a glob token whose basename glob matches `bootstrap-platform-admin.ts`: a relative directory part whose leading segment is a fixed name other than `scripts` (and no `..`, `$`, `~` anywhere) does NOT count; everything else relative counts as today. (2) Absolute directory part counts if any segment contains a glob char or the last directory segment is `scripts`; `/var/log/*` (fixed, last ≠ scripts) does not. (3) Any `$`, `~`, `..`, empty or `.` directory counts (fail closed). (4) No other rule changes; 87 cases must be green.
+- Next: orchestrator/verifier — CI red; builder — step 33 F4b follow-up.
