@@ -1086,3 +1086,7 @@ Runs: CI 46661181888 on f2e012f (last code commit; all 9 jobs) · Android 466731
 - State: lint 0, typecheck 0, `playwright test --list` 57 tests (7 new). Expected red in CI `web-e2e`: all 7 wait for button "+ Add staff" (not found). All 7 skip without a service key (staging): nothing could be cleaned up there.
 - Assumptions: [Likely] row actions are buttons whose names start with "Reset PIN" / "Remove"; dialog submits "Remove" / "Reset PIN" (exact) · [Likely] remove toast on the Staff page uses the §4c copy "<name> removed from <center>." · [Likely] reset panel heading is exactly "New temporary PIN for <name>" (§4b, no period) · [Likely] "Managed by platform admin" is text, not a disabled button · [Uncertain] a 6-digit PIN could by chance occur elsewhere in page HTML (same accepted risk as centers.spec).
 - Next: verifier — CI red check; builder — step 23 (Staff page "+ Add staff" wiring, Remove/Reset dialogs + panel, `removeRole`/`resetPin` actions, row actions per §4b).
+
+#### orchestrator · step 23 red · 2026-12-02
+- Tester 02a40b4: apps/web/e2e/staff.spec.ts, 7 cases (CA storageState, E2E Center). CI 46790865555 (head 02a40b4): web e2e 7 failed / 50 passed, every failure waiting for "+ Add staff" in main; all other jobs green. Red confirmed for the expected reason; no case passed before code.
+- Next: builder — step 23
