@@ -235,13 +235,21 @@ async function createOrAttach(base: Record<string, unknown>, a: AttachInput): Pr
     if (existing === null) {
       const cu = await admin.auth.admin.createUser({ phone: e164, phone_confirm: true });
       if (cu.error) {
-        if (!isPhoneExists(cu.error)) {
-          console.error('console-admin: createUser failed', (cu.error as { status?: number }).status ?? 0);
+        const status = (cu.error as { status?: number }).status ?? 0;
+        const phoneExists = isPhoneExists(cu.error);
+        // A truly concurrent create of the same phone passes GoTrue's duplicate pre-check and fails on its unique
+        // index, which GoTrue reports as 500, not phone_exists: give it the same A-40 re-read, but never account_conflict.
+        if (!phoneExists && status < 500) {
+          console.error('console-admin: createUser failed', status);
           return fail('error');
         }
         // GoTrue knows the phone. A profile written meanwhile → attach (A-40 re-read); none → orphan (docs/test-data.md).
         existing = await profileIdAfterPhoneExists(e164);
         if (existing === 'error') return fail('error');
+        if (existing === null && !phoneExists) {
+          console.error('console-admin: createUser failed', status);
+          return fail('error');
+        }
         if (existing === null) {
           console.error('console-admin: account_conflict — GoTrue user without profile (see docs/test-data.md)');
           return fail('account_conflict');
