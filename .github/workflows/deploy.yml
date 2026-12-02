@@ -51,6 +51,7 @@ jobs:
           supabase db push --remote --yes -p "$SUPABASE_DB_PASSWORD"
           supabase functions deploy pin-login --remote="$PROJECT_REF" --no-verify-jwt --yes
           supabase functions deploy console-admin --remote="$PROJECT_REF" --no-verify-jwt --yes
+          supabase functions deploy pin-change --remote="$PROJECT_REF" --no-verify-jwt --yes
           if [ -n "$PIN_LOGIN_FORWARD_SECRET" ]; then
             supabase secrets set PIN_LOGIN_FORWARD_SECRET="$PIN_LOGIN_FORWARD_SECRET" --remote="$PROJECT_REF" --yes > /dev/null
           fi

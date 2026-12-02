@@ -43,7 +43,7 @@ jobs:
       # ---------- prod: smoke only ----------
       - name: Smoke (prod)
         if: env.TARGET == 'prod'
-        run: pnpm --filter @wp/web exec playwright test --grep @smoke
+        run: pnpm --filter @wp/web exec playwright test --grep @smoke --no-deps
 
       # ---------- dev / staging: full suite ----------
       - name: Seed fixtures
@@ -59,7 +59,7 @@ jobs:
         if: env.TARGET != 'prod'
         env:
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-        run: deno test --allow-all --reporter=junit --junit-path=test-results/junit-functions.xml supabase/tests/functions/pin-login.test.ts supabase/tests/functions/auth-settings.test.ts supabase/tests/functions/console-admin.test.ts
+        run: deno test --allow-all --reporter=junit --junit-path=test-results/junit-functions.xml supabase/tests/functions/pin-login.test.ts supabase/tests/functions/auth-settings.test.ts supabase/tests/functions/pin-login-pending.test.ts supabase/tests/functions/console-admin.test.ts supabase/tests/functions/pin-change.test.ts
       - name: Rate-limit bucket diagnostics (issue #5; IPs masked)
         if: always() && env.TARGET != 'prod'
         env:
@@ -71,6 +71,9 @@ jobs:
           rows=json.load(sys.stdin)
           mask=lambda k: re.sub(r"(\d+)\.(\d+)\.\d+\.\d+", r"\1.\2.x.x", re.sub(r"([0-9a-f]+:[0-9a-f]+):[0-9a-f:]+", r"\1:…", k))
           [print(mask(r["key"]), r["count"], r["window_start"]) for r in rows]' | tee test-results/rate-limit-buckets.txt
+      - name: Per-IP budget gap before Playwright (T-2; pin-login/pin-change 60 s windows)
+        if: always() && env.TARGET != 'prod'
+        run: sleep 60
       - name: Web e2e (full) against deployed URL
         if: always() && env.TARGET != 'prod'
         env:
