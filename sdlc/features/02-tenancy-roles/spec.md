@@ -589,7 +589,7 @@ Not an API code (rendered by `ConsoleShell`, not `errorCopy`): **stale active ce
 | 10 | pg `0010`; fn `console-admin`; pw `staff.spec` | A sql / B | – | fn, pw |
 | 11 | pg `0008` (revoke, then the user's next statement → 0 rows); fn `console-admin` (same access token, PostgREST read after remove → []); pw `console-shell` (UX-AC-6); jx `routing`; mo `access-changed` | A+B | – | fn, pw |
 | 12 | pg `0010` (replay, `idempotency_conflict`); fn `console-admin` (2 concurrent identical calls → 1 row + 1 audit) | A sql / B | – | fn |
-| 13 | fn `pin-login` (403, no tokens, counters reset; 01 cases unchanged) | B | – | fn |
+| 13 | fn `pin-login-pending` (403, no tokens, counters reset; wrong PIN counted; no rehash while pending); `pin-login` 01 cases unchanged | B | – | fn |
 | 14, 15 | pg `0011_pin_gate` (`complete_pin_change`); fn `pin-change` (incl. shared counter: 3 wrong on pin-change + 2 on pin-login → 423) | A sql / B | – | fn |
 | 16 | pg `0011` (every table and view → 0 rows, with claims issued before the reset); fn `console-admin` (403 `pin_change_required`) | A+B | – | fn |
 | 17 | pg `0010` (allow/deny matrix, lockout cleared, `auth.sessions` deleted [Uncertain]); fn `console-admin` (old refresh token fails, local + hosted) | A sql / B | – | fn |
