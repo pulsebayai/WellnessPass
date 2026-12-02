@@ -1509,3 +1509,10 @@ Runs: CI 46661181888 on f2e012f (last code commit; all 9 jobs) · Android 466731
 - State: local production-gate 93 ok / 4 red. Red (exit 0, want 2): `././b*`, `./././b*`, `.//./b*`, `././/b*.ts` — `bp_named` treats a dir part of only `.`/empty segments as a fixed relative path. Already green (guards): `././/scripts/../b*.ts` (has `..`), both `ls ./apps/*` forms.
 - Assumptions: [Certain] a directory part made only of `.` and empty segments is the cwd and must count (fail closed) · [Likely] the builder normalises by stripping `./` and empty segments before the leading-segment rule.
 - Next: builder — step 33 F1 in `.claude/hooks/production-gate.sh` `bp_named`; verifier — CI `unit`.
+
+#### builder · step 33 final verifier F1 (dot-only cwd globs) · 2026-12-02
+- Read: CLAUDE.md, architecture.md, tester step 33 final F1 handoff, `.claude/hooks/production-gate.sh` (`bp_named`), `scripts/tests/production-gate.test.sh` (read only).
+- Produced: `.claude/hooks/production-gate.sh` `bp_named` only — the directory part is normalised first (drop `.` and empty segments, keep a leading `/`); an empty relative result is the cwd → counts. The old trailing-slash loop, `''|.` case and `./` stripping are replaced by this; every other rule (`$`, `~`, `..`, any `scripts` segment, absolute glob in any segment, relative leading-segment glob) unchanged. No deviation.
+- State: local `bash scripts/tests/run.sh` green (production-gate 97/97), `pnpm lint` 0; ad-hoc `ls ./apps/*`, `ls ././apps/*` exit 0, `node ././b*` exit 2. Fix attempt 1 of 3.
+- Assumptions: [Certain] `/` alone (absolute, all segments empty) stays an absolute fixed path with no glob → not counted, as before · [Likely] none · [Uncertain] none.
+- Next: verifier — step 33 final F1 (CI `unit`); then step 33 checkbox.
