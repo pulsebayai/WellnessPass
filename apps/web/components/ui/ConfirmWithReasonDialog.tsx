@@ -1,0 +1,127 @@
+'use client';
+import { useId, useRef, useState } from 'react';
+import { errorCopy, type ErrorCopySurface } from '@wp/domain';
+import { useOnline } from './OfflineBanner';
+import { dangerButtonClass, FieldError, inputClass, Modal, nextKey, primaryButtonClass, secondaryButtonClass } from './Modal';
+
+// Confirm with a reason (spec UX §0 "Reasons", §3c; shared with 05 refund and 07 overrides). The reason is 3–200
+// characters after trim, checked here first: an invalid reason sends nothing (UX-AC-12).
+
+export type ConfirmOutcome =
+  | { done: true }
+  | { done?: false; reasonError?: string; alert?: string; reload?: boolean };
+
+export function ConfirmWithReasonDialog({
+  title,
+  consequence,
+  confirmLabel,
+  busyLabel = 'Saving…',
+  tone,
+  surface,
+  onConfirm,
+  onClose,
+  onReload,
+}: {
+  title: string;
+  consequence: string;
+  confirmLabel: string;
+  busyLabel?: string;
+  /** danger: Cancel has the initial focus; primary: the Reason field has it. */
+  tone: 'danger' | 'primary';
+  surface: ErrorCopySurface;
+  onConfirm: (reason: string, idempotencyKey: string) => Promise<ConfirmOutcome>;
+  onClose: () => void;
+  onReload?: () => void;
+}) {
+  const id = useId();
+  const online = useOnline();
+  const keyState = useRef({ key: crypto.randomUUID(), sent: null as string | null });
+  const inFlight = useRef(false);
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [reasonError, setReasonError] = useState<string | null>(null);
+  const [alert, setAlert] = useState<{ text: string; reload: boolean } | null>(null);
+  const reasonRef = useRef<HTMLTextAreaElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (inFlight.current || !online) return;
+    const trimmed = reason.trim();
+    if (trimmed.length < 3 || trimmed.length > 200) {
+      setReasonError(errorCopy('reason_required', { surface }));
+      setAlert(null);
+      reasonRef.current?.focus();
+      return;
+    }
+    setReasonError(null);
+    setAlert(null);
+    inFlight.current = true;
+    setBusy(true);
+    let out: ConfirmOutcome;
+    try {
+      out = await onConfirm(trimmed, nextKey(keyState.current, trimmed));
+    } catch {
+      out = { alert: errorCopy('error', { surface }) };
+    }
+    inFlight.current = false;
+    setBusy(false);
+    if (out.done) {
+      onClose();
+      return;
+    }
+    if (out.reasonError) {
+      setReasonError(out.reasonError);
+      reasonRef.current?.focus();
+    }
+    if (out.alert) setAlert({ text: out.alert, reload: Boolean(out.reload) });
+  };
+
+  const titleId = `${id}-title`;
+  const reasonErrorId = `${id}-reason-error`;
+  return (
+    <Modal labelledBy={titleId} onClose={onClose} busy={busy} initialFocus={tone === 'danger' ? cancelRef : reasonRef}>
+      <form onSubmit={submit} noValidate>
+        <h2 id={titleId} className="text-xl font-semibold">
+          {title}
+        </h2>
+        <p className="mt-2 text-sm">{consequence}</p>
+        <label htmlFor={`${id}-reason`} className="mt-4 block text-sm font-medium">
+          Reason
+        </label>
+        <textarea
+          id={`${id}-reason`}
+          ref={reasonRef}
+          name="reason"
+          rows={3}
+          maxLength={200}
+          value={reason}
+          disabled={busy}
+          aria-invalid={reasonError ? true : undefined}
+          aria-describedby={reasonError ? reasonErrorId : undefined}
+          onChange={(e) => setReason(e.target.value)}
+          className={`${inputClass} h-auto py-2`}
+        />
+        <FieldError id={reasonErrorId} text={reasonError} />
+        {alert && (
+          <div role="alert" className="mt-3">
+            <FieldError id={`${id}-alert`} text={alert.text} />
+            {alert.reload && onReload && (
+              <button type="button" onClick={onReload} className="mt-1 text-sm font-medium text-green underline">
+                Reload
+              </button>
+            )}
+          </div>
+        )}
+        <div className="mt-6 flex flex-wrap gap-3">
+          <button type="submit" disabled={busy || !online} className={tone === 'danger' ? dangerButtonClass : primaryButtonClass}>
+            {busy ? busyLabel : confirmLabel}
+          </button>
+          <button type="button" ref={cancelRef} disabled={busy} onClick={onClose} className={secondaryButtonClass}>
+            Cancel
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}

@@ -1,8 +1,9 @@
 import Link from 'next/link';
 import { StatusBadge } from '@/components/ui/StatusBadge';
+import { NewCenterButton } from './NewCenterDialog';
 import { supabaseServer } from '@/lib/supabase-server';
 
-// Platform admin centers list (spec UX §3a), read-only in milestone A; B adds "+ New center" and the dialogs.
+// Platform admin centers list (spec UX §3a) with "+ New center" (B, step 22).
 
 export type CenterRow = { id: string; slug: string; name: string; location: string | null; timezone: string; is_active: boolean; created_at: string };
 
@@ -57,10 +58,15 @@ export async function CentersSection({ retryHref }: { retryHref: string }) {
   const rows = await loadCenters();
   return (
     <section aria-labelledby="centers-title">
-      <p className="text-sm font-semibold uppercase tracking-widest text-green">Network</p>
-      <h1 id="centers-title" className="mb-6 mt-1 text-2xl font-semibold">
-        Centers
-      </h1>
+      <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <p className="text-sm font-semibold uppercase tracking-widest text-green">Network</p>
+          <h1 id="centers-title" className="mt-1 text-2xl font-semibold">
+            Centers
+          </h1>
+        </div>
+        <NewCenterButton />
+      </div>
       {rows === null ? (
         <div role="alert" className="rounded-3xl border border-line bg-paper p-6">
           <p className="font-medium text-danger">

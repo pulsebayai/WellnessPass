@@ -1,6 +1,8 @@
 import { createServerClient } from '@supabase/ssr';
 import { createClient } from '@supabase/supabase-js';
 import { cookies, headers } from 'next/headers';
+import { ERROR_CODES, type ErrorCode, type StaffRole } from '@wp/domain';
+import { isDeadSession } from './auth-errors';
 import { sessionCookieOptions } from './cookies';
 
 export const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL!;
@@ -51,6 +53,56 @@ export async function pinLogin(phone: string, pin: string): Promise<PinLoginResu
     const body = await res.json();
     if (res.ok) return { ok: true, access_token: body.access_token, refresh_token: body.refresh_token };
     return { ok: false, code: body.code ?? 'error', retryAfterMin: body.retryAfterMin };
+  } catch {
+    return { ok: false, code: 'error' };
+  }
+}
+
+// ---------- console-admin (B, D-22; A-35/A-36): server-to-server only ----------
+
+export type ConsoleAction =
+  | 'center.create'
+  | 'center.deactivate'
+  | 'center.reactivate'
+  | 'account.create_or_attach'
+  | 'role.remove'
+  | 'account.reset_pin';
+
+export type ConsoleAdminResult =
+  | ({ ok: true } & Record<string, unknown>)
+  | { ok: false; code: ErrorCode; currentRole?: StaffRole };
+
+const isErrorCode = (v: unknown): v is ErrorCode => typeof v === 'string' && (ERROR_CODES as readonly string[]).includes(v);
+
+/**
+ * Calls console-admin with the signed-in user's access token from the cookie session (never the service key; the
+ * browser never calls the function). The body must carry `idempotencyKey`. Never logs the body: it may hold a
+ * temporary PIN and a phone number. Network failure, timeout or an unknown answer → `error` (transient, not access
+ * loss, A-30); no session at all → `unauthorized`.
+ */
+export async function consoleAdmin(action: ConsoleAction, body: Record<string, unknown>): Promise<ConsoleAdminResult> {
+  let token: string;
+  try {
+    const supabase = await supabaseServer();
+    const { data, error } = await supabase.auth.getSession();
+    if (!data.session) return { ok: false, code: !error || isDeadSession(error) ? 'unauthorized' : 'error' };
+    token = data.session.access_token;
+  } catch {
+    return { ok: false, code: 'error' };
+  }
+  try {
+    const res = await fetch(`${SUPABASE_URL}/functions/v1/console-admin`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', apikey: SUPABASE_ANON_KEY, authorization: `Bearer ${token}` },
+      body: JSON.stringify({ ...body, action }),
+      cache: 'no-store',
+      signal: AbortSignal.timeout(15_000),
+    });
+    const out = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+    if (out?.ok === true) return out as { ok: true } & Record<string, unknown>;
+    const code = isErrorCode(out?.code) ? out.code : 'error';
+    const role = out?.currentRole;
+    return role === 'staff' || role === 'center_admin' ? { ok: false, code, currentRole: role } : { ok: false, code };
   } catch {
     return { ok: false, code: 'error' };
   }
