@@ -1,12 +1,13 @@
 'use server';
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
-import { normalizePhoneIN } from '@wp/domain';
+import { errorCopy, normalizePhoneIN } from '@wp/domain';
 import { ConsoleUnavailableError, isAccessError, probeAccess, requireConsoleAccess } from '@/lib/access';
 import { ACTIVE_CENTER_COOKIE, resolveActiveCenter, writeActiveCenter } from '@/lib/active-center';
-import { pinLogin, supabaseServer, supabaseWithToken } from '@/lib/supabase-server';
+import { pinChange, pinLogin, supabaseServer, supabaseWithToken } from '@/lib/supabase-server';
 
-export type LoginState = { error?: string };
+/** `pinChangeRequired`: the PIN was a correct temporary PIN; the form keeps it in client state for the next step. */
+export type LoginState = { error?: string; pinChangeRequired?: true };
 
 const MESSAGES: Record<string, string> = {
   invalid: 'Phone or PIN is incorrect.',
@@ -33,6 +34,8 @@ export async function signIn(_prev: LoginState, form: FormData): Promise<LoginSt
 
   const r = await pinLogin(phone.e164, pin);
   if (!r.ok) {
+    // A-13 / D-21: no session for a temporary PIN; the form switches to "Set a new PIN" (spec UX §1, no copy).
+    if (r.code === 'pin_change_required') return { pinChangeRequired: true };
     if (r.code === 'locked') return { error: `Too many attempts. Try again in ${r.retryAfterMin ?? 15} min or ask your center admin.` };
     return { error: MESSAGES[r.code] ?? MESSAGES.error };
   }
@@ -51,6 +54,72 @@ export async function signIn(_prev: LoginState, form: FormData): Promise<LoginSt
   const { error } = await supabase.auth.setSession({ access_token: r.access_token, refresh_token: r.refresh_token });
   if (error) return { error: MESSAGES.error };
   // Active center: a UI preference only (AC-25), written after admission and the session.
+  const store = await cookies();
+  const { center } = resolveActiveCenter(access.centers, store.get(ACTIVE_CENTER_COOKIE)?.value);
+  if (center) await writeActiveCenter(center.id);
+  redirect('/console');
+}
+
+/**
+ * Outcome of the Set-a-new-PIN step (spec UX §1). `field`: copy under New PIN (fields cleared). `back`: return to the
+ * sign-in step with `notice` (`status` = info, else alert); `focusPin` moves focus to the PIN field. Neither PIN is
+ * ever part of a result.
+ */
+export type ChangePinState =
+  | { field: 'new'; error: string }
+  | { error: string }
+  | { back: true; notice: string; kind: 'alert' | 'status'; focusPin?: boolean };
+
+const SAVED_NOT_ADMITTED = 'Your new PIN is saved. This console is for center admins. Use the Wellness Pass app.';
+const SAVED_SIGN_IN_FAILED = 'Your new PIN is saved, but something went wrong signing you in. Sign in with your new PIN.';
+const UNCONFIRMED = "We couldn't confirm your new PIN. Sign in with your new PIN; if that fails, use your temporary PIN.";
+
+/**
+ * Forced PIN change on the web console (AC-27, D-21). The phone and temporary PIN come from the form's client state
+ * (owner R7) and are sent only in this action's body; nothing here logs them. On success the same admission check as
+ * signIn runs BEFORE any session or wp_active_center cookie is written; a session that is not admitted is signed out
+ * with scope 'local' (only the session just minted, never the user's other devices).
+ */
+export async function changePin(input: { phone: unknown; currentPin: unknown; newPin: unknown }): Promise<ChangePinState> {
+  const phone = normalizePhoneIN(typeof input?.phone === 'string' ? input.phone : '');
+  const currentPin = typeof input?.currentPin === 'string' ? input.currentPin : '';
+  const newPin = typeof input?.newPin === 'string' ? input.newPin : '';
+  if (!phone.ok || !/^\d{6}$/.test(currentPin) || !/^\d{6}$/.test(newPin)) {
+    return { error: errorCopy('invalid_request', { surface: 'set_pin' }) };
+  }
+
+  const r = await pinChange(phone.e164, currentPin, newPin);
+  if (!r.ok) {
+    switch (r.code) {
+      case 'weak_pin':
+      case 'same_as_temporary':
+        return { field: 'new', error: errorCopy(r.code, { surface: 'set_pin' }) };
+      case 'invalid':
+        return { back: true, kind: 'alert', notice: errorCopy('invalid', { surface: 'sign_in' }) };
+      case 'locked':
+        return { back: true, kind: 'alert', notice: errorCopy('locked', { surface: 'sign_in', retryAfterMin: r.retryAfterMin }) };
+      case 'not_required':
+        return { back: true, kind: 'status', notice: errorCopy('not_required', { surface: 'sign_in' }) };
+      case 'network':
+        return { back: true, kind: 'alert', notice: UNCONFIRMED };
+      default:
+        // rate_limited, invalid_request, error: values kept on the Set-a-new-PIN step.
+        return { error: errorCopy(r.code, { surface: 'set_pin' }) };
+    }
+  }
+
+  // The PIN is saved from here on. Admission BEFORE any cookie (AC-27), exactly as signIn.
+  const access = await probeAccess(r.access_token);
+  if (isAccessError(access) || !access.admitted) {
+    await revokeThrowaway(r.access_token, r.refresh_token);
+    return isAccessError(access)
+      ? { back: true, kind: 'alert', notice: SAVED_SIGN_IN_FAILED, focusPin: true }
+      : { back: true, kind: 'alert', notice: SAVED_NOT_ADMITTED };
+  }
+
+  const supabase = await supabaseServer();
+  const { error } = await supabase.auth.setSession({ access_token: r.access_token, refresh_token: r.refresh_token });
+  if (error) return { back: true, kind: 'alert', notice: SAVED_SIGN_IN_FAILED, focusPin: true };
   const store = await cookies();
   const { center } = resolveActiveCenter(access.centers, store.get(ACTIVE_CENTER_COOKIE)?.value);
   if (center) await writeActiveCenter(center.id);

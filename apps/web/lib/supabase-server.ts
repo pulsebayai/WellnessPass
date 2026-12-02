@@ -30,22 +30,33 @@ export function supabaseWithToken(accessToken: string) {
 
 export type PinLoginResult =
   | { ok: true; access_token: string; refresh_token: string }
-  | { ok: false; code: 'invalid' | 'locked' | 'rate_limited' | 'invalid_request' | 'error'; retryAfterMin?: number };
+  | {
+      ok: false;
+      code: 'invalid' | 'locked' | 'rate_limited' | 'invalid_request' | 'pin_change_required' | 'error';
+      retryAfterMin?: number;
+    };
 
-export async function pinLogin(phone: string, pin: string): Promise<PinLoginResult> {
-  // Forward the browser's IP so pin-login rate-limits per user, not per Vercel egress IP (review B3).
+/**
+ * Headers for the public PIN functions. Forwards the browser's IP so pin-login / pin-change rate-limit per user, not
+ * per Vercel egress IP (review B3, D-19); only with the shared secret.
+ */
+async function pinFunctionHeaders(): Promise<Record<string, string>> {
   const h = await headers();
   const clientIp = h.get('x-real-ip') ?? h.get('x-forwarded-for')?.split(',')[0]?.trim() ?? '';
   const forwardSecret = process.env.PIN_LOGIN_FORWARD_SECRET ?? '';
+  return {
+    'content-type': 'application/json',
+    apikey: SUPABASE_ANON_KEY,
+    authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+    ...(forwardSecret && clientIp ? { 'x-wp-forward-secret': forwardSecret, 'x-wp-client-ip': clientIp } : {}),
+  };
+}
+
+export async function pinLogin(phone: string, pin: string): Promise<PinLoginResult> {
   try {
     const res = await fetch(`${SUPABASE_URL}/functions/v1/pin-login`, {
       method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        apikey: SUPABASE_ANON_KEY,
-        authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-        ...(forwardSecret && clientIp ? { 'x-wp-forward-secret': forwardSecret, 'x-wp-client-ip': clientIp } : {}),
-      },
+      headers: await pinFunctionHeaders(),
       body: JSON.stringify({ phone, pin }),
       cache: 'no-store',
       signal: AbortSignal.timeout(15_000),
@@ -56,6 +67,53 @@ export async function pinLogin(phone: string, pin: string): Promise<PinLoginResu
   } catch {
     return { ok: false, code: 'error' };
   }
+}
+
+export type PinChangeCode =
+  | 'invalid'
+  | 'locked'
+  | 'rate_limited'
+  | 'invalid_request'
+  | 'weak_pin'
+  | 'same_as_temporary'
+  | 'not_required'
+  | 'error';
+
+/**
+ * `network`: no answer could be read (timeout, connection lost, unreadable body), so the change may or may not have
+ * been saved (spec UX §1). `error`: the function answered with an error.
+ */
+export type PinChangeResult =
+  | { ok: true; access_token: string; refresh_token: string }
+  | { ok: false; code: PinChangeCode | 'network'; retryAfterMin?: number };
+
+const PIN_CHANGE_CODES: readonly string[] = [
+  'invalid', 'locked', 'rate_limited', 'invalid_request', 'weak_pin', 'same_as_temporary', 'not_required', 'error',
+];
+
+/** Calls pin-change (D-21) with the same forwarded headers as pinLogin. Never logs the body (PINs, phone). */
+export async function pinChange(phone: string, currentPin: string, newPin: string): Promise<PinChangeResult> {
+  let res: Response;
+  let body: Record<string, unknown> | null;
+  try {
+    res = await fetch(`${SUPABASE_URL}/functions/v1/pin-change`, {
+      method: 'POST',
+      headers: await pinFunctionHeaders(),
+      body: JSON.stringify({ phone, currentPin, newPin }),
+      cache: 'no-store',
+      signal: AbortSignal.timeout(15_000),
+    });
+    body = (await res.json()) as Record<string, unknown> | null;
+  } catch {
+    return { ok: false, code: 'network' };
+  }
+  if (res.ok && typeof body?.access_token === 'string' && typeof body?.refresh_token === 'string') {
+    return { ok: true, access_token: body.access_token, refresh_token: body.refresh_token };
+  }
+  if (res.ok) return { ok: false, code: 'network' };
+  const code = typeof body?.code === 'string' && PIN_CHANGE_CODES.includes(body.code) ? (body.code as PinChangeCode) : 'error';
+  const retryAfterMin = typeof body?.retryAfterMin === 'number' ? body.retryAfterMin : undefined;
+  return retryAfterMin === undefined ? { ok: false, code } : { ok: false, code, retryAfterMin };
 }
 
 // ---------- console-admin (B, D-22; A-35/A-36): server-to-server only ----------
