@@ -6,6 +6,7 @@
 // bcrypt-hashed (BCRYPT_COST) before it reaches SQL and never returned, logged or stored in clear (AC-33).
 import { createClient } from 'npm:@supabase/supabase-js@2.119.2';
 import bcrypt from 'npm:bcryptjs@3.0.3';
+import { compensateCreated } from '../_shared/compensate.ts';
 import { json } from '../_shared/http.ts';
 import { normalizePhoneIN } from '../_shared/phone.ts';
 import { BCRYPT_COST, isValidPin } from '../_shared/pin.ts';
@@ -176,10 +177,24 @@ async function profileIdByPhone(e164: string): Promise<string | null | 'error'> 
   return (data?.id as string | undefined) ?? null;
 }
 
-/** Deletes a GoTrue user this request created (compensation). Never logs the phone. */
-async function deleteCreated(userId: string): Promise<void> {
-  const { error } = await admin.auth.admin.deleteUser(userId);
-  if (error) console.error('console-admin: compensation deleteUser failed', userId, (error as { status?: number }).status ?? 0);
+/** A-39 commit marker: a profiles row with id = userId (written by admin_create_or_attach in its transaction). */
+async function profileExists(userId: string): Promise<boolean | 'error'> {
+  const { data, error } = await admin.from('profiles').select('id').eq('id', userId).maybeSingle();
+  if (error) return 'error';
+  return data !== null;
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** A-40: after GoTrue phone_exists, re-read the profile by phone up to 5 times (now, then every 200 ms), so a
+ * concurrent creator's commit routes this request to the existing-phone path instead of account_conflict. */
+async function profileIdAfterPhoneExists(e164: string): Promise<string | null | 'error'> {
+  for (let i = 0; i < 5; i++) {
+    if (i > 0) await sleep(200);
+    const id = await profileIdByPhone(e164);
+    if (id !== null) return id;
+  }
+  return null;
 }
 
 const isPhoneExists = (e: { code?: string; status?: number; message?: string }) =>
@@ -187,8 +202,8 @@ const isPhoneExists = (e: { code?: string; status?: number; message?: string }) 
 
 /** Spec API → console-admin, account.create_or_attach: idempotent_response → admin_check_assign → isValidPin
  * (existing phones too, so the answer is no oracle) → phone → new phone only: GoTrue createUser + synthetic email
- * (01 sequence) → bcrypt → admin_create_or_attach. Compensation: a GoTrue user created by THIS request is deleted
- * unless SQL answered ok with exactly that user (SQL error, not-ok, existingAccount or another user). */
+ * (01 sequence) → bcrypt → admin_create_or_attach. Compensation (A-38, A-39): in one finally, a GoTrue user created
+ * by THIS request is deleted unless SQL answered ok with exactly that user, and only if its profile is provably absent. */
 async function createOrAttach(base: Record<string, unknown>, a: AttachInput): Promise<Response> {
   // Replay first: a retry (any tempPin, A-5) gets the stored response and never creates a second GoTrue user.
   const replay = await admin.rpc('idempotent_response', base);
@@ -211,51 +226,64 @@ async function createOrAttach(base: Record<string, unknown>, a: AttachInput): Pr
   let existing = await profileIdByPhone(e164);
   if (existing === 'error') return fail('error');
 
+  // A-38: one compensation path. `created` is a GoTrue user made by THIS request; the finally compensates it
+  // (A-39 probe, never throws) unless SQL answered ok with exactly that user.
   let created: string | null = null;
-  let pinHash: string | null = null;
-  if (existing === null) {
-    const cu = await admin.auth.admin.createUser({ phone: e164, phone_confirm: true });
-    if (cu.error) {
-      if (!isPhoneExists(cu.error)) {
-        console.error('console-admin: createUser failed', (cu.error as { status?: number }).status ?? 0);
-        return fail('error');
+  let keep = false;
+  try {
+    let pinHash: string | null = null;
+    if (existing === null) {
+      const cu = await admin.auth.admin.createUser({ phone: e164, phone_confirm: true });
+      if (cu.error) {
+        if (!isPhoneExists(cu.error)) {
+          console.error('console-admin: createUser failed', (cu.error as { status?: number }).status ?? 0);
+          return fail('error');
+        }
+        // GoTrue knows the phone. A profile written meanwhile → attach (A-40 re-read); none → orphan (docs/test-data.md).
+        existing = await profileIdAfterPhoneExists(e164);
+        if (existing === 'error') return fail('error');
+        if (existing === null) {
+          console.error('console-admin: account_conflict — GoTrue user without profile (see docs/test-data.md)');
+          return fail('account_conflict');
+        }
+      } else {
+        created = cu.data.user.id;
+        const up = await admin.auth.admin.updateUserById(created, {
+          email: `u-${created}@users.wellnesspass.invalid`,
+          email_confirm: true,
+        });
+        if (up.error) {
+          console.error('console-admin: synthetic email failed', (up.error as { status?: number }).status ?? 0);
+          return fail('error');
+        }
+        pinHash = bcrypt.hashSync(a.tempPin, BCRYPT_COST);
       }
-      // GoTrue knows the phone. A profile written meanwhile → attach; none → orphan (runbook: docs/test-data.md).
-      existing = await profileIdByPhone(e164);
-      if (existing === 'error') return fail('error');
-      if (existing === null) {
-        console.error('console-admin: account_conflict — GoTrue user without profile (see docs/test-data.md)');
-        return fail('account_conflict');
-      }
-    } else {
-      created = cu.data.user.id;
-      const up = await admin.auth.admin.updateUserById(created, {
-        email: `u-${created}@users.wellnesspass.invalid`,
-        email_confirm: true,
+    }
+
+    const res = await admin.rpc('admin_create_or_attach', {
+      ...base,
+      p_center_id: a.centerId,
+      p_role: a.role,
+      p_phone_e164: e164,
+      p_display_name: a.displayName,
+      p_new_user_id: created,
+      p_temp_pin_hash: pinHash,
+    });
+    const out = res.data as { ok?: unknown; userId?: unknown } | null;
+    if (created !== null && !res.error && out?.ok === true && out.userId === created) keep = true;
+    return sqlResponse('admin_create_or_attach', res);
+  } catch (err) {
+    console.error('console-admin: create_or_attach threw', err instanceof Error ? err.name : 'unknown');
+    return fail('error');
+  } finally {
+    if (created !== null && !keep) {
+      await compensateCreated(created, {
+        profileExists,
+        deleteUser: (id) => admin.auth.admin.deleteUser(id),
+        log: console.error,
       });
-      if (up.error) {
-        console.error('console-admin: synthetic email failed', (up.error as { status?: number }).status ?? 0);
-        await deleteCreated(created);
-        return fail('error');
-      }
-      pinHash = bcrypt.hashSync(a.tempPin, BCRYPT_COST);
     }
   }
-
-  const res = await admin.rpc('admin_create_or_attach', {
-    ...base,
-    p_center_id: a.centerId,
-    p_role: a.role,
-    p_phone_e164: e164,
-    p_display_name: a.displayName,
-    p_new_user_id: created,
-    p_temp_pin_hash: pinHash,
-  });
-  if (created !== null) {
-    const out = res.data as { ok?: unknown; userId?: unknown } | null;
-    if (res.error || out?.ok !== true || out.userId !== created) await deleteCreated(created);
-  }
-  return sqlResponse('admin_create_or_attach', res);
 }
 
 Deno.serve(async (req) => {

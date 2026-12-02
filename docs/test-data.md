@@ -17,7 +17,7 @@
 3. Re-run `node scripts/seed-fixtures.ts` to restore the five fixture users and two fixture centers. Leftover `e2e-tmp-*` centers stay (deactivated).
 
 ## Orphan GoTrue user (`account_conflict`)
-`console-admin` `account.create_or_attach` answers 409 `account_conflict` when GoTrue already has a user with the phone but no `profiles` row holds it (a creation that failed outside the compensating delete). The function log line says `account_conflict` and never holds the phone. Any environment; on prod only with the owner's OK.
+`console-admin` `account.create_or_attach` answers 409 `account_conflict` when GoTrue already has a user with the phone but no `profiles` row holds it (a creation that failed outside the compensating delete). The function log line says `account_conflict` and never holds the phone. A possible orphan is also logged up front as `console-admin: compensation skipped <user id>` (A-39: the profile read failed after a failed creation, so the GoTrue user was not deleted); check that id with step 2 below. Any environment; on prod only with the owner's OK.
 1. Ask the center admin for the phone in person (it is never in logs or Sentry). In the dashboard → Authentication, find the user by that phone.
 2. Confirm it is an orphan: `select 1 from public.profiles where id = '<user id>'` and `select 1 from public.profiles where phone_e164 = '<+91…>'` both return no row, and `role_assignments` has no row for the id.
 3. Delete that auth user (dashboard or `auth.admin.deleteUser(id)`); nothing else references it.
