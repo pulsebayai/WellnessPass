@@ -87,4 +87,21 @@ done
 run 0 "pnpm lint"
 run 0 "git diff scripts/bootstrap-platform-admin.ts"
 run 0 "cat scripts/bootstrap-platform-admin.ts"
+# 02 step 33 F4b (owner decision): only glob tokens whose directory part can be scripts/ or . (current folder) count
+# as "could be the script". Globs under other folders plus a runner word stay allowed.
+run 0 "rm -rf test-results/* && pnpm test"
+run 0 "ls -la apps/* && pnpm test"
+run 0 "npx prettier --check 'apps/**/*.ts'"
+run 0 "pnpm prettier --write 'apps/**/*.ts'"
+# A bare *.ts has directory part "." and the cwd is unknown (it may be scripts/), so it still counts: blocked
+# (fail closed) until an inline local/dev SUPABASE_URL is given. Accepted false block per the owner's rule.
+run 2 "git diff -- '*.ts' | head; pnpm typecheck"
+# Globs that can expand to the script against a prod URL stay blocked.
+run 2 "SUPABASE_URL=$PROD_URL node scripts/b*.ts $BA_ARGS"
+run 2 "SUPABASE_URL=$PROD_URL node scripts/* $BA_ARGS"
+run 2 "cd scripts && SUPABASE_URL=$PROD_URL node ./b*.ts $BA_ARGS"
+run 2 "SUPABASE_URL=$PROD_URL node ./scripts/boot* $BA_ARGS"
+run 2 "SUPABASE_URL=$PROD_URL node b*.ts $BA_ARGS"
+run 2 "SUPABASE_URL=$PROD_URL node */b*.ts $BA_ARGS"
+run 2 "SUPABASE_URL=$PROD_URL node apps/../scripts/b*.ts $BA_ARGS"
 [ "$fail" = 0 ] && echo "production-gate: all cases pass" || { echo "production-gate: FAILURES"; exit 1; }
