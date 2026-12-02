@@ -593,6 +593,7 @@ Not an API code (rendered by `ConsoleShell`, not `errorCopy`): **stale active ce
 | 14, 15 | pg `0011_pin_gate` (`complete_pin_change`); fn `pin-change` (incl. shared counter: 3 wrong on pin-change + 2 on pin-login → 423) | A sql / B | – | fn |
 | 16 | pg `0011` (every table and view → 0 rows, with claims issued before the reset); fn `console-admin` (403 `pin_change_required`) | A+B | – | fn |
 | 17 | pg `0010` (allow/deny matrix, lockout cleared, `auth.sessions` deleted [Uncertain]); fn `console-admin` (old refresh token fails, local + hosted) | A sql / B | – | fn |
+| 8, 17 (A-43) | pw `center-pinning.spec` (Add staff / Reset PIN act at the dialog's center: PA + inactive X → `center_inactive`, CA role at X revoked → `forbidden`, nothing written elsewhere; guards at X); vt `apps/web/lib/console-actions-center.test.ts` (`centerId` forwarded unchanged; missing/non-uuid → `invalid_request`, no call) | B | – | pw |
 | 18, 19 | pg `0007_audit_events` (each banned key, nested `+91` number, bcrypt string; UPDATE/DELETE/TRUNCATE as owner and service_role) | A | – | – |
 | 20 | pg `0007` (unique `(actor_id, request_id)`); pg `0010` (exactly 1 row per success, 0 on error or forbidden, 0 after rollback) | A | – | – |
 | 21, 22 | pg `0008_isolation_matrix` (§2) | A | – | – |
