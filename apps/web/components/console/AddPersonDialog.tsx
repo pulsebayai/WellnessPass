@@ -1,5 +1,5 @@
 'use client';
-import { useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { errorCopy, isValidPin, maskPhoneIN, normalizePhoneIN, suggestPin, type ErrorCode, type ErrorCopyContext } from '@wp/domain';
 import { addPerson } from '@/app/console/actions';
@@ -84,13 +84,21 @@ export function AddPersonDialog({
   const title = role === 'center_admin' ? 'Add center admin' : `Add staff at ${centerName}`;
   const titleId = `${id}-title`;
 
+  const focusNext = useRef<Field | null>(null);
+
   const showErrors = (next: Errors) => {
     setErrors(next);
     const count = FIELD_ORDER.filter((f) => next[f]).length;
     setSummary(count > 0 ? `Fix ${count} field${count === 1 ? '' : 's'} to continue.` : null);
-    const first = FIELD_ORDER.find((f) => next[f]);
-    if (first) refs[first].current?.focus();
+    focusNext.current = FIELD_ORDER.find((f) => next[f]) ?? null;
   };
+
+  // Focus the first invalid field once it is rendered enabled again (fields are disabled while a request is out).
+  useEffect(() => {
+    if (busy || !focusNext.current) return;
+    refs[focusNext.current].current?.focus();
+    focusNext.current = null;
+  }, [errors, busy]);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();

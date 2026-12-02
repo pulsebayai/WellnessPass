@@ -1,5 +1,5 @@
 'use client';
-import { useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { errorCopy, isValidCenterSlug, slugify, type ErrorCode } from '@wp/domain';
 import { createCenter } from '@/app/console/actions';
@@ -60,14 +60,21 @@ function NewCenterDialog({ onClose }: { onClose: () => void }) {
   const [summary, setSummary] = useState<string | null>(null);
   const [alert, setAlert] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const focusNext = useRef<Field | null>(null);
 
   const showErrors = (next: Errors) => {
     setErrors(next);
-    const first = FIELD_ORDER.find((f) => next[f]);
     const count = FIELD_ORDER.filter((f) => next[f]).length;
     setSummary(count > 0 ? `Fix ${count} field${count === 1 ? '' : 's'} to continue.` : null);
-    if (first) refs[first].current?.focus();
+    focusNext.current = FIELD_ORDER.find((f) => next[f]) ?? null;
   };
+
+  // Focus the first invalid field once it is rendered enabled again (fields are disabled while a request is out).
+  useEffect(() => {
+    if (busy || !focusNext.current) return;
+    refs[focusNext.current].current?.focus();
+    focusNext.current = null;
+  }, [errors, busy]);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();

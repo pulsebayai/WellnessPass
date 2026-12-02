@@ -1,5 +1,5 @@
 'use client';
-import { useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { errorCopy, isValidPin, suggestPin, type ErrorCopyContext } from '@wp/domain';
 import { removeRole, resetPin } from '@/app/console/actions';
@@ -135,11 +135,19 @@ function ResetPinDialog({
   const ctx: ErrorCopyContext = { surface: 'person', name: person.name, center: centerName };
   const titleId = `${id}-title`;
 
+  const focusNext = useRef<Field | null>(null);
+
   const showErrors = (next: Partial<Record<Field, string>>) => {
     setErrors(next);
-    if (next.reason) reasonRef.current?.focus();
-    else if (next.pin) pinRef.current?.focus();
+    focusNext.current = next.reason ? 'reason' : next.pin ? 'pin' : null;
   };
+
+  // Focus the first invalid field once it is rendered enabled again (fields are disabled while a request is out).
+  useEffect(() => {
+    if (busy || !focusNext.current) return;
+    (focusNext.current === 'reason' ? reasonRef : pinRef).current?.focus();
+    focusNext.current = null;
+  }, [errors, busy]);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -215,6 +223,7 @@ function ResetPinDialog({
 
   const describedBy = (f: Field, help?: string) =>
     [help ?? null, errors[f] ? `${id}-${f}-error` : null].filter(Boolean).join(' ') || undefined;
+  const errorCount = (['reason', 'pin'] as const).filter((f) => errors[f]).length;
 
   return (
     <Modal labelledBy={titleId} onClose={onClose} busy={busy} initialFocus={reasonRef}>
@@ -222,6 +231,11 @@ function ResetPinDialog({
         <h2 id={titleId} className="text-xl font-semibold">
           {`Reset PIN for ${person.name}?`}
         </h2>
+        {errorCount > 0 && (
+          <p role="alert" className="mt-2 text-sm font-medium text-danger">
+            {`Fix ${errorCount} field${errorCount === 1 ? '' : 's'} to continue.`}
+          </p>
+        )}
         <p className="mt-2 text-sm">
           Their current PIN stops working and they are signed out. They sign in with a new temporary PIN and must change it.
         </p>

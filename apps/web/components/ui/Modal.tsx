@@ -1,9 +1,12 @@
 'use client';
 import { useLayoutEffect, useRef } from 'react';
 
-// Web dialog (ui-reference "Dialog"): paper modal 420 px, radius 18, native <dialog> opened with showModal(), so
-// focus is trapped and the page behind is inert. Esc closes (unless busy); focus starts on `initialFocus` and
-// returns to the element that opened it. Rendered only while open, so its contents leave the DOM on close.
+// Web dialog (ui-reference "Dialog"): paper modal 420 px, radius 18, native <dialog> opened with showModal(), so the
+// page behind is inert; Tab / Shift+Tab wrap inside the dialog. Esc closes (unless busy); focus starts on
+// `initialFocus` and returns to the element that opened it. Rendered only while open, so its contents leave the DOM
+// on close.
+
+const FOCUSABLE = 'a[href], button, input, select, textarea, [tabindex]:not([tabindex="-1"])';
 
 export function Modal({
   labelledBy,
@@ -33,10 +36,31 @@ export function Modal({
     // Open once per mount; initialFocus is a ref.
   }, []);
 
+  // showModal() makes the page inert but lets Tab leave the dialog (to the browser UI); wrap it between the first and
+  // last enabled, visible control instead (UX-AC-15). Other keys and Tab between inner controls stay native.
+  const trapTab = (e: React.KeyboardEvent<HTMLDialogElement>) => {
+    if (e.key !== 'Tab' || !ref.current) return;
+    const controls = Array.from(ref.current.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
+      (el) => !el.matches(':disabled') && el.getClientRects().length > 0,
+    );
+    const first = controls[0];
+    const last = controls[controls.length - 1];
+    if (!first || !last) return;
+    const active = document.activeElement;
+    if (e.shiftKey && (active === first || !ref.current.contains(active))) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && (active === last || !ref.current.contains(active))) {
+      e.preventDefault();
+      first.focus();
+    }
+  };
+
   return (
     <dialog
       ref={ref}
       aria-labelledby={labelledBy}
+      onKeyDown={trapTab}
       onCancel={(e) => {
         e.preventDefault();
         if (!busy) onClose();

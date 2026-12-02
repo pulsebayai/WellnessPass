@@ -1,5 +1,5 @@
 'use client';
-import { useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { errorCopy, type ErrorCopySurface } from '@wp/domain';
 import { useOnline } from './OfflineBanner';
 import { dangerButtonClass, FieldError, inputClass, Modal, nextKey, primaryButtonClass, secondaryButtonClass } from './Modal';
@@ -43,6 +43,14 @@ export function ConfirmWithReasonDialog({
   const [alert, setAlert] = useState<{ text: string; reload: boolean } | null>(null);
   const reasonRef = useRef<HTMLTextAreaElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
+  const focusReason = useRef(false);
+
+  // Focus Reason once it is rendered enabled again (it is disabled while a request is out).
+  useEffect(() => {
+    if (busy || !focusReason.current) return;
+    reasonRef.current?.focus();
+    focusReason.current = false;
+  }, [reasonError, busy]);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -51,6 +59,7 @@ export function ConfirmWithReasonDialog({
     if (trimmed.length < 3 || trimmed.length > 200) {
       setReasonError(errorCopy('reason_required', { surface }));
       setAlert(null);
+      focusReason.current = true;
       reasonRef.current?.focus();
       return;
     }
@@ -72,7 +81,7 @@ export function ConfirmWithReasonDialog({
     }
     if (out.reasonError) {
       setReasonError(out.reasonError);
-      reasonRef.current?.focus();
+      focusReason.current = true;
     }
     if (out.alert) setAlert({ text: out.alert, reload: Boolean(out.reload) });
   };
@@ -85,6 +94,11 @@ export function ConfirmWithReasonDialog({
         <h2 id={titleId} className="text-xl font-semibold">
           {title}
         </h2>
+        {reasonError && (
+          <p role="alert" className="mt-2 text-sm font-medium text-danger">
+            Fix 1 field to continue.
+          </p>
+        )}
         <p className="mt-2 text-sm">{consequence}</p>
         <label htmlFor={`${id}-reason`} className="mt-4 block text-sm font-medium">
           Reason
