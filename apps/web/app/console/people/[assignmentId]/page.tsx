@@ -152,6 +152,7 @@ export default async function PersonDetailPage({ params }: { params: Promise<{ a
           <PersonRowActions
             person={{ assignmentId: person.assignmentId, userId: person.userId, name: person.name, maskedPhone: maskPhoneIN(person.phoneE164) }}
             centerName={center.name}
+            centerId={center.id}
             backToStaffAfterRemove
           />
         )}

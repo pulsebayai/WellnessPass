@@ -94,7 +94,7 @@ export default async function CenterDetailPage({ params }: { params: Promise<{ s
           viewerId={access.userId}
           caption={`Center admins of ${center.name}`}
           showRole={false}
-          actions={center.is_active ? { viewerRole: 'platform_admin', centerName: center.name, resetCenterId: center.id } : undefined}
+          actions={center.is_active ? { viewerRole: 'platform_admin', centerName: center.name, centerId: center.id } : undefined}
           links={center.is_active ? { switchCenterId: center.id } : undefined}
         />
       )}

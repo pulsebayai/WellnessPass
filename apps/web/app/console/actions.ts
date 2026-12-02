@@ -79,9 +79,10 @@ export async function reactivateCenter(input: CenterActiveInput): Promise<Action
 export type AddPersonInput = {
   idempotencyKey: string;
   role: 'staff' | 'center_admin';
-  /** Center admins are added from a center's detail page (platform admin): that center. Staff: ignored, the
-   * server-side active center is used. */
-  centerId?: string;
+  /** The center the dialog was opened for (A-43): required for both roles, validated as a UUID and passed to
+   * console-admin unchanged. Never replaced by the server-side active center; the SQL function decides whether the
+   * viewer may add people there (forbidden / center_inactive). */
+  centerId: string;
   displayName: string;
   phone: string;
   tempPin: string;
@@ -92,22 +93,17 @@ export async function addPerson(input: AddPersonInput): Promise<ActionResult<{ e
   const access = await admit();
   if (failed(access)) return access;
   if (!isUuid(input?.idempotencyKey)) return { ok: false, code: 'invalid_request' };
-  let centerId: string;
   if (input.role === 'center_admin') {
     if (access.role !== 'platform_admin') return { ok: false, code: 'forbidden' };
-    if (!isUuid(input.centerId)) return { ok: false, code: 'invalid_request' };
-    centerId = input.centerId;
-  } else if (input.role === 'staff') {
-    if (!access.activeCenter) return { ok: false, code: 'invalid_request' };
-    centerId = access.activeCenter.id;
-  } else {
+  } else if (input.role !== 'staff') {
     return { ok: false, code: 'invalid_role' };
   }
+  if (!isUuid(input.centerId)) return { ok: false, code: 'invalid_request' };
   const phoneIn = str(input.phone);
   const phone = normalizePhoneIN(phoneIn);
   const r = await call('account.create_or_attach', {
     idempotencyKey: input.idempotencyKey,
-    centerId,
+    centerId: input.centerId,
     role: input.role,
     displayName: str(input.displayName).trim(),
     phone: phone.ok ? phone.e164 : phoneIn,
@@ -134,9 +130,10 @@ export async function removeRole(input: RemoveRoleInput): Promise<ActionResult> 
 export type ResetPinInput = {
   idempotencyKey: string;
   userId: string;
-  /** Center admins reset from a center's detail page (platform admin): that center. Otherwise ignored, the
-   * server-side active center is used. */
-  centerId?: string;
+  /** The center the dialog was opened for (the row's center, A-43): required for every viewer role, validated as a
+   * UUID and passed to console-admin unchanged. Never replaced by the server-side active center; the SQL function
+   * decides whether the viewer may reset there (forbidden). */
+  centerId: string;
   tempPin: string;
   reason: string;
 };
@@ -146,19 +143,13 @@ export type ResetPinInput = {
 export async function resetPin(input: ResetPinInput): Promise<ActionResult> {
   const access = await admit();
   if (failed(access)) return access;
-  if (!isUuid(input?.idempotencyKey) || !isUuid(input.userId)) return { ok: false, code: 'invalid_request' };
-  let centerId: string;
-  if (access.role === 'platform_admin' && input.centerId !== undefined) {
-    if (!isUuid(input.centerId)) return { ok: false, code: 'invalid_request' };
-    centerId = input.centerId;
-  } else {
-    if (!access.activeCenter) return { ok: false, code: 'invalid_request' };
-    centerId = access.activeCenter.id;
+  if (!isUuid(input?.idempotencyKey) || !isUuid(input.userId) || !isUuid(input.centerId)) {
+    return { ok: false, code: 'invalid_request' };
   }
   const reason = str(input.reason).trim();
   if (!validReason(reason)) return { ok: false, code: 'reason_required' };
   const tempPin = str(input.tempPin);
   if (!isValidPin(tempPin)) return { ok: false, code: 'weak_pin' };
-  const r = await call('account.reset_pin', { idempotencyKey: input.idempotencyKey, centerId, userId: input.userId, tempPin, reason });
+  const r = await call('account.reset_pin', { idempotencyKey: input.idempotencyKey, centerId: input.centerId, userId: input.userId, tempPin, reason });
   return r.ok ? { ok: true } : r;
 }

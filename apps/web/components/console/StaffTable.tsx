@@ -92,8 +92,8 @@ export function MaskedPhone({ masked, last4 }: { masked: string; last4: string }
 export type StaffTableActions = {
   viewerRole: 'platform_admin' | 'center_admin';
   centerName: string;
-  /** Platform admin on a center's detail page: the center a PIN reset applies to. */
-  resetCenterId?: string;
+  /** The center this table lists (A-43): row actions (Reset PIN) always apply here, for both viewer roles. */
+  centerId: string;
 };
 
 /** Center admins never manage center admins (D-16, AC-8); nobody acts on their own row. The server rejects both
@@ -167,7 +167,7 @@ export function StaffTable({
                       <PersonRowActions
                         person={{ assignmentId: r.id, userId: r.userId, name: r.name, maskedPhone: r.maskedPhone }}
                         centerName={actions.centerName}
-                        resetCenterId={actions.resetCenterId}
+                        centerId={actions.centerId}
                       />
                     );
                   })()}
@@ -221,7 +221,7 @@ export async function StaffSection({
           rows={rows}
           viewerId={viewerId}
           caption={`Staff at ${center.name}`}
-          actions={{ viewerRole, centerName: center.name }}
+          actions={{ viewerRole, centerName: center.name, centerId: center.id }}
           links={{}}
         />
       )}

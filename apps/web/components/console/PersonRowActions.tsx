@@ -24,13 +24,13 @@ export type PersonRef = { assignmentId: string; userId: string; name: string; ma
 export function PersonRowActions({
   person,
   centerName,
-  resetCenterId,
+  centerId,
   backToStaffAfterRemove = false,
 }: {
   person: PersonRef;
   centerName: string;
-  /** Platform admin on a center's detail page: the center to reset at. Otherwise the server's active center. */
-  resetCenterId?: string;
+  /** The row's center (A-43): a PIN reset is always sent for this center, never the server's active center. */
+  centerId: string;
   /** Person detail (§4c): after Remove go back to Staff (the toast stays) instead of refreshing this page. */
   backToStaffAfterRemove?: boolean;
 }) {
@@ -98,7 +98,7 @@ export function PersonRowActions({
           onReload={reload}
         />
       )}
-      {open === 'reset' && <ResetPinDialog person={person} centerName={centerName} resetCenterId={resetCenterId} onClose={close} onReload={reload} />}
+      {open === 'reset' && <ResetPinDialog person={person} centerName={centerName} centerId={centerId} onClose={close} onReload={reload} />}
     </div>
   );
 }
@@ -109,13 +109,13 @@ type Field = 'reason' | 'pin';
 function ResetPinDialog({
   person,
   centerName,
-  resetCenterId,
+  centerId,
   onClose,
   onReload,
 }: {
   person: PersonRef;
   centerName: string;
-  resetCenterId?: string;
+  centerId: string;
   onClose: () => void;
   onReload: () => void;
 }) {
@@ -160,7 +160,7 @@ function ResetPinDialog({
     showErrors(local);
     if (Object.keys(local).length > 0) return;
 
-    const values = { userId: person.userId, centerId: resetCenterId, tempPin: pin, reason: trimmed };
+    const values = { userId: person.userId, centerId, tempPin: pin, reason: trimmed };
     inFlight.current = true;
     setBusy(true);
     let r: Awaited<ReturnType<typeof resetPin>>;
