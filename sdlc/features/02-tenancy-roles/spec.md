@@ -379,6 +379,7 @@ Unchanged: `0001` l.32/43 (`select * from auth_pins` still 42501, because `pin_h
 | `rate_limited` | 429 | all | IP or actor limit |
 | `error` | 500 | all | unexpected |
 Success variant: `existingAccount:true` (UX `existing_account`). Bodies: `{ok:true,…}` or `{ok:false, code, currentRole?, retryAfterMin?}` (pin-login/pin-change keep 01's `{code}` shape).
+**Client-only result `network` (not an API code; step 34):** the web `pinChange()` (`lib/supabase-server.ts`) and mobile `changePinAndSignIn()` return `{ok:false, code:'network'}` when the outcome of a PIN change is unknown, because `pin-change` may already have saved the new PIN: request rejected, aborted or timed out (15 s), body not JSON, a 200 without tokens; on mobile also any 5xx and a failed `setSession` after a 200. UX: §1/§5 network copy (back to the sign-in step, "Sign in with your new PIN; if that fails, use your temporary PIN."). Any other non-2xx without a known code → `error`.
 
 ### `pin-login` (modified, B)
 Only change: after `pin_attempt` returns `ok`, if `must_change_pin` → 403 `pin_change_required`, no tokens. **Order with D-26 (issue #11, merges first):** single-flight lock → bcrypt compare → `pin_attempt` ok → **02 pending check (return 403; skip rehash, because `pin-change` writes a fresh hash)** → D-26 rehash to cost 8 → `mintSession`. `pin-change` uses the same per-user single-flight helper and `BCRYPT_COST` from `_shared` (D-26); `console-admin` hashes with `BCRYPT_COST` too. `clientIp()` and rate-limit lines are untouched (issue #5 merges first).
@@ -424,10 +425,21 @@ Audit rows are written inside the SQL transaction with their change [Certain by 
 - **Mobile:** `profiles` (own `display_name`) and `my_role_assignments` (`role`, `center_name`, `center_location`).
 
 ### Web server actions
-`signIn` (A, B; shows the `access_changed` notice), `changePin` (B), `switchCenter(centerId)` (A: validate against `getConsoleAccess`, then set the cookie), `createCenter`, `deactivateCenter`, `reactivateCenter`, `addPerson`, `removeRole`, `resetPin` (B). Each calls `requireConsoleAccess()` first and uses the **server-side** active center, never a client-sent one, for authZ; the DB re-checks anyway. The idempotency key is a hidden input created when the form renders and renewed after success. Active center: cookie `wp_active_center`, a UI preference only (owner R5).
+`signIn` (A, B; shows the `access_changed` notice), `changePin` (B), `switchCenter(centerId)` (A: validate against `getConsoleAccess`, then set the cookie), `createCenter`, `deactivateCenter`, `reactivateCenter`, `addPerson`, `removeRole`, `resetPin` (B). Each calls `requireConsoleAccess()` first; the DB (console-admin SQL) is the only authZ for writes. Active center: cookie `wp_active_center`, a UI preference only (owner R5), **never** a write target (A-43, D-30).
+
+| Action | Input (all ids UUID-validated before any console-admin call, else `invalid_request`) | Center sent to console-admin |
+|---|---|---|
+| `createCenter` | `idempotencyKey, name, slug, location?, timezone?` | — (new center) |
+| `deactivateCenter` / `reactivateCenter` | `idempotencyKey, centerId, reason` | `centerId` as given |
+| `addPerson` | `idempotencyKey, role ('staff'\|'center_admin'), centerId` (**required, both roles**: the center the dialog was opened for), `displayName, phone, tempPin`. `role:'center_admin'` by a non-platform admin → `forbidden` before any call; other role → `invalid_role` | `centerId` unchanged; **never** replaced by the active center or the first eligible center. A stale dialog gets SQL's `forbidden` (CA lost the role / center inactive for a CA) or `center_inactive` (PA) with §10 copy, and nothing is written anywhere |
+| `removeRole` | `idempotencyKey, assignmentId, reason` | none: SQL derives the center from the assignment |
+| `resetPin` | `idempotencyKey, userId, centerId` (**required, every viewer role**: the row's center), `tempPin, reason` | `centerId` unchanged, same rule as `addPerson` |
+| `changePin` | phone, temporary PIN, new PIN (React state only) | — (calls `pin-change`; result may be client-only `network`, see Error codes) |
+
+Server actions never log form data and never return a PIN. **Idempotency key:** created in the dialog's client state when it opens and passed as an action argument (not a hidden input); reused on retry of the same values and renewed when the submitted values change after a send (a stored definitive answer for the old values would otherwise return `idempotency_conflict`); a non-UUID key → `invalid_request`.
 
 ### Mobile (owner R3)
-`signInWithPin` maps 403 `pin_change_required` to `{ok:false, code:'pin_change_required'}`. `changePinAndSignIn(phone, currentPin, newPin)` calls `pin-change`, then `setSession`. Mobile never calls `console-admin`. **No 02 API, view or table takes a mobile active center**: staff home lists every active assignment's center name, and nothing is stored on the device. The chooser and `useActiveCenter` come with 04/05 and need no schema change (they read `my_role_assignments`).
+`signInWithPin` maps 403 `pin_change_required` to `{ok:false, code:'pin_change_required'}`. `changePinAndSignIn(phone, currentPin, newPin)` calls `pin-change`, then `setSession`; an unknown outcome (incl. 5xx, timeout, failed `setSession`) returns the client-only `network` result (Error codes). Mobile never calls `console-admin`. **No 02 API, view or table takes a mobile active center**: staff home lists every active assignment's center name, and nothing is stored on the device. The chooser and `useActiveCenter` come with 04/05 and need no schema change (they read `my_role_assignments`).
 
 ## UX flows & screens
 (designer; revised 30 Nov for owner decisions R1–R6, R9. Rules already stated in ACs/API are referenced, not repeated. All error copy: §10.)
@@ -726,7 +738,7 @@ Per intent: 03 does not start build until B merges; the schema lock stays with 0
 ## Risks & areas of concern
 ### Decisions for owner
 1. ~~Center reactivation~~ **Resolved: yes** (Reconciliation R2; AC-2, `center.reactivate`).
-2. **First platform admin on staging/prod (open, spec gate).** Default: `scripts/bootstrap-platform-admin.ts`, run once per environment by the owner with that environment's service key. It refuses if an active platform admin exists, creates the account with a temporary PIN (forced change) and writes one `actor_role='system'` audit row. The production-gate hook allows it only with the owner's explicit OK. Alternative: a dashboard SQL snippet, which is less safe (manual hash, no guard).
+2. **First platform admin on staging/prod (open, spec gate).** Default: `scripts/bootstrap-platform-admin.ts`, run once per environment by the owner with that environment's service key. It refuses if an active platform admin exists, creates the account with a temporary PIN (forced change) and writes one `actor_role='system'` audit row. **Resolved (spec gate default; built in step 33, D-31):** the owner runs it on staging/prod at release; the production-gate hook blocks Claude from running it against anything but local or dev (owner OK on the hook rule, 2 Dec); `--confirm-env=<ref>` is required for other targets and is not the owner's OK. It also refuses a phone that already has a profile (no attach). Rejected alternative: a dashboard SQL snippet (manual hash, no guard).
 3. ~~Staff phone visibility~~ **Resolved:** masked in lists, full on the detail view (R1; AC-34; no schema change).
 4. ~~Temporary PIN expiry~~ **Resolved: none in R1** (R4). Residual risk: an unused temporary PIN stays valid until used or reset.
 
@@ -740,13 +752,14 @@ Per intent: 03 does not start build until B merges; the schema lock stays with 0
 | R5 | Active-center cookie | `wp_center` | `wp_active_center`, path `/console`, never authZ | Architect's (interface owner). |
 | R6 | Error codes | UX list (§10) | API list | API section is the source of truth; designer supplies copy for every API code (`already_assigned`, `center_inactive`, `weak_pin`, `not_required`, `account_conflict`, `reason_required`, …). |
 | R7 | pin-change input | phone + temp PIN + new PIN | same | Agreed. |
-| R8 | First platform admin per env; D-20..D-25 | — | bootstrap script; decisions | **Pending owner at spec gate** (default: `scripts/bootstrap-platform-admin.ts`, gated by production-gate hook). |
+| R8 | First platform admin per env; D-20..D-25 | — | bootstrap script; decisions | **Owner: default accepted at the spec gate** (`scripts/bootstrap-platform-admin.ts`, owner-run on staging/prod, hook-gated; D-31). |
 | R9 | Old session after PIN reset | — | app reaches generic error + Sign out | Designer to specify a clearer "signed out, sign in again" state if cheap. |
 | R10 | Platform admin opens a person from another center's detail page | auto `switchCenter` to that center first | active center is a UI preference (`wp_active_center`), never authZ | Orchestrator: designer's auto-switch is consistent with the architect's cookie semantics; no conflict. Architect may relax at plan review. |
 
 **Applied in revision 2 (architect):** R1 → AC-34, API Reads; R2 → AC-2/4/5, M3, `center.deactivate`/`center.reactivate`; R3 → AC-28, API Mobile; R4 → AC-17/33, API Temporary PIN; R5 → AC-25; R6 → API Error codes; R7 → `pin-change`. **Open for the designer (UX §9/§10):** reason length is 3–200 in the DB and API (§9 says 3–500); add copy for `same_as_temporary` and `cannot_remove_self`; §10 says `center.set_active`, but the actions are now `center.deactivate`/`center.reactivate`.
 
 ### Technical risks
+- **Reset vs in-flight sign-in race (A-44, step 34).** An admin PIN reset that commits between `pin-login`'s in-flight re-read and `mintSession` lets the old PIN mint one session that the reset's `auth.sessions` delete does not cover. It holds no data while the change is pending (AC-16 gate) but becomes live once the user completes `pin-change`. Fixed in 03 (`complete_pin_change` also deletes the user's sessions, plan A-44); accepted on dev until then (fixtures only; R1 ships with 03).
 - **[Uncertain] `delete from auth.sessions`** from a `postgres`-owned definer function on hosted Supabase. Prove it in pgTAP and the hosted suite. Fallback (logged deviation): skip it; the AC-16 gate still denies old sessions all data.
 - **GoTrue + SQL not atomic.** An orphan auth user makes the phone return `account_conflict`. Mitigation: compensating delete only when no `profiles` row committed (A-38/A-39), bounded re-read before declaring an orphan (A-40), error log line without personal data (A-41), runbook. Residual [Uncertain, accepted R1]: a connection dropped while the SQL still runs could let the probe precede the commit (A-39).
 - **Issue #5 and #11 ordering.** Both merge before 02 B; 02 rebases and then (a) moves `clientIp()` into `_shared` as a pure move, (b) inserts the pending check after `pin_attempt` ok and before D-26's rehash, (c) reuses #11's single-flight helper and `BCRYPT_COST` in `pin-change` and `console-admin`. The hash regex accepts any cost. **If #5 or #11 needs a migration, it needs the schema lock, which 02 holds**: the owner sequences it into 02 A or releases the lock briefly [Likely none needed].
