@@ -1,0 +1,97 @@
+# 02 step 30 — AC-29 / UX-AC-7 (Android): a correct temporary PIN leads to "Set a new PIN" with the rules;
+# mismatch, weak and same-as-temporary show their copy; a valid PIN signs in to home; afterwards the new PIN works
+# and the temporary PIN does not. Ephemeral CI stack only (fixture-pin.js refuses anything but localhost).
+# Throwaway member "E2E Tmp Maestro", random +91 90000 5xxxx phone, temporary PIN 739146, new PIN 593017;
+# deleted in onFlowComplete, even when the flow fails.
+appId: com.pulsebay.wellnesspass
+name: Forced PIN change
+onFlowStart:
+  - setAirplaneMode: disabled
+  - runScript: { file: scripts/fixture-pin.js, env: { ACTION: create_temp } }
+onFlowComplete:
+  - runScript: { file: scripts/fixture-pin.js, env: { ACTION: delete_temp } }
+---
+- launchApp:
+    clearState: true
+- tapOn: { id: "phone-input" }
+- inputText: ${output.tmpLocal}
+- tapOn: { id: "pin-input" }
+- inputText: "739146"
+- hideKeyboard
+- tapOn: { id: "signin-button" }
+- extendedWaitUntil:
+    visible: "Set a new PIN"
+    timeout: 20000
+- assertVisible: "6 digits. No repeated or sequential digits (like 111111 or 123456). Not your temporary PIN."
+- assertVisible:
+    id: "save-pin-button"
+    enabled: false
+- assertVisible: { id: "back-to-signin-button" }
+# Mismatch: Confirm cleared, nothing sent.
+- tapOn: { id: "new-pin-input" }
+- inputText: "593017"
+- tapOn: { id: "confirm-pin-input" }
+- inputText: "593018"
+- hideKeyboard
+- tapOn: { id: "save-pin-button" }
+- extendedWaitUntil:
+    visible: "PINs don't match."
+    timeout: 5000
+# Weak PIN: both cleared.
+- tapOn: { id: "new-pin-input" }
+- eraseText
+- inputText: "123456"
+- tapOn: { id: "confirm-pin-input" }
+- eraseText
+- inputText: "123456"
+- hideKeyboard
+- tapOn: { id: "save-pin-button" }
+- extendedWaitUntil:
+    visible: "Choose a less obvious PIN."
+    timeout: 10000
+# Same as the temporary PIN.
+- tapOn: { id: "new-pin-input" }
+- eraseText
+- inputText: "739146"
+- tapOn: { id: "confirm-pin-input" }
+- eraseText
+- inputText: "739146"
+- hideKeyboard
+- tapOn: { id: "save-pin-button" }
+- extendedWaitUntil:
+    visible: "Choose a PIN different from your temporary PIN."
+    timeout: 10000
+# Valid PIN → session → home.
+- tapOn: { id: "new-pin-input" }
+- eraseText
+- inputText: "593017"
+- tapOn: { id: "confirm-pin-input" }
+- eraseText
+- inputText: "593017"
+- hideKeyboard
+- tapOn: { id: "save-pin-button" }
+- extendedWaitUntil:
+    visible: "Hello, E2E Tmp Maestro"
+    timeout: 20000
+- assertNotVisible: "Set a new PIN"
+# The temporary PIN no longer works; the new one does.
+- tapOn: { id: "signout-button" }
+- extendedWaitUntil:
+    visible: { id: "signin-button" }
+    timeout: 10000
+- tapOn: { id: "phone-input" }
+- inputText: ${output.tmpLocal}
+- tapOn: { id: "pin-input" }
+- inputText: "739146"
+- hideKeyboard
+- tapOn: { id: "signin-button" }
+- extendedWaitUntil:
+    visible: "Phone or PIN is incorrect."
+    timeout: 20000
+- tapOn: { id: "pin-input" }
+- inputText: "593017"
+- hideKeyboard
+- tapOn: { id: "signin-button" }
+- extendedWaitUntil:
+    visible: "Hello, E2E Tmp Maestro"
+    timeout: 20000
