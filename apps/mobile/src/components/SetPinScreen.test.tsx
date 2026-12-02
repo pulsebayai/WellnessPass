@@ -296,3 +296,18 @@ describe('SignInScreen ↔ SetPinScreen routing (UX §5)', () => {
     expect(screen.getByText(NETWORK)).toBeOnTheScreen();
   });
 });
+
+// 02 step 30 follow-up (added): changePinAndSignIn resolves {ok:false, code:'network'} when the outcome is unknown
+// (fetch rejected/aborted, 200 without tokens, non-JSON body); the screen maps it like a rejection.
+describe('SignInScreen ↔ SetPinScreen: network code (02 step 30 follow-up)', () => {
+  it("changePin resolves code 'network' → back to sign-in with the network copy, never the generic error", async () => {
+    const changePin = jest.fn(async () => ({ ok: false, code: 'network' }) as unknown as SignInResult);
+    await signInToSetPin(changePin);
+    await enter(NEW, NEW);
+    await fireEvent.press(save());
+    await expectSignInStep();
+    expect(screen.getByText(NETWORK)).toBeOnTheScreen();
+    expect(screen.queryByText(GENERIC)).toBeNull();
+    expect(changePin).toHaveBeenCalledTimes(1);
+  });
+});

@@ -132,3 +132,43 @@ describe('changePinAndSignIn (02)', () => {
 
 // Added import (kept at the end so the lines above stay unchanged; imports are hoisted).
 import { changePinAndSignIn } from './auth';
+
+// ---------------------------------------------------------------------------------------------------------------
+// 02 step 30 follow-up (added): outcome unknown → 'network', never 'error'. The PIN may already be changed on the
+// server, so the screen must show the network copy ("Sign in with your new PIN; if that fails, use your temporary
+// PIN."), not "Something went wrong". Contract: {ok:false, code:'network'}; no session is written.
+describe('changePinAndSignIn: outcome unknown → network (02)', () => {
+  const TEMP = '739146';
+  const NEW = '593017';
+  const NETWORK = { ok: false, code: 'network' };
+
+  it('fetch rejects (network lost) → network', async () => {
+    fetchMock.mockRejectedValueOnce(new TypeError('Network request failed'));
+    await expect(changePinAndSignIn(PHONE, TEMP, NEW)).resolves.toEqual(NETWORK);
+    expect(setSession).not.toHaveBeenCalled();
+  });
+
+  it('request aborted (AbortError, e.g. client timeout) → network', async () => {
+    fetchMock.mockRejectedValueOnce(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+    await expect(changePinAndSignIn(PHONE, TEMP, NEW)).resolves.toEqual(NETWORK);
+    expect(setSession).not.toHaveBeenCalled();
+  });
+
+  it('200 without tokens → network, setSession not called', async () => {
+    reply(200, {});
+    await expect(changePinAndSignIn(PHONE, TEMP, NEW)).resolves.toEqual(NETWORK);
+    expect(setSession).not.toHaveBeenCalled();
+  });
+
+  it('200 with a non-JSON body → network, setSession not called', async () => {
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => {
+        throw new SyntaxError('Unexpected token < in JSON at position 0');
+      },
+    });
+    await expect(changePinAndSignIn(PHONE, TEMP, NEW)).resolves.toEqual(NETWORK);
+    expect(setSession).not.toHaveBeenCalled();
+  });
+});

@@ -602,7 +602,7 @@ Not an API code (rendered by `ConsoleShell`, not `errorCopy`): **stale active ce
 | 26 | pw `centers.spec`, `staff.spec`, `people.spec` (CA → `/console/centers` redirects) | B | – | pw |
 | 27 | pw `pin-change.spec` (cookie only after admission; PIN absent from URLs, cookies and request URLs) | B | – | pw |
 | 28 | jx `HomeScreen`, `routing`; vt domain `roles.test` (`mobileMode`); mo `signin-staff` | A | – | mo |
-| 29 | jx `SetPinScreen`, `SignInScreen` (+cases), `lib/auth.test`; mo `pin-change` | B | – | mo |
+| 29 | jx `SetPinScreen`, `SignInScreen` (+cases), `lib/auth.test` (incl. outcome unknown → `code:'network'`: fetch reject/abort, 200 without tokens, non-JSON); mo `pin-change` | B | – | mo |
 | 30 | shell test `supabase/tests/migrations/02_app_role.test.sh`: reset to …03, insert profiles, apply M4 (backfill + 1 audit row; aborts on a non-fixture phone), then downs and ups again | A | – | – |
 | 31 | fn `seed-fixtures` (changed, #5 below) | A | – | – |
 | 32 | full 01 suite + pg `0005` (`demo` reserved) + `tv.spec` unchanged | A | existing smoke | all |
@@ -610,7 +610,7 @@ Not an API code (rendered by `ConsoleShell`, not `errorCopy`): **stale active ce
 | 34 | vt domain `phone.test` (`maskPhoneIN`); pw `staff.spec`/`people.spec` (raw HTML and RSC payload of lists contain no `90000\s?\d{5}`) | B | – | pw |
 | UX-1 | mo `signin-staff`; jx `HomeScreen` | A | – | mo |
 | UX-2 | **withdrawn** (R3) | – | – | – |
-| UX-3, 24 | jx `routing` (AppState `active`; profile returns 0 rows → SignIn with notice); mo `access-changed` [Uncertain: data change mid-flow via `runScript` http to the local stack] | A/B | – | mo |
+| UX-3, 24 | jx `routing` (AppState `active`; profile returns 0 rows → SignIn with notice; token refresh fails = unsolicited SIGNED_OUT → SignIn with notice, user Sign out → no notice); mo `access-changed` [Uncertain: data change mid-flow via `runScript` http to the local stack] | A/B | – | mo |
 | UX-4, 6 | pw `console-shell` | A | – | pw |
 | UX-5 | pw `console-shell`, **local only** (deactivates every active center, restores them in `finally`) | A | – | – |
 | UX-7, 8 | pw `pin-change.spec`; jx `SetPinScreen`; server `weak_pin` copy via vt `error-copy` | B | – | pw |

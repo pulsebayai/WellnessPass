@@ -337,3 +337,80 @@ describe('mobile mode + staff home (02 step 14)', () => {
     expect(screen.queryByText(ENDED)).toBeNull();
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// 02 step 30 follow-up (verifier step 14; UX-AC-24 / R9, AC-17): token refresh fails while signed in.
+// Additions only. supabase-js clears the stored session and emits SIGNED_OUT itself when a refresh is
+// rejected (refresh sessions revoked by a PIN reset); the app did not ask to sign out. Contract: an
+// unsolicited SIGNED_OUT while a user was signed in → SignIn with the polite "Your access changed…" info;
+// a sign-out the user asked for (Sign out button) → plain SignIn without it.
+// ---------------------------------------------------------------------------------------------
+describe('session no longer works: token refresh fails (02 step 30 follow-up, UX-AC-24 / R9)', () => {
+  beforeEach(() => {
+    authCallback = null;
+    appStateHandlers = [];
+    mockDb.session = SESSION;
+    useOnline.mockReturnValue(true);
+    supabase.from.mockImplementation(richFrom);
+    auth.onAuthStateChange!.mockImplementation((cb: (event: string, session: unknown) => void) => {
+      authCallback = cb;
+      return { data: { subscription: { unsubscribe: jest.fn() } } };
+    });
+    auth.signOut!.mockImplementation(async () => {
+      mockDb.session = null;
+      authCallback?.('SIGNED_OUT', null);
+      return { error: null };
+    });
+    jest.spyOn(AppState, 'addEventListener').mockImplementation((type: string, handler: (s: AppStateStatus) => void) => {
+      if (type === 'change') appStateHandlers.push(handler);
+      return {
+        remove: () => {
+          appStateHandlers = appStateHandlers.filter((h) => h !== handler);
+        },
+      } as ReturnType<typeof AppState.addEventListener>;
+    });
+    mockDb.tables = {
+      profiles: { rows: [{ id: USER_ID, display_name: 'E2E Staff' }] },
+      my_role_assignments: { rows: [STAFF_AT_A] },
+    };
+  });
+
+  afterEach(() => {
+    supabase.from.mockImplementation(originalFrom);
+    auth.onAuthStateChange!.mockImplementation(originalOnAuth);
+    auth.signOut!.mockImplementation(originalSignOut);
+    useOnline.mockReturnValue(true);
+    jest.restoreAllMocks();
+  });
+
+  it('foreground, refresh rejected → supabase emits SIGNED_OUT → SignIn with "Your access changed. Please sign in again.", no home', async () => {
+    await render(<Index />);
+    expect(await screen.findByText('Your centers')).toBeOnTheScreen();
+
+    // PIN reset revoked the refresh sessions: the expired access token makes reads fail, and supabase-js's
+    // refresh on foreground is rejected, so it removes the stored session and emits SIGNED_OUT on its own.
+    mockDb.tables.profiles = { error: { message: 'JWT expired' } };
+    mockDb.tables.my_role_assignments = { error: { message: 'JWT expired' } };
+    await foreground();
+    await act(async () => {
+      mockDb.session = null;
+      authCallback?.('SIGNED_OUT', null);
+    });
+
+    expect(await screen.findByText(ACCESS_CHANGED)).toBeOnTheScreen();
+    expect(screen.getByLabelText('Phone number')).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'Sign in' })).toBeOnTheScreen();
+    expect(screen.queryByText('Your centers')).toBeNull();
+    expect(screen.queryByText(/^Hello,/)).toBeNull();
+    expect(screen.queryByText("We couldn't load your account.")).toBeNull();
+  });
+
+  it('guard: user taps Sign out → plain SignIn, no "Your access changed" info', async () => {
+    await render(<Index />);
+    expect(await screen.findByText('Your centers')).toBeOnTheScreen();
+    await fireEvent.press(screen.getByRole('button', { name: 'Sign out' }));
+    expect(await screen.findByLabelText('Phone number')).toBeOnTheScreen();
+    expect(auth.signOut).toHaveBeenCalledWith({ scope: 'local' });
+    expect(screen.queryByText(ACCESS_CHANGED)).toBeNull();
+  });
+});
