@@ -1220,3 +1220,10 @@ Runs: CI 46661181888 on f2e012f (last code commit; all 9 jobs) · Android 466731
 - State: `deno check` clean (temp Deno 2.1.4 in /tmp); `pnpm lint` 0, `pnpm typecheck` 0, `pnpm test` green (domain 202, mobile 42, web 109). Proof: CI `functions` for this commit (see orchestrator/verifier entry).
 - Assumptions: [Certain] `complete_pin_change(uuid, text) returns boolean` as spec · [Likely] same-worker concurrent change: loser re-reads the new hash → 401 invalid (counted once); cross-worker: 409 via `complete_pin_change` false — both accepted by the test.
 - Next: verifier — step 28 (CI `functions`, order/logging code read).
+
+#### tester · AC-33 matcher follow-up (owner-approved) · 2026-12-02
+- Read: CLAUDE.md, architecture.md (Test paths), plan.md (orchestrator · owner decision 08:15 IST, orchestrator · AC-33 matcher, verifier · AC-33 matcher (bebd567) + step 27a findings 1–3), `supabase/tests/functions/console-admin.test.ts` AC-33 functions-log case.
+- Produced (test path only, AC-33 functions-log case only): `strip()` removes only a leading RFC3339 timestamp `^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z `; phone pattern `(?:\+?91|0091|0)?<national>` inside the digit boundaries; new self-checks: strip() needed (raw `…47.482913Z` line matches, stripped does not), non-timestamp first token ending in Z not stripped (`{"pin":"482913","x":"Z rest` matches), national bare, trunk `0…`, `0091…`, longer-digit-run negative (`290000000012`). Messages, missing-file failure and secretPins precondition unchanged.
+- State: `deno check` clean (Deno 2.1.4 + signature-only `@std/assert` shim via import map in /tmp, deleted; jsr.io unreachable here); `pnpm lint` 0, `pnpm typecheck` 0. Proof: CI `functions` for this commit (see orchestrator/verifier entry).
+- Assumptions: [Certain] self-check expressions evaluated as intended (same regexes) · [Likely] the CI log has no `0`/`0091`-prefixed test phone, so the case stays green · [Certain] residual unchanged: spaced forms (`+91 90000 00001`) and a PIN inside a longer digit run are not caught; no code path prints either.
+- Next: verifier — AC-33 follow-up; verifier — step 28.

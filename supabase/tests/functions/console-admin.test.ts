@@ -1099,15 +1099,24 @@ Deno.test({
     assert(secretPins.size >= 10, `expected temporary PINs from the part-2 tests (got ${secretPins.size})`);
     // Owner-approved (2026-12-02): drop each line's leading RFC3339 timestamp, then match whole digit runs only,
     // so a ns timestamp/UUID that happens to contain a PIN is not a leak, while `"pin":"482913"` still is.
-    const strip = (text: string) => text.split('\n').map((line) => line.replace(/^\S+Z /, '')).join('\n');
+    const strip = (text: string) =>
+      text.split('\n').map((line) => line.replace(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z /, '')).join('\n');
     const holds = (stripped: string, digits: string) => new RegExp(`(?<!\\d)${digits}(?!\\d)`).test(stripped);
     assert(holds(strip('{"pin":"482913"}'), '482913'), 'self-check: matcher finds a PIN in a log line');
     assert(!holds(strip('2026-12-02T02:29:47.958482913Z serving…'), '482913'), 'self-check: matcher ignores the timestamp');
-    // Phones: the national number with an optional +91/91 in front, so E.164 still counts as a leak.
-    assert(holds(strip('{"phone":"+919000000001"}'), '(?:\\+?91)?9000000001'), 'self-check: matcher finds an E.164 phone');
+    const tsLine = '2026-12-02T02:29:47.482913Z serving…';
+    assert(holds(tsLine, '482913') && !holds(strip(tsLine), '482913'), 'self-check: strip() is needed for the timestamp');
+    assert(holds(strip('{"pin":"482913","x":"Z rest'), '482913'), 'self-check: strip() keeps a non-timestamp first token');
+    // Phones: the national number with an optional +91/91/0091/0 in front, so E.164 and trunk forms still count.
+    const phoneRe = (national: string) => `(?:\\+?91|0091|0)?${national}`;
+    assert(holds(strip('{"phone":"+919000000001"}'), phoneRe('9000000001')), 'self-check: matcher finds an E.164 phone');
+    assert(holds(strip('phone=9000000001 x'), phoneRe('9000000001')), 'self-check: matcher finds a national number');
+    assert(holds(strip('phone=09000000001 x'), phoneRe('9000000001')), 'self-check: matcher finds a trunk 0 number');
+    assert(holds(strip('phone=00919000000001 x'), phoneRe('9000000001')), 'self-check: matcher finds a 0091 number');
+    assert(!holds(strip('n=290000000012 x'), phoneRe('9000000001')), 'self-check: matcher ignores a longer digit run');
     const log = strip(await Deno.readTextFile('/tmp/functions.log'));
     for (const pin of secretPins) assert(!holds(log, pin), 'functions log holds a temporary PIN');
-    for (const phone of apiPhones) assert(!holds(log, `(?:\\+?91)?${phone.slice(3)}`), 'functions log holds a phone number');
+    for (const phone of apiPhones) assert(!holds(log, phoneRe(phone.slice(3))), 'functions log holds a phone number');
   },
 });
 
