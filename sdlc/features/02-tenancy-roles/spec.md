@@ -87,8 +87,9 @@ Personas: anon · M member (no role) · S staff@A · CA center_admin@A · PA pla
 
 ## Non-functional requirements
 - **Security.** Only the DB enforces isolation (RLS + helpers); the UI and cookies are never trusted. The JWT has no role claims. Every definer function sets `search_path = ''` and uses qualified names. `console-admin` itself sets no CORS headers, answers every non-POST (OPTIONS included) with 405, and is called only server-to-server by the web app (Next server actions; the access token stays in httpOnly cookies and never reaches browser JS). A gateway-added `Access-Control-Allow-Origin: *` without `Access-Control-Allow-Credentials` is accepted: it lets no other origin act as a user, because the bearer token is never ambient (A-36). `console-admin` runs with `verify_jwt:false` and owns authentication: every 401 is `{ok:false, code:'unauthorized'}` on every stack (A-35). The idempotency `request_hash` (SHA-256) **excludes PIN fields**, so a stored hash cannot be brute-forced into a 6-digit PIN. No response, idempotency row, audit row or log holds a PIN or hash.
-- **Rate limits.** `pin-change`: `hit_rate_limit`/`IP_LIMIT` with key `pin-change:<ip>`; the per-phone lockout is shared through `pin_attempt()`. `console-admin`: 120/min per actor (`console-admin:<actor_id>`). `pin-login:<ip>` and `pin-change:<ip>` stay separate buckets, so one IP can make up to 2 × `IP_LIMIT` PIN guesses per minute across both; accepted pilot risk next to D-15/D-19 (A-45, owner confirms at the B merge): the shared per-phone lockout is the primary control.
+- **Rate limits.** `pin-change`: `hit_rate_limit`/`IP_LIMIT` with key `pin-change:<ip>`; the per-phone lockout is shared through `pin_attempt()`. `console-admin`: 120/min per actor (`console-admin:<actor_id>`). `pin-login:<ip>` and `pin-change:<ip>` stay separate buckets, so one IP can make up to 2 × `IP_LIMIT` PIN guesses per minute across both; accepted pilot risk next to D-15/D-19 (A-45; owner accepted 3 Dec): the shared per-phone lockout is the primary control.
 - **Reset races (A-45, D-33).** A PIN function acts only on the hash it verified: `pin-change` stores through a compare-and-swap on that hash, and both functions release a minted session only after a row-locked re-check (`pin_still_current`). Cost: one extra RPC (~10–30 ms) per successful sign-in or change.
+- **Revoked sessions (A-46, D-34).** An access token works only while its `session_id` names a live `auth.sessions` row of the same user; reset, completed change and every sign-out delete that row, so older tokens read nothing at once (no 1 h tail). Cost: one primary-key probe on `auth.sessions` per helper per statement (initplan-cached).
 - **Performance.** Helpers are `stable`. Policies wrap helpers and `auth.uid()` in `(select …)` so each runs once per statement. Targets on dev, server time: Staff list (≤ 200 rows) and Centers list p95 ≤ 300 ms; `console-admin` p95 ≤ 1.5 s, including bcrypt and GoTrue. The nightly timing check (b) covers these from 03.
 - **Privacy.** Phone readers: the person themselves, center admins (for active-role users at their center) and platform admins (for any active-role user). Never staff, members, anon or the TV. The console masks phones on every list and shows the full number only on the person detail view (UI rule, owner R1). `scrubEvent` must redact every key containing `pin` (`tempPin`, `newPin`, `currentPin`); today it redacts only `pin`.
 - **Reliability.** GoTrue + Postgres account creation is not atomic; API describes the compensation.
@@ -299,7 +300,7 @@ drop type public.app_role;
 ```
 
 ### M5 `20261203000001_pin_race.sql` (B, A-45)
-Header comment: "02 A-45 / D-33: PIN reset races. Two service-role functions; no table, column, policy, index or sequence change, so there is no table or sequence grant to restate (A-37/D-14 apply to nothing new)."
+Header comment: "02 A-45 / D-33 (PIN reset races) and A-46 / D-34 (revoked sessions). Two service-role functions, one private helper, three caller-scoped helpers redefined with unchanged signatures and grants; no table, column, policy, index or sequence change, so there is no table or sequence grant to restate (A-37/D-14 apply to nothing new)."
 ```sql
 -- pin-change's compare-and-swap: store the new PIN only if the stored hash is still the one the caller verified.
 create function public.complete_pin_change_checked(p_user_id uuid, p_expected_hash text, p_new_pin_hash text)
@@ -362,14 +363,54 @@ $$;
 revoke execute on function public.pin_still_current(uuid, text[]) from public, anon, authenticated;
 grant execute on function public.pin_still_current(uuid, text[]) to service_role;
 
--- Option A only (owner): the unchecked M3 function goes.
+-- A-46 / D-34: an access token is honoured only while its Auth session exists. Called only from the definer
+-- helpers below (which run as postgres), so authenticated gets no EXECUTE (D-24 set unchanged).
+create function private.session_live() returns boolean
+language sql stable security definer set search_path = '' as $$
+  select exists (
+    select 1 from auth.sessions s
+     where s.user_id = (select auth.uid())
+       and s.id = (select case when (auth.jwt() ->> 'session_id')
+                                    ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                               then (auth.jwt() ->> 'session_id')::uuid end))
+$$;
+revoke execute on function private.session_live() from public, anon, authenticated;
+grant execute on function private.session_live() to service_role;
+
+-- true = the caller's own-row reads are gated: PIN change pending, or the token's session is gone.
+create or replace function private.pin_change_pending() returns boolean
+language sql stable security definer set search_path = '' as $$
+  select private.user_pin_pending((select auth.uid())) or not (select private.session_live())
+$$;
+
+create or replace function private.my_center_ids(p_roles public.staff_role[] default '{staff,center_admin}')
+returns setof uuid
+language sql stable security definer set search_path = '' as $$
+  select c.id
+    from private.user_center_ids((select auth.uid()), p_roles) as c(id)
+   where (select private.session_live())
+$$;
+
+create or replace function private.is_platform_admin() returns boolean
+language sql stable security definer set search_path = '' as $$
+  select private.user_is_platform_admin((select auth.uid())) and (select private.session_live())
+$$;
+-- Grants of the three redefined helpers are kept by create or replace; restated for clarity (D-24):
+revoke execute on function private.pin_change_pending() from public, anon;
+revoke execute on function private.my_center_ids(public.staff_role[]) from public, anon;
+revoke execute on function private.is_platform_admin() from public, anon;
+grant execute on function private.pin_change_pending() to authenticated, service_role;
+grant execute on function private.my_center_ids(public.staff_role[]) to authenticated, service_role;
+grant execute on function private.is_platform_admin() to authenticated, service_role;
+
+-- Option A (owner 3 Dec): the unchecked M3 function goes.
 drop function public.complete_pin_change(uuid, text);
 ```
-`p_expected_hash` gets no format check (equality only; a non-bcrypt value never matches a stored hash). Return values are exactly `'ok' | 'stale' | 'not_required'`.
+`p_expected_hash` gets no format check (equality only; a non-bcrypt value never matches a stored hash). Return values are exactly `'ok' | 'stale' | 'not_required'`. `has_center_role`, `visible_profile_ids`, every 02 policy and `my_role_assignments` reach the session check through the three redefined helpers; no policy is recreated. 03+ policies that use `auth.uid()` directly must add `and not (select private.pin_change_pending())`.
 
 ### Down scripts (reverse order; dev/staging only)
 - `…04.down`: recreate `public.app_role` enum (`member, staff, admin, platform_admin`), add `app_role … not null default 'member'`, backfill (platform_admin if an active platform_admin row exists, else `admin` for an active center_admin, else `staff` for an active staff row, else `member` — 01's column default; amended at step 16, A-28), `grant usage on type public.app_role to service_role`.
-- `…05.down` (`down/20261203000001_pin_race.down.sql`): `drop function public.pin_still_current(uuid, text[]); drop function public.complete_pin_change_checked(uuid, text, text);` and, option A only, re-create `public.complete_pin_change(uuid, text)` verbatim from M3 (l.625–652 of `20261201000003`) with its `revoke … from public, anon, authenticated` / `grant … to service_role`. Rollback leaves the races open again; dev/staging only.
+- `…05.down` (`down/20261203000001_pin_race.down.sql`): `drop function public.pin_still_current(uuid, text[]); drop function public.complete_pin_change_checked(uuid, text, text);` re-create `public.complete_pin_change(uuid, text)` verbatim from M3 (l.625–652 of `20261201000003`) with its `revoke … from public, anon, authenticated` / `grant … to service_role`; `create or replace` `private.pin_change_pending()`, `private.my_center_ids(public.staff_role[])`, `private.is_platform_admin()` verbatim from M1 (l.150–170 of `20261201000001`) with their grants; then `drop function private.session_live();`. Rollback reopens the races and the old-token tail; dev/staging only.
 - `…03.down`: drop every M3 function.
 - `…02.down`: drop `idempotency_keys`, `audit_events` (**destroys audit history**; header says dev/staging only), `private.audit_events_immutable`.
 - `…01.down`: drop the view; drop policies `centers_select`, `role_assignments_select`, `profiles_select_managed`, `auth_pins_select_managed`; `revoke select (user_id) on auth_pins from authenticated`; recreate 01 `profiles_select_own` (`id = (select auth.uid())`); drop `profiles_display_name_len`; drop `auth_pins.must_change_pin`; drop `role_assignments`, `centers`, all `private` functions, schema `private`, type `staff_role`.
@@ -676,7 +717,7 @@ Not an API code (rendered by `ConsoleShell`, not `errorCopy`): **stale active ce
 | 12 | pg `0010` (replay, `idempotency_conflict`); fn `console-admin` (2 concurrent identical calls → 1 row + 1 audit) | A sql / B | – | fn |
 | 13 | fn `pin-login-pending` (403, no tokens, counters reset; wrong PIN counted; no rehash while pending); `pin-login` 01 cases unchanged | B | – | fn |
 | 14, 15 | pg `0011_pin_gate` (`complete_pin_change`; option A: `complete_pin_change_checked`), pg `0014_pin_race` (CAS, `pin_still_current`); fn `pin-race` (local: S1, S2, R2b, R2a, R1, control); unit `_shared/session.test.ts`;; fn `pin-change` (incl. shared counter: 3 wrong on pin-change + 2 on pin-login → 423) | A sql / B | – | fn |
-| 16 | pg `0011` (every table and view → 0 rows, with claims issued before the reset); fn `console-admin` (403 `pin_change_required`) | A+B | – | fn |
+| 16 | pg `0011` (every table and view → 0 rows, with claims issued before the reset; after the change too, A-46); pg `0015_session_gate`; fn `console-admin` (403 `pin_change_required`) | A+B | – | fn |
 | 17 | pg `0010` (allow/deny matrix, lockout cleared, `auth.sessions` deleted [Uncertain]); fn `console-admin` (old refresh token fails, local + hosted); fn `pin-change` A-45 case (session minted while pending dies on change, local + hosted) | A sql / B | – | fn |
 | 8, 17 (A-43) | pw `center-pinning.spec` (Add staff / Reset PIN act at the dialog's center: PA + inactive X → `center_inactive`, CA role at X revoked → `forbidden`, nothing written elsewhere; guards at X); vt `apps/web/lib/console-actions-center.test.ts` (`centerId` forwarded unchanged; missing/non-uuid → `invalid_request`, no call) | B | – | pw |
 | 18, 19 | pg `0007_audit_events` (each banned key, nested `+91` number, bcrypt string; UPDATE/DELETE/TRUNCATE as owner and service_role) | A | – | – |
@@ -737,7 +778,8 @@ Not an API code (rendered by `ConsoleShell`, not `errorCopy`): **stale active ce
 | 6 | `HomeScreen.test.tsx` (5 cases) | `profile.app_role` props → `displayName/mode/centers`; staff shows "E2E Center", not "No center assigned" | No: intended behaviour change |
 | 7 | `signin-staff.yaml` | "No center assigned" → "E2E Center" | No: intended |
 | 8 | `login.spec.ts` "admin signs in…" | "Console" + "Nothing here yet" → Staff landing content; `/console$` kept | No. **Risk:** §2 says `/console` → Staff. This must render at `/console` (no redirect), or `login.spec` and `cookie-flags.spec` (both `/console$`) would also need approval |
-| 9 (A-45, option A only; owner approval pending) | `0011_pin_gate.test.sql` l.2, 10, 46–47, 83–103, 113, 117, 122, 127, 143, 147, 175 | `complete_pin_change(uuid,text)` boolean → `complete_pin_change_checked(uuid,text,text)` text; helper passes the current hash as expected; `true`/`false` → `"ok"`/`"not_required"` | No: every case keeps its meaning; plan count 31 unchanged |
+| 9 (A-45; **owner-approved 3 Dec**, `cfd0536`) | `0011_pin_gate.test.sql` l.2, 10, 46–47, 83–103, 113, 117, 122, 127, 143, 147, 175 | `complete_pin_change(uuid,text)` boolean → `complete_pin_change_checked(uuid,text,text)` text; helper passes the current hash as expected; `true`/`false` → `"ok"`/`"not_required"` | No: every case keeps its meaning; plan count 31 unchanged |
+| 10 (A-46; owner OK requested, follows from decision 3) | `test-utils/isolation_prelude.psql` `as()`; `0001` l.30; `0011` l.177–181; `as()` after a reset in `0010`/`0012` | claims gain a live `session_id` (session row inserted once per persona; `as_new()` = new sign-in); `0011`: S's same claims read **nothing** after the change, a new session reads {A} | Not a weakening: the flip is the owner's decision 3 (stricter); other cases keep their meaning |
 
 None is a weakening [Certain, read each]. `0001` l.32/43 (`select *` on `auth_pins` → 42501) stays as it is and is now **stronger** evidence for AC-35.
 
@@ -833,7 +875,7 @@ Per intent: 03 does not start build until B merges; the schema lock stays with 0
 **Applied in revision 2 (architect):** R1 → AC-34, API Reads; R2 → AC-2/4/5, M3, `center.deactivate`/`center.reactivate`; R3 → AC-28, API Mobile; R4 → AC-17/33, API Temporary PIN; R5 → AC-25; R6 → API Error codes; R7 → `pin-change`. **Open for the designer (UX §9/§10):** reason length is 3–200 in the DB and API (§9 says 3–500); add copy for `same_as_temporary` and `cannot_remove_self`; §10 says `center.set_active`, but the actions are now `center.deactivate`/`center.reactivate`.
 
 ### Technical risks
-- **Reset vs in-flight sign-in / PIN change (A-45, supersedes A-44; fixed in 02, step 33b).** Closed by D-33: compare-and-swap on the verified hash in `complete_pin_change_checked` and a row-locked post-mint re-check (`pin_still_current`) in both functions; a completed change also deletes the user's sessions. Residuals: (1) cross-worker concurrent correct logins on a legacy cost-10 hash → one spurious 401 (retry works); (2) R-A45-3 (pre-existing): access tokens issued before a reset read nothing while the change is pending but read again after it until they expire (≤ 1 h) — owner to accept for R1 or move an `iat` check to 03; (3) two per-IP buckets → up to 2 × `IP_LIMIT` guesses/min per IP (accepted pilot risk, owner confirms at merge).
+- **Reset vs in-flight sign-in / PIN change (A-45, supersedes A-44; fixed in 02, step 33b).** Closed by D-33: compare-and-swap on the verified hash in `complete_pin_change_checked` and a row-locked post-mint re-check (`pin_still_current`) in both functions; a completed change also deletes the user's sessions. Residuals: (1) cross-worker concurrent correct logins on a legacy cost-10 hash → one spurious 401 (retry works); (2) R-A45-3 closed by A-46/D-34 (tokens tied to live `auth.sessions` rows); new dependency: GoTrue's `session_id` claim and `auth.sessions` shape (fails closed if they change; hosted cases detect it); (3) two per-IP buckets → up to 2 × `IP_LIMIT` guesses/min per IP (accepted pilot risk, owner 3 Dec).
 - **[Uncertain] `delete from auth.sessions`** from a `postgres`-owned definer function on hosted Supabase. Prove it in pgTAP and the hosted suite. Fallback (logged deviation): skip it; the AC-16 gate still denies old sessions all data.
 - **GoTrue + SQL not atomic.** An orphan auth user makes the phone return `account_conflict`. Mitigation: compensating delete only when no `profiles` row committed (A-38/A-39), bounded re-read before declaring an orphan (A-40), error log line without personal data (A-41), runbook. Residual [Uncertain, accepted R1]: a connection dropped while the SQL still runs could let the probe precede the commit (A-39).
 - **Issue #5 and #11 ordering.** Both merge before 02 B; 02 rebases and then (a) moves `clientIp()` into `_shared` as a pure move, (b) inserts the pending check after `pin_attempt` ok and before D-26's rehash, (c) reuses #11's single-flight helper and `BCRYPT_COST` in `pin-change` and `console-admin`. The hash regex accepts any cost. **If #5 or #11 needs a migration, it needs the schema lock, which 02 holds**: the owner sequences it into 02 A or releases the lock briefly [Likely none needed].
