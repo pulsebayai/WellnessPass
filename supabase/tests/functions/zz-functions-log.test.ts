@@ -1,0 +1,93 @@
+// 02 step 34 follow-up (step 33b verifier finding 2): AC-33 / D-32 for the whole functions run, not only for
+// console-admin. console-admin.test.ts scans /tmp/functions.log for its own temporary PINs and phones, but it runs
+// before pin-change.test.ts, pin-login*.test.ts and pin-race.test.ts, so a PIN or phone those suites send could
+// reach the log unnoticed. This file is named `zz-…` so it is collected last (deno test sorts the files it collects
+// from a directory by name, and ci.yml passes `supabase/functions/_shared supabase/tests/functions` in that order);
+// it scans the log once every other suite has run.
+// LOCAL STACK ONLY (`ignore: !LOCAL`; /tmp/functions.log is written by ci.yml `supabase functions serve > …`); on the
+// local stack a missing log file fails, as AC-33 does. Read-only: it sends no request and writes nothing.
+//
+// Approach (the other suites may not be edited and export nothing, and most phones/PINs are drawn at random):
+//   1. Known PIN literals: every quoted 6-digit literal in the PIN suites' source text (pin-change, pin-race,
+//      pin-login, pin-login-pending; read as text, not imported), e.g. TEMP / NEW_PIN / WRONG / weak PINs.
+//   2. Any PIN-shaped value next to a PIN key: `pin`, `currentPin`, `newPin`, `tempPin`, `pin_…` (any case, JSON
+//      escaped or not) followed by `:` or `=` and a 6-digit run, which covers randomly suggested PINs.
+//   3. Any phone of the fixture range +91 90000 xxxxx (seed 0xxxx, throwaway 5xxxx; docs/test-data.md) in E.164,
+//      91-, 0091-, trunk-0 or national form.
+// Matching reuses AC-33's owner-approved strict matcher (copied from console-admin.test.ts, not imported): drop each
+// line's leading RFC3339 timestamp, then match whole digit runs only. Expected: green before and after any build
+// (guard); it turns red only if a function logs a PIN or a phone.
+import { assert } from 'jsr:@std/assert@1';
+
+const URL_ = Deno.env.get('SUPABASE_URL') ?? '';
+const SERVICE = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
+const LOCAL = /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/.test(URL_) && SERVICE !== '';
+const LOG_PATH = '/tmp/functions.log';
+const PIN_SUITES = ['pin-change.test.ts', 'pin-race.test.ts', 'pin-login.test.ts', 'pin-login-pending.test.ts'];
+
+// ---- AC-33 strict matcher (copy of console-admin.test.ts "AC-33 … functions log", owner-approved 2026-12-02) ----
+const strip = (text: string) =>
+  text.split('\n').map((line) => line.replace(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z /, '')).join('\n');
+const holds = (stripped: string, digits: string) => new RegExp(`(?<!\\d)${digits}(?!\\d)`).test(stripped);
+const phoneRe = (national: string) => `(?:\\+?91|0091|0)?${national}`;
+
+// ---- extensions for values this file cannot know in advance ----
+/** National numbers of the fixture range: 90000 followed by any 5 digits (as a phoneRe body). */
+const FIXTURE_NATIONAL = '90000\\d{5}';
+/** A 6-digit run right after a PIN-named key: `"pin":"123456"`, `\"newPin\":\"123456\"`, `currentPin=123456`. */
+const PIN_KEY_VALUE = /(?<![A-Za-z])(?:pin|currentpin|newpin|temppin|pin_[a-z_]+)\\?["']?\s*[:=]\s*\\?["']?(\d{6})(?!\d)/gi;
+const pinKeyValues = (stripped: string) => [...stripped.matchAll(PIN_KEY_VALUE)].map((m) => m[1]);
+
+/** Quoted 6-digit literals ('123456', "123456", `123456`) in a suite's source text. */
+async function pinLiterals(file: string): Promise<string[]> {
+  const src = await Deno.readTextFile(new URL(`./${file}`, import.meta.url));
+  return [...src.matchAll(/['"`](\d{6})['"`]/g)].map((m) => m[1]);
+}
+
+Deno.test('functions-log scan: matcher self-checks (no file access)', () => {
+  // AC-33's checks, unchanged.
+  assert(holds(strip('{"pin":"482913"}'), '482913'), 'finds a PIN in a log line');
+  assert(!holds(strip('2026-12-02T02:29:47.958482913Z serving…'), '482913'), 'ignores the timestamp');
+  assert(holds(strip('{"phone":"+919000000001"}'), phoneRe('9000000001')), 'finds an E.164 phone');
+  assert(!holds(strip('n=290000000012 x'), phoneRe('9000000001')), 'ignores a longer digit run');
+  // Fixture range.
+  for (const line of ['{"phone":"+919000051234"}', 'phone=9000001234 x', 'p=09000051234', 'p=00919000051234', 'p=919000051234']) {
+    assert(holds(strip(line), phoneRe(FIXTURE_NATIONAL)), `finds a fixture-range phone in ${line}`);
+  }
+  for (const line of ['2026-12-03T03:47:56.900001234Z serving', 'id=29000051234x', 'n=9000151234', 'n=90000512345', 'n=900005123']) {
+    assert(!holds(strip(line), phoneRe(FIXTURE_NATIONAL)), `no fixture-range phone in ${line}`);
+  }
+  // PIN next to a key.
+  const keyed: [string, string[]][] = [
+    ['{"pin":"482913"}', ['482913']],
+    ['{\\"currentPin\\":\\"590284\\",\\"newPin\\":\\"736152\\"}', ['590284', '736152']],
+    ['tempPin=613970 rest', ['613970']],
+    ['{"PIN": 907316}', ['907316']],
+    ['{"pin_hint":"111111"}', ['111111']],
+    ['{"pin":"4829131"}', []],
+    ['{"spin":"482913"}', []],
+    ['{"pin_hash":"$2a$08$abc"}', []],
+    ['pin-login: revoke failed 0b6f2c1e-1111-4000-8000-000000000001 403', []],
+  ];
+  for (const [line, want] of keyed) assert(JSON.stringify(pinKeyValues(strip(line))) === JSON.stringify(want), `PIN-key scan of ${line}`);
+});
+
+Deno.test({
+  name: 'AC-33 / D-32 (whole run): no PIN-suite PIN, no PIN-keyed 6-digit value and no +91 90000 fixture phone in /tmp/functions.log (local stack only, runs last, fails if the file is missing)',
+  ignore: !LOCAL,
+  fn: async () => {
+    const literals = new Set<string>();
+    for (const f of PIN_SUITES) for (const p of await pinLiterals(f)) literals.add(p);
+    // pin-change.test.ts and pin-race.test.ts hold the temporary / new PINs this scan exists for (finding 2).
+    for (const p of ['590284', '736152']) assert(literals.has(p), `self-check: literal ${p} extracted from the PIN suites`);
+
+    const log = strip(await Deno.readTextFile(LOG_PATH));
+    assert(log.trim().length > 0, `${LOG_PATH} is empty: the functions were not served or the log was not written`);
+
+    const leakedLiterals = [...literals].filter((p) => holds(log, p));
+    assert(leakedLiterals.length === 0, `functions log holds ${leakedLiterals.length} PIN(s) sent by the PIN suites`);
+    const keyed = pinKeyValues(log);
+    assert(keyed.length === 0, `functions log holds ${keyed.length} 6-digit value(s) next to a PIN key`);
+    assert(!holds(log, phoneRe(FIXTURE_NATIONAL)), 'functions log holds a +91 90000 fixture phone number');
+  },
+});
