@@ -1588,3 +1588,9 @@ Runs: CI 46661181888 on f2e012f (last code commit; all 9 jobs) · Android 466731
 - Assumptions: [Certain] `admin_reset_pin` locks `auth_pins` `for update` before its sessions delete · [Certain] minted tokens leave the function only in the 200 body · [Certain] `0011` pins `complete_pin_change(uuid,text)` returning boolean, so a clean replace needs test change #9 · [Likely] GoTrue minting updates the `auth.users` row (deterministic R1/R2a harness; fails loudly otherwise) · [Likely] postgres bypasses RLS on hosted `auth.sessions` (read-only pre-check decides before merge) · [Uncertain] none for the guard's correctness.
 - Owner decisions needed (orchestrator): (1) option A (drop old function + `0011` change #9, recommended) or B (keep it uncalled until 03); (2) confirm the separate per-IP buckets as an accepted pilot risk (or share `pin:<ip>` + T-2 re-plan); (3) R-A45-3 access-token residual: accept for R1 (recommended) or `iat` gate in 03.
 - Next: orchestrator → owner (1)–(3); tester — step 33b tests first (red, T-1); builder — A-45 "Builder"; verifier — includes the "code read only" items; read-only hosted pre-check before the merge.
+
+#### orchestrator · owner decisions on A-45 · 2026-12-03
+- (1) Option A: M5 drops the old `complete_pin_change`; owner approves existing-test change #9 to pgTAP 0011 (case meanings kept).
+- (2) Two per-IP buckets (pin-login, pin-change; ~120 guesses/min/IP) accepted for the pilot; per-phone lockout is the control. Record next to D-15/D-19.
+- (3) R-A45-3 (access tokens issued before a reset work again after the change completes, ≤ 1 h): **close it in 02 now** (owner chose the safest option). Architect to extend A-45 (A-46) before the tester starts.
+- Next: architect — A-46; then tester — step 33b
