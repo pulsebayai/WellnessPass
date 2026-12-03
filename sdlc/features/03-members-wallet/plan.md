@@ -1,5 +1,5 @@
 # Plan: Members and per-center credit wallet
-Spec: ./spec.md (approved a33c582/815358d) · Status: draft (planner, 3 Dec; revised 3 Dec after tester, designer and architect review + owner rulings) · Holds: schema lock + architecture lock (PR #32)
+Spec: ./spec.md (approved a33c582/815358d) · Status: approved (owner, 3 Dec 2026) · Holds: schema lock + architecture lock (PR #32)
 Drafted by planner · to be reviewed by architect (schema/architecture compliance) · annotated by tester (tests first) · owner approves.
 
 **Step loop (as 02):** tester writes the named tests and runs them red (`test:` commit) → verifier confirms each fails for the stated reason → builder implements (`build:` commit) → verifier runs the verification commands + diff-scope check (files only from this step's row) → push. "CI `<job>`" = proof from the GitHub Actions run on the branch (D-08: pgTAP, functions, Playwright, Maestro never run locally; vt/jx/sh run locally via `pnpm test`). Local-only red tests may share one push with their code (02 T-1); CI-only tests are pushed red alone first. Max 3 builder fix attempts, then `Blocked - needs <role>`. Every step that touches code ends with `pnpm lint && pnpm typecheck && pnpm test && pnpm build` green locally. Builder never edits test paths; a step never edits a test to make it pass. Approved test changes #1–#10 (spec Test strategy §3) are applied only in the step named below.
@@ -336,3 +336,7 @@ Runs: PR A CI … · PR A `mobile-e2e` … · PR B CI … · PR B `mobile-e2e` �
 - architect · plan re-check · no remaining Important findings after the final revision; [Certain] MAX_PAGE 19 correct for max_rows 1000; [Uncertain] hosted max_rows = 1000 on every env (R1 checklist).
 - designer · paging cap / P-2 · button hidden at cap required; cap copy owner-approved; focus to first new row after Show more.
 - Next: owner plan gate → A1 (tester, characterization tests, expected green on current code).
+
+#### orchestrator · plan gate · 2026-12-03
+- Owner approved plan.md (8ddb990). Tripwire day 1 = 3 Dec 2026 → A7 green by 6 Dec (day 3) · A12 by 8 Dec (day 5) · A19 PR-ready by 10 Dec (day 7).
+- Next: A1 tester (characterization, expected green on current code) → verifier.
