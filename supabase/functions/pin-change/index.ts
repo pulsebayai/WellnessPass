@@ -1,13 +1,13 @@
 // pin-change (D-21): phone + temporary PIN + new PIN → new PIN stored and a Supabase session. Unauthenticated
 // (verify_jwt false); shares pin-login's per-phone lockout through pin_attempt() and its per-IP limit knob (A-7).
-// Order is spec API → "pin-change" steps 1–8. Logs never hold a PIN, phone, request body or error message.
+// Order is spec API → "pin-change" steps 1–9 (9 = post-mint re-check, A-45 / D-33). Logs never hold a PIN, phone, request body or error message.
 import { createClient } from 'npm:@supabase/supabase-js@2.119.2';
 import bcrypt from 'npm:bcryptjs@3.0.3';
 import { clientIp } from '../_shared/client-ip.ts';
 import { json } from '../_shared/http.ts';
 import { normalizePhoneIN } from '../_shared/phone.ts';
 import { BCRYPT_COST, isValidPin } from '../_shared/pin.ts';
-import { mintSession } from '../_shared/session.ts';
+import { confirmMinted, mintSession, revokeMinted } from '../_shared/session.ts';
 import { singleFlight } from '../_shared/single-flight.ts';
 
 // One knob for both functions (A-7); bucket `pin-change:<ip>`.
@@ -75,6 +75,8 @@ Deno.serve(async (req) => {
   if (lockedUntil && lockedUntil > Date.now()) return locked(lockedUntil);
 
   const userId = prof.data.id as string;
+  // A-45 / D-33: the hash this call writes; the post-mint re-check accepts only it.
+  let newHash = '';
   // Steps 4–7 under the same per-user single-flight key as pin-login (D-26, A-7): a queued attempt re-reads the
   // row once it holds the flight.
   const denied = await singleFlight(userId, async (): Promise<Response | null> => {
@@ -100,17 +102,23 @@ Deno.serve(async (req) => {
     // 6. No pending change.
     if (!cur.data.must_change_pin) return json(409, { code: 'not_required' });
 
-    // 7. Store the new hash; false = a concurrent change won.
-    const done = await admin.rpc('complete_pin_change', {
+    // 7. Compare-and-swap on the hash verified in step 5: 'stale' = a reset replaced it (not counted; the PIN typed
+    // is no longer current), 'not_required' = a concurrent change won.
+    newHash = bcrypt.hashSync(newPin, BCRYPT_COST);
+    const done = await admin.rpc('complete_pin_change_checked', {
       p_user_id: userId,
-      p_new_pin_hash: bcrypt.hashSync(newPin, BCRYPT_COST),
+      p_expected_hash: cur.data.pin_hash,
+      p_new_pin_hash: newHash,
     });
     if (done.error) {
-      console.error('pin-change: complete_pin_change failed', userId, done.error.code);
+      console.error('pin-change: complete_pin_change_checked failed', userId, done.error.code);
       return json(500, { code: 'error' });
     }
-    if (done.data !== true) return json(409, { code: 'not_required' });
-    return null;
+    if (done.data === 'ok') return null;
+    if (done.data === 'not_required') return json(409, { code: 'not_required' });
+    if (done.data === 'stale') return json(401, { code: 'invalid' });
+    console.error('pin-change: unexpected change result', userId);
+    return json(500, { code: 'error' });
   });
   if (denied) return denied;
 
@@ -119,6 +127,16 @@ Deno.serve(async (req) => {
   if (!session) {
     console.error('pin-change: mintSession failed', userId);
     return json(500, { code: 'error' });
+  }
+  // 9. The session leaves only if no reset replaced the new hash meanwhile (row-locked re-read).
+  const check = await confirmMinted(admin, userId, [newHash]);
+  if (check !== 'ok') {
+    await revokeMinted(admin, session, 'pin-change', userId);
+    if (check === 'error') {
+      console.error('pin-change: pin re-check failed', userId);
+      return json(500, { code: 'error' });
+    }
+    return json(401, { code: 'invalid' });
   }
   return json(200, session);
 });

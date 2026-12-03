@@ -6,7 +6,7 @@ import { clientIp } from '../_shared/client-ip.ts';
 import { json } from '../_shared/http.ts';
 import { normalizePhoneIN } from '../_shared/phone.ts';
 import { BCRYPT_COST } from '../_shared/pin.ts';
-import { mintSession } from '../_shared/session.ts';
+import { confirmMinted, mintSession, revokeMinted } from '../_shared/session.ts';
 import { singleFlight } from '../_shared/single-flight.ts';
 
 // Attempt limit (5) and lock length (15 min) live in public.pin_attempt().
@@ -60,6 +60,8 @@ Deno.serve(async (req) => {
   }
 
   const userId = prof.data.id;
+  // A-45 / D-33: hashes this call verified or wrote; the post-mint re-check accepts only these.
+  let accepted: string[] = [];
   // D-26: at most one bcrypt at a time per user per worker. A queued attempt re-reads the hash and lock once it
   // holds the flight, so a burst for a locked user returns 423 without bcrypt.
   const denied = await singleFlight(userId, async (): Promise<Response | null> => {
@@ -78,10 +80,13 @@ Deno.serve(async (req) => {
     // D-21 / AC-13: a temporary PIN never gets a session. pin_attempt above already reset the counters; no rehash,
     // because pin-change writes the fresh hash.
     if (cur.data.must_change_pin) return json(403, { code: 'pin_change_required' });
+    accepted = [cur.data.pin_hash];
     // D-26: move older hashes to the current cost after a successful login. A failure is logged, not fatal.
     if (bcrypt.getRounds(cur.data.pin_hash) !== BCRYPT_COST) {
+      const fresh = bcrypt.hashSync(pin, BCRYPT_COST);
+      accepted.push(fresh); // before the CAS, so our own rehash never refuses our own login
       const rehash = await admin.from('auth_pins')
-        .update({ pin_hash: bcrypt.hashSync(pin, BCRYPT_COST) })
+        .update({ pin_hash: fresh })
         .eq('user_id', userId)
         .eq('pin_hash', cur.data.pin_hash); // compare-and-swap: 0 rows if the PIN changed meanwhile
       if (rehash.error) console.error('pin-login: rehash failed', rehash.error.code);
@@ -92,5 +97,15 @@ Deno.serve(async (req) => {
 
   const session = await mintSession(admin, url, anonKey, userId);
   if (!session) return json(500, { code: 'error' });
+  // A-45 / D-33: the session leaves only if no reset replaced the verified hash meanwhile (row-locked re-read).
+  const check = await confirmMinted(admin, userId, accepted);
+  if (check !== 'ok') {
+    await revokeMinted(admin, session, 'pin-login', userId);
+    if (check === 'error') {
+      console.error('pin-login: pin re-check failed', userId);
+      return json(500, { code: 'error' });
+    }
+    return json(401, { code: 'invalid' });
+  }
   return json(200, session);
 });
