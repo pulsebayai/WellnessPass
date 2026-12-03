@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { ERROR_CODES, errorCopy, type ErrorCode } from './errorCopy';
 import { RESERVED_SLUGS } from './slug';
 
-type Surface = 'sign_in' | 'set_pin' | 'center' | 'person' | 'console';
+type Surface = 'sign_in' | 'set_pin' | 'center' | 'person' | 'console' | 'member' | 'ledger';
 const ALL: Surface[] = ['sign_in', 'set_pin', 'center', 'person', 'console'];
 const CONSOLE: Surface[] = ['center', 'person', 'console'];
 
@@ -18,6 +18,9 @@ const API_CODES = [
   'not_found', 'method_not_allowed', 'not_required', 'slug_taken', 'name_taken', 'already_assigned',
   'already_removed', 'no_change', 'center_inactive', 'idempotency_conflict', 'account_conflict',
   'locked', 'rate_limited', 'error',
+  // 03 (spec API → Error codes, 03 additions; approved change #9)
+  'consent_required', 'already_member', 'invalid_quantity', 'invalid_order_id', 'order_id_taken',
+  'opening_balance_exists', 'would_go_negative', 'already_voided', 'not_voidable',
 ] as const;
 
 /** Surfaces where §10 gives the code visible copy (pin_change_required on sign-in has none: it routes to Set new PIN). */
@@ -50,6 +53,16 @@ const APPLICABLE: Record<(typeof API_CODES)[number], Surface[]> = {
   locked: ['sign_in', 'set_pin'],
   rate_limited: ALL,
   error: ALL,
+  // 03 (UX §11; P-1 surfaces: member = add/rename/pause/resume/reset, ledger = grant/opening balance/void)
+  consent_required: ['member'],
+  already_member: ['member'],
+  invalid_quantity: ['ledger'],
+  invalid_order_id: ['ledger'],
+  order_id_taken: ['ledger'],
+  opening_balance_exists: ['ledger'],
+  would_go_negative: ['ledger'],
+  already_voided: ['ledger'],
+  not_voidable: ['ledger'],
 };
 
 const FULL_CTX = {
@@ -60,6 +73,9 @@ const FULL_CTX = {
   viewer: 'center_admin',
   retryAfterMin: 15,
   direction: 'deactivate',
+  // 03 (P-1): required by invalid_quantity / order_id_taken
+  quantityKind: 'grant',
+  orderId: 'E2E-ORDER-0001',
 } as const;
 
 describe('ERROR_CODES', () => {
@@ -252,5 +268,100 @@ describe('errorCopy: already_assigned fallbacks (A-9)', () => {
       });
     expect(call).not.toThrow();
     expect(call()).toBe('Something went wrong. Try again.');
+  });
+});
+
+// 03 step A2 (approved change #9; UX §11, P-1; UX-AC-14, UX-AC-19 copy side).
+// {name} = membership display name, {center} = the dialog's center. Throwaway member name per §13.
+const M = { name: 'E2E Tmp Member', center: 'E2E Center' } as const;
+const PERMISSION = "You don't have permission to do this. Reload the page to see your current access.";
+const GENERIC_COPY = 'Something went wrong. Try again.';
+const MEMBER_GONE = 'E2E Tmp Member is no longer on your member list at E2E Center. The page has been refreshed.';
+
+describe('errorCopy: §11 copy per 03 code × surface', () => {
+  it.each([
+    ['consent_required', 'member', 'Confirm that you gave the privacy notice.'],
+    ['already_member', 'member', 'This phone already belongs to a member at E2E Center.'],
+    ['invalid_order_id', 'ledger', 'Enter the order ID from the receipt (up to 64 characters).'],
+    ['opening_balance_exists', 'ledger', 'E2E Tmp Member already has an opening balance at E2E Center. Void it first to enter a different amount.'],
+    ['already_voided', 'ledger', 'This entry was already voided.'],
+    ['not_voidable', 'ledger', "This entry can't be voided."],
+    // reused codes on the new surfaces
+    ['reason_required', 'member', 'Enter a reason (at least 3 characters).'],
+    ['reason_required', 'ledger', 'Enter a reason (at least 3 characters).'],
+    ['invalid_name', 'member', 'Enter their full name (up to 80 characters).'],
+    ['invalid_phone', 'member', 'Enter a 10-digit Indian mobile number.'],
+    ['weak_pin', 'member', 'Choose a less obvious PIN.'],
+    ['not_found', 'member', MEMBER_GONE],
+    ['not_found', 'ledger', MEMBER_GONE],
+    ['forbidden', 'member', PERMISSION],
+    ['forbidden', 'ledger', PERMISSION],
+    ['rate_limited', 'member', 'Too many changes in a short time. Wait a minute and try again.'],
+    ['rate_limited', 'ledger', 'Too many changes in a short time. Wait a minute and try again.'],
+    ['idempotency_conflict', 'member', 'This form changed after it was sent. Close it and try again.'],
+    ['idempotency_conflict', 'ledger', 'This form changed after it was sent. Close it and try again.'],
+    ['account_conflict', 'member', "We couldn't add this phone number because of an account problem. Ask support to check it (code: account conflict)."],
+    ['invalid_request', 'member', GENERIC_COPY],
+    ['invalid_request', 'ledger', GENERIC_COPY],
+    ['error', 'member', GENERIC_COPY],
+    ['error', 'ledger', GENERIC_COPY],
+    ['unauthorized', 'member', 'Your access changed. Please sign in again.'],
+    ['unauthorized', 'ledger', 'Your access changed. Please sign in again.'],
+    ['pin_change_required', 'member', 'Your access changed. Please sign in again.'],
+    ['pin_change_required', 'ledger', 'Your access changed. Please sign in again.'],
+  ] as const)('%s on %s', (code, surface, copy) => {
+    expect(errorCopy(code, { surface, ...M })).toBe(copy);
+  });
+
+  it('invalid_quantity: subscription (grant) vs opening balance', () => {
+    expect(errorCopy('invalid_quantity', { surface: 'ledger', quantityKind: 'grant' })).toBe('Enter a whole number from 1 to 100.');
+    expect(errorCopy('invalid_quantity', { surface: 'ledger', quantityKind: 'opening_balance' })).toBe(
+      'Enter a whole number from 1 to 200.',
+    );
+  });
+
+  it('invalid_quantity without quantityKind throws (P-1: required)', () => {
+    expect(() => errorCopy('invalid_quantity', { surface: 'ledger' })).toThrow();
+  });
+
+  it('order_id_taken names the order ID and center', () => {
+    expect(errorCopy('order_id_taken', { surface: 'ledger', center: 'E2E Center', orderId: 'E2E-ORDER-0001' })).toBe(
+      'Order ID E2E-ORDER-0001 is already recorded at E2E Center. Check the receipt. If the earlier entry was wrong, void it first.',
+    );
+  });
+
+  it('order_id_taken without orderId throws (P-1: required)', () => {
+    expect(() => errorCopy('order_id_taken', { surface: 'ledger', center: 'E2E Center' })).toThrow();
+  });
+
+  it('no_change pause / resume on member', () => {
+    expect(errorCopy('no_change', { surface: 'member', ...M, direction: 'pause' })).toBe(
+      "E2E Tmp Member's membership is already paused.",
+    );
+    expect(errorCopy('no_change', { surface: 'member', ...M, direction: 'resume' })).toBe(
+      "E2E Tmp Member's membership is already active.",
+    );
+  });
+
+  it('no_change on member without direction throws', () => {
+    expect(() => errorCopy('no_change', { surface: 'member', ...M })).toThrow();
+  });
+
+  it.each([['member'], ['ledger']] as const)('center_inactive on %s × viewer', (surface) => {
+    expect(errorCopy('center_inactive', { surface, center: 'E2E Center B', viewer: 'platform_admin' })).toBe(
+      'E2E Center B is inactive. Reactivate it before changing members.',
+    );
+    expect(errorCopy('center_inactive', { surface, center: 'E2E Center B', viewer: 'center_admin' })).toBe(
+      'E2E Center B is inactive.',
+    );
+    expect(errorCopy('center_inactive', { surface, center: 'E2E Center B' })).toBe('E2E Center B is inactive.');
+  });
+});
+
+describe('errorCopy: UX-AC-14 would_go_negative exact copy', () => {
+  it('Void dialog alert names the member and center', () => {
+    expect(errorCopy('would_go_negative', { surface: 'ledger', name: 'E2E Tmp Member', center: 'E2E Center' })).toBe(
+      "You can't void this entry: it would take E2E Tmp Member's balance at E2E Center below 0.",
+    );
   });
 });
