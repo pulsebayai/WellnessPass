@@ -1616,3 +1616,8 @@ Runs: CI 46661181888 on f2e012f (last code commit; all 9 jobs) · Android 466731
 - State: done; tester can start step 33b except test change #10, which needs the owner's OK.
 - Assumptions: [Certain] reset and completed change delete every session of the user before a new one is minted · [Certain] the 3 redefined helpers are the only caller-scoped gates in 02's policies and view · [Likely] hosted access tokens carry `session_id` and `postgres` may SELECT `auth.sessions` (pre-check + hosted case) · [Uncertain] none.
 - Next: orchestrator → owner OK on test change #10; tester — step 33b (red, T-1); builder — A-45 + A-46; hosted read-only pre-check before merge.
+
+#### orchestrator · owner approvals for A-46 · 2026-12-03 08:47 IST
+- Owner approved existing-test change #10 (test prelude `as()` one session per persona + `as_new()` for a fresh sign-in; 0001 l.30 session row; 0011 l.177–181 flip to "old session reads nothing, new session reads"; `as()` → `as_new()` after resets in 0010/0012 where rows are expected).
+- Hosted read-only pre-check on dev `ywubiirafqprhipoihak` (run by the owner in the SQL editor; orchestrator's MCP lacked permission): `postgres` has SELECT = true and DELETE = true on `auth.sessions`; `auth.sessions` RLS enabled = true; `postgres` rolbypassrls = true; owner `supabase_auth_admin`. So definer functions owned by postgres can read and delete sessions on hosted. A-45/A-46 precondition met.
+- Next: tester — step 33b (A-45 + A-46, test changes #9 and #10)
