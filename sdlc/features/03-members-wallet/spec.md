@@ -1,5 +1,5 @@
 # Spec: Members and per-center credit wallet
-Intent: ./intent.md · Status: draft · Date: 2026-12-03
+Intent: ./intent.md · Status: approved (owner, 3 Dec 2026) · Date: 2026-12-03
 Drafted by sdlc-architect (technical sections), sdlc-designer (UX flows & screens), sdlc-tester (Test strategy); merged by orchestrator.
 Locks: 03 holds the schema and architecture locks (roadmap PR #32 merged 3 Dec). architecture.md edits below are applied by the architect after the spec gate.
 Tags: [Certain] verified in code/docs · [Likely] standard behaviour, not yet proven here · [Uncertain] proven by a test in the step that builds it.

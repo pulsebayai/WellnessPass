@@ -53,3 +53,7 @@ Spec: ./spec.md · Status: not started (Stage 3a follows the spec gate)
 
 #### orchestrator · spec merge · 2026-12-03
 - Merged spec.tech + spec.ux into spec.md; owner answers (Q1/Q2/Q4 accepted, Q3 rejected = never delete, 50 ms DB perf gate, backstop + UI trims, volume seed stays in 03-A) dispatched to roles; dropped UX-AC-14's untestable Void-dialog clause per the owner's copy-only cut. Branch merged with main (#32 locks) via merge commit.
+
+#### orchestrator · spec gate · 2026-12-03
+- Owner approved spec.md (a33c582), incl. intentional test changes #1–#10 and D-35..D-43.
+- Next: architect applies architecture.md edits 1–11 under the lock ∥ planner drafts plan.md (Stage 3a) → architect review → tester annotations → owner gate.
