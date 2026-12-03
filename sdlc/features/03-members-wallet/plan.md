@@ -381,3 +381,10 @@ Runs: PR A CI … · PR A `mobile-e2e` … · PR B CI … · PR B `mobile-e2e` �
 #### orchestrator · owner decision · 2026-12-03
 - Builder blocker (A2): 02 `apps/web/lib/error-copy.test.ts` UX-AC-25 needs a row for every ERROR_CODES member. Owner approved option (a): tester adds §11 rows for the 9 new codes (stricter; intentional test change #11). Option (b) (limit to 02 codes) rejected as weaker.
 - Next: tester adds the 9 rows → verifier A2 (green).
+
+#### tester · A2 intentional test change #11 · 2026-12-03
+- Read: CLAUDE.md, architecture.md, plan.md (builder A2 blocker + owner decision 9799c91), spec.md UX §11, `packages/domain/src/errorCopy.ts` (ctx shape only).
+- Produced: `apps/web/lib/error-copy.test.ts` — **intentional test change #11 (owner 3 Dec):** new `SECTION_11` table with 10 rows for the 9 new 03 codes (`invalid_quantity` × grant/opening_balance), literal copy from spec UX §11; the coverage check and the per-row `it.each` now run over `SECTION_10 + SECTION_11`. Nothing removed, skipped or loosened; the check stays exhaustive over every `ERROR_CODES` member (stricter: 10 new exact-copy assertions).
+- State: green with builder e0fb59e: web vitest 13 files / 201 passed (was 190 + 1 failed); `pnpm lint` 0; `pnpm typecheck` 0. No §11 copy mismatch found.
+- Assumptions: [Certain] the `already_member` row asserts only the sentence; "Open member" is a link, not errorCopy text. [Likely] the spec "Test strategy" list of intentional changes (#1–#10) should also record #11; left to the planner/owner (tester was scoped to the test file + plan.md here).
+- Next: verifier A2.

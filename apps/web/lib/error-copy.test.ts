@@ -9,6 +9,7 @@ type Row = { code: (typeof ERROR_CODES)[number]; ctx: Ctx; copy: string };
 
 const center = 'E2E Center';
 const name = 'E2E Staff';
+const member = 'E2E Tmp Member';
 
 /** spec.md UX §10, one row per code × §10 location/variant (literal copy, not derived from the implementation). */
 const SECTION_10: Row[] = [
@@ -61,14 +62,45 @@ const SECTION_10: Row[] = [
   },
 ];
 
+/**
+ * 03 spec.md UX §11, one row per new 03 code × §11 variant (literal copy; intentional test change #11,
+ * owner 3 Dec 2026). Keeps the coverage check below exhaustive over every ERROR_CODES member.
+ */
+const SECTION_11: Row[] = [
+  { code: 'consent_required', ctx: { surface: 'member' }, copy: 'Confirm that you gave the privacy notice.' },
+  { code: 'already_member', ctx: { surface: 'member', center }, copy: 'This phone already belongs to a member at E2E Center.' },
+  { code: 'invalid_quantity', ctx: { surface: 'ledger', quantityKind: 'grant' }, copy: 'Enter a whole number from 1 to 100.' },
+  { code: 'invalid_quantity', ctx: { surface: 'ledger', quantityKind: 'opening_balance' }, copy: 'Enter a whole number from 1 to 200.' },
+  { code: 'invalid_order_id', ctx: { surface: 'ledger' }, copy: 'Enter the order ID from the receipt (up to 64 characters).' },
+  {
+    code: 'order_id_taken',
+    ctx: { surface: 'ledger', center, orderId: 'E2E-ORD-0001' },
+    copy: 'Order ID E2E-ORD-0001 is already recorded at E2E Center. Check the receipt. If the earlier entry was wrong, void it first.',
+  },
+  {
+    code: 'opening_balance_exists',
+    ctx: { surface: 'ledger', center, name: member },
+    copy: 'E2E Tmp Member already has an opening balance at E2E Center. Void it first to enter a different amount.',
+  },
+  {
+    code: 'would_go_negative',
+    ctx: { surface: 'ledger', center, name: member },
+    copy: "You can't void this entry: it would take E2E Tmp Member's balance at E2E Center below 0.",
+  },
+  { code: 'already_voided', ctx: { surface: 'ledger' }, copy: 'This entry was already voided.' },
+  { code: 'not_voidable', ctx: { surface: 'ledger' }, copy: "This entry can't be voided." },
+];
+
+const ALL_ROWS: Row[] = [...SECTION_10, ...SECTION_11];
+
 describe('UX-AC-25: §10 copy from @wp/domain errorCopy', () => {
   it('every ERROR_CODES member has a §10 row', () => {
     expect(Array.isArray(ERROR_CODES)).toBe(true);
-    const covered = new Set(SECTION_10.map((r) => r.code));
+    const covered = new Set(ALL_ROWS.map((r) => r.code));
     expect(ERROR_CODES.filter((c) => !covered.has(c))).toEqual([]);
   });
 
-  it.each(SECTION_10.map((r) => [r.code, r.ctx.surface, r] as const))('%s on %s', (_code, _surface, r) => {
+  it.each(ALL_ROWS.map((r) => [r.code, r.ctx.surface, r] as const))('%s on %s', (_code, _surface, r) => {
     expect(errorCopy(r.code, r.ctx)).toBe(r.copy);
   });
 
