@@ -270,6 +270,7 @@ Runs: PR A CI … · PR A `mobile-e2e` … · PR B CI … · PR B `mobile-e2e` �
 **Full regression green** = the last commit of each PR has a green CI run incl. `mobile-e2e`, cited in the PR.
 
 ## Deviations from plan
+- A2 (builder, 3 Dec): `pnpm test` red on one 02 test outside A2's list, `apps/web/lib/error-copy.test.ts` 'every ERROR_CODES member has a §10 row' (UX-AC-25): it requires every `ERROR_CODES` entry to have a row in its `SECTION_10` table, and #9 (`errorCopy.test.ts` exact equality) requires the 9 new codes in `ERROR_CODES`. Both cannot pass without a test change → `Blocked - needs tester`. A2 left unticked.
 
 ## Session log
 
@@ -369,3 +370,10 @@ Runs: PR A CI … · PR A `mobile-e2e` … · PR B CI … · PR B `mobile-e2e` �
 - State: PASS (red as expected). Test paths + plan handoff only; no assertion weakened (FULL_CTX additions cannot make an old case pass; domain-sync list only grows). Domain vitest 27 failed / 221 passed: new suites fail on missing modules/copy; 202 pre-existing tests, 201 green + ERROR_CODES equality red by design (#9); 20 new cases already green (guards). domain-sync red "credits.ts differs". Lint 0; typecheck red as expected.
 - Assumptions: [Likely] `{kind:'all'}` and `balanceOf({quantity})` intended → architect to add to FR-9 types (non-blocking). Note for A10/A13: callers must pass `orderId`/`quantityKind` to errorCopy.
 - Next: builder A2
+
+#### builder · step A2 · 2026-12-03
+- Read: CLAUDE.md, architecture.md (credits, Test paths), plan A2 + Tests first, P-1, P-10, tester + verifier A2 red entries; spec FR-9 (+erratum), §263 `c_unsafe`, UX §0 labels, §11 copy; tests from 48224b4.
+- Produced (commit `build: 03 A2 — …`, SHA in the orchestrator report): new `packages/domain/src/credits.ts` (`GRANT_MAX`, `OPENING_BALANCE_MAX`, `LEDGER_ENTRY_TYPES`/`LedgerEntryType`, `QuantityKind`, `isValidQuantity`, `normalizeOrderId` (JS trim, 1–64 code points, `[\u0000-\u001f\u007f]`, unanchored `c_unsafe`), `balanceOf({quantity}[])`) · `members.ts` (`PRIVACY_NOTICE_VERSION`, `MemberSearch` incl. `{kind:'all'}`, `memberSearch` per P-10) · `ledgerCopy.ts` (`ledgerEntryLabel`, `formatCreditChange` U+2212, `shakesLeftText`) · mod `errorCopy.ts` (9 codes; surfaces `member`/`ledger`; `direction` + pause/resume; `quantityKind`, `orderId` required → throw; `center_inactive` "…before changing members." on member/ledger for PA; `not_found` member copy on member/ledger; `invalid_name` member = person copy) · `index.ts` exports · `scripts/sync-domain.sh` list + generated `supabase/functions/_shared/{credits,members}.ts`.
+- State: **Blocked - needs tester:** `apps/web/lib/error-copy.test.ts` (02, UX-AC-25) 'every ERROR_CODES member has a §10 row' fails: `ERROR_CODES.filter(c => !covered.has(c))` = the 9 new 03 codes, which #9 requires in `ERROR_CODES`. Options: (a) tester adds §11 rows for the 9 codes to that file's table (copy as in `errorCopy.test.ts`), or (b) tester restricts that check to the 02 code list. Not editable by builder (test path). Everything else green: `pnpm lint` 0; `pnpm typecheck` 0; domain vitest 9 files / 337 passed; mobile jest 7 suites / 77 passed; web vitest 190 passed / **1 failed** (above); `scripts/tests/run.sh` exit 0 (domain-sync "in sync"; node tests 8/8).
+- Assumptions: [Likely] order ID length counted in code points (SQL `char_length`); JS `trim()` also strips tabs/newlines while SQL `btrim` trims spaces only — tests require JS trim; the SQL control-char check rejects the rest. [Likely] `formatCreditChange(0)` = '0' (unspecified). [Certain] no change outside A2's file list.
+- Next: tester (fix `apps/web/lib/error-copy.test.ts` per option a or b) → verifier A2.
