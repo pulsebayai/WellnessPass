@@ -103,6 +103,8 @@ export async function pinChange(phone: string, currentPin: string, newPin: strin
       cache: 'no-store',
       signal: AbortSignal.timeout(15_000),
     });
+    // Any 5xx = outcome unknown (the PIN may already be stored), whatever the body says; mobile parity.
+    if (res.status >= 500) return { ok: false, code: 'network' };
     body = (await res.json()) as Record<string, unknown> | null;
   } catch {
     return { ok: false, code: 'network' };

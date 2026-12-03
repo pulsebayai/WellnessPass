@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, useId, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
+import { isRedirectError } from 'next/dist/client/components/redirect-error';
 import { errorCopy, isValidPin, suggestPin, type ErrorCopyContext } from '@wp/domain';
 import { removeRole, resetPin } from '@/app/console/actions';
 import { ConfirmWithReasonDialog, type ConfirmOutcome } from '@/components/ui/ConfirmWithReasonDialog';
@@ -166,7 +167,9 @@ function ResetPinDialog({
     let r: Awaited<ReturnType<typeof resetPin>>;
     try {
       r = await resetPin({ ...values, idempotencyKey: nextKey(keyState.current, values) });
-    } catch {
+    } catch (e) {
+      // Access lost: the action redirects to /console/access-changed; Next's redirect must propagate.
+      if (isRedirectError(e)) throw e;
       r = { ok: false, code: 'error' };
     }
     inFlight.current = false;

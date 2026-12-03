@@ -1,5 +1,6 @@
 'use client';
 import { useEffect, useId, useRef, useState } from 'react';
+import { isRedirectError } from 'next/dist/client/components/redirect-error';
 import { errorCopy, type ErrorCopySurface } from '@wp/domain';
 import { useOnline } from './OfflineBanner';
 import { dangerButtonClass, FieldError, inputClass, Modal, nextKey, primaryButtonClass, secondaryButtonClass } from './Modal';
@@ -70,7 +71,9 @@ export function ConfirmWithReasonDialog({
     let out: ConfirmOutcome;
     try {
       out = await onConfirm(trimmed, nextKey(keyState.current, trimmed));
-    } catch {
+    } catch (e) {
+      // Access lost: the action redirects to /console/access-changed; Next's redirect must propagate.
+      if (isRedirectError(e)) throw e;
       out = { alert: errorCopy('error', { surface }) };
     }
     inFlight.current = false;

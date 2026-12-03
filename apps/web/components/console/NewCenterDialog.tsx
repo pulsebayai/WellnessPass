@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, useId, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
+import { isRedirectError } from 'next/dist/client/components/redirect-error';
 import { errorCopy, isValidCenterSlug, slugify, type ErrorCode } from '@wp/domain';
 import { createCenter } from '@/app/console/actions';
 import { FieldError, inputClass, Modal, nextKey, primaryButtonClass, secondaryButtonClass } from '@/components/ui/Modal';
@@ -95,7 +96,9 @@ function NewCenterDialog({ onClose }: { onClose: () => void }) {
     let r: Awaited<ReturnType<typeof createCenter>>;
     try {
       r = await createCenter({ ...values, idempotencyKey: nextKey(keyState.current, values) });
-    } catch {
+    } catch (e) {
+      // Access lost: the action redirects to /console/access-changed; Next's redirect must propagate.
+      if (isRedirectError(e)) throw e;
       r = { ok: false, code: 'error' };
     }
     inFlight.current = false;

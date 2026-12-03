@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, useId, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
+import { isRedirectError } from 'next/dist/client/components/redirect-error';
 import { errorCopy, isValidPin, maskPhoneIN, normalizePhoneIN, suggestPin, type ErrorCode, type ErrorCopyContext } from '@wp/domain';
 import { addPerson } from '@/app/console/actions';
 import { FieldError, inputClass, Modal, nextKey, primaryButtonClass, secondaryButtonClass } from '@/components/ui/Modal';
@@ -119,7 +120,9 @@ export function AddPersonDialog({
     let r: Awaited<ReturnType<typeof addPerson>>;
     try {
       r = await addPerson({ ...values, idempotencyKey: nextKey(keyState.current, values) });
-    } catch {
+    } catch (e) {
+      // Access lost: the action redirects to /console/access-changed; Next's redirect must propagate.
+      if (isRedirectError(e)) throw e;
       r = { ok: false, code: 'error' };
     }
     inFlight.current = false;
