@@ -377,3 +377,7 @@ Runs: PR A CI … · PR A `mobile-e2e` … · PR B CI … · PR B `mobile-e2e` �
 - State: **Blocked - needs tester:** `apps/web/lib/error-copy.test.ts` (02, UX-AC-25) 'every ERROR_CODES member has a §10 row' fails: `ERROR_CODES.filter(c => !covered.has(c))` = the 9 new 03 codes, which #9 requires in `ERROR_CODES`. Options: (a) tester adds §11 rows for the 9 codes to that file's table (copy as in `errorCopy.test.ts`), or (b) tester restricts that check to the 02 code list. Not editable by builder (test path). Everything else green: `pnpm lint` 0; `pnpm typecheck` 0; domain vitest 9 files / 337 passed; mobile jest 7 suites / 77 passed; web vitest 190 passed / **1 failed** (above); `scripts/tests/run.sh` exit 0 (domain-sync "in sync"; node tests 8/8).
 - Assumptions: [Likely] order ID length counted in code points (SQL `char_length`); JS `trim()` also strips tabs/newlines while SQL `btrim` trims spaces only — tests require JS trim; the SQL control-char check rejects the rest. [Likely] `formatCreditChange(0)` = '0' (unspecified). [Certain] no change outside A2's file list.
 - Next: tester (fix `apps/web/lib/error-copy.test.ts` per option a or b) → verifier A2.
+
+#### orchestrator · owner decision · 2026-12-03
+- Builder blocker (A2): 02 `apps/web/lib/error-copy.test.ts` UX-AC-25 needs a row for every ERROR_CODES member. Owner approved option (a): tester adds §11 rows for the 9 new codes (stricter; intentional test change #11). Option (b) (limit to 02 codes) rejected as weaker.
+- Next: tester adds the 9 rows → verifier A2 (green).
