@@ -22,3 +22,34 @@ Spec: ./spec.md · Status: not started (Stage 3a follows the spec gate)
 - State: done
 - Assumptions / open issues: [Certain] owner decisions 1–4 + O-1..O-7 and D-17 encoded; debits/refunds reserved for 04/05; 02 carry-overs out of scope. [Likely] balance derived as SUM (architect confirms); 03-B is EAS Update only; p95 targets reuse 02's numbers (architect confirms); ~2.5–3 weeks, day-7 tripwire. [Uncertain] whether console member pages can reuse `AddPersonDialog`/`PersonDetail` without restructuring (architect + designer).
 - Next: architect ∥ designer — draft spec.md technical and UX sections from intent.md
+
+#### architect · spec (technical) · 2026-12-03
+- Read: CLAUDE.md; product/architecture/roadmap; 03 intent/plan; 02 spec; supabase migrations M1–M5, console-admin, _shared, seed-fixtures, web console, mobile home; test lists 0008/0009/0010
+- Produced: spec.md technical sections (AC-1..32, isolation matrix, FR/NFR, M1/M2 DDL + triggers + RLS + grants + downs, API/codes/reads, proposed architecture edits 1–11 + D-35..D-43, risks); fix round after owner answers (Q3 rejected → RESTRICT + `history_immutable`; backstop trimmed; DEV_DB_URL guard; fixtures read-only)
+- State: done (draft for owner gate)
+- Assumptions / open issues: [Certain] 03 holds both locks (#32). [Likely] SUM meets p95 ≤ 50 ms DB on volume; fingerprint CLI in CI. [Uncertain] pooler URL shape vs guard (proven when owner adds DEV_DB_URL).
+- Next: owner gate; then architect applies architecture.md edits under the lock
+
+#### designer · spec UX · 2026-12-03
+- Read: 03 intent/spec; 02 spec UX; web console + mobile UI code; references/ui-reference.md; prototype v0.3
+- Produced: spec.md "UX flows & screens" §0–§13, UX-AC-1..33, copy deck; fix round (weak_pin every add, owner cuts, Q1/Q2/Q4 copy, read-only fixtures)
+- State: done (draft for owner gate)
+- Assumptions / open issues: [Likely] admins may attach their own phone (AC-18 covers membership-addressed writes only); deactivated-only member lands on "No center yet"
+- Next: tester
+
+#### planner · AC check · 2026-12-03
+- Read: 03 intent/plan/spec; 02 plan step count
+- Produced: report only (coverage, scope creep, conflicts, size). Gaps (metric 7, O-5 opening balance while paused, O-7 consent in audit) closed by architect fix round.
+- State: done
+- Assumptions / open issues: [Likely] 03-A ≈ 5–8 working days, on the day-7 tripwire; owner declined moving the volume seed to 03-B
+- Next: owner gate
+
+#### tester · test strategy · 2026-12-03
+- Read: architecture; 03 intent/spec/plan; existing pgTAP, Deno, Playwright, Maestro, jest suites; docs/test-data.md
+- Produced: spec.md "Test strategy" (AC/UX-AC → test map, volume/timing, characterization, intentional changes #1–#10, fixtures/pools, manual items)
+- State: done (draft for owner gate)
+- Assumptions / open issues: [Certain] changes #1–#10 checked against real files, none weaker. [Uncertain] AC-28 fingerprint baseline commit (the 02-B release) to be named in plan 3a. Note for builder: docs/test-data.md "seed writes no audit rows" is no longer true on a first seed.
+- Next: orchestrator → owner gate
+
+#### orchestrator · spec merge · 2026-12-03
+- Merged spec.tech + spec.ux into spec.md; owner answers (Q1/Q2/Q4 accepted, Q3 rejected = never delete, 50 ms DB perf gate, backstop + UI trims, volume seed stays in 03-A) dispatched to roles; dropped UX-AC-14's untestable Void-dialog clause per the owner's copy-only cut. Branch merged with main (#32 locks) via merge commit.
