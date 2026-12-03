@@ -1,7 +1,11 @@
 // 02 step 33b (A-45 / D-33, A-46 / D-34): PIN reset races, made deterministic with a held transaction.
-// LOCAL STACK ONLY (ci.yml functions job; not in the hosted regression list): it opens a direct Postgres connection
-// (npm:postgres@3.4.7) to SUPABASE_DB_URL ?? postgresql://postgres:postgres@127.0.0.1:54322/postgres and refuses
-// any host other than 127.0.0.1 / localhost (as supabase/tests/migrations/02_app_role.test.sh does).
+// LOCAL STACK ONLY (ci.yml functions job; not in the hosted regression list): it opens direct Postgres connections
+// to SUPABASE_DB_URL ?? postgresql://postgres:postgres@127.0.0.1:54322/postgres and refuses any host other than
+// 127.0.0.1 / localhost (as supabase/tests/migrations/02_app_role.test.sh does).
+// Driver: jsr:@db/postgres (deno-postgres), not the planned npm:postgres@3.4.7: the repo root package.json puts
+// Deno in node_modules "manual" mode, so an npm: package that is not a root devDependency fails module resolution
+// for the whole functions job (seen on CI run 47028063136). One Client = one connection; T1, the waiting call
+// and the poller each get their own.
 // Harness: T1 = a transaction held open on its own connection. "Blocked" = pg_stat_activity shows, within 5 s
 // (polled every 50 ms), a backend whose pg_blocking_pids holds T1's pid; otherwise the case fails with
 // `harness: request never blocked on T1` (no retry). Only after that does T1 commit, so the interleaving is fixed:
@@ -19,7 +23,7 @@
 // Env: SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY, optional SUPABASE_DB_URL.
 import { assert, assertEquals } from 'jsr:@std/assert@1';
 import bcrypt from 'npm:bcryptjs@3.0.3';
-import postgres from 'npm:postgres@3.4.7';
+import { Client } from 'jsr:@db/postgres@0.19.5';
 import { BCRYPT_COST } from '../../functions/_shared/pin.ts';
 import { IpBudget, type OpenWindow } from './test-utils/ip-budget.ts';
 import { type Persona, Personas } from './test-utils/personas.ts';
@@ -47,29 +51,46 @@ const T = { ignore: !LOCAL, sanitizeOps: false, sanitizeResources: false };
 // ---------------------------------------------------------------------------------------------------------------
 // Direct DB (local only)
 
-type Sql = ReturnType<typeof postgres>;
-let sqlPool: Sql | null = null;
-function db(): Sql {
+const opened = new Set<Client>();
+/** A new connection (local only). */
+async function connect(): Promise<Client> {
   if (!DB_LOCAL) throw new Error('pin-race.test.ts writes data and runs only against the local stack (got a non-local SUPABASE_DB_URL)');
-  if (!sqlPool) sqlPool = postgres(DB_URL, { max: 4, idle_timeout: 5, onnotice: () => {} });
-  return sqlPool;
+  const u = new URL(DB_URL);
+  const c = new Client({
+    hostname: u.hostname, port: Number(u.port || '5432'), user: decodeURIComponent(u.username),
+    password: decodeURIComponent(u.password), database: u.pathname.slice(1) || 'postgres', tls: { enabled: false },
+  });
+  await c.connect();
+  opened.add(c);
+  return c;
+}
+async function disconnect(c: Client): Promise<void> {
+  opened.delete(c);
+  await c.end().catch(() => {});
+}
+let mainP: Promise<Client> | null = null;
+/** Shared connection for autocommit reads and the blocked-backend poll. */
+const main = () => (mainP ??= connect());
+/** Rows of a parameterised query ($1, $2, …). */
+async function q<T>(c: Client, text: string, ...args: unknown[]): Promise<T[]> {
+  return (await c.queryObject<T>(text, args)).rows;
 }
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-/** Holds a transaction open on a reserved connection; T1 in the plan. */
+/** Holds a transaction open on its own connection; T1 in the plan. */
 async function openT1() {
-  const conn = await db().reserve();
-  await conn`begin`;
-  const [{ pid }] = await conn<{ pid: number }[]>`select pg_backend_pid() as pid`;
+  const conn = await connect();
+  await conn.queryArray('begin');
+  const [{ pid }] = await q<{ pid: number }>(conn, 'select pg_backend_pid() as pid');
   let open = true;
   return {
     conn,
     pid,
-    async commit() { if (open) { open = false; await conn`commit`; } },
+    async commit() { if (open) { open = false; await conn.queryArray('commit'); } },
     async close() {
-      if (open) { open = false; await conn`rollback`.catch(() => {}); }
-      conn.release();
+      if (open) { open = false; await conn.queryArray('rollback').catch(() => {}); }
+      await disconnect(conn);
     },
   };
 }
@@ -82,10 +103,11 @@ async function waitBlockedOn(pid: number, pending: Promise<unknown>, label: stri
   while (Date.now() < deadline) {
     if (settled.done) {
       const v = settled.v;
-      const what = v instanceof Error ? `error ${(v as { code?: string }).code ?? ''} ${v.message}` : JSON.stringify(v)?.slice(0, 200);
+      const code = (v as { fields?: { code?: string } } | null)?.fields?.code ?? '';
+      const what = v instanceof Error ? `error ${code} ${v.message}` : JSON.stringify(v)?.slice(0, 200);
       throw new Error(`harness: request never blocked on T1 (${label} finished first: ${what})`);
     }
-    const rows = await db()`select pid from pg_stat_activity where ${pid}::int = any (pg_blocking_pids(pid))`;
+    const rows = await q(await main(), 'select pid from pg_stat_activity where $1::int = any (pg_blocking_pids(pid))', pid);
     if (rows.length > 0) return;
     await sleep(POLL_MS);
   }
@@ -98,32 +120,32 @@ async function sha256Hex(s: string): Promise<string> {
 }
 
 /** admin_reset_pin(CA → target at the center, temp hash) on the given connection (T1 or autocommit). */
-async function resetOn(conn: Sql, actor: string, centerId: string, target: string, tempHash: string) {
+async function resetOn(conn: Client, actor: string, centerId: string, target: string, tempHash: string) {
   const key = crypto.randomUUID();
   const hash = await sha256Hex(`e2e-pin-race-${key}`);
-  const [{ r }] = await conn<{ r: Record<string, unknown> }[]>`
-    select public.admin_reset_pin(${actor}::uuid, ${key}::uuid, ${hash}::text, ${centerId}::uuid, ${target}::uuid,
-                                  ${tempHash}::text, 'E2E race reset') as r`;
+  const [{ r }] = await q<{ r: Record<string, unknown> }>(conn,
+    `select public.admin_reset_pin($1::uuid, $2::uuid, $3::text, $4::uuid, $5::uuid, $6::text, 'E2E race reset') as r`,
+    actor, key, hash, centerId, target, tempHash);
   assertEquals(r, { ok: true, userId: target }, 'admin_reset_pin in T1 → ok');
 }
 
 async function pinRow(userId: string) {
-  const [row] = await db()<{ pin_hash: string; must_change_pin: boolean }[]>`
-    select pin_hash, must_change_pin from public.auth_pins where user_id = ${userId}::uuid`;
+  const [row] = await q<{ pin_hash: string; must_change_pin: boolean }>(await main(),
+    'select pin_hash, must_change_pin from public.auth_pins where user_id = $1::uuid', userId);
   assert(row, 'auth_pins row exists');
   return row;
 }
 
 async function auditActions(userId: string): Promise<string[]> {
-  const rows = await db()<{ action: string }[]>`
-    select action from public.audit_events where object_id = ${userId}::uuid order by occurred_at, id`;
+  const rows = await q<{ action: string }>(await main(),
+    'select action from public.audit_events where object_id = $1::uuid order by occurred_at, id', userId);
   return rows.map((r) => r.action).sort();
 }
 
 async function sessionCount(userId: string, sessionId?: string): Promise<number> {
   const [{ n }] = sessionId
-    ? await db()<{ n: number }[]>`select count(*)::int as n from auth.sessions where user_id = ${userId}::uuid and id = ${sessionId}::uuid`
-    : await db()<{ n: number }[]>`select count(*)::int as n from auth.sessions where user_id = ${userId}::uuid`;
+    ? await q<{ n: number }>(await main(), 'select count(*)::int as n from auth.sessions where user_id = $1::uuid and id = $2::uuid', userId, sessionId)
+    : await q<{ n: number }>(await main(), 'select count(*)::int as n from auth.sessions where user_id = $1::uuid', userId);
   return n;
 }
 
@@ -228,14 +250,15 @@ Deno.test({
     const u = await pendingTarget(centerId);
     const hashA = (await pinRow(u.id)).pin_hash;
     const t1 = await openT1();
-    let pending: Promise<unknown> | null = null;
+    const other = await connect();
+    let pending: Promise<{ r: string }[]> | null = null;
     try {
       await resetOn(t1.conn, ca.id, centerId, u.id, hashOf(TEMP_B));
-      pending = db()<{ r: string }[]>`
-        select public.complete_pin_change_checked(${u.id}::uuid, ${hashA}::text, ${hashOf(NEW_PIN)}::text) as r`;
+      pending = q<{ r: string }>(other, 'select public.complete_pin_change_checked($1::uuid, $2::text, $3::text) as r',
+        u.id, hashA, hashOf(NEW_PIN));
       await waitBlockedOn(t1.pid, pending, 'complete_pin_change_checked');
       await t1.commit();
-      const [{ r }] = (await pending) as { r: string }[];
+      const [{ r }] = await pending;
       assertEquals(r, 'stale', 'the CAS re-evaluates on the reset row: expected hash A is gone → stale');
       const row = await pinRow(u.id);
       assert(bcrypt.compareSync(TEMP_B, row.pin_hash), 'stored hash is the reset\'s temp B');
@@ -243,6 +266,7 @@ Deno.test({
     } finally {
       await t1.close();
       await pending?.catch(() => {});
+      await disconnect(other);
     }
   },
 });
@@ -256,17 +280,19 @@ Deno.test({
     const u = await signedInTarget(centerId);
     const hashP = (await pinRow(u.id)).pin_hash;
     const t1 = await openT1();
-    let pending: Promise<unknown> | null = null;
+    const other = await connect();
+    let pending: Promise<{ r: boolean }[]> | null = null;
     try {
       await resetOn(t1.conn, ca.id, centerId, u.id, hashOf(TEMP_B));
-      pending = db()<{ r: boolean }[]>`select public.pin_still_current(${u.id}::uuid, array[${hashP}::text]) as r`;
+      pending = q<{ r: boolean }>(other, 'select public.pin_still_current($1::uuid, array[$2::text]) as r', u.id, hashP);
       await waitBlockedOn(t1.pid, pending, 'pin_still_current');
       await t1.commit();
-      const [{ r }] = (await pending) as { r: boolean }[];
+      const [{ r }] = await pending;
       assertEquals(r, false, 'after the reset commits: pending + temp hash → false');
     } finally {
       await t1.close();
       await pending?.catch(() => {});
+      await disconnect(other);
     }
   },
 });
@@ -314,7 +340,7 @@ Deno.test({
     const t1 = await openT1();
     let pending: Promise<Res> | null = null;
     try {
-      await t1.conn`select 1 from auth.users where id = ${u.id}::uuid for update`;
+      await q(t1.conn, 'select 1 from auth.users where id = $1::uuid for update', u.id);
       pending = (await startChange(u, TEMP_A, NEW_PIN)).res;
       await waitBlockedOn(t1.pid, pending, 'pin-change (A → N) session mint');
       await resetOn(t1.conn, ca.id, centerId, u.id, hashOf(TEMP_B));
@@ -348,7 +374,7 @@ Deno.test({
     const t1 = await openT1();
     let pending: Promise<Res> | null = null;
     try {
-      await t1.conn`select 1 from auth.users where id = ${u.id}::uuid for update`;
+      await q(t1.conn, 'select 1 from auth.users where id = $1::uuid for update', u.id);
       pending = (await startLogin(u, PIN_P)).res;
       await waitBlockedOn(t1.pid, pending, 'pin-login (P) session mint');
       await resetOn(t1.conn, ca.id, centerId, u.id, hashOf(TEMP_B));
@@ -378,7 +404,7 @@ Deno.test({
     assertEquals(r.status, 200, got(r, 200));
     const refresh = String(r.body?.refresh_token ?? '');
     assert(refresh.length > 0, 'refresh_token');
-    await resetOn(db(), ca.id, centerId, u.id, hashOf(TEMP_B));
+    await resetOn(await main(), ca.id, centerId, u.id, hashOf(TEMP_B));
     const res = await fetch(`${URL_}/auth/v1/token?grant_type=refresh_token`, {
       method: 'POST',
       headers: { apikey: ANON, 'content-type': 'application/json' },
@@ -425,7 +451,7 @@ Deno.test({
     try {
       assertEquals(await personas.cleanup(), []);
     } finally {
-      await sqlPool?.end({ timeout: 5 });
+      for (const c of [...opened]) await disconnect(c);
     }
   },
 });
