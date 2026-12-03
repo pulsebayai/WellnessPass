@@ -1,0 +1,58 @@
+{
+  "nativeDependencies": {
+    "@react-native-community/netinfo": {
+      "range": "12.0.1",
+      "installed": "12.0.1"
+    },
+    "@sentry/react-native": {
+      "range": "~8.28.1",
+      "installed": "8.28.1"
+    },
+    "expo": {
+      "range": "~58.1.0",
+      "installed": "58.1.0"
+    },
+    "expo-constants": {
+      "range": "~58.0.16",
+      "installed": "58.0.16"
+    },
+    "expo-linking": {
+      "range": "~58.0.17",
+      "installed": "58.0.17"
+    },
+    "expo-router": {
+      "range": "~58.0.33",
+      "installed": "58.0.33"
+    },
+    "expo-secure-store": {
+      "range": "~58.0.3",
+      "installed": "58.0.3"
+    },
+    "expo-status-bar": {
+      "range": "~58.0.5",
+      "installed": "58.0.5"
+    },
+    "expo-updates": {
+      "range": "~58.0.23",
+      "installed": "58.0.23"
+    },
+    "react-native": {
+      "range": "0.88.1",
+      "installed": "0.88.1"
+    },
+    "react-native-safe-area-context": {
+      "range": "~5.11.1",
+      "installed": "5.11.1"
+    },
+    "react-native-screens": {
+      "range": "~4.30.1",
+      "installed": "4.30.1"
+    }
+  },
+  "plugins": [
+    "expo-router",
+    "expo-secure-store",
+    "@sentry/react-native/expo",
+    "expo-updates"
+  ]
+}
