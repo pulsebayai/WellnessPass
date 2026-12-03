@@ -1726,3 +1726,58 @@ Runs: CI 46661181888 on f2e012f (last code commit; all 9 jobs) · Android 466731
 - State: every non-`sdlc/` path in the branch diff is now covered by a Files row (`_shared/client-ip.ts` was already listed, row "session.ts, client-ip.ts", step 26).
 - Assumptions: [Certain] `20261202000001` + `0013_sequence_grants` reached main via PR #27, so they are absent from the branch diff · [Certain] run 46725074696 is a `regression` dispatch on main (06489f3): `regression (dev)` succeeded, the Android job failed (cold start, #28); the session log's "regression on main after the A merge" entry cites 46713048667 · [Likely] step 17's (b)–(j) sub-checks were done by the orchestrator at A merge time; this entry records the evidence, not a re-check.
 - Next: orchestrator — step 34 checkpoint continues (final android-e2e dispatch, verifier AC table, architect architecture.md check, owner merge).
+
+#### verifier · step 34 · AC → test → result, milestone B · 2026-12-03 (orchestrator records)
+Runs on 8abb379: CI 47036359474/47036359459 (pull_request, 9/9 jobs; wall time 4 min 27 s, under 10 min → no Playwright shards) · Android 47036385345 (workflow_dispatch, Maestro 7/7 in 4 min 2 s; job 27 min 40 s). Totals: pgTAP 14 files / 1135 + AC-30 shell 29/29 · Deno 119 in 13 files (2 hosted-only disabled) · Vitest domain 202, web 187 (12 files) · jest-expo 77 (7 suites) · scripts assert-dev-ref 26 + production-gate 97 + node:test 8 · Playwright 132 (no retries) · Maestro 7/7. State: PASS.
+
+| AC | Test(s) | Result on 8abb379 | Notes |
+|---|---|---|---|
+| 1 | pg 0010 (A); fn console-admin AC-1 ×3; pw centers.spec create / taken identifier | ✅ CI | hosted fn + pw in nightly |
+| 2 | pg 0010; fn admin-sql-concurrency (A); fn console-admin AC-2; pw centers.spec deactivate, UX-AC-21 | ✅ CI | — |
+| 5 | fn console-admin AC-5 (CA, staff, member → 403, nothing written) | ✅ CI | — |
+| 6 | fn console-admin AC-6; pw staff.spec UX-AC-10 | ✅ CI | — |
+| 7 | fn console-admin AC-7; pw staff.spec UX-AC-11 | ✅ CI | — |
+| 8 | fn console-admin AC-8 / AC-12, AC-8 / AC-4(d), invalid_role; pg 0010 matrix (A) | ✅ CI | — |
+| 8, 17 (A-43/D-30) | pw center-pinning.spec T1–T3, T4 ×2 [guard]; vt console-actions-center.test | ✅ CI | guards by design |
+| 9 | pg 0006, 0010 (A); fn console-admin AC-9, A-40 concurrent; pw error-copy.spec already_assigned ×2 | ✅ CI | — |
+| 10 | fn console-admin AC-10/11, AC-10 matrix, D-25 (local only); pw staff.spec remove | ✅ CI | — |
+| 11 (B) | fn console-admin AC-10/11 old token → []; mo access-changed; vt console-actions-access-changed | ✅ CI · ✅ And | A part unchanged |
+| 12 | fn console-admin AC-12 replay / conflict / A-31 / concurrent center.create / A-40 | ✅ CI | — |
+| 13 | fn pin-login-pending AC-13 ×3 | ✅ CI | hosted in nightly |
+| 14 | pg 0011 (change #9), 0014 (43); fn pin-change AC-14 ×2; fn pin-race S1, S2, R2b, R2a; fn session.test (9) | ✅ CI | A row changed in B (D-33) |
+| 15 | fn pin-change AC-15 ×6; per-IP 429 (local only) | ✅ CI | — |
+| 16 | pg 0011 (change #10 flip), 0015 (32), 0008; fn console-admin AC-16; fn pin-change A-46 ×2 | ✅ CI | D-34; hosted proof owed |
+| 17 | pg 0010 reset (local); fn console-admin AC-17 ×3; fn pin-race R1, R1 control; fn pin-change A-45; pw staff.spec reset | ✅ CI (local) | hosted proof owed (sessions delete, refresh refused) |
+| 21, 22 | pg 0008 (278) on the A-46 prelude | ✅ CI | harness change #10, assertions unchanged |
+| 26 | pw centers.spec (7), staff.spec CA view, people.spec (3), console-shell AC-26 | ✅ CI | — |
+| 27 | pw pin-change.spec UX-AC-7, AC-27 (no PIN in URL/cookie/request/console); vt pin-change-network.test | ✅ CI | — |
+| 29 | jx SetPinScreen (all states), SignInScreen, lib/auth.test; mo pin-change | ✅ CI · ✅ And | — |
+| 33 | fn console-admin AC-33 ×2; fn zz-functions-log (whole run); pw staff.spec UX-AC-10; vt scrub.test | ✅ CI | log scan local only (D-32) |
+| 34 | vt phone.test (A); pw staff.spec UX-AC-13; pw people.spec UX-AC-22 + not-visible ids | ✅ CI | — |
+| 35 | pg 0001 (change #10), 0009, 0008 | ✅ CI | — |
+| A-45/D-33 | pg 0014; fn pin-race (7); fn session.test (9) | ✅ CI | race cases local only (DB driver) |
+| A-46/D-34 | pg 0015; fn pin-change A-46 ×2; fn pin-race session_id | ✅ CI (local) | hosted proof owed |
+| FR-8 B (D-31) | scripts bootstrap-guard (4), production-gate (97), assert-dev-ref (26); fn bootstrap-platform-admin (3, local) | ✅ CI | efdfda6 guards tests-after (orchestrator decision) |
+| A-36 | fn console-admin "no permissive CORS" (local branch) | ✅ CI (local) | hosted proof owed |
+| UX-7 | pw pin-change.spec UX-AC-7; jx SetPinScreen; vt error-copy.test; mo pin-change | ✅ CI · ✅ And | — |
+| UX-8 | pw pin-change.spec UX-AC-8 | ✅ CI | — |
+| UX-9 | pw centers.spec UX-AC-9, taken identifier | ✅ CI | literal name local only |
+| UX-10 / 11 | pw staff.spec UX-AC-10 / UX-AC-11 | ✅ CI | — |
+| UX-12 | pw centers.spec UX-AC-12; pw error-copy.spec reason_required ×4 | ✅ CI | — |
+| UX-13 | pw staff.spec UX-AC-13; people.spec UX-AC-22 | ✅ CI | — |
+| UX-14 | pw staff.spec UX-AC-14 (Add) | ✅ CI | other submits: shared busy guard, code read only |
+| UX-15 | pw console-a11y trap / Esc / initial focus / return / ring × 7 dialogs | ✅ CI | — |
+| UX-16 | pw error-copy.spec; pw console-a11y | ✅ CI (web) | **Android part untested; SetPinScreen uses one polite alert, no per-field hint** |
+| UX-17 | pw console-a11y UX-AC-17 add + reset | ✅ CI | — |
+| UX-18 (B) | pw console-a11y axe × 7 dialogs + field errors + pages | ✅ CI | — |
+| UX-19 (B) | jx SetPinScreen labels/order/targets ≥ 48 dp | ✅ CI (unit) | manual TalkBack (R1 checklist) |
+| UX-20 (B) | pw offline.spec (8); jx SetPinScreen offline; mo offline | ✅ CI · ✅ And | — |
+| UX-21 | pw centers.spec UX-AC-21 | ✅ CI | — |
+| UX-22 | pw people.spec ×3 | ✅ CI | — |
+| UX-24 (B) | mo access-changed reset branch; jx routing refresh rejected + sign-out guard | ✅ CI · ✅ And | — |
+| UX-25 | vt error-copy.test (every §10 code); pw error-copy.spec (10) | ✅ CI | unreachable codes: copy map only |
+| UX-26 | pw staff.spec flag; pw pin-change.spec UX-AC-26; pw console-shell list part | ✅ CI | — |
+| UX-27 (b), (c) | vt login-actions.test, console-actions-access-changed [guard], console-dialogs-redirect | ✅ CI (logic) | **(b) in-shell error cards code read only; (a) manual staging check** |
+| Metric 4 | stopwatch on staging | not run | manual, R1 checklist |
+
+Hosted proof owed after merge (first regression.yml target=dev after deploy.yml): A-36 no ACAO / OPTIONS not 2xx · console-admin getUser with hosted tokens (AC-5/16/401) · AC-17 definer sessions delete + old refresh refused · A-46 session_live with real GoTrue session_id (pin-change A-45/A-46 cases) · drift clean incl. sequence grants. Manual R1: UX-AC-27(a) render on staging · UX-AC-19 TalkBack on a real phone · Metric 4. Not covered automatically: UX-AC-16 Android · UX-AC-27(b) in-shell cards · UX-AC-14 submits other than Add.
