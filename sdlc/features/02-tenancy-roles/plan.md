@@ -1691,3 +1691,10 @@ Runs: CI 46661181888 on f2e012f (last code commit; all 9 jobs) · Android 466731
 
 #### tester · #28 (owner-approved 09:25 IST) · 2026-12-03 (orchestrator records the tester's handoff)
 - Read: plan.md step 34 follow-ups, issue #28, `.maestro/*.yaml` · Produced: 7499a28 — `staff-multi-center.yaml` waits up to 30 s for `phone-input` after `launchApp clearState`, before the first tap; nothing else changed · State: YAML valid; CI 47033811119 green; Maestro runs in the final dispatch · Assumptions: [Likely] 30 s covers the slow cold start seen in nightly 46725074696; [Certain] access-changed, pin-change, session-restore, signin-member, signin-staff have the same unguarded first tap → owner to decide · Next: orchestrator dispatches the final android-e2e.
+
+#### tester · cold-start waits (owner-approved 3 Dec) · 2026-12-03
+- Read: CLAUDE.md, architecture.md (Test paths), plan.md (tester · #28), `.maestro/staff-multi-center.yaml` (7499a28 block) and the 5 target flows.
+- Produced: `apps/mobile/.maestro/{access-changed,pin-change,session-restore,signin-member,signin-staff}.yaml` — the 7499a28 block (`extendedWaitUntil: visible { id: "phone-input" }, timeout: 30000`) inserted directly after the first `launchApp: clearState: true` and before the first `tapOn: { id: "phone-input" }`. Diff: 5 files, +3/−0 each (15 insertions); nothing else changed, moved or removed (later phone-input taps in access-changed and pin-change untouched).
+- State: all 8 `.maestro/*.yaml` parse (python3 -I, yaml.safe_load_all). Android e2e not dispatched (orchestrator's call). CI result in the orchestrator entry.
+- Assumptions: [Likely] 30 s covers the slow cold start seen in nightly 46725074696 · [Certain] the wait only adds a guard; no assertion is weakened.
+- Next: orchestrator — final android-e2e dispatch.

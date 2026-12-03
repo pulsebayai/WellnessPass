@@ -13,6 +13,9 @@ onFlowComplete:
 ---
 - launchApp:
     clearState: true
+- extendedWaitUntil:
+    visible: { id: "phone-input" }
+    timeout: 30000
 - tapOn: { id: "phone-input" }
 - inputText: ${output.tmpLocal}
 - tapOn: { id: "pin-input" }
