@@ -1532,3 +1532,16 @@ Runs: CI 46661181888 on f2e012f (last code commit; all 9 jobs) · Android 466731
 - Assumptions: [Certain] every server action matches the new table (code read) · [Certain] all three functions deploy `--no-verify-jwt` · [Likely] D-32 warrants a decision row (observability trade-off), A-37 does not (extends D-14) · [Uncertain] hosted `auth.sessions` delete still unproven (step 34 dev regression run); A-44 (a) depends on it.
 - Flags: (1) 03 spec must carry A-44 (migration + tests). (2) `regression.yml` l.2 comment still says "02:30 IST" (cosmetic, builder, any later commit). (3) `assert-dev-ref.sh` comment "Add the staging ref when it exists": adding staging to `SAFE_REFS` would also let Claude run bootstrap on staging via the hook; D-31 says owner-only — keep a separate list or owner OK at that time.
 - Next: reviewer + verifier AC table (step 34); owner merges PR B; orchestrator proposes lock release on main.
+
+#### reviewer · step 34 · 2026-12-03 (orchestrator records)
+- Read: origin/main...88adc84 (89 commits), REVIEW.md, architecture.md, intent/spec/plan.
+- Important: (1) PIN reset racing an in-flight sign-in or PIN change. pin-login (index.ts:66-95): a reset committing between the flight re-read and mintSession leaves the old PIN holder one session the reset's session delete missed (RLS-denied until pin-change completes, then fully valid). pin-change (index.ts:80-118): same gap, and `complete_pin_change` updates `where must_change_pin` with no hash check, so a reset to temp PIN B between compare and update lets the holder of temp A set their own PIN (reset silently undone).
+- Nits: (2) web pinChange maps 5xx to `error` (mobile: `network`); a 500 after complete_pin_change succeeded makes the retry with the temp PIN a counted wrong attempt. (3) dialogs' `catch {}` swallow Next's redirect from `call()` → brief generic error before /console/access-changed (AddPersonDialog:122, PersonRowActions:169, ConfirmWithReasonDialog:73, NewCenterDialog:98); no test for unauthorized/pin_change_required → access-changed. (4) pin-change has its own per-IP bucket → ~120 guesses/min per IP across both functions (per-phone lockout still holds) → architect to record or share the bucket. (5) uncommitted docs = architect sweep (now c788046).
+- Clean: prefixes/scopes, no test deleted or skipped, fixtures, prod smoke-only, ledger untouched, console-admin A-38..A-43, PIN/phone handling, bootstrap + gate.
+
+#### orchestrator · owner decisions · 2026-12-03 08:27 IST
+- Owner: fix the reset race (reviewer #1, both paths) **in 02 before merge** — supersedes A-44's "fix in 03". 02 still holds the schema lock, so a migration is allowed.
+- Owner: fix reviewer nits #2 and #3 now (web only, tests first).
+- Owner marked PR #25 Ready for review; pull_request runs resumed (46942005924 on 88adc84, 46942928474 on c788046, both green).
+- Also queued: issue #28 (nightly Android 1 Dec: "Staff with two centers" timed out on phone-input) → tester adds extendedWaitUntil on phone-input (the step-14 nit). Nightly schedule did not fire 3 Dec 02:47 IST; backup scheduled task proposed to owner, not yet approved.
+- Next: architect — A-45 (race fix design, both paths; + reviewer #4); then tester → builder; web nits in parallel lane after.
