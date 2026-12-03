@@ -7,6 +7,6 @@ import { requireConsoleAccess } from '@/lib/access';
 export default async function ConsolePage() {
   // Admission re-checked on every request (AC-24); lost → /console/access-changed (P-3/P-4).
   const access = await requireConsoleAccess();
-  if (access.activeCenter) return <StaffSection center={access.activeCenter} viewerId={access.userId} retryHref="/console" />;
+  if (access.activeCenter) return <StaffSection center={access.activeCenter} viewerId={access.userId} viewerRole={access.role} retryHref="/console" />;
   return <CentersSection retryHref="/console" />;
 }

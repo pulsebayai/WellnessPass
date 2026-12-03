@@ -1,13 +1,16 @@
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
+import { AddPersonButton } from '@/components/console/AddPersonDialog';
+import { CenterStatusAction } from '@/components/console/CenterStatusAction';
 import { formatAdded, loadStaffRows, StaffTable } from '@/components/console/StaffTable';
 import type { CenterRow } from '@/components/console/CentersTable';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { requireConsoleAccess } from '@/lib/access';
 import { supabaseServer } from '@/lib/supabase-server';
 
-// Center detail (spec UX §3c), platform admin only (AC-26). Read-only in milestone A; B adds the admin actions,
-// "+ Add center admin" and Deactivate / Reactivate.
+// Center detail (spec UX §3c), platform admin only (AC-26). Step 22: "+ Add center admin" and Deactivate on an active
+// center; an inactive center shows only "Reactivate center" and a read-only admin table (UX-AC-21). Reset PIN and
+// Remove on admin rows (step 23) only on an active center.
 export default async function CenterDetailPage({ params }: { params: Promise<{ slug: string }> }) {
   const access = await requireConsoleAccess();
   if (access.role !== 'platform_admin') redirect('/console');
@@ -73,7 +76,10 @@ export default async function CenterDetailPage({ params }: { params: Promise<{ s
         <dd>{formatAdded(center.created_at)}</dd>
       </dl>
 
-      <h2 className="mb-3 mt-8 text-lg font-semibold">Center admins</h2>
+      <div className="mb-3 mt-8 flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-lg font-semibold">Center admins</h2>
+        {center.is_active && <AddPersonButton role="center_admin" centerId={center.id} centerName={center.name} viewer="platform_admin" />}
+      </div>
       {admins === null ? (
         <p role="alert" className="font-medium text-danger">
           <span aria-hidden="true">! </span>We couldn&apos;t load center admins.
@@ -83,7 +89,25 @@ export default async function CenterDetailPage({ params }: { params: Promise<{ s
           No center admin yet. Add one so they can set up staff.
         </p>
       ) : (
-        <StaffTable rows={admins} viewerId={access.userId} caption={`Center admins of ${center.name}`} showRole={false} />
+        <StaffTable
+          rows={admins}
+          viewerId={access.userId}
+          caption={`Center admins of ${center.name}`}
+          showRole={false}
+          actions={center.is_active ? { viewerRole: 'platform_admin', centerName: center.name, centerId: center.id } : undefined}
+          links={center.is_active ? { switchCenterId: center.id } : undefined}
+        />
+      )}
+
+      {center.is_active ? (
+        <div className="mt-10 rounded-3xl border border-line bg-paper p-6">
+          <h2 className="mb-4 text-lg font-semibold">Danger zone</h2>
+          <CenterStatusAction centerId={center.id} name={center.name} isActive />
+        </div>
+      ) : (
+        <div className="mt-10">
+          <CenterStatusAction centerId={center.id} name={center.name} isActive={false} />
+        </div>
       )}
     </section>
   );

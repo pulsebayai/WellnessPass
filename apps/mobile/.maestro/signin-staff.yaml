@@ -6,6 +6,9 @@ onFlowStart:
 ---
 - launchApp:
     clearState: true
+- extendedWaitUntil:
+    visible: { id: "phone-input" }
+    timeout: 30000
 - tapOn: { id: "phone-input" }
 - inputText: "9000000002"
 - tapOn: { id: "pin-input" }

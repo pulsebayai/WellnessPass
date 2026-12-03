@@ -1,14 +1,13 @@
 import type { Session } from '@supabase/supabase-js';
 import { mobileMode, type RoleAssignmentRow } from '@wp/domain';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, StyleSheet, Text, View } from 'react-native';
+import { AppState } from 'react-native';
 import { HomeScreen, type HomeCenter } from '../components/HomeScreen';
 import { LoadingScreen } from '../components/LoadingScreen';
 import { SignInScreen } from '../components/SignInScreen';
-import { signInWithPin, signOutLocal } from '../lib/auth';
+import { changePinAndSignIn, signInWithPin, signOutLocal } from '../lib/auth';
 import { supabase, type Profile } from '../lib/supabase';
 import { Sentry } from '../lib/sentry';
-import { colors } from '../lib/theme';
 import { useOnline } from '../lib/useOnline';
 
 const DEBUG_ENV = ['dev', 'staging'].includes(process.env.EXPO_PUBLIC_WP_ENV ?? '');
@@ -41,12 +40,33 @@ export default function Index() {
   const staffShown = useRef(false);
   const noticeDismissed = useRef(false);
   const loadSeq = useRef(0);
+  // Session no longer works (UX §6 R9, AC-17): a SIGNED_OUT the app did not ask for (e.g. supabase-js
+  // dropped the session after a rejected token refresh) while a user was signed in → "Your access changed".
+  const signedIn = useRef(false);
+  const appSignOut = useRef(false);
   const userId = session?.user.id ?? null;
 
   useEffect(() => {
-    supabase.auth.getSession().then(({ data }) => setSession(data.session));
-    const { data } = supabase.auth.onAuthStateChange((_e, s) => setSession(s));
+    supabase.auth.getSession().then(({ data }) => {
+      signedIn.current = !!data.session;
+      setSession(data.session);
+    });
+    const { data } = supabase.auth.onAuthStateChange((event, s) => {
+      if (event === 'SIGNED_OUT' && signedIn.current && !appSignOut.current) setAccessChanged(true);
+      signedIn.current = !!s;
+      setSession(s);
+    });
     return () => data.subscription.unsubscribe();
+  }, []);
+
+  /** Every sign-out the app starts (Sign out button, AC-16 path) goes through here, so it is not read as unsolicited. */
+  const signOut = useCallback(async () => {
+    appSignOut.current = true;
+    try {
+      await signOutLocal();
+    } finally {
+      appSignOut.current = false;
+    }
   }, []);
 
   // A different (or no) user: forget the previous account and the run-scoped notice state.
@@ -77,14 +97,14 @@ export default function Index() {
     if (!p.data) {
       // Own profile invisible (temporary-PIN gate or account gone, AC-16): the session no longer works (UX §6, R9).
       setAccessChanged(true);
-      await signOutLocal();
+      await signOut();
       return;
     }
     const next = toAccount(p.data as Profile, (r.data ?? []) as RoleAssignmentRow[]);
     if (next.mode === 'staff') staffShown.current = true;
     else if (staffShown.current && !noticeDismissed.current) setEndedNotice(true);
     setAccount(next);
-  }, [userId]);
+  }, [userId, signOut]);
 
   // Load on sign-in, and again when the connection comes back.
   useEffect(() => { void load(); }, [load, online]);
@@ -102,21 +122,15 @@ export default function Index() {
     setEndedNotice(false);
   }, []);
 
-  if (session === undefined) return <LoadingScreen online={online} state="loading" onRetry={load} onSignOut={signOutLocal} />;
+  if (session === undefined) return <LoadingScreen online={online} state="loading" onRetry={load} onSignOut={signOut} />;
   if (!session) {
-    if (!accessChanged) return <SignInScreen online={online} submit={signInWithPin} />;
     return (
-      <View style={s.fill}>
-        <View style={s.info} accessibilityLiveRegion="polite">
-          <Text style={s.infoIcon} importantForAccessibility="no" accessibilityElementsHidden>i</Text>
-          <Text style={s.infoText}>{ACCESS_CHANGED}</Text>
-        </View>
-        <SignInScreen online={online} submit={signInWithPin} />
-      </View>
+      <SignInScreen online={online} submit={signInWithPin} changePin={changePinAndSignIn}
+        info={accessChanged ? ACCESS_CHANGED : null} />
     );
   }
   if (!account) {
-    return <LoadingScreen online={online} state={loadError ? 'error' : 'loading'} onRetry={load} onSignOut={signOutLocal} />;
+    return <LoadingScreen online={online} state={loadError ? 'error' : 'loading'} onRetry={load} onSignOut={signOut} />;
   }
   return (
     <HomeScreen
@@ -126,15 +140,9 @@ export default function Index() {
       online={online}
       notice={account.mode === 'member' && endedNotice ? ACCESS_ENDED : null}
       onDismissNotice={dismissNotice}
-      onSignOut={signOutLocal}
+      onSignOut={signOut}
       onTestError={DEBUG_ENV ? sendTestError : undefined}
     />
   );
 }
 
-const s = StyleSheet.create({
-  fill: { flex: 1, backgroundColor: colors.cream },
-  info: { flexDirection: 'row', gap: 8, backgroundColor: colors.mint, marginHorizontal: 24, marginTop: 56, padding: 16, borderRadius: 12 },
-  infoIcon: { color: colors.ink, fontWeight: '700' },
-  infoText: { flex: 1, color: colors.ink, fontSize: 16 },
-});

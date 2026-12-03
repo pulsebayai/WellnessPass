@@ -1,29 +1,48 @@
-import { normalizePhoneIN } from '@wp/domain';
-import { useRef, useState } from 'react';
+import { errorCopy, normalizePhoneIN } from '@wp/domain';
+import { useCallback, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { colors, radius } from '../lib/theme';
+import { SetPinScreen, type ChangePin, type SetPinExit } from './SetPinScreen';
 
 export type SignInResult =
   | { ok: true }
-  | { ok: false; code: 'invalid' | 'locked' | 'rate_limited' | 'error'; retryAfterMin?: number };
+  | {
+      ok: false;
+      // 'network' = outcome unknown (pin-change may have saved the PIN); not an API code.
+      code: 'invalid' | 'locked' | 'rate_limited' | 'error' | 'pin_change_required' | 'weak_pin' | 'same_as_temporary' | 'not_required' | 'network';
+      retryAfterMin?: number;
+    };
 
-type Props = { online: boolean; submit: (phoneE164: string, pin: string) => Promise<SignInResult> };
-
-const message = (r: Extract<SignInResult, { ok: false }>) => {
-  switch (r.code) {
-    case 'invalid': return 'Phone or PIN is incorrect.';
-    case 'locked': return `Too many attempts. Try again in ${r.retryAfterMin ?? 15} min or ask your center admin.`;
-    case 'rate_limited': return 'Too many attempts. Please wait a minute and try again.';
-    default: return 'Something went wrong. Try again.';
-  }
+type Props = {
+  online: boolean;
+  submit: (phoneE164: string, pin: string) => Promise<SignInResult>;
+  /** 02: forced PIN change (auth.ts changePinAndSignIn); without it a temporary PIN shows the generic error. */
+  changePin?: ChangePin;
+  /** Polite info line above the form on the sign-in step (e.g. "Your access changed. Please sign in again."). */
+  info?: string | null;
 };
 
-export function SignInScreen({ online, submit }: Props) {
+const message = (r: Extract<SignInResult, { ok: false }>) =>
+  r.code === 'invalid' || r.code === 'locked' || r.code === 'rate_limited'
+    ? errorCopy(r.code, { surface: 'sign_in', retryAfterMin: r.retryAfterMin })
+    : errorCopy('error', { surface: 'sign_in' });
+
+export function SignInScreen({ online, submit, changePin, info }: Props) {
   const [phone, setPhone] = useState('');
   const [pin, setPin] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Temporary PIN for "Set a new PIN": component state only, cleared on back (and gone on unmount).
+  const [pending, setPending] = useState<{ phoneE164: string; temporaryPin: string } | null>(null);
   const inFlight = useRef(false);
+
+  const backToSignIn = useCallback((exit?: SetPinExit) => {
+    setPending(null);
+    setPin('');
+    setError(exit?.kind === 'error' ? exit.message : null);
+    setNotice(exit?.kind === 'info' ? exit.message : null);
+  }, []);
 
   const digits = phone.replace(/\D/g, '');
   const ready = digits.length >= 10 && /^\d{6}$/.test(pin) && online && !busy;
@@ -35,18 +54,36 @@ export function SignInScreen({ online, submit }: Props) {
     inFlight.current = true;
     setBusy(true);
     setError(null);
+    setNotice(null);
     try {
       const r = await submit(p.e164, pin);
-      if (!r.ok) { setError(message(r)); setPin(''); }
+      if (!r.ok && r.code === 'pin_change_required' && changePin) {
+        setPending({ phoneE164: p.e164, temporaryPin: pin });
+        setPin('');
+      } else if (!r.ok) { setError(message(r)); setPin(''); }
     } finally {
       inFlight.current = false;
       setBusy(false);
     }
   }
 
+  if (pending && changePin) {
+    return (
+      <SetPinScreen online={online} phoneE164={pending.phoneE164} temporaryPin={pending.temporaryPin}
+        changePin={changePin} onBack={backToSignIn} />
+    );
+  }
+
+  const infoLine = notice ?? (error ? null : info);
   return (
     <View style={s.screen}>
       {!online && <OfflineBannerInline />}
+      {infoLine && (
+        <View style={s.info} accessibilityLiveRegion="polite">
+          <Text style={s.infoIcon} importantForAccessibility="no" accessibilityElementsHidden>i</Text>
+          <Text style={s.infoText}>{infoLine}</Text>
+        </View>
+      )}
       <Text style={s.brand}>WELLNESS PASS</Text>
       <Text style={s.title} accessibilityRole="header">Sign in</Text>
       <Text style={s.label}>Phone number</Text>
@@ -59,7 +96,10 @@ export function SignInScreen({ online, submit }: Props) {
       <TextInput testID="pin-input" accessibilityLabel="PIN" style={s.input} keyboardType="number-pad" secureTextEntry maxLength={6}
         value={pin} onChangeText={(t) => setPin(t.replace(/\D/g, '').slice(0, 6))} editable={!busy} aria-disabled={busy} />
       {error && (
-        <Text style={s.error} accessibilityRole="alert" accessibilityLiveRegion="polite">{error}</Text>
+        <View style={s.errorRow}>
+          <Text style={s.errorIcon} importantForAccessibility="no" accessibilityElementsHidden>!</Text>
+          <Text style={s.error} accessibilityRole="alert" accessibilityLiveRegion="polite">{error}</Text>
+        </View>
       )}
       <Pressable testID="signin-button" accessibilityRole="button" accessibilityLabel={busy ? 'Signing in…' : 'Sign in'}
         accessibilityState={{ disabled: !ready, busy }} disabled={!ready} onPress={onPress}
@@ -89,7 +129,12 @@ const s = StyleSheet.create({
   prefix: { paddingHorizontal: 12, color: colors.muted, fontSize: 16 },
   phoneInput: { flex: 1, minHeight: 52, fontSize: 16, color: colors.ink },
   input: { minHeight: 52, fontSize: 20, letterSpacing: 8, color: colors.ink, backgroundColor: colors.paper, borderColor: colors.line, borderWidth: 1, borderRadius: radius.input, paddingHorizontal: 12 },
-  error: { color: colors.danger, marginTop: 12, fontSize: 14, fontWeight: '600' },
+  errorRow: { flexDirection: 'row', gap: 6, marginTop: 12 },
+  errorIcon: { color: colors.danger, fontWeight: '700', fontSize: 14 },
+  error: { flex: 1, color: colors.danger, fontSize: 14, fontWeight: '600' },
+  info: { flexDirection: 'row', gap: 8, backgroundColor: colors.mint, padding: 16, borderRadius: 12, marginBottom: 16 },
+  infoIcon: { color: colors.ink, fontWeight: '700' },
+  infoText: { flex: 1, color: colors.ink, fontSize: 16 },
   button: { marginTop: 24, minHeight: 52, borderRadius: radius.input, backgroundColor: colors.green, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 8 },
   buttonDisabled: { opacity: 0.5 },
   buttonText: { color: colors.paper, fontWeight: '700', fontSize: 16 },

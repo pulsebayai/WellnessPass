@@ -90,4 +90,18 @@ describe('SignInScreen', () => {
     expect(labelled).toEqual(['Phone number', 'PIN']);
     expect(screen.getByRole('button', { name: 'Sign in' })).toBeOnTheScreen();
   });
+
+  // 02 step 30 (AC-29, UX-AC-7): added case; the 8 cases above are unchanged.
+  it('pin_change_required → Set a new PIN', async () => {
+    const submit = jest.fn(async () => ({ ok: false, code: 'pin_change_required' }) as unknown as SignInResult);
+    await render(<SignInScreen online submit={submit} changePin={jest.fn()} />);
+    await fill('9000000001', '739146');
+    await fireEvent.press(button());
+    expect(await screen.findByRole('header', { name: 'Set a new PIN' })).toBeOnTheScreen();
+    expect(submit).toHaveBeenCalledWith('+919000000001', '739146');
+    expect(screen.getByLabelText('New PIN')).toBeOnTheScreen();
+    expect(screen.getByLabelText('Confirm new PIN')).toBeOnTheScreen();
+    expect(screen.queryByText('Something went wrong. Try again.')).toBeNull();
+    expect(screen.queryByText('Phone or PIN is incorrect.')).toBeNull();
+  });
 });

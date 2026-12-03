@@ -5,6 +5,7 @@ import { useState } from 'react';
 import type { ConsoleCenter } from '@wp/domain';
 import { signOut } from '@/app/login/actions';
 import { OfflineBanner, useOnline } from '@/components/ui/OfflineBanner';
+import { ToastProvider } from '@/components/ui/Toast';
 import { CenterPicker } from './CenterPicker';
 import { navFor, type ConsoleRole } from './nav';
 
@@ -96,7 +97,9 @@ export function ConsoleShell({ displayName, role, centers, activeCenter, staleNo
           )}
         </div>
 
-        <main className="flex-1 p-6 md:p-8">{children}</main>
+        <main className="flex-1 p-6 md:p-8">
+          <ToastProvider>{children}</ToastProvider>
+        </main>
       </div>
     </div>
   );

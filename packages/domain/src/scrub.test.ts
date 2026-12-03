@@ -39,6 +39,20 @@ describe('scrubEvent', () => {
     expect(scrubEvent({ message: 'order 1234567890123 total 4500' }).message).toBe('order 1234567890123 total 4500');
   });
 
+  // 02 step 18: temporary-PIN fields from reset / create / pin-change requests (D-21, D-28).
+  it('redacts PIN-like keys: tempPin, newPin, currentPin, temp_pin in request bodies, extra and breadcrumb data', () => {
+    const e = scrubEvent({
+      request: { data: { tempPin: '482915', newPin: '482916', currentPin: '482917', temp_pin: '482918', note: 'ok' } },
+      extra: { body: { tempPin: '482915', temp_pin: '482918' }, newPin: '482916' },
+      breadcrumbs: [{ message: 'POST console-admin', data: { currentPin: '482917', tempPin: '482915', url: '/functions/v1/console-admin' } }],
+    });
+    expect(e.request.data.tempPin).toBe('[redacted]');
+    expect(e.request.data).toEqual({ tempPin: '[redacted]', newPin: '[redacted]', currentPin: '[redacted]', temp_pin: '[redacted]', note: 'ok' });
+    expect(e.extra).toEqual({ body: { tempPin: '[redacted]', temp_pin: '[redacted]' }, newPin: '[redacted]' });
+    expect(e.breadcrumbs[0]!.data).toEqual({ currentPin: '[redacted]', tempPin: '[redacted]', url: '/functions/v1/console-admin' });
+    expect(JSON.stringify(e)).not.toMatch(/48291[5-8]/);
+  });
+
   it('returns the same shape and does not throw on null/undefined/cycles', () => {
     const a: Record<string, unknown> = { x: 1 };
     a.self = a;

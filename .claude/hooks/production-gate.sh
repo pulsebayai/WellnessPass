@@ -42,4 +42,35 @@ if has 'git push'; then
   fi
 fi
 has 'gh pr merge|pulls/[0-9]+/merge' && block "merging a pull request"
+# 02 step 33: bootstrap-platform-admin only against local or SAFE_REFS (--confirm-env is not the owner's OK).
+# Triggers when the script is named (anywhere, quoted bodies too) or a glob token could expand to it, and any runner
+# word appears (incl. /usr/bin/node, $(which node), bash -c / sh -c); `cat` / `git diff` that only name it pass.
+bp_named() {
+  has 'bootstrap-platform-admin' && return 0
+  # F4b: a glob token counts if its directory part could reach scripts/ or the current folder: empty after dropping "." and empty segments,
+  # "$", "~" or ".." anywhere, any segment named scripts, a glob in any segment of an absolute path, or a glob
+  # in the leading segment of a relative path (fail closed). apps/**/*.ts and /var/log/* do not count.
+  local t d s a n p; while IFS= read -r t; do
+    [[ bootstrap-platform-admin.ts == ${t##*/} ]] || continue
+    d=""; [[ "$t" == */* ]] && d="${t%/*}"
+    # Normalise: drop "." and empty segments (collapse //), keep a leading / for absolute paths.
+    a=""; [[ "$d" == /* ]] && a="/"; n=""; IFS=/ read -ra p <<< "$d"
+    for s in "${p[@]}"; do case "$s" in ''|.) ;; *) n="${n:+$n/}$s" ;; esac; done
+    d="$a$n"; [[ -z "$d" ]] && return 0
+    [[ "$d" == *'$'* || "$d" == *'~'* || "$d" == *..* ]] && return 0
+    [[ "/$d/" == */scripts/* ]] && return 0
+    if [[ "$d" == /* ]]; then [[ "$d" == *[]*?[]* ]] && return 0; continue; fi
+    s="${d%%/*}"; [[ "$s" == *[]*?[]* ]] && return 0
+  done < <(printf '%s' "$cmd" | tr "\"'\`;&|()=<>" ' ' | grep -Eo '[^[:space:]]*[]*?[][^[:space:]]*')
+  return 1
+}
+if bp_named && has '(^|[^A-Za-z0-9_.-])(node(js)?|tsx|ts-node|npx|pnpm|yarn|npm|bunx?|deno|env|exec|eval|xargs|source|which|command|(ba|da|z)?sh)([^A-Za-z0-9_-]|$)'; then
+  urls=$(printf '%s' "$cmd" | grep -Eo "SUPABASE_URL=['\"]?[^[:space:]'\";&|]*" | sed -E "s/^SUPABASE_URL=['\"]?//")
+  [ -z "$urls" ] && block "bootstrap-platform-admin without an inline SUPABASE_URL (the owner runs it on staging/prod at release)"
+  while IFS= read -r u; do
+    [[ "$u" =~ ^http://(127\.0\.0\.1|localhost):[0-9]+/?$ ]] && continue
+    [[ "$u" =~ ^https://([a-z0-9]{20})\.supabase\.co/?$ ]] && printf ' %s ' "$SAFE_REFS" | grep -q " ${BASH_REMATCH[1]} " && continue
+    block "bootstrap-platform-admin against a non-local, non-dev project (the owner runs it on staging/prod at release)"
+  done <<< "$urls"
+fi
 exit 0

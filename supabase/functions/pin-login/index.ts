@@ -2,8 +2,11 @@
 // minted server-side from a magic-link token hash that is never emailed.
 import { createClient } from 'npm:@supabase/supabase-js@2.119.2';
 import bcrypt from 'npm:bcryptjs@3.0.3';
+import { clientIp } from '../_shared/client-ip.ts';
+import { json } from '../_shared/http.ts';
 import { normalizePhoneIN } from '../_shared/phone.ts';
 import { BCRYPT_COST } from '../_shared/pin.ts';
+import { confirmMinted, mintSession, revokeMinted } from '../_shared/session.ts';
 import { singleFlight } from '../_shared/single-flight.ts';
 
 // Attempt limit (5) and lock length (15 min) live in public.pin_attempt().
@@ -18,50 +21,6 @@ const url = Deno.env.get('SUPABASE_URL')!;
 const anonKey = Deno.env.get('SUPABASE_ANON_KEY')!;
 const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
 const admin = createClient(url, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } });
-
-const FORWARD_SECRET = Deno.env.get('PIN_LOGIN_FORWARD_SECRET') ?? '';
-
-function safeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length || a.length === 0) return false;
-  let d = 0;
-  for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return d === 0;
-}
-
-const CLIENT_IP_HEADER = (Deno.env.get('PIN_LOGIN_CLIENT_IP_HEADER') ?? '').trim().toLowerCase();
-
-const IPV4 = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
-function isIp(v: string): boolean {
-  if (v.length === 0 || v.length > 45) return false;
-  if (IPV4.test(v)) return true;
-  if (!v.includes(':') || !/^[0-9a-fA-F:.]+$/.test(v)) return false;
-  try {
-    new URL(`http://[${v}]/`); // WHATWG IPv6 parser: rejects malformed addresses
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-// Client IP for rate limiting (D-19). Order: (1) the web console's browser IP, forwarded with a shared
-// secret; (2) hosted: the platform-set header named in PIN_LOGIN_CLIENT_IP_HEADER (cf-connecting-ip), only
-// if it is a valid IPv4/IPv6 address, else one shared `no-client-ip` bucket, never X-Forwarded-For (on hosted
-// its right-most entry is a Supabase gateway address, issue #5); (3) local stack (header not configured): the
-// right-most X-Forwarded-For entry, added by the gateway; anything to its left is client-controlled.
-function clientIp(req: Request): string {
-  const fwdSecret = req.headers.get('x-wp-forward-secret') ?? '';
-  const fwdIp = req.headers.get('x-wp-client-ip') ?? '';
-  if (FORWARD_SECRET && fwdIp && safeEqual(fwdSecret, FORWARD_SECRET)) return `web:${fwdIp}`;
-  if (CLIENT_IP_HEADER) {
-    const v = req.headers.get(CLIENT_IP_HEADER) ?? '';
-    return isIp(v) ? v : 'no-client-ip';
-  }
-  const xff = (req.headers.get('x-forwarded-for') ?? '').split(',').map((s) => s.trim()).filter(Boolean);
-  return xff.at(-1) ?? 'unknown';
-}
-
-const json = (status: number, body: unknown) =>
-  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
 Deno.serve(async (req) => {
   if (req.method !== 'POST') return json(405, { code: 'method_not_allowed' });
@@ -101,10 +60,12 @@ Deno.serve(async (req) => {
   }
 
   const userId = prof.data.id;
+  // A-45 / D-33: hashes this call verified or wrote; the post-mint re-check accepts only these.
+  let accepted: string[] = [];
   // D-26: at most one bcrypt at a time per user per worker. A queued attempt re-reads the hash and lock once it
   // holds the flight, so a burst for a locked user returns 423 without bcrypt.
   const denied = await singleFlight(userId, async (): Promise<Response | null> => {
-    const cur = await admin.from('auth_pins').select('pin_hash, locked_until').eq('user_id', userId).maybeSingle();
+    const cur = await admin.from('auth_pins').select('pin_hash, locked_until, must_change_pin').eq('user_id', userId).maybeSingle();
     if (cur.error || !cur.data) return json(500, { code: 'error' });
     const until = cur.data.locked_until ? Date.parse(cur.data.locked_until) : null;
     if (until && until > Date.now()) {
@@ -116,10 +77,16 @@ Deno.serve(async (req) => {
     const { result, retry_after_min } = attempt.data as { result: string; retry_after_min: number | null };
     if (result === 'locked') return json(423, { code: 'locked', retryAfterMin: retry_after_min ?? 15 });
     if (result !== 'ok') return json(401, { code: 'invalid' });
+    // D-21 / AC-13: a temporary PIN never gets a session. pin_attempt above already reset the counters; no rehash,
+    // because pin-change writes the fresh hash.
+    if (cur.data.must_change_pin) return json(403, { code: 'pin_change_required' });
+    accepted = [cur.data.pin_hash];
     // D-26: move older hashes to the current cost after a successful login. A failure is logged, not fatal.
     if (bcrypt.getRounds(cur.data.pin_hash) !== BCRYPT_COST) {
+      const fresh = bcrypt.hashSync(pin, BCRYPT_COST);
+      accepted.push(fresh); // before the CAS, so our own rehash never refuses our own login
       const rehash = await admin.from('auth_pins')
-        .update({ pin_hash: bcrypt.hashSync(pin, BCRYPT_COST) })
+        .update({ pin_hash: fresh })
         .eq('user_id', userId)
         .eq('pin_hash', cur.data.pin_hash); // compare-and-swap: 0 rows if the PIN changed meanwhile
       if (rehash.error) console.error('pin-login: rehash failed', rehash.error.code);
@@ -128,15 +95,17 @@ Deno.serve(async (req) => {
   });
   if (denied) return denied;
 
-  const user = await admin.auth.admin.getUserById(userId);
-  const email = user.data.user?.email;
-  if (user.error || !email) return json(500, { code: 'error' });
-  const link = await admin.auth.admin.generateLink({ type: 'magiclink', email });
-  if (link.error) return json(500, { code: 'error' });
-
-  const anon = createClient(url, anonKey, { auth: { persistSession: false, autoRefreshToken: false } });
-  const verified = await anon.auth.verifyOtp({ token_hash: link.data.properties.hashed_token, type: 'email' });
-  if (verified.error || !verified.data.session) return json(500, { code: 'error' });
-  const s = verified.data.session;
-  return json(200, { access_token: s.access_token, refresh_token: s.refresh_token, expires_at: s.expires_at });
+  const session = await mintSession(admin, url, anonKey, userId);
+  if (!session) return json(500, { code: 'error' });
+  // A-45 / D-33: the session leaves only if no reset replaced the verified hash meanwhile (row-locked re-read).
+  const check = await confirmMinted(admin, userId, accepted);
+  if (check !== 'ok') {
+    await revokeMinted(admin, session, 'pin-login', userId);
+    if (check === 'error') {
+      console.error('pin-login: pin re-check failed', userId);
+      return json(500, { code: 'error' });
+    }
+    return json(401, { code: 'invalid' });
+  }
+  return json(200, session);
 });

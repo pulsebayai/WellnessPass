@@ -21,8 +21,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: supabase/setup-cli@v1
         with: { version: 3.4.0 }
-      - name: Start local Supabase (retries once if runner ports collide)
-        run: supabase start -x studio,imgproxy,vector,logflare,supavisor,postgres-meta,storage-api,realtime || { supabase stop --no-backup || true; sleep 10; supabase start -x studio,imgproxy,vector,logflare,supavisor,postgres-meta,storage-api,realtime; }
+      # #24: keep ephemeral (outbound) ports below the stack ports 54320-54329, so no socket opened while images
+      # are pulled can hold e.g. 54324 (mail) when its container binds.
+      - name: Start local Supabase (ephemeral ports below 54000, #24; retries once if runner ports collide)
+        run: sudo sysctl -qw net.ipv4.ip_local_port_range="32768 54000" && supabase start -x studio,imgproxy,vector,logflare,supavisor,postgres-meta,storage-api,realtime || { supabase stop --no-backup || true; sleep 10; supabase start -x studio,imgproxy,vector,logflare,supavisor,postgres-meta,storage-api,realtime; }
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: pnpm }
