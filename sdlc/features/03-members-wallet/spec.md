@@ -730,6 +730,7 @@ New: pg `0016_memberships`, `0017_ledger`, `0018_history_guards`, `0019_member_f
 | 8 | `functions/test-utils/personas.ts`, `e2e/global-teardown.ts`, `e2e/test-utils/admin-db.ts` | before any user delete, check `center_memberships`: a hit = failure "D-38 rule break", no delete, no retry (delete errors still fail, as now); add pool helpers (`+91 90000 6xxxx–9xxxx`, random, `profiles` pre-check ≤ 5 retries, "E2E Tmp Member <runId> <n>", never in the delete list or users ledger); 5xxxx create/delete and `trackUserByPhone` unchanged | stricter |
 | 9 | `packages/domain/src/errorCopy.test.ts` | `API_CODES` + `APPLICABLE` gain the 9 codes (exact equality with `ERROR_CODES` kept) | stricter |
 | 10 | `scripts/tests/domain-sync.test.sh` l.5 | `phone.ts pin.ts slug.ts` + `credits.ts members.ts` | stricter |
+| 11 | `apps/web/lib/error-copy.test.ts` (UX-AC-25) | adds a `SECTION_11` table: §11 rows for the 9 new codes (10 rows; `invalid_quantity` ×2); the every-code check and exact-copy cases cover §10 + §11 | stricter (owner 3 Dec, during A2) |
 No edit but wider: 0011/0015 `nonempty_reads` and 0001/0002/0004/0013 generic checks now include 03 relations. 0010 `not_found` targets hold no membership [Likely; proven when M2 lands]. 0007 l.119–122 keeps `audit_reason_required` by name. **Nothing weaker.**
 
 ### 4. Fixtures and pools (docs/test-data.md)
