@@ -6,9 +6,10 @@
 // Runs on the local stack (ci.yml functions) and, once wired (step 31), hosted dev nightly after console-admin.
 // The per-IP 429 case is local only and last before cleanup (it fills the runner's pin-change bucket, then
 // deletes that bucket row again).
-// Budget (plan T-2): 5 pin-login calls (bucket pin-login:<runner IP>) and 24 pin-change calls (+2 in the local 429
+// Budget (plan T-2): 5 pin-login calls (bucket pin-login:<runner IP>) and 26 pin-change calls (+2 in the local 429
 // case, bucket pin-change:<runner IP>), every one through the pacer (test-utils/ip-budget.ts); an unexpected 429
-// fails naming the bucket and is never retried.
+// fails naming the bucket and is never retried. Step 33b (A-45 / A-46, section 8b) adds 2 of those pin-change calls
+// plus 3 test sessions (session.ts verifyOtp, hosted Auth limit 30 per 5 min per IP) and 2 refresh grants.
 // Data: throwaway users from test-utils/personas.ts (+91 90000 5xxxx, "E2E Tmp <runId> <n>", synthetic `.invalid`
 // auth email so sessions can be minted), deleted by the cleanup test. No fixture user is touched. PINs below are
 // test-only values.
@@ -18,7 +19,7 @@ import bcrypt from 'npm:bcryptjs@3.0.3';
 import { BCRYPT_COST } from '../../functions/_shared/pin.ts';
 import { IpBudget, type OpenWindow } from './test-utils/ip-budget.ts';
 import { type Persona, Personas } from './test-utils/personas.ts';
-import { userClient } from './test-utils/session.ts';
+import { sessionFor, userClient } from './test-utils/session.ts';
 
 const URL_ = Deno.env.get('SUPABASE_URL') ?? '';
 const ANON = Deno.env.get('SUPABASE_ANON_KEY') ?? '';
@@ -30,7 +31,7 @@ const NEW_PIN = '736152'; // valid new PIN (isValidPin)
 const NEW_PIN_B = '615843'; // second valid new PIN (concurrency case)
 const WRONG = '907316';
 const PLANNED_LOGIN = 5;
-const PLANNED_CHANGE = 26;
+const PLANNED_CHANGE = 28;
 
 const personas = new Personas();
 const admin = personas.admin;
@@ -416,6 +417,76 @@ Deno.test('AC-14: two concurrent changes → one 200, the other 409 not_required
 
   const signIn = await login(u.phone, winner.pin);
   assertEquals(signIn.status, 200, `winner's new PIN on pin-login: ${got(signIn, 200)}`);
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// 8b. A-45 / A-46 (02 step 33b): sessions and access tokens after a reset and a completed change.
+// Local + hosted. Budget: 3 sessionFor (verifyOtp), 2 pin-change calls, 2 refresh grants, 1 admin signOut.
+
+async function sha256Hex(s: string): Promise<string> {
+  const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** Refresh-token grant (Auth API); returns status + body text. */
+async function refreshGrant(refreshToken: string): Promise<{ status: number; text: string }> {
+  const res = await fetch(`${URL_}/auth/v1/token?grant_type=refresh_token`, {
+    method: 'POST',
+    headers: { apikey: ANON, 'content-type': 'application/json' },
+    body: JSON.stringify({ refresh_token: refreshToken }),
+  });
+  return { status: res.status, text: await res.text() };
+}
+
+Deno.test('A-45: a successful change deletes sessions minted while pending; the returned session works', async () => {
+  const u = await pendingUser();
+  const r0 = await sessionFor(u.id, admin); // a session minted while the change is pending
+  const r = await change(u.phone, TEMP, NEW_PIN);
+  assertEquals(r.status, 200, got(r, 200));
+  const old = await refreshGrant(r0.refreshToken);
+  assert(old.status >= 400 && old.status < 500,
+    `refresh token minted while pending must be refused with 4xx after the change (got ${old.status}: ${old.text.slice(0, 200)})`);
+  assert(!old.text.includes('access_token'), 'no new session from the pending-time refresh token');
+  const fresh = await refreshGrant(String(r.body?.refresh_token ?? ''));
+  assertEquals(fresh.status, 200, `the refresh token returned by pin-change works (got ${fresh.status}: ${fresh.text.slice(0, 200)})`);
+});
+
+Deno.test('A-46: an access token issued before a reset reads nothing after the change completes', async () => {
+  const center = await personas.center();
+  const ca = await personas.user({ role: 'center_admin', centerId: center.id });
+  const st = await personas.user({ role: 'staff', centerId: center.id });
+  const t0 = await sessionFor(st.id, admin);
+  const pre = await userClient(t0).from('profiles').select('id').eq('id', st.id);
+  assertEquals([pre.error, pre.data], [null, [{ id: st.id }]], 'precondition: T0 reads its own profile');
+
+  const key = crypto.randomUUID();
+  const reset = await admin.rpc('admin_reset_pin', {
+    p_actor: ca.id, p_request_id: key, p_request_hash: await sha256Hex(`e2e-a46-${key}`), p_center_id: center.id,
+    p_user_id: st.id, p_temp_pin_hash: bcrypt.hashSync(TEMP, BCRYPT_COST), p_reason: 'E2E forgot PIN',
+  });
+  assertEquals([reset.error, reset.data], [null, { ok: true, userId: st.id }], 'CA resets the staff PIN');
+  const r = await change(st.phone, TEMP, NEW_PIN);
+  assertEquals(r.status, 200, got(r, 200));
+
+  const old = userClient(t0);
+  const prof = await old.from('profiles').select('id');
+  assertEquals([prof.error, prof.data], [null, []], 'T0 (issued before the reset): no profile row after the change');
+  const my = await old.from('my_role_assignments').select('id');
+  assertEquals([my.error, my.data], [null, []], 'T0: no my_role_assignments row after the change');
+  const own = await userClient({ userId: st.id, accessToken: String(r.body?.access_token ?? ''), refreshToken: '' })
+    .from('profiles').select('id').eq('id', st.id);
+  assertEquals([own.error, own.data], [null, [{ id: st.id }]], 'the token returned by pin-change reads its own profile');
+});
+
+Deno.test('A-46: signing out a session kills its access token at once', async () => {
+  const u = await personas.user();
+  const t = await sessionFor(u.id, admin);
+  const pre = await userClient(t).from('profiles').select('id').eq('id', u.id);
+  assertEquals([pre.error, pre.data], [null, [{ id: u.id }]], 'precondition: T reads its own profile');
+  const out = await admin.auth.admin.signOut(t.accessToken, 'local');
+  assertEquals(out.error, null, `admin signOut(T, local): ${out.error?.message}`);
+  const after = await userClient(t).from('profiles').select('id').eq('id', u.id);
+  assertEquals([after.error, after.data], [null, []], 'T reads nothing right after its session was signed out');
 });
 
 // ---------------------------------------------------------------------------------------------------------------

@@ -12,8 +12,14 @@
 --
 -- Contract for test files:
 --   pg_temp.fx(label) → uuid of a fixture (persona, center 'A'/'B'/'C', assignment 'ra:<persona>@<center>' or 'ra:PA')
---   pg_temp.as(persona) → sets role (anon / authenticated) and request.jwt.claims (sub = persona id);
---       stays in effect until `reset role` or the next pg_temp.as()
+--   pg_temp.as(persona) → sets role (anon / authenticated) and request.jwt.claims (sub = persona id, session_id =
+--       the persona's session); stays in effect until `reset role` or the next pg_temp.as()
+--       Session (02 A-46 / D-34, test change #10: RLS honours a token only while its auth.sessions row exists): the
+--       first as(X) in a file gives X one session and every later as(X) reuses it (the same JWT). That session is
+--       the user's existing auth.sessions row with the lowest id if the file inserted one before (so a file that
+--       counts a user's sessions keeps its count), else a new row with id md5('e2e-prelude-session-' || X)::uuid.
+--       It is never re-created: after a reset deleted it, as(X) is "a token issued before the reset".
+--   pg_temp.as_new(persona) → a fresh auth.sessions row for the persona (a new sign-in), which later as() calls reuse
 --   pg_temp.check_rows(sql, expected labels[], description) → TAP line; runs sql (one uuid column) as the current
 --       role, maps fixture ids to labels (non-fixture ids are ignored) and compares sets; 42501 = not ok
 --   pg_temp.check_denied(sql, description) → TAP line; ok only on 42501. Any other error is not ok, except
@@ -101,17 +107,43 @@ begin
   return v;
 end $$;
 
+-- persona → the session its claims carry (A-46, test change #10); read and written only as the session user
+create temp table iso_sessions (persona text primary key, session_id uuid not null);
+
 create function pg_temp."as"(p_persona text) returns void language plpgsql as $$
+declare v_sid uuid;
 begin
   perform set_config('role', 'none', true);  -- back to the session user, then switch
   if p_persona = 'anon' then
     perform set_config('request.jwt.claims', '{"role":"anon"}', true);
     perform set_config('role', 'anon', true);
   else
+    select s.session_id into v_sid from pg_temp.iso_sessions s where s.persona = p_persona;
+    if v_sid is null then  -- first use in this file: adopt the user's existing session, else sign in once
+      select a.id into v_sid from auth.sessions a where a.user_id = pg_temp.fx(p_persona) order by a.id limit 1;
+      if v_sid is null then
+        v_sid := md5('e2e-prelude-session-' || p_persona)::uuid;
+        insert into auth.sessions (id, user_id) values (v_sid, pg_temp.fx(p_persona));
+      end if;
+      insert into pg_temp.iso_sessions (persona, session_id) values (p_persona, v_sid);
+    end if;
     perform set_config('request.jwt.claims',
-      json_build_object('sub', pg_temp.fx(p_persona), 'role', 'authenticated')::text, true);
+      json_build_object('sub', pg_temp.fx(p_persona), 'role', 'authenticated', 'session_id', v_sid)::text, true);
     perform set_config('role', 'authenticated', true);
   end if;
+end $$;
+
+-- a new sign-in: fresh auth.sessions row + claims; later pg_temp.as(persona) calls reuse this session
+create function pg_temp.as_new(p_persona text) returns void language plpgsql as $$
+declare v_sid uuid := gen_random_uuid();
+begin
+  perform set_config('role', 'none', true);
+  insert into auth.sessions (id, user_id) values (v_sid, pg_temp.fx(p_persona));
+  insert into pg_temp.iso_sessions (persona, session_id) values (p_persona, v_sid)
+    on conflict (persona) do update set session_id = excluded.session_id;
+  perform set_config('request.jwt.claims',
+    json_build_object('sub', pg_temp.fx(p_persona), 'role', 'authenticated', 'session_id', v_sid)::text, true);
+  perform set_config('role', 'authenticated', true);
 end $$;
 
 create function pg_temp.check_rows(p_sql text, p_expected text[], p_desc text) returns text language plpgsql as $$

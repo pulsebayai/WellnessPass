@@ -25,9 +25,10 @@ select throws_ok(
   $$ insert into public.profiles (id, display_name, phone_e164) values ('00000000-0000-4000-8000-000000000002', 'x', '+915000000000') $$,
   '23514', null, 'phone check constraint rejects non-mobile number');
 
--- authenticated as user 1
+-- authenticated as user 1 (a live session, as every GoTrue access token has: 02 A-46 / D-34, test change #10)
+insert into auth.sessions (id, user_id) values ('00000000-0000-4000-8000-00000000d001', '00000000-0000-4000-8000-000000000001');
 set local role authenticated;
-select set_config('request.jwt.claims', '{"sub":"00000000-0000-4000-8000-000000000001","role":"authenticated"}', true);
+select set_config('request.jwt.claims', '{"sub":"00000000-0000-4000-8000-000000000001","role":"authenticated","session_id":"00000000-0000-4000-8000-00000000d001"}', true);
 select results_eq($$ select display_name from public.profiles $$, $$ values ('E2E Member'::text) $$, 'user sees only own profile');
 select throws_ok($$ select * from public.auth_pins $$, '42501', null, 'authenticated cannot read auth_pins');
 select throws_ok($$ select * from public.auth_rate_limits $$, '42501', null, 'authenticated cannot read auth_rate_limits');
