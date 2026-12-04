@@ -359,9 +359,14 @@ test.describe('Add member: platform admin …0004 at a throwaway center (storage
       await expect(d).not.toContainText(typedPin);
       expect((await d.textContent()) ?? '', 'no spaced PIN in the panel').not.toMatch(SPACED_PIN);
       await expect(d).not.toContainText('can now sign in');
-      // nothing of the other center or the account's other names anywhere on the page
-      for (const text of [elsewhere.name, existing.name, `${member.name} there`]) {
+      // the account's other names: nowhere on the page
+      for (const text of [existing.name, `${member.name} there`]) {
         await expect(page.locator('body'), `"${text}" not shown`).not.toContainText(text);
+      }
+      // the other center's name: not in the dialog or the page content (owner change #13: the 02 shell's
+      // active-center picker lists every active center for a platform admin, so it is excluded)
+      for (const region of [d, main(page)]) {
+        await expect(region, `"${elsewhere.name}" not shown`).not.toContainText(elsewhere.name);
       }
       await d.getByRole('button', { name: 'Done' }).click();
       await expect(d).toHaveCount(0);
