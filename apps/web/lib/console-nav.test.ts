@@ -41,3 +41,21 @@ describe('console nav (characterization, 02 behaviour)', () => {
     expect(byLabel(nav, 'Staff')).toEqual({ kind: 'disabled', label: 'Staff', hint: 'Create a center first' });
   });
 });
+
+// 03 A11 (UX-AC-1, spec UX §1): Members becomes a center-bound link for both console roles. Red at the test commit:
+// Members is still kind `soon` (→ disabled, hint "soon").
+describe('console nav: Members (03 A11, UX-AC-1)', () => {
+  it('UX-AC-1 CA with center → Members link', () => {
+    expect(byLabel(navFor('center_admin', true), 'Members')).toEqual({ kind: 'link', label: 'Members', href: '/console/members' });
+  });
+
+  it('PA with center → Members link', () => {
+    expect(byLabel(navFor('platform_admin', true), 'Members')).toEqual({ kind: 'link', label: 'Members', href: '/console/members' });
+  });
+
+  it('no center → Members disabled "Create a center first"', () => {
+    for (const role of ['center_admin', 'platform_admin'] as const) {
+      expect(byLabel(navFor(role, false), 'Members'), role).toEqual({ kind: 'disabled', label: 'Members', hint: 'Create a center first' });
+    }
+  });
+});

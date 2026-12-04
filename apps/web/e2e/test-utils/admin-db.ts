@@ -3,7 +3,7 @@
 // Safety: refuses to run unless SUPABASE_URL is the local stack or hosted dev (ywubiirafqprhipoihak).
 // Staging/prod never get a service key, so tests that need this helper skip there (`hasServiceKey()`).
 // Test data hygiene (docs/test-data.md): random +91 90000 5xxxx numbers, "E2E Tmp <n>" names, deleted afterwards.
-import { BCRYPT_COST } from '@wp/domain';
+import { BCRYPT_COST, PRIVACY_NOTICE_VERSION } from '@wp/domain';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -101,16 +101,33 @@ export function readLedger(kind: 'users' | 'centers', id = runId()): string[] {
   return [...new Set(fs.readFileSync(file, 'utf8').split('\n').map((l) => l.trim()).filter(Boolean))];
 }
 
-/** Deletes every user this process created (profiles and pins cascade). Safe to call more than once. */
+/**
+ * Deletes every user this process created (profiles and pins cascade). Safe to call more than once.
+ * 03 change #8 (D-38): before each delete, center_memberships is checked; a user holding a membership is never
+ * deleted and is reported as "D-38 rule break" (one check, no retry). A failed check also leaves the user in place.
+ */
 export async function deleteThrowawayUsers(): Promise<void> {
   if (!created.length) return;
   const admin = adminDb();
   const failures: string[] = [];
   for (const id of created.splice(0)) {
+    const problem = await membershipProblem(id);
+    if (problem) {
+      failures.push(problem);
+      continue;
+    }
     const { error } = await admin.auth.admin.deleteUser(id);
     if (error) failures.push(`${id}: ${error.message}`);
   }
   if (failures.length) throw new Error(`admin-db: could not delete throwaway users: ${failures.join('; ')}`);
+}
+
+/** 03 change #8 (D-38): null when the user holds no membership; otherwise the reason the user must not be deleted. */
+export async function membershipProblem(userId: string): Promise<string | null> {
+  const m = await adminDb().from('center_memberships').select('id', { count: 'exact', head: true }).eq('user_id', userId);
+  if (m.error) return `membership check for user ${userId}: ${m.error.message}; not deleted`;
+  if ((m.count ?? 0) > 0) return `D-38 rule break: user ${userId} holds a membership; not deleted`;
+  return null;
 }
 
 /** Busiest open pin-login window (any `pin-login:*` key) from auth_rate_limits; local + dev only. */
@@ -371,3 +388,125 @@ export const pinChangeBudget = new IpBudget({
   bucket: 'pin-change:* (runner IP, via web server)',
   readWindow: hasServiceKey() ? readPinChangeWindow : undefined,
 });
+
+// ---------- 03 change #8 (web half): member pool, never deleted (D-38) ----------
+// Every test user that gets a membership comes from +91 90000 6xxxx–9xxxx (docs/test-data.md). Pool users are never
+// added to the delete list or the users ledger, so neither deleteThrowawayUsers() nor global-teardown touches them.
+// Memberships go to throwaway centers e2e-tmp-<runId>-<n>, never to fixture centers.
+
+/** First and last number of the member pool (40,000 numbers). */
+export const POOL_FIRST = '+919000060000';
+export const POOL_LAST = '+919000099999';
+export const POOL_PHONE = /^\+9190000[6-9]\d{4}$/;
+
+/** A random member-pool phone that no profile holds yet (service-role pre-check, ≤ 5 draws). Not reserved. */
+export async function freshPoolPhone(avoid: readonly string[] = []): Promise<string> {
+  for (let i = 0; i < 5; i++) {
+    const phone = `+9190000${60000 + Math.floor(Math.random() * 40000)}`;
+    if (avoid.includes(phone)) continue;
+    const p = await adminDb().from('profiles').select('id', { count: 'exact', head: true }).eq('phone_e164', phone);
+    if (p.error) throw new Error(`admin-db: pool pre-check failed: ${p.error.message}`);
+    if ((p.count ?? 0) === 0) return phone;
+  }
+  throw new Error('admin-db: no free +91 90000 6xxxx–9xxxx pool number after 5 draws');
+}
+
+let poolSeq = 0;
+
+/**
+ * Pool account ("E2E Tmp Member <runId> <n>", fixture PIN, optional center role). Never deleted (D-38): not in the
+ * delete list, not in the users ledger. Same account shape as createThrowawayUser().
+ */
+export async function createPoolMember(o: { role?: 'staff' | 'center_admin'; centerId?: string } = {}): Promise<ThrowawayUser> {
+  const admin = adminDb();
+  poolSeq += 1;
+  const name = `E2E Tmp Member ${runId()} ${Math.floor(Math.random() * 9000) + 1000}${poolSeq}`;
+  let made: { id: string; phoneE164: string } | null = null;
+  let lastError = '';
+  for (let i = 0; i < 5 && !made; i++) {
+    const phoneE164 = await freshPoolPhone();
+    const res = await admin.auth.admin.createUser({ phone: phoneE164, phone_confirm: true });
+    if (res.error || !res.data.user) lastError = res.error?.message ?? 'no user';
+    else made = { id: res.data.user.id, phoneE164 };
+  }
+  if (!made) throw new Error(`admin-db: could not create a pool member: ${lastError}`);
+  const { id, phoneE164 } = made;
+  const upd = await admin.auth.admin.updateUserById(id, { email: `u-${id}@users.wellnesspass.invalid`, email_confirm: true });
+  if (upd.error) throw new Error(`admin-db: set synthetic email failed: ${upd.error.message}`);
+  const p1 = await admin.from('profiles').insert({ id, display_name: name, phone_e164: phoneE164 });
+  if (p1.error) throw new Error(`admin-db: insert profile failed: ${p1.error.message}`);
+  const p2 = await admin.from('auth_pins').insert({ user_id: id, pin_hash: bcrypt.hashSync(FIXTURE_PIN, BCRYPT_COST) });
+  if (p2.error) throw new Error(`admin-db: insert auth_pins failed: ${p2.error.message}`);
+  if (o.role) {
+    if (!o.centerId) throw new Error('admin-db: a pool member role needs centerId');
+    await assignRole(id, o.role, o.centerId);
+  }
+  return { id, phoneE164, local: phoneE164.slice(3), name };
+}
+
+/**
+ * Attaches a pool account as a member at a throwaway center through the real SQL function
+ * (admin_create_or_attach_member, consent true, PRIVACY_NOTICE_VERSION), acting as `actorId` (an admin there).
+ * Refuses non-pool phones and fixture centers. Returns the membership id.
+ */
+export async function attachPoolMember(o: { user: ThrowawayUser; center: ThrowawayCenter; actorId: string; displayName?: string }): Promise<string> {
+  if (!POOL_PHONE.test(o.user.phoneE164)) throw new Error('admin-db: attachPoolMember accepts +91 90000 6xxxx–9xxxx only');
+  if (!o.center.slug.startsWith('e2e-tmp-')) throw new Error('admin-db: attachPoolMember writes only at throwaway centers');
+  const displayName = o.displayName ?? o.user.name;
+  const requestId = randomUUID();
+  const hash = createHash('sha256')
+    .update(JSON.stringify({ action: 'member.create_or_attach', centerId: o.center.id, consent: true, displayName, phone: o.user.phoneE164, requestId }))
+    .digest('hex');
+  const { data, error } = await adminDb().rpc('admin_create_or_attach_member', {
+    p_actor: o.actorId,
+    p_request_id: requestId,
+    p_request_hash: hash,
+    p_center_id: o.center.id,
+    p_phone_e164: o.user.phoneE164,
+    p_display_name: displayName,
+    p_consent: true,
+    p_notice_version: PRIVACY_NOTICE_VERSION,
+    p_new_user_id: null,
+    p_temp_pin_hash: null,
+  });
+  if (error) throw new Error(`admin-db: admin_create_or_attach_member failed: ${error.message}`);
+  const res = data as { ok?: boolean; code?: string; membershipId?: string } | null;
+  if (!res?.ok || !res.membershipId) throw new Error(`admin-db: admin_create_or_attach_member returned ${res?.code ?? 'no body'}`);
+  return res.membershipId;
+}
+
+/** Memberships of one user (service role): id, center, display name and the consent record (D-42). */
+export async function membershipsOf(userId: string): Promise<
+  { id: string; center_id: string; display_name: string; consent_confirmed_at: string; consent_confirmed_by: string; consent_notice_version: string }[]
+> {
+  const { data, error } = await adminDb()
+    .from('center_memberships')
+    .select('id, center_id, display_name, consent_confirmed_at, consent_confirmed_by, consent_notice_version')
+    .eq('user_id', userId);
+  if (error) throw new Error(`admin-db: read center_memberships failed: ${error.message}`);
+  return (data ?? []).map((r) => ({
+    id: String(r.id),
+    center_id: String(r.center_id),
+    display_name: String(r.display_name),
+    consent_confirmed_at: String(r.consent_confirmed_at),
+    consent_confirmed_by: String(r.consent_confirmed_by),
+    consent_notice_version: String(r.consent_notice_version),
+  }));
+}
+
+/** Profile id holding this E.164 phone, or null (service role). */
+export async function profileIdByPhone(phoneE164: string): Promise<string | null> {
+  const { data, error } = await adminDb().from('profiles').select('id').eq('phone_e164', phoneE164).maybeSingle();
+  if (error) throw new Error(`admin-db: read profile by phone failed: ${error.message}`);
+  return data ? String(data.id) : null;
+}
+
+/** Row counts that a refused add must leave unchanged (service role). */
+export async function memberWriteCounts(): Promise<{ memberships: number; ledger: number; audit: number }> {
+  const count = async (table: string) => {
+    const r = await adminDb().from(table).select('*', { count: 'exact', head: true });
+    if (r.error) throw new Error(`admin-db: count ${table} failed: ${r.error.message}`);
+    return r.count ?? 0;
+  };
+  return { memberships: await count('center_memberships'), ledger: await count('credit_ledger'), audit: await count('audit_events') };
+}

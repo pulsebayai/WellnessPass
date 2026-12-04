@@ -450,3 +450,41 @@ test.describe('stale-center naming: center admin …0003 with a staff role elsew
     }
   });
 });
+
+// ======================= 03 A11: Members nav entry (UX-AC-1; spec UX §1) =======================
+// Red at the test commit: Members is still a "soon" entry (no link). Fixture CA …0003 via storageState (0 pin-login
+// calls); the 0-centers case deactivates every center and restores exactly those (local stack only, as UX-AC-5).
+test.describe('03 Members nav: center admin …0003 (storageState)', () => {
+  test.use({ storageState: storageFor('ca') });
+
+  test('UX-AC-1 CA sees Members link', async ({ page }) => {
+    await page.goto('/console');
+    const link = nav(page).getByRole('link', { name: 'Members', exact: true });
+    await expect(link).toBeVisible();
+    await expect(link).toHaveAttribute('href', '/console/members');
+    await expect(nav(page).locator('[aria-disabled="true"]').filter({ hasText: 'Members' })).toHaveCount(0);
+    await link.click();
+    await expect(page).toHaveURL(/\/console\/members$/);
+    await expect(page.getByRole('heading', { level: 1, name: 'Members', exact: true })).toBeVisible();
+  });
+});
+
+test.describe('03 Members nav: platform admin …0004 (storageState)', () => {
+  test.use({ storageState: storageFor('pa') });
+
+  test('PA with 0 centers: Members disabled', async ({ page }) => {
+    test.skip(!LOCAL, 'local stack only: deactivates every active center (spec Test strategy §6)');
+    test.skip(!hasServiceKey(), NEEDS_KEY);
+    const restore = await activeCenterIds();
+    try {
+      await setCentersActive(restore, false);
+      await page.goto('/console');
+      await expect(page.getByRole('heading', { level: 1, name: 'Centers', exact: true })).toBeVisible();
+      await expect(nav(page).getByRole('link', { name: /Members/ })).toHaveCount(0);
+      await expect(nav(page).locator('[aria-disabled="true"]').filter({ hasText: 'Members' })).toContainText('Create a center first');
+      await expect(nav(page).locator('[aria-disabled="true"]').filter({ hasText: 'Members' })).not.toContainText('soon');
+    } finally {
+      await setCentersActive(restore, true);
+    }
+  });
+});
