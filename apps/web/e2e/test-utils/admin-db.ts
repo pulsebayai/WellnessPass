@@ -618,3 +618,63 @@ export async function setPoolMembershipStatus(o: { membershipId: string; status:
     p_reason: o.reason,
   });
 }
+
+// ---------- 03 A15: bulk set-up for paging and focus cases (pool accounts at throwaway centers only) ----------
+
+/**
+ * `n` member-pool accounts (+91 90000 6xxxx–9xxxx) for a roster of more than one page at a fresh throwaway center.
+ * Existing pool accounts are reused first (oldest profiles first), so the never-deleted pool (D-38) does not grow by
+ * 51 accounts per hosted run; only the shortfall is created with createPoolMember(). `avoid` = account ids to skip
+ * (e.g. the viewer). Read-only on existing accounts: attaching them is the caller's job.
+ */
+export async function poolAccounts(n: number, avoid: readonly string[] = []): Promise<ThrowawayUser[]> {
+  const { data, error } = await adminDb()
+    .from('profiles')
+    .select('id, phone_e164, display_name')
+    .gte('phone_e164', POOL_FIRST)
+    .lte('phone_e164', POOL_LAST)
+    .order('phone_e164')
+    .limit(n + avoid.length);
+  if (error) throw new Error(`admin-db: read pool profiles failed: ${error.message}`);
+  const out: ThrowawayUser[] = [];
+  for (const r of data ?? []) {
+    const phoneE164 = String(r.phone_e164);
+    if (out.length >= n || avoid.includes(String(r.id)) || !POOL_PHONE.test(phoneE164)) continue;
+    out.push({ id: String(r.id), phoneE164, local: phoneE164.slice(3), name: String(r.display_name) });
+  }
+  while (out.length < n) out.push(await createPoolMember());
+  return out;
+}
+
+/**
+ * `count` grants of `credits` each on one pool membership through admin_record_grant (same guard as
+ * recordPoolGrant, checked once), order IDs `<orderPrefix>-<k>` (k = 1…count), `concurrency` calls at a time.
+ * Returns the number written. Every grant has its notes and audit row like a console write; nothing is deleted.
+ */
+export async function recordPoolGrants(o: {
+  membershipId: string;
+  count: number;
+  credits: number;
+  orderPrefix: string;
+  actorId: string;
+  concurrency?: number;
+}): Promise<number> {
+  await assertPoolMembership(o.membershipId);
+  const width = Math.max(1, o.concurrency ?? 8);
+  let next = 1;
+  let written = 0;
+  const worker = async () => {
+    while (next <= o.count) {
+      const k = next++;
+      const orderId = `${o.orderPrefix}-${k}`;
+      await walletCall('admin_record_grant', o.actorId, { membershipId: o.membershipId, credits: o.credits, orderId }, {
+        p_membership_id: o.membershipId,
+        p_credits: o.credits,
+        p_order_ref: orderId,
+      });
+      written += 1;
+    }
+  };
+  await Promise.all(Array.from({ length: width }, worker));
+  return written;
+}
