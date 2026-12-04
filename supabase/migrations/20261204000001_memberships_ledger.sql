@@ -280,3 +280,177 @@ revoke all on public.credit_ledger_notes from anon, authenticated, service_role;
 grant select on public.credit_ledger_notes to authenticated, service_role;
 revoke all on public.membership_status_changes from anon, authenticated, service_role;
 grant select on public.membership_status_changes to authenticated, service_role;
+
+-- ============================================================================================================
+-- Part 2 (step A4): RLS helpers, policies, views, view grants, audit constraint. Spec: Data model → M1 RLS,
+-- helpers, policies, views; M1 grants; M1 audit constraint.
+-- Helpers: STABLE, SECURITY DEFINER (owner postgres, not subject to the tables' RLS: no centers↔memberships
+-- policy recursion), search_path ''. D-24 extended: the two caller-scoped helpers are EXECUTE for authenticated
+-- (policies and security_invoker views run as the caller); reset_pin_decision takes an explicit actor id, so it is
+-- service_role only. Each revokes the default PUBLIC EXECUTE first.
+
+-- Centers of the caller's memberships, active centers only (D-40); empty for a dead session (D-34) or a pending
+-- PIN change (D-21).
+create function private.my_member_center_ids() returns setof uuid
+language sql stable security definer set search_path = '' as $$
+  select m.center_id
+    from public.center_memberships m
+    join public.centers c on c.id = m.center_id
+   where m.user_id = (select auth.uid())
+     and c.is_active
+     and (select private.session_live())
+     and not private.user_pin_pending((select auth.uid()))
+$$;
+revoke execute on function private.my_member_center_ids() from public, anon, authenticated;
+grant execute on function private.my_member_center_ids() to authenticated, service_role;
+
+-- O-2 / D-39 member PIN reset rule ('ok' | 'forbidden' | 'not_found'). The actor through the 02 gate helpers; the
+-- target's roles and memberships read from the tables directly (the user_* helpers ignore pending users).
+create function private.reset_pin_decision(p_actor uuid, p_user uuid, p_center uuid) returns text
+language plpgsql stable security definer set search_path = '' as $$
+declare
+  v_gate text;
+  v_role boolean;
+  v_member boolean;
+begin
+  v_gate := private.actor_gate(p_actor);
+  if v_gate is null or v_gate not in ('platform_admin', 'center_admin') then
+    return 'forbidden';
+  end if;
+  if v_gate = 'center_admin'
+     and not coalesce(p_center = any (array(select private.user_center_ids(p_actor, '{center_admin}'))), false) then
+    return 'forbidden';
+  end if;
+  if p_user = p_actor then
+    return 'forbidden';
+  end if;
+
+  v_role := exists (select 1 from public.role_assignments ra
+                     where ra.user_id = p_user and ra.center_id = p_center and ra.revoked_at is null
+                       and ra.role <> 'platform_admin');
+  v_member := exists (select 1 from public.center_memberships m
+                       where m.user_id = p_user and m.center_id = p_center);
+  if not v_role and not v_member then
+    return 'not_found';
+  end if;
+  if exists (select 1 from public.role_assignments ra
+              where ra.user_id = p_user and ra.revoked_at is null and ra.role = 'platform_admin') then
+    return 'forbidden';
+  end if;
+  if v_gate = 'center_admin' then
+    if v_role then
+      -- 02 rule: a center admin never resets a center admin.
+      if exists (select 1 from public.role_assignments ra
+                  where ra.user_id = p_user and ra.revoked_at is null and ra.role = 'center_admin') then
+        return 'forbidden';
+      end if;
+    else
+      -- member only (O-2): no active staff/center_admin role anywhere.
+      if exists (select 1 from public.role_assignments ra
+                  where ra.user_id = p_user and ra.revoked_at is null and ra.role in ('staff', 'center_admin')) then
+        return 'forbidden';
+      end if;
+    end if;
+  end if;
+  return 'ok';
+end;
+$$;
+revoke execute on function private.reset_pin_decision(uuid, uuid, uuid) from public, anon, authenticated;
+grant execute on function private.reset_pin_decision(uuid, uuid, uuid) to service_role;
+
+-- What admin_reset_pin would allow, for the caller (boolean only; reached by the console via member_reset_permission).
+create function private.can_reset_pin(p_user uuid, p_center uuid) returns boolean
+language sql stable security definer set search_path = '' as $$
+  select (select private.session_live())
+         and not private.user_pin_pending((select auth.uid()))
+         and coalesce(private.reset_pin_decision((select auth.uid()), p_user, p_center) = 'ok', false)
+$$;
+revoke execute on function private.can_reset_pin(uuid, uuid) from public, anon, authenticated;
+grant execute on function private.can_reset_pin(uuid, uuid) to authenticated, service_role;
+
+-- Policies: SELECT only, to authenticated; no write policies. Member own-row branch per D-34 (pending gate).
+create policy center_memberships_select on public.center_memberships
+  for select to authenticated
+  using ((user_id = (select auth.uid()) and not (select private.pin_change_pending())
+          and center_id in (select private.my_member_center_ids()))
+         or (select private.is_platform_admin())
+         or center_id in (select private.my_center_ids('{center_admin}')));
+
+create policy credit_ledger_select on public.credit_ledger
+  for select to authenticated
+  using ((user_id = (select auth.uid()) and not (select private.pin_change_pending())
+          and center_id in (select private.my_member_center_ids()))
+         or (select private.is_platform_admin())
+         or center_id in (select private.my_center_ids('{center_admin}')));
+
+create policy subscriptions_select on public.subscriptions
+  for select to authenticated
+  using ((select private.is_platform_admin()) or center_id in (select private.my_center_ids('{center_admin}')));
+
+create policy credit_ledger_notes_select on public.credit_ledger_notes
+  for select to authenticated
+  using ((select private.is_platform_admin()) or center_id in (select private.my_center_ids('{center_admin}')));
+
+create policy membership_status_changes_select on public.membership_status_changes
+  for select to authenticated
+  using ((select private.is_platform_admin()) or center_id in (select private.my_center_ids('{center_admin}')));
+
+-- 02 tables: members read the centers they belong to (helper, so no policy recursion); admins read the
+-- pending-PIN flag of members at their centers (AC-24). profiles policies unchanged (O-1).
+create policy centers_select_member on public.centers
+  for select to authenticated
+  using (id in (select private.my_member_center_ids()));
+
+create policy auth_pins_select_members on public.auth_pins
+  for select to authenticated
+  using (user_id in (select m.user_id from public.center_memberships m
+                      where (select private.is_platform_admin())
+                         or m.center_id in (select private.my_center_ids('{center_admin}'))));
+
+-- Views: security_invoker, so the base tables' RLS applies to the caller.
+create view public.member_roster with (security_invoker = true) as
+select m.id, m.center_id, m.user_id, m.display_name, m.phone_e164, m.status, m.status_changed_at, m.created_at,
+       m.consent_confirmed_at, m.consent_confirmed_by, m.consent_actor_role, m.consent_notice_version,
+       (select coalesce(sum(e.quantity), 0) from public.credit_ledger e where e.membership_id = m.id)::int as balance,
+       exists (select 1 from public.credit_ledger o
+                where o.membership_id = m.id and o.entry_type = 'opening_balance'
+                  and not exists (select 1 from public.credit_ledger v where v.voids_entry_id = o.id))
+         as has_live_opening_balance
+  from public.center_memberships m;
+
+create view public.my_memberships with (security_invoker = true) as
+select m.id as membership_id, m.center_id, c.name as center_name, c.slug as center_slug,
+       c.location as center_location, m.status,
+       (select coalesce(sum(e.quantity), 0) from public.credit_ledger e where e.membership_id = m.id)::int as balance
+  from public.center_memberships m
+  join public.centers c on c.id = m.center_id
+ where m.user_id = (select auth.uid());
+
+-- No reason, no actor (D-36): the console adds credit_ledger_notes by entry id.
+create view public.ledger_history with (security_invoker = true) as
+select e.id, e.membership_id, e.user_id, e.center_id, e.entry_type, e.quantity, e.order_ref, e.voids_entry_id,
+       v.id as voided_by_entry_id, v.created_at as voided_at, e.created_at
+  from public.credit_ledger e
+  left join public.credit_ledger v on v.voids_entry_id = e.id;
+
+-- One decision per row: query by id only (Risk 11).
+create view public.member_reset_permission with (security_invoker = true) as
+select m.id as membership_id, private.can_reset_pin(m.user_id, m.center_id) as can_reset_pin
+  from public.center_memberships m;
+
+-- View grants (D-14): revoke all, then SELECT only.
+revoke all on public.member_roster from anon, authenticated, service_role;
+grant select on public.member_roster to authenticated, service_role;
+revoke all on public.my_memberships from anon, authenticated, service_role;
+grant select on public.my_memberships to authenticated, service_role;
+revoke all on public.ledger_history from anon, authenticated, service_role;
+grant select on public.ledger_history to authenticated, service_role;
+revoke all on public.member_reset_permission from anon, authenticated, service_role;
+grant select on public.member_reset_permission to authenticated, service_role;
+
+-- audit_reason_required widened to the 03 actions that need a reason (existing rows satisfy it; no row updated).
+alter table public.audit_events
+  drop constraint audit_reason_required,
+  add constraint audit_reason_required check (
+    action not in ('center.deactivated','center.reactivated','role.removed','account.pin_reset',
+                   'member.paused','member.resumed','credit.opening_balance','credit.voided') or reason is not null);
