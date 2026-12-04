@@ -154,3 +154,106 @@ Deno.test('seed writes no audit rows', async () => {
     await revokeIfActive(extra);
   }
 });
+
+// ---- 03 A9, AC-29 (approved change #3): fixture wallets, READ-ONLY. ----
+// The seed alone writes them (real SQL functions, with audit rows); these cases only seed and read. No case writes to,
+// voids or deletes a fixture wallet entry. Drift → exit 4 is proven on the pure planFixtureWallet
+// (scripts/tests/fixture-wallets.test.ts), not end-to-end (proof limit 1).
+type LedgerRow = { id: string; membership_id: string; entry_type: string; quantity: number; voids_entry_id: string | null; order_ref: string | null };
+
+async function fixtureMembership(phone: string, slug: string): Promise<{ id: string; user_id: string; center_id: string }> {
+  const uid = await userId(phone);
+  const cid = await centerId(slug);
+  const { data, error } = await admin.from('center_memberships').select('id, user_id, center_id').eq('user_id', uid).eq('center_id', cid);
+  if (error) throw error;
+  assertEquals(data.length, 1, `expected membership for …${phone.slice(-4)} at ${slug}, got ${data.length}`);
+  return data[0] as { id: string; user_id: string; center_id: string };
+}
+
+async function ledgerOf(membershipId: string): Promise<LedgerRow[]> {
+  const { data, error } = await admin.from('credit_ledger')
+    .select('id, membership_id, entry_type, quantity, voids_entry_id, order_ref').eq('membership_id', membershipId).order('id');
+  if (error) throw error;
+  return data as LedgerRow[];
+}
+
+// live = neither a void row nor an entry that has been voided (AC-29 erratum)
+function liveOf(rows: LedgerRow[]): LedgerRow[] {
+  const voided = new Set(rows.map((r) => r.voids_entry_id).filter((v): v is string => v !== null));
+  return rows.filter((r) => r.voids_entry_id === null && !voided.has(r.id));
+}
+
+const sum = (rows: LedgerRow[]) => rows.reduce((s, r) => s + r.quantity, 0);
+
+async function fixtureWallets() {
+  return [
+    await fixtureMembership('+919000000001', 'e2e-center'),
+    await fixtureMembership('+919000000001', 'e2e-center-b'),
+    await fixtureMembership('+919000000002', 'e2e-center'),
+  ];
+}
+
+async function tableCount(table: string): Promise<number> {
+  const { count, error } = await admin.from(table).select('*', { count: 'exact', head: true });
+  if (error) throw error;
+  return count ?? -1;
+}
+
+Deno.test('AC-29 …0001 = 10 @ E2E Center (1 OB) + 5 @ E2E Center B (1 grant E2E-FIX-B-0001)', async () => {
+  await seed();
+  await seed();
+  const a = await fixtureMembership('+919000000001', 'e2e-center');
+  const liveA = liveOf(await ledgerOf(a.id));
+  assertEquals(liveA.map((r) => [r.entry_type, r.quantity, r.order_ref]), [['opening_balance', 10, null]], '…0001 @ e2e-center live entries');
+  const b = await fixtureMembership('+919000000001', 'e2e-center-b');
+  const liveB = liveOf(await ledgerOf(b.id));
+  assertEquals(liveB.map((r) => [r.entry_type, r.quantity, r.order_ref]), [['grant', 5, 'E2E-FIX-B-0001']], '…0001 @ e2e-center-b live entries');
+  const subs = await admin.from('subscriptions').select('order_ref, credits, voided_at').eq('membership_id', b.id).is('voided_at', null);
+  if (subs.error) throw subs.error;
+  assertEquals(subs.data.map((s) => [s.order_ref, s.credits]), [['E2E-FIX-B-0001', 5]], '…0001 @ e2e-center-b live subscription');
+});
+
+Deno.test('AC-29 …0002 = 3 @ E2E Center', async () => {
+  await seed();
+  const m = await fixtureMembership('+919000000002', 'e2e-center');
+  const live = liveOf(await ledgerOf(m.id));
+  assertEquals(live.map((r) => [r.entry_type, r.quantity, r.order_ref]), [['opening_balance', 3, null]], '…0002 @ e2e-center live entries');
+  const other = await admin.from('center_memberships').select('id').eq('user_id', m.user_id).neq('center_id', m.center_id);
+  if (other.error) throw other.error;
+  assertEquals(other.data.length, 0, '…0002 has a membership only at e2e-center');
+});
+
+Deno.test('AC-29 / AC-25 balances = SUM: 10 / 5 / 3', async () => {
+  await seed();
+  const [a, b, s] = await fixtureWallets();
+  assertEquals([sum(await ledgerOf(a.id)), sum(await ledgerOf(b.id)), sum(await ledgerOf(s.id))], [10, 5, 3]);
+});
+
+Deno.test('AC-29 1 audit row per fixture ledger row', async () => {
+  await seed();
+  for (const m of await fixtureWallets()) {
+    const rows = await ledgerOf(m.id);
+    assert(rows.length > 0, `no ledger rows for fixture membership ${m.id}`);
+    for (const r of rows) {
+      const { count, error } = await admin.from('audit_events').select('id', { count: 'exact', head: true }).eq('object_id', r.id);
+      if (error) throw error;
+      assertEquals(count, 1, `audit rows for ledger entry ${r.id}`);
+    }
+  }
+});
+
+Deno.test('AC-29 re-seed adds 0 ledger, 0 audit rows; ids stable', async () => {
+  await seed();
+  const before = await fixtureWallets();
+  const entriesBefore = await Promise.all(before.map((m) => ledgerOf(m.id)));
+  const counts = async () => [
+    await tableCount('credit_ledger'), await tableCount('subscriptions'), await tableCount('center_memberships'), await auditCount(),
+  ];
+  const c0 = await counts();
+  await seed();
+  assertEquals(await counts(), c0, '[credit_ledger, subscriptions, center_memberships, audit_events] changed on re-seed');
+  const after = await fixtureWallets();
+  assertEquals(after.map((m) => m.id), before.map((m) => m.id), 'fixture membership ids stable');
+  const entriesAfter = await Promise.all(after.map((m) => ledgerOf(m.id)));
+  assertEquals(entriesAfter.map((rows) => rows.map((r) => r.id)), entriesBefore.map((rows) => rows.map((r) => r.id)), 'fixture ledger ids stable');
+});
