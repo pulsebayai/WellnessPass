@@ -6,7 +6,8 @@ import { useOnline } from './OfflineBanner';
 import { dangerButtonClass, FieldError, inputClass, Modal, nextKey, primaryButtonClass, secondaryButtonClass } from './Modal';
 
 // Confirm with a reason (spec UX §0 "Reasons", §3c; shared with 05 refund and 07 overrides). The reason is 3–200
-// characters after trim, checked here first: an invalid reason sends nothing (UX-AC-12).
+// characters after trim, checked here first: an invalid reason sends nothing (UX-AC-12). 03: optional read-only
+// `summary` (e.g. the void entry summary, spec UX §7) above the consequence.
 
 export type ConfirmOutcome =
   | { done: true }
@@ -14,6 +15,7 @@ export type ConfirmOutcome =
 
 export function ConfirmWithReasonDialog({
   title,
+  summary,
   consequence,
   confirmLabel,
   busyLabel = 'Saving…',
@@ -24,6 +26,8 @@ export function ConfirmWithReasonDialog({
   onReload,
 }: {
   title: string;
+  /** Read-only content shown between the title and the consequence (03 void summary). */
+  summary?: React.ReactNode;
   consequence: string;
   confirmLabel: string;
   busyLabel?: string;
@@ -102,6 +106,7 @@ export function ConfirmWithReasonDialog({
             Fix 1 field to continue.
           </p>
         )}
+        {summary}
         <p className="mt-2 text-sm">{consequence}</p>
         <label htmlFor={`${id}-reason`} className="mt-4 block text-sm font-medium">
           Reason
