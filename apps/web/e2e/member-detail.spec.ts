@@ -49,6 +49,11 @@ const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /** "+919000000001" → "+91 90000 00001" (spec UX §3, as 02 person detail). */
 const spacedPhone = (e164: string) => `+91 ${e164.slice(3, 8)} ${e164.slice(8)}`;
 const credits = (n: number) => `${n} credits`;
+/**
+ * Owner change #14: an order ID matched whole, so `…-1` never matches inside `…-10`. Every test order ID ends in a digit
+ * and table cells concatenate without a separator ("…-1Platform admin"), so the end boundary is "no further digit".
+ */
+const exactOrder = (id: string, prefix = '') => new RegExp(`${esc(prefix)}${esc(id)}(?!\\d)`);
 
 let seq = 0;
 /** Run-scoped order ID (spec Test strategy → Fixtures): `E2E-ORDER-<runId>-<n>`; passes the A-13 pattern check. */
@@ -267,8 +272,8 @@ test.describe('Member detail and dialogs: platform admin …0004 at a throwaway 
     await openDetail(page, m.membershipId, m.name);
     await expectBalance(page, center.name, 102);
     await expect(historyRows(page), 'first page: newest 50').toHaveCount(50);
-    await expect(historyRows(page).first()).toContainText(newest);
-    await expect(historyTable(page)).not.toContainText(oldest);
+    await expect(historyRows(page).first()).toContainText(exactOrder(newest));
+    await expect(historyTable(page)).not.toContainText(exactOrder(oldest));
     const more = button(main(page), 'Show older entries');
     await expect(more).toBeVisible();
     await expect(main(page)).not.toContainText('Showing the newest 950 entries.');
@@ -276,8 +281,8 @@ test.describe('Member detail and dialogs: platform admin …0004 at a throwaway 
     await more.click();
     await expect(page).toHaveURL((u) => new URL(u).searchParams.get('page') === '2');
     await expect(historyRows(page), 'page 2: all 51 (cumulative)').toHaveCount(51);
-    await expect(historyRows(page).last()).toContainText(oldest);
-    await expect(historyRows(page).first()).toContainText(newest);
+    await expect(historyRows(page).last()).toContainText(exactOrder(oldest));
+    await expect(historyRows(page).first()).toContainText(exactOrder(newest));
     await expect(more, 'end: no button').toHaveCount(0);
     const changes = await listedChanges(page);
     expect(changes.reduce((a, b) => a + b, 0), 'balance = sum of all listed entries').toBe(102);
@@ -323,7 +328,7 @@ test.describe('Member detail and dialogs: platform admin …0004 at a throwaway 
     const first = historyRows(page).first();
     await expect(first).toContainText('Subscription');
     await expect(first).toContainText('+30');
-    await expect(first).toContainText(`Order ${order}`);
+    await expect(first).toContainText(exactOrder(order, 'Order '));
     await expect(first).not.toContainText('Subscription voided');
 
     const entries = await ledgerOf(m.membershipId);
@@ -425,15 +430,15 @@ test.describe('Member detail and dialogs: platform admin …0004 at a throwaway 
 
     await openDetail(page, m.membershipId, m.name);
     await expectBalance(page, center.name, 42);
-    const grantRow = historyRows(page).filter({ hasText: order }).filter({ hasNotText: 'Subscription voided' });
+    const grantRow = historyRows(page).filter({ hasText: exactOrder(order) }).filter({ hasNotText: 'Subscription voided' });
     const obRow = historyRows(page).filter({ hasText: 'Opening balance' });
     await expect(grantRow).toHaveCount(1);
     await expect(obRow.getByRole('button', { name: /Void/ }), 'live opening balance offers Void').toHaveCount(1);
 
-    await grantRow.getByRole('button', { name: new RegExp(`Void subscription ${esc(order)}`) }).click();
+    await grantRow.getByRole('button', { name: exactOrder(order, 'Void subscription ') }).click();
     const d = dialog(page);
     await expect(d.getByRole('heading', { name: 'Void this subscription?', exact: true })).toBeVisible();
-    await expect(d).toContainText(`Subscription · order ${order}`);
+    await expect(d).toContainText(exactOrder(order, 'Subscription · order '));
     await expect(d).toContainText('+30 credits');
     await expect(d).toContainText(`Balance now: 42 → after void: 12 credits`);
     await expect(d).toContainText(
