@@ -653,3 +653,6 @@ Runs: PR A CI … · PR A `mobile-e2e` … · PR B CI … · PR B `mobile-e2e` �
 - State: PASS. planFixtureWallet live-only, exact order_ref, drift = {action, membershipId}; seed order centers → users/roles/PIN → wallets via real SQL functions with consent + audit; 10 / 5 E2E-FIX-B-0001 / 3; exit 4 prints membership id only; assert-dev-ref first; docs complete. Local green (run.sh 16/16; scripts strict tsc clean via temp config). CI all green: unit fixture-wallets 8/8; functions 157/157 (seed-fixtures 10/10, members 28, console-admin 39, compensate 6, AC-14 5, zz 4); pgTAP 2495; Playwright 135.
 - Assumptions: deviations accepted — (a) re-seed idempotency rows bounded by 7-day prune, nothing counts them; (b) OB reason literal fine; (c) stop at first drift fine (one run per drifted wallet). Follow-up (architect/planner, non-blocking): `pnpm typecheck` does not cover `scripts/`.
 - Next: A10 tester
+
+#### orchestrator · process · 2026-12-04
+- Owner confirmed D-44 fast lane (471912a, from another session) and that this session continues 03. Merged without force-push. From W1 (A10+A11) on: tester confirms red in CI and records run id + failing tests + reason; one verifier pass after the builder; batches per "Fast-lane batches".
