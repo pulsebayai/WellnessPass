@@ -6,8 +6,28 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { maskPhoneIN, memberSearch } from '@wp/domain';
-import * as roster from './member-roster-query';
-import {
+
+// The module is loaded with a non-literal specifier and a local type copied from plan P-2, so this file type-checks
+// before the module exists: `next build` type-checks test files too, and a missing module would stop the build and
+// with it the red Playwright run of the same batch (W1, D-44). At runtime a missing module fails the whole file with
+// "Cannot find module". The exact export lines are also checked against the source below.
+type ShowMoreState = 'more' | 'cap' | 'end';
+type RosterFilter = { kind: 'all' } | { kind: 'short' } | { kind: 'name'; ilike: string } | { kind: 'phone'; like: string };
+type RosterModule = {
+  ROSTER_PAGE_SIZE: number;
+  POSTGREST_MAX_ROWS: number;
+  MAX_PAGE: number;
+  escapeIlike(s: string): string;
+  rosterFilter(q: string | undefined): RosterFilter;
+  parsePage(raw: string | string[] | undefined): number;
+  pageWindow(page: number): { limit: number; take: number };
+  showMoreState(rowCount: number, page: number): ShowMoreState;
+  capText(kind: 'members' | 'history'): string;
+  maskRosterRows<T extends { phone_e164: string }>(rows: T[]): (Omit<T, 'phone_e164'> & { phoneMasked: string })[];
+};
+const ROSTER_MODULE: string = '@/lib/member-roster-query';
+const roster = (await import(/* @vite-ignore */ ROSTER_MODULE)) as RosterModule;
+const {
   MAX_PAGE,
   POSTGREST_MAX_ROWS,
   ROSTER_PAGE_SIZE,
@@ -18,7 +38,7 @@ import {
   parsePage,
   rosterFilter,
   showMoreState,
-} from './member-roster-query';
+} = roster;
 
 /**
  * What the database does with an ilike value sent through PostgREST: PostgREST turns every `*` into `%`, then Postgres

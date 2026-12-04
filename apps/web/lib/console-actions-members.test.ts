@@ -35,15 +35,34 @@ import { normalizeOrderId } from '@wp/domain';
 import * as access from '@/lib/access';
 import { ConsoleUnavailableError } from '@/lib/access';
 import { consoleAdmin } from '@/lib/supabase-server';
-import {
-  addMember,
-  pauseMember,
-  recordGrant,
-  recordOpeningBalance,
-  renameMember,
-  resumeMember,
-  voidEntry,
-} from '../app/console/actions';
+import * as actionsModule from '../app/console/actions';
+
+// The 7 actions are reached through the module namespace with a local type (spec API → Web server actions), so this
+// file type-checks before they exist: `next build` type-checks test files too, and a missing named export would stop
+// the build and with it the red Playwright run of the same batch (W1, D-44). At runtime a missing action is
+// `undefined` → "<action> is not a function". Inputs are passed as `never` (malformed inputs on purpose).
+type Result = { ok: boolean } & Record<string, unknown>;
+type Action = (input: never) => Promise<Result>;
+type MemberActions = {
+  addMember: Action;
+  renameMember: Action;
+  pauseMember: Action;
+  resumeMember: Action;
+  recordGrant: Action;
+  recordOpeningBalance: Action;
+  voidEntry: Action;
+};
+const actions = actionsModule as unknown as MemberActions;
+const addMember: Action = (i) => actions.addMember(i);
+const renameMember: Action = (i) => actions.renameMember(i);
+const pauseMember: Action = (i) => actions.pauseMember(i);
+const resumeMember: Action = (i) => actions.resumeMember(i);
+const recordGrant: Action = (i) => actions.recordGrant(i);
+const recordOpeningBalance: Action = (i) => actions.recordOpeningBalance(i);
+const voidEntry: Action = (i) => actions.voidEntry(i);
+
+/** A console-admin failure with 03 extras (membershipId / orderId / balance), typed loosely for the same reason. */
+const failure = (body: { code: string } & Record<string, unknown>) => ({ ok: false, ...body }) as never;
 
 const ACTIVE = { id: '10000000-0000-4000-8000-00000000000a', name: 'E2E Center', slug: 'e2e-center' };
 const OTHER = { id: '10000000-0000-4000-8000-00000000000b', name: 'E2E Center B', slug: 'e2e-center-b' };
@@ -315,17 +334,17 @@ describe('access changed (spec UX §0, 02 R9)', () => {
 
 describe('failure extras membershipId/orderId/balance passed through', () => {
   it('failure extras membershipId/orderId/balance passed through: addMember already_member + membershipId', async () => {
-    vi.mocked(consoleAdmin).mockResolvedValue({ ok: false, code: 'already_member', membershipId: MEMBERSHIP });
+    vi.mocked(consoleAdmin).mockResolvedValue(failure({ code: 'already_member', membershipId: MEMBERSHIP }));
     await expect(addMember(addIn())).resolves.toEqual({ ok: false, code: 'already_member', membershipId: MEMBERSHIP });
   });
 
   it('failure extras membershipId/orderId/balance passed through: recordGrant order_id_taken + orderId', async () => {
-    vi.mocked(consoleAdmin).mockResolvedValue({ ok: false, code: 'order_id_taken', orderId: 'E2E-ORDER-0001' });
+    vi.mocked(consoleAdmin).mockResolvedValue(failure({ code: 'order_id_taken', orderId: 'E2E-ORDER-0001' }));
     await expect(recordGrant(grantIn())).resolves.toEqual({ ok: false, code: 'order_id_taken', orderId: 'E2E-ORDER-0001' });
   });
 
   it('failure extras membershipId/orderId/balance passed through: voidEntry would_go_negative + balance', async () => {
-    vi.mocked(consoleAdmin).mockResolvedValue({ ok: false, code: 'would_go_negative', balance: 4 });
+    vi.mocked(consoleAdmin).mockResolvedValue(failure({ code: 'would_go_negative', balance: 4 }));
     await expect(voidEntry(voidIn())).resolves.toEqual({ ok: false, code: 'would_go_negative', balance: 4 });
   });
 
@@ -366,7 +385,7 @@ describe('nothing logged', () => {
     for (const [, , run] of ACTIONS) await run();
     await addMember(addIn({ consent: false }));
     await recordGrant(grantIn({ credits: 2.5 }));
-    vi.mocked(consoleAdmin).mockResolvedValue({ ok: false, code: 'already_member', membershipId: MEMBERSHIP });
+    vi.mocked(consoleAdmin).mockResolvedValue(failure({ code: 'already_member', membershipId: MEMBERSHIP }));
     for (const [, , run] of ACTIONS) await run();
     vi.mocked(consoleAdmin).mockResolvedValue({ ok: false, code: 'unauthorized' });
     for (const [, , run] of ACTIONS) await run().catch(() => undefined);
