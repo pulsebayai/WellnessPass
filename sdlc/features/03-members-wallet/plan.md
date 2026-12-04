@@ -773,3 +773,14 @@ Runs: PR A CI … · PR A `mobile-e2e` … · PR B CI … · PR B `mobile-e2e` �
 - Owner approved (4 Dec, in chat): test change **#14** (exact order-ID match, `(?!\d)`) and **#15** (month regexes accept 3–4 letters, `[A-Z][a-z]{2,3}`, for en-IN "Sept"; consent regex and `VOIDED_TAG`; nothing else).
 - Pending owner acknowledgement: the tester extended #14 to four positive order-ID checks in UX-AC-9/13 (stricter only).
 - Queued for architect/designer: W2 (d) timezone mix, W2 (g) / W1 (d) narrow-screen cards (A15 or later).
+- Owner accepted (4 Dec, in chat): the #14 extension to the four stricter order-ID checks in UX-AC-9/13 is part of #14.
+
+#### tester · intentional test change #15 (en-IN "Sept") · 2026-12-04
+- Read: CLAUDE.md (D-44); orchestrator W2 close (owner approval of #15); tester #14 entry (future-test risk); `apps/web/e2e/member-detail.spec.ts` l.45, l.186.
+- Produced: `apps/web/e2e/member-detail.spec.ts` — **intentional test change #15 (owner 4 Dec, approved in chat).** Reason: en-IN (Node ICU) formats September's short month as "Sept" (4 letters), so the consent regex would fail in any September run although the page is correct; `VOIDED_TAG` changed the same way for consistency (it is unanchored after the month, so it already matched). Same strength otherwise: still a capitalised month name between the day and the year.
+  - l.45 before: `const VOIDED_TAG = /Voided \d{1,2} [A-Z][a-z]{2}/;` → after: `const VOIDED_TAG = /Voided \d{1,2} [A-Z][a-z]{2,3}/;`
+  - l.186 before: `toContainText(/Confirmed \d{1,2} [A-Z][a-z]{2} \d{4} by E2E Admin/)` → after: `toContainText(/Confirmed \d{1,2} [A-Z][a-z]{2,3} \d{4} by E2E Admin/)`
+  - Nothing else changed.
+- State: `pnpm lint` 0, `pnpm typecheck` 0 locally; Playwright CI only; not pushed.
+- Assumptions: [Certain] only these two lines changed. [Likely] no other en-IN month has more than 4 letters in the short form.
+- Next: tester A14 tests first.

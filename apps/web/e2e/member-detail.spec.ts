@@ -42,7 +42,7 @@ const FOOTER = 'Balance = sum of all entries.';
 const GRANT_QTY = 'Enter a whole number from 1 to 100.';
 const OB_QTY = 'Enter a whole number from 1 to 200.';
 const REASON_REQUIRED = 'Enter a reason (at least 3 characters).';
-const VOIDED_TAG = /Voided \d{1,2} [A-Z][a-z]{2}/;
+const VOIDED_TAG = /Voided \d{1,2} [A-Z][a-z]{2,3}/;
 const MINUS = '−';
 
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -183,7 +183,7 @@ test.describe('Member detail (read): center admin …0003 at E2E Center (storage
     await expect(phone, 'full phone (detail is a full-phone surface, D-27)').toBeVisible();
     await expect(phone).toHaveAttribute('href', new RegExp(`^tel:(\\+91)?${PHONES.member}$`));
     for (const fact of ['Phone', 'Member at', 'Member since', 'Privacy notice', 'Status']) await expect(m).toContainText(fact);
-    await expect(m, 'consent line (O-7): actor …0003 reads their own name').toContainText(/Confirmed \d{1,2} [A-Z][a-z]{2} \d{4} by E2E Admin/);
+    await expect(m, 'consent line (O-7): actor …0003 reads their own name').toContainText(/Confirmed \d{1,2} [A-Z][a-z]{2,3} \d{4} by E2E Admin/);
     await expect(m).toContainText(/●\s*Active/);
     await expect(m).not.toContainText(/‖\s*Paused/);
     await expectBalance(page, CENTER, 10);
