@@ -826,6 +826,117 @@ Deno.test('A-40 member race: same race at two centers (CA at X ∥ PA at Y) → 
 });
 
 // ---------------------------------------------------------------------------------------------------------------
+// AC-16 second half (verifier gap, A8): same key + different request → 409 idempotency_conflict, per 03 action.
+// Placed before the temp-PIN and cleanup cases so those still cover these calls and the centers are still active.
+
+async function assertConflict(token: string, first: Record<string, unknown>, changed: Record<string, unknown>, label: string) {
+  assertEquals(changed.idempotencyKey, first.idempotencyKey, `${label}: self-check, same key`);
+  assertNotEquals(await requestHash(changed), await requestHash(first), `${label}: self-check, different request`);
+  const r = await post(token, changed);
+  assertCode(r, 409, { ok: false, code: 'idempotency_conflict' }, `${label}: same key, different request`);
+  assertEquals(await auditCount(first.idempotencyKey as string), 1, `${label}: still exactly 1 audit row for the key`);
+}
+
+Deno.test('AC-16 idempotency_conflict: member.create_or_attach — same key, other displayName → 409; same key, other (new pool) phone → 409, no GoTrue user or profile for it; the first membership and its name unchanged; 1 audit row', async () => {
+  const c = await ctx();
+  const phone = await freshPhone();
+  const name = memberName();
+  const body = createBody({ centerId: c.x.id, phone, displayName: name });
+  const r = await post(c.ca.s.accessToken, body);
+  assertEquals(r.status, 200, r.text.slice(0, 200));
+  const userId = r.body.userId as string;
+
+  await assertConflict(c.ca.s.accessToken, body, { ...body, displayName: memberName() }, 'member.create_or_attach (name)');
+  const other = await freshPhone();
+  await assertConflict(c.ca.s.accessToken, body, { ...body, phone: other }, 'member.create_or_attach (phone)');
+  assertEquals(await authIdsByPhone(other), [], 'no GoTrue user for the second phone');
+  assertEquals(await profileIdsByPhone(other), [], 'no profile for the second phone');
+  assertEquals(await authIdsByPhone(phone), [userId], 'still exactly 1 GoTrue user for the first phone');
+  const ms = await membershipsOf(userId);
+  assertEquals(ms.map((m) => [m.id, m.display_name]), [[r.body.membershipId, name]], 'first membership and name unchanged');
+});
+
+Deno.test('AC-16 idempotency_conflict: member.update_name, member.pause, member.resume — same key, different request → 409; name/status as after the first call; 1 audit row and 1 status-change row per key', async () => {
+  const c = await ctx();
+  const mem = await personas.poolMember();
+  const mid = await sqlAttach(c.pa.id, c.x.id, mem);
+
+  const name = memberName();
+  const rn = renameBody(mid, name);
+  assertCode(await post(c.ca.s.accessToken, rn), 200, { ok: true, membershipId: mid }, 'member.update_name first call');
+  await assertConflict(c.ca.s.accessToken, rn, { ...rn, displayName: memberName() }, 'member.update_name');
+  assertEquals((await membership(mid)).display_name, name, 'member.update_name: name of the first call');
+
+  for (const [action, status] of [['member.pause', 'paused'], ['member.resume', 'active']] as const) {
+    const sb = statusBody(action, mid);
+    assertCode(await post(c.pa.s.accessToken, sb), 200, { ok: true, membershipId: mid, status }, `${action} first call`);
+    await assertConflict(c.pa.s.accessToken, sb, { ...sb, reason: `${REASON} (changed)` }, action);
+    assertEquals((await membership(mid)).status, status, `${action}: status of the first call`);
+    assertEquals(await count('membership_status_changes', { request_id: sb.idempotencyKey as string }), 1, `${action}: 1 status-change row`);
+  }
+  assertEquals(await count('membership_status_changes', { membership_id: mid }), 2, '2 status-change rows in total');
+});
+
+Deno.test('AC-16 idempotency_conflict: ledger.grant, ledger.opening_balance, ledger.void — same key, different request → 409; ledger, subscriptions and notes as after the first call; 1 audit row per key', async () => {
+  const c = await ctx();
+  const mem = await personas.poolMember();
+  const mid = await sqlAttach(c.pa.id, c.x.id, mem);
+
+  const order = orderId('IC');
+  const gb = grantBody(mid, 4, order);
+  const g = await post(c.pa.s.accessToken, gb);
+  assertEquals(g.status, 200, g.text.slice(0, 200));
+  const otherOrder = orderId('IC');
+  await assertConflict(c.pa.s.accessToken, gb, { ...gb, credits: 5 }, 'ledger.grant (credits)');
+  await assertConflict(c.pa.s.accessToken, gb, { ...gb, orderId: otherOrder }, 'ledger.grant (orderId)');
+  assertEquals(await count('subscriptions', { membership_id: mid, order_ref: order }), 1, 'ledger.grant: 1 subscription');
+  assertEquals(await count('subscriptions', { membership_id: mid, order_ref: otherOrder }), 0, 'ledger.grant: none for the second order ID');
+
+  const ob = obBody(mid, 6);
+  const o = await post(c.pa.s.accessToken, ob);
+  assertEquals(o.status, 200, o.text.slice(0, 200));
+  await assertConflict(c.pa.s.accessToken, ob, { ...ob, credits: 7 }, 'ledger.opening_balance (credits)');
+  assertEquals(await count('credit_ledger_notes', { request_id: ob.idempotencyKey as string }), 1, 'ledger.opening_balance: 1 notes row');
+
+  const vb = voidBody(g.body.entryId);
+  const v = await post(c.pa.s.accessToken, vb);
+  assertEquals(v.status, 200, v.text.slice(0, 200));
+  await assertConflict(c.pa.s.accessToken, vb, { ...vb, entryId: o.body.entryId }, 'ledger.void (entryId)');
+  await assertConflict(c.pa.s.accessToken, vb, { ...vb, reason: `${REASON} (changed)` }, 'ledger.void (reason)');
+  assertEquals(await count('credit_ledger', { voids_entry_id: o.body.entryId }), 0, 'ledger.void: the opening balance is not voided');
+  assertEquals(await count('credit_ledger_notes', { request_id: vb.idempotencyKey as string }), 1, 'ledger.void: 1 notes row');
+
+  const rows = await ledger(mid);
+  assertEquals(rows.map((e) => [e.entry_type, e.quantity]).sort(), [['grant', 4], ['grant_void', -4], ['opening_balance', 6]].sort(), 'ledger = the three first calls only');
+  assertEquals(await sum(mid), 6, 'balance = opening balance 6');
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// invalid_phone on member.create_or_attach (verifier gap, A8): nothing written
+
+Deno.test('invalid_phone: member.create_or_attach with a malformed phone ("12345", "+91 90000 0", "+91 5000060000", "+91 90000 600000", "abc", "+00 90000 00000") → 400 invalid_phone; no GoTrue user, profile, membership, audit or idempotency row; guard: the same body with a new pool phone → 200', async () => {
+  const c = await ctx();
+  const bad = ['12345', '+91 90000 0', '+91 5000060000', '+91 90000 600000', 'abc', '+00 90000 00000'];
+  const membersAtX = await count('center_memberships', { center_id: c.x.id });
+  for (const phone of bad) {
+    const body = createBody({ centerId: c.x.id, phone });
+    assertCode(await post(c.ca.s.accessToken, body), 400, { ok: false, code: 'invalid_phone' }, `phone ${JSON.stringify(phone)}`);
+    const digits = phone.replace(/\D/g, '');
+    if (digits) assertEquals(await authIdsByPhone(`+${digits}`), [], `phone ${JSON.stringify(phone)}: no GoTrue user`);
+    for (const p of new Set([phone, `+${digits}`])) {
+      assertEquals(await profileIdsByPhone(p), [], `phone ${JSON.stringify(phone)}: no profile`);
+    }
+    assertEquals(await auditCount(body.idempotencyKey as string), 0, `phone ${JSON.stringify(phone)}: no audit row`);
+    assertEquals(await count('idempotency_keys', { actor_id: c.ca.id, key: body.idempotencyKey as string }), 0, `phone ${JSON.stringify(phone)}: no idempotency row`);
+  }
+  assertEquals(await count('center_memberships', { center_id: c.x.id }), membersAtX, 'no membership written at X');
+
+  const guard = createBody({ centerId: c.x.id, phone: await freshPhone() });
+  const g = await post(c.ca.s.accessToken, guard);
+  assertEquals(g.status, 200, `guard: a well-formed new pool phone is accepted (${g.text.slice(0, 200)})`);
+});
+
+// ---------------------------------------------------------------------------------------------------------------
 // Temporary PIN stored nowhere; pool usage
 
 Deno.test('temp PIN absent from response/idempotency_keys/audit — no TEMP_PINS value in any response body, idempotency_keys row or audit_events row of this file', async () => {
