@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Test stub for psql (03 A16, tester-owned). Put this directory first on PATH so a script under test that would open a
+# database connection calls this instead. Each call appends one line to $PSQL_STUB_LOG and connects to nothing.
+# The arguments are NOT logged: they may hold a connection URL with a password. Only the argument count is recorded.
+if [ -z "${PSQL_STUB_LOG:-}" ]; then
+  echo "psql-stub: PSQL_STUB_LOG is not set" >&2
+  exit 1
+fi
+printf 'psql call argc=%s\n' "$#" >> "$PSQL_STUB_LOG"
+exit 0
