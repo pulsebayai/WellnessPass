@@ -91,3 +91,39 @@ Deno.test({
     assert(!holds(log, phoneRe(FIXTURE_NATIONAL)), 'functions log holds a +91 90000 fixture phone number');
   },
 });
+
+// ===============================================================================================================
+// 03 step A8 (appended): D-32 for the 03 console-admin member suite. console-admin-members.test.ts sends temporary
+// PINs as quoted literals (its TEMP_PINS / OLD_PIN / WEAK_PINS) and member-pool phones (+91 90000 6xxxx–9xxxx, drawn
+// at random) with "E2E Tmp Member <runId> <n>" names. The scan above already covers the whole +91 90000 range; this
+// case pins the pool range and that suite's PIN literals by name, in every phone form, and the pool name prefix.
+const MEMBER_SUITE = 'console-admin-members.test.ts';
+/** National numbers of the member pool: 90000 6xxxx–9xxxx (as a phoneRe body). */
+const POOL_NATIONAL = '90000[6-9]\\d{4}';
+const POOL_NAME = 'E2E Tmp Member';
+
+Deno.test('03 member pool scan: matcher self-checks (no file access)', () => {
+  for (const line of ['{"phone":"+919000061234"}', 'phone=9000099999 x', 'p=09000070000', 'p=00919000080001', 'p=919000060000']) {
+    assert(holds(strip(line), phoneRe(POOL_NATIONAL)), `finds a pool phone in ${line}`);
+  }
+  for (const line of ['p=+919000051234', 'p=9000001234', '2026-12-04T03:47:56.900006123Z serving', 'n=90000612345', 'n=290000612345']) {
+    assert(!holds(strip(line), phoneRe(POOL_NATIONAL)), `no pool phone in ${line}`);
+  }
+});
+
+Deno.test({
+  name: 'no pool phone/temp PIN in any form — no console-admin-members PIN literal, no +91 90000 6xxxx–9xxxx phone (E.164, 91-, 0091-, trunk-0, national) and no "E2E Tmp Member" name in /tmp/functions.log (local stack only, runs last, fails if the file is missing)',
+  ignore: !LOCAL,
+  fn: async () => {
+    const literals = new Set(await pinLiterals(MEMBER_SUITE));
+    // self-checks: the suite's TEMP_PINS, OLD_PIN and a weak PIN are extracted
+    for (const p of ['590317', '704361', '381604', '123456']) assert(literals.has(p), `self-check: literal ${p} extracted from ${MEMBER_SUITE}`);
+
+    const log = strip(await Deno.readTextFile(LOG_PATH));
+    assert(log.trim().length > 0, `${LOG_PATH} is empty: the functions were not served or the log was not written`);
+    const leaked = [...literals].filter((p) => holds(log, p));
+    assert(leaked.length === 0, `functions log holds ${leaked.length} PIN(s) sent by ${MEMBER_SUITE}`);
+    assert(!holds(log, phoneRe(POOL_NATIONAL)), 'functions log holds a +91 90000 6xxxx–9xxxx member-pool phone number');
+    assert(!log.includes(POOL_NAME), 'functions log holds a member-pool display name');
+  },
+});
