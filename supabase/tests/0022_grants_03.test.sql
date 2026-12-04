@@ -8,7 +8,7 @@
 -- because has_function_privilege(role, '<signature>', …) resolves the signature first.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(78);
+select plan(94);
 
 create function pg_temp.public_execute(p_fn oid) returns boolean language sql stable as $$
   select exists (select 1 from aclexplode(coalesce((select proacl from pg_proc where oid = p_fn),
@@ -154,6 +154,44 @@ select is(
          order by p.proname::text collate "C"),
   array['admin_check_member', 'admin_create_or_attach_member', 'admin_set_membership_status', 'admin_update_member_name'],
   'the 4 member functions are plpgsql, SECURITY DEFINER, search_path '''' (one overload each)');
+
+-- A6 (T-2): the 3 ledger functions (spec M2: plpgsql, SECURITY DEFINER, search_path '', EXECUTE service_role
+-- only; AC-23) (16). Red before A6: the first case aborts with 42883
+-- `function public.admin_record_grant(uuid, uuid, text, uuid, integer, text) does not exist`.
+select ok(has_function_privilege('service_role', f, 'EXECUTE'), format('%s: service_role has EXECUTE', f))
+  from unnest(array['public.admin_record_grant(uuid, uuid, text, uuid, integer, text)',
+                    'public.admin_record_opening_balance(uuid, uuid, text, uuid, integer, text)',
+                    'public.admin_void_entry(uuid, uuid, text, uuid, text)'])
+       with ordinality as x(f, i)
+ order by i;
+select ok(not has_function_privilege(r, f, 'EXECUTE'), format('%s: %s has no EXECUTE', f, r))
+  from unnest(array['public.admin_record_grant(uuid, uuid, text, uuid, integer, text)',
+                    'public.admin_record_opening_balance(uuid, uuid, text, uuid, integer, text)',
+                    'public.admin_void_entry(uuid, uuid, text, uuid, text)'])
+       with ordinality as x(f, i)
+ cross join unnest(array['anon', 'authenticated']) with ordinality as y(r, j)
+ order by i, j;
+select ok(to_regprocedure(f) is not null and not pg_temp.public_execute(to_regprocedure(f)), format('%s: PUBLIC has no EXECUTE', f))
+  from unnest(array['public.admin_record_grant(uuid, uuid, text, uuid, integer, text)',
+                    'public.admin_record_opening_balance(uuid, uuid, text, uuid, integer, text)',
+                    'public.admin_void_entry(uuid, uuid, text, uuid, text)'])
+       with ordinality as x(f, i)
+ order by i;
+select is(pg_temp.returns_of(f), t, format('%s returns %s', f, t))
+  from (values (1, 'public.admin_record_grant(uuid, uuid, text, uuid, integer, text)', 'jsonb'),
+               (2, 'public.admin_record_opening_balance(uuid, uuid, text, uuid, integer, text)', 'jsonb'),
+               (3, 'public.admin_void_entry(uuid, uuid, text, uuid, text)', 'jsonb'))
+       as v(i, f, t)
+ order by i;
+select is(
+  array(select p.proname::text from pg_proc p
+         where p.pronamespace = 'public'::regnamespace
+           and p.proname in ('admin_record_grant', 'admin_record_opening_balance', 'admin_void_entry')
+           and p.prosecdef and p.prolang = (select oid from pg_language where lanname = 'plpgsql')
+           and coalesce(p.proconfig @> array['search_path=""'], false)
+         order by p.proname::text collate "C"),
+  array['admin_record_grant', 'admin_record_opening_balance', 'admin_void_entry'],
+  'the 3 ledger functions are plpgsql, SECURITY DEFINER, search_path '''' (one overload each)');
 
 select * from finish();
 rollback;

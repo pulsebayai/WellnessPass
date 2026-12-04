@@ -13,7 +13,7 @@
 -- missing); then `relation "public.member_roster" does not exist` (42P01) aborts the file.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(445);
+select plan(478);
 
 \ir test-utils/isolation_prelude_03.psql
 
@@ -450,6 +450,31 @@ select * from pg_temp.run_matrix('public.admin_check_member');              -- 1
 select * from pg_temp.run_matrix('public.admin_create_or_attach_member');   -- 11
 select * from pg_temp.run_matrix('public.admin_update_member_name');        -- 11
 select * from pg_temp.run_matrix('public.admin_set_membership_status');     -- 11
+reset role;
+
+-- A6 (T-2): EXECUTE of the 3 ledger functions: no for every client persona (33) -----------------------------
+-- (spec §Isolation matrix "EXECUTE new public.admin_*": service_role only; anon and authenticated → 42501).
+-- Red before A6: the first call aborts the file with 42883 `function public.admin_record_grant(uuid, uuid, text,
+-- uuid, integer, text) does not exist` (check_denied re-raises a missing function).
+insert into pg_temp.iso_matrix (object, op, persona, expected)
+select f, 'EXECUTE', p.persona, '42501'
+  from unnest(array['public.admin_record_grant', 'public.admin_record_opening_balance',
+                    'public.admin_void_entry']) with ordinality as x(f, fi)
+ cross join pg_temp.iso_personas p
+ order by fi, p.ord;
+insert into pg_temp.iso_sql (object, op, sql) values
+  ('public.admin_record_grant', 'EXECUTE',
+   $q$ select public.admin_record_grant(pg_temp.fx('CA'), gen_random_uuid(), repeat('a', 64), pg_temp.fx('m:M@A'),
+         5, 'WP-ISO3-EXEC-1'::text) $q$),
+  ('public.admin_record_opening_balance', 'EXECUTE',
+   $q$ select public.admin_record_opening_balance(pg_temp.fx('CA'), gen_random_uuid(), repeat('a', 64), pg_temp.fx('m:M2@A'),
+         5, 'E2E Iso3 Exec'::text) $q$),
+  ('public.admin_void_entry', 'EXECUTE',
+   $q$ select public.admin_void_entry(pg_temp.fx('CA'), gen_random_uuid(), repeat('a', 64), pg_temp.fx('e:M@A:g'),
+         'E2E Iso3 Exec'::text) $q$);
+select * from pg_temp.run_matrix('public.admin_record_grant');              -- 11
+select * from pg_temp.run_matrix('public.admin_record_opening_balance');    -- 11
+select * from pg_temp.run_matrix('public.admin_void_entry');                -- 11
 reset role;
 
 select * from finish();

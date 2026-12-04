@@ -7,13 +7,13 @@
 -- N1: same-event triggers fire in name order, so credit_ledger_before_insert (balance, voids, opening balance)
 -- runs before credit_ledger_reserved_types. A debit on an empty wallet therefore fails 23514 (balance), and the
 -- 22023 case funds the wallet first.
--- Section 2 (AC-25: member_roster.balance = my_memberships.balance = SUM after every write) is appended in A6;
--- plan() grows then.
+-- Section 2 (AC-25: member_roster.balance = my_memberships.balance = SUM after every write) is appended in A6
+-- (at the end of this file; plan 38 → 46).
 -- Red before A3: the first fixture insert aborts with `relation "public.center_memberships" does not exist`.
 -- Test data only: +91 90000 017xx numbers, rolled back (docs/test-data.md).
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(38);
+select plan(46);
 
 -- fixture registry and helpers (plpgsql: resolved at call time) ---------------------------------------------------
 create temp table l17 (label text primary key, id uuid not null unique);
@@ -253,6 +253,115 @@ insert into pg_temp.l17 (label, id) select 'ob:S', pg_temp.le(pg_temp.id('S'), '
 select throws_ok(pg_temp.le_sql(pg_temp.id('S'), 'opening_balance_void', -6, pg_temp.id('sS'), pg_temp.id('ob:S')), '23514',
   'new row for relation "credit_ledger" violates check constraint "credit_ledger_shape"',
   'credit_ledger_shape: opening_balance_void with a subscription_id → 23514');
+
+-- ============================================================================================================
+-- Section 2 (03 step A6): AC-25 — after every write through the ledger functions,
+-- member_roster.balance (center admin's session) = my_memberships.balance (member's session)
+-- = SUM(credit_ledger.quantity) = the balance in the write's response. Spec AC-25, M1 views, M2 functions.
+-- Member: pool account +91 90000 62101 (D-38 pool 6xxxx–9xxxx) with a membership at E2E L17 A; center admin:
+-- +91 90000 62190 (no membership). Each persona gets one auth.sessions row, so its claims carry a live session
+-- (D-34). Calls run as service_role (as console-admin will). Everything is rolled back with the file.
+-- Red before A6: the first write aborts the file with 42883
+--   function public.admin_record_opening_balance(uuid, uuid, text, uuid, integer, text) does not exist
+-- after section 1 and the "before any write" line have run.
+insert into auth.users (id, instance_id, aud, role, email, phone) values
+  ('00000000-0000-4000-8000-000000062101', '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'u-62101@users.wellnesspass.invalid', '919000062101'),
+  ('00000000-0000-4000-8000-000000062190', '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'u-62190@users.wellnesspass.invalid', '919000062190');
+insert into public.profiles (id, display_name, phone_e164) values
+  ('00000000-0000-4000-8000-000000062101', 'E2E Tmp L17 Member', '+919000062101'),
+  ('00000000-0000-4000-8000-000000062190', 'E2E Tmp L17 Admin',  '+919000062190');
+insert into public.role_assignments (user_id, role, center_id, created_by) values
+  ('00000000-0000-4000-8000-000000062190', 'center_admin', '00000000-0000-4000-8000-0000000c1701', null);
+insert into public.center_memberships
+  (id, user_id, center_id, phone_e164, display_name, consent_confirmed_at, consent_confirmed_by,
+   consent_actor_role, consent_notice_version, created_by)
+values
+  ('00000000-0000-4000-8000-00000000d721', '00000000-0000-4000-8000-000000062101', '00000000-0000-4000-8000-0000000c1701',
+   '+919000062101', 'E2E Tmp L17 Member', now(), '00000000-0000-4000-8000-000000062190', 'center_admin', 'r1-draft',
+   '00000000-0000-4000-8000-000000062190');
+insert into auth.sessions (id, user_id) values
+  ('00000000-0000-4000-8000-0000005e2101', '00000000-0000-4000-8000-000000062101'),
+  ('00000000-0000-4000-8000-0000005e2190', '00000000-0000-4000-8000-000000062190');
+insert into pg_temp.l17 (label, id) values
+  ('R', '00000000-0000-4000-8000-00000000d721'),
+  ('member', '00000000-0000-4000-8000-000000062101'),
+  ('admin', '00000000-0000-4000-8000-000000062190');
+
+-- one write as service_role; the response is kept by label (entry ids for the voids)
+create temp table l17_r (label text primary key, r jsonb);
+create function pg_temp.w(p_label text, p_sql text) returns jsonb language plpgsql as $$
+declare r jsonb;
+begin
+  perform set_config('role', 'none', true);
+  perform set_config('request.jwt.claims', '{"role":"service_role"}', true);
+  perform set_config('role', 'service_role', true);
+  begin
+    execute p_sql into r;
+  exception
+    when undefined_function or undefined_table then raise;  -- structural red: abort the file
+    when others then r := jsonb_build_object('raised', sqlstate, 'message', sqlerrm);
+  end;
+  perform set_config('role', 'none', true);
+  insert into pg_temp.l17_r (label, r) values (p_label, r);
+  return r;
+end $$;
+-- the balance of R as each reader sees it: [response, member_roster (admin), my_memberships (member), SUM]
+-- (ids are resolved as the session user first: the temp registry is not readable by authenticated)
+create function pg_temp.views_bal(p_label text) returns int[] language plpgsql as $$
+declare v_roster int; v_mine int; v_r uuid := pg_temp.id('R'); v_admin uuid := pg_temp.id('admin');
+        v_member uuid := pg_temp.id('member');
+begin
+  perform set_config('role', 'none', true);
+  perform set_config('request.jwt.claims', json_build_object('sub', v_admin, 'role', 'authenticated',
+                                                             'session_id', '00000000-0000-4000-8000-0000005e2190')::text, true);
+  perform set_config('role', 'authenticated', true);
+  select r.balance into v_roster from public.member_roster r where r.id = v_r;
+  perform set_config('role', 'none', true);
+  perform set_config('request.jwt.claims', json_build_object('sub', v_member, 'role', 'authenticated',
+                                                             'session_id', '00000000-0000-4000-8000-0000005e2101')::text, true);
+  perform set_config('role', 'authenticated', true);
+  select m.balance into v_mine from public.my_memberships m where m.membership_id = v_r;
+  perform set_config('role', 'none', true);
+  return array[(select (r ->> 'balance')::int from pg_temp.l17_r where label = p_label), v_roster, v_mine,
+               pg_temp.bal(v_r)];
+end $$;
+create function pg_temp.k17(p_n int) returns uuid language sql immutable as $$
+  select ('00000000-0000-4000-8000-00001725' || lpad(p_n::text, 4, '0'))::uuid $$;
+create function pg_temp.h17(p_n int) returns text language sql immutable as $$
+  select encode(sha256(convert_to('e2e-l17-ac25-' || p_n, 'UTF8')), 'hex') $$;
+create function pg_temp.entry(p_label text) returns uuid language sql stable as $$
+  select (r ->> 'entryId')::uuid from pg_temp.l17_r where label = p_label $$;
+
+select is((pg_temp.views_bal('none'))[2:4], array[0, 0, 0],
+  'AC-25: before any write, member_roster = my_memberships = SUM = 0 for R');
+
+select pg_temp.w('ob', format('select public.admin_record_opening_balance(%L::uuid, %L::uuid, %L::text, %L::uuid, 12, %L::text)',
+                              pg_temp.id('admin'), pg_temp.k17(1), pg_temp.h17(1), pg_temp.id('R'), 'WP l17 carried over')) is not null as w1 \gset
+select is(pg_temp.views_bal('ob'), array[12, 12, 12, 12],
+  'AC-25: after opening balance +12: response = member_roster = my_memberships = SUM = 12');
+select pg_temp.w('g1', format('select public.admin_record_grant(%L::uuid, %L::uuid, %L::text, %L::uuid, 30, %L::text)',
+                              pg_temp.id('admin'), pg_temp.k17(2), pg_temp.h17(2), pg_temp.id('R'), 'WP-L17-AC25-1')) is not null as w2 \gset
+select is(pg_temp.views_bal('g1'), array[42, 42, 42, 42],
+  'AC-25: after grant +30: response = member_roster = my_memberships = SUM = 42');
+select pg_temp.w('g2', format('select public.admin_record_grant(%L::uuid, %L::uuid, %L::text, %L::uuid, 5, %L::text)',
+                              pg_temp.id('admin'), pg_temp.k17(3), pg_temp.h17(3), pg_temp.id('R'), 'WP-L17-AC25-2')) is not null as w3 \gset
+select is(pg_temp.views_bal('g2'), array[47, 47, 47, 47],
+  'AC-25: after grant +5: response = member_roster = my_memberships = SUM = 47');
+select pg_temp.w('vg1', format('select public.admin_void_entry(%L::uuid, %L::uuid, %L::text, %L::uuid, %L::text)',
+                               pg_temp.id('admin'), pg_temp.k17(4), pg_temp.h17(4), pg_temp.entry('g1'), 'WP l17 wrong grant')) is not null as w4 \gset
+select is(pg_temp.views_bal('vg1'), array[17, 17, 17, 17],
+  'AC-25: after void of the +30 grant: response = member_roster = my_memberships = SUM = 17');
+select pg_temp.w('vob', format('select public.admin_void_entry(%L::uuid, %L::uuid, %L::text, %L::uuid, %L::text)',
+                               pg_temp.id('admin'), pg_temp.k17(5), pg_temp.h17(5), pg_temp.entry('ob'), 'WP l17 wrong card')) is not null as w5 \gset
+select is(pg_temp.views_bal('vob'), array[5, 5, 5, 5],
+  'AC-25: after void of the +12 opening balance: response = member_roster = my_memberships = SUM = 5');
+select pg_temp.w('ob2', format('select public.admin_record_opening_balance(%L::uuid, %L::uuid, %L::text, %L::uuid, 3, %L::text)',
+                               pg_temp.id('admin'), pg_temp.k17(6), pg_temp.h17(6), pg_temp.id('R'), 'WP l17 right card')) is not null as w6 \gset
+select is(pg_temp.views_bal('ob2'), array[8, 8, 8, 8],
+  'AC-25: after a new opening balance +3: response = member_roster = my_memberships = SUM = 8');
+select is((select array_agg(e.quantity order by e.created_at, e.quantity) from public.credit_ledger e where e.membership_id = pg_temp.id('R')),
+  array[-30, -12, 3, 5, 12, 30],
+  'AC-25: R''s ledger holds exactly the six entries written (+12, +30, +5, −30, −12, +3), sum 8');
 
 select * from finish();
 rollback;
