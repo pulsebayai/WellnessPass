@@ -510,3 +510,96 @@ export async function memberWriteCounts(): Promise<{ memberships: number; ledger
   };
   return { memberships: await count('center_memberships'), ledger: await count('credit_ledger'), audit: await count('audit_events') };
 }
+
+// ---------- 03 W2 (A12 + A13): pool wallets through the real SQL functions (M2) ----------
+// Every write below is refused unless the membership belongs to a pool account (+91 90000 6xxxx–9xxxx) at a
+// throwaway center (e2e-tmp-…): fixture wallets are never written (docs/test-data.md, AC-29). Writes go through the
+// A6 functions (admin_record_grant / admin_record_opening_balance / admin_void_entry), so every entry has its notes
+// and audit row like a console write. Nothing here deletes anything (D-38).
+
+export type LedgerEntry = {
+  id: string;
+  entry_type: string;
+  quantity: number;
+  order_ref: string | null;
+  voids_entry_id: string | null;
+  created_at: string;
+};
+
+/** Throws unless `membershipId` is a pool account's membership at a throwaway center. Returns its center id. */
+export async function assertPoolMembership(membershipId: string): Promise<string> {
+  const m = await adminDb().from('center_memberships').select('phone_e164, center_id').eq('id', membershipId).maybeSingle();
+  if (m.error || !m.data) throw new Error(`admin-db: membership ${membershipId} not found: ${m.error?.message ?? 'no row'}`);
+  if (!POOL_PHONE.test(String(m.data.phone_e164))) throw new Error('admin-db: wallet writes accept member-pool memberships only');
+  const c = await adminDb().from('centers').select('slug').eq('id', String(m.data.center_id)).single();
+  if (c.error || !c.data) throw new Error(`admin-db: center of membership not found: ${c.error?.message ?? 'no row'}`);
+  if (!String(c.data.slug).startsWith('e2e-tmp-')) throw new Error('admin-db: wallet writes only at throwaway centers');
+  return String(m.data.center_id);
+}
+
+/** Calls one admin SQL function as `actorId` with a fresh request id; throws unless it answers ok. */
+async function walletCall(fn: string, actorId: string, params: Record<string, unknown>, args: Record<string, unknown>) {
+  const requestId = randomUUID();
+  const hash = createHash('sha256').update(JSON.stringify({ fn, requestId, ...params })).digest('hex');
+  const { data, error } = await adminDb().rpc(fn, { p_actor: actorId, p_request_id: requestId, p_request_hash: hash, ...args });
+  if (error) throw new Error(`admin-db: ${fn} failed: ${error.message}`);
+  const res = data as { ok?: boolean; code?: string; entryId?: string } | null;
+  if (!res?.ok) throw new Error(`admin-db: ${fn} returned ${res?.code ?? 'no body'}`);
+  return res;
+}
+
+/** Grant (subscription) on a pool membership via admin_record_grant. Returns the ledger entry id. */
+export async function recordPoolGrant(o: { membershipId: string; credits: number; orderId: string; actorId: string }): Promise<string> {
+  await assertPoolMembership(o.membershipId);
+  const res = await walletCall('admin_record_grant', o.actorId, { membershipId: o.membershipId, credits: o.credits, orderId: o.orderId }, {
+    p_membership_id: o.membershipId,
+    p_credits: o.credits,
+    p_order_ref: o.orderId,
+  });
+  return String(res.entryId);
+}
+
+/** Opening balance on a pool membership via admin_record_opening_balance. Returns the ledger entry id. */
+export async function recordPoolOpeningBalance(o: { membershipId: string; credits: number; reason: string; actorId: string }): Promise<string> {
+  await assertPoolMembership(o.membershipId);
+  const res = await walletCall('admin_record_opening_balance', o.actorId, { membershipId: o.membershipId, credits: o.credits, reason: o.reason }, {
+    p_membership_id: o.membershipId,
+    p_credits: o.credits,
+    p_reason: o.reason,
+  });
+  return String(res.entryId);
+}
+
+/** Voids one entry of a pool membership via admin_void_entry (compensating entry; nothing is deleted). */
+export async function voidPoolEntry(o: { entryId: string; reason: string; actorId: string }): Promise<void> {
+  const e = await adminDb().from('credit_ledger').select('membership_id').eq('id', o.entryId).single();
+  if (e.error || !e.data) throw new Error(`admin-db: ledger entry not found: ${e.error?.message ?? 'no row'}`);
+  await assertPoolMembership(String(e.data.membership_id));
+  await walletCall('admin_void_entry', o.actorId, { entryId: o.entryId, reason: o.reason }, { p_entry_id: o.entryId, p_reason: o.reason });
+}
+
+/** Ledger entries of one membership, oldest first (service role; read-only). */
+export async function ledgerOf(membershipId: string): Promise<LedgerEntry[]> {
+  const { data, error } = await adminDb()
+    .from('credit_ledger')
+    .select('id, entry_type, quantity, order_ref, voids_entry_id, created_at')
+    .eq('membership_id', membershipId)
+    .order('created_at')
+    .order('id');
+  if (error) throw new Error(`admin-db: read credit_ledger failed: ${error.message}`);
+  return (data ?? []).map((r) => ({
+    id: String(r.id),
+    entry_type: String(r.entry_type),
+    quantity: Number(r.quantity),
+    order_ref: r.order_ref == null ? null : String(r.order_ref),
+    voids_entry_id: r.voids_entry_id == null ? null : String(r.voids_entry_id),
+    created_at: String(r.created_at),
+  }));
+}
+
+/** Display name and status of one membership (service role; read-only). */
+export async function membershipState(membershipId: string): Promise<{ display_name: string; status: string }> {
+  const { data, error } = await adminDb().from('center_memberships').select('display_name, status').eq('id', membershipId).single();
+  if (error || !data) throw new Error(`admin-db: read membership failed: ${error?.message ?? 'no row'}`);
+  return { display_name: String(data.display_name), status: String(data.status) };
+}
