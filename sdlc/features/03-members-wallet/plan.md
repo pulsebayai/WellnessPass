@@ -963,3 +963,8 @@ Runs: PR A CI … · PR A `mobile-e2e` … · PR B CI … · PR B `mobile-e2e` �
 
 #### orchestrator · A17 close · 2026-12-05
 - Files that change, tests row A: added `scripts/tests/regression-wiring.test.sh` (A17; the orchestrator asked the tester for it). Docs-only; 8e0be66 stays the last code commit with a full green run (47401964613). A17 ticked.
+
+#### orchestrator · A18 (trivial: measurement) · 2026-12-05
+- Measured the A17 head (8e0be66) `web e2e` job: run 47401964613 attempt 1 = 14 min 36 s, of which 9 min 10 s was a slow Ubuntu apt mirror in `playwright install --with-deps` (35.1 MB at 66 kB/s; verifier A17); Playwright itself 3.7 min. Re-ran the same job on the same head (attempt 2, job rerun): **19:13:44 → 19:19:41 UTC = 5 min 57 s**, green, 219/219. Earlier heads: A15 5 min 52 s, A15 red 6 min 22 s.
+- Decision per A18: **≤ 10 min → no change** (no sharding; `ci.yml`, `playwright.config.ts`, `global-teardown.ts` untouched). Watch item: if apt-mirror slowness repeats, the fix is caching/skipping `--with-deps` apt installs, not sharding.
+- Verifier check pending (trivial-step rule).
