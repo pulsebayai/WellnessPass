@@ -447,3 +447,8 @@ Runs: PR A CI … · PR A `mobile-e2e` … · PR B CI … · PR B `mobile-e2e` �
 - Produced: **#12** (owner 4 Dec) `0009_grants_02.test.sql` l.150/153: exact policy sets gain `centers_select_member` / `auth_pins_select_members` (descriptions updated; nothing else). `0022_grants_03.test.sql` plan 53 → 57: `audit_reason_required` — owner insert of `member.paused`, `member.resumed`, `credit.opening_balance`, `credit.voided` without reason → 23514 (errcode only; spec gives no message).
 - State: red at HEAD (local PG 16, removed after). 0009: 64 ok / 3 not ok (35 EXECUTE set, 54 centers policies, 57 auth_pins policies: missing the A4 objects). 0022 still aborts at case 1 (42883 `private.my_member_center_ids()`); run alone, the 4 audit cases are all not ok "caught: no exception" because the 02 constraint lists only the 4 02 actions, so these rows insert.
 - Next: verifier A4 red (CI `db`) → builder A4.
+
+#### tester · step A4 (collation fix) · 2026-12-04
+- Produced: 0020 guard (a) sorted in C (`order by (r.object || ':' || r.kind) collate "C"`; exact equality kept) — CI run 47272783651 found it (linguistic collation put `credit_ledger_notes` before `credit_ledger:`). Also made collation-proof: 0020 guard (b)/(c)/(d) and D-34 sorts, 0022 helper-attribute array, prelude `check_rows` (both sides `collate "C"`). No expectation changed.
+- State: reproduced on local PG 16 with an ICU `en-US` database: before, 0020 test 1 not ok (have `…credit_ledger_notes:table,credit_ledger:table…`); after, test 1 ok, 0020 283 ok / 29 not ok then `member_roster` 42P01 (the expected A4 red, unchanged); 0022 still aborts 42883; 0009 64/3 (A4 red); 0008 278/278.
+- Next: verifier A4 red re-check (CI `db`) → builder A4.

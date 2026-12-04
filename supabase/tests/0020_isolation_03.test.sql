@@ -232,7 +232,7 @@ $$;
 -- own coverage guard (4) -----------------------------------------------------------------------------------
 -- (a) the required list is exactly the 5 ledger-family tables 0008 defers here + the 4 03 views
 select is(
-  array(select r.object || ':' || r.kind from pg_temp.iso_required r order by 1),
+  array(select r.object || ':' || r.kind from pg_temp.iso_required r order by (r.object || ':' || r.kind) collate "C"),
   array['center_memberships:table', 'credit_ledger:table', 'credit_ledger_notes:table', 'ledger_history:view',
         'member_reset_permission:view', 'member_roster:view', 'membership_status_changes:table',
         'my_memberships:view', 'subscriptions:table'],
@@ -245,7 +245,7 @@ select is(
             where c.relnamespace = 'public'::regnamespace and c.relname = r.object
               and ((r.kind = 'table' and c.relkind in ('r', 'p') and c.relrowsecurity)
                    or (r.kind = 'view' and c.relkind = 'v' and coalesce('security_invoker=true' = any(c.reloptions), false))))
-         order by 1),
+         order by r.object collate "C"),
   '{}'::text[],
   'guard: every required object exists (tables with RLS on, views with security_invoker = true); missing listed');
 -- (c) every cell present: 11 personas × SELECT (+ INSERT/UPDATE/DELETE/TRUNCATE for tables), each with its SQL
@@ -258,12 +258,12 @@ select is(
            and not exists (select 1 from pg_temp.iso_matrix m
                             join pg_temp.iso_sql s on s.object = m.object and s.op = m.op
                            where m.object = r.object and m.op = o.op and m.persona = p.persona)
-         order by 1),
+         order by (r.object || ' ' || o.op || ' ' || p.persona) collate "C"),
   '{}'::text[],
   'guard: 11 personas × every 03 table (SELECT, INSERT, UPDATE, DELETE, TRUNCATE) and view (SELECT) are in the matrix; missing cells listed');
 -- (d) any view in public that reads one of the five tables is required here or covered elsewhere
 select is(
-  array(select distinct v.relname::text
+  array(select distinct v.relname::text collate "C"
           from pg_rewrite rw
           join pg_class v on v.oid = rw.ev_class
           join pg_depend d on d.classid = 'pg_rewrite'::regclass and d.objid = rw.oid and d.refclassid = 'pg_class'::regclass
@@ -398,7 +398,7 @@ select is(
     union all select 'my_memberships' where exists (select 1 from public.my_memberships)
     union all select 'ledger_history' where exists (select 1 from public.ledger_history)
     union all select 'member_roster' where exists (select 1 from public.member_roster)
-    union all select 'centers' where exists (select 1 from public.centers)) q order by 1),
+    union all select 'centers' where exists (select 1 from public.centers)) q order by q.x collate "C"),
   '{}'::text[],
   'D-34: M with a session_id that has no auth.sessions row reads nothing (own-row branch requires a live session)');
 reset role;

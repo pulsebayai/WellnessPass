@@ -254,12 +254,12 @@ create function pg_temp.check_rows(p_sql text, p_expected text[], p_desc text) r
 declare v_have text[];
 begin
   begin
-    execute format('select coalesce(array_agg(f.label order by f.label), ''{}'') '
+    execute format('select coalesce(array_agg(f.label order by f.label collate "C"), ''{}'') '
                    'from (%s) as q(id) join pg_temp.iso_fx f on f.id = q.id', p_sql) into v_have;
   exception when insufficient_privilege then
     return ok(false, p_desc) || E'\n' || diag(format('    denied (42501: %s); want {%s}', sqlerrm, array_to_string(p_expected, ',')));
   end;
-  return is(v_have, array(select e from unnest(p_expected) e order by e), p_desc);
+  return is(v_have, array(select e from unnest(p_expected) e order by e collate "C"), p_desc);
 end $$;
 
 create function pg_temp.check_denied(p_sql text, p_desc text) returns text language plpgsql as $$

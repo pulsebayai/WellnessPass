@@ -56,7 +56,7 @@ select is(
          where p.pronamespace = 'private'::regnamespace
            and p.proname in ('my_member_center_ids', 'can_reset_pin', 'reset_pin_decision')
            and p.prosecdef and p.provolatile = 's' and coalesce(p.proconfig @> array['search_path=""'], false)
-         order by 1),
+         order by p.proname::text collate "C"),
   array['can_reset_pin', 'my_member_center_ids', 'reset_pin_decision'],
   'the 3 new helpers are SECURITY DEFINER, STABLE, search_path ''''');
 
