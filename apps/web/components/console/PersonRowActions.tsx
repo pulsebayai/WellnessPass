@@ -14,6 +14,15 @@ import { OneTimePinPanel } from './OneTimePinPanel';
 // (console-admin SQL) rejects anything else anyway (D-22). Props carry the masked phone only, never the full number
 // (AC-34). The reset PIN is suggested here (suggestPin, owner R4), sent once in the action body and shown once from
 // client state; "Done" unmounts the dialog (AC-33).
+// 03 (spec UX §8, owner cut): the Reset PIN consequence depends on `pinScope` only. Staff surfaces always add the
+// generic sentence and read nothing about memberships (UX-AC-18); member detail opens the same dialog with
+// `pinScope="member"` after the server said the reset is allowed (O-2, decided in SQL).
+
+/** spec UX §12 (02 staff consequence + 03 `reset.staff.generic`, `reset.member`). */
+const RESET_STAFF = 'Their current PIN stops working and they are signed out. They sign in with a new temporary PIN and must change it.';
+const RESET_STAFF_GENERIC = 'If they are also a member somewhere, this PIN is used there too.';
+const RESET_MEMBER =
+  'Their current PIN stops working and they are signed out. They use one PIN at all their centers, so the new temporary PIN works everywhere they sign in. They must change it at first sign-in.';
 
 const ROW_BUTTON =
   'h-12 rounded-xl border border-line px-4 text-sm font-medium text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-green disabled:opacity-50';
@@ -21,6 +30,9 @@ const ROW_DANGER =
   'h-12 rounded-xl bg-[#f7e8df] px-4 text-sm font-semibold text-danger focus:outline-none focus-visible:ring-2 focus-visible:ring-green disabled:opacity-50';
 
 export type PersonRef = { assignmentId: string; userId: string; name: string; maskedPhone: string };
+/** What the Reset PIN dialog needs: the account, its display name here and the masked phone (never the full one). */
+export type ResetTarget = Pick<PersonRef, 'userId' | 'name' | 'maskedPhone'>;
+export type PinScope = 'staff' | 'member';
 
 export function PersonRowActions({
   person,
@@ -106,17 +118,22 @@ export function PersonRowActions({
 
 type Field = 'reason' | 'pin';
 
-/** Reset PIN (spec UX §4b): consequence + Reason + Temporary PIN (as §4a), then the one-time PIN panel. */
-function ResetPinDialog({
+/**
+ * Reset PIN (spec UX §4b, 03 §8): consequence + Reason + Temporary PIN (as §4a), then the one-time PIN panel.
+ * `pinScope` picks the consequence copy only (default staff); `centerId` is the center the dialog was opened for (D-30).
+ */
+export function ResetPinDialog({
   person,
   centerName,
   centerId,
+  pinScope = 'staff',
   onClose,
   onReload,
 }: {
-  person: PersonRef;
+  person: ResetTarget;
   centerName: string;
   centerId: string;
+  pinScope?: PinScope;
   onClose: () => void;
   onReload: () => void;
 }) {
@@ -133,7 +150,7 @@ function ResetPinDialog({
   const [alert, setAlert] = useState<{ text: string; reload: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const [shownPin, setShownPin] = useState<string | null>(null);
-  const ctx: ErrorCopyContext = { surface: 'person', name: person.name, center: centerName };
+  const ctx: ErrorCopyContext = { surface: pinScope === 'member' ? 'member' : 'person', name: person.name, center: centerName };
   const titleId = `${id}-title`;
 
   const focusNext = useRef<Field | null>(null);
@@ -239,9 +256,7 @@ function ResetPinDialog({
             {`Fix ${errorCount} field${errorCount === 1 ? '' : 's'} to continue.`}
           </p>
         )}
-        <p className="mt-2 text-sm">
-          Their current PIN stops working and they are signed out. They sign in with a new temporary PIN and must change it.
-        </p>
+        <p className="mt-2 text-sm">{pinScope === 'member' ? RESET_MEMBER : `${RESET_STAFF} ${RESET_STAFF_GENERIC}`}</p>
 
         <label htmlFor={`${id}-reason`} className="mt-4 block text-sm font-medium">
           Reason

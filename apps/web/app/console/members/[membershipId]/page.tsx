@@ -1,4 +1,4 @@
-import { formatCreditChange, ledgerEntryLabel, type LedgerEntryType } from '@wp/domain';
+import { formatCreditChange, ledgerEntryLabel, maskPhoneIN, type LedgerEntryType } from '@wp/domain';
 import Link from 'next/link';
 import type { ConsoleCenter } from '@wp/domain';
 import { LedgerHistoryTable, type HistoryRow } from '@/components/console/LedgerHistoryTable';
@@ -17,7 +17,8 @@ import { supabaseServer } from '@/lib/supabase-server';
 // switched) → "not visible", so the phone never reaches the HTML or RSC payload. Opening this URL never changes the
 // active center. History: cumulative window `?page=n` (plan P-2/N8), order created_at desc, id desc; reasons and
 // actors from the admin-only notes; actor names only where 02 RLS already lets the viewer read the profile,
-// otherwise the role. A read error → error state, never "not visible".
+// otherwise the role. A read error → error state, never "not visible". Reset PIN: one boolean from
+// `member_reset_permission`, by membership id only (O-2 decided in SQL, no reason; spec API → Reads, Risk 11).
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DEFAULT_TZ = 'Asia/Kolkata';
@@ -61,6 +62,8 @@ type NoteRead = { entry_id: string; reason: string | null; actor_id: string; act
 type Detail = {
   m: Membership;
   mustSetPin: boolean;
+  /** `member_reset_permission.can_reset_pin` (false when no row). */
+  canResetPin: boolean;
   pauseReason: string | null;
   consentBy: string;
   /** null = the history could not be read. */
@@ -207,9 +210,10 @@ async function loadDetail(membershipId: string, center: ConsoleCenter, page: num
     const m = data as Membership;
 
     // 2. Everything else, under RLS.
-    const [tz, pin, pause] = await Promise.all([
+    const [tz, pin, reset, pause] = await Promise.all([
       supabase.from('centers').select('timezone').eq('id', center.id).maybeSingle(),
       supabase.from('auth_pins').select('must_change_pin').eq('user_id', m.user_id).maybeSingle(),
+      supabase.from('member_reset_permission').select('can_reset_pin').eq('membership_id', m.id).maybeSingle(),
       m.status === 'paused'
         ? supabase
             .from('membership_status_changes')
@@ -220,7 +224,7 @@ async function loadDetail(membershipId: string, center: ConsoleCenter, page: num
             .maybeSingle()
         : Promise.resolve({ data: null, error: null }),
     ]);
-    if (pin.error || pause.error) return 'error';
+    if (pin.error || reset.error || pause.error) return 'error';
     const timezone = validTz((tz.data as { timezone?: unknown } | null)?.timezone);
     const history = await loadHistory(supabase, m.id, page, timezone, [m.consent_confirmed_by]);
 
@@ -234,6 +238,7 @@ async function loadDetail(membershipId: string, center: ConsoleCenter, page: num
     return {
       m,
       mustSetPin: (pin.data as { must_change_pin: boolean } | null)?.must_change_pin === true,
+      canResetPin: (reset.data as { can_reset_pin: boolean | null } | null)?.can_reset_pin === true,
       pauseReason: (pause.data as { reason: string } | null)?.reason ?? null,
       consentBy,
       history: history ? { rows: history.rows, state: history.state } : null,
@@ -287,7 +292,7 @@ export default async function MemberDetailPage({
     );
   }
 
-  const { m, mustSetPin, pauseReason, consentBy, history } = result;
+  const { m, mustSetPin, canResetPin, pauseReason, consentBy, history } = result;
   const own = isOwnMembership(m, access.userId);
   const paused = m.status === 'paused';
   const balance = history ? m.balance : null;
@@ -350,13 +355,17 @@ export default async function MemberDetailPage({
       <div className="mt-6">
         <MemberActions
           membershipId={m.id}
+          userId={m.user_id}
+          maskedPhone={maskPhoneIN(m.phone_e164)}
           name={m.display_name}
+          centerId={center.id}
           centerName={center.name}
           viewer={access.role}
           status={paused ? 'paused' : 'active'}
           hasLiveOpeningBalance={m.has_live_opening_balance}
           balance={balance}
           own={own}
+          canResetPin={!own && canResetPin}
         />
       </div>
 
