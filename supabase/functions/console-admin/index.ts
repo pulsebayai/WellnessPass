@@ -7,7 +7,9 @@
 import { createClient } from 'npm:@supabase/supabase-js@2.119.2';
 import bcrypt from 'npm:bcryptjs@3.0.3';
 import { compensateCreated } from '../_shared/compensate.ts';
+import { isValidQuantity, normalizeOrderId } from '../_shared/credits.ts';
 import { json } from '../_shared/http.ts';
+import { PRIVACY_NOTICE_VERSION } from '../_shared/members.ts';
 import { normalizePhoneIN } from '../_shared/phone.ts';
 import { BCRYPT_COST, isValidPin } from '../_shared/pin.ts';
 import { isValidCenterSlug } from '../_shared/slug.ts';
@@ -30,6 +32,9 @@ const STATUS: Record<string, number> = {
   invalid_phone: 400,
   invalid_role: 400,
   reason_required: 400,
+  consent_required: 400,
+  invalid_quantity: 400,
+  invalid_order_id: 400,
   unauthorized: 401,
   pin_change_required: 403,
   forbidden: 403,
@@ -44,6 +49,12 @@ const STATUS: Record<string, number> = {
   center_inactive: 409,
   idempotency_conflict: 409,
   account_conflict: 409,
+  already_member: 409,
+  order_id_taken: 409,
+  opening_balance_exists: 409,
+  would_go_negative: 409,
+  already_voided: 409,
+  not_voidable: 409,
   rate_limited: 429,
   error: 500,
 };
@@ -56,10 +67,19 @@ const MAX_AUTH_HEADER = 4096;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 type Params = Record<string, unknown>;
-/** account.create_or_attach input after the synchronous checks (phone and PIN are checked after admin_check_assign). */
-type AttachInput = { centerId: string; role: 'staff' | 'center_admin'; displayName: string | null; phone: string | null; tempPin: string | null };
+/** account.create_or_attach / member.create_or_attach input after the synchronous checks (phone and PIN are checked
+ * after the read-only pre-check). `checkFn(p_actor, ...checkArgs)` returns 'ok' or a code; `mutateFn` gets
+ * `...base, ...mutateArgs, p_phone_e164, p_new_user_id, p_temp_pin_hash` (P-3: one shared path). */
+type AttachInput = {
+  phone: string | null;
+  tempPin: string | null;
+  checkFn: string;
+  checkArgs: Record<string, unknown>;
+  mutateFn: string;
+  mutateArgs: Record<string, unknown>;
+};
 /** Either an early validation code (nothing sent to SQL), one SQL function call (`tempPin` → bcrypt into
- * `p_temp_pin_hash`), or the account.create_or_attach sequence (GoTrue + SQL, compensated). */
+ * `p_temp_pin_hash`), or the create_or_attach sequence (GoTrue + SQL, compensated). */
 type Plan =
   | { code: string }
   | { fn: string; args: Record<string, unknown>; tempPin?: string }
@@ -80,7 +100,14 @@ function setActive(p: Params, active: boolean): Plan {
 
 const isUuid = (v: unknown): v is string => typeof v === 'string' && UUID_RE.test(v);
 
-// Step 20: center actions. Step 21: account.create_or_attach, role.remove, account.reset_pin.
+/** member.pause / member.resume (spec API): one SQL function, status fixed by the action. */
+function setStatus(p: Params, status: 'paused' | 'active'): Plan {
+  const reason = optString(p.reason);
+  if (!isUuid(p.membershipId) || reason === BAD) return { code: 'invalid_request' };
+  return { fn: 'admin_set_membership_status', args: { p_membership_id: p.membershipId, p_status: status, p_reason: reason } };
+}
+
+// 02 step 20: center actions. Step 21: account.create_or_attach, role.remove, account.reset_pin. 03 A8: member.*, ledger.*.
 const ACTIONS: Record<string, (p: Params) => Plan> = {
   'center.create': (p) => {
     const name = optString(p.name);
@@ -100,7 +127,16 @@ const ACTIONS: Record<string, (p: Params) => Plan> = {
     if (!isUuid(p.centerId) || displayName === BAD || phone === BAD || tempPin === BAD) return { code: 'invalid_request' };
     // Unknown strings never reach the staff_role enum cast; platform_admin is never assigned here.
     if (p.role !== 'staff' && p.role !== 'center_admin') return { code: 'invalid_role' };
-    return { attach: { centerId: p.centerId, role: p.role, displayName, phone, tempPin } };
+    return {
+      attach: {
+        phone,
+        tempPin,
+        checkFn: 'admin_check_assign',
+        checkArgs: { p_center_id: p.centerId, p_role: p.role },
+        mutateFn: 'admin_create_or_attach',
+        mutateArgs: { p_center_id: p.centerId, p_role: p.role, p_display_name: displayName },
+      },
+    };
   },
   'role.remove': (p) => {
     const reason = optString(p.reason);
@@ -114,6 +150,58 @@ const ACTIONS: Record<string, (p: Params) => Plan> = {
     if (tempPin === null || !isValidPin(tempPin)) return { code: 'weak_pin' };
     return { fn: 'admin_reset_pin', args: { p_center_id: p.centerId, p_user_id: p.userId, p_reason: reason }, tempPin };
   },
+  // 03 step A8 (spec API → console-admin actions).
+  'member.create_or_attach': (p) => {
+    const displayName = optString(p.displayName);
+    const phone = optString(p.phone);
+    const tempPin = optString(p.tempPin);
+    if (!isUuid(p.centerId) || displayName === BAD || phone === BAD || tempPin === BAD) return { code: 'invalid_request' };
+    // O-7 (P-3 (3)): consent is the literal true, checked before any SQL or GoTrue call; SQL re-checks p_consent.
+    if (p.consent !== true) return { code: 'consent_required' };
+    return {
+      attach: {
+        phone,
+        tempPin,
+        checkFn: 'admin_check_member',
+        checkArgs: { p_center_id: p.centerId },
+        mutateFn: 'admin_create_or_attach_member',
+        mutateArgs: {
+          p_center_id: p.centerId,
+          p_display_name: displayName,
+          p_consent: p.consent,
+          p_notice_version: PRIVACY_NOTICE_VERSION,
+        },
+      },
+    };
+  },
+  'member.update_name': (p) => {
+    const displayName = optString(p.displayName);
+    if (!isUuid(p.membershipId) || displayName === BAD) return { code: 'invalid_request' };
+    return { fn: 'admin_update_member_name', args: { p_membership_id: p.membershipId, p_display_name: displayName } };
+  },
+  'member.pause': (p) => setStatus(p, 'paused'),
+  'member.resume': (p) => setStatus(p, 'active'),
+  'ledger.grant': (p) => {
+    const orderId = optString(p.orderId);
+    if (!isUuid(p.membershipId) || orderId === BAD) return { code: 'invalid_request' };
+    // P-3 (4): a JSON integer in range, else invalid_quantity before SQL (an out-of-int4 value never reaches the cast).
+    if (!isValidQuantity(p.credits as number, 'grant')) return { code: 'invalid_quantity' };
+    // Server-side normalisation with the domain rule (A2 verifier note); SQL re-checks the stored value.
+    const orderRef = orderId === null ? null : normalizeOrderId(orderId);
+    if (orderRef === null) return { code: 'invalid_order_id' };
+    return { fn: 'admin_record_grant', args: { p_membership_id: p.membershipId, p_credits: p.credits, p_order_ref: orderRef } };
+  },
+  'ledger.opening_balance': (p) => {
+    const reason = optString(p.reason);
+    if (!isUuid(p.membershipId) || reason === BAD) return { code: 'invalid_request' };
+    if (!isValidQuantity(p.credits as number, 'opening_balance')) return { code: 'invalid_quantity' };
+    return { fn: 'admin_record_opening_balance', args: { p_membership_id: p.membershipId, p_credits: p.credits, p_reason: reason } };
+  },
+  'ledger.void': (p) => {
+    const reason = optString(p.reason);
+    if (!isUuid(p.entryId) || reason === BAD) return { code: 'invalid_request' };
+    return { fn: 'admin_void_entry', args: { p_entry_id: p.entryId, p_reason: reason } };
+  },
 };
 
 /** A-5: JSON with object keys sorted recursively and no whitespace. */
@@ -126,7 +214,8 @@ function canonical(v: unknown): string {
   return JSON.stringify(v);
 }
 
-/** A-5 request_hash: lowercase hex SHA-256 of canonical {action, ...params} without idempotencyKey and tempPin. */
+/** A-5 request_hash: lowercase hex SHA-256 of canonical {action, ...params} without idempotencyKey and tempPin
+ * (consent and every other param included). */
 async function requestHash(body: Params): Promise<string> {
   const { idempotencyKey: _key, tempPin: _pin, ...rest } = body;
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical(rest)));
@@ -200,21 +289,30 @@ async function profileIdAfterPhoneExists(e164: string): Promise<string | null | 
 const isPhoneExists = (e: { code?: string; status?: number; message?: string }) =>
   e.code === 'phone_exists' || (e.status === 422 && /phone.*(already|exists)/i.test(e.message ?? ''));
 
-/** Spec API → console-admin, account.create_or_attach: idempotent_response → admin_check_assign → isValidPin
- * (existing phones too, so the answer is no oracle) → phone → new phone only: GoTrue createUser + synthetic email
- * (01 sequence) → bcrypt → admin_create_or_attach. Compensation (A-38, A-39): in one finally, a GoTrue user created
- * by THIS request is deleted unless SQL answered ok with exactly that user, and only if its profile is provably absent. */
-async function createOrAttach(base: Record<string, unknown>, a: AttachInput): Promise<Response> {
+type AttachSql = {
+  /** Read-only authZ pre-check: 'ok' or a code. */
+  check: () => PromiseLike<RpcResult>;
+  /** The one mutating SQL function for the normalised phone (A-39 commit marker: the profile it writes for a new user). */
+  mutate: (e164: string, newUserId: string | null, pinHash: string | null) => PromiseLike<RpcResult>;
+};
+
+/** Spec API → console-admin, account.create_or_attach and member.create_or_attach (P-3, one path):
+ * idempotent_response → check (admin_check_assign / admin_check_member) → isValidPin (existing phones too, so the
+ * answer is no oracle) → phone → new phone only: GoTrue createUser + synthetic email (01 sequence) → bcrypt →
+ * mutate (admin_create_or_attach / admin_create_or_attach_member). Compensation (A-38, A-39): in one finally, a
+ * GoTrue user created by THIS request is deleted unless SQL answered ok with exactly that user, and only if its
+ * profile is provably absent. */
+async function createOrAttach(base: Record<string, unknown>, a: AttachInput, sql: AttachSql): Promise<Response> {
   // Replay first: a retry (any tempPin, A-5) gets the stored response and never creates a second GoTrue user.
   const replay = await admin.rpc('idempotent_response', base);
   if (replay.error || replay.data !== null) return sqlResponse('idempotent_response', replay);
 
   // Read-only authZ pre-check, so a refused call never creates a GoTrue user.
-  const check = await admin.rpc('admin_check_assign', { p_actor: base.p_actor, p_center_id: a.centerId, p_role: a.role });
-  if (check.error) return sqlResponse('admin_check_assign', check);
+  const check = await sql.check();
+  if (check.error) return sqlResponse(a.checkFn, check);
   if (check.data !== 'ok') {
     if (typeof check.data === 'string' && Object.hasOwn(STATUS, check.data)) return fail(check.data);
-    console.error('console-admin: unexpected sql result', 'admin_check_assign');
+    console.error('console-admin: unexpected sql result', a.checkFn);
     return fail('error');
   }
 
@@ -268,18 +366,10 @@ async function createOrAttach(base: Record<string, unknown>, a: AttachInput): Pr
       }
     }
 
-    const res = await admin.rpc('admin_create_or_attach', {
-      ...base,
-      p_center_id: a.centerId,
-      p_role: a.role,
-      p_phone_e164: e164,
-      p_display_name: a.displayName,
-      p_new_user_id: created,
-      p_temp_pin_hash: pinHash,
-    });
+    const res = await sql.mutate(e164, created, pinHash);
     const out = res.data as { ok?: unknown; userId?: unknown } | null;
     if (created !== null && !res.error && out?.ok === true && out.userId === created) keep = true;
-    return sqlResponse('admin_create_or_attach', res);
+    return sqlResponse(a.mutateFn, res);
   } catch (err) {
     console.error('console-admin: create_or_attach threw', err instanceof Error ? err.name : 'unknown');
     return fail('error');
@@ -324,7 +414,14 @@ Deno.serve(async (req) => {
   if ('code' in plan) return fail(plan.code);
 
   const base = { p_actor: actor, p_request_id: p.idempotencyKey.toLowerCase(), p_request_hash: await requestHash(p) };
-  if ('attach' in plan) return createOrAttach(base, plan.attach);
+  if ('attach' in plan) {
+    const a = plan.attach;
+    return createOrAttach(base, a, {
+      check: () => admin.rpc(a.checkFn, { p_actor: actor, ...a.checkArgs }),
+      mutate: (e164, newUserId, pinHash) =>
+        admin.rpc(a.mutateFn, { ...base, ...a.mutateArgs, p_phone_e164: e164, p_new_user_id: newUserId, p_temp_pin_hash: pinHash }),
+    });
+  }
   const args: Record<string, unknown> = { ...base, ...plan.args };
   if (plan.tempPin !== undefined) args.p_temp_pin_hash = bcrypt.hashSync(plan.tempPin, BCRYPT_COST);
   return sqlResponse(plan.fn, await admin.rpc(plan.fn, args));
