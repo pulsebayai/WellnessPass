@@ -603,3 +603,18 @@ export async function membershipState(membershipId: string): Promise<{ display_n
   if (error || !data) throw new Error(`admin-db: read membership failed: ${error?.message ?? 'no row'}`);
   return { display_name: String(data.display_name), status: String(data.status) };
 }
+
+// ---------- 03 A14: membership status on a pool membership (set-up for "Reset PIN while paused") ----------
+
+/**
+ * Pause or resume a pool membership through the real SQL function admin_set_membership_status (actor = an admin
+ * there; reason required, O-5). Same guard as the wallet writes: member-pool memberships at throwaway centers only.
+ */
+export async function setPoolMembershipStatus(o: { membershipId: string; status: 'active' | 'paused'; reason: string; actorId: string }): Promise<void> {
+  await assertPoolMembership(o.membershipId);
+  await walletCall('admin_set_membership_status', o.actorId, { membershipId: o.membershipId, status: o.status, reason: o.reason }, {
+    p_membership_id: o.membershipId,
+    p_status: o.status,
+    p_reason: o.reason,
+  });
+}
