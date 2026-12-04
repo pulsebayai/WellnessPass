@@ -1,13 +1,14 @@
 -- 03 step A4 (M1 part 2): grants and EXECUTE for the 03 objects. AC-23, D-14, A-37, D-24 (extended).
 -- Spec: Data model → M1 RLS/helpers (EXECUTE column), M1 grants table, M1 triggers; Test strategy §1 row 23.
 -- 0009 (approved change #1) pins the exact authenticated EXECUTE set in private; this file pins each new helper.
--- Not here (T-2): 'EXECUTE service_role only' for the 7 new public.admin_* functions (appended in A5/A6).
+-- T-2: 'EXECUTE service_role only' for the new public.admin_* functions is appended when they exist: A5 (the
+-- 4 member functions, section at the end of this file), A6 (the 3 ledger functions).
 -- Runs as the migration owner (postgres). No fixture rows needed.
 -- Red before A4: the first case aborts with `function private.my_member_center_ids() does not exist` (42883),
 -- because has_function_privilege(role, '<signature>', …) resolves the signature first.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(57);
+select plan(78);
 
 create function pg_temp.public_execute(p_fn oid) returns boolean language sql stable as $$
   select exists (select 1 from aclexplode(coalesce((select proacl from pg_proc where oid = p_fn),
@@ -110,6 +111,49 @@ select throws_ok(
   format('audit_reason_required: %s without reason → 23514', a))
   from unnest(array['member.paused', 'member.resumed', 'credit.opening_balance', 'credit.voided']) with ordinality as r(a, i)
  order by i;
+
+-- A5 (T-2): the 4 member functions (spec M2: plpgsql, SECURITY DEFINER, search_path '', EXECUTE service_role
+-- only; AC-23) (21). Red before A5: the first case aborts with 42883
+-- `function public.admin_check_member(uuid, uuid) does not exist` (has_function_privilege resolves the signature).
+select ok(has_function_privilege('service_role', f, 'EXECUTE'), format('%s: service_role has EXECUTE', f))
+  from unnest(array['public.admin_check_member(uuid, uuid)',
+                    'public.admin_create_or_attach_member(uuid, uuid, text, uuid, text, text, boolean, text, uuid, text)',
+                    'public.admin_update_member_name(uuid, uuid, text, uuid, text)',
+                    'public.admin_set_membership_status(uuid, uuid, text, uuid, public.membership_status, text)'])
+       with ordinality as x(f, i)
+ order by i;
+select ok(not has_function_privilege(r, f, 'EXECUTE'), format('%s: %s has no EXECUTE', f, r))
+  from unnest(array['public.admin_check_member(uuid, uuid)',
+                    'public.admin_create_or_attach_member(uuid, uuid, text, uuid, text, text, boolean, text, uuid, text)',
+                    'public.admin_update_member_name(uuid, uuid, text, uuid, text)',
+                    'public.admin_set_membership_status(uuid, uuid, text, uuid, public.membership_status, text)'])
+       with ordinality as x(f, i)
+ cross join unnest(array['anon', 'authenticated']) with ordinality as y(r, j)
+ order by i, j;
+select ok(to_regprocedure(f) is not null and not pg_temp.public_execute(to_regprocedure(f)), format('%s: PUBLIC has no EXECUTE', f))
+  from unnest(array['public.admin_check_member(uuid, uuid)',
+                    'public.admin_create_or_attach_member(uuid, uuid, text, uuid, text, text, boolean, text, uuid, text)',
+                    'public.admin_update_member_name(uuid, uuid, text, uuid, text)',
+                    'public.admin_set_membership_status(uuid, uuid, text, uuid, public.membership_status, text)'])
+       with ordinality as x(f, i)
+ order by i;
+select is(pg_temp.returns_of(f), t, format('%s returns %s', f, t))
+  from (values (1, 'public.admin_check_member(uuid, uuid)', 'text'),
+               (2, 'public.admin_create_or_attach_member(uuid, uuid, text, uuid, text, text, boolean, text, uuid, text)', 'jsonb'),
+               (3, 'public.admin_update_member_name(uuid, uuid, text, uuid, text)', 'jsonb'),
+               (4, 'public.admin_set_membership_status(uuid, uuid, text, uuid, public.membership_status, text)', 'jsonb'))
+       as v(i, f, t)
+ order by i;
+select is(
+  array(select p.proname::text from pg_proc p
+         where p.pronamespace = 'public'::regnamespace
+           and p.proname in ('admin_check_member', 'admin_create_or_attach_member', 'admin_update_member_name',
+                             'admin_set_membership_status')
+           and p.prosecdef and p.prolang = (select oid from pg_language where lanname = 'plpgsql')
+           and coalesce(p.proconfig @> array['search_path=""'], false)
+         order by p.proname::text collate "C"),
+  array['admin_check_member', 'admin_create_or_attach_member', 'admin_set_membership_status', 'admin_update_member_name'],
+  'the 4 member functions are plpgsql, SECURITY DEFINER, search_path '''' (one overload each)');
 
 select * from finish();
 rollback;

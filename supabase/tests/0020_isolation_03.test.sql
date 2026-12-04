@@ -5,14 +5,15 @@
 -- membership_status_changes to this file, so this file's own coverage guard is their only isolation proof: it
 -- names the five tables and the four 03 views explicitly and fails if any cell (11 personas × SELECT, and for
 -- tables × INSERT/UPDATE/DELETE/TRUNCATE) is missing from the matrix.
--- Not here (T-2): EXECUTE cases for the 7 new public.admin_* functions (appended in A5/A6 when they exist).
+-- T-2: EXECUTE cases for the new public.admin_* functions are appended when they exist: A5 (the 4 member
+-- functions, section at the end of this file), A6 (the 3 ledger functions).
 -- Fixtures and helpers: test-utils/isolation_prelude_03.psql (data only). Test data: +91 90000 030xx, rolled back.
 -- Red before A4: RLS is on (A3) with no policy, so every authenticated SELECT reads 0 rows ('… = all@A' etc. are
 -- not ok; anon and write cells are ok already: no grant); the guard's "objects exist" line is not ok (views
 -- missing); then `relation "public.member_roster" does not exist` (42P01) aborts the file.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(401);
+select plan(445);
 
 \ir test-utils/isolation_prelude_03.psql
 
@@ -421,6 +422,34 @@ reset role;
 update public.centers set is_active = false where id = pg_temp.fx('C');
 select pg_temp."as"('MC');
 select pg_temp.check_rows($q$ select membership_id from public.my_memberships $q$, '{}', 'D-40: deactivated again → MC my_memberships = {}');
+reset role;
+
+-- A5 (T-2): EXECUTE of the 4 member functions: no for every client persona (44) -----------------------------
+-- (spec §Isolation matrix "EXECUTE new public.admin_*": service_role only; anon and authenticated → 42501).
+-- Red before A5: the first call aborts the file with 42883 `function public.admin_check_member(uuid, uuid) does
+-- not exist` (check_denied re-raises a missing function).
+insert into pg_temp.iso_matrix (object, op, persona, expected)
+select f, 'EXECUTE', p.persona, '42501'
+  from unnest(array['public.admin_check_member', 'public.admin_create_or_attach_member',
+                    'public.admin_update_member_name', 'public.admin_set_membership_status']) with ordinality as x(f, fi)
+ cross join pg_temp.iso_personas p
+ order by fi, p.ord;
+insert into pg_temp.iso_sql (object, op, sql) values
+  ('public.admin_check_member', 'EXECUTE',
+   $q$ select public.admin_check_member(pg_temp.fx('CA'), pg_temp.fx('A')) $q$),
+  ('public.admin_create_or_attach_member', 'EXECUTE',
+   $q$ select public.admin_create_or_attach_member(pg_temp.fx('CA'), gen_random_uuid(), repeat('a', 64), pg_temp.fx('A'),
+         '+919000003099', 'E2E Iso3 Exec', true, 'r1-draft', gen_random_uuid(), null::text) $q$),
+  ('public.admin_update_member_name', 'EXECUTE',
+   $q$ select public.admin_update_member_name(pg_temp.fx('CA'), gen_random_uuid(), repeat('a', 64), pg_temp.fx('m:M@A'),
+         'E2E Iso3 Exec') $q$),
+  ('public.admin_set_membership_status', 'EXECUTE',
+   $q$ select public.admin_set_membership_status(pg_temp.fx('CA'), gen_random_uuid(), repeat('a', 64), pg_temp.fx('m:M@A'),
+         'paused'::public.membership_status, 'E2E Iso3 Exec') $q$);
+select * from pg_temp.run_matrix('public.admin_check_member');              -- 11
+select * from pg_temp.run_matrix('public.admin_create_or_attach_member');   -- 11
+select * from pg_temp.run_matrix('public.admin_update_member_name');        -- 11
+select * from pg_temp.run_matrix('public.admin_set_membership_status');     -- 11
 reset role;
 
 select * from finish();
