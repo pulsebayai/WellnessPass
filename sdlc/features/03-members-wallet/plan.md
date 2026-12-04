@@ -442,3 +442,8 @@ Runs: PR A CI … · PR A `mobile-e2e` … · PR B CI … · PR B `mobile-e2e` �
 #### orchestrator · owner decision · 2026-12-04
 - A4 tester found 0009 l.150/153 (exact policy sets on centers, auth_pins) go red by design when A4 adds `centers_select_member` / `auth_pins_select_members`. Owner approved intentional test change #12: add both names, keep exact match. Recorded in spec Test strategy.
 - Gap (tester): widened `audit_reason_required` had no named test → tester adds 0022 cases (member.paused, member.resumed, credit.opening_balance, credit.voided without reason → 23514) to A4.
+
+#### tester · step A4 (#12 + audit cases) · 2026-12-04
+- Produced: **#12** (owner 4 Dec) `0009_grants_02.test.sql` l.150/153: exact policy sets gain `centers_select_member` / `auth_pins_select_members` (descriptions updated; nothing else). `0022_grants_03.test.sql` plan 53 → 57: `audit_reason_required` — owner insert of `member.paused`, `member.resumed`, `credit.opening_balance`, `credit.voided` without reason → 23514 (errcode only; spec gives no message).
+- State: red at HEAD (local PG 16, removed after). 0009: 64 ok / 3 not ok (35 EXECUTE set, 54 centers policies, 57 auth_pins policies: missing the A4 objects). 0022 still aborts at case 1 (42883 `private.my_member_center_ids()`); run alone, the 4 audit cases are all not ok "caught: no exception" because the 02 constraint lists only the 4 02 actions, so these rows insert.
+- Next: verifier A4 red (CI `db`) → builder A4.

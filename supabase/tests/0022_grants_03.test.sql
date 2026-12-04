@@ -7,7 +7,7 @@
 -- because has_function_privilege(role, '<signature>', …) resolves the signature first.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(53);
+select plan(57);
 
 create function pg_temp.public_execute(p_fn oid) returns boolean language sql stable as $$
   select exists (select 1 from aclexplode(coalesce((select proacl from pg_proc where oid = p_fn),
@@ -101,6 +101,15 @@ select is_empty($$
      and t.relnamespace = 'public'::regnamespace
      and t.relname in ('center_memberships', 'subscriptions', 'credit_ledger', 'credit_ledger_notes', 'membership_status_changes')
 $$, 'no sequence belongs to any of the five 03 tables');
+
+-- audit_reason_required widened (4): spec M1 audit constraint. Owner insert without a reason → 23514 (no
+-- constraint text in the spec for these actions, so errcode only). The 02 actions stay covered by 0007.
+select throws_ok(
+  format($$ insert into public.audit_events (actor_role, action, object_type, object_id) values ('center_admin', %L, 'membership', gen_random_uuid()) $$, a),
+  '23514', null,
+  format('audit_reason_required: %s without reason → 23514', a))
+  from unnest(array['member.paused', 'member.resumed', 'credit.opening_balance', 'credit.voided']) with ordinality as r(a, i)
+ order by i;
 
 select * from finish();
 rollback;

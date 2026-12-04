@@ -148,10 +148,10 @@ select columns_are('public', 'my_role_assignments',
   'my_role_assignments columns = id, role, center_id, center_name, center_slug, center_location, center_timezone');
 
 -- policies: names, SELECT only, to authenticated; no write policies (14) -----------------------------------
-select policies_are('public', 'centers', array['centers_select'], 'centers policies = {centers_select}');
+select policies_are('public', 'centers', array['centers_select', 'centers_select_member'], 'centers policies = {centers_select, centers_select_member}');
 select policies_are('public', 'role_assignments', array['role_assignments_select'], 'role_assignments policies = {role_assignments_select}');
 select policies_are('public', 'profiles', array['profiles_select_own', 'profiles_select_managed'], 'profiles policies = {profiles_select_own, profiles_select_managed}');
-select policies_are('public', 'auth_pins', array['auth_pins_select_managed'], 'auth_pins policies = {auth_pins_select_managed}');
+select policies_are('public', 'auth_pins', array['auth_pins_select_managed', 'auth_pins_select_members'], 'auth_pins policies = {auth_pins_select_managed, auth_pins_select_members}');
 select policy_cmd_is('public', 'centers', 'centers_select', 'select', 'centers_select is FOR SELECT');
 select policy_cmd_is('public', 'role_assignments', 'role_assignments_select', 'select', 'role_assignments_select is FOR SELECT');
 select policy_cmd_is('public', 'profiles', 'profiles_select_own', 'select', 'profiles_select_own is FOR SELECT');
