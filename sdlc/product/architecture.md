@@ -1,5 +1,5 @@
 # Architecture: Wellness Pass
-Status: approved · Updated: 2026-12-03 (03 A: memberships, ledger, wallet; D-35..D-43)
+Status: approved · Updated: 2026-12-04 (03 A: memberships, ledger, wallet; D-35..D-44)
 
 ## Stack
 - **Monorepo** (pnpm workspaces): `apps/mobile`, `apps/web`, `packages/domain`, `supabase/`. One repo, so business rules are shared.
@@ -81,7 +81,7 @@ All seven roles on Opus 5.5 (`.claude/agents/`); builder never edits test paths,
 | 2026-11-30 | D-05 External purchase = manual entry with external order ID | Owner decision; PRD §12 open item closed | — |
 | 2026-11-30 | D-06 Evidence retention 30 days (below 90-day default) | Owner decision; revisit before wider rollout | — |
 | 2026-11-30 | D-07 Maestro on labelled PRs + nightly, not every PR | Emulator cost/time; risk: Android regressions found up to 1 day late | — |
-| 2026-11-30 | D-08 DB/e2e tests run in GitHub Actions, not locally | No Docker on owner machine | — |
+| 2026-11-30 | D-08 DB/e2e tests run in GitHub Actions, not locally | No Docker on owner machine. Re-checked 4 Dec: Claude's workspace runs a Docker daemon, but its network allowlist blocks every image registry (ECR, Docker Hub, GHCR), so a local Supabase stack is still impossible; D-44 shortens CI waits instead | — |
 | 2026-11-30 | D-09 Single release R1 = all features 01–08, end-to-end pilot | Owner decision; risk: first real-member feedback only after all 8 features | — |
 | 2026-11-30 | D-10 No-password auth users; `pin-login` mints sessions server-side (magic-link token hash, never emailed); atomic lockout | Lockout cannot be bypassed via the password grant; proven local + hosted | 01 |
 | 2026-11-30 | D-11 dev + staging on a free-tier Supabase account; prod on Pulsebay Ai Pro org (backups) | Cost; prod needs backups | 01 |
@@ -117,3 +117,4 @@ All seven roles on Opus 5.5 (`.claude/agents/`); builder never edits test paths,
 | 2026-12-03 | D-41 Admins never write to their own membership (ledger, status, name); self-attach is allowed (owner 4 Dec), writes to that membership stay another admin's job | Separation of duties for credits (owner 3 Dec) | 03 |
 | 2026-12-03 | D-42 Consent (O-7) stored on the membership (time, actor, actor role, notice version `PRIVACY_NOTICE_VERSION`) and in the create/attach audit row | Proves which notice was given; NOT NULL makes consent mandatory in the DB | 03 |
 | 2026-12-03 | D-43 Nightly (b) timing gate = DB execution p95 ≤ 50 ms (EXPLAIN ANALYZE as `authenticated` with real session claims) on the dev volume seed; HTTP reported; `console-admin` grant p95 ≤ 1.5 s; `DEV_DB_URL` only after `assert-dev-db-url.sh` | Owner 3 Dec; runner→Mumbai network cannot be separated from server time | 03 |
+| 2026-12-04 | D-44 Fast-lane step loop: tester confirms red in CI and records it; one verifier pass per step after the builder (red proven from the recorded run); low-risk steps batched per plan.md "Fast-lane batches"; read only the job that holds the step's tests for red; per-step-type verifier checklist; trivial steps by one role | Owner 4 Dec: the loop was slow (~23 min/step, two verifier passes, one CI wait per step). Kept: author ≠ checker, full green run on the last commit, risky steps (migrations, RLS, ledger, PIN/auth, consent, service-key scripts, CI, merge checkpoints) never batched. Risk accepted: a batch's red run covers several steps, so a wrong-reason failure can hide in it; the verifier checks each failing test's reason | 03 |
