@@ -101,11 +101,14 @@ jobs:
       - run: mkdir -p test-results && supabase test db 2>&1 | tee test-results/db.tap; test ${PIPESTATUS[0]} -eq 0
       - name: Migration test AC-30 (02_app_role)
         run: bash supabase/tests/migrations/02_app_role.test.sh 2>&1 | tee test-results/db-migrations.tap; test ${PIPESTATUS[0]} -eq 0
+      - name: Migration test 03 downs
+        run: bash supabase/tests/migrations/03_down.test.sh 2>&1 | tee test-results/db-migrations-03.tap; test ${PIPESTATUS[0]} -eq 0
       - if: always()
         name: TAP to JUnit
         run: |
           npx --yes tap-junit@5 -i test-results/db.tap -o test-results -n junit-db.xml || true
           if [ -f test-results/db-migrations.tap ]; then npx --yes tap-junit@5 -i test-results/db-migrations.tap -o test-results -n junit-db-migrations.xml || true; fi
+          if [ -f test-results/db-migrations-03.tap ]; then npx --yes tap-junit@5 -i test-results/db-migrations-03.tap -o test-results -n junit-db-migrations-03.xml || true; fi
       - if: always()
         uses: actions/upload-artifact@v4
         with: { name: results-db, path: test-results/, retention-days: '${{ env.RETENTION_DAYS }}' }
