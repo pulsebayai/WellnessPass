@@ -110,9 +110,27 @@ jobs:
           else
             echo "live public+private schema matches migrations" | tee -a test-results/drift.txt
           fi
-      - name: (b) Query timing on seeded volume
-        if: always() && env.TARGET != 'prod'
-        run: echo "N/A until 03-members-wallet adds the ledger (recorded per architecture.md)" | tee test-results/timing.txt
+      # (b) AC-30, D-43, P-9: dev only. DEV_DB_URL is empty off dev; both scripts run their URL guards before any
+      # connection. An empty DEV_DB_URL skips the seed and the timing run prints NOT RUN + ::warning:: (exit 0).
+      - name: (b) Volume seed (dev)
+        if: always() && env.TARGET == 'dev'
+        env:
+          DEV_DB_URL: ${{ env.TARGET == 'dev' && secrets.DEV_DB_URL || '' }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          FIXTURE_PIN: ${{ secrets.FIXTURE_PIN }}
+        run: |
+          # libpq reads PG* variables (host, service file, password file…): drop them so only the guarded URL counts.
+          while IFS= read -r v; do unset "$v"; done < <(compgen -e | grep '^PG')
+          if [ -n "$DEV_DB_URL" ]; then node scripts/seed-volume.ts; fi
+      - name: (b) Query timing on seeded volume (dev; no service key)
+        if: always() && env.TARGET == 'dev'
+        env:
+          DEV_DB_URL: ${{ env.TARGET == 'dev' && secrets.DEV_DB_URL || '' }}
+          FIXTURE_PIN: ${{ secrets.FIXTURE_PIN }}
+        run: bash scripts/tests/volume-timing.test.sh --full
+      - name: (b) Query timing (staging/prod)
+        if: always() && env.TARGET != 'dev'
+        run: echo "N/A (dev only)" | tee test-results/timing.txt
 
       - name: Show Playwright failure summary (error details only, no page snapshot)
         if: failure()
