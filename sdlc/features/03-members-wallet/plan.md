@@ -271,6 +271,7 @@ Runs: PR A CI … · PR A `mobile-e2e` … · PR B CI … · PR B `mobile-e2e` �
 
 ## Deviations from plan
 - A2 (builder, 3 Dec): `pnpm test` red on one 02 test outside A2's list, `apps/web/lib/error-copy.test.ts` 'every ERROR_CODES member has a §10 row' (UX-AC-25): it requires every `ERROR_CODES` entry to have a row in its `SECTION_10` table, and #9 (`errorCopy.test.ts` exact equality) requires the 9 new codes in `ERROR_CODES`. Both cannot pass without a test change → `Blocked - needs tester`. A2 left unticked.
+- A5 (builder, 4 Dec): `admin_set_membership_status` fills `membership_status_changes.request_id` with `p_request_id` (spec names the column but not its value; tests do not assert it, gap-fill (d); architect queue item). Down `…02.down` drops only the 4 A5 functions for now; A6/A7 extend it (7 drops + `admin_reset_pin` restore).
 
 ## Session log
 
@@ -488,3 +489,10 @@ Runs: PR A CI … · PR A `mobile-e2e` … · PR B CI … · PR B `mobile-e2e` �
 - Assumptions: tester gap-fills accepted — (a) member.attached `after` = {user_id, center_id, status, existing_account:true, consent_confirmed, notice_version} [Likely; architect to confirm by erratum], (b) `before` null, (c) null notice version → invalid_request (needs explicit null check; same for null temp hash), (d) status-change request_id unasserted.
 - Next: builder A5
 - Architect queue (non-blocking, batch later): FR-9 types `{kind:'all'}` + `balanceOf({quantity}[])`; member.attached `after` field set; optional: fill membership_status_changes.request_id?
+
+#### builder · step A5 · 2026-12-04
+- Read: CLAUDE.md, architecture.md (D-22, D-23, D-30, D-35, D-38, D-39, D-41, D-42, grants); plan A5 + Migrations + A5 entries (verifier gap-fills (a)–(d)); spec M2 table, shared step (3), error codes, A-11; 02 `20261201000003_admin_functions.sql`; tests 0019/0020/0022 (0dc8bb0).
+- Produced: new `supabase/migrations/20261204000002_member_functions.sql` (A5 part: `admin_check_member`, `admin_create_or_attach_member`, `admin_update_member_name`, `admin_set_membership_status`; plpgsql, definer, `search_path=''`, EXECUTE revoked from public/anon/authenticated, granted to service_role); new `supabase/migrations/down/20261204000002_member_functions.down.sql` (drops the 4). 02 order kept (replay before gate); explicit `is null` checks for notice version and temp hash; own membership → `forbidden` in step (3), before the claim and any `no_change`; `member.attached` after = {user_id, center_id, status, existing_account, consent_confirmed, notice_version}, before null; one audit row per success, no name/phone/PIN.
+- State: green locally. Throwaway PG 16 (ICU en-US DB, auth stubs, pgTAP; removed after): all 12 migrations apply; pgTAP 0001–0022 all ok (0019 299/299, 0020 445/445, 0022 78/78, 0010 479/479, others unchanged); M2.down → M1.down → M1 + M2 up again run cleanly. `02_app_role.test.sh` not run (needs supabase CLI, absent here) → CI `db`. `pnpm lint` 0, `typecheck` 0, `test` green (domain 337, mobile 77, web 201, scripts ok), `build` 0. A5 not ticked.
+- Assumptions: [Likely] status-change `request_id` = `p_request_id` (Deviations). [Likely] profile name for a new account = trimmed name (as membership). [Certain] no test path touched.
+- Next: verifier A5 (CI `db`: 0019/0020/0022 green, 02_app_role step green).
