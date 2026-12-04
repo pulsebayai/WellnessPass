@@ -126,11 +126,28 @@ export type ConsoleAction =
   | 'center.reactivate'
   | 'account.create_or_attach'
   | 'role.remove'
-  | 'account.reset_pin';
+  | 'account.reset_pin'
+  // 03 (spec API → console-admin actions)
+  | 'member.create_or_attach'
+  | 'member.update_name'
+  | 'member.pause'
+  | 'member.resume'
+  | 'ledger.grant'
+  | 'ledger.opening_balance'
+  | 'ledger.void';
 
-export type ConsoleAdminResult =
-  | ({ ok: true } & Record<string, unknown>)
-  | { ok: false; code: ErrorCode; currentRole?: StaffRole };
+/** Failure extras (03, API → Error codes): `membershipId` (already_member), `orderId` (order_id_taken), `balance`
+ * (would_go_negative). */
+export type ConsoleAdminFailure = {
+  ok: false;
+  code: ErrorCode;
+  currentRole?: StaffRole;
+  membershipId?: string;
+  orderId?: string;
+  balance?: number;
+};
+
+export type ConsoleAdminResult = ({ ok: true } & Record<string, unknown>) | ConsoleAdminFailure;
 
 const isErrorCode = (v: unknown): v is ErrorCode => typeof v === 'string' && (ERROR_CODES as readonly string[]).includes(v);
 
@@ -161,8 +178,13 @@ export async function consoleAdmin(action: ConsoleAction, body: Record<string, u
     const out = (await res.json().catch(() => null)) as Record<string, unknown> | null;
     if (out?.ok === true) return out as { ok: true } & Record<string, unknown>;
     const code = isErrorCode(out?.code) ? out.code : 'error';
+    const failure: ConsoleAdminFailure = { ok: false, code };
     const role = out?.currentRole;
-    return role === 'staff' || role === 'center_admin' ? { ok: false, code, currentRole: role } : { ok: false, code };
+    if (role === 'staff' || role === 'center_admin') failure.currentRole = role;
+    if (typeof out?.membershipId === 'string') failure.membershipId = out.membershipId;
+    if (typeof out?.orderId === 'string') failure.orderId = out.orderId;
+    if (typeof out?.balance === 'number') failure.balance = out.balance;
+    return failure;
   } catch {
     return { ok: false, code: 'error' };
   }
