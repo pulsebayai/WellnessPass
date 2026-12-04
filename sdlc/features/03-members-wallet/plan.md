@@ -513,3 +513,10 @@ Runs: PR A CI … · PR A `mobile-e2e` … · PR B CI … · PR B `mobile-e2e` �
 
 #### orchestrator · owner decision · 2026-12-04
 - Admin self-attach (adding own phone as a member at own center): **allowed** (owner). D-41 stays limited to writes on an existing membership; another admin must still grant credits. No code/test change. Architect queue: note it in spec (errata batch).
+
+#### verifier · step A6 red · 2026-12-04
+- Read: architecture (D-35, D-36, D-38, D-41); plan A6 + Tests first, A8 (AC-14), T-2, A5 note, tester A6 handoff, owner self-attach decision; spec AC-10..18, AC-25, M2 ledger, A-11/A-13, Test strategy row 13; diff 72208d4..d86be30; CI 47305749943
+- Produced: red-check report (no edits)
+- State: PASS (red as expected). Scope clean (plan lines + appended cases; 0017 two header-comment lines). Coverage: AC-10..13 incl. would_go_negative via the AC-13 pattern, AC-16, A-11, AC-17 (audit/notes/request_id/no PII), AC-18 ×3 fns ×2 admins, AC-5/19 matrix, AC-25 (0017 §2), T-2 EXECUTE. AC-14 stays in A8. CI: 0017 39 ok → 42883; 0019 299 ok → 42883; 0020 445 ok → abort; 0022 78 ok → abort; 16 other files ok; all other jobs green.
+- Assumptions: [Likely] grant/OB audit `before` null (unasserted → architect errata queue).
+- Next: builder A6 — audit `after` key sets exact (grant {membership_id, subscription_id, entry_type, quantity, order_ref, balance_after}; OB {membership_id, entry_type, quantity, balance_after}; void before {entry_id, entry_type, quantity} after {void_entry_id, entry_type, quantity, balance_after}); claim actions ledger.grant / ledger.opening_balance / ledger.void; stored: would_go_negative, order_id_taken, opening_balance_exists, already_voided; not stored: not_voidable + input refusals. Proof incl. 02_app_role 29/29.
