@@ -1,12 +1,19 @@
 // 03 step A8: console-admin member + ledger actions (spec API → console-admin actions, Error codes; AC-1..5, 10..13,
 // 16, 18, 19, 21, 22, 25, 26 function side; A-40 member race, architect item 6; P-3 conditions 3 and 4).
 // Runs on the local stack (ci.yml functions) and, once the builder adds it to regression.yml, hosted dev nightly.
-// 0 pin-login calls: sessions come from test-utils/session.ts (4 token verifications: PA, CA, member, reset target).
+// 0 pin-login calls: sessions come from test-utils/session.ts (5 token verifications: PA, CA, CA2, member, reset target).
 // Data (D-38, docs/test-data.md): every user that gets a membership is a member-pool user (+91 90000 6xxxx–9xxxx,
 // "E2E Tmp Member <runId> <n>") and is never deleted; memberships only at this run's throwaway centers
 // e2e-tmp-<runId>-<n> (deactivated by the cleanup test). No fixture wallet is read or written. Setup writes that are
 // not the subject of a case go straight to the service-role SQL functions (A5/A6) so they cost no console-admin
 // rate-limit budget (120 calls/min/actor); every subject call goes through console-admin.
+// Rate budget (A8 F2): personas.platformAdmin() is the one shared platform admin, and 02 console-admin.test.ts runs
+// next to this file (ci.yml: right after it, `-` sorts before `.`; regression.yml: right before it) with ~65 PA
+// calls of its own, possibly in the same fixed 60 s window (`console-admin:<actor>`, 120). So this file sends a PA call only
+// where the case is about the platform admin (AC-5 not_found / center_inactive, AC-19 PA half, AC-18 guard, A-40 PA
+// at Y): 12 PA calls in total. Cases where a center admin at X gets the same result per spec (credits checks, AC-16
+// repeats, idempotency_conflict for status/ledger) use CA2, a second pool center admin at X, which also keeps CA
+// (≤ 87 calls) and CA2 (88 calls) below 120 each.
 // Temporary PINs are fixed literals (TEMP_PINS below): zz-functions-log.test.ts reads the quoted 6-digit literals
 // of this file and checks that none reaches the functions log (D-32).
 // Env: SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY.
@@ -45,6 +52,7 @@ type Ctx = {
   y: TmpCenter; // active; nobody of this file holds a role here except pool staff in the attach case
   pa: WithSession;
   ca: WithSession; // pool user (gets an own membership at X in the AC-18 case)
+  ca2: WithSession; // second pool center admin at X (no membership): spreads the per-actor rate budget (header)
   m: WithSession & { membershipId: string }; // pool member at X, no role
 };
 let ctxP: Promise<Ctx> | null = null;
@@ -55,10 +63,11 @@ function ctx(): Promise<Ctx> {
     const with$ = async (p: Persona) => ({ ...p, s: await sessionFor(p.id, admin) });
     const pa = await with$(await personas.platformAdmin());
     const ca = await with$(await personas.poolMember({ role: 'center_admin', centerId: x.id }));
+    const ca2 = await with$(await personas.poolMember({ role: 'center_admin', centerId: x.id }));
     const mp = await personas.poolMember();
     const membershipId = await sqlAttach(pa.id, x.id, mp);
     const m = { ...(await with$(mp)), membershipId };
-    return { x, y, pa, ca, m };
+    return { x, y, pa, ca, ca2, m };
   })();
   return ctxP;
 }
@@ -488,19 +497,20 @@ Deno.test('credits 2.5 / "30" → invalid_quantity, no SQL — and null, missing
   delete noCredits.credits;
   cases.push(['grant credits missing', noCredits]);
   for (const [label, body] of cases) {
-    assertCode(await post(c.pa.s.accessToken, body), 400, { ok: false, code: 'invalid_quantity' }, label);
-    assertEquals(await count('idempotency_keys', { actor_id: c.pa.id, key: body.idempotencyKey as string }), 0, `${label}: no idempotency row`);
+    assertCode(await post(c.ca2.s.accessToken, body), 400, { ok: false, code: 'invalid_quantity' }, label);
+    assertEquals(await count('idempotency_keys', { actor_id: c.ca2.id, key: body.idempotencyKey as string }), 0, `${label}: no idempotency row`);
   }
-  // guard: the same unknown membership with valid credits reaches SQL and is not_found
-  assertCode(await post(c.pa.s.accessToken, grantBody(unknown, 5, orderId('Q'))), 404, { ok: false, code: 'not_found' }, 'valid credits, unknown membership');
+  // guard: the same unknown membership with valid credits reaches SQL and is not_found (CA2: an unknown membership
+  // is not_found before any center check, as for the platform admin; CA2 instead of PA = rate budget, header)
+  assertCode(await post(c.ca2.s.accessToken, grantBody(unknown, 5, orderId('Q'))), 404, { ok: false, code: 'not_found' }, 'valid credits, unknown membership');
 });
 
 Deno.test('credits 2147483648 (out of int4) → 400 invalid_quantity, not 500, no SQL call — on a real membership, grant and opening balance; ledger unchanged', async () => {
   const c = await ctx();
   const before = await ledger(c.m.membershipId);
   for (const body of [grantBody(c.m.membershipId, 2147483648, orderId('I')), obBody(c.m.membershipId, 2147483648)]) {
-    assertCode(await post(c.pa.s.accessToken, body), 400, { ok: false, code: 'invalid_quantity' }, `${body.action} 2147483648`);
-    assertEquals(await count('idempotency_keys', { actor_id: c.pa.id, key: body.idempotencyKey as string }), 0, `${body.action}: no idempotency row`);
+    assertCode(await post(c.ca2.s.accessToken, body), 400, { ok: false, code: 'invalid_quantity' }, `${body.action} 2147483648`);
+    assertEquals(await count('idempotency_keys', { actor_id: c.ca2.id, key: body.idempotencyKey as string }), 0, `${body.action}: no idempotency row`);
   }
   assertEquals(await ledger(c.m.membershipId), before, 'ledger unchanged');
 });
@@ -532,6 +542,11 @@ Deno.test('status code per error code (spec API → Error codes): consent_requir
   const retake = await post(c.ca.s.accessToken, grantBody(mid, 3, taken));
   assertEquals(retake.status, 200, `re-record a voided order ID (AC-11): ${retake.text.slice(0, 200)}`);
 
+  // A8 F1: no `reason` key at all (voidBody(…, undefined) would take the REASON default and succeed).
+  const voidNoReason = voidBody(ob.entryId);
+  delete voidNoReason.reason;
+  assert(!('reason' in voidNoReason), 'self-check: the void body has no reason');
+
   const cases: [string, string, Record<string, unknown>, number, Record<string, unknown>][] = [
     ['consent_required', c.ca.s.accessToken, createBody({ centerId: c.x.id, phone: await freshPhone(), consent: false }), 400, { ok: false, code: 'consent_required' }],
     ['invalid_quantity', c.ca.s.accessToken, grantBody(mid, 0, orderId('SC')), 400, { ok: false, code: 'invalid_quantity' }],
@@ -546,7 +561,7 @@ Deno.test('status code per error code (spec API → Error codes): consent_requir
     ['no_change (resume an active membership)', c.ca.s.accessToken, statusBody('member.resume', mid), 409, { ok: false, code: 'no_change' }],
     ['reason_required (pause, no reason)', c.ca.s.accessToken, statusBody('member.pause', mid, null), 400, { ok: false, code: 'reason_required' }],
     ['reason_required (opening balance, 2 chars)', c.ca.s.accessToken, obBody(mid, 5, 'ab'), 400, { ok: false, code: 'reason_required' }],
-    ['reason_required (void, missing)', c.ca.s.accessToken, voidBody(ob.entryId, undefined), 400, { ok: false, code: 'reason_required' }],
+    ['reason_required (void, missing)', c.ca.s.accessToken, voidNoReason, 400, { ok: false, code: 'reason_required' }],
     ['invalid_name (1 char)', c.ca.s.accessToken, renameBody(mid, 'x'), 400, { ok: false, code: 'invalid_name' }],
     ['invalid_request (membershipId not a uuid)', c.ca.s.accessToken, renameBody('not-a-uuid', memberName()), 400, { ok: false, code: 'invalid_request' }],
     ['invalid_request (entryId not a uuid)', c.ca.s.accessToken, voidBody('not-a-uuid'), 400, { ok: false, code: 'invalid_request' }],
@@ -593,11 +608,11 @@ Deno.test('AC-16 5× sequential + 5× concurrent per action: member.update_name,
   const mid = await sqlAttach(c.pa.id, c.x.id, mem);
   for (const mode of ['sequential', 'concurrent'] as const) {
     const name = memberName();
-    await fiveTimes(c.ca.s.accessToken, renameBody(mid, name), mode);
+    await fiveTimes(c.ca2.s.accessToken, renameBody(mid, name), mode); // CA2: rate budget (header)
     assertEquals((await membership(mid)).display_name, name, `${mode}: renamed`);
     for (const [action, status] of [['member.pause', 'paused'], ['member.resume', 'active']] as const) {
       const body = statusBody(action, mid);
-      await fiveTimes(c.pa.s.accessToken, body, mode); // PA: keeps the CA under 120 calls/min (spec NFR)
+      await fiveTimes(c.ca2.s.accessToken, body, mode); // CA2: keeps CA and PA under 120 calls/min (header)
       assertEquals((await membership(mid)).status, status, `${mode} ${action}: status`);
       assertEquals(await count('membership_status_changes', { request_id: body.idempotencyKey as string }), 1, `${mode} ${action}: 1 status-change row`);
     }
@@ -610,11 +625,12 @@ Deno.test('AC-16 5× sequential + 5× concurrent per action: ledger.grant, ledge
   const c = await ctx();
   const mem = await personas.poolMember();
   const mid = await sqlAttach(c.pa.id, c.x.id, mem);
+  // CA2 (center admin at X) instead of PA: same results per spec, rate budget (header)
   for (const mode of ['sequential', 'concurrent'] as const) {
     // grant: 1 entry + 1 subscription
     const n0 = (await ledger(mid)).length;
     const order = orderId('ID');
-    const g = await fiveTimes(c.pa.s.accessToken, grantBody(mid, 4, order), mode);
+    const g = await fiveTimes(c.ca2.s.accessToken, grantBody(mid, 4, order), mode);
     assertEquals((await ledger(mid)).length, n0 + 1, `${mode} grant: 1 entry`);
     assertEquals(await count('subscriptions', { membership_id: mid, order_ref: order }), 1, `${mode} grant: 1 subscription`);
     assertEquals(await count('credit_ledger', { subscription_id: g.body.subscriptionId }), 1, `${mode} grant: 1 entry for the subscription`);
@@ -622,14 +638,14 @@ Deno.test('AC-16 5× sequential + 5× concurrent per action: ledger.grant, ledge
     // opening balance: 1 entry, no subscription
     const s0 = await count('subscriptions', { membership_id: mid });
     const ob = obBody(mid, 6);
-    const o = await fiveTimes(c.pa.s.accessToken, ob, mode);
+    const o = await fiveTimes(c.ca2.s.accessToken, ob, mode);
     assertEquals((await ledger(mid)).length, n0 + 2, `${mode} opening balance: 1 entry`);
     assertEquals(await count('subscriptions', { membership_id: mid }), s0, `${mode} opening balance: no subscription`);
     assertEquals(await count('credit_ledger_notes', { request_id: ob.idempotencyKey as string }), 1, `${mode} opening balance: 1 notes row`);
 
     // void (of the grant): 1 void entry, no subscription
     const vb = voidBody(g.body.entryId);
-    await fiveTimes(c.pa.s.accessToken, vb, mode);
+    await fiveTimes(c.ca2.s.accessToken, vb, mode);
     assertEquals((await ledger(mid)).length, n0 + 3, `${mode} void: 1 entry`);
     assertEquals(await count('credit_ledger', { voids_entry_id: g.body.entryId }), 1, `${mode} void: 1 void row`);
     assertEquals(await count('subscriptions', { membership_id: mid }), s0, `${mode} void: no subscription`);
@@ -869,8 +885,8 @@ Deno.test('AC-16 idempotency_conflict: member.update_name, member.pause, member.
 
   for (const [action, status] of [['member.pause', 'paused'], ['member.resume', 'active']] as const) {
     const sb = statusBody(action, mid);
-    assertCode(await post(c.pa.s.accessToken, sb), 200, { ok: true, membershipId: mid, status }, `${action} first call`);
-    await assertConflict(c.pa.s.accessToken, sb, { ...sb, reason: `${REASON} (changed)` }, action);
+    assertCode(await post(c.ca2.s.accessToken, sb), 200, { ok: true, membershipId: mid, status }, `${action} first call`);
+    await assertConflict(c.ca2.s.accessToken, sb, { ...sb, reason: `${REASON} (changed)` }, action);
     assertEquals((await membership(mid)).status, status, `${action}: status of the first call`);
     assertEquals(await count('membership_status_changes', { request_id: sb.idempotencyKey as string }), 1, `${action}: 1 status-change row`);
   }
@@ -882,27 +898,28 @@ Deno.test('AC-16 idempotency_conflict: ledger.grant, ledger.opening_balance, led
   const mem = await personas.poolMember();
   const mid = await sqlAttach(c.pa.id, c.x.id, mem);
 
+  // CA2 (center admin at X) instead of PA: same results per spec, rate budget (header)
   const order = orderId('IC');
   const gb = grantBody(mid, 4, order);
-  const g = await post(c.pa.s.accessToken, gb);
+  const g = await post(c.ca2.s.accessToken, gb);
   assertEquals(g.status, 200, g.text.slice(0, 200));
   const otherOrder = orderId('IC');
-  await assertConflict(c.pa.s.accessToken, gb, { ...gb, credits: 5 }, 'ledger.grant (credits)');
-  await assertConflict(c.pa.s.accessToken, gb, { ...gb, orderId: otherOrder }, 'ledger.grant (orderId)');
+  await assertConflict(c.ca2.s.accessToken, gb, { ...gb, credits: 5 }, 'ledger.grant (credits)');
+  await assertConflict(c.ca2.s.accessToken, gb, { ...gb, orderId: otherOrder }, 'ledger.grant (orderId)');
   assertEquals(await count('subscriptions', { membership_id: mid, order_ref: order }), 1, 'ledger.grant: 1 subscription');
   assertEquals(await count('subscriptions', { membership_id: mid, order_ref: otherOrder }), 0, 'ledger.grant: none for the second order ID');
 
   const ob = obBody(mid, 6);
-  const o = await post(c.pa.s.accessToken, ob);
+  const o = await post(c.ca2.s.accessToken, ob);
   assertEquals(o.status, 200, o.text.slice(0, 200));
-  await assertConflict(c.pa.s.accessToken, ob, { ...ob, credits: 7 }, 'ledger.opening_balance (credits)');
+  await assertConflict(c.ca2.s.accessToken, ob, { ...ob, credits: 7 }, 'ledger.opening_balance (credits)');
   assertEquals(await count('credit_ledger_notes', { request_id: ob.idempotencyKey as string }), 1, 'ledger.opening_balance: 1 notes row');
 
   const vb = voidBody(g.body.entryId);
-  const v = await post(c.pa.s.accessToken, vb);
+  const v = await post(c.ca2.s.accessToken, vb);
   assertEquals(v.status, 200, v.text.slice(0, 200));
-  await assertConflict(c.pa.s.accessToken, vb, { ...vb, entryId: o.body.entryId }, 'ledger.void (entryId)');
-  await assertConflict(c.pa.s.accessToken, vb, { ...vb, reason: `${REASON} (changed)` }, 'ledger.void (reason)');
+  await assertConflict(c.ca2.s.accessToken, vb, { ...vb, entryId: o.body.entryId }, 'ledger.void (entryId)');
+  await assertConflict(c.ca2.s.accessToken, vb, { ...vb, reason: `${REASON} (changed)` }, 'ledger.void (reason)');
   assertEquals(await count('credit_ledger', { voids_entry_id: o.body.entryId }), 0, 'ledger.void: the opening balance is not voided');
   assertEquals(await count('credit_ledger_notes', { request_id: vb.idempotencyKey as string }), 1, 'ledger.void: 1 notes row');
 
