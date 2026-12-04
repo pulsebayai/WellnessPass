@@ -731,6 +731,7 @@ New: pg `0016_memberships`, `0017_ledger`, `0018_history_guards`, `0019_member_f
 | 9 | `packages/domain/src/errorCopy.test.ts` | `API_CODES` + `APPLICABLE` gain the 9 codes (exact equality with `ERROR_CODES` kept) | stricter |
 | 10 | `scripts/tests/domain-sync.test.sh` l.5 | `phone.ts pin.ts slug.ts` + `credits.ts members.ts` | stricter |
 | 11 | `apps/web/lib/error-copy.test.ts` (UX-AC-25) | adds a `SECTION_11` table: §11 rows for the 9 new codes (10 rows; `invalid_quantity` ×2); the every-code check and exact-copy cases cover §10 + §11 | stricter (owner 3 Dec, during A2) |
+| 12 | `supabase/tests/0009_grants_02.test.sql` l.150/153 | exact policy sets on `centers` and `auth_pins` gain `centers_select_member` and `auth_pins_select_members` (still exact match) | same (owner 4 Dec, during A4) |
 No edit but wider: 0011/0015 `nonempty_reads` and 0001/0002/0004/0013 generic checks now include 03 relations. 0010 `not_found` targets hold no membership [Likely; proven when M2 lands]. 0007 l.119–122 keeps `audit_reason_required` by name. **Nothing weaker.**
 
 ### 4. Fixtures and pools (docs/test-data.md)
