@@ -725,3 +725,20 @@ Runs: PR A CI … · PR A `mobile-e2e` … · PR B CI … · PR B `mobile-e2e` �
 - State: local `pnpm lint` 0, `pnpm typecheck` 0, `pnpm test` green (domain 337, web 323, mobile 77, scripts 16; W2 adds no unit test, so no unit red is expected), `pnpm build` exit 0; `playwright test --list` parses the 11 new cases. The new files import only existing modules (no W1-style build break). Expected CI red (`web e2e`): every new case fails on `/console/members/<id> status` (404 instead of 200; no detail page), except 'UX-AC-8 B membership id' (h1 "This member isn't on your member list." not found on the 404 page); in members-own the roster "You" part passes (A11) and the case then fails on the detail 404. All 144 older cases green. `unit` green. CI red run: recorded in the follow-up entry.
 - Assumptions: [Likely] the history Change column is headed "Change" and its visually hidden text sits in a ≤ 1×1 px element (Tailwind `sr-only`). [Likely] the Void trigger's accessible name contains "Void subscription <order ID>" (spec §3 hidden text). [Likely] `order_id_taken` echoes the trimmed input in its typed case (SQL returns `btrim(p_order_ref)`; toast after the void uses the same value). [Likely] field errors are linked by `aria-describedby` (§0 Client invalid). [Uncertain] "1 credit" singular is never asserted (no test balance is 1).
 - Next: orchestrator pushes and dispatches CI; tester reads `unit` + `web e2e` and records the red; then builder W2.
+
+#### tester · W2 red record · 2026-12-04
+- Read: CI 47333435420 on afcbf21, `gh run view --log-failed` (job `web e2e (Playwright, ephemeral)`; `evidence summary` failed only as its downstream). Orchestrator: unit, typecheck, lint, build, db, functions ✓.
+- State: **red for the right reasons; the batch's red is proven.** web e2e: 11 failed, 144 passed (2.1 min); the 11 failures are exactly the 11 new cases, every older case (02 + W1 + characterization-03) is green, and global teardown finished with no error (no "D-38 rule break", no delete failure; the only error lines are the Playwright exit code).
+  - member-detail 'UX-AC-8 …0001 detail…': roster link followed, then `/console/members/<id> status` 404 ≠ 200 (l.175). No detail page yet.
+  - member-detail 'UX-AC-8 B membership id…': h1 "This member isn't on your member list." not found for …0001's E2E Center B id (l.212). The 404 page shows instead.
+  - member-detail 'empty history card (pool member)': detail 404 (l.247).
+  - member-detail 'Show older entries (pool member with 51 entries)': detail 404 (l.267), after the 51 set-up grants succeeded through `admin_record_grant`.
+  - member-detail 'UX-AC-9 …': detail 404 (l.296), after the set-up grant succeeded.
+  - member-detail 'UX-AC-10 …': detail 404 (l.342), after the set-up grant succeeded.
+  - member-detail 'UX-AC-12 …': detail 404 (l.377).
+  - member-detail 'UX-AC-13 …': detail 404 (l.426), after the set-up OB + grant succeeded.
+  - member-detail 'UX-AC-15 …': detail 404 (l.470).
+  - member-detail 'UX-AC-16 …': detail 404 (l.537), after attaching at both centers.
+  - members-own 'UX-AC-33 …': sign-in (1 paced pin-login) and the roster "You" checks passed, then own detail 404 (l.85).
+- No test change was needed (no wrong-reason red). Orchestrator ruling recorded: carry-over 2 (dialogs pass `orderId`/`quantityKind` to errorCopy) gets **no extra unit test**; the exact `order_id_taken` and 1–200 copy asserts in member-detail.spec cover it.
+- Next: builder W2 (A12 + A13).
