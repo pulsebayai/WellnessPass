@@ -472,7 +472,7 @@ begin
   end if;
 
   -- (5) membership lock, state-dependent codes, mutation
-  select * into v_row from public.center_memberships m where m.id = p_membership_id for update;
+  select * into v_row from public.center_memberships m where m.id = p_membership_id;
   select c.is_active into v_active from public.centers c where c.id = v_row.center_id;
   if not coalesce(v_active, false) then
     v_resp := jsonb_build_object('ok', false, 'code', 'center_inactive');
@@ -587,7 +587,7 @@ begin
   end if;
 
   -- (5) membership lock, state-dependent codes, mutation
-  select * into v_row from public.center_memberships m where m.id = p_membership_id for update;
+  select * into v_row from public.center_memberships m where m.id = p_membership_id;
   select c.is_active into v_active from public.centers c where c.id = v_row.center_id;
   if not coalesce(v_active, false) then
     v_resp := jsonb_build_object('ok', false, 'code', 'center_inactive');
@@ -695,9 +695,9 @@ begin
   end if;
 
   -- (5) membership lock, then the subscription (grant), state-dependent codes, mutation
-  perform 1 from public.center_memberships m where m.id = v_entry.membership_id for update;
+  perform 1 from public.center_memberships m where m.id = v_entry.membership_id;
   if v_entry.entry_type = 'grant' then
-    perform 1 from public.subscriptions s where s.id = v_entry.subscription_id for update;
+    perform 1 from public.subscriptions s where s.id = v_entry.subscription_id;
   end if;
   select c.is_active into v_active from public.centers c where c.id = v_entry.center_id;
   select coalesce(sum(e.quantity), 0)::integer into v_balance
