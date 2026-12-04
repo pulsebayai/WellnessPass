@@ -1,10 +1,11 @@
 'use client';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { memberSearch } from '@wp/domain';
 import { useOnline } from '@/components/ui/OfflineBanner';
 import { StatusBadge } from '@/components/ui/StatusBadge';
+import { parsePage } from '@/lib/member-roster-query';
 
 // Members roster pieces (spec UX §2). The page (server) reads `member_roster` under RLS and masks every phone with
 // maskRosterRows before these components get the rows, so neither the HTML nor the RSC payload holds a full phone
@@ -25,6 +26,60 @@ export type MemberRow = {
 };
 
 const SHORT_HINT = 'Type at least 2 letters or 4 digits.';
+
+/** sessionStorage key: the roster search (`q`, `page`) this tab showed last, for the detail page's back link. */
+const RETURN_KEY = 'wp_members_return';
+
+/**
+ * Roster href for `q` and `page`, validated: `page` through parsePage (1 → omitted), `q` trimmed, capped and encoded
+ * by URLSearchParams. Anything else in the stored value is dropped.
+ */
+function rosterHref(raw: string | null): string {
+  const stored = new URLSearchParams(raw ?? '');
+  const params = new URLSearchParams();
+  const q = (stored.get('q') ?? '').trim().slice(0, 100);
+  const page = parsePage(stored.get('page') ?? undefined);
+  if (q) params.set('q', q);
+  if (page > 1) params.set('page', String(page));
+  const search = params.toString();
+  return search ? `/console/members?${search}` : '/console/members';
+}
+
+/**
+ * Back link "Members" on member detail (UX-AC-21): returns to the roster with the search and page this tab showed
+ * last. The value lives in this tab's sessionStorage only and is applied after mount, so it is never part of the
+ * server HTML or RSC payload (a phone query stays out of them, D-27); the server renders the plain roster link.
+ */
+export function MembersBackLink() {
+  const [href, setHref] = useState('/console/members');
+  useEffect(() => {
+    try {
+      setHref(rosterHref(window.sessionStorage.getItem(RETURN_KEY)));
+    } catch {
+      // storage unavailable: the plain roster link stays
+    }
+  }, []);
+  return (
+    <Link href={href} className="text-sm font-medium text-green underline focus:outline-none focus-visible:ring-2 focus-visible:ring-green">
+      Members
+    </Link>
+  );
+}
+
+/** Keeps the roster's current `q` and `page` (validated) for MembersBackLink. */
+function useRememberRosterSearch() {
+  const searchParams = useSearchParams();
+  const q = searchParams.get('q') ?? '';
+  const page = searchParams.get('page') ?? '';
+  useEffect(() => {
+    try {
+      const href = rosterHref(new URLSearchParams({ q, page }).toString());
+      window.sessionStorage.setItem(RETURN_KEY, href.split('?')[1] ?? '');
+    } catch {
+      // storage unavailable: the back link falls back to the plain roster
+    }
+  }, [q, page]);
+}
 
 const textButtonClass = 'text-sm font-medium text-green underline focus:outline-none focus-visible:ring-2 focus-visible:ring-green';
 
@@ -98,6 +153,7 @@ export function ClearSearchButton() {
 
 /** Roster table (masked rows only). Name link of row i: `id="member-row-<i>"` (Show more focus target, P-2). */
 export function MembersTable({ rows, caption }: { rows: MemberRow[]; caption: string }) {
+  useRememberRosterSearch();
   return (
     <div className="overflow-x-auto rounded-3xl border border-line bg-paper">
       <table className="w-full text-left text-sm">

@@ -1,8 +1,9 @@
 import { formatCreditChange, ledgerEntryLabel, maskPhoneIN, type LedgerEntryType } from '@wp/domain';
-import Link from 'next/link';
+import type { Metadata } from 'next';
 import type { ConsoleCenter } from '@wp/domain';
 import { LedgerHistoryTable, type HistoryRow } from '@/components/console/LedgerHistoryTable';
 import { MemberActions } from '@/components/console/MemberActions';
+import { MembersBackLink } from '@/components/console/MembersTable';
 import { ShowMoreButton } from '@/components/console/ShowMoreButton';
 import { formatAdded } from '@/components/console/StaffTable';
 import { StatusBadge } from '@/components/ui/StatusBadge';
@@ -248,11 +249,15 @@ async function loadDetail(membershipId: string, center: ConsoleCenter, page: num
   }
 }
 
-const backLink = (
-  <Link href="/console/members" className="text-sm font-medium text-green underline">
-    Members
-  </Link>
-);
+// Back to the roster with the search and page it last showed (UX-AC-21; MembersBackLink keeps both client-side).
+const backLink = <MembersBackLink />;
+
+// Document title, rendered in the page as well as in `metadata`: the page's <title> stays in <head> while Next
+// re-resolves the streamed metadata on "Show older entries" (`?page=n`), so the route announcer sees an unchanged
+// title and adds no live-region text (designer: Show more adds none).
+const DETAIL_TITLE = 'Member details · Wellness Pass';
+const pageTitle = <title>{DETAIL_TITLE}</title>;
+export const metadata: Metadata = { title: DETAIL_TITLE };
 
 export default async function MemberDetailPage({
   params,
@@ -270,6 +275,7 @@ export default async function MemberDetailPage({
   if (result === 'error') {
     return (
       <section>
+        {pageTitle}
         {backLink}
         <div role="alert" className="mt-4 rounded-3xl border border-line bg-paper p-6">
           <p className="font-medium text-danger">
@@ -286,6 +292,7 @@ export default async function MemberDetailPage({
   if (result === 'not_visible' || !center) {
     return (
       <section>
+        {pageTitle}
         {backLink}
         <h1 className="mt-4 text-xl font-semibold">This member isn&apos;t on your member list.</h1>
       </section>
@@ -299,6 +306,7 @@ export default async function MemberDetailPage({
 
   return (
     <section aria-labelledby="member-title">
+      {pageTitle}
       {backLink}
       <div className="mt-4 flex flex-wrap items-center gap-3">
         <h1 id="member-title" tabIndex={-1} className="text-2xl font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-green">
@@ -317,7 +325,7 @@ export default async function MemberDetailPage({
       <dl className="mt-6 grid max-w-2xl grid-cols-1 gap-x-6 gap-y-2 text-sm sm:grid-cols-[auto_1fr]">
         <dt className="text-muted">Phone</dt>
         <dd>
-          <a href={`tel:${m.phone_e164}`} className="font-medium text-green underline">
+          <a href={`tel:${m.phone_e164}`} className="font-medium text-green underline focus:outline-none focus-visible:ring-2 focus-visible:ring-green">
             {spacedPhone(m.phone_e164)}
           </a>
         </dd>

@@ -1,3 +1,4 @@
+import type { Metadata } from 'next';
 import Link from 'next/link';
 import type { ConsoleCenter } from '@wp/domain';
 import { AddPersonButton } from '@/components/console/AddPersonDialog';
@@ -58,6 +59,12 @@ async function loadRoster(centerId: string, filter: ReturnType<typeof rosterFilt
   }));
 }
 
+// Document title, rendered in the page as well as in `metadata`: the page's <title> stays in <head> while Next
+// re-resolves the streamed metadata on "Show more members" (`?page=n`), so the route announcer sees an unchanged
+// title and adds no live-region text (designer: Show more adds none).
+const ROSTER_TITLE = 'Members · Wellness Pass';
+export const metadata: Metadata = { title: ROSTER_TITLE };
+
 const one = (v: string | string[] | undefined): string => (typeof v === 'string' ? v : '');
 
 /**
@@ -74,8 +81,16 @@ function searchEcho(q: string, filter: ReturnType<typeof rosterFilter>): { echo:
 export default async function MembersPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const access = await requireConsoleAccess();
   const params = await searchParams;
-  if (!access.activeCenter) return <NoCenter />;
-  return <Roster center={access.activeCenter} viewer={access.role} viewerId={access.userId} q={one(params.q).trim()} page={parsePage(params.page)} />;
+  return (
+    <>
+      <title>{ROSTER_TITLE}</title>
+      {access.activeCenter ? (
+        <Roster center={access.activeCenter} viewer={access.role} viewerId={access.userId} q={one(params.q).trim()} page={parsePage(params.page)} />
+      ) : (
+        <NoCenter />
+      )}
+    </>
+  );
 }
 
 async function Roster({
