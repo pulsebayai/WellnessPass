@@ -452,3 +452,10 @@ Runs: PR A CI … · PR A `mobile-e2e` … · PR B CI … · PR B `mobile-e2e` �
 - Produced: 0020 guard (a) sorted in C (`order by (r.object || ':' || r.kind) collate "C"`; exact equality kept) — CI run 47272783651 found it (linguistic collation put `credit_ledger_notes` before `credit_ledger:`). Also made collation-proof: 0020 guard (b)/(c)/(d) and D-34 sorts, 0022 helper-attribute array, prelude `check_rows` (both sides `collate "C"`). No expectation changed.
 - State: reproduced on local PG 16 with an ICU `en-US` database: before, 0020 test 1 not ok (have `…credit_ledger_notes:table,credit_ledger:table…`); after, test 1 ok, 0020 283 ok / 29 not ok then `member_roster` 42P01 (the expected A4 red, unchanged); 0022 still aborts 42883; 0009 64/3 (A4 red); 0008 278/278.
 - Next: verifier A4 red re-check (CI `db`) → builder A4.
+
+#### verifier · step A4 red · 2026-12-04
+- Read: diff 3ea9a47..6cb8ec1 (0009, 0020, 0022, isolation_prelude_03, plan/spec #12 row); CI 47272783651 (FAIL: 0020 test 1 collation) and 47273568299 (rerun)
+- Produced: red-check reports (no edits)
+- State: PASS (red as expected) after tester fix 6cb8ec1 (C collation on sorts; no expected value changed). 0009 #1/#12 exact, not weakened. 0020 guard lists 5 tables + 4 views; 11 personas per spec; 030xx pool, rolled back, no fixture-wallet writes. 0022: helpers/views/grants, no admin_* (T-2), 4 audit 23514 cases. CI: only 0009 (35/54/57), 0020 (29 + abort at member_roster), 0022 (abort at my_member_center_ids) red; everything else green.
+- Assumptions: [Certain] first-run failure was CI default collation (linguistic) vs C-ordered want.
+- Next: builder A4 — proof: CI db 0009/0020/0022 fully ok, nothing regressed
