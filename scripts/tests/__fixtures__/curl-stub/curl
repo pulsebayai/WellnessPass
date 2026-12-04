@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Test stub for curl (03 A17, tester-owned). Put this directory first on PATH (with ../psql-stub) so a script under
+# test that would make an HTTP call calls this instead. Each call appends one line to $CURL_STUB_LOG and contacts
+# nothing. The arguments are NOT logged (they hold API keys, bearer tokens and request bodies): only the kind of
+# endpoint (pin-login / console-admin / rest / other) is recorded.
+# Canned replies: if $CURL_STUB_RESPONSES is a directory, the body is $CURL_STUB_RESPONSES/<kind>.json (written to the
+# `-o` file, else stdout) and, when `-w` is given, "<status> <seconds>" is printed with the status from <kind>.status
+# (default 200) and the time from <kind>.time (default 0.010). Without it: empty body, "200 0.010".
+if [ -z "${CURL_STUB_LOG:-}" ]; then
+  echo "curl-stub: CURL_STUB_LOG is not set" >&2
+  exit 1
+fi
+out=''; want_w=0; kind=other
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o|--output) out="${2:-}"; shift ;;
+    -w|--write-out) want_w=1; shift ;;
+    http://*|https://*)
+      case "$1" in
+        */functions/v1/pin-login*) kind=pin-login ;;
+        */functions/v1/console-admin*) kind=console-admin ;;
+        */rest/v1/*) kind=rest ;;
+      esac ;;
+  esac
+  shift
+done
+printf 'curl call %s\n' "$kind" >> "$CURL_STUB_LOG"
+dir="${CURL_STUB_RESPONSES:-}"
+body=''; status=200; secs=0.010
+if [ -n "$dir" ] && [ -d "$dir" ]; then
+  [ -f "$dir/$kind.json" ] && body="$(cat "$dir/$kind.json")"
+  [ -f "$dir/$kind.status" ] && status="$(cat "$dir/$kind.status")"
+  [ -f "$dir/$kind.time" ] && secs="$(cat "$dir/$kind.time")"
+fi
+if [ -n "$out" ]; then printf '%s' "$body" > "$out"; else printf '%s' "$body"; fi
+[ "$want_w" = 1 ] && printf '%s %s' "$status" "$secs"
+exit 0
