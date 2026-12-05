@@ -3,21 +3,30 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { isRedirectError } from 'next/dist/client/components/redirect-error';
 import { errorCopy, isValidPin, maskPhoneIN, normalizePhoneIN, suggestPin, type ErrorCode, type ErrorCopyContext } from '@wp/domain';
-import { addPerson } from '@/app/console/actions';
+import { addMember, addPerson, type ActionResult } from '@/app/console/actions';
 import { FieldError, inputClass, Modal, nextKey, primaryButtonClass, secondaryButtonClass } from '@/components/ui/Modal';
 import { useOnline } from '@/components/ui/OfflineBanner';
+import { useToast } from '@/components/ui/Toast';
+import { ConsentCheckbox } from './ConsentCheckbox';
 import { OneTimePinPanel } from './OneTimePinPanel';
 
 // Add a person (spec UX §4a; AC-33). The temporary PIN is suggested in the browser (suggestPin, owner R4), editable,
 // sent once in the server-action body and shown once in OneTimePinPanel from client state; "Done" unmounts the
 // dialog, so neither the PIN nor the typed phone stays in the DOM. Step 22: center admin (center detail); step 23
-// adds the staff variant's page wiring.
+// adds the staff variant's page wiring. 03 A11: `role="member"` (spec UX §4) adds a membership at the dialog's center
+// through addMember (D-30: that center, never the active-center cookie), with the consent box (O-7) and the
+// already_member alert + "Open member" link.
 
-type Role = 'staff' | 'center_admin';
-type Field = 'name' | 'phone' | 'pin';
+type Role = 'staff' | 'center_admin' | 'member';
+type Field = 'name' | 'phone' | 'pin' | 'consent';
 type Errors = Partial<Record<Field, string>>;
-const FIELD_ORDER: Field[] = ['name', 'phone', 'pin'];
-const FIELD_OF: Partial<Record<ErrorCode, Field>> = { invalid_name: 'name', invalid_phone: 'phone', weak_pin: 'pin' };
+const FIELD_ORDER: Field[] = ['name', 'phone', 'pin', 'consent'];
+const FIELD_OF: Partial<Record<ErrorCode, Field>> = {
+  invalid_name: 'name',
+  invalid_phone: 'phone',
+  weak_pin: 'pin',
+  consent_required: 'consent',
+};
 const ALERT_CODES: ErrorCode[] = [
   'forbidden',
   'invalid_role',
@@ -45,14 +54,15 @@ export function AddPersonButton({
   return (
     <>
       <button type="button" disabled={!online} onClick={() => setOpen(true)} className={primaryButtonClass}>
-        {role === 'center_admin' ? '+ Add center admin' : '+ Add staff'}
+        {role === 'center_admin' ? '+ Add center admin' : role === 'member' ? '+ Add member' : '+ Add staff'}
       </button>
       {open && <AddPersonDialog role={role} centerId={centerId} centerName={centerName} viewer={viewer} onClose={() => setOpen(false)} />}
     </>
   );
 }
 
-type Done = { name: string; maskedPhone: string; pin: string | null };
+type Done = { name: string; maskedPhone: string; pin: string | null; membershipId: string | null };
+type AddResult = ActionResult<{ existingAccount: boolean; membershipId?: string }>;
 
 export function AddPersonDialog({
   role,
@@ -72,17 +82,26 @@ export function AddPersonDialog({
   const online = useOnline();
   const keyState = useRef({ key: crypto.randomUUID(), sent: null as string | null });
   const inFlight = useRef(false);
-  const refs = { name: useRef<HTMLInputElement>(null), phone: useRef<HTMLInputElement>(null), pin: useRef<HTMLInputElement>(null) };
+  const toast = useToast();
+  const member = role === 'member';
+  const refs = {
+    name: useRef<HTMLInputElement>(null),
+    phone: useRef<HTMLInputElement>(null),
+    pin: useRef<HTMLInputElement>(null),
+    consent: useRef<HTMLInputElement>(null),
+  };
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [pin, setPin] = useState(() => suggestPin());
+  const [consent, setConsent] = useState(false);
   const [errors, setErrors] = useState<Errors>({});
   const [summary, setSummary] = useState<string | null>(null);
-  const [alert, setAlert] = useState<{ text: string; reload: boolean } | null>(null);
+  const [alert, setAlert] = useState<{ text: string; reload: boolean; openHref?: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState<Done | null>(null);
 
-  const title = role === 'center_admin' ? 'Add center admin' : `Add staff at ${centerName}`;
+  const title = role === 'center_admin' ? 'Add center admin' : member ? `Add member at ${centerName}` : `Add staff at ${centerName}`;
+  const surface = member ? 'member' : 'person';
   const titleId = `${id}-title`;
 
   const focusNext = useRef<Field | null>(null);
@@ -108,18 +127,24 @@ export function AddPersonDialog({
     const displayName = name.trim();
     const normalized = normalizePhoneIN(phone);
     const local: Errors = {};
-    if (displayName.length < 2 || displayName.length > 80) local.name = errorCopy('invalid_name', { surface: 'person' });
-    if (!normalized.ok) local.phone = errorCopy('invalid_phone', { surface: 'person' });
-    if (!isValidPin(pin)) local.pin = errorCopy('weak_pin', { surface: 'person' });
+    if (displayName.length < 2 || displayName.length > 80) local.name = errorCopy('invalid_name', { surface });
+    if (!normalized.ok) local.phone = errorCopy('invalid_phone', { surface });
+    if (!isValidPin(pin)) local.pin = errorCopy('weak_pin', { surface });
+    if (member && !consent) local.consent = errorCopy('consent_required', { surface });
     showErrors(local);
     if (!normalized.ok || Object.keys(local).length > 0) return;
 
-    const values = { role, centerId, displayName, phone: normalized.e164, tempPin: pin };
     inFlight.current = true;
     setBusy(true);
-    let r: Awaited<ReturnType<typeof addPerson>>;
+    let r: AddResult;
     try {
-      r = await addPerson({ ...values, idempotencyKey: nextKey(keyState.current, values) });
+      if (role === 'member') {
+        const values = { centerId, displayName, phone: normalized.e164, tempPin: pin, consent: true };
+        r = await addMember({ ...values, idempotencyKey: nextKey(keyState.current, values) });
+      } else {
+        const values = { role, centerId, displayName, phone: normalized.e164, tempPin: pin };
+        r = await addPerson({ ...values, idempotencyKey: nextKey(keyState.current, values) });
+      }
     } catch (e) {
       // Access lost: the action redirects to /console/access-changed; Next's redirect must propagate.
       if (isRedirectError(e)) throw e;
@@ -129,34 +154,65 @@ export function AddPersonDialog({
     setBusy(false);
     if (r.ok) {
       // Existing account: the typed name and PIN are discarded (they keep their own).
-      setDone({ name: displayName, maskedPhone: maskPhoneIN(normalized.e164), pin: r.existingAccount ? null : pin });
+      setDone({
+        name: displayName,
+        maskedPhone: maskPhoneIN(normalized.e164),
+        pin: r.existingAccount ? null : pin,
+        membershipId: r.membershipId ?? null,
+      });
       setName('');
       setPhone('');
       setPin('');
+      setConsent(false);
       router.refresh();
       return;
     }
     const field = FIELD_OF[r.code];
-    if (field) {
-      showErrors({ [field]: errorCopy(r.code, { surface: 'person' }) });
+    if (field && (field !== 'consent' || member)) {
+      showErrors({ [field]: errorCopy(r.code, { surface }) });
       return;
     }
     showErrors({});
-    const ctx: ErrorCopyContext = { surface: 'person', center: centerName, viewer, currentRole: r.currentRole, requestedRole: role };
+    if (member && r.code === 'already_member') {
+      // Same center only (SQL); nothing was written. "Open member" needs the id from the error.
+      setAlert({
+        text: errorCopy('already_member', { surface, center: centerName }),
+        reload: false,
+        openHref: r.membershipId ? `/console/members/${r.membershipId}` : undefined,
+      });
+      return;
+    }
+    const ctx: ErrorCopyContext = member
+      ? { surface, center: centerName, viewer }
+      : { surface, center: centerName, viewer, currentRole: r.currentRole, requestedRole: role };
     // not_found here means the center (person not_found copy needs a person who had a role).
     const text = r.code === 'not_found' ? errorCopy('not_found', { surface: 'center' }) : errorCopy(ALERT_CODES.includes(r.code) ? r.code : 'error', ctx);
     setAlert({ text, reload: r.code === 'forbidden' });
   };
 
   if (done) {
+    const finish = () => {
+      if (member) {
+        toast(done.pin ? `${done.name} added at ${centerName}.` : `${done.name} added at ${centerName}. They keep their current PIN.`);
+      }
+      onClose();
+      // Focus to the new row's name link once the dialog has returned focus to its trigger (spec UX §2 Success).
+      if (member && done.membershipId) {
+        const target = done.membershipId;
+        requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-membership-id="${target}"]`)?.focus());
+      }
+    };
+    const memberNote = done.pin ? 'They sign in on the Wellness Pass Android app.' : `${done.name} is now a member at ${centerName}.`;
     return (
-      <Modal labelledBy={titleId} onClose={onClose}>
+      <Modal labelledBy={titleId} onClose={finish}>
         <OneTimePinPanel
           titleId={titleId}
           heading={done.pin ? `${done.name} can now sign in.` : 'Existing Wellness Pass account, they keep their current PIN.'}
           maskedPhone={done.maskedPhone}
           pin={done.pin}
-          onDone={onClose}
+          note={member ? memberNote : undefined}
+          secondary={member && done.membershipId ? { label: 'Open member', href: `/console/members/${done.membershipId}` } : undefined}
+          onDone={finish}
         />
       </Modal>
     );
@@ -189,10 +245,15 @@ export function AddPersonDialog({
           value={name}
           disabled={busy}
           aria-invalid={errors.name ? true : undefined}
-          aria-describedby={describedBy('name')}
+          aria-describedby={describedBy('name', member ? `${id}-name-help` : undefined)}
           onChange={(e) => setName(e.target.value)}
           className={inputClass}
         />
+        {member && (
+          <p id={`${id}-name-help`} className="mt-1 text-xs text-muted">
+            Shown at {centerName}.
+          </p>
+        )}
         <FieldError id={`${id}-name-error`} text={errors.name} />
 
         <label htmlFor={`${id}-phone`} className="mt-4 block text-sm font-medium">
@@ -248,13 +309,31 @@ export function AddPersonDialog({
           </button>
         </div>
         <p id={`${id}-pin-help`} className="mt-1 text-xs text-muted">
-          Hand this over in person. They must change it at first sign-in. It doesn&apos;t expire.
+          {member
+            ? "Used only if this phone is new to Wellness Pass. Hand it over in person. They must change it at first sign-in. It doesn't expire."
+            : "Hand this over in person. They must change it at first sign-in. It doesn't expire."}
         </p>
         <FieldError id={`${id}-pin-error`} text={errors.pin} />
+
+        {member && (
+          <ConsentCheckbox
+            id={`${id}-consent`}
+            checked={consent}
+            disabled={busy}
+            error={errors.consent}
+            inputRef={refs.consent}
+            onChange={setConsent}
+          />
+        )}
 
         {alert && (
           <div role="alert" className="mt-3">
             <FieldError id={`${id}-alert`} text={alert.text} />
+            {alert.openHref && (
+              <a href={alert.openHref} className="mt-1 inline-block text-sm font-medium text-green underline">
+                Open member
+              </a>
+            )}
             {alert.reload && (
               <button
                 type="button"
@@ -272,7 +351,7 @@ export function AddPersonDialog({
 
         <div className="mt-6 flex flex-wrap gap-3">
           <button type="submit" disabled={busy || !online} className={primaryButtonClass}>
-            {busy ? 'Adding…' : 'Add'}
+            {busy ? 'Adding…' : member ? 'Add member' : 'Add'}
           </button>
           <button type="button" disabled={busy} onClick={onClose} className={secondaryButtonClass}>
             Cancel

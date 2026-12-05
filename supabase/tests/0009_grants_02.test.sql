@@ -84,8 +84,9 @@ select is(
   array(select distinct p.proname::text from pg_proc p
          where p.pronamespace = 'private'::regnamespace and has_function_privilege('authenticated', p.oid, 'EXECUTE')
          order by 1),
-  array['has_center_role', 'is_platform_admin', 'my_center_ids', 'pin_change_pending', 'visible_profile_ids'],
-  'private EXECUTE set for authenticated = exactly {pin_change_pending, my_center_ids, is_platform_admin, has_center_role, visible_profile_ids}');
+  array['can_reset_pin', 'has_center_role', 'is_platform_admin', 'my_center_ids', 'my_member_center_ids',
+        'pin_change_pending', 'visible_profile_ids'],
+  'private EXECUTE set for authenticated = exactly {pin_change_pending, my_center_ids, is_platform_admin, has_center_role, visible_profile_ids} + 03 {my_member_center_ids, can_reset_pin}');
 select is(
   array(select n from unnest(array['has_center_role', 'is_platform_admin', 'my_center_ids', 'pin_change_pending',
                                    'user_center_ids', 'user_is_platform_admin', 'user_pin_pending', 'visible_profile_ids']) n
@@ -147,10 +148,10 @@ select columns_are('public', 'my_role_assignments',
   'my_role_assignments columns = id, role, center_id, center_name, center_slug, center_location, center_timezone');
 
 -- policies: names, SELECT only, to authenticated; no write policies (14) -----------------------------------
-select policies_are('public', 'centers', array['centers_select'], 'centers policies = {centers_select}');
+select policies_are('public', 'centers', array['centers_select', 'centers_select_member'], 'centers policies = {centers_select, centers_select_member}');
 select policies_are('public', 'role_assignments', array['role_assignments_select'], 'role_assignments policies = {role_assignments_select}');
 select policies_are('public', 'profiles', array['profiles_select_own', 'profiles_select_managed'], 'profiles policies = {profiles_select_own, profiles_select_managed}');
-select policies_are('public', 'auth_pins', array['auth_pins_select_managed'], 'auth_pins policies = {auth_pins_select_managed}');
+select policies_are('public', 'auth_pins', array['auth_pins_select_managed', 'auth_pins_select_members'], 'auth_pins policies = {auth_pins_select_managed, auth_pins_select_members}');
 select policy_cmd_is('public', 'centers', 'centers_select', 'select', 'centers_select is FOR SELECT');
 select policy_cmd_is('public', 'role_assignments', 'role_assignments_select', 'select', 'role_assignments_select is FOR SELECT');
 select policy_cmd_is('public', 'profiles', 'profiles_select_own', 'select', 'profiles_select_own is FOR SELECT');

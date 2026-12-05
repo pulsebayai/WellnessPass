@@ -1,3 +1,4 @@
+import { GRANT_MAX, OPENING_BALANCE_MAX, type QuantityKind } from './credits';
 import type { StaffRole } from './roles';
 import { RESERVED_SLUGS } from './slug';
 
@@ -31,10 +32,21 @@ export const ERROR_CODES = [
   'locked',
   'rate_limited',
   'error',
+  // 03 (UX §11)
+  'consent_required',
+  'already_member',
+  'invalid_quantity',
+  'invalid_order_id',
+  'order_id_taken',
+  'opening_balance_exists',
+  'would_go_negative',
+  'already_voided',
+  'not_voidable',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
-export type ErrorCopySurface = 'sign_in' | 'set_pin' | 'center' | 'person' | 'console';
+/** member = add, rename, pause, resume, reset from member detail; ledger = grant, opening balance, void (03 P-1). */
+export type ErrorCopySurface = 'sign_in' | 'set_pin' | 'center' | 'person' | 'console' | 'member' | 'ledger';
 
 export type ErrorCopyContext = {
   surface: ErrorCopySurface;
@@ -46,10 +58,14 @@ export type ErrorCopyContext = {
   viewer?: 'platform_admin' | 'center_admin';
   /** locked: missing → 15. */
   retryAfterMin?: number;
-  /** no_change: required. */
-  direction?: 'deactivate' | 'reactivate';
+  /** no_change: required (deactivate/reactivate = center, pause/resume = membership). */
+  direction?: 'deactivate' | 'reactivate' | 'pause' | 'resume';
   /** invalid_slug: the slug as submitted (A-8); reserved → reserved copy, else/missing → format copy. */
   slug?: string;
+  /** invalid_quantity: required. */
+  quantityKind?: QuantityKind;
+  /** order_id_taken: required (the trimmed order ID from the response). */
+  orderId?: string;
 };
 
 const GENERIC = 'Something went wrong. Try again.';
@@ -67,9 +83,10 @@ function roleWord(role: StaffRole | undefined): string | undefined {
   return undefined;
 }
 
-/** The only source of UX §10 copy (spec.md). Pure; web and mobile both import it. */
+/** The only source of UX §10 (02) and §11 (03) copy (spec.md). Pure; web and mobile both import it. */
 export function errorCopy(code: ErrorCode, ctx: ErrorCopyContext): string {
   const pinSurface = ctx.surface === 'sign_in' || ctx.surface === 'set_pin';
+  const memberSurface = ctx.surface === 'member' || ctx.surface === 'ledger';
   switch (code) {
     case 'pin_change_required':
     case 'unauthorized':
@@ -100,7 +117,7 @@ export function errorCopy(code: ErrorCode, ctx: ErrorCopyContext): string {
     case 'cannot_remove_self':
       return "You can't remove your own access. Ask a platform admin.";
     case 'invalid_name':
-      return ctx.surface === 'person'
+      return ctx.surface === 'person' || memberSurface
         ? 'Enter their full name (up to 80 characters).'
         : 'Enter a name of 2–80 characters.';
     case 'invalid_slug':
@@ -120,20 +137,26 @@ export function errorCopy(code: ErrorCode, ctx: ErrorCopyContext): string {
     case 'reason_required':
       return 'Enter a reason (at least 3 characters).';
     case 'no_change': {
+      if (ctx.direction === 'pause') return `${need(ctx.name, 'name', code)}'s membership is already paused.`;
+      if (ctx.direction === 'resume') return `${need(ctx.name, 'name', code)}'s membership is already active.`;
       const center = need(ctx.center, 'center', code);
       if (ctx.direction === 'deactivate') return `${center} is already inactive.`;
       if (ctx.direction === 'reactivate') return `${center} is already active.`;
       throw new Error('errorCopy(no_change) needs ctx.direction');
     }
     case 'not_found':
+      if (memberSurface) {
+        return `${need(ctx.name, 'name', code)} is no longer on your member list at ${need(ctx.center, 'center', code)}. The page has been refreshed.`;
+      }
       return ctx.surface === 'person'
         ? `${need(ctx.name, 'name', code)} no longer has a role here. The list has been refreshed.`
         : 'Center not found.';
     case 'center_inactive': {
       const center = need(ctx.center, 'center', code);
-      return ctx.viewer === 'platform_admin'
-        ? `${center} is inactive. Reactivate it before adding people.`
-        : `${center} is inactive.`;
+      if (ctx.viewer !== 'platform_admin') return `${center} is inactive.`;
+      return memberSurface
+        ? `${center} is inactive. Reactivate it before changing members.`
+        : `${center} is inactive. Reactivate it before adding people.`;
     }
     case 'already_assigned': {
       const role = roleWord(ctx.currentRole);
@@ -149,5 +172,24 @@ export function errorCopy(code: ErrorCode, ctx: ErrorCopyContext): string {
       return 'This form changed after it was sent. Close it and try again.';
     case 'account_conflict':
       return "We couldn't add this phone number because of an account problem. Ask support to check it (code: account conflict).";
+    case 'consent_required':
+      return 'Confirm that you gave the privacy notice.';
+    case 'already_member':
+      return `This phone already belongs to a member at ${need(ctx.center, 'center', code)}.`;
+    case 'invalid_quantity':
+      if (ctx.quantityKind === undefined) throw new Error('errorCopy(invalid_quantity) needs ctx.quantityKind');
+      return `Enter a whole number from 1 to ${ctx.quantityKind === 'grant' ? GRANT_MAX : OPENING_BALANCE_MAX}.`;
+    case 'invalid_order_id':
+      return 'Enter the order ID from the receipt (up to 64 characters).';
+    case 'order_id_taken':
+      return `Order ID ${need(ctx.orderId, 'orderId', code)} is already recorded at ${need(ctx.center, 'center', code)}. Check the receipt. If the earlier entry was wrong, void it first.`;
+    case 'opening_balance_exists':
+      return `${need(ctx.name, 'name', code)} already has an opening balance at ${need(ctx.center, 'center', code)}. Void it first to enter a different amount.`;
+    case 'would_go_negative':
+      return `You can't void this entry: it would take ${need(ctx.name, 'name', code)}'s balance at ${need(ctx.center, 'center', code)} below 0.`;
+    case 'already_voided':
+      return 'This entry was already voided.';
+    case 'not_voidable':
+      return "This entry can't be voided.";
   }
 }

@@ -2,9 +2,16 @@
 - **Reusable fixtures** (all environments except prod), seeded/reset by `scripts/seed-fixtures.ts` at the start of every run; never recreated per run (ids stay stable):
   - Centers (upserted by slug, Asia/Kolkata, always re-activated): `e2e-center` E2E Center, `e2e-center-b` E2E Center B.
   - Users and their only active role assignments: `+91 90000 00001` E2E Member (none), `…00002` E2E Staff (staff @ E2E Center), `…00003` E2E Admin (center_admin @ E2E Center), `…00004` E2E Platform Admin (platform_admin), `…00005` E2E Staff B (staff @ E2E Center B).
-  - Each seed revokes any other active assignment of a fixture user, resets PIN, `failed_attempts`, `locked_until` and sets `must_change_pin=false`. The seed writes as service role and writes **no audit rows** (non-prod tooling).
+  - Each seed revokes any other active assignment of a fixture user, resets PIN, `failed_attempts`, `locked_until` and sets `must_change_pin=false` (service role, no audit rows).
+  - Seed order: centers re-activated → fixture users, roles, PIN reset → fixture wallets.
+  - **Fixture wallets (03 AC-29):** `…00001` E2E Member: opening balance 10 at E2E Center, and grant 5 with order ID `E2E-FIX-B-0001` at E2E Center B (two-center wallet); `…00002` E2E Staff: opening balance 3 at E2E Center (staff Member view). Actors: `…00003` at E2E Center, `…00004` at E2E Center B; consent confirmed with `PRIVACY_NOTICE_VERSION`.
+  - The first seed writes the fixture memberships and wallet entries through the real SQL functions (with their audit rows); a re-seed writes none. The seed exits **4** on wallet drift and prints only the membership id. Exit 4 stops `deploy.yml` before the Web and EAS steps.
+  - Wallet rule (live entries only; a voided entry and its void row are ignored): no live entries → the seed (re-)enters the target; live entries exactly equal to the target → nothing; anything else → drift (exit 4).
+  - **Tests never write to fixture wallets** (no grant, opening balance, void, pause, rename or order with `…00001`/`…00002`); they only read them.
   - Tests never remove fixture roles or reset fixture PINs (exceptions: local-only flows on the ephemeral stack, restored by the next seed).
-- **Test-created data:** users use random `+91 90000 5xxxx` numbers and are deleted at the end of the run. Centers use slug `e2e-tmp-<runId>-<n>` and name `E2E Tmp <n>`; they are **deactivated, never deleted** (role assignments reference them).
+- **Test-created data:** users use random `+91 90000 5xxxx` numbers and are deleted at the end of the run; the `5xxxx` range **never gets a membership**. Centers use slug `e2e-tmp-<runId>-<n>` and name `E2E Tmp <n>`; they are **deactivated, never deleted** (role assignments reference them).
+- **Member pool:** any test user that gets a membership comes from `+91 90000 6xxxx–9xxxx` and is **never deleted** (D-38: memberships and wallet history are never deleted, so their accounts cannot be).
+- **Volume range:** `+91 90000 2xxxx` members and the probe admin `+91 90000 29990`, dev only (`scripts/assert-dev-db-url.sh`), never deleted.
 - Fixture PIN: `482915` on the local/CI ephemeral stack only. Hosted dev/staging use the `FIXTURE_PIN` GitHub secret.
 - Synthetic auth emails use `@users.wellnesspass.invalid`; test emails use `.test`. **The app never sends real email/SMS** in R1; any future sender must skip `.test`/`.invalid` domains.
 - Never use real member names, phone numbers or screenshots of real members in fixtures, logs, Sentry or PRs.
@@ -13,8 +20,13 @@
 
 ## Dev purge (dev only)
 1. Confirm the target is dev: `bash scripts/assert-dev-ref.sh "$SUPABASE_URL"`.
-2. Delete test-created users (phones matching `+91900005%`) from the Supabase dashboard → Authentication, or via the admin API; profiles and pins cascade.
-3. Re-run `node scripts/seed-fixtures.ts` to restore the five fixture users and two fixture centers. Leftover `e2e-tmp-*` centers stay (deactivated).
+2. Delete test-created users (phones matching `+91900005%`) **that have no membership** (`center_memberships`) from the Supabase dashboard → Authentication, or via the admin API; profiles and pins cascade. Never delete pool (`6xxxx–9xxxx`), volume (`2xxxx`) or fixture users.
+3. Re-run `node scripts/seed-fixtures.ts` to restore the five fixture users, two fixture centers and fixture wallets. Leftover `e2e-tmp-*` centers stay (deactivated).
+
+## Fixture wallet drift (seed exit 4)
+The seed printed `fixture wallet drift: <membership id>`: that fixture wallet has live entries other than its target (e.g. a stray test write). Never DELETE or UPDATE ledger rows.
+1. In the console (as an admin other than the member, D-41), open that membership's history and **void** the stray live entry with a reason (a compensating entry). If the target entry itself is wrong, void it too.
+2. Re-run the seed (or `deploy.yml`). If the live set is now exactly the target, nothing is written; if it is empty, the seed re-enters the target.
 
 ## Orphan GoTrue user (`account_conflict`)
 `console-admin` `account.create_or_attach` answers 409 `account_conflict` when GoTrue already has a user with the phone but no `profiles` row holds it (a creation that failed outside the compensating delete). The function log line says `account_conflict` and never holds the phone. A possible orphan is also logged up front as `console-admin: compensation skipped <user id>` (A-39: the profile read failed after a failed creation, so the GoTrue user was not deleted); check that id with step 2 below. Any environment; on prod only with the owner's OK.

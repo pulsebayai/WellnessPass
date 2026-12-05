@@ -19,6 +19,15 @@ Determined by branch: a branch containing <NN-slug> (default `feat/<NN-slug>`) �
 ## Role orchestration
 All roles run on Opus 5.5 (`.claude/agents/`). Planner: intent, plan. Architect: spec technical sections, architecture.md, locks. Designer: UX flows and states. Tester: tests first, fixtures. Builder: code and migrations for approved steps only. Verifier and reviewer: read-only. Builder never edits test paths (see architecture.md → Test paths); tester never edits source. Max 3 builder fix attempts per step, then log `Blocked - needs <role>`. Handoff = plan.md session log. Commit prefixes: plan:, arch:, design:, test:, build:.
 
+## Step loop — fast lane (owner, 4 Dec 2026; D-44)
+Loop per step or batch: **tester (writes tests, pushes, confirms red in CI) → builder → verifier once (on green CI) → tick.** No separate "verifier red" pass.
+- **Tester confirms red itself** and records in its handoff: CI run id, the failing test names and the failure reason (one line each). Tester still never writes implementation (author ≠ checker).
+- **Verifier, once, after the builder:** reads the tester's red run with `gh run view <id> --log-failed` and confirms it failed for the stated reason (not a syntax/setup error), then checks the green run, the diff scope, test-path rules and that no test was weakened. A red run that failed for the wrong reason is a FAIL → tester.
+- **Read only the job you need.** Every CI run still runs all jobs; for red checks, read the result of the job that holds the step's tests (`unit` ≈ 1 min, `db` ≈ 2 min, `functions` ≈ 3 min) as soon as it finishes; do not wait for `web e2e`. Run unit tests locally before pushing. A step/batch is done only on a **full green run** of its last commit.
+- **Batches.** Low-risk steps listed together in plan.md "Fast-lane batches" run as one loop: one `test:` commit, one red run, one builder pass, one green run, one verifier pass, then all its boxes are ticked. **Never batched (always single):** migrations, RLS/grants/policies, ledger/credit writes, PIN/auth/session, consent, scripts that receive service keys or DB URLs, CI workflow changes, merge checkpoints (A19, B7).
+- **Verifier checklist by step type** (check these, do not re-read the whole spec): *web UI/e2e* — AC copy exact, centerId passed explicitly (D-30), phones masked in lists (D-27), no test edited; *mobile* — `mobile-native-unchanged` green, no native dep or app.json change (AC-28); *script/CI* — target guard first, no secret in logs; *any* — files ⊆ "Files that change", commit prefixes per role.
+- **Trivial steps** (no product code and no new test, e.g. a measurement or a recorded decision) may be done by one role with a verifier check at the end.
+
 ## Rules
 - Follow the AI-native SDLC session start/end routines.
 - Never edit, weaken or delete a test to make it pass; fix the code.

@@ -1,6 +1,6 @@
 'use server';
 import { redirect } from 'next/navigation';
-import { isValidPin, normalizePhoneIN, type ErrorCode, type StaffRole } from '@wp/domain';
+import { isValidPin, isValidQuantity, normalizeOrderId, normalizePhoneIN, type ErrorCode, type StaffRole } from '@wp/domain';
 import { ConsoleUnavailableError, requireConsoleAccess, type Admitted } from '@/lib/access';
 import { consoleAdmin, type ConsoleAction } from '@/lib/supabase-server';
 
@@ -9,7 +9,15 @@ import { consoleAdmin, type ConsoleAction } from '@/lib/supabase-server';
 // key comes from the dialog (one per open, reused on retry). Nothing here logs its input: it may hold a temporary PIN
 // and a phone number, and no PIN is ever returned to the browser.
 
-export type ActionFailure = { ok: false; code: ErrorCode; currentRole?: StaffRole };
+/** Failure extras (03): `membershipId` (already_member), `orderId` (order_id_taken), `balance` (would_go_negative). */
+export type ActionFailure = {
+  ok: false;
+  code: ErrorCode;
+  currentRole?: StaffRole;
+  membershipId?: string;
+  orderId?: string;
+  balance?: number;
+};
 export type ActionResult<T extends object = object> = ({ ok: true } & T) | ActionFailure;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -152,4 +160,139 @@ export async function resetPin(input: ResetPinInput): Promise<ActionResult> {
   if (!isValidPin(tempPin)) return { ok: false, code: 'weak_pin' };
   const r = await call('account.reset_pin', { idempotencyKey: input.idempotencyKey, centerId: input.centerId, userId: input.userId, tempPin, reason });
   return r.ok ? { ok: true } : r;
+}
+
+// ---------- 03 members and credits (spec API → Web server actions; D-30, D-41) ----------
+// addMember names its center explicitly (the dialog's center, never the active-center cookie); every other action
+// addresses a membership or a ledger entry by id and the SQL function derives the center. Client checks below only
+// save a round trip: console-admin and SQL re-check everything.
+
+const num = (r: { [k: string]: unknown }, k: string): number | undefined => (typeof r[k] === 'number' ? (r[k] as number) : undefined);
+const id = (r: { [k: string]: unknown }, k: string): string | undefined => (typeof r[k] === 'string' ? (r[k] as string) : undefined);
+
+export type AddMemberInput = {
+  idempotencyKey: string;
+  /** The center the dialog was opened for (D-30): validated as a UUID and passed unchanged. */
+  centerId: string;
+  displayName: string;
+  phone: string;
+  tempPin: string;
+  /** The admin confirmed the privacy notice was given (O-7, D-42); only the literal `true` is accepted. */
+  consent: boolean;
+};
+
+/** Creates a member (new account with a temporary PIN) or attaches an existing account. Never returns the PIN. */
+export async function addMember(input: AddMemberInput): Promise<ActionResult<{ existingAccount: boolean; membershipId?: string }>> {
+  const access = await admit();
+  if (failed(access)) return access;
+  if (!isUuid(input?.idempotencyKey) || !isUuid(input.centerId)) return { ok: false, code: 'invalid_request' };
+  if (input.consent !== true) return { ok: false, code: 'consent_required' };
+  const phoneIn = str(input.phone);
+  const phone = normalizePhoneIN(phoneIn);
+  const r = await call('member.create_or_attach', {
+    idempotencyKey: input.idempotencyKey,
+    centerId: input.centerId,
+    displayName: str(input.displayName).trim(),
+    phone: phone.ok ? phone.e164 : phoneIn,
+    tempPin: str(input.tempPin),
+    consent: true,
+  });
+  if (!r.ok) return r;
+  const membershipId = id(r, 'membershipId');
+  return membershipId ? { ok: true, existingAccount: r.existingAccount === true, membershipId } : { ok: true, existingAccount: r.existingAccount === true };
+}
+
+export type RenameMemberInput = { idempotencyKey: string; membershipId: string; displayName: string };
+
+/** Changes the per-membership display name. `no_change` (already that name) counts as success (N4: "Name updated."). */
+export async function renameMember(input: RenameMemberInput): Promise<ActionResult> {
+  const access = await admit();
+  if (failed(access)) return access;
+  if (!isUuid(input?.idempotencyKey) || !isUuid(input.membershipId)) return { ok: false, code: 'invalid_request' };
+  const r = await call('member.update_name', {
+    idempotencyKey: input.idempotencyKey,
+    membershipId: input.membershipId,
+    displayName: str(input.displayName).trim(),
+  });
+  if (r.ok || r.code === 'no_change') return { ok: true };
+  return r;
+}
+
+export type MemberStatusInput = { idempotencyKey: string; membershipId: string; reason: string };
+
+async function setMemberStatus(action: 'member.pause' | 'member.resume', input: MemberStatusInput): Promise<ActionResult> {
+  const access = await admit();
+  if (failed(access)) return access;
+  if (!isUuid(input?.idempotencyKey) || !isUuid(input.membershipId)) return { ok: false, code: 'invalid_request' };
+  const reason = str(input.reason).trim();
+  if (!validReason(reason)) return { ok: false, code: 'reason_required' };
+  const r = await call(action, { idempotencyKey: input.idempotencyKey, membershipId: input.membershipId, reason });
+  return r.ok ? { ok: true } : r;
+}
+
+/** Pauses a membership (reason required, admin-only; members see only the status, D-17). */
+export async function pauseMember(input: MemberStatusInput): Promise<ActionResult> {
+  return setMemberStatus('member.pause', input);
+}
+
+/** Resumes a paused membership (reason required). */
+export async function resumeMember(input: MemberStatusInput): Promise<ActionResult> {
+  return setMemberStatus('member.resume', input);
+}
+
+export type LedgerWriteResult = ActionResult<{ entryId?: string; balance?: number }>;
+
+const ledgerOk = (r: { [k: string]: unknown }): { ok: true; entryId?: string; balance?: number } => {
+  const out: { ok: true; entryId?: string; balance?: number } = { ok: true };
+  const entryId = id(r, 'entryId');
+  const balance = num(r, 'balance');
+  if (entryId !== undefined) out.entryId = entryId;
+  if (balance !== undefined) out.balance = balance;
+  return out;
+};
+
+export type RecordGrantInput = { idempotencyKey: string; membershipId: string; credits: number; orderId: string };
+
+/** Records an externally bought subscription (D-05): credits 1–100 and the normalised external order ID. */
+export async function recordGrant(input: RecordGrantInput): Promise<LedgerWriteResult> {
+  const access = await admit();
+  if (failed(access)) return access;
+  if (!isUuid(input?.idempotencyKey) || !isUuid(input.membershipId)) return { ok: false, code: 'invalid_request' };
+  if (!isValidQuantity(input.credits, 'grant')) return { ok: false, code: 'invalid_quantity' };
+  const orderId = normalizeOrderId(str(input.orderId));
+  if (orderId === null) return { ok: false, code: 'invalid_order_id' };
+  const r = await call('ledger.grant', { idempotencyKey: input.idempotencyKey, membershipId: input.membershipId, credits: input.credits, orderId });
+  return r.ok ? ledgerOk(r) : r;
+}
+
+export type RecordOpeningBalanceInput = { idempotencyKey: string; membershipId: string; credits: number; reason: string };
+
+/** Carries over a paper-register balance (1–200, one live per membership). */
+export async function recordOpeningBalance(input: RecordOpeningBalanceInput): Promise<LedgerWriteResult> {
+  const access = await admit();
+  if (failed(access)) return access;
+  if (!isUuid(input?.idempotencyKey) || !isUuid(input.membershipId)) return { ok: false, code: 'invalid_request' };
+  if (!isValidQuantity(input.credits, 'opening_balance')) return { ok: false, code: 'invalid_quantity' };
+  const reason = str(input.reason).trim();
+  if (!validReason(reason)) return { ok: false, code: 'reason_required' };
+  const r = await call('ledger.opening_balance', {
+    idempotencyKey: input.idempotencyKey,
+    membershipId: input.membershipId,
+    credits: input.credits,
+    reason,
+  });
+  return r.ok ? ledgerOk(r) : r;
+}
+
+export type VoidEntryInput = { idempotencyKey: string; entryId: string; reason: string };
+
+/** Voids a whole grant or opening balance with a compensating entry (never an edit, D-35). */
+export async function voidEntry(input: VoidEntryInput): Promise<LedgerWriteResult> {
+  const access = await admit();
+  if (failed(access)) return access;
+  if (!isUuid(input?.idempotencyKey) || !isUuid(input.entryId)) return { ok: false, code: 'invalid_request' };
+  const reason = str(input.reason).trim();
+  if (!validReason(reason)) return { ok: false, code: 'reason_required' };
+  const r = await call('ledger.void', { idempotencyKey: input.idempotencyKey, entryId: input.entryId, reason });
+  return r.ok ? ledgerOk(r) : r;
 }

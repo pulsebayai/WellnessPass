@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, useRef } from 'react';
-import { primaryButtonClass } from '@/components/ui/Modal';
+import Link from 'next/link';
+import { primaryButtonClass, secondaryButtonClass } from '@/components/ui/Modal';
 
 // One-time secret panel (ui-reference; spec UX §4a, AC-33, UX-AC-10/17). Rendered from the dialog's client state
 // only: the PIN never came from the server and is gone from the DOM once the dialog closes on "Done".
@@ -11,6 +12,7 @@ export function OneTimePinPanel({
   maskedPhone,
   pin,
   note,
+  secondary,
   onDone,
 }: {
   titleId: string;
@@ -21,6 +23,8 @@ export function OneTimePinPanel({
   pin: string | null;
   /** Extra line under the PIN (reset: "Any lockout is cleared."). */
   note?: string;
+  /** Optional secondary action (03 Add member: "Open member" → member detail). Navigating unmounts the panel. */
+  secondary?: { label: string; href: string };
   onDone: () => void;
 }) {
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -55,10 +59,15 @@ export function OneTimePinPanel({
         </>
       )}
       {note && <p className="mt-2 text-sm">{note}</p>}
-      <div className="mt-6">
+      <div className="mt-6 flex flex-wrap gap-3">
         <button type="button" onClick={onDone} className={primaryButtonClass}>
           Done
         </button>
+        {secondary && (
+          <Link href={secondary.href} prefetch={false} className={`${secondaryButtonClass} inline-flex items-center`}>
+            {secondary.label}
+          </Link>
+        )}
       </div>
     </div>
   );

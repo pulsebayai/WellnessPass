@@ -1,0 +1,299 @@
+-- Isolation prelude for 03 (members + wallet; step A4). Used by 0020_isolation_03.test.sql.
+-- Named .psql so `supabase test db` (pg_prove --ext .sql --ext .pg) never collects it as a test. Load it inside
+-- the test transaction, after `create extension pgtap`:
+--     \ir test-utils/isolation_prelude_03.psql
+-- DATA ONLY: it references no A4 object (helpers my_member_center_ids / reset_pin_decision / can_reset_pin,
+-- policies, views), only A3 tables (owner inserts; the owner bypasses RLS), so it loads while A4 is red.
+-- It prints nothing (no top-level SELECT), so the TAP stream stays clean.
+-- Standalone copy of the 02 harness (isolation_prelude.psql, same contract) so the 02 personas and their
+-- labels do not mix with these; the 02 file is unchanged.
+--
+-- Personas (spec §Isolation matrix, 11): anon · M member@A · MAB member@A+B · M2 other member@A (paused) ·
+-- S staff@A · SM staff@A + member@A · CA center_admin@A · CB center_admin@B · PA platform_admin ·
+-- T member@A with pending PIN · MC member@C (C inactive).
+-- Extra fixture user (not a persona): CC center_admin@C (C inactive; AC-19 "center admin reads nothing").
+-- Centers: A, B active; C inactive. Test numbers +91 90000 030xx only (spec Test strategy §4); in-transaction,
+-- rolled back with the test file, so nothing here outlives the run (D-38 pool rule does not apply).
+-- Tests never touch fixture wallets: every row below is created here and rolled back.
+--
+-- Wallet rows (labels → balance; has_live_opening_balance):
+--   m:M@A    e:M@A:ob +10, e:M@A:g +5 (s:M@A)                                   → 15; true
+--   m:MAB@A  e:MAB@A:ob +4, e:MAB@A:obv -4 (voids it)                           →  0; false
+--   m:MAB@B  e:MAB@B:g +5 (s:MAB@B), e:MAB@B:g2 +3 (s:MAB@B:2, voided), e:MAB@B:g2v -3 → 5; false
+--   m:M2@A   paused; e:M2@A:ob +3                                               →  3; true
+--   m:SM@A   e:SM@A:g +2 (s:SM@A)                                               →  2; false
+--   m:T@A    e:T@A:ob +1                                                        →  1; true
+--   m:MC@C   e:MC@C:ob +7, e:MC@C:g +4 (s:MC@C)                                 → 11; true
+--   notes: one per entry (same label as the entry: the notes key is entry_id)
+--   status changes: sc:M2@A (paused, CA), sc:MAB@B:1 (paused, CB), sc:MAB@B:2 (active, CB), sc:MC@C (paused, PA)
+--
+-- Contract for test files (as 02):
+--   pg_temp.fx(label) → uuid of a fixture
+--   pg_temp.as(persona) → role anon / authenticated + request.jwt.claims (sub, role, session_id). First as(X)
+--       gives X one auth.sessions row (id md5('e2e-prelude03-session-' || X)), reused by later as(X) (D-34).
+--   pg_temp.check_rows(sql, expected labels[], description) → TAP line; runs sql (one uuid column) as the
+--       current role, maps fixture ids to labels (non-fixture ids are ignored) and compares sets; 42501 = not ok.
+--       A missing relation/function (42P01/42883) is not caught: it aborts the file (structural red).
+--   pg_temp.check_denied(sql, description) → TAP line; ok only on 42501. 42P01/42883 abort the file; any other
+--       error is not ok. An unexpected success is rolled back.
+--   pg_temp.run_matrix(object) → TAP lines for every pg_temp.iso_matrix row of that object, using
+--       pg_temp.iso_sql (object, op, sql); both created by the test file:
+--         iso_matrix (ord int identity, object text, op text, persona text, expected text)
+--             expected = '42501' (denied) or a comma list of labels ('' = 0 rows)
+--         iso_sql (object text, op text, sql text)
+
+-- users -------------------------------------------------------------------------------------------------------
+insert into auth.users (id, instance_id, aud, role, email, phone) values
+  ('00000000-0000-4000-8000-000000003001', '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'u-3001@users.wellnesspass.invalid', '919000003001'),
+  ('00000000-0000-4000-8000-000000003002', '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'u-3002@users.wellnesspass.invalid', '919000003002'),
+  ('00000000-0000-4000-8000-000000003003', '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'u-3003@users.wellnesspass.invalid', '919000003003'),
+  ('00000000-0000-4000-8000-000000003004', '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'u-3004@users.wellnesspass.invalid', '919000003004'),
+  ('00000000-0000-4000-8000-000000003005', '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'u-3005@users.wellnesspass.invalid', '919000003005'),
+  ('00000000-0000-4000-8000-000000003006', '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'u-3006@users.wellnesspass.invalid', '919000003006'),
+  ('00000000-0000-4000-8000-000000003007', '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'u-3007@users.wellnesspass.invalid', '919000003007'),
+  ('00000000-0000-4000-8000-000000003008', '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'u-3008@users.wellnesspass.invalid', '919000003008'),
+  ('00000000-0000-4000-8000-000000003009', '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'u-3009@users.wellnesspass.invalid', '919000003009'),
+  ('00000000-0000-4000-8000-000000003010', '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'u-3010@users.wellnesspass.invalid', '919000003010'),
+  ('00000000-0000-4000-8000-000000003011', '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'u-3011@users.wellnesspass.invalid', '919000003011');
+
+insert into public.profiles (id, display_name, phone_e164) values
+  ('00000000-0000-4000-8000-000000003001', 'E2E Iso3 Member',       '+919000003001'),
+  ('00000000-0000-4000-8000-000000003002', 'E2E Iso3 Member AB',    '+919000003002'),
+  ('00000000-0000-4000-8000-000000003003', 'E2E Iso3 Member Two',   '+919000003003'),
+  ('00000000-0000-4000-8000-000000003004', 'E2E Iso3 Staff A',      '+919000003004'),
+  ('00000000-0000-4000-8000-000000003005', 'E2E Iso3 Staff Member', '+919000003005'),
+  ('00000000-0000-4000-8000-000000003006', 'E2E Iso3 Admin A',      '+919000003006'),
+  ('00000000-0000-4000-8000-000000003007', 'E2E Iso3 Admin B',      '+919000003007'),
+  ('00000000-0000-4000-8000-000000003008', 'E2E Iso3 Platform',     '+919000003008'),
+  ('00000000-0000-4000-8000-000000003009', 'E2E Iso3 Pending',      '+919000003009'),
+  ('00000000-0000-4000-8000-000000003010', 'E2E Iso3 Member C',     '+919000003010'),
+  ('00000000-0000-4000-8000-000000003011', 'E2E Iso3 Admin C',      '+919000003011');
+
+-- every user has a pin row, so auth_pins reads distinguish "hidden" from "absent"; only T is pending
+insert into public.auth_pins (user_id, pin_hash, must_change_pin) values
+  ('00000000-0000-4000-8000-000000003001', 'x', false),
+  ('00000000-0000-4000-8000-000000003002', 'x', false),
+  ('00000000-0000-4000-8000-000000003003', 'x', false),
+  ('00000000-0000-4000-8000-000000003004', 'x', false),
+  ('00000000-0000-4000-8000-000000003005', 'x', false),
+  ('00000000-0000-4000-8000-000000003006', 'x', false),
+  ('00000000-0000-4000-8000-000000003007', 'x', false),
+  ('00000000-0000-4000-8000-000000003008', 'x', false),
+  ('00000000-0000-4000-8000-000000003009', 'x', true),
+  ('00000000-0000-4000-8000-000000003010', 'x', false),
+  ('00000000-0000-4000-8000-000000003011', 'x', false);
+
+-- centers and roles ---------------------------------------------------------------------------------------------
+insert into public.centers (id, slug, name, location, is_active) values
+  ('00000000-0000-4000-8000-0000000c3001', 'e2e-iso3-a', 'E2E Iso3 A', 'E2E Iso3 Street A', true),
+  ('00000000-0000-4000-8000-0000000c3002', 'e2e-iso3-b', 'E2E Iso3 B', 'E2E Iso3 Street B', true),
+  ('00000000-0000-4000-8000-0000000c3003', 'e2e-iso3-c', 'E2E Iso3 C', 'E2E Iso3 Street C', false);
+
+insert into public.role_assignments (id, user_id, role, center_id, created_by) values
+  ('00000000-0000-4000-8000-00000000a301', '00000000-0000-4000-8000-000000003004', 'staff',          '00000000-0000-4000-8000-0000000c3001', '00000000-0000-4000-8000-000000003006'),
+  ('00000000-0000-4000-8000-00000000a302', '00000000-0000-4000-8000-000000003005', 'staff',          '00000000-0000-4000-8000-0000000c3001', '00000000-0000-4000-8000-000000003006'),
+  ('00000000-0000-4000-8000-00000000a303', '00000000-0000-4000-8000-000000003006', 'center_admin',   '00000000-0000-4000-8000-0000000c3001', '00000000-0000-4000-8000-000000003008'),
+  ('00000000-0000-4000-8000-00000000a304', '00000000-0000-4000-8000-000000003007', 'center_admin',   '00000000-0000-4000-8000-0000000c3002', '00000000-0000-4000-8000-000000003008'),
+  ('00000000-0000-4000-8000-00000000a305', '00000000-0000-4000-8000-000000003008', 'platform_admin', null,                                   null),
+  ('00000000-0000-4000-8000-00000000a306', '00000000-0000-4000-8000-000000003011', 'center_admin',   '00000000-0000-4000-8000-0000000c3003', '00000000-0000-4000-8000-000000003008');
+
+-- memberships (owner inserts; consent actor = the admin of that center, a bare uuid as in spec M1) -------------
+insert into public.center_memberships
+  (id, user_id, center_id, phone_e164, display_name, status, status_changed_at,
+   consent_confirmed_at, consent_confirmed_by, consent_actor_role, consent_notice_version, created_by)
+values
+  ('00000000-0000-4000-8000-00000000d301', '00000000-0000-4000-8000-000000003001', '00000000-0000-4000-8000-0000000c3001', '+919000003001', 'E2E Iso3 Member',       'active', null,  now(), '00000000-0000-4000-8000-000000003006', 'center_admin',   'r1-draft', '00000000-0000-4000-8000-000000003006'),
+  ('00000000-0000-4000-8000-00000000d302', '00000000-0000-4000-8000-000000003002', '00000000-0000-4000-8000-0000000c3001', '+919000003002', 'E2E Iso3 Member AB',    'active', null,  now(), '00000000-0000-4000-8000-000000003006', 'center_admin',   'r1-draft', '00000000-0000-4000-8000-000000003006'),
+  ('00000000-0000-4000-8000-00000000d303', '00000000-0000-4000-8000-000000003002', '00000000-0000-4000-8000-0000000c3002', '+919000003002', 'E2E Iso3 AB at B',      'active', null,  now(), '00000000-0000-4000-8000-000000003007', 'center_admin',   'r1-draft', '00000000-0000-4000-8000-000000003007'),
+  ('00000000-0000-4000-8000-00000000d304', '00000000-0000-4000-8000-000000003003', '00000000-0000-4000-8000-0000000c3001', '+919000003003', 'E2E Iso3 Member Two',   'paused', now(), now(), '00000000-0000-4000-8000-000000003006', 'center_admin',   'r1-draft', '00000000-0000-4000-8000-000000003006'),
+  ('00000000-0000-4000-8000-00000000d305', '00000000-0000-4000-8000-000000003005', '00000000-0000-4000-8000-0000000c3001', '+919000003005', 'E2E Iso3 Staff Member', 'active', null,  now(), '00000000-0000-4000-8000-000000003006', 'center_admin',   'r1-draft', '00000000-0000-4000-8000-000000003006'),
+  ('00000000-0000-4000-8000-00000000d306', '00000000-0000-4000-8000-000000003009', '00000000-0000-4000-8000-0000000c3001', '+919000003009', 'E2E Iso3 Pending',      'active', null,  now(), '00000000-0000-4000-8000-000000003006', 'center_admin',   'r1-draft', '00000000-0000-4000-8000-000000003006'),
+  ('00000000-0000-4000-8000-00000000d307', '00000000-0000-4000-8000-000000003010', '00000000-0000-4000-8000-0000000c3003', '+919000003010', 'E2E Iso3 Member C',     'active', null,  now(), '00000000-0000-4000-8000-000000003008', 'platform_admin', 'r1-draft', '00000000-0000-4000-8000-000000003008');
+
+-- subscriptions (s:MAB@B:2 is voided by e:MAB@B:g2v below) -------------------------------------------------------
+insert into public.subscriptions (id, membership_id, user_id, center_id, order_ref, credits, created_by, voided_at, voided_by) values
+  ('00000000-0000-4000-8000-00000000e301', '00000000-0000-4000-8000-00000000d301', '00000000-0000-4000-8000-000000003001', '00000000-0000-4000-8000-0000000c3001', 'E2E-ISO3-0001', 5, '00000000-0000-4000-8000-000000003006', null, null),
+  ('00000000-0000-4000-8000-00000000e302', '00000000-0000-4000-8000-00000000d303', '00000000-0000-4000-8000-000000003002', '00000000-0000-4000-8000-0000000c3002', 'E2E-ISO3-0002', 5, '00000000-0000-4000-8000-000000003007', null, null),
+  ('00000000-0000-4000-8000-00000000e303', '00000000-0000-4000-8000-00000000d303', '00000000-0000-4000-8000-000000003002', '00000000-0000-4000-8000-0000000c3002', 'E2E-ISO3-0003', 3, '00000000-0000-4000-8000-000000003007', now(), '00000000-0000-4000-8000-000000003007'),
+  ('00000000-0000-4000-8000-00000000e304', '00000000-0000-4000-8000-00000000d305', '00000000-0000-4000-8000-000000003005', '00000000-0000-4000-8000-0000000c3001', 'E2E-ISO3-0004', 2, '00000000-0000-4000-8000-000000003006', null, null),
+  ('00000000-0000-4000-8000-00000000e305', '00000000-0000-4000-8000-00000000d307', '00000000-0000-4000-8000-000000003010', '00000000-0000-4000-8000-0000000c3003', 'E2E-ISO3-0005', 4, '00000000-0000-4000-8000-000000003008', null, null);
+
+-- ledger (one statement per row: voids must see the entry they void; the A3 trigger checks every row) ----------
+insert into public.credit_ledger (id, membership_id, user_id, center_id, entry_type, quantity) values
+  ('00000000-0000-4000-8000-00000000f301', '00000000-0000-4000-8000-00000000d301', '00000000-0000-4000-8000-000000003001', '00000000-0000-4000-8000-0000000c3001', 'opening_balance', 10);
+insert into public.credit_ledger (id, membership_id, user_id, center_id, entry_type, quantity, subscription_id, order_ref) values
+  ('00000000-0000-4000-8000-00000000f302', '00000000-0000-4000-8000-00000000d301', '00000000-0000-4000-8000-000000003001', '00000000-0000-4000-8000-0000000c3001', 'grant', 5, '00000000-0000-4000-8000-00000000e301', 'E2E-ISO3-0001');
+insert into public.credit_ledger (id, membership_id, user_id, center_id, entry_type, quantity) values
+  ('00000000-0000-4000-8000-00000000f303', '00000000-0000-4000-8000-00000000d302', '00000000-0000-4000-8000-000000003002', '00000000-0000-4000-8000-0000000c3001', 'opening_balance', 4);
+insert into public.credit_ledger (id, membership_id, user_id, center_id, entry_type, quantity, voids_entry_id) values
+  ('00000000-0000-4000-8000-00000000f304', '00000000-0000-4000-8000-00000000d302', '00000000-0000-4000-8000-000000003002', '00000000-0000-4000-8000-0000000c3001', 'opening_balance_void', -4, '00000000-0000-4000-8000-00000000f303');
+insert into public.credit_ledger (id, membership_id, user_id, center_id, entry_type, quantity, subscription_id, order_ref) values
+  ('00000000-0000-4000-8000-00000000f305', '00000000-0000-4000-8000-00000000d303', '00000000-0000-4000-8000-000000003002', '00000000-0000-4000-8000-0000000c3002', 'grant', 5, '00000000-0000-4000-8000-00000000e302', 'E2E-ISO3-0002');
+insert into public.credit_ledger (id, membership_id, user_id, center_id, entry_type, quantity, subscription_id, order_ref) values
+  ('00000000-0000-4000-8000-00000000f306', '00000000-0000-4000-8000-00000000d303', '00000000-0000-4000-8000-000000003002', '00000000-0000-4000-8000-0000000c3002', 'grant', 3, '00000000-0000-4000-8000-00000000e303', 'E2E-ISO3-0003');
+insert into public.credit_ledger (id, membership_id, user_id, center_id, entry_type, quantity, subscription_id, voids_entry_id) values
+  ('00000000-0000-4000-8000-00000000f307', '00000000-0000-4000-8000-00000000d303', '00000000-0000-4000-8000-000000003002', '00000000-0000-4000-8000-0000000c3002', 'grant_void', -3, '00000000-0000-4000-8000-00000000e303', '00000000-0000-4000-8000-00000000f306');
+insert into public.credit_ledger (id, membership_id, user_id, center_id, entry_type, quantity) values
+  ('00000000-0000-4000-8000-00000000f308', '00000000-0000-4000-8000-00000000d304', '00000000-0000-4000-8000-000000003003', '00000000-0000-4000-8000-0000000c3001', 'opening_balance', 3);
+insert into public.credit_ledger (id, membership_id, user_id, center_id, entry_type, quantity, subscription_id, order_ref) values
+  ('00000000-0000-4000-8000-00000000f309', '00000000-0000-4000-8000-00000000d305', '00000000-0000-4000-8000-000000003005', '00000000-0000-4000-8000-0000000c3001', 'grant', 2, '00000000-0000-4000-8000-00000000e304', 'E2E-ISO3-0004');
+insert into public.credit_ledger (id, membership_id, user_id, center_id, entry_type, quantity) values
+  ('00000000-0000-4000-8000-00000000f310', '00000000-0000-4000-8000-00000000d306', '00000000-0000-4000-8000-000000003009', '00000000-0000-4000-8000-0000000c3001', 'opening_balance', 1);
+insert into public.credit_ledger (id, membership_id, user_id, center_id, entry_type, quantity) values
+  ('00000000-0000-4000-8000-00000000f311', '00000000-0000-4000-8000-00000000d307', '00000000-0000-4000-8000-000000003010', '00000000-0000-4000-8000-0000000c3003', 'opening_balance', 7);
+insert into public.credit_ledger (id, membership_id, user_id, center_id, entry_type, quantity, subscription_id, order_ref) values
+  ('00000000-0000-4000-8000-00000000f312', '00000000-0000-4000-8000-00000000d307', '00000000-0000-4000-8000-000000003010', '00000000-0000-4000-8000-0000000c3003', 'grant', 4, '00000000-0000-4000-8000-00000000e305', 'E2E-ISO3-0005');
+
+-- notes: one per entry (admin-only reason/actor, D-36) ----------------------------------------------------------
+insert into public.credit_ledger_notes (entry_id, user_id, center_id, reason, actor_id, actor_role)
+select e.id, e.user_id, e.center_id,
+       case when e.entry_type = 'grant' then null else 'E2E iso3 reason' end,
+       case e.center_id when '00000000-0000-4000-8000-0000000c3001' then '00000000-0000-4000-8000-000000003006'::uuid
+                        when '00000000-0000-4000-8000-0000000c3002' then '00000000-0000-4000-8000-000000003007'::uuid
+                        else '00000000-0000-4000-8000-000000003008'::uuid end,
+       case when e.center_id = '00000000-0000-4000-8000-0000000c3003' then 'platform_admin' else 'center_admin' end
+  from public.credit_ledger e
+ where e.id in ('00000000-0000-4000-8000-00000000f301', '00000000-0000-4000-8000-00000000f302',
+                '00000000-0000-4000-8000-00000000f303', '00000000-0000-4000-8000-00000000f304',
+                '00000000-0000-4000-8000-00000000f305', '00000000-0000-4000-8000-00000000f306',
+                '00000000-0000-4000-8000-00000000f307', '00000000-0000-4000-8000-00000000f308',
+                '00000000-0000-4000-8000-00000000f309', '00000000-0000-4000-8000-00000000f310',
+                '00000000-0000-4000-8000-00000000f311', '00000000-0000-4000-8000-00000000f312');
+
+-- status changes (admin-only reasons, D-36) ---------------------------------------------------------------------
+insert into public.membership_status_changes (id, membership_id, user_id, center_id, status, reason, actor_id, actor_role) values
+  ('00000000-0000-4000-8000-00000000b301', '00000000-0000-4000-8000-00000000d304', '00000000-0000-4000-8000-000000003003', '00000000-0000-4000-8000-0000000c3001', 'paused', 'E2E iso3 pause',  '00000000-0000-4000-8000-000000003006', 'center_admin'),
+  ('00000000-0000-4000-8000-00000000b302', '00000000-0000-4000-8000-00000000d303', '00000000-0000-4000-8000-000000003002', '00000000-0000-4000-8000-0000000c3002', 'paused', 'E2E iso3 pause',  '00000000-0000-4000-8000-000000003007', 'center_admin'),
+  ('00000000-0000-4000-8000-00000000b303', '00000000-0000-4000-8000-00000000d303', '00000000-0000-4000-8000-000000003002', '00000000-0000-4000-8000-0000000c3002', 'active', 'E2E iso3 resume', '00000000-0000-4000-8000-000000003007', 'center_admin'),
+  ('00000000-0000-4000-8000-00000000b304', '00000000-0000-4000-8000-00000000d307', '00000000-0000-4000-8000-000000003010', '00000000-0000-4000-8000-0000000c3003', 'paused', 'E2E iso3 pause',  '00000000-0000-4000-8000-000000003008', 'platform_admin');
+
+-- label ↔ id map (readable by every role, so checks can run under the persona's role) ---------------------------
+create temp table iso_fx (label text primary key, id uuid not null unique);
+insert into pg_temp.iso_fx (label, id) values
+  ('M',           '00000000-0000-4000-8000-000000003001'),
+  ('MAB',         '00000000-0000-4000-8000-000000003002'),
+  ('M2',          '00000000-0000-4000-8000-000000003003'),
+  ('S',           '00000000-0000-4000-8000-000000003004'),
+  ('SM',          '00000000-0000-4000-8000-000000003005'),
+  ('CA',          '00000000-0000-4000-8000-000000003006'),
+  ('CB',          '00000000-0000-4000-8000-000000003007'),
+  ('PA',          '00000000-0000-4000-8000-000000003008'),
+  ('T',           '00000000-0000-4000-8000-000000003009'),
+  ('MC',          '00000000-0000-4000-8000-000000003010'),
+  ('CC',          '00000000-0000-4000-8000-000000003011'),
+  ('A',           '00000000-0000-4000-8000-0000000c3001'),
+  ('B',           '00000000-0000-4000-8000-0000000c3002'),
+  ('C',           '00000000-0000-4000-8000-0000000c3003'),
+  ('m:M@A',       '00000000-0000-4000-8000-00000000d301'),
+  ('m:MAB@A',     '00000000-0000-4000-8000-00000000d302'),
+  ('m:MAB@B',     '00000000-0000-4000-8000-00000000d303'),
+  ('m:M2@A',      '00000000-0000-4000-8000-00000000d304'),
+  ('m:SM@A',      '00000000-0000-4000-8000-00000000d305'),
+  ('m:T@A',       '00000000-0000-4000-8000-00000000d306'),
+  ('m:MC@C',      '00000000-0000-4000-8000-00000000d307'),
+  ('s:M@A',       '00000000-0000-4000-8000-00000000e301'),
+  ('s:MAB@B',     '00000000-0000-4000-8000-00000000e302'),
+  ('s:MAB@B:2',   '00000000-0000-4000-8000-00000000e303'),
+  ('s:SM@A',      '00000000-0000-4000-8000-00000000e304'),
+  ('s:MC@C',      '00000000-0000-4000-8000-00000000e305'),
+  ('e:M@A:ob',    '00000000-0000-4000-8000-00000000f301'),
+  ('e:M@A:g',     '00000000-0000-4000-8000-00000000f302'),
+  ('e:MAB@A:ob',  '00000000-0000-4000-8000-00000000f303'),
+  ('e:MAB@A:obv', '00000000-0000-4000-8000-00000000f304'),
+  ('e:MAB@B:g',   '00000000-0000-4000-8000-00000000f305'),
+  ('e:MAB@B:g2',  '00000000-0000-4000-8000-00000000f306'),
+  ('e:MAB@B:g2v', '00000000-0000-4000-8000-00000000f307'),
+  ('e:M2@A:ob',   '00000000-0000-4000-8000-00000000f308'),
+  ('e:SM@A:g',    '00000000-0000-4000-8000-00000000f309'),
+  ('e:T@A:ob',    '00000000-0000-4000-8000-00000000f310'),
+  ('e:MC@C:ob',   '00000000-0000-4000-8000-00000000f311'),
+  ('e:MC@C:g',    '00000000-0000-4000-8000-00000000f312'),
+  ('sc:M2@A',     '00000000-0000-4000-8000-00000000b301'),
+  ('sc:MAB@B:1',  '00000000-0000-4000-8000-00000000b302'),
+  ('sc:MAB@B:2',  '00000000-0000-4000-8000-00000000b303'),
+  ('sc:MC@C',     '00000000-0000-4000-8000-00000000b304');
+grant select on pg_temp.iso_fx to public;
+
+-- helpers (plpgsql: bodies are resolved at call time, so nothing here needs an A4 object) -----------------------
+create function pg_temp.fx(p_label text) returns uuid language plpgsql stable as $$
+declare v uuid;
+begin
+  select f.id into strict v from pg_temp.iso_fx f where f.label = p_label;
+  return v;
+end $$;
+
+-- label of a fixture id ('?' for a non-fixture id), for value checks that report rows by label
+create function pg_temp.lbl(p_id uuid) returns text language sql stable as $$
+  select coalesce((select f.label from pg_temp.iso_fx f where f.id = p_id), '?')
+$$;
+
+-- persona → the session its claims carry (D-34); read and written only as the session user
+create temp table iso_sessions (persona text primary key, session_id uuid not null);
+
+create function pg_temp."as"(p_persona text) returns void language plpgsql as $$
+declare v_sid uuid;
+begin
+  perform set_config('role', 'none', true);  -- back to the session user, then switch
+  if p_persona = 'anon' then
+    perform set_config('request.jwt.claims', '{"role":"anon"}', true);
+    perform set_config('role', 'anon', true);
+  else
+    select s.session_id into v_sid from pg_temp.iso_sessions s where s.persona = p_persona;
+    if v_sid is null then  -- first use in this file: sign in once
+      v_sid := md5('e2e-prelude03-session-' || p_persona)::uuid;
+      insert into auth.sessions (id, user_id) values (v_sid, pg_temp.fx(p_persona));
+      insert into pg_temp.iso_sessions (persona, session_id) values (p_persona, v_sid);
+    end if;
+    perform set_config('request.jwt.claims',
+      json_build_object('sub', pg_temp.fx(p_persona), 'role', 'authenticated', 'session_id', v_sid)::text, true);
+    perform set_config('role', 'authenticated', true);
+  end if;
+end $$;
+
+create function pg_temp.check_rows(p_sql text, p_expected text[], p_desc text) returns text language plpgsql as $$
+declare v_have text[];
+begin
+  begin
+    execute format('select coalesce(array_agg(f.label order by f.label collate "C"), ''{}'') '
+                   'from (%s) as q(id) join pg_temp.iso_fx f on f.id = q.id', p_sql) into v_have;
+  exception when insufficient_privilege then
+    return ok(false, p_desc) || E'\n' || diag(format('    denied (42501: %s); want {%s}', sqlerrm, array_to_string(p_expected, ',')));
+  end;
+  return is(v_have, array(select e from unnest(p_expected) e order by e collate "C"), p_desc);
+end $$;
+
+create function pg_temp.check_denied(p_sql text, p_desc text) returns text language plpgsql as $$
+begin
+  begin
+    execute p_sql;
+    raise exception 'statement succeeded' using errcode = 'WP001';  -- rolls the unexpected write back
+  exception
+    when insufficient_privilege then
+      return ok(true, p_desc);
+    when undefined_table or undefined_function then
+      raise;  -- missing object: abort the file (structural red, not an isolation result)
+    when others then
+      return ok(false, p_desc) || E'\n' || diag(format('    want 42501, got %s: %s', sqlstate, sqlerrm));
+  end;
+end $$;
+
+create function pg_temp.run_matrix(p_object text) returns setof text language plpgsql as $$
+declare r record;
+begin
+  for r in
+    select m.ord, m.object, m.op, m.persona, m.expected, s.sql
+      from pg_temp.iso_matrix m
+      join pg_temp.iso_sql s on s.object = m.object and s.op = m.op
+     where m.object = p_object
+     order by m.ord
+  loop
+    perform pg_temp."as"(r.persona);
+    if r.expected = '42501' then
+      return next pg_temp.check_denied(r.sql, format('%s %s %s → 42501', r.persona, r.object, r.op));
+    else
+      return next pg_temp.check_rows(r.sql, string_to_array(r.expected, ','),
+                                     format('%s %s %s = {%s}', r.persona, r.object, r.op, r.expected));
+    end if;
+    perform set_config('role', 'none', true);
+  end loop;
+end $$;
