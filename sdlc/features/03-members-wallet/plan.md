@@ -1195,3 +1195,11 @@ Runs: PR A CI **47407465319** (4ed48a5; PR merge commit bd7121a) · PR A `mobile
 - State: lint 0; typecheck 0 (domain, mobile, web); mobile jest 2 failed (the 2 new), 123 passed. Committed, not pushed.
 - Assumptions: [Certain] both reds come from the missing behaviour, not setup. [Likely] Try again in the all-fail case may show the same card while the account re-reads; the case only requires recovery. [Uncertain] the staff all-fail gap above.
 - Next: orchestrator pushes; record the red run id (`unit`); builder B5 fix 2 (`index.tsx`, `MemberWallet.tsx`, maybe `HomeScreen.tsx`); verifier once on green.
+
+#### builder · B5 fix 2 (attempt 2 of 3) · 2026-12-05
+- Read: verifier fix 1 FAIL (all reads fail while online after a load; offline card priority) relayed by the orchestrator; tester "B5 fix 2" handoff + 2 cases in `routing.test.tsx` (red CI 47491629647 `unit`).
+- Produced (this `build:` commit, not pushed): `index.tsx` — on a profile/roles error the 02 rule still keeps the last account (name, mode, centers), but a failed memberships read in the same load sets its memberships to `null` (error state), so the wallet drops balance and history; Staff home unchanged (card hidden while in error). `MemberWallet.tsx` — `!online` is checked before `membershipsError`: memberships in error + offline → the §9a offline card "You're offline. Your credits at {center} show again when you're back online." + Try again (banner and Sign out stay); `{center}` = last center shown on this screen (ref), falling back to "your center" if none was ever shown (first load offline) [Likely; no copy for that case in §12]. `HomeScreen.tsx` not changed.
+- State: local `pnpm lint` 0; `pnpm typecheck` 0; `pnpm test` exit 0 — domain 337, web 328, mobile 125/125, `run.sh` 27/27 with `mobile-native-unchanged: ok fingerprint = 367a5d24edc226ee53438185bcec726276522d6c (mobile-fingerprint-02.json)` (non-FALLBACK); `pnpm build` 0. B5 not ticked.
+- Assumptions: [Uncertain] staff after a successful load when all reads fail while online: Staff home keeps last centers (02) and hides the Member view card; no spec (tester gap, planner/designer). [Likely] "your center" fallback.
+- Next: orchestrator pushes; green CI; verifier once.
+

@@ -111,6 +111,9 @@ export default function Index() {
     if (seq !== loadSeq.current) return; // a newer read is in flight
     if (p.error || r.error) {
       // Keep the last loaded account (offline: last known centers); only a first load shows the error screen.
+      // Memberships are the exception (§9a l.477): a failed read drops them into the error state, so no balance or
+      // history from an earlier read stays on screen.
+      if (!m) setAccount((prev) => (prev ? { ...prev, memberships: null } : prev));
       setLoadError(true);
       return;
     }

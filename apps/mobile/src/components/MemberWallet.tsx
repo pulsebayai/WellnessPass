@@ -69,6 +69,9 @@ export function MemberWallet({
   const [refreshing, setRefreshing] = useState(false);
   const request = useRef(0);
   const centerNameRef = useRef<ComponentRef<typeof Text>>(null);
+  // Last center shown on this screen: names the offline card after a failed memberships read (§12 `wallet.offline`).
+  const lastCenterName = useRef('');
+  if (selected) lastCenterName.current = selected.center_name;
 
   // First page: on center change, on (re)connect and on Try again / refresh.
   useEffect(() => {
@@ -199,7 +202,14 @@ export function MemberWallet({
         </View>
       ) : null}
 
-      {membershipsError ? (
+      {membershipsError && !online ? (
+        <View style={s.card}>
+          <Text style={s.cardText}>
+            {`You're offline. Your credits at ${lastCenterName.current || 'your center'} show again when you're back online.`}
+          </Text>
+          <TryAgain onPress={retry} />
+        </View>
+      ) : membershipsError ? (
         <View style={s.card}>
           <ErrorLine text="We couldn't load your credits." />
           <TryAgain onPress={retry} />
