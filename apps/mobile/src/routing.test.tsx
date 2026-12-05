@@ -823,4 +823,67 @@ describe('routing + Member view (03 B5 fix 1) — foreground history, membership
     expect(await screen.findByRole('button', { name: MEMBER_VIEW_CARD })).toBeOnTheScreen();
     expect(screen.getByText('Your centers')).toBeOnTheScreen();
   });
+
+  // 03 B5 fix 2 (verifier FAIL on fix 1, 5 Dec). Additions only.
+  // §9a l.477 "Error while online": also when the profile and role reads fail with the memberships read (one load):
+  // the wallet must not keep the hero and history of the earlier read.
+  it('fix 2: wallet loaded, all three reads fail while online → credits error card, no earlier numbers; Try again recovers (§9a l.477)', async () => {
+    await render(<Index />);
+    expect(await screen.findByLabelText('10 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(screen.getByLabelText(OPENING_LABEL)).toBeOnTheScreen();
+
+    mockDb.tables.profiles = { error: { message: 'Network request failed' } };
+    mockDb.tables.my_role_assignments = { error: { message: 'Network request failed' } };
+    mockDb.tables.my_memberships = MEMBERSHIPS_DOWN;
+    const before = callsTo('my_memberships');
+    await foreground();
+    await waitFor(() => expect(callsTo('my_memberships')).toBeGreaterThan(before));
+    expect(await screen.findByText(CREDITS_ERROR)).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeOnTheScreen();
+    expect(screen.queryAllByLabelText(/shakes? left at /)).toHaveLength(0);
+    expect(screen.queryByText('10')).toBeNull();
+    expect(screen.queryByText('+10')).toBeNull();
+    expect(screen.queryByLabelText(OPENING_LABEL)).toBeNull();
+    expect(screen.queryByText('No connection')).toBeNull();
+    expect(auth.signOut).not.toHaveBeenCalled();
+
+    mockDb.tables.profiles = { rows: [{ id: USER_ID, display_name: 'E2E Member' }] };
+    mockDb.tables.my_role_assignments = { rows: [] };
+    mockDb.tables.my_memberships = { rows: [membershipRow(10)] };
+    await fireEvent.press(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByLabelText('10 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(await screen.findByLabelText(OPENING_LABEL)).toBeOnTheScreen();
+    expect(screen.queryByText(CREDITS_ERROR)).toBeNull();
+  });
+
+  // §9a: "Offline (first load or after a load)" replaces the hero and history with the offline card; the credits error
+  // card is the "Error while online" state. A memberships error followed by a lost connection → offline card. The
+  // center name is not pinned here (the failed read leaves only screen state; §12 `wallet.offline` has `{center}`).
+  it('fix 2: memberships read in error, then the device goes offline → offline card (not the credits error card), banner, Sign out', async () => {
+    await render(<Index />);
+    expect(await screen.findByLabelText('10 shakes left at E2E Center')).toBeOnTheScreen();
+
+    mockDb.tables.my_memberships = MEMBERSHIPS_DOWN;
+    await foreground();
+    expect(await screen.findByText(CREDITS_ERROR)).toBeOnTheScreen();
+
+    // Connection lost: every read now fails.
+    mockDb.tables.profiles = { error: { message: 'Network request failed' } };
+    mockDb.tables.my_role_assignments = { error: { message: 'Network request failed' } };
+    useOnline.mockReturnValue(false);
+    await screen.rerender(<Index />);
+    await foreground();
+    expect(await screen.findByText('No connection')).toBeOnTheScreen();
+    expect(
+      await screen.findByText(/^You're offline\. Your credits at .+ show again when you're back online\.$/),
+    ).toBeOnTheScreen();
+    expect(screen.queryByText(CREDITS_ERROR)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeOnTheScreen();
+    expect(screen.queryAllByLabelText(/shakes? left at /)).toHaveLength(0);
+    expect(screen.queryByText('10')).toBeNull();
+    expect(screen.queryByLabelText(OPENING_LABEL)).toBeNull();
+    expect(screen.queryByText(ACCOUNT_ERROR)).toBeNull();
+  });
 });
