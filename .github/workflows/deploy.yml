@@ -122,11 +122,13 @@ jobs:
         working-directory: apps/mobile
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
         run: |
           PROFILE=$([ "$TARGET" = prod ] && echo production || echo "$TARGET")
           ENVNAME=$([ "$TARGET" = prod ] && echo production || ([ "$TARGET" = staging ] && echo preview || echo development))
-          for kv in "EXPO_PUBLIC_SUPABASE_URL=${{ vars.SUPABASE_URL }}" "EXPO_PUBLIC_SUPABASE_ANON_KEY=${{ vars.SUPABASE_ANON_KEY }}" "EXPO_PUBLIC_SENTRY_DSN=${{ vars.SENTRY_DSN_MOBILE }}"; do
+          for kv in "EXPO_PUBLIC_SUPABASE_URL=${{ vars.SUPABASE_URL }}" "EXPO_PUBLIC_SUPABASE_ANON_KEY=${{ vars.SUPABASE_ANON_KEY }}" "EXPO_PUBLIC_SENTRY_DSN=${{ vars.SENTRY_DSN_MOBILE }}" "SENTRY_ORG=${{ vars.SENTRY_ORG }}" "SENTRY_PROJECT=wp-mobile" "SENTRY_ALLOW_FAILURE=true"; do
             npx --yes eas-cli@27.11.0 env:create --environment "$ENVNAME" --name "${kv%%=*}" --value "${kv#*=}" --visibility plaintext --force --non-interactive
           done
+          npx --yes eas-cli@27.11.0 env:create --environment "$ENVNAME" --name SENTRY_AUTH_TOKEN --value "$SENTRY_AUTH_TOKEN" --visibility secret --force --non-interactive
           npx --yes eas-cli@27.11.0 build -p android --profile "$PROFILE" --non-interactive --no-wait | tee /tmp/eas.txt
           grep -Eo 'https://expo.dev/[^ ]+' /tmp/eas.txt | head -1 | sed 's/^/EAS build: /' >> "$GITHUB_STEP_SUMMARY"
