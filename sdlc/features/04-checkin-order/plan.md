@@ -293,3 +293,10 @@ Pre-declared at the plan gate (architect-accepted 6 Dec; the spec's "Existing co
 - Assumptions: [Certain] `02_app_role` runs newer downs newest first, then `supabase migration up` re-applies them (l.141–184). [Certain] `03_down` (#26) stops at 20261205000001 and never runs the 04 downs. [Likely] the spec's DROP statements need no `if exists` at any intermediate step, since each step's down names only objects that exist after that step. [Uncertain] none.
 - Risks: R-I5a an intermediate down (A4) restores the 03 ledger shape/trigger but not the view (A5 part): only ever run in CI, since migrations reach dev on merge only; R-I5b `04_down`'s restore checks are not shown red against a broken down — mitigated by the non-vacuity guards and `02_app_role` re-up.
 - Next: builder resumes A3 (down file A3 part, same commit series) → full green run → verifier A3 (red = 47570206804 job `db`; plus 47570809514 for the down rule).
+
+#### builder · step A3 (resumed after the architect ruling) · 2026-12-06
+- Read: architect ruling above (5082aab), amended Migrations note (A3 down part); 03 down file style.
+- Produced: **c099152** (`build:`, fix attempt 1) `supabase/migrations/down/20261206000001_visits_orders.down.sql` A3 part, in spec order: drop `orders`, `visits`, `menu_items`, the 4 trigger functions, the 4 types (plain `drop`, no `if exists`, so a missing object fails; `private.history_immutable` is 03's and stays). Local: precheck `OK applied 14 migrations`; scratch PG16: down applies in one transaction, leaves 0 tables/types of 04, M1 re-applies; `pnpm lint`/`typecheck`/`test`/`build` exit 0.
+- State: **GREEN.** Full run **47571865915** (c099152): what changed, lint, typecheck, unit, build, db, functions, web e2e, evidence summary — all success. db: pgTAP Files=25, Tests=2787 PASS; `02_app_role` 1..29 all ok (runs the 04 down, then re-ups); `03_down` (#26) 1..22 all ok incl. 'at 20261205000001 no 04 object exists'; 0 `not ok` in the job.
+- Assumptions: [Certain] A4/A5 prepend their parts to this down file (Migrations note). Deviations: none.
+- Next: verifier A3 (red 47570206804 `db`; down-rule red 47570809514; green 47571865915). Not ticked.
