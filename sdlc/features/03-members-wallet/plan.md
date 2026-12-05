@@ -2,7 +2,7 @@
 Spec: ./spec.md (approved a33c582/815358d) · Status: approved (owner, 3 Dec 2026) · Holds: schema lock + architecture lock (PR #32)
 Drafted by planner · to be reviewed by architect (schema/architecture compliance) · annotated by tester (tests first) · owner approves.
 
-**Step loop (as 02):** tester writes the named tests and runs them red (`test:` commit) → verifier confirms each fails for the stated reason → builder implements (`build:` commit) → verifier runs the verification commands + diff-scope check (files only from this step's row) → push. "CI `<job>`" = proof from the GitHub Actions run on the branch (D-08: pgTAP, functions, Playwright, Maestro never run locally; vt/jx/sh run locally via `pnpm test`). Local-only red tests may share one push with their code (02 T-1); CI-only tests are pushed red alone first. Max 3 builder fix attempts, then `Blocked - needs <role>`. Every step that touches code ends with `pnpm lint && pnpm typecheck && pnpm test && pnpm build` green locally. Builder never edits test paths; a step never edits a test to make it pass. Approved test changes #1–#10 (spec Test strategy §3) are applied only in the step named below.
+**Step loop (as 02):** tester writes the named tests and runs them red (`test:` commit) → verifier confirms each fails for the stated reason → builder implements (`build:` commit) → verifier runs the verification commands + diff-scope check (files only from this step's row) → push. "CI `<job>`" = proof from the GitHub Actions run on the branch (D-08: pgTAP, functions, Playwright, Maestro never run locally; vt/jx/sh run locally via `pnpm test`). Local-only red tests may share one push with their code (02 T-1); CI-only tests are pushed red alone first. Max 3 builder fix attempts, then `Blocked - needs <role>`. Every step that touches code ends with `pnpm lint && pnpm typecheck && pnpm test && pnpm build` green locally. Builder never edits test paths; a step never edits a test to make it pass. Approved test changes #1–#15 (spec Test strategy §3 lists #1–#12; #13–#15 owner-approved 4 Dec, tester adds them to §3; full list under Proof of done) are applied only in the step named below; #4 and #5 land in 03-B (B5).
 
 **Estimate.** Caps ≤ 1 day per step. A: 19 steps (revision split the old A16 into A16 seed + A17 timing, which pushed CI duration to A18 and the merge checkpoint to A19), ≈ 14.5 step-days of caps (was 13.5: +0.25 A7 down test, +0.25 A12 paging client component and focus targets, +0.5 new A17 from the split of the pinned volume seed and timing modes; the A8 race tests, A11 paging button and A15 a11y cases fit the existing caps); expected calendar ≈ 6.5–7.5 days (02 pace: 17 A steps in ~2 days of build, owner-review bound). B: 7 steps, ≈ 4 step-days; ≈ 2–3 days. Final revision (architect re-check + tester problems): no estimate or checkpoint moves — the pgTAP→shell down test fits A7's 0.75, `showMoreState`/`capText` fit A10's 0.5, the pinned volume values fit A16's 1, the refs-match guard fits A17's 0.5.
 **⚠ O-6 tripwire (day 7, unchanged):** step **A19** is "03-A PR-ready". If A19(c) (full green CI on the PR head) is not reached by **day 7** (counting from the owner's plan approval), the orchestrator proposes to the owner that 03-B becomes roadmap row 03b. The revision leaves less slack (upper calendar estimate 7.5 days > 7): if A12 is not green by day 5, the orchestrator warns the owner early. Interim checkpoint: **A7 green by day 3** (all SQL done incl. the down test), else raise with the owner.
@@ -49,6 +49,7 @@ Drafted by planner · to be reviewed by architect (schema/architecture complianc
 | `.github/workflows/regression.yml` | mod | hosted fn list + `console-admin-members.test.ts` (A8); step (b) volume seed + timing on dev (A17) | A | A8, A17 |
 | `.github/workflows/ci.yml` | mod | `db` job: one step running `supabase/tests/migrations/03_down.test.sh` right after the 02 migration step (A7); 2 Playwright shards **only if** web-e2e > 10 min target (P-7, A18) | A | A7, A18 |
 | `sdlc/product/architecture.md` | mod | spec edits 1–11, D-35..D-43 (architect; **already committed 33497fb**, reviewed in PR A) | A | — |
+| process (D-44, owner 4 Dec; commit 471912a): `CLAUDE.md`, `.claude/agents/sdlc-tester.md`, `.claude/agents/sdlc-verifier.md`, `sdlc/product/architecture.md` (D-44 row, D-08 re-check) | mod | fast-lane step loop (owner 4 Dec), recorded after the fact (reviewer A19(e) N-1). The commit used the `plan:` prefix for an architecture.md edit (should have been `arch:`); history is not rewritten | A | — (process, between A9 and W1) |
 | `apps/mobile/src/lib/supabase.ts` | mod | `MyMembership`, `LedgerRow` types | B | B2 |
 | `apps/mobile/src/lib/useMemberCenter.ts`, `apps/mobile/src/lib/wallet.ts` | new | stored center choice; wallet reads (keyset) | B | B2 |
 | `apps/mobile/src/components/MemberWallet.tsx`, `LedgerList.tsx`, `CenterSwitcher.tsx` | new | UX §9a/9b | B | B3, B4 |
@@ -111,6 +112,7 @@ Rollback order: `…02.down → …01.down`, then `supabase migration repair --s
   - **Tests first (tester, checked 3 Dec):** none (agreed). If sharding needs `apps/web/playwright.config.ts` (test path) changes, the tester makes them in a `test:` commit before the builder's `ci.yml` change; proof = same JUnit test count unsharded vs 2 shards.
 - [ ] A19. **03-A merge checkpoint — PR-ready by day 7 (O-6 tripwire).** (a) Merge/rebase `origin/main`; architecture.md conflicts → architect. (b) Read-only dev pre-check (owner in the SQL editor, `begin; set transaction read only; …; rollback;`): `select count(*) from auth.users u join public.profiles p on p.id=u.id where p.phone_e164 like '+91900002%'` (expect 0 before the first volume seed) and confirm no existing object named like M1/M2 objects. (c) Full PR suite green on the last commit (lint, typecheck, unit, build, db, functions, web e2e; `mobile-e2e` label run to prove A did not change the Android flows). (d) Verifier: Proof table rows for A filled. (e) Reviewer (sdlc-reviewer). (f) PR "03 A: memberships, ledger, console" with AC → test → result table; AC-30 row "pending owner secret". (g) Owner OK → merge → `deploy.yml` (db push → functions → seed: first fixture wallet write → web; **seed exit 4 skips the Web and EAS steps**; recovery = the void repair in A9, then re-run deploy). (h) Nightly on dev after merge: functions + web e2e green; (b) per P-9 as ruled; watch the duration of the `listUsers`-based steps (Risks). Size 0.5.
   - **Tests first (tester, checked 3 Dec):** none (runs everything: `unit`, `db`, `functions`, `web e2e`, `maestro` via label `mobile-e2e`; characterization-03 + console-nav char cases still green).
+  - **Status (5 Dec, not ticked: A19 finishes only after the owner merge and the nightly (h)):** (a) done, 4ed48a5 · (b) owner ran the read-only dev pre-check: volume-phone count 0; the second query (no existing M1/M2-named objects) result not yet confirmed · (c) done, ci 47407465319 + android-e2e 47407465586 on 4ed48a5 · (d) done, verifier PASS with stated gaps (Proof of done) · (e) done, reviewer: 1 Important (I-1, fixed by this plan update) + 7 nits (Follow-ups after A merge) · (f) PR #36 ready: pending (orchestrator) · (g), (h) owner.
 
 ### Milestone 03-B — Android wallet (own PR; no migrations; EAS Update only)
 - [ ] B1. **Start B.** Merge `origin/main` (A merged) into the branch (02 pattern: same branch, second PR). Re-run `mobile-native-unchanged.test.sh` (must be green; it guards every B step). Owner confirms the APK build commit (prerequisite). — proof: `pnpm test`. Size 0.1.
@@ -212,7 +214,7 @@ Also watch A9: the first hosted seed is the first time real SQL functions write 
 | AC-28 | sh mobile-native-unchanged (non-FALLBACK); jx HomeScreen/routing (#4); mo signin-member, access-changed (#5, B5, T-4); mo staff-member-view | A1, B1, B5, B6, B7 | |
 | AC-29 | sh fixture-wallets (live entries only); fn seed-fixtures (#3) | A9 | |
 | AC-30 | sh assert-dev-db-url, seed-volume-guard (seed case A16; timing case A17); volume-timing (A17; --self-test PR; full nightly dev, **blocked on owner `DEV_DB_URL`**) | A16, A17 | |
-| AC-31 | whole 01/02 suite + changes #1–#10; characterization-03, console-nav char; sh `supabase/tests/migrations/03_down.test.sh` (downs restore 02: `admin_reset_pin` md5, `audit_reason_required`, grants; A7); 02 console-admin.test.ts + compensate.test.ts unedited (A8) | all (A7, A8, A19, B7) | |
+| AC-31 | whole 01/02 suite + changes #1–#15 (#4/#5 in 03-B); characterization-03, console-nav char; sh `supabase/tests/migrations/03_down.test.sh` (downs restore 02: `admin_reset_pin` md5, `audit_reason_required`, grants; A7); 02 console-admin.test.ts + compensate.test.ts unedited (A8) | all (A7, A8, A19, B7) | |
 | AC-32 | manual R1 staging checklist (stopwatch) | — (R1) | |
 | UX-AC-1 | vt console-nav; pw console-shell | A11 | |
 | UX-AC-2 | pw members; vt member-roster-query (paging, showMoreState) | A10, A11 | |
@@ -250,32 +252,58 @@ Also watch A9: the first hosted seed is the first time real SQL functions write 
 | UX-AC-34 | vt member-roster-query (`showMoreState` cap/end at MAX_PAGE, `capText` exact `members.cap` / `member.history.cap`) | A10 | |
 
 ## Proof of done (AC → test → result)
-Runs: PR A CI … · PR A `mobile-e2e` … · PR B CI … · PR B `mobile-e2e` … · dev nightly after A … · after B … · verifier … · reviewer …
+Runs: PR A CI **47407465319** (4ed48a5; PR merge commit bd7121a) · PR A `mobile-e2e` **47407465586** (4ed48a5, Maestro 7/7) · PR B CI … · PR B `mobile-e2e` … · dev nightly after A … · after B … · verifier A19(d) **PASS with stated gaps** · reviewer A19(e): ready for PR after I-1, no code change
+(Result column: verifier A19(d), 5 Dec. Job names as in `ci.yml`; "ci" = 47407465319, "and" = 47407465586. Per-case names and line numbers: verifier A19(d) entry in the Session log.)
 | AC | Tests (spec Test strategy §1) | Step | Result |
 |---|---|---|---|
-| 1, 2, 3, 4 | pg 0016/0019; fn console-admin-members; pw members (UX-4–7) | A3, A5, A8, A11 | |
-| 5, 19 | pg 0019, 0020; fn | A5, A8 | |
-| 6, 7 | pg 0019; pw member-detail (UX-15/16) | A5, A13 | |
-| 8, 9 | pg 0016, 0017, 0018 | A3 | |
-| 10, 11, 12, 13 | pg 0019; fn; pw member-detail (UX-9/10/12/13) | A6, A8, A13 | |
-| 14 | fn admin-sql-concurrency; pg 0017 | A3, A8 | |
-| 15 | pg 0017 | A3 | |
-| 16, 17 | pg 0019; fn; fn seed-fixtures | A5, A6, A8, A9 | |
-| 18 | pg 0019; fn; pw members-own | A5, A6, A8, A13 | |
-| 20, 21, 22 | pg 0020; fn REST; pw members (UX-6) | A4, A8, A11 | |
-| 23 | pg 0022, 0009 (#1) | A4 | |
-| 24 | pg 0020; vt members, member-roster-query; pw members | A2, A4, A10, A11 | |
-| 25 | pg 0017; fn; fn seed-fixtures | A6, A8, A9 | |
-| 26 | pg 0021; fn; pw members-reset | A7, A8, A14 | |
-| 27 | jx MemberWallet, CenterSwitcher, useMemberCenter, routing; mo member-wallet | B2–B6 | |
-| 28 | jx HomeScreen/routing; mo staff-member-view; sh mobile-native-unchanged (non-FALLBACK) | A1, B5–B7 | |
-| 29 | sh fixture-wallets; fn seed-fixtures | A9 | |
-| 30 | sh assert-dev-db-url, seed-volume-guard, volume-timing self-test (PR) · **nightly timed run on dev: blocked on owner `DEV_DB_URL`** | A16, A17 | |
-| 31 | full 01/02 suite + changes #1–#10 | all | |
-| 32 | manual R1 staging checklist (stopwatch) | — (R1) | |
-| UX-AC-1–22, 32, 33 (A) | vt console-nav, errorCopy, staff-reset-reads, member-roster-query (paging); pw members*, member-detail, characterization-03, console-shell, smoke | A1, A2, A11–A15 | |
-| UX-AC-23–31 (B) | jx; mo; TalkBack manual (R1) | B3–B6 | |
-**Existing behaviour unchanged:** 0001–0015, all 02 fn/pw/jx/mo suites green without edits other than #1–#10; characterization-03 + console-nav (A1) green at A19 and B7; `supabase/tests/migrations/03_down.test.sh` green in CI `db` (downs restore 02 exactly: `admin_reset_pin` md5, `audit_reason_required`, grants) and `02_app_role.test.sh` green; `/tv/demo` (tv.spec) green; `mobile-native-unchanged` green on every B commit.
+| 1, 2, 3, 4 | pg 0016/0019; fn console-admin-members; pw members (UX-4–7) | A3, A5, A8, A11 | pass: db (0016, 0019), functions (AC-1/2/3 cases, temp PIN absent, weak_pin, A-40 races same center + two centers), web e2e (members.spec :223, :269, :307, :342; members-errors :397) (ci) |
+| 5, 19 | pg 0019, 0020; fn | A5, A8 | AC-5 pass: db, functions. AC-19 pass: db (0019, 0020), functions (PA inactive → 409, throwaway center), web e2e (members-errors :758 ×7, :1023) (ci) |
+| 6, 7 | pg 0019; pw member-detail (UX-15/16) | A5, A13 | AC-6 pass: db, unit (renameMember no_change, N4), functions (AC-16 update_name), web e2e (member-detail :533). AC-7 pass: db, web e2e (member-detail :473) (ci) |
+| 8, 9 | pg 0016, 0017, 0018 | A3 | pass: db (0016, 0017 pinned trigger names, 0018 D-38 / role × op → 42501, every FK `confdeltype = 'r'`) (ci) |
+| 10, 11, 12, 13 | pg 0019; fn; pw member-detail (UX-9/10/12/13) | A6, A8, A13 | pass: db (0019), unit (credits.test.ts, AC-10), functions (invalid_quantity incl. 2147483648, order_id_taken 409), web e2e (member-detail :298, :339, :380, :425) (ci). AC-13 `would_go_negative`: SQL + copy only (gap 3) |
+| 14 | fn admin-sql-concurrency; pg 0017 | A3, A8 | pass: functions (two voids; grant ∥ void ∥ OB; 5 identical grants; 20 iterations each), db (0017 raw owner insert) (ci). Sampled (gap 3); the grant ∥ void ∥ OB case cannot fail (reviewer N-2, follow-up) |
+| 15 | pg 0017 | A3 | pass: db (below 0 → 23514, debit/refund → 22023, wrong void → 23514, 2nd void / 2nd live OB → 23505) (ci) |
+| 16, 17 | pg 0019; fn; fn seed-fixtures | A5, A6, A8, A9 | AC-16 pass: db, functions (5× sequential + 5× concurrent ×3, idempotency_conflict ×3). AC-17 pass: db, functions (seed-fixtures 1 audit row per ledger row), web e2e (members-errors :141–147) (ci) |
+| 18 | pg 0019; fn; pw members-own | A5, A6, A8, A13 | pass: db, functions (own membership → 403), web e2e (members-own :58) (ci) |
+| 20, 21, 22 | pg 0020; fn REST; pw members (UX-6) | A4, A8, A11 | AC-20 pass: db (0020 11 personas × every 03 table/view; 0008 #2). AC-21 pass: db, functions (member REST → [], rpc/can_reset_pin → 404). AC-22 pass: db, functions, web e2e (members :342) (ci) |
+| 23 | pg 0022, 0009 (#1) | A4 | pass: db (0022; 0009 #1 and #12, exact match kept; 0 new sequences) (ci) |
+| 24 | pg 0020; vt members, member-roster-query; pw members | A2, A4, A10, A11 | pass: db, unit (memberSearch, escapeIlike, rosterFilter, paging constants, maskRosterRows), web e2e (members :133, :159) (ci) |
+| 25 | pg 0017; fn; fn seed-fixtures | A6, A8, A9 | A part pass: db (0017 §2), functions (SUM = sum of deltas; seed-fixtures 10 / 5 / 3) (ci). Wallet part: 03-B |
+| 26 | pg 0021; fn; pw members-reset | A7, A8, A14 | pass: db (0021), functions (CA resets member), web e2e (members-reset :180, :196, :245, :294, :317) (ci). Lock order static (gap 3) |
+| 27 | jx MemberWallet, CenterSwitcher, useMemberCenter, routing; mo member-wallet | B2–B6 | 03-B |
+| 28 | jx HomeScreen/routing; mo staff-member-view; sh mobile-native-unchanged (non-FALLBACK) | A1, B5–B7 | 03-B |
+| 29 | sh fixture-wallets; fn seed-fixtures | A9 | pass: unit (fixture-wallets 8 cases), functions (seed-fixtures AC-29 ×5 incl. re-seed 0 ledger / 0 audit) (ci). Seed exit 4 proven at pure-function level only (gap 3) |
+| 30 | sh assert-dev-db-url, seed-volume-guard, volume-timing self-test (PR) · **nightly timed run on dev: blocked on owner `DEV_DB_URL`** | A16, A17 | **pending owner secret `DEV_DB_URL`.** PR level pass: unit (assert-dev-db-url, seed-volume-guard 11 cases, volume-timing `--self-test`, regression-wiring checks 1–8) (ci). Live `--full` only on the first nightly with an accepted secret; the current value is refused by `assert-dev-db-url.sh` (fails closed) |
+| 31 | full 01/02 suite + changes #1–#15 (#4/#5 in 03-B) | all | A part pass: unit, db (03_down 20/20, 02_app_role 29/29), functions (02 console-admin 39/39, compensate 6/6, unedited), web e2e (characterization-03 :41, :53, :77; console-nav char ×4), mobile-native-unchanged ok (ci); android-e2e 7/7 (and). Changes applied: #1–#3, #8–#15; #6/#7 needed no edit. B part: 03-B |
+| 32 | manual R1 staging checklist (stopwatch) | — (R1) | **not run (manual, R1)** |
+| UX-AC-1–22, 32, 33 (A) | vt console-nav, errorCopy, staff-reset-reads, member-roster-query (paging); pw members*, member-detail, characterization-03, console-shell, smoke | A1, A2, A11–A15 | pass (ci): 1 unit + web e2e (console-shell :460, :475) · 2 members :133 + unit · 3 members :159 + unit · 4 members :269 · 5 :307 · 6 :342 (#13), :393 · 7 :223 · 8 member-detail :167, :205 · 9 :298 · 10 :339 · 11 members-errors :227–:372 (7 dialogs) · 12 member-detail :380 · 13 :425 · 14 unit only (errorCopy exact copy; no e2e by design) · 15 member-detail :473, members-reset :214 · 16 member-detail :533 + unit · 17 members-reset :180, :196, :245 · 18 :294, :317 + unit staff-reset-reads · 19 members-errors :397–:582, :758 ×7, :1001/:1023/:1043/:1067 + unit errorCopy, error-copy (#11) · 20 :782, :884 ×7, :924 · 21 members-a11y (11 cases, :217–:653) · 22 members-a11y :685, :691 (axe 0 serious/critical), :697 · 32 members-a11y :734 (A part; wallet part 03-B) · 33 members-own :58 + db/functions (AC-18) + unit |
+| UX-AC-34 (A) | vt member-roster-query (`showMoreState` cap/end, `capText`) | A10 | pass: unit (ci); no e2e by design (gap 3). Row added at A19(d): it was in the AC → test map but missing here |
+| UX-AC-23–31 (B) | jx; mo; TalkBack manual (R1) | B3–B6 | 03-B |
+**Gaps (verifier A19(d), stated, not papered over):**
+1. AC-32: manual R1 staging stopwatch; evidence in `sdlc/releases/R1/`; open through the R1 gate.
+2. AC-30 live run: needs an accepted `DEV_DB_URL`; the first green nightly `--full` closes it; required for R1 evidence.
+3. Partial proof by design: AC-29 exit 4 (pure function only); AC-13 / UX-AC-14 `would_go_negative` (SQL + copy); AC-14 sampled (20 iterations); UX-AC-34 unit only; AC-26 lock order static; hosted-dev nightly runs are not part of the PR proof.
+4. Rows AC-25, AC-31, UX-AC-32 span A and B: A part only so far; the rest in 03-B.
+5. pgTAP and Vitest proof is per file; the PR run tested merge commit bd7121a.
+
+**Approved test changes #1–#15** (spec Test strategy §3 holds #1–#12; tester adds #13–#15 there, see Follow-ups):
+1. `0009_grants_02` l.83–88: `authenticated` EXECUTE list gains `can_reset_pin` and `my_member_center_ids` (exact match kept).
+2. `0008_isolation_matrix`: `iso_covered_elsewhere` gains the 5 03 tables → 0020; `plan(278)` unchanged.
+3. `functions/seed-fixtures.test.ts`: read-only AC-29 cases appended; 5 existing cases unchanged.
+4. `HomeScreen.test.tsx`, `routing.test.tsx`: add `memberships={[]}` only if a prop becomes required. **03-B (B5), not yet applied.**
+5. `signin-member.yaml` l.21, `access-changed.yaml` l.36: "No center yet" → "E2E Center" + "10 shakes left" / "3 shakes left". **03-B (B5), not yet applied.**
+6. `console-shell.spec.ts`: no change needed; A11 cases appended only.
+7. Reset copy (`staff.spec`, `console-a11y`, `people.spec`): no change needed.
+8. `personas.ts`, `e2e/global-teardown.ts`, `e2e/test-utils/admin-db.ts`: membership check before any user delete ("D-38 rule break"), member-pool helpers `+91 90000 6xxxx–9xxxx`.
+9. `packages/domain/src/errorCopy.test.ts`: `API_CODES`/`APPLICABLE` gain the 9 new codes.
+10. `scripts/tests/domain-sync.test.sh` l.5: also syncs `credits.ts` and `members.ts`.
+11. `apps/web/lib/error-copy.test.ts`: `SECTION_11` table, 10 exact-copy rows for the 9 new codes (owner 3 Dec).
+12. `0009_grants_02` l.150/153: exact policy sets on `centers` and `auth_pins` gain `centers_select_member` and `auth_pins_select_members` (owner 4 Dec).
+13. `members.spec.ts` UX-AC-6 "Split the check": account names on `body`; other center's name in dialog + `main` only (owner 4 Dec, W1).
+14. `member-detail.spec.ts`: exact order-ID match via `exactOrder()` `(?!\d)`, incl. the owner-accepted extension to four stricter checks in UX-AC-9/13 (owner 4 Dec, W2).
+15. `member-detail.spec.ts` l.45/l.186: month regex `[A-Z][a-z]{2}` → `[A-Z][a-z]{2,3}` for en-IN "Sept" (owner 4 Dec).
+
+**Existing behaviour unchanged:** 0001–0015, all 02 fn/pw/jx/mo suites green without edits other than #1–#15 (#4/#5 in 03-B; #6/#7 needed none); characterization-03 + console-nav (A1) green at A19 and B7; `supabase/tests/migrations/03_down.test.sh` green in CI `db` (downs restore 02 exactly: `admin_reset_pin` md5, `audit_reason_required`, grants) and `02_app_role.test.sh` green; `/tv/demo` (tv.spec) green; `mobile-native-unchanged` green on every B commit.
 **Proof limits (stated, not hidden):** (1) AC-29 drift → seed exit 4 is proven **only at the pure-function level** (`fixture-wallets.test.ts` on `planFixtureWallet`); the seed's exit-4 path is not run end-to-end, because tests never write to a fixture wallet. (2) The `admin_reset_pin` lock order (A7) is a static statement-order check on the function body, not an observed lock. (3) AC-30 live timing stays open until the owner adds `DEV_DB_URL` (PR proof = guards, self-test, mode stubs). (4) R1 release checklist (not 03): confirm hosted PostgREST `max_rows` = 1000 on dev, staging and prod (paging cap, P-2).
 **Full regression green** = the last commit of each PR has a green CI run incl. `mobile-e2e`, cited in the PR.
 
@@ -292,6 +320,16 @@ Runs: PR A CI … · PR A `mobile-e2e` … · PR B CI … · PR B `mobile-e2e` �
 - A15 (builder, 4 Dec): (a) The detail back link "Members" carries the roster's last `q`/`page` through this tab's sessionStorage (`wp_members_return`, written by `MembersTable` from the URL, read by `MembersBackLink` after mount), not through the detail URL: the e2e expects the detail URL without a query, and the server HTML/RSC of the detail page never holds the search (a full-phone `q` reaches only the client-side href, which on the detail page is that member's own number, already shown under D-27; if the designer wants it out of the DOM too, options: carry only the last 4 digits, or drop `q` for phone queries of more than 4 digits). Stored and read values are rebuilt from `q` (trimmed, ≤ 100 chars, encoded by URLSearchParams) and `parsePage(page)` only. Direct visits fall back to the last roster this tab showed, or the plain roster. (b) Document titles (copy not in spec §12, designer to confirm): roster "Members · Wellness Pass", member detail "Member details · Wellness Pass", set in `metadata` and also rendered as a `<title>` in the page. Reason: Next 16 streams metadata in a Suspense boundary, so on `router.replace` to `?page=n` the head `<title>` is briefly gone and the route announcer falls back to the h1 ("Members"); the page's own `<title>` (same text) is swapped in the same commit, so `document.title` never changes and the announcer stays silent on Show more (roster and history). Route announcements stay on: moving between pages with different titles still announces. Two `<title>` elements with the same text are in `<head>`.
 - A16 (builder, 4 Dec): (a) `assert-dev-db-url.sh` prints `ok local` for the local stack (the plan says `ok <ref>`; local has no ref, and `seed-volume.ts` compares it with `local` from `SUPABASE_URL`). (b) Accepted shapes, narrower than the spec text where it is silent: pooler host pinned to `aws-<n>-ap-south-1.pooler.supabase.com` (dev's region); the password may not hold a raw `@ / ? # , :` or whitespace (percent-encode them); local = `127.0.0.1`/`localhost`:54322/`postgres`, user and password optional. (c) `seed-volume.ts` accepts a bare-ref `SUPABASE_URL` (as `assert-dev-ref.sh` does) and talks to `https://<ref>.supabase.co`. (d) `seed-volume.sql`: the membership insert is in a `DO` block too (reads `wp.probe_id`); each wallet step is one set-based statement inside the center's `DO` block (OB → subscriptions → grants → voids → `subscriptions.voided_at/by` → notes → audit), not a row-by-row loop; the block body is written once and run per center by `\gexec` (`__CENTER__` replaced by `vol-a`, then `vol-b`; each its own transaction). (e) psql runs as `psql -X -q -v ON_ERROR_STOP=1 -v VERBOSITY=terse -v probe_id=<uuid> -f scripts/seed-volume.sql "$DEV_DB_URL"`; its stdout/stderr are captured and printed with digit runs ≥ 10, quoted dotted hosts and `postgres[ql]://…` masked; a psql failure exits 1 (3 stays the guard's code). GoTrue/PostgREST errors print stage + name/code/status only (a message may echo a phone). (f) Expected by (e) of the pin: the last 38 vol-b memberships (members 1963…2000 @ vol-b, incl. 1999) stay empty; T6 (A17) grants to member 1999 work there or at vol-a either way.
 - A17 (builder, 5 Dec): (a) Step (b) is three steps, not one: `(b) Volume seed (dev)` (gated `DEV_DB_URL`, service key, `FIXTURE_PIN`; `if [ -n "$DEV_DB_URL" ]; then node scripts/seed-volume.ts; fi`), `(b) Query timing on seeded volume (dev; no service key)` (gated `DEV_DB_URL`, `FIXTURE_PIN`; `bash scripts/tests/volume-timing.test.sh --full`) and `(b) Query timing (staging/prod)` (`N/A (dev only)` → `test-results/timing.txt`), so the service key never reaches the timing run (wiring check 6). (b) The timing step runs on dev even when the seed step failed (`if: always() && env.TARGET == 'dev'`, as the old step (b)): its count check then records a short seed in `timing.txt`, and a guard refusal exits 3 there too, so the evidence always holds a timing line. (c) The seed step drops every `PG*` variable from its shell before `seed-volume.ts` runs (verifier A16 nit), in the workflow only; the timing script already does this itself. (d) Prod now runs the N/A step (the old step (b) was skipped on prod), as A17 asks; side effect: `timing.txt` now exists on every target, so the evidence summary's `for f in drift timing` loop no longer ends on a missing file.
+
+## Follow-ups after A merge (reviewer A19(e), verifier A19(d); none blocks the A merge)
+- [ ] **N-2 (tester, in 04):** add a debit ∥ void race to `admin-sql-concurrency.test.ts` with a mutation proof (the AC-14 grant ∥ void ∥ OB case cannot fail; the real guards today are the two-voids case and the trigger backstops).
+- [ ] **N-3 (architect, optional):** a locked center re-check in member create/attach (`admin_create_or_attach_member`); reviewer rates the race [Likely] harmless under D-40.
+- [ ] **N-4 (builder, on a Next upgrade):** drop the in-page `<title>` (A15 deviation (b)) once Next no longer streams metadata so that the head title goes missing on `router.replace`.
+- [ ] **N-5 (accepted for R1):** (a) psql password in argv accepted for R1; optional switch to a `PGPASSFILE`; (b) optional `phone_exists` recovery in `seed-volume.ts` (partial GoTrue recovery); (c) hosted session-pooler assumptions are proven by the first nightly with `DEV_DB_URL`.
+- [ ] **Designer:** N-6 (retrying with the same values replays the stored refusal), N-7 (the < 768 px layout is not built; W1 (d), W2 (g)), spec §2 `center_inactive` wording, §12 tab titles (A15 (b)).
+- [ ] **P-1 (maint PR):** `seed-fixtures.ts` throws raw errors (pre-existing).
+- [ ] **Tester:** spec Test strategy §3 lists only #1–#12; add #13–#15 (list under Proof of done).
+- [ ] **Owner:** set a `DEV_DB_URL` that `assert-dev-db-url.sh` accepts. The current value is refused (fails closed); the owner is resetting the dev DB password. Needed for the AC-30 live run before R1, not for the A merge.
 
 ## Session log
 
@@ -975,3 +1013,32 @@ Runs: PR A CI … · PR A `mobile-e2e` … · PR B CI … · PR B `mobile-e2e` �
 - State: A18 done, ≤ 10 min → no sharding. 8e0be66 remains the last code commit with a full green run (attempt 1's 7 jobs + attempt 2's `web e2e` and `evidence summary`); docs-only skip covers plan.md-only commits.
 - Assumptions: [Certain] timings and count from the GitHub API and job log. [Likely] the apt slowdown was a one-off (3 samples 5:52/6:22/5:57 vs 1 outlier). [Uncertain] recurrence — fix would be browser caching / skipping `--with-deps`, not sharding.
 - Next: A19 (merge checkpoint, never batched).
+
+#### verifier · A19(d) · 2026-12-05
+- Read: CLAUDE.md (D-44); architecture.md (test paths, release policy); plan.md AC → test map, Proof of done, deviations, test-change entries #11–#15; spec AC-1..32, UX-AC-1..34, Test strategy §1, §3, §5; job logs of ci 47407465319 (unit, db, functions incl. printed JUnit, web e2e, evidence) and android-e2e 47407465586; 03 test files at 4ed48a5; diff origin/main...HEAD on the #1–#15 files.
+- Produced: verdict **PASS with stated gaps**; Proof-of-done Result column for every 03-A row (B rows 03-B); gaps list; #1–#15 list. No files edited.
+- State: on 4ed48a5 every job green — unit 337/328/77 + scripts; db 21 files / 2,495 assertions, 02_app_role 29, 03_down 20; functions 157, 0 failed, 2 pre-existing 02 hosted-only skips; web e2e 219/219, no retries/flaky; Maestro 7/7. Open: AC-32 (manual, R1), AC-30 live run (pending `DEV_DB_URL`; current value refused, fails closed); changes #4/#5 land in 03-B.
+- Assumptions: [Certain] every named Playwright and Deno case passed in 47407465319; pgTAP/Vitest files passed in full (per-file proof). [Likely] artifacts match the printed logs (download blocked by proxy). [Certain] no flaky tests.
+- Next: planner pastes the table and #1–#15 list; tester adds #13–#15 to spec §3; owner sets an accepted `DEV_DB_URL`; A19 merge checkpoint (owner).
+
+#### reviewer · A19(e) · 2026-12-05
+- Read: REVIEW.md, CLAUDE.md, architecture.md (D-17, D-22, D-23, D-27, D-30, D-33..D-44, grants, A-37), intent/spec/plan (incl. owner rulings A15 (a)/(b), AC-14 mutation proof, verifier queues); `git diff adc81df..HEAD`; M1/M2 + downs; console-admin; web actions, pages, dialogs, `nextKey`; seed-fixtures, seed-volume.ts/.sql, assert-dev-db-url.sh; regression.yml/ci.yml; changed existing tests; CI on 4ed48a5 (ci 47407465319, android-e2e 47407465586).
+- Produced: review report (no edits). 1 Important: I-1, Proof of done table empty and "#1–#10" stale, blocking A19(d)/(f). 7 Nits:
+  - N-1: commit 471912a changed process files outside the plan and used the `plan:` prefix on an architecture.md edit.
+  - N-2: the AC-14 grant∥void∥OB case cannot fail. The real guards are the two-voids case and the trigger backstops; 04 adds a debit∥void race.
+  - N-3: create/attach has no locked center re-check.
+  - N-4: duplicate `<title>`.
+  - N-5: psql argv password, partial GoTrue recovery and pooler assumptions, all ruled acceptable.
+  - N-6: retrying with the same values replays the stored refusal.
+  - N-7: the <768 px layout is not built.
+  1 Pre-existing: P-1, seed-fixtures throws raw errors.
+- State: ready for PR after I-1; no code change required before merge. Owner rulings respected (A15 (a)/(b), P-9, changes #8, #11–#15).
+- Assumptions: [Certain] the down migration restores the 02 `admin_reset_pin` exactly; grants, RLS and definer settings are as listed; CI is green on 4ed48a5. [Likely] the N-3 race is harmless under D-40. [Uncertain] hosted session-pooler behaviour for seed-volume and the `--full` timing run, proven only by the first nightly with `DEV_DB_URL`.
+- Next: the verifier fills the Proof table; the planner fixes the wording and files; the orchestrator marks PR #36 ready; then owner merge; then the architect/designer queue.
+
+#### planner · A19(d)(e) plan update · 2026-12-05
+- Read: CLAUDE.md, architecture.md; plan.md (Files that change, A19, AC → test map, Proof of done, Session log tail); verifier A19(d) output; reviewer A19(e) findings; `git show --stat 471912a`.
+- Produced: plan.md only. Proof of done filled from the verifier table (runs line; grouped rows mapped by AC id; UX-AC-34 row added, it was missing; gaps 1–5); approved test changes "#1–#10" → "#1–#15" in the step loop, AC-31 map row, Proof row 31 and "Existing behaviour unchanged" (historical session-log entries left as written); #1–#15 list under Proof; Files that change gains the process row for 471912a (N-1; `plan:` prefix on an architecture.md edit noted, history not rewritten); "Follow-ups after A merge" (N-2..N-7, P-1, spec §3 #13–#15, owner `DEV_DB_URL`); A19 sub-step status line. Reviewer I-1 resolved by this commit. A19 not ticked.
+- State: A19 (a), (c), (d), (e) done; (b) second query pending owner confirmation; (f) PR #36 ready pending; (g), (h) owner.
+- Assumptions: [Certain] every 03-A Result cell is the verifier's, condensed (per-case names stay in the verifier entry). [Likely] placing the 471912a row in A with step "—" is the right scope for PR A. [Uncertain] whether the owner's second pre-check query found no M1/M2-named objects.
+- Next: orchestrator marks PR #36 ready once the owner confirms (b); owner merges (g); nightly (h); then tester (spec §3 #13–#15) and the architect/designer follow-up queue.
