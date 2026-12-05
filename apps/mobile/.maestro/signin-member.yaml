@@ -20,4 +20,4 @@ onFlowStart:
     visible: "Hello, E2E Member"
     timeout: 20000
 - assertVisible: "E2E Center"
-- assertVisible: "10 shakes left"
+- assertVisible: "10 shakes left at E2E Center"

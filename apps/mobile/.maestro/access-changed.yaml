@@ -35,7 +35,7 @@ onFlowComplete:
     visible: "Your staff access has ended.*"
     timeout: 20000
 - assertVisible: "E2E Center"
-- assertVisible: "3 shakes left"
+- assertVisible: "3 shakes left at E2E Center"
 - assertNotVisible: "Your centers"
 # ---- 02 step 30 (appended; every step above is unchanged): UX-AC-24 B — PIN reset while signed in. ----
 # Role back first (admin_reset_pin needs an active assignment), then the real reset by the fixture platform admin
