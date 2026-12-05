@@ -46,6 +46,8 @@ async function renderSwitcher(over: Partial<Props> = {}) {
   return props;
 }
 
+// Text content of one host Text node (string children only; nested Text nodes are queried separately).
+const textOf = (t: { children: unknown[] }) => t.children.filter((c) => typeof c === 'string').join('');
 const minHeight = (el: { props: { style?: unknown } }) =>
   Number((StyleSheet.flatten(el.props.style as never) ?? {}).minHeight);
 
@@ -66,8 +68,12 @@ describe('CenterSwitcher', () => {
     // No balances anywhere in the chooser (neither visible nor in a label).
     expect(screen.queryByText('10')).toBeNull();
     expect(screen.queryByText('5')).toBeNull();
-    expect(screen.queryByText(/shakes? left|credits? left|balance/i)).toBeNull();
+    // Owner change #16 (5 Dec): the no-balance words are checked on the center rows, not the whole screen,
+    // because the spec intro itself says "Switching shows that center's balance and history".
     for (const r of screen.getAllByRole('radio')) {
+      const rowText = within(r).queryAllByText(/./).map((t) => textOf(t)).join(' ');
+      expect(rowText).toMatch(/E2E Center/); // the row text was actually collected
+      expect(rowText).not.toMatch(/\b(10|5)\b|shakes? left|credits? left|balance|shake/i);
       expect(String(r.props.accessibilityLabel ?? '')).not.toMatch(/\b(10|5)\b|shake|balance/i);
     }
   });

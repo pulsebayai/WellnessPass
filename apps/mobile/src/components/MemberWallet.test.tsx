@@ -95,6 +95,25 @@ const historyCall = (n: number) => {
   const call = mockLoadHistory.mock.calls[n];
   return call ? [call[0], call[1]] : undefined;
 };
+// Every rendered string child plus every accessibilityLabel / accessibilityHint / accessibilityValue.text in the
+// host tree, joined; element props are never serialised (owner change #17).
+type HostNode = { props: Record<string, unknown>; children: Array<HostNode | string> };
+const renderedText = (): string => {
+  const out: string[] = [];
+  const walk = (n: HostNode | string | null) => {
+    if (n === null) return;
+    if (typeof n === 'string') return void out.push(n);
+    for (const k of ['accessibilityLabel', 'accessibilityHint', 'aria-label']) {
+      if (typeof n.props[k] === 'string') out.push(n.props[k] as string);
+    }
+    const value = n.props.accessibilityValue as { text?: unknown } | undefined;
+    if (typeof value?.text === 'string') out.push(value.text);
+    for (const c of n.children ?? []) walk(c);
+  };
+  const root = screen.toJSON() as unknown as HostNode | HostNode[] | null;
+  for (const n of Array.isArray(root) ? root : [root]) walk(n);
+  return out.join('\n');
+};
 const heroes = () => screen.queryAllByLabelText(/shakes? left at /);
 const historyByCenter = () =>
   mockLoadHistory.mockImplementation(async (centerId: string) => (centerId === CENTER_B ? [GRANT_B] : [OPENING_A]));
@@ -169,9 +188,11 @@ describe('MemberWallet', () => {
     ).toBeOnTheScreen();
     // Balance stays; status is text + icon; no reason anywhere (O-5, D-36).
     expect(screen.getByLabelText('10 shakes left at E2E Center')).toBeOnTheScreen();
-    const tree = JSON.stringify(screen.toJSON());
-    expect(tree).toContain('‖');
-    expect(tree).not.toMatch(/reason/i);
+    // Owner change #17 (5 Dec): collect rendered text + accessibility text instead of serialising the tree
+    // (the ScrollView mock keeps `refreshControl` as a host prop, which makes the JSON circular).
+    const shown = renderedText();
+    expect(shown).toContain('‖');
+    expect(shown).not.toMatch(/reason/i);
     expect(screen.queryByText(/Active/)).toBeNull();
   });
 
