@@ -973,3 +973,96 @@ describe('routing — 03 B6 cold start offline with a saved sign-in', () => {
     expect(screen.queryByText(ACCOUNT_ERROR)).toBeNull();
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// 03 B7 — reviewer B7(d) I-1 (Important). Additions only; every case above is unchanged.
+// A wallet is loaded; the center records a plan (+2). On pull-to-refresh the `profiles` (or `my_role_assignments`) read
+// fails while `my_memberships` returns the new balance. The wallet still re-reads its first history page, so the new
+// history row appears: the hero must show the fresh balance with it (§9a l.476: hero and history from the same
+// moment), never the old number next to the new row. The refresh control is read from the host tree (RNTL has no
+// swipe gesture; same approach as HomeScreen.test.tsx B6).
+// ---------------------------------------------------------------------------------------------
+type B7Host = { props: Record<string, unknown>; parent: B7Host | null };
+type B7Refresh = { props: { accessibilityLabel?: string; onRefresh?: () => unknown } };
+const b7RefreshControlAbove = (el: unknown): B7Refresh | undefined => {
+  let node = el as B7Host | null;
+  while (node && node.props.refreshControl === undefined) node = node.parent;
+  return (node?.props.refreshControl ?? undefined) as B7Refresh | undefined;
+};
+
+describe('routing — 03 B7 I-1 partial read failure on pull-to-refresh keeps the hero in step with history', () => {
+  beforeEach(() => {
+    eqCalls = [];
+    authCallback = null;
+    appStateHandlers = [];
+    mockDb.session = SESSION;
+    useOnline.mockReturnValue(true);
+    supabase.from.mockImplementation(richFrom);
+    auth.onAuthStateChange!.mockImplementation((cb: (event: string, session: unknown) => void) => {
+      authCallback = cb;
+      return { data: { subscription: { unsubscribe: jest.fn() } } };
+    });
+    auth.signOut!.mockImplementation(async () => {
+      mockDb.session = null;
+      authCallback?.('SIGNED_OUT', null);
+      return { error: null };
+    });
+    jest.spyOn(AppState, 'addEventListener').mockImplementation((type: string, handler: (s: AppStateStatus) => void) => {
+      if (type === 'change') appStateHandlers.push(handler);
+      return {
+        remove: () => {
+          appStateHandlers = appStateHandlers.filter((h) => h !== handler);
+        },
+      } as ReturnType<typeof AppState.addEventListener>;
+    });
+    jest.spyOn(secureStorage, 'setItem').mockResolvedValue(undefined);
+    jest.spyOn(secureStorage, 'getItem').mockResolvedValue(null);
+    mockDb.tables = {
+      profiles: { rows: [{ id: USER_ID, display_name: 'E2E Member' }] },
+      my_role_assignments: { rows: [] },
+      my_memberships: { rows: [membershipRow(10)] },
+      ledger_history: { rows: [openingRow(10)] },
+    };
+  });
+
+  afterEach(() => {
+    supabase.from.mockImplementation(originalFrom);
+    auth.onAuthStateChange!.mockImplementation(originalOnAuth);
+    auth.signOut!.mockImplementation(originalSignOut);
+    useOnline.mockReturnValue(true);
+    jest.restoreAllMocks();
+  });
+
+  it.each(['profiles', 'my_role_assignments'])(
+    'wallet loaded; grant recorded; pull-to-refresh where the %s read fails but my_memberships returns the new balance → the hero shows the fresh balance consistent with the new history row, never the old number next to the new row',
+    async (failing) => {
+      await render(<Index />);
+      const hero = await screen.findByLabelText('10 shakes left at E2E Center');
+      expect(screen.getByLabelText(OPENING_LABEL)).toBeOnTheScreen();
+      expect(screen.queryByLabelText(GRANT_LABEL)).toBeNull();
+
+      // The center records a plan (+2): new balance and a new history row; this one account read fails.
+      mockDb.tables.my_memberships = { rows: [membershipRow(12)] };
+      mockDb.tables.ledger_history = { rows: [grantRow(2), openingRow(10)] };
+      mockDb.tables[failing] = { error: { message: 'Network request failed' } };
+      const before = { m: callsTo('my_memberships'), h: callsTo('ledger_history') };
+
+      const rc = b7RefreshControlAbove(hero);
+      expect(rc).toBeDefined();
+      expect(rc!.props.accessibilityLabel).toBe('Refresh credits');
+      await act(async () => {
+        await rc!.props.onRefresh!();
+      });
+      // Non-vacuous: the account re-read and the history re-read both happened.
+      await waitFor(() => expect(callsTo('my_memberships')).toBeGreaterThan(before.m));
+      await waitFor(() => expect(callsTo('ledger_history')).toBeGreaterThan(before.h));
+      expect(await screen.findByLabelText(GRANT_LABEL)).toBeOnTheScreen();
+
+      // The new row is on screen: the hero must be the balance read with it.
+      expect(screen.getByLabelText('12 shakes left at E2E Center')).toBeOnTheScreen();
+      expect(screen.queryByLabelText('10 shakes left at E2E Center')).toBeNull();
+      expect(screen.queryByText(ACCOUNT_ERROR)).toBeNull();
+      expect(auth.signOut).not.toHaveBeenCalled();
+    },
+  );
+});

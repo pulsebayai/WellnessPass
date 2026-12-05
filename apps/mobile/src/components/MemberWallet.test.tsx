@@ -350,3 +350,80 @@ describe('MemberWallet', () => {
     expect(await screen.findByText('Choose a center')).toBeOnTheScreen();
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// 03 B7 — reviewer B7(d) N-2. Additions only; every case above is unchanged.
+// A history response that arrives after the member switched center is stale: A's rows (first page or "Show more")
+// must never appear under B.
+// ---------------------------------------------------------------------------------------------
+import { act } from '@testing-library/react-native';
+
+type B7Deferred = { promise: Promise<Row[]>; resolve: (rows: Row[]) => void };
+const b7Deferred = (): B7Deferred => {
+  let resolve: (rows: Row[]) => void = () => {};
+  const promise = new Promise<Row[]>((r) => (resolve = r));
+  return { promise, resolve };
+};
+const b7SwitchToB = async () => {
+  await fireEvent.press(screen.getByRole('button', { name: 'Change center, current E2E Center' }));
+  await fireEvent.press(await screen.findByRole('radio', { name: 'E2E Center B, Active' }));
+};
+const b7ExpectOnlyB = () => {
+  expect(screen.getByLabelText('5 shakes left at E2E Center B')).toBeOnTheScreen();
+  expect(screen.getByText('History at E2E Center B')).toBeOnTheScreen();
+  expect(screen.getByText('Order E2E-FIX-B-0001')).toBeOnTheScreen();
+  expect(screen.queryByLabelText(OPENING_LABEL)).toBeNull();
+  expect(screen.queryByText(/Carried over from your old card/)).toBeNull();
+  expect(screen.queryByText(/E2E-ORDER-/)).toBeNull();
+  expect(screen.queryByLabelText(/at E2E Center$/)).toBeNull();
+};
+
+describe('MemberWallet — 03 B7 N-2 stale history response after a center switch', () => {
+  it("A's first page pending → switch to B → B resolves → A resolves late: only B's rows", async () => {
+    const aFirst = b7Deferred();
+    mockLoadHistory.mockImplementation((centerId: string) =>
+      centerId === CENTER_B ? Promise.resolve([GRANT_B]) : aFirst.promise,
+    );
+    await render(<MemberWallet {...props({ memberships: [A, B] })} />);
+    expect(await screen.findByLabelText('Loading your credits')).toBeOnTheScreen();
+    await waitFor(() => expect(historyCall(0)).toEqual([CENTER_A, undefined]));
+
+    await b7SwitchToB();
+    expect(await screen.findByLabelText('5 shakes left at E2E Center B')).toBeOnTheScreen();
+    expect(screen.getByText('Order E2E-FIX-B-0001')).toBeOnTheScreen();
+
+    // A's first page arrives late.
+    await act(async () => {
+      aFirst.resolve([OPENING_A]);
+      await aFirst.promise;
+    });
+    b7ExpectOnlyB();
+  });
+
+  it("A's \"Show more\" pending → switch to B → B resolves → A's page resolves late: only B's rows", async () => {
+    const forty = { ...A, balance: 40 };
+    const aMore = b7Deferred();
+    mockLoadHistory.mockImplementation((centerId: string, before?: unknown) => {
+      if (centerId === CENTER_B) return Promise.resolve([GRANT_B]);
+      return before ? aMore.promise : Promise.resolve(PAGE_OF_20);
+    });
+    await render(<MemberWallet {...props({ memberships: [forty, B] })} />);
+    await fireEvent.press(await screen.findByRole('button', { name: 'Show more' }));
+    expect(await screen.findByLabelText('Loading more history')).toBeOnTheScreen();
+    const last = PAGE_OF_20[19]!;
+    expect(historyCall(1)).toEqual([CENTER_A, { createdAt: last.created_at, id: last.id }]);
+
+    await b7SwitchToB();
+    expect(await screen.findByLabelText('5 shakes left at E2E Center B')).toBeOnTheScreen();
+    expect(screen.getByText('Order E2E-FIX-B-0001')).toBeOnTheScreen();
+
+    // A's older page arrives late.
+    await act(async () => {
+      aMore.resolve([OPENING_A]);
+      await aMore.promise;
+    });
+    b7ExpectOnlyB();
+    expect(screen.queryByLabelText('Loading more history')).toBeNull();
+    expect(screen.queryByText(/We couldn't load more history\./)).toBeNull();
+  });
+});
