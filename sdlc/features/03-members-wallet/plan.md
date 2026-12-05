@@ -1068,3 +1068,15 @@ Runs: PR A CI **47407465319** (4ed48a5; PR merge commit bd7121a) · PR A `mobile
 - State: `pnpm lint` 0 errors; `pnpm typecheck` fails only in `@wp/mobile` with 6× TS2307 (missing modules, expected red; domain and web typecheck 0); domain 337/337, web 328/328, scripts 27/27 (incl. `mobile-native-unchanged`) green. Not pushed (orchestrator pushes); no CI run id yet — the push's `unit` job is the CI copy of this red.
 - Assumptions: [Certain] red is module-not-found only (stubbed type check clean, 77 old cases green). [Likely] the props above are acceptable to the builder/verifier as the M1 contract; mocking the `secureStorage` wrapper (not raw `expo-secure-store`) is the intended "SecureStore mocked". [Uncertain] `Intl` `timeZone: 'Asia/Kolkata'` on Hermes — the tests avoid a day-boundary time so they do not depend on it; Maestro (B6) checks dates on device.
 - Next: orchestrator pushes; builder M1 (`lib/supabase.ts` types, `lib/useMemberCenter.ts`, `lib/wallet.ts`, `MemberWallet.tsx`, `LedgerList.tsx`, `CenterSwitcher.tsx`, mobile `StatusBadge` `paused`); verifier once on green.
+
+#### tester · M1 red recorded (CI 47472102402) · 2026-12-05
+- Read: run 47472102402 on c9b0505 (head SHA confirmed in checkout): job logs `typecheck` 145522912876 and `unit` 145522912898 only (jobs log API). `lint` 145522912888 green.
+- **typecheck (red, expected):** domain `Done`; `@wp/mobile` exactly 6× TS2307 — `CenterSwitcher.test.tsx(9,32) './CenterSwitcher'`, `LedgerList.test.tsx(7,28) './LedgerList'`, `MemberWallet.test.tsx(27,29) '../lib/wallet'`, `MemberWallet.test.tsx(28,30) './MemberWallet'`, `useMemberCenter.test.ts(55,54) './useMemberCenter'`, `wallet.test.ts(41,46) './wallet'`; no other TS error.
+- **unit (red, expected):** domain 337/337, web 328/328; mobile `Test Suites: 5 failed, 7 passed, 12 total; Tests: 77 passed, 77 total`; failing suites, one line each, identical to local:
+  - `src/lib/useMemberCenter.test.ts` — `Cannot find module './useMemberCenter'`
+  - `src/lib/wallet.test.ts` — `Cannot find module './wallet'`
+  - `src/components/MemberWallet.test.tsx` — `Cannot find module '../lib/wallet'`
+  - `src/components/LedgerList.test.tsx` — `Cannot find module './LedgerList'`
+  - `src/components/CenterSwitcher.test.tsx` — `Cannot find module './CenterSwitcher'`
+- Differences from local: none in the reasons. Two coverage notes, both from `pnpm -r` stopping at the first failure: (1) the web `tsc --noEmit` started but was cut off when mobile failed (local web typecheck = 0); (2) `scripts/tests/run.sh` (incl. `mobile-native-unchanged`) did not run in `unit` because `pnpm test` chains it with `&&` (local 27/27). Both re-run on the builder's green run.
+- State: red proven for the right reason; no test change needed. Builder may start M1.
