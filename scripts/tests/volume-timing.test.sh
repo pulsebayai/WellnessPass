@@ -14,7 +14,9 @@
 #        (D-34: `session_id` must name a live auth session).
 #     4. T1–T5: 3 warm-ups + 30 × `begin; set local role authenticated; request.jwt.claims; explain (analyze, format
 #        json) …; rollback;` → p95 of "Execution Time" ≤ 50 ms (gate). HTTP round trips reported, not gated.
-#     5. T6: 20 × console-admin `ledger.grant` (1 credit, member 1999, order `VOL-T6-<runId>-<n>`) → p95 ≤ 1.5 s.
+#     5. T6: 20 × console-admin `ledger.grant` (1 credit, member 1999, order `VOL-T6-<runId>-<n>`) → p95 ≤ 1.5 s,
+#        with the function pinned to the DB region (D-43 amended 5 Dec): every call sends `x-region: ap-south-1` and
+#        T6 fails (exit 1, a `T6 … region …` line) unless every reply's `x-sb-edge-region` header is ap-south-1.
 #     6. Result lines in $TIMING_RESULTS_DIR/timing.txt (default <repo>/test-results/timing.txt). Any breach → exit 1.
 # Env (--full): DEV_DB_URL, SUPABASE_URL, SUPABASE_ANON_KEY, FIXTURE_PIN. No service key is used.
 # Never prints DEV_DB_URL (it holds the DB password), a PIN, a token, a phone or a name. psql output is never echoed
@@ -33,6 +35,7 @@ WARMUPS=3
 DB_RUNS=30
 GRANT_RUNS=20
 HTTP_RUNS=10
+PINNED_REGION=ap-south-1   # D-43 amended: T6 runs console-admin in the DB region (production topology)
 MIN_LEDGER_ROWS=50000
 MIN_MEMBERS=2000
 WANT_CENTERS=2
@@ -60,6 +63,19 @@ verdict() {
   if within "$1" "$2"; then echo PASS; return 0; fi
   echo FAIL
   return 1
+}
+
+# Prints the x-sb-edge-region of the last reply in curl -D header file $1 (header name case-insensitive, CR dropped,
+# letters/digits/dashes only), or "none" when the header is missing or empty.
+edge_region() {
+  local r
+  r="$({ tr -d '\r' < "$1"; } 2>/dev/null | awk 'tolower($0) ~ /^x-sb-edge-region:/ { v = $0; sub(/^[^:]*:[ \t]*/, "", v); last = v } END { print last }' | tr -cd 'A-Za-z0-9-')"
+  echo "${r:-none}"
+}
+
+# Exit 0 when region $1 is the pinned region.
+region_ok() {
+  [ "$1" = "$PINNED_REGION" ]
 }
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -90,6 +106,25 @@ self_test() {
   got="$(verdict 1500 "$GRANT_P95_LIMIT_MS")"; eq 'T6 p95 1500 ms → PASS' PASS "$got"
   got="$(verdict 1501 "$GRANT_P95_LIMIT_MS")"; eq 'T6 p95 1501 ms → FAIL' FAIL "$got"
   if verdict 50.1 "$DB_P95_LIMIT_MS" >/dev/null; then eq 'FAIL verdict exits non-zero' 'exit 1' 'exit 0'; else eq 'FAIL verdict exits non-zero' x x; fi
+
+  echo "# self-test T6 region (D-43 amended): x-sb-edge-region parsed from curl -D headers; only $PINNED_REGION passes"
+  local h r
+  h="$(mktemp)" || return 1
+  printf 'HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nx-sb-edge-region: ap-south-1\r\n\r\n' > "$h"
+  eq 'edge region read from headers (CRLF)' ap-south-1 "$(edge_region "$h")"
+  printf 'HTTP/2 200\r\nX-SB-Edge-Region: us-east-2\r\n\r\n' > "$h"
+  eq 'edge region header name is case-insensitive' us-east-2 "$(edge_region "$h")"
+  printf 'HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\r\n' > "$h"
+  eq 'missing edge region header → none' none "$(edge_region "$h")"
+  printf 'HTTP/1.1 200 OK\r\nx-sb-edge-region: \r\n\r\n' > "$h"
+  eq 'empty edge region header → none' none "$(edge_region "$h")"
+  rm -f "$h"
+  eq 'edge region of a missing header file → none' none "$(edge_region /nonexistent/wp-volume-timing.hdr)"
+  if region_ok ap-south-1; then eq 'region ap-south-1 → pinned' ok ok; else eq 'region ap-south-1 → pinned' ok 'not ok'; fi
+  for r in us-east-2 ap-south-2 ap-southeast-1 none AP-SOUTH-1 ''; do
+    if region_ok "$r"; then eq "region '$r' → not pinned" 'not ok' ok; else eq "region '$r' → not pinned" x x; fi
+  done
+  eq 'pinned region is ap-south-1 (D-43 amended)' ap-south-1 "$PINNED_REGION"
 
   if [ "$fail" = 0 ]; then echo "volume-timing self-test: all cases pass"; else echo "volume-timing self-test: FAILURES"; fi
   return "$fail"
@@ -313,30 +348,37 @@ http_time() {
   say "$t http p95 $(p95 < "$TMP/$t.http") ms over $HTTP_RUNS calls (reported, not gated)${codes:+; non-200:$codes}"
 }
 
-# grant_time <membership id> <run id>: 20 × ledger.grant (1 credit) as the probe admin; p95 ≤ 1.5 s.
+# grant_time <membership id> <run id>: 20 × ledger.grant (1 credit) as the probe admin, pinned to $PINNED_REGION
+# (`x-region`, D-43 amended); every reply's x-sb-edge-region must be $PINNED_REGION, then p95 ≤ 1.5 s.
 grant_time() {
-  local mid="$1" run_id="$2" n res status key p
+  local mid="$1" run_id="$2" n res status key p region
   : > "$TMP/T6.samples"
   for n in $(seq 1 "$GRANT_RUNS"); do
     key="$(cat /proc/sys/kernel/random/uuid 2>/dev/null || node -e 'console.log(crypto.randomUUID())')"
     printf '{"action":"ledger.grant","idempotencyKey":"%s","membershipId":"%s","credits":1,"orderId":"VOL-T6-%s-%s"}' \
       "$key" "$mid" "$run_id" "$n" > "$TMP/grant.json"
-    res="$(curl -sS -o "$TMP/grant.resp" -w '%{http_code} %{time_total}' -X POST "$API/functions/v1/console-admin" \
-      -H 'content-type: application/json' -H "apikey: $SUPABASE_ANON_KEY" -H @"$TMP/admin.auth" \
+    rm -f "$TMP/grant.hdr"
+    res="$(curl -sS -o "$TMP/grant.resp" -D "$TMP/grant.hdr" -w '%{http_code} %{time_total}' -X POST "$API/functions/v1/console-admin" \
+      -H 'content-type: application/json' -H 'x-region: ap-south-1' -H "apikey: $SUPABASE_ANON_KEY" -H @"$TMP/admin.auth" \
       --data-binary @"$TMP/grant.json" 2>/dev/null)"
     status="${res%% *}"
     if [ "$status" != 200 ] || ! grep -qE '"ok"[[:space:]]*:[[:space:]]*true' "$TMP/grant.resp"; then
       say "T6 console-admin ledger.grant: FAIL (call $n: HTTP ${status:-none} $(body_code "$TMP/grant.resp"))"
       return 1
     fi
+    region="$(edge_region "$TMP/grant.hdr")"
+    if ! region_ok "$region"; then
+      say "T6 console-admin ledger.grant: FAIL (call $n: region $region, want $PINNED_REGION; x-sb-edge-region not pinned)"
+      return 1
+    fi
     awk -v s="${res##* }" 'BEGIN { printf "%.1f\n", s * 1000 }' >> "$TMP/T6.samples"
   done
   p="$(p95 < "$TMP/T6.samples")"
   if within "$p" "$GRANT_P95_LIMIT_MS"; then
-    say "T6 console-admin ledger.grant: p95 $p ms over $GRANT_RUNS calls (limit $GRANT_P95_LIMIT_MS ms) PASS"
+    say "T6 console-admin ledger.grant: p95 $p ms over $GRANT_RUNS calls (limit $GRANT_P95_LIMIT_MS ms; region $PINNED_REGION on all) PASS"
     return 0
   fi
-  say "T6 console-admin ledger.grant: p95 $p ms over $GRANT_RUNS calls (limit $GRANT_P95_LIMIT_MS ms) FAIL"
+  say "T6 console-admin ledger.grant: p95 $p ms over $GRANT_RUNS calls (limit $GRANT_P95_LIMIT_MS ms; region $PINNED_REGION on all) FAIL"
   return 1
 }
 

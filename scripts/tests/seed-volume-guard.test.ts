@@ -130,10 +130,23 @@ const FAKE_TOKEN = `${b64url({ alg: 'HS256', typ: 'JWT' })}.${b64url({
   sub: '00000000-0000-4000-8000-00000000a171', session_id: '00000000-0000-4000-8000-00000000a172', role: 'authenticated',
 })}.fakesigA17`;
 
-type Stubs = { counts?: string; explainMs?: Partial<Record<'T1' | 'T2' | 'T3' | 'T4' | 'T5', number[]>> };
+// 03 F1 (D-43 amended, owner 5 Dec): T6 pins console-admin with `x-region: ap-south-1` and fails unless every reply's
+// `x-sb-edge-region` is ap-south-1. The curl stub writes reply headers for `-D` from console-admin.headers (default
+// below: pinned, so the A17 cases keep their meaning) or console-admin.headers.<n> for the n-th call only, and logs
+// the request's x-region value (nothing else) to CURL_STUB_REGION_LOG.
+const PINNED_HDR = 'x-sb-edge-region: ap-south-1';
+type Stubs = {
+  counts?: string; explainMs?: Partial<Record<'T1' | 'T2' | 'T3' | 'T4' | 'T5', number[]>>;
+  /** console-admin reply headers for every call (null: none); default PINNED_HDR. */
+  consoleHeaders?: string | null;
+  /** console-admin reply headers for the n-th call only (1-based), overriding consoleHeaders. */
+  consoleHeadersNth?: Record<number, string>;
+};
 type TimingRun = {
   status: number | null; stdout: string; stderr: string; timing: string | null;
   psqlCalls: number; curlCalls: string[]; secrets: string[];
+  /** one "<kind> x-region=<value|none>" line per curl call */
+  regionCalls: string[];
 };
 
 /** 3 warm-ups + 30 measured "Execution Time" lines, as psql -At prints EXPLAIN (FORMAT JSON). */
@@ -145,6 +158,7 @@ function runTiming(args: string[], env: Record<string, string | undefined>, stub
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wp-volume-timing-'));
   const psqlLog = path.join(dir, 'psql.log');
   const curlLog = path.join(dir, 'curl.log');
+  const regionLog = path.join(dir, 'region.log');
   const results = path.join(dir, 'results');
   const psqlRes = path.join(dir, 'psql-res');
   const curlRes = path.join(dir, 'curl-res');
@@ -157,6 +171,11 @@ function runTiming(args: string[], env: Record<string, string | undefined>, stub
   fs.writeFileSync(path.join(curlRes, 'pin-login.json'), JSON.stringify({ access_token: FAKE_TOKEN, refresh_token: 'fake-refresh-a17' }));
   fs.writeFileSync(path.join(curlRes, 'console-admin.json'), JSON.stringify({ ok: true, entryId: HEAVY, subscriptionId: VOL_A, balance: 1 }));
   fs.writeFileSync(path.join(curlRes, 'rest.json'), '[]');
+  const hdr = stubs.consoleHeaders === undefined ? PINNED_HDR : stubs.consoleHeaders;
+  if (hdr !== null) fs.writeFileSync(path.join(curlRes, 'console-admin.headers'), `${hdr}\n`);
+  for (const [n, h] of Object.entries(stubs.consoleHeadersNth ?? {})) {
+    fs.writeFileSync(path.join(curlRes, `console-admin.headers.${n}`), `${h}\n`);
+  }
   // Only the variables this case sets: nothing from the caller's environment can point the script elsewhere.
   const base: Record<string, string | undefined> = {};
   for (const [k, v] of Object.entries(process.env)) {
@@ -172,6 +191,7 @@ function runTiming(args: string[], env: Record<string, string | undefined>, stub
         PATH: [psqlStubDir, curlStubDir, process.env.PATH ?? ''].join(path.delimiter),
         PSQL_STUB_LOG: psqlLog,
         CURL_STUB_LOG: curlLog,
+        CURL_STUB_REGION_LOG: regionLog,
         PSQL_STUB_RESPONSES: psqlRes,
         CURL_STUB_RESPONSES: curlRes,
         TIMING_RESULTS_DIR: results,
@@ -188,6 +208,7 @@ function runTiming(args: string[], env: Record<string, string | undefined>, stub
       status: r.status, stdout: r.stdout, stderr: r.stderr,
       timing: fs.existsSync(timingFile) ? fs.readFileSync(timingFile, 'utf8') : null,
       psqlCalls: countLines(psqlLog), curlCalls, secrets,
+      regionCalls: fs.existsSync(regionLog) ? fs.readFileSync(regionLog, 'utf8').split('\n').filter((l) => l.trim() !== '') : [],
     };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -299,6 +320,62 @@ test('volume-timing.test.sh: nothing printed holds the URL or password', () => {
     ['breach', runTiming(['--full'], { DEV_DB_URL: DB_LOCAL_PW, SUPABASE_URL: API_LOCAL }, { explainMs: { T1: Array(30).fill(80) } })],
   ];
   for (const [label, r] of runs) {
+    assertNoLeak(label, r);
+    const all = `${r.stdout}\n${r.stderr}\n${r.timing ?? ''}`;
+    for (const s of r.secrets) assert.ok(!all.includes(s), `${label}: output holds a target URL`);
+  }
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// 03 F1 (AC-30 T6, D-43 amended 5 Dec): console-admin pinned to ap-south-1; every reply must come from ap-south-1.
+
+test('volume-timing.test.sh --full: every T6 console-admin call sends x-region: ap-south-1; sign-ins and T1–T5 HTTP calls send none', () => {
+  const r = runTiming(['--full'], { DEV_DB_URL: DB_LOCAL_PW, SUPABASE_URL: API_LOCAL });
+  assert.equal(r.status, 0, `pinned replies: want exit 0, got ${r.status} -- ${shown(r)}`);
+  const ca = r.regionCalls.filter((l) => l.startsWith('console-admin '));
+  assert.equal(ca.length, 20, `want 20 console-admin calls in the region log, got ${ca.length}`);
+  for (const [i, l] of ca.entries()) assert.equal(l, 'console-admin x-region=ap-south-1', `console-admin call ${i + 1} did not send x-region: ap-south-1 (${l})`);
+  const other = r.regionCalls.filter((l) => !l.startsWith('console-admin '));
+  assert.equal(other.length, 2 + 5 * 10, `want 2 pin-login + 50 rest calls, got ${other.length}`);
+  for (const l of other) assert.match(l, / x-region=none$/, `T6 pin leaked into a non-T6 call: ${l}`);
+  assertNoLeak('pinned pass', r);
+});
+
+test('volume-timing.test.sh --full: every reply x-sb-edge-region ap-south-1 -> T6 PASS, exit 0', () => {
+  for (const [label, consoleHeaders] of [['lower-case header', PINNED_HDR],
+    ['mixed-case header, other headers too', 'Content-Type: application/json\nX-SB-Edge-Region: ap-south-1\nx-served-by: test']] as const) {
+    const r = runTiming(['--full'], { DEV_DB_URL: DB_LOCAL_PW, SUPABASE_URL: API_LOCAL }, { consoleHeaders });
+    assert.equal(r.status, 0, `${label}: want exit 0, got ${r.status} -- ${shown(r)}`);
+    assert.match(r.timing ?? '', /^T6 .*ap-south-1.*PASS$/m, `${label}: timing.txt has no T6 PASS line naming ap-south-1`);
+    assert.doesNotMatch(r.timing ?? '', /FAIL/, `${label}: timing.txt has a FAIL`);
+    assert.match(r.timing ?? '', /RESULT: PASS/, `${label}: timing.txt lacks RESULT: PASS`);
+    assertNoLeak(label, r);
+  }
+});
+
+test('volume-timing.test.sh --full: a reply from another region (or none) -> T6 FAIL with a region line, exit 1; T1–T5 unaffected', () => {
+  const cases: Array<[string, Stubs, string, number]> = [
+    ['every reply us-east-2', { consoleHeaders: 'x-sb-edge-region: us-east-2' }, 'us-east-2', 1],
+    ['every reply ap-south-2 (look-alike)', { consoleHeaders: 'x-sb-edge-region: ap-south-2' }, 'ap-south-2', 1],
+    ['no x-sb-edge-region header', { consoleHeaders: 'content-type: application/json' }, 'none', 1],
+    ['no reply headers at all', { consoleHeaders: null }, 'none', 1],
+    ['only call 7 of 20 from us-west-1', { consoleHeadersNth: { 7: 'x-sb-edge-region: us-west-1' } }, 'us-west-1', 7],
+    ['only the last call from eu-central-1', { consoleHeadersNth: { 20: 'x-sb-edge-region: eu-central-1' } }, 'eu-central-1', 20],
+  ];
+  for (const [label, stubs, region, call] of cases) {
+    const r = runTiming(['--full'], { DEV_DB_URL: DB_LOCAL_PW, SUPABASE_URL: API_LOCAL }, stubs);
+    assert.equal(r.status, 1, `${label}: want exit 1, got ${r.status} -- ${shown(r)}`);
+    const t6 = (r.timing ?? '').split('\n').filter((l) => l.startsWith('T6 '));
+    assert.equal(t6.length, 1, `${label}: want one T6 line in timing.txt, got ${t6.length}`);
+    assert.match(t6[0], /FAIL/, `${label}: T6 line is not a FAIL: ${t6[0]}`);
+    assert.match(t6[0], /region/, `${label}: T6 line does not name the region: ${t6[0]}`);
+    assert.ok(t6[0].includes(`call ${call}:`), `${label}: T6 line does not name call ${call}: ${t6[0]}`);
+    assert.ok(t6[0].includes(`region ${region},`), `${label}: T6 line does not report region ${region}: ${t6[0]}`);
+    assert.ok(t6[0].includes('ap-south-1'), `${label}: T6 line does not name the wanted region: ${t6[0]}`);
+    for (const t of ['T1', 'T2', 'T3', 'T4', 'T5']) {
+      assert.match(r.timing ?? '', new RegExp(`^${t} .*PASS$`, 'm'), `${label}: ${t} no longer passes`);
+    }
+    assert.match(r.timing ?? '', /RESULT: FAIL \(1 gate/, `${label}: timing.txt lacks RESULT: FAIL (1 gate…)`);
     assertNoLeak(label, r);
     const all = `${r.stdout}\n${r.stderr}\n${r.timing ?? ''}`;
     for (const s of r.secrets) assert.ok(!all.includes(s), `${label}: output holds a target URL`);

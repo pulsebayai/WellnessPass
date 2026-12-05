@@ -16,7 +16,7 @@ root="$(cd "$(dirname "$0")/../../.." && pwd)"
 cd "$root"
 
 PRE03=20261203000001
-VERSIONS_03=(20261204000002 20261204000001)   # newest first
+VERSIONS_03=(20261205000001 20261204000002 20261204000001)   # newest first (M3 = 20261205000001, 03 AC-30 fix F2)
 DOWN_DIR="$root/supabase/migrations/down"
 
 if [ -z "${DB_URL:-}" ]; then
