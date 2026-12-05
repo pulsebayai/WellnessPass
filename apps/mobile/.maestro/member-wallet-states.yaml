@@ -47,13 +47,16 @@ onFlowComplete:
 # UX-AC-27 (first half): zero balance, ask line, empty history card.
 - assertNotVisible: "No center yet"
 - assertVisible: "Ask E2E Center to add credits when you buy your next plan."
-- assertVisible: "No credit history at E2E Center yet. It appears here when your center records your plan."
 - assertVisible: "Active"
+# #22: the empty card is below the fold on the default AVD (UiAutomator reports on-screen views only).
+- scrollUntilVisible: { element: "No credit history at E2E Center yet. It appears here when your center records your plan.", direction: DOWN, timeout: 10000 }
 - assertNotVisible: "Change center.*"
 # Grant 7 credits with a run-scoped order ID, then pull-to-refresh.
 - runScript:
     file: scripts/member-wallet.js
     env: { ACTION: grant, PHONE: "${output.poolPhone}", CENTER: e2e-center, CREDITS: "7", ORDER_ID: "E2E-MAESTRO-${output.poolN}" }
+# #22: RefreshControl triggers only at the top of the list.
+- scrollUntilVisible: { element: "Hello, ${output.poolName}", direction: UP, timeout: 10000 }
 - swipe:
     start: "50%, 25%"
     end: "50%, 85%"
@@ -61,6 +64,8 @@ onFlowComplete:
 - extendedWaitUntil:
     visible: "7 shakes left at E2E Center"
     timeout: 20000
+# #22: scroll DOWN to the grant row (bottom of the list), then assert; the negatives below run at the bottom.
+- scrollUntilVisible: { element: "Plan added(, order E2E-MAESTRO-${output.poolN}, .+, 7 credits added)?", direction: DOWN, timeout: 10000 }
 - assertVisible: "Plan added(, order E2E-MAESTRO-${output.poolN}, .+, 7 credits added)?"
 - assertVisible: "(Order E2E-MAESTRO-${output.poolN}|Plan added, order E2E-MAESTRO-${output.poolN}, .+, 7 credits added)"
 - assertNotVisible: "Ask E2E Center to add credits.*"
@@ -69,6 +74,7 @@ onFlowComplete:
 - runScript:
     file: scripts/member-wallet.js
     env: { ACTION: pause, PHONE: "${output.poolPhone}", CENTER: e2e-center, REASON: "Maestro pause reason ${output.poolN}" }
+- scrollUntilVisible: { element: "Hello, ${output.poolName}", direction: UP, timeout: 10000 }
 - swipe:
     start: "50%, 25%"
     end: "50%, 85%"
