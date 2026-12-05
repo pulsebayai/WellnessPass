@@ -158,7 +158,8 @@ export default function Index() {
     );
   }
   if (!account) {
-    return <LoadingScreen online={online} state={loadError ? 'error' : 'loading'} onRetry={load} onSignOut={signOut} />;
+    // Offline with no account yet: the offline card at once, not a spinner while the reads retry (owner choice, 5 Dec).
+    return <LoadingScreen online={online} state={loadError || !online ? 'error' : 'loading'} onRetry={load} onSignOut={signOut} />;
   }
   return (
     <HomeScreen
