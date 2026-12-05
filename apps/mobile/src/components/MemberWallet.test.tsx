@@ -1,0 +1,331 @@
+// 03 B3 — Android member wallet (UX §9a states; UX-AC-23, 25, 26, 27, 28, 30, 31, 32 jx; D-36, D-40).
+// Contract (tester, M1): `MemberWallet({ userId, displayName, memberships, online, onRefresh, onSignOut })` is the
+// whole member screen (offline banner, header with Sign out, greeting, center row, hero, status, history).
+// `memberships` = `my_memberships` rows read by the parent (B5); the wallet picks the center with
+// `useMemberCenter(userId, memberships)` and reads history itself with `loadHistory` (lib/wallet, B2), which
+// rejects on error. `onRefresh` asks the parent to re-read `my_memberships` (Try again, pull-to-refresh).
+// Nothing is cached: offline or error replaces hero and history (owner cut).
+const mockStore = new Map<string, string>();
+jest.mock('../lib/secureStorage', () => ({
+  secureStorage: {
+    getItem: jest.fn(async (k: string) => mockStore.get(k) ?? null),
+    setItem: jest.fn(async (k: string, v: string) => void mockStore.set(k, v)),
+    removeItem: jest.fn(async (k: string) => void mockStore.delete(k)),
+  },
+}));
+jest.mock('../lib/wallet', () => ({ loadHistory: jest.fn(), loadMemberships: jest.fn() }));
+jest.mock('../lib/supabase', () => ({
+  supabase: { from: jest.fn(() => { throw new Error('MemberWallet reads through lib/wallet only'); }) },
+  SUPABASE_URL: 'http://fake.test',
+  SUPABASE_ANON_KEY: 'anon',
+}));
+
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react-native';
+import { formatCreditChange, ledgerEntryLabel, type LedgerEntryType } from '@wp/domain';
+import type { ComponentProps } from 'react';
+import { StyleSheet } from 'react-native';
+import { loadHistory } from '../lib/wallet';
+import { MemberWallet } from './MemberWallet';
+
+type Props = ComponentProps<typeof MemberWallet>;
+type Membership = Props['memberships'][number];
+type Row = Awaited<ReturnType<typeof loadHistory>>[number];
+
+const mockLoadHistory = jest.mocked(loadHistory);
+
+const USER = '00000000-0000-4000-8000-000000000001';
+const KEY = `wp_member_center:${USER}`;
+const CENTER_A = 'aaaaaaaa-0000-4000-8000-00000000000a';
+const CENTER_B = 'bbbbbbbb-0000-4000-8000-00000000000b';
+const A: Membership = {
+  membership_id: 'aaaaaaaa-0000-4000-8000-0000000000a1',
+  center_id: CENTER_A,
+  center_name: 'E2E Center',
+  center_location: null,
+  status: 'active',
+  balance: 10,
+};
+const B: Membership = {
+  membership_id: 'bbbbbbbb-0000-4000-8000-0000000000b1',
+  center_id: CENTER_B,
+  center_name: 'E2E Center B',
+  center_location: null,
+  status: 'active',
+  balance: 5,
+};
+
+const entry = (n: number, over: Partial<Row> = {}): Row =>
+  ({
+    id: `eeeeeeee-0000-4000-8000-${String(n).padStart(12, '0')}`,
+    membership_id: A.membership_id,
+    center_id: CENTER_A,
+    entry_type: 'grant',
+    quantity: 2,
+    order_ref: null,
+    voids_entry_id: null,
+    voided_by_entry_id: null,
+    voided_at: null,
+    // Newest first: n = 1 is the newest. 04:45 UTC = 10:15 am IST on 3 Dec 2026.
+    created_at: new Date(Date.UTC(2026, 11, 3, 4, 45 - n)).toISOString(),
+    ...over,
+  }) as Row;
+
+const OPENING_A = entry(1, { entry_type: 'opening_balance', quantity: 10 });
+const GRANT_B = entry(2, { membership_id: B.membership_id, center_id: CENTER_B, quantity: 5, order_ref: 'E2E-FIX-B-0001' });
+const OPENING_LABEL = 'Carried over from your old card, 3 December 2026, 10 credits added';
+const PAGE_OF_20 = Array.from({ length: 20 }, (_, i) => entry(i + 1, { order_ref: `E2E-ORDER-${String(i + 1).padStart(4, '0')}` }));
+
+const OFFLINE_CARD = "You're offline. Your credits at E2E Center show again when you're back online.";
+const STALE = "E2E Center B isn't available right now. Showing E2E Center.";
+
+const props = (over: Partial<Props> = {}): Props => ({
+  userId: USER,
+  displayName: 'E2E Member',
+  memberships: [A],
+  online: true,
+  onRefresh: jest.fn(),
+  onSignOut: jest.fn(),
+  ...over,
+});
+
+const minHeight = (el: { props: { style?: unknown } }) =>
+  Number((StyleSheet.flatten(el.props.style as never) ?? {}).minHeight);
+// [centerId, before] of the n-th loadHistory call (0-based); a first page has no `before`.
+const historyCall = (n: number) => {
+  const call = mockLoadHistory.mock.calls[n];
+  return call ? [call[0], call[1]] : undefined;
+};
+const heroes = () => screen.queryAllByLabelText(/shakes? left at /);
+const historyByCenter = () =>
+  mockLoadHistory.mockImplementation(async (centerId: string) => (centerId === CENTER_B ? [GRANT_B] : [OPENING_A]));
+const expectNoBalanceOrHistory = () => {
+  expect(heroes()).toHaveLength(0);
+  expect(screen.queryByText('10')).toBeNull();
+  expect(screen.queryByText(/shakes? left/)).toBeNull();
+  expect(screen.queryByText(/Carried over from your old card/)).toBeNull();
+  expect(screen.queryByLabelText(/Carried over from your old card/)).toBeNull();
+};
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  mockStore.clear();
+  historyByCenter();
+});
+
+describe('MemberWallet', () => {
+  it('loading renders', async () => {
+    mockLoadHistory.mockImplementation(() => new Promise<Row[]>(() => undefined));
+    await render(<MemberWallet {...props()} />);
+    expect(await screen.findByLabelText('Loading your credits')).toBeOnTheScreen();
+    expect(screen.getByText('E2E Center')).toBeOnTheScreen();
+    expect(screen.getByText('Hello, E2E Member')).toBeOnTheScreen();
+    expect(heroes()).toHaveLength(0);
+    expect(screen.queryByText('10')).toBeNull();
+  });
+
+  it('zero renders', async () => {
+    const zero = { ...A, balance: 0 };
+    const grant = entry(2, { quantity: 5, order_ref: 'E2E-ORDER-0001' });
+    const voided = entry(1, { entry_type: 'grant_void', quantity: -5, voids_entry_id: grant.id });
+    mockLoadHistory.mockResolvedValue([voided, grant]);
+    await render(<MemberWallet {...props({ memberships: [zero] })} />);
+    expect(await screen.findByLabelText('0 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(screen.getByText('Ask E2E Center to add credits when you buy your next plan.')).toBeOnTheScreen();
+    expect(screen.queryByText(/No credit history/)).toBeNull();
+  });
+
+  it('empty history renders', async () => {
+    mockLoadHistory.mockResolvedValue([]);
+    await render(<MemberWallet {...props({ memberships: [{ ...A, balance: 0 }] })} />);
+    expect(
+      await screen.findByText('No credit history at E2E Center yet. It appears here when your center records your plan.'),
+    ).toBeOnTheScreen();
+    expect(screen.getByLabelText('0 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull();
+  });
+
+  it('error renders', async () => {
+    mockLoadHistory.mockRejectedValueOnce(new Error('network down'));
+    const p = props();
+    await render(<MemberWallet {...p} />);
+    expect(await screen.findByText(/We couldn't load your credits\./)).toBeOnTheScreen();
+    // No number from the membership read is shown next to an error (no stale or partial balance).
+    expectNoBalanceOrHistory();
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeOnTheScreen();
+
+    const before = mockLoadHistory.mock.calls.length;
+    await fireEvent.press(screen.getByRole('button', { name: 'Try again' }));
+    expect(p.onRefresh).toHaveBeenCalled();
+    await waitFor(() => expect(mockLoadHistory.mock.calls.length).toBeGreaterThan(before));
+    expect(await screen.findByLabelText('10 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(screen.queryByText(/We couldn't load your credits\./)).toBeNull();
+  });
+
+  it('paused (no reason) renders', async () => {
+    await render(<MemberWallet {...props({ memberships: [{ ...A, status: 'paused' }] })} />);
+    expect(await screen.findByText(/Paused at E2E Center/)).toBeOnTheScreen();
+    expect(
+      screen.getByText("You can't order here until your center resumes your membership. Your credits are kept."),
+    ).toBeOnTheScreen();
+    // Balance stays; status is text + icon; no reason anywhere (O-5, D-36).
+    expect(screen.getByLabelText('10 shakes left at E2E Center')).toBeOnTheScreen();
+    const tree = JSON.stringify(screen.toJSON());
+    expect(tree).toContain('‖');
+    expect(tree).not.toMatch(/reason/i);
+    expect(screen.queryByText(/Active/)).toBeNull();
+  });
+
+  it('stale-center notice renders', async () => {
+    mockStore.set(KEY, CENTER_B);
+    const view = await render(<MemberWallet {...props({ memberships: [A, B] })} />);
+    expect(await screen.findByLabelText('5 shakes left at E2E Center B')).toBeOnTheScreen();
+
+    // Next re-read: E2E Center B is no longer readable (deactivated, D-40) → first remaining by name + notice.
+    await view.rerender(<MemberWallet {...props({ memberships: [A] })} />);
+    const notice = await screen.findByText(STALE);
+    let node = notice.parent;
+    let polite = false;
+    while (node) {
+      if (node.props.accessibilityLiveRegion === 'polite') polite = true;
+      node = node.parent;
+    }
+    expect(polite).toBe(true);
+    expect(await screen.findByLabelText('10 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(historyCall(mockLoadHistory.mock.calls.length - 1)).toEqual([CENTER_A, undefined]);
+    expect(screen.queryByText(/We couldn't/)).toBeNull();
+
+    await fireEvent.press(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(screen.queryByText(STALE)).toBeNull();
+  });
+
+  it('history page error renders', async () => {
+    const forty = { ...A, balance: 40 };
+    mockLoadHistory
+      .mockResolvedValueOnce(PAGE_OF_20)
+      .mockRejectedValueOnce(new Error('network down'))
+      .mockResolvedValueOnce([OPENING_A]);
+    await render(<MemberWallet {...props({ memberships: [forty] })} />);
+    await fireEvent.press(await screen.findByRole('button', { name: 'Show more' }));
+    const last = PAGE_OF_20[19]!;
+    const cursor = { createdAt: last.created_at, id: last.id };
+    expect(historyCall(0)).toEqual([CENTER_A, undefined]);
+    expect(historyCall(1)).toEqual([CENTER_A, cursor]);
+
+    expect(await screen.findByText(/We couldn't load more history\./)).toBeOnTheScreen();
+    // Balance and loaded rows stay; only the page failed.
+    expect(screen.getByLabelText('40 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(screen.getByText('Order E2E-ORDER-0001')).toBeOnTheScreen();
+    expect(screen.queryByText(/We couldn't load your credits/)).toBeNull();
+
+    await fireEvent.press(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(historyCall(2)).toEqual([CENTER_A, cursor]));
+    expect(await screen.findByLabelText(OPENING_LABEL)).toBeOnTheScreen();
+    expect(screen.queryByText(/We couldn't load more history\./)).toBeNull();
+  });
+
+  it('UX-AC-28 offline after load → no number/history row, offline card, Sign out, reconnect re-reads', async () => {
+    const p = props();
+    const view = await render(<MemberWallet {...p} />);
+    expect(await screen.findByLabelText('10 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(screen.getByLabelText(OPENING_LABEL)).toBeOnTheScreen();
+
+    await view.rerender(<MemberWallet {...p} online={false} />);
+    expect(await screen.findByText(OFFLINE_CARD)).toBeOnTheScreen();
+    expect(screen.getByText('No connection')).toBeOnTheScreen();
+    expect(screen.getByText('E2E Center')).toBeOnTheScreen(); // center row stays (name only)
+    expectNoBalanceOrHistory();
+    expect(minHeight(screen.getByRole('button', { name: 'Try again' }))).toBeGreaterThanOrEqual(48);
+    const signOut = screen.getByRole('button', { name: 'Sign out' });
+    await fireEvent.press(signOut);
+    expect(p.onSignOut).toHaveBeenCalledTimes(1);
+
+    // Connection returns: the wallet re-reads by itself (no tap) and shows the balance again.
+    const before = mockLoadHistory.mock.calls.length;
+    await view.rerender(<MemberWallet {...p} online />);
+    await waitFor(() => expect(mockLoadHistory.mock.calls.length).toBeGreaterThan(before));
+    expect(await screen.findByLabelText('10 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(screen.queryByText(OFFLINE_CARD)).toBeNull();
+    expect(screen.queryByText('No connection')).toBeNull();
+  });
+
+  it('first-load offline → same card', async () => {
+    await render(<MemberWallet {...props({ online: false })} />);
+    expect(await screen.findByText(OFFLINE_CARD)).toBeOnTheScreen();
+    expect(screen.getByText('No connection')).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeOnTheScreen();
+    expectNoBalanceOrHistory();
+  });
+
+  it('UX-AC-30 hero one item "10 shakes left at E2E Center"', async () => {
+    await render(<MemberWallet {...props()} />);
+    const hero = await screen.findByLabelText('10 shakes left at E2E Center');
+    expect(hero.props.accessible).toBe(true);
+    expect(within(hero).getByText('10')).toBeOnTheScreen();
+    expect(heroes()).toHaveLength(1);
+    // History rows are one item each (UX-AC-30), under "History at E2E Center".
+    expect(screen.getByText('History at E2E Center')).toBeOnTheScreen();
+    expect(screen.getByLabelText(OPENING_LABEL).props.accessible).toBe(true);
+  });
+
+  it('labels via ledgerCopy', async () => {
+    const types: Array<[string, number, string | null]> = [
+      ['grant', 7, 'E2E-ORDER-0001'],
+      ['grant_void', -7, null],
+      ['opening_balance', 10, null],
+      ['opening_balance_void', -10, null],
+      ['debit', -1, null],
+      ['refund', 1, null],
+      ['e2e_unknown_type', 2, null],
+    ];
+    mockLoadHistory.mockResolvedValue(
+      types.map(([t, q, ref], i) => entry(i + 1, { entry_type: t as Row['entry_type'], quantity: q, order_ref: ref })),
+    );
+    await render(<MemberWallet {...props()} />);
+    expect(await screen.findByText(ledgerEntryLabel('grant', 'android'))).toBeOnTheScreen();
+    for (const [t, q] of types) {
+      expect(screen.getByText(ledgerEntryLabel(t as LedgerEntryType, 'android'))).toBeOnTheScreen();
+      expect(screen.getByText(formatCreditChange(q))).toBeOnTheScreen();
+    }
+    expect(screen.getByText('Other entry')).toBeOnTheScreen();
+    expect(screen.getByText('Order E2E-ORDER-0001')).toBeOnTheScreen();
+  });
+
+  it('≥ 48 dp', async () => {
+    mockLoadHistory.mockResolvedValue(PAGE_OF_20);
+    const p = props({ memberships: [A, B] });
+    const view = await render(<MemberWallet {...p} />);
+    await screen.findByRole('button', { name: 'Show more' });
+    for (const name of ['Sign out', 'Change center, current E2E Center', 'Show more']) {
+      expect(minHeight(screen.getByRole('button', { name }))).toBeGreaterThanOrEqual(48);
+    }
+    await view.rerender(<MemberWallet {...p} online={false} />);
+    expect(minHeight(await screen.findByRole('button', { name: 'Try again' }))).toBeGreaterThanOrEqual(48);
+  });
+
+  it('UX-AC-32 center name on screen, no transfer/total', async () => {
+    await render(<MemberWallet {...props({ memberships: [A, B] })} />);
+    expect(await screen.findByLabelText('10 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(screen.getByText('E2E Center')).toBeOnTheScreen();
+    expect(screen.getByText('History at E2E Center')).toBeOnTheScreen();
+    expect(screen.getByText('Credits are kept separately at each center.')).toBeOnTheScreen();
+    // Only the selected center's balance: no other center's balance, no total, no portability words.
+    expect(screen.queryByLabelText(/at E2E Center B/)).toBeNull();
+    expect(screen.queryByText('5')).toBeNull();
+    expect(screen.queryByText('15')).toBeNull();
+    expect(screen.queryAllByText(/transfer|move credits|total|across centers|wallet|points/i)).toHaveLength(0);
+  });
+
+  it('UX-AC-25 one membership → no Change center', async () => {
+    const view = await render(<MemberWallet {...props()} />);
+    await screen.findByLabelText('10 shakes left at E2E Center');
+    expect(screen.queryByRole('button', { name: /Change center/ })).toBeNull();
+    expect(screen.queryByText('Change center')).toBeNull();
+
+    // With ≥ 2 memberships the control exists, is labelled with the current center and opens the chooser.
+    await view.rerender(<MemberWallet {...props({ memberships: [A, B] })} />);
+    const change = await screen.findByRole('button', { name: 'Change center, current E2E Center' });
+    await fireEvent.press(change);
+    expect(await screen.findByText('Choose a center')).toBeOnTheScreen();
+  });
+});

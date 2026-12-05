@@ -1,0 +1,87 @@
+// 03 B3 — Android history list (UX §9a, §0 ledger labels; UX-AC-23, UX-AC-30, D-36).
+// Contract (tester, M1): `LedgerList({ rows, hasMore, onShowMore })` renders the given rows in order (newest first,
+// as read), each row one accessible element; "Show more" (≥ 48 dp) only when `hasMore`.
+// Row a11y label: "<Android label>[, order <order_ref>], <d MMMM yyyy in Asia/Kolkata>, <n> credits added|removed".
+import { fireEvent, render, screen } from '@testing-library/react-native';
+import { StyleSheet } from 'react-native';
+import { LedgerList } from './LedgerList';
+
+type Props = Parameters<typeof LedgerList>[0];
+type Row = Props['rows'][number];
+
+const CENTER_A = 'aaaaaaaa-0000-4000-8000-00000000000a';
+const MEMBERSHIP = 'aaaaaaaa-0000-4000-8000-0000000000a1';
+// 04:45 UTC = 10:15 am IST, 3 Dec 2026 in both zones.
+const AT = '2026-12-03T04:45:00+00:00';
+const entry = (over: Partial<Row>): Row =>
+  ({
+    id: 'eeeeeeee-0000-4000-8000-000000000001',
+    membership_id: MEMBERSHIP,
+    center_id: CENTER_A,
+    entry_type: 'grant',
+    quantity: 5,
+    order_ref: null,
+    voids_entry_id: null,
+    voided_by_entry_id: null,
+    voided_at: null,
+    created_at: AT,
+    ...over,
+  }) as Row;
+
+const GRANT = entry({ id: 'eeeeeeee-0000-4000-8000-000000000003', entry_type: 'grant', quantity: 5, order_ref: 'E2E-FIX-B-0001' });
+const GRANT_VOID = entry({
+  id: 'eeeeeeee-0000-4000-8000-000000000004',
+  entry_type: 'grant_void',
+  quantity: -5,
+  voids_entry_id: 'eeeeeeee-0000-4000-8000-000000000003',
+});
+const OPENING = entry({ id: 'eeeeeeee-0000-4000-8000-000000000002', entry_type: 'opening_balance', quantity: 10 });
+
+describe('LedgerList', () => {
+  it('row a11y label', async () => {
+    await render(<LedgerList rows={[GRANT_VOID, GRANT, OPENING]} hasMore={false} onShowMore={jest.fn()} />);
+    const expected = [
+      'Plan removed (correction), 3 December 2026, 5 credits removed',
+      'Plan added, order E2E-FIX-B-0001, 3 December 2026, 5 credits added',
+      'Carried over from your old card, 3 December 2026, 10 credits added',
+    ];
+    const rows = screen.getAllByLabelText(/, 3 December 2026, \d+ credits (added|removed)$/);
+    expect(rows.map((r) => r.props.accessibilityLabel as string)).toEqual(expected);
+    for (const r of rows) expect(r.props.accessible).toBe(true);
+    // Visible: label, the order ID line for a plan, the signed change (true minus).
+    expect(screen.getByText('Plan added')).toBeOnTheScreen();
+    expect(screen.getByText('Order E2E-FIX-B-0001')).toBeOnTheScreen();
+    expect(screen.getByText('+5')).toBeOnTheScreen();
+    expect(screen.getByText('−5')).toBeOnTheScreen();
+    expect(screen.getByText('+10')).toBeOnTheScreen();
+  });
+
+  it('Show more', async () => {
+    const onShowMore = jest.fn();
+    const view = await render(<LedgerList rows={[GRANT, OPENING]} hasMore onShowMore={onShowMore} />);
+    const more = screen.getByRole('button', { name: 'Show more' });
+    const style = StyleSheet.flatten(more.props.style) ?? {};
+    expect(Number(style.minHeight)).toBeGreaterThanOrEqual(48);
+    await fireEvent.press(more);
+    expect(onShowMore).toHaveBeenCalledTimes(1);
+
+    await view.rerender(<LedgerList rows={[GRANT, OPENING]} hasMore={false} onShowMore={onShowMore} />);
+    expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull();
+  });
+
+  it('no reason/actor rendered', async () => {
+    // Even if a row carried console-only fields, the member list never renders them (D-36, O-5).
+    const leaky = {
+      ...GRANT_VOID,
+      reason: 'E2E Tmp wrong amount reason',
+      actor_id: '00000000-0000-4000-8000-0000000000ad',
+      actor_role: 'center_admin',
+      actor_name: 'E2E Admin',
+    } as unknown as Row;
+    await render(<LedgerList rows={[leaky, GRANT]} hasMore={false} onShowMore={jest.fn()} />);
+    const tree = JSON.stringify(screen.toJSON());
+    expect(tree).not.toContain('E2E Tmp wrong amount reason');
+    expect(tree).not.toContain('00000000-0000-4000-8000-0000000000ad');
+    expect(tree).not.toMatch(/center_admin|Center admin|E2E Admin|Reason/);
+  });
+});
