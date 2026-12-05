@@ -10,9 +10,11 @@
 -- Red before A3: no case aborts (every check resolves names with to_regclass / to_regtype / to_regprocedure or
 -- pgTAP's own lookup), so the file reports: table_privs_are not ok ×9 ("Table public.<t> does not exist"), type
 -- USAGE not ok ×8, trigger functions not ok ×5; the sequence guards are ok already (nothing exists yet).
+-- Red before A4 (A4 part, appended at the end): private.visits_check_complete() missing → not ok ×2; the
+-- credit_ledger_reserved_types EXECUTE check is a guard (03 already revokes it; create or replace keeps the ACL).
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(24);
+select plan(27);
 
 create function pg_temp.public_execute(p_fn oid) returns boolean language sql stable as $$
   select exists (select 1 from aclexplode(coalesce((select proacl from pg_proc where oid = p_fn),
@@ -75,6 +77,26 @@ select is(
          order by (n.nspname || '.' || c.relname) collate "C"),
   array['public.audit_events_id_seq'],
   'guard: the only sequence in public/private is still the 02 audit_events_id_seq (04 adds none)');
+
+-- A4 (3): the deferred check's trigger function and the replaced reserved-types function ------------------------
+select ok(
+  to_regprocedure('private.visits_check_complete()') is not null
+  and not pg_temp.public_execute(to_regprocedure('private.visits_check_complete()'))
+  and not has_function_privilege('anon', to_regprocedure('private.visits_check_complete()'), 'EXECUTE')
+  and not has_function_privilege('authenticated', to_regprocedure('private.visits_check_complete()'), 'EXECUTE'),
+  'private.visits_check_complete() exists; no EXECUTE for PUBLIC, anon, authenticated');
+select is(
+  (select format('returns=%s secdef=%s search_path_empty=%s', p.prorettype::regtype, p.prosecdef,
+                 coalesce(p.proconfig @> array['search_path=""'], false))
+     from pg_proc p where p.oid = to_regprocedure('private.visits_check_complete()')),
+  'returns=trigger secdef=false search_path_empty=true',
+  'private.visits_check_complete() returns trigger, is SECURITY INVOKER and sets search_path ''''');
+select ok(
+  to_regprocedure('private.credit_ledger_reserved_types()') is not null
+  and not pg_temp.public_execute(to_regprocedure('private.credit_ledger_reserved_types()'))
+  and not has_function_privilege('anon', to_regprocedure('private.credit_ledger_reserved_types()'), 'EXECUTE')
+  and not has_function_privilege('authenticated', to_regprocedure('private.credit_ledger_reserved_types()'), 'EXECUTE'),
+  'guard: private.credit_ledger_reserved_types() (create or replace in A4) still has no EXECUTE for PUBLIC, anon, authenticated');
 
 select * from finish();
 rollback;

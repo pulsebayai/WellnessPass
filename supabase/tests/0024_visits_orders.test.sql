@@ -7,15 +7,22 @@
 -- end of its case, so no visit (and, from A4, no pending deferred `visits_complete` event) outlives its case.
 -- Menu rows are created at top level (they queue no deferred event) with codes e2e-t24-*, so they cannot collide
 -- with the menus A5 adds to the prelude.
--- A4 appends the deferred visits_complete cases (AC-6 backstop: set constraints … immediate).
+-- A4 (appended at the end): the deferred constraint trigger visits_complete (AC-6 backstop, I-3, H-4). Each case
+-- builds its own visit inside the throws_ok / lives_ok string (a DO block, run by pgTAP in a subtransaction), so
+-- it is the only pending visits_complete event when the block forces `set constraints … immediate`; a failing
+-- block is rolled back (its rows, its pending event and the constraint mode with it); the passing block sets the
+-- constraint back to deferred as its last statement.
 -- Fixtures: test-utils/isolation_prelude_04.psql (personas M, MAB; centers A, B; +91 90000 030xx, in-transaction,
 -- rolled back; H-1). Labels only, no phone in any menu row except the deliberately refused one (a +91 90000 test
 -- number). Tests never touch fixture wallets.
 -- Red before A3: the first case aborts the file with 42P01 `relation "public.visits" does not exist` (try24 re-raises
 -- a missing relation/type/function from its setup: structural red).
+-- Red before A4 (the A4 part only; the A3 part stays green): catalog check finds no visits_complete trigger; the
+-- blocks that insert a debit fail 42703 `column "visit_id" of relation "credit_ledger" does not exist`; the block
+-- without a debit fails 42704 `constraint "visits_complete" does not exist`. The deferral guard is green before A4.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(110);
+select plan(116);
 
 \ir test-utils/isolation_prelude_04.psql
 
@@ -429,6 +436,59 @@ select ok(
   array(select format('%s→%s', c.conrelid::regclass, c.confrelid::regclass) from pg_constraint c where c.contype = 'f')
   @> array['menu_items→centers', 'visits→center_memberships', 'orders→visits', 'orders→menu_items'],
   'AC-11 catalog check is not vacuous: it sees menu_items→centers, visits→center_memberships, orders→visits, orders→menu_items');
+
+-- A4: deferred constraint trigger visits_complete (AC-6 DB backstop, AC-2; I-3, H-4) (6) -------------------------
+-- debit −1 for visit p_visit on membership p_m ('X@C'); the A4 trigger accepts it only for a visit of this
+-- transaction (accepted_at = now()), so it is always built in the same block as its visit
+create function pg_temp.d24(p_visit text, p_m text) returns text language sql stable as $$
+  select format('insert into public.credit_ledger (membership_id, user_id, center_id, entry_type, quantity, visit_id) '
+                'values (%L, %L, %L, ''debit'', -1, %L)',
+                pg_temp.fx('m:' || p_m), pg_temp.fx(split_part(p_m, '@', 1)), pg_temp.fx(split_part(p_m, '@', 2)),
+                pg_temp.fx(p_visit))
+$$;
+-- one DO block: the given statements in order (each built by the helpers above)
+create function pg_temp.do24(p_stmts text[]) returns text language sql stable as $$
+  select format('do $do24$ begin %s; end $do24$', array_to_string(p_stmts, '; '))
+$$;
+
+select is(
+  (select format('%s|deferrable=%s|initially_deferred=%s|tgtype=%s|constraint=%s|enabled=%s',
+                 t.tgfoid::regproc, t.tgdeferrable, t.tginitdeferred, t.tgtype, t.tgconstraint <> 0, t.tgenabled)
+     from pg_trigger t
+    where t.tgrelid = 'public.visits'::regclass and t.tgname = 'visits_complete'),
+  'private.visits_check_complete|deferrable=true|initially_deferred=true|tgtype=5|constraint=true|enabled=O',
+  'visits_complete: constraint trigger AFTER INSERT FOR EACH ROW, DEFERRABLE INITIALLY DEFERRED, runs private.visits_check_complete()');
+
+-- guard (green before A4 as well): an incomplete visit raises nothing at statement end (the check is deferred);
+-- the block then raises its own WP241, so the visit and its pending event are rolled back with it (H-4)
+select throws_ok(
+  format('do $do24$ begin %s; raise exception ''visit inserted, nothing raised'' using errcode = ''WP241''; end $do24$',
+         pg_temp.v24('v24:1', 'M@A', 1)),
+  'WP241', 'visit inserted, nothing raised',
+  'visits_complete is deferred: a visit without orders or debit raises nothing when inserted (guard)');
+
+select throws_ok(
+  pg_temp.do24(array[pg_temp.v24('v24:1', 'M@A', 1), pg_temp.shake24('o24:shake', 'v24:1', 'M@A'),
+                     pg_temp.d24('v24:1', 'M@A'), 'set constraints public.visits_complete immediate']),
+  '23514', 'visits: a visit needs one tea, one shake and one debit',
+  'AC-6 backstop: visit + shake + debit, no tea → set constraints visits_complete immediate → 23514');
+select throws_ok(
+  pg_temp.do24(array[pg_temp.v24('v24:1', 'M@A', 1), pg_temp.tea24('o24:tea', 'v24:1', 'M@A'),
+                     pg_temp.d24('v24:1', 'M@A'), 'set constraints public.visits_complete immediate']),
+  '23514', 'visits: a visit needs one tea, one shake and one debit',
+  'AC-6 backstop: visit + tea + debit, no shake (tea-only order) → set constraints visits_complete immediate → 23514');
+select throws_ok(
+  pg_temp.do24(array[pg_temp.v24('v24:1', 'M@A', 1), pg_temp.tea24('o24:tea', 'v24:1', 'M@A'),
+                     pg_temp.shake24('o24:shake', 'v24:1', 'M@A'), 'set constraints public.visits_complete immediate']),
+  '23514', 'visits: a visit needs one tea, one shake and one debit',
+  'AC-6 backstop: visit + tea + shake, no debit → set constraints visits_complete immediate → 23514');
+-- last case of the file: the complete visit stays in the (rolled-back) test transaction, its event already fired
+select lives_ok(
+  pg_temp.do24(array[pg_temp.v24('v24:1', 'M@A', 1), pg_temp.tea24('o24:tea', 'v24:1', 'M@A'),
+                     pg_temp.shake24('o24:shake', 'v24:1', 'M@A'), pg_temp.d24('v24:1', 'M@A'),
+                     'set constraints public.visits_complete immediate',
+                     'set constraints public.visits_complete deferred']),
+  'AC-6 backstop: visit + tea + shake + −1 debit → set constraints visits_complete immediate passes (then deferred again)');
 
 select * from finish();
 rollback;
