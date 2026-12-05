@@ -389,6 +389,14 @@ Architect analysis (short): **T2** — for the default page (≈1,400 estimated 
 - Assumptions: [Certain] the loop's `ls … || true` + `[ -n "$f" ]` makes a missing down file a clean named FAIL, not a `set -e` abort (simulated locally). [Likely] hosted replies carry `x-sb-edge-region` on every console-admin call (architect saw it on pinned and unpinned calls); if not, T6 fails with `region none`, which is the intended fail-closed behaviour. [Uncertain] none.
 - Next: push → confirm the db-job red reason above → builder F2.
 
+#### builder · F2 · 2026-12-05
+- Read: CLAUDE.md, architecture.md (grants rule, D-14, D-35, D-43 amended), this section (F2 SQL, F1 handoff, architect analysis), M1 l.411–443, down headers of M1/M2/pin_race. Red record: CI 47501003090 on 6703e47, db job, `03_down.test.sh` `not ok 6 - apply down for 20261205000001` / `FAIL: no …/down/20261205000001_*.down.sql`; pgTAP, unit, lint, typecheck, build, functions green.
+- Produced: `supabase/migrations/20261205000001_member_roster_page_bound.sql`, `supabase/migrations/down/20261205000001_member_roster_page_bound.down.sql`, both byte-identical to the F2 SQL blocks above (diffed); the down view body matches M1 l.411–419 except `create` → `create or replace`. No other file but this entry.
+- Local (scratch PG 16, `/tmp/b-f2`, architect shim): all 13 migrations apply; pgTAP 0016–0022 all ok (100/46/25/551/478/66/94, 0 not ok). `member_roster` columns (14, names/types/order), `reloptions {security_invoker=true}` and ACL (`authenticated=r`, `service_role=r`, no anon) identical after up, after down and after re-up; 0020 + 0022 re-run green after re-up. T2 on a copy of the architect's volume seed (2,200 memberships, 50,050 ledger rows), EXPLAIN ANALYZE as `authenticated` with real session claims, 30 runs after 3 warm-ups: M1 view p95 13.67 / 12.84 ms → M3 p95 3.16 / 3.34 ms (median 2.4–2.6); M3 plan has no `Seq Scan on credit_ledger` (index probes `credit_ledger_membership_time` / `credit_ledger_void_once`, 51 loops), M1 plan seq-scans `credit_ledger o` (2,162 rows). `has_live_opening_balance` = M1 EXISTS on all 2,200 rows (0 mismatches; 2,161 live, 1 voided opening balance). `pnpm lint` 0, `pnpm typecheck` 0, `bash scripts/tests/run.sh` 30/30.
+- State: committed, not pushed. F2 box left for the verifier after a full green run.
+- Assumptions: [Certain] semantics and shape unchanged (checked above). [Likely] `03_down.test.sh` turns green: the down file exists, applies on the M3 state and restores M1. [Uncertain] hosted T2 p95 (architect estimate 5–8 ms) until F5.
+- Next: push → full green CI on the last commit (db job: 03_down, 0020, 0022) → verifier F2 (migration checklist).
+
 ## Session log
 
 ### 2026-12-03
