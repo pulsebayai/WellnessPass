@@ -588,3 +588,85 @@ describe('routing + Member view (03 B5)', () => {
     expect(screen.queryByLabelText('10 shakes left at E2E Center')).toBeNull();
   });
 });
+
+// 03 B5 (coordinator, 5 Dec): spec §9c + 02 §6 — staff access ends for someone who is also a member. The 02 copy is
+// unchanged ("Your staff access has ended. Ask your center admin if this is wrong."): one-time, dismissible, polite,
+// only if staff mode was shown earlier in this run. With ≥ 1 membership the person now lands on the wallet (not
+// "No center yet"), and the notice shows there, once.
+describe('routing + Member view (03 B5) — access ended with a membership', () => {
+  beforeEach(() => {
+    eqCalls = [];
+    authCallback = null;
+    appStateHandlers = [];
+    mockDb.session = SESSION;
+    useOnline.mockReturnValue(true);
+    supabase.from.mockImplementation(richFrom);
+    auth.onAuthStateChange!.mockImplementation((cb: (event: string, session: unknown) => void) => {
+      authCallback = cb;
+      return { data: { subscription: { unsubscribe: jest.fn() } } };
+    });
+    jest.spyOn(AppState, 'addEventListener').mockImplementation((type: string, handler: (s: AppStateStatus) => void) => {
+      if (type === 'change') appStateHandlers.push(handler);
+      return {
+        remove: () => {
+          appStateHandlers = appStateHandlers.filter((h) => h !== handler);
+        },
+      } as ReturnType<typeof AppState.addEventListener>;
+    });
+    jest.spyOn(secureStorage, 'setItem').mockResolvedValue(undefined);
+    jest.spyOn(secureStorage, 'getItem').mockResolvedValue(null);
+    mockDb.tables = {
+      profiles: { rows: [{ id: USER_ID, display_name: 'E2E Staff' }] },
+      my_role_assignments: { rows: [B5_STAFF_AT_A] },
+      my_memberships: { rows: [membershipRow(3)] },
+      ledger_history: { rows: [openingRow(3)] },
+    };
+  });
+
+  afterEach(() => {
+    supabase.from.mockImplementation(originalFrom);
+    auth.onAuthStateChange!.mockImplementation(originalOnAuth);
+    useOnline.mockReturnValue(true);
+    jest.restoreAllMocks();
+  });
+
+  it('staff role removed, membership kept → wallet + "Your staff access has ended…" once, dismissible; not on the next launch', async () => {
+    const first = await render(<Index />);
+    expect(await screen.findByText('Your centers')).toBeOnTheScreen();
+
+    // Role removed while signed in; the membership at E2E Center stays.
+    mockDb.tables.my_role_assignments = { rows: [] };
+    await foreground();
+    expect(await screen.findByText(ENDED)).toBeOnTheScreen();
+    // §9c: the wallet, with the notice on it (polite live region), not the 0-membership card.
+    expect(await screen.findByLabelText('3 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(screen.getAllByText(ENDED)).toHaveLength(1);
+    expect(screen.getByRole('button', { name: 'Dismiss' })).toBeOnTheScreen();
+    type Host = { props: Record<string, unknown>; parent: Host | null };
+    let live: Host | null = screen.getByText(ENDED) as unknown as Host;
+    while (live && live.props.accessibilityLiveRegion === undefined) live = live.parent;
+    expect(live?.props.accessibilityLiveRegion).toBe('polite');
+    expect(screen.queryByText('No center yet')).toBeNull();
+    expect(screen.queryByText('Your centers')).toBeNull();
+    // No staff role left: no way back to a staff home.
+    expect(screen.queryByRole('button', { name: 'Staff view' })).toBeNull();
+    expect(screen.queryByRole('button', { name: MEMBER_VIEW_CARD })).toBeNull();
+
+    // Once: another foreground does not duplicate it; dismissed, it does not come back in this run.
+    await foreground();
+    await waitFor(() => expect(screen.getByLabelText('3 shakes left at E2E Center')).toBeOnTheScreen());
+    expect(screen.getAllByText(ENDED)).toHaveLength(1);
+    await fireEvent.press(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(screen.queryByText(ENDED)).toBeNull();
+    expect(screen.getByLabelText('3 shakes left at E2E Center')).toBeOnTheScreen();
+    await foreground();
+    await waitFor(() => expect(callsTo('my_role_assignments')).toBeGreaterThan(2));
+    expect(screen.queryByText(ENDED)).toBeNull();
+    await first.unmount();
+
+    // Next launch: staff mode was never shown in this run, so no notice; the wallet shows directly.
+    await render(<Index />);
+    expect(await screen.findByLabelText('3 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(screen.queryByText(ENDED)).toBeNull();
+  });
+});
