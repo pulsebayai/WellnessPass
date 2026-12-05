@@ -18,16 +18,29 @@ const ASSIGNMENT_COLUMNS = 'id, role, center_id, center_name, center_slug, cente
 const ACCESS_ENDED = 'Your staff access has ended. Ask your center admin if this is wrong.';
 const ACCESS_CHANGED = 'Your access changed. Please sign in again.';
 
-type Account = { displayName: string; mode: 'member' | 'staff'; centers: HomeCenter[]; memberships: MyMembership[] };
+// memberships null = the `my_memberships` read failed (§9a "Error while online"); `loaded` counts successful reads,
+// so the wallet re-reads its first history page with every account read (§9a l.476).
+type Account = {
+  displayName: string;
+  mode: 'member' | 'staff';
+  centers: HomeCenter[];
+  memberships: MyMembership[] | null;
+  loaded: number;
+};
 
-function toAccount(profile: Profile, rows: readonly RoleAssignmentRow[], memberships: MyMembership[]): Account {
+function toAccount(
+  profile: Profile,
+  rows: readonly RoleAssignmentRow[],
+  memberships: MyMembership[] | null,
+  loaded: number,
+): Account {
   const centers: HomeCenter[] = [];
   for (const r of rows) {
     if ((r.role === 'staff' || r.role === 'center_admin') && r.center_id !== null) {
       centers.push({ id: r.center_id, name: r.center_name ?? '', location: r.center_location, role: r.role });
     }
   }
-  return { displayName: profile.display_name, mode: mobileMode(rows), centers, memberships };
+  return { displayName: profile.display_name, mode: mobileMode(rows), centers, memberships, loaded };
 }
 
 export default function Index() {
@@ -41,6 +54,7 @@ export default function Index() {
   const staffShown = useRef(false);
   const noticeDismissed = useRef(false);
   const loadSeq = useRef(0);
+  const loadedCount = useRef(0);
   // Session no longer works (UX §6 R9, AC-17): a SIGNED_OUT the app did not ask for (e.g. supabase-js
   // dropped the session after a rejected token refresh) while a user was signed in → "Your access changed".
   const signedIn = useRef(false);
@@ -95,7 +109,7 @@ export default function Index() {
       ),
     ]);
     if (seq !== loadSeq.current) return; // a newer read is in flight
-    if (p.error || r.error || !m) {
+    if (p.error || r.error) {
       // Keep the last loaded account (offline: last known centers); only a first load shows the error screen.
       setLoadError(true);
       return;
@@ -106,7 +120,9 @@ export default function Index() {
       await signOut();
       return;
     }
-    const next = toAccount(p.data as Profile, (r.data ?? []) as RoleAssignmentRow[], m);
+    // A failed memberships read alone never blocks the account: member → credits error card, staff → Staff home
+    // without the Member view card.
+    const next = toAccount(p.data as Profile, (r.data ?? []) as RoleAssignmentRow[], m, ++loadedCount.current);
     if (next.mode === 'staff') staffShown.current = true;
     else if (staffShown.current && !noticeDismissed.current) setEndedNotice(true);
     setAccount(next);
@@ -144,7 +160,9 @@ export default function Index() {
       mode={account.mode}
       centers={account.centers}
       userId={userId ?? undefined}
-      memberships={account.memberships}
+      memberships={account.memberships ?? undefined}
+      membershipsError={account.memberships === null}
+      refreshKey={account.loaded}
       onRefresh={load}
       online={online}
       notice={account.mode === 'member' && endedNotice ? ACCESS_ENDED : null}

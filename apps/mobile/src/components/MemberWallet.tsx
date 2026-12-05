@@ -26,6 +26,10 @@ type Props = {
   onDismissNotice?: () => void;
   /** Dev/staging Sentry test button (01 AC-15), as on the member shell. */
   onTestError?: () => void;
+  /** The parent's `my_memberships` read failed: credits error card, no numbers (§9a "Error while online"). */
+  membershipsError?: boolean;
+  /** Changes with every parent re-read (start, foreground, reconnect): re-read the first history page. */
+  refreshKey?: number;
 };
 
 // Member wallet (UX §9a). One center at a time (`useMemberCenter`, a device UI preference, never sent to the
@@ -51,6 +55,8 @@ export function MemberWallet({
   notice: parentNotice,
   onDismissNotice,
   onTestError,
+  membershipsError = false,
+  refreshKey,
 }: Props) {
   const { selected, select } = useMemberCenter(userId, memberships);
   const centerId = selected?.center_id ?? null;
@@ -81,7 +87,7 @@ export function MemberWallet({
         if (request.current === id) setHistory({ state: 'error' });
       },
     );
-  }, [centerId, online, reload]);
+  }, [centerId, online, reload, refreshKey]);
 
   // Stale center (D-40): the center shown before is no longer readable → notice naming both centers.
   const shown = useRef<{ id: string; name: string } | null>(null);
@@ -193,7 +199,12 @@ export function MemberWallet({
         </View>
       ) : null}
 
-      {memberships.length === 0 ? (
+      {membershipsError ? (
+        <View style={s.card}>
+          <ErrorLine text="We couldn't load your credits." />
+          <TryAgain onPress={retry} />
+        </View>
+      ) : memberships.length === 0 ? (
         <View style={s.dashed}>
           <Text style={s.emptyTitle}>No center yet</Text>
           <Text style={s.emptyBody}>Your center admin will add you to a center.</Text>

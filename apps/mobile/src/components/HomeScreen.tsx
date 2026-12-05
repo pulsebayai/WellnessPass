@@ -26,6 +26,10 @@ type Props = {
   memberships?: readonly MyMembership[];
   /** Re-read profile, roles and memberships (wallet Try again, pull-to-refresh). */
   onRefresh?: () => void | Promise<void>;
+  /** The last `my_memberships` read failed: the wallet shows its credits error card, Staff home hides the card. */
+  membershipsError?: boolean;
+  /** Changes with every account read; the wallet then re-reads its first history page. */
+  refreshKey?: number;
 };
 
 const NO_MEMBERSHIPS: readonly MyMembership[] = [];
@@ -43,21 +47,27 @@ export function HomeScreen({
   userId,
   memberships = NO_MEMBERSHIPS,
   onRefresh = noRefresh,
+  membershipsError = false,
+  refreshKey,
 }: Props) {
   const staff = mode === 'staff';
   const hasWallet = !!userId && memberViewAvailable(memberships.length);
+  const cardAvailable = hasWallet && !membershipsError;
   // Staff "Member view" (UX §9c): in memory only, so every launch starts on Staff home; never written to the device.
   const [memberView, setMemberView] = useState(false);
   useEffect(() => {
-    if (!staff || !hasWallet) setMemberView(false);
-  }, [staff, hasWallet]);
+    // A failed read keeps member view open (its wallet shows the error card); a good read with 0 memberships ends it.
+    if (!staff || (!membershipsError && !hasWallet)) setMemberView(false);
+  }, [staff, hasWallet, membershipsError]);
 
-  if (hasWallet && (!staff || memberView)) {
+  if (userId && (staff ? memberView : hasWallet || membershipsError)) {
     return (
       <MemberWallet
         userId={userId}
         displayName={displayName}
-        memberships={memberships}
+        memberships={membershipsError ? NO_MEMBERSHIPS : memberships}
+        membershipsError={membershipsError}
+        refreshKey={refreshKey}
         online={online}
         onRefresh={onRefresh}
         onSignOut={onSignOut}
@@ -80,7 +90,7 @@ export function HomeScreen({
       {staff && <Text style={s.eyebrow}>Staff</Text>}
       <Text style={s.greeting} accessibilityRole="header">Hello, {displayName}</Text>
       {staff ? (
-        <StaffHome centers={centers} offline={!online} onMemberView={hasWallet ? () => setMemberView(true) : undefined} />
+        <StaffHome centers={centers} offline={!online} onMemberView={cardAvailable ? () => setMemberView(true) : undefined} />
       ) : (
         <>
           {notice ? (
