@@ -140,7 +140,7 @@ describe('MemberWallet', () => {
     expect(screen.getByText('Hello, E2E Member')).toBeOnTheScreen();
     expect(heroes()).toHaveLength(0);
     expect(screen.queryByText('10')).toBeNull();
-  });
+  }, 15000);
 
   it('zero renders', async () => {
     const zero = { ...A, balance: 0 };

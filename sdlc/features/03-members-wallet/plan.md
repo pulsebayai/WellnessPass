@@ -302,6 +302,7 @@ Runs: PR A CI **47407465319** (4ed48a5; PR merge commit bd7121a) · PR A `mobile
 13. `members.spec.ts` UX-AC-6 "Split the check": account names on `body`; other center's name in dialog + `main` only (owner 4 Dec, W1).
 14. `member-detail.spec.ts`: exact order-ID match via `exactOrder()` `(?!\d)`, incl. the owner-accepted extension to four stricter checks in UX-AC-9/13 (owner 4 Dec, W2).
 15. `member-detail.spec.ts` l.45/l.186: month regex `[A-Z][a-z]{2}` → `[A-Z][a-z]{2,3}` for en-IN "Sept" (owner 4 Dec).
+19. `apps/mobile/src/components/MemberWallet.test.tsx` 'loading renders' (l.135, first case only): jest per-test timeout 15000 ms (third `it` argument); no assertion changed (owner 5 Dec; see tester handoff "B5 owner change #19"). (#16–#18: see their handoffs.)
 
 **Existing behaviour unchanged:** 0001–0015, all 02 fn/pw/jx/mo suites green without edits other than #1–#15 (#4/#5 in 03-B; #6/#7 needed none); characterization-03 + console-nav (A1) green at A19 and B7; `supabase/tests/migrations/03_down.test.sh` green in CI `db` (downs restore 02 exactly: `admin_reset_pin` md5, `audit_reason_required`, grants) and `02_app_role.test.sh` green; `/tv/demo` (tv.spec) green; `mobile-native-unchanged` green on every B commit.
 **Proof limits (stated, not hidden):** (1) AC-29 drift → seed exit 4 is proven **only at the pure-function level** (`fixture-wallets.test.ts` on `planFixtureWallet`); the seed's exit-4 path is not run end-to-end, because tests never write to a fixture wallet. (2) The `admin_reset_pin` lock order (A7) is a static statement-order check on the function body, not an observed lock. (3) AC-30 live timing stays open until the owner adds `DEV_DB_URL` (PR proof = guards, self-test, mode stubs). (4) R1 release checklist (not 03): confirm hosted PostgREST `max_rows` = 1000 on dev, staging and prod (paging cap, P-2).
@@ -1203,3 +1204,11 @@ Runs: PR A CI **47407465319** (4ed48a5; PR merge commit bd7121a) · PR A `mobile
 - Assumptions: [Uncertain] staff after a successful load when all reads fail while online: Staff home keeps last centers (02) and hides the Member view card; no spec (tester gap, planner/designer). [Likely] "your center" fallback.
 - Next: orchestrator pushes; green CI; verifier once.
 
+#### tester · B5 owner change #19 · 2026-12-05
+- Read: owner approval #19 relayed by the orchestrator (5 Dec); `MemberWallet.test.tsx` 'loading renders'; tester B5 fix 2 handoff (P1/P2).
+- Produced (test path only): `apps/mobile/src/components/MemberWallet.test.tsx` 'loading renders' only — before l.143 `  });`, after l.143 `  }, 15000);`. No assertion, no other case and no file-level timeout changed. Recorded as approved change 19 in "Proof of done".
+- Reason: in CI the case timed out at the default 5000 ms in 2 of the last 3 runs (47477602897 attempt 1, 47491906655). As the first case in the file it absorbs the cold transform/module-load cost; the verifier showed the pre-fix code times out the same way on a cold cache; warm it takes ~0.2 s. The longer timeout does not weaken it: the assertions are unchanged, and a never-resolving history read still has to show the "Loading your credits" indicator.
+- P2 (`…0001` fixture overlap in `MemberWallet.test.tsx`) stays a proposal, not applied.
+- State: mobile jest 125/125 green locally on 3ba4c29 + this change; lint 0; typecheck 0. Committed, not pushed.
+- Assumptions: [Likely] 15 s covers the cold start on CI runners; if it times out again, the cause is not the timeout and needs investigation.
+- Next: orchestrator pushes; full green run; verifier once (checks #19 is the only diff in that file).
