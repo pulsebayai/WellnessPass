@@ -69,3 +69,39 @@ test('@smoke /c/smoke-check renders, /c/BAD_ 404', async ({ page, request }) => 
   const bad = await request.get('/c/BAD_');
   expect(bad.status(), '/c/BAD_ status').toBe(404);
 });
+
+// 04 W1b (after A9 + A11): red at its test commit only if the 04 relations or member-checkin are missing; expected
+// GREEN on A5/A9 code (exact 401/42501, never PGRST205; 401 before any DB call, owner ruling (5), 6 Dec).
+test('@smoke anon REST on my_visits, visits, orders, menu_items → 401 / 42501, no rows', async ({ request }) => {
+  const url = process.env.SUPABASE_URL;
+  const key = process.env.SUPABASE_ANON_KEY;
+  test.skip(!url || !key, 'SUPABASE_URL / SUPABASE_ANON_KEY not provided');
+  for (const rel of ['my_visits', 'visits', 'orders', 'menu_items']) {
+    const res = await request.get(`${url}/rest/v1/${rel}?select=*&limit=1`, { headers: { apikey: key! } });
+    const body = await res.text();
+    let parsed: unknown = null;
+    try {
+      parsed = JSON.parse(body);
+    } catch {
+      // not JSON: checked below
+    }
+    const code = (parsed as { code?: string } | null)?.code;
+    expect(code, `${rel}: relation exists (not PGRST205)`).not.toBe('PGRST205');
+    expect(res.status(), `${rel}: status`).toBe(401);
+    expect(Array.isArray(parsed), `${rel}: no rows returned`).toBe(false);
+    expect(code, `${rel}: permission denied (42501)`).toBe('42501');
+  }
+});
+
+// Owner plan-gate ruling (5), 6 Dec: refused at the Bearer shape check before any GoTrue or DB call, so prod-safe.
+test('@smoke POST member-checkin without bearer → 401', async ({ request }) => {
+  const url = process.env.SUPABASE_URL;
+  const key = process.env.SUPABASE_ANON_KEY;
+  test.skip(!url || !key, 'SUPABASE_URL / SUPABASE_ANON_KEY not provided');
+  const res = await request.post(`${url}/functions/v1/member-checkin`, {
+    headers: { apikey: key!, 'content-type': 'application/json' },
+    data: {},
+  });
+  expect(res.status(), 'member-checkin without Authorization: status').toBe(401);
+  expect(await res.json(), 'unauthorized body').toEqual({ ok: false, code: 'unauthorized' });
+});
