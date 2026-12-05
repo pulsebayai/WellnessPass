@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useEffect, useState } from 'react';
+import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { MyMembership } from '../lib/supabase';
 import { colors, radius } from '../lib/theme';
 import { memberViewAvailable } from '../lib/useMemberCenter';
@@ -59,6 +59,16 @@ export function HomeScreen({
     // A failed read keeps member view open (its wallet shows the error card); a good read with 0 memberships ends it.
     if (!staff || (!membershipsError && !hasWallet)) setMemberView(false);
   }, [staff, hasWallet, membershipsError]);
+  // §9d: on "No center yet", pull-to-refresh re-reads the account, so a newly attached membership shows.
+  const [refreshing, setRefreshing] = useState(false);
+  const pullToRefresh = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      await onRefresh();
+    } finally {
+      setRefreshing(false);
+    }
+  }, [onRefresh]);
 
   if (userId && (staff ? memberView : hasWallet || membershipsError)) {
     return (
@@ -79,7 +89,21 @@ export function HomeScreen({
     );
   }
   return (
-    <ScrollView style={s.screen} contentContainerStyle={s.content}>
+    <ScrollView
+      style={s.screen}
+      contentContainerStyle={s.content}
+      refreshControl={
+        staff ? undefined : (
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={pullToRefresh}
+            accessibilityLabel="Refresh credits"
+            colors={[colors.green]}
+            tintColor={colors.green}
+          />
+        )
+      }
+    >
       {!online && <OfflineBanner />}
       <View style={s.header}>
         <Text style={s.brand}>WELLNESS PASS</Text>
