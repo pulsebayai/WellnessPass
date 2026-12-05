@@ -1,17 +1,17 @@
 # Roadmap: Wellness Pass
-Updated: 2026-12-03 · Architecture lock: 03 · Schema lock: 03
+Updated: 2026-12-05 · Architecture lock: — (free; 04 next) · Schema lock: — (free; 04 next)
 
 | # | Feature slug | One-line intent | Product metric | Depends on | Touches (entities / screens / shared code) | Arch change? | Batch | Release | Status |
 |---|---|---|---|---|---|---|---|---|---|
 | 01 | walking-skeleton | Monorepo, Expo APK + Next.js + Supabase dev; phone+PIN sign-in; member home shell; CI + regression workflow + evidence + agents/hooks | — | — | auth, members, app shells, CI | yes | — | R1 | shipped |
 | 02 | tenancy-roles | Centers, center-scoped roles, RLS isolation, platform admin, audit events | Credit accuracy | 01 | center, role, audit, RLS | yes | Seq-1 | R1 | shipped (dev, 3 Dec: A #19, B #25) |
-| 03 | members-wallet | Admin create/search members (temporary PIN, reuses 02), external subscription with order ID → capped credit grant + void, opening balances, manual pause (D-17); member sees per-center balance + history, switches center (MEM-02, ADM-01/02). Milestones A: schema + console · B: member app | Credit accuracy | 02 | membership, subscription, ledger, member home, admin members | yes | Seq-2 | R1 | in-progress |
+| 03 | members-wallet | Admin create/search members (temporary PIN, reuses 02), external subscription with order ID → capped credit grant + void, opening balances, manual pause (D-17); member sees per-center balance + history, switches center (MEM-02, ADM-01/02). Milestones A: schema + console · B: member app | Credit accuracy | 02 | membership, subscription, ledger, member home, admin members | yes | Seq-2 | R1 | shipped (dev, 5 Dec: A #36, AC-30 fix #41, B #43) |
 | 04 | checkin-order | QR scan → confirm center → combined tea+shake order, tokens, 1-credit debit, duplicate/wrong-center guards (CHK-01/02, QUE-01, CRD-01) | Check-in < 60 s | 03 | visit, order, ledger, member check-in screens | no | Seq-3 | R1 | planned |
 | 05 | staff-queue | Staff tea/shake queues, ≤2-tap transitions, member "Done with tea", shake unlock, single-staff counter switch, staff cancel + manual refund with reason (QUE-02/03) | Taps ≤ 2; peak wait | 04 | order states, staff screens, ledger refund | no | A | R1 | planned |
 | 06 | tv-display | Center TV token board via Realtime, no personal data (DSP-01) | Queue transparency | 04 | tv route, realtime channel | no | A | R1 | planned |
 | 07 | admin-override-guest | Guest/single visit; override with permission + reason; audit view (ADM-03/04) | Credit accuracy | 03 | ledger, audit, admin screens | no | B | R1 | planned |
 | 08 | ops-config | Queue monitor + daily counts; center config for flavors, counters, plan templates (OPS-01/02) | Adoption | 05 | center config, admin dashboard | no | B | R1 | planned |
-**Must fix before the R1 release gate:** issue #5 — done (D-19, PR #15). Carried from 02, now a separate maint PR alongside 03, gates R1 not 03 (owner, 3 Dec): UX-AC-16 Android per-field hint on Set a new PIN; tests for the console's "couldn't load" cards (UX-AC-27b); double-submit e2e beyond Add (UX-AC-14); public `unstable_rethrow` in dialogs; staging gets its own allow-list, not SAFE_REFS (D-31). Manual on staging: UX-AC-27(a) render, TalkBack, Metric 4 stopwatch.
+**Must fix before the R1 release gate:** issue #5 — done (D-19, PR #15). Issue #44 (Android Maestro cold-start flake; 03-B merged on per-flow evidence, owner 5 Dec): fix with failure-time logcat + screenshot. Before the first staging/prod APK: `vars.SENTRY_ORG` + `secrets.SENTRY_AUTH_TOKEN` on those environments (PR #42). Carried from 02, now a separate maint PR alongside 03, gates R1 not 03 (owner, 3 Dec): UX-AC-16 Android per-field hint on Set a new PIN; tests for the console's "couldn't load" cards (UX-AC-27b); double-submit e2e beyond Add (UX-AC-14); public `unstable_rethrow` in dialogs; staging gets its own allow-list, not SAFE_REFS (D-31). Manual on staging: UX-AC-27(a) render, TalkBack, Metric 4 stopwatch.
 Later: SMS/WhatsApp OTP · iOS build · Play Store listing · offline queue resilience · queue priority/reorder rules (strict FIFO assumed until decided)
 
 ## Releases
