@@ -3,7 +3,9 @@
 # - snapshot the 02 objects that 03 replaces or widens, at the last pre-03 migration (20261203000001):
 #   md5(prosrc) and definer/config of public.admin_reset_pin, its EXECUTE grants, pg_get_constraintdef of
 #   audit_reason_required, and the public.audit_events table grants;
-# - apply 03 (`supabase migration up`), insert as owner one membership, one opening balance (+ note), one
+# - apply 03 and nothing newer (`supabase db reset --version <last 03 migration>`; approved test change #26, 04 A3:
+#   `migration up` would also apply 04, whose objects depend on 03 ones; the 04 downs have 04_down.test.sh),
+#   insert as owner one membership, one opening balance (+ note), one
 #   subscription + grant (+ note), one status change and one 03 audit row, so the downs drop tables that hold rows
 #   (the D-38 guards fire on DELETE/TRUNCATE, not on DROP);
 # - run the 03 downs newest first (psql -X -v ON_ERROR_STOP=1 -1 -f);
@@ -17,6 +19,7 @@ cd "$root"
 
 PRE03=20261203000001
 VERSIONS_03=(20261205000001 20261204000002 20261204000001)   # newest first (M3 = 20261205000001, 03 AC-30 fix F2)
+LAST03=20261205000001                                         # #26: the 03 state is reset to this version, not `migration up`
 DOWN_DIR="$root/supabase/migrations/down"
 
 if [ -z "${DB_URL:-}" ]; then
@@ -90,11 +93,16 @@ S_AUDIT_ACL="$(snap_audit_acl)"
   || fail "02 snapshots taken" "an empty snapshot at $PRE03 (md5='$S_MD5' reason='$S_REASON' acl='$S_AUDIT_ACL')"
 pass "02 snapshots taken"
 
-# --- 2. apply 03 and add rows ----------------------------------------------------------------------------------
-out="$(supabase migration up --local 2>&1)" || fail "migration up applies 03" "supabase migration up failed: $out"
+# --- 2. apply 03 (and nothing newer) and add rows ----------------------------------------------------------------
+# #26: reset to the last 03 migration instead of `migration up`, which now applies 04 too (04 objects depend on
+# 03 ones, so the 03 downs would hit them). Snapshots from step 1 are psql text, so the reset does not touch them.
+out="$(supabase db reset --local --version "$LAST03" 2>&1)" || fail "reset to $LAST03 applies 03" "supabase db reset --version $LAST03 failed: $out"
 [ "$(q "select to_regclass('public.center_memberships') is not null and to_regclass('public.credit_ledger') is not null")" = t ] \
-  || fail "migration up applies 03" "03 tables missing after migration up"
-pass "migration up applies 03"
+  || fail "reset to $LAST03 applies 03" "03 tables missing after reset to $LAST03"
+pass "reset to $LAST03 applies 03"
+[ "$(q "select to_regclass('public.visits') is null")" = t ] \
+  || fail "at $LAST03 no 04 object exists (public.visits absent)" "public.visits exists after reset to $LAST03"
+pass "at $LAST03 no 04 object exists (public.visits absent)"
 # Non-vacuous: the 03 up really changes the 02 objects the downs must restore (admin_reset_pin checked in step 5,
 # after the restore cases, so a missing O-2 replacement still lets every other case report).
 M2_MD5="$(snap_reset_pin_md5)"

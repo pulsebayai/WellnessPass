@@ -1,0 +1,59 @@
+-- Isolation prelude for 04 (check-in + combined order). Used by 0023_isolation_04.test.sql and 0024_visits_orders.test.sql.
+-- Named .psql so `supabase test db` (pg_prove --ext .sql --ext .pg) never collects it as a test. Load it inside
+-- the test transaction, after `create extension pgtap`:
+--     \ir test-utils/isolation_prelude_04.psql
+-- It loads test-utils/isolation_prelude_03.psql (the 11 personas, centers A/B/C, memberships and wallets, labels,
+-- helpers fx / lbl / as / check_rows / check_denied / run_matrix; contract in that file, unchanged) and adds:
+--   * the 12th write persona 'service_role' (spec §Isolation matrix: "INSERT/UPDATE/DELETE/TRUNCATE any 04 table:
+--     42501 for every persona incl. service_role") and the pseudo-persona 'owner' (the migration owner, no switch);
+--   * pg_temp.iso_personas_04 (ord, persona): the 11 personas of 03 + service_role;
+--   * pg_temp.as04(persona): as pg_temp.as, plus 'service_role' (role service_role, claims {"role":"service_role"})
+--     and 'owner' (back to the session user);
+--   * pg_temp.run_matrix04(object): as pg_temp.run_matrix, switching with as04 (so iso_matrix rows may name
+--     service_role).
+-- A3 (this version): helpers only; it references no 04 object, so it loads before M1 exists.
+-- A5 extends it with menus and complete visits per persona (as owner; H-4: tea + shake + −1 debit per visit).
+-- Test numbers: +91 90000 030xx only (from the 03 prelude), in-transaction, rolled back (H-1). It prints nothing.
+
+\ir isolation_prelude_03.psql
+
+create temp table iso_personas_04 (ord int primary key, persona text not null unique);
+insert into pg_temp.iso_personas_04 (ord, persona) values
+  (1, 'anon'), (2, 'M'), (3, 'MAB'), (4, 'M2'), (5, 'S'), (6, 'SM'), (7, 'CA'), (8, 'CB'), (9, 'PA'), (10, 'T'),
+  (11, 'MC'), (12, 'service_role');
+grant select on pg_temp.iso_personas_04 to public;
+
+create function pg_temp.as04(p_persona text) returns void language plpgsql as $$
+begin
+  if p_persona = 'owner' then
+    perform set_config('role', 'none', true);
+    perform set_config('request.jwt.claims', '', true);
+  elsif p_persona = 'service_role' then
+    perform set_config('role', 'none', true);
+    perform set_config('request.jwt.claims', '{"role":"service_role"}', true);
+    perform set_config('role', 'service_role', true);
+  else
+    perform pg_temp."as"(p_persona);
+  end if;
+end $$;
+
+create function pg_temp.run_matrix04(p_object text) returns setof text language plpgsql as $$
+declare r record;
+begin
+  for r in
+    select m.ord, m.object, m.op, m.persona, m.expected, s.sql
+      from pg_temp.iso_matrix m
+      join pg_temp.iso_sql s on s.object = m.object and s.op = m.op
+     where m.object = p_object
+     order by m.ord
+  loop
+    perform pg_temp.as04(r.persona);
+    if r.expected = '42501' then
+      return next pg_temp.check_denied(r.sql, format('%s %s %s → 42501', r.persona, r.object, r.op));
+    else
+      return next pg_temp.check_rows(r.sql, string_to_array(r.expected, ','),
+                                     format('%s %s %s = {%s}', r.persona, r.object, r.op, r.expected));
+    end if;
+    perform set_config('role', 'none', true);
+  end loop;
+end $$;
