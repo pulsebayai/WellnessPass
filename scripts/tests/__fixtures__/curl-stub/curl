@@ -6,15 +6,29 @@
 # Canned replies: if $CURL_STUB_RESPONSES is a directory, the body is $CURL_STUB_RESPONSES/<kind>.json (written to the
 # `-o` file, else stdout) and, when `-w` is given, "<status> <seconds>" is printed with the status from <kind>.status
 # (default 200) and the time from <kind>.time (default 0.010). Without it: empty body, "200 0.010".
+# 03 F1 (AC-30 T6 region pin, D-43 amended), opt-in, so the behaviour above is unchanged:
+# - `-D <file>` / `--dump-header <file>`: writes "HTTP/1.1 <status>" + the reply headers from
+#   $CURL_STUB_RESPONSES/<kind>.headers.<n> (n = 1-based count of this kind's calls, so one call can differ), else
+#   <kind>.headers, else none; then a blank line. CRLF line ends, as curl writes them.
+# - $CURL_STUB_REGION_LOG set: appends "<kind> x-region=<value|none>" (value of a request header `x-region:`; letters,
+#   digits and dashes only). No other header, key or token is ever logged.
 if [ -z "${CURL_STUB_LOG:-}" ]; then
   echo "curl-stub: CURL_STUB_LOG is not set" >&2
   exit 1
 fi
-out=''; want_w=0; kind=other
+out=''; want_w=0; kind=other; hdr_out=''; region=none
 while [ "$#" -gt 0 ]; do
   case "$1" in
     -o|--output) out="${2:-}"; shift ;;
     -w|--write-out) want_w=1; shift ;;
+    -D|--dump-header) hdr_out="${2:-}"; shift ;;
+    -H|--header)
+      case "${2:-}" in
+        [xX]-[rR][eE][gG][iI][oO][nN]:*)
+          region="$(printf '%s' "${2#*:}" | tr -d ' \t\r' | tr -cd 'A-Za-z0-9-')"
+          [ -n "$region" ] || region=empty ;;
+      esac
+      shift ;;
     http://*|https://*)
       case "$1" in
         */functions/v1/pin-login*) kind=pin-login ;;
@@ -25,12 +39,24 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 printf 'curl call %s\n' "$kind" >> "$CURL_STUB_LOG"
+[ -n "${CURL_STUB_REGION_LOG:-}" ] && printf '%s x-region=%s\n' "$kind" "$region" >> "$CURL_STUB_REGION_LOG"
 dir="${CURL_STUB_RESPONSES:-}"
 body=''; status=200; secs=0.010
 if [ -n "$dir" ] && [ -d "$dir" ]; then
   [ -f "$dir/$kind.json" ] && body="$(cat "$dir/$kind.json")"
   [ -f "$dir/$kind.status" ] && status="$(cat "$dir/$kind.status")"
   [ -f "$dir/$kind.time" ] && secs="$(cat "$dir/$kind.time")"
+fi
+if [ -n "$hdr_out" ]; then
+  nth="$(grep -cx "curl call $kind" "$CURL_STUB_LOG")"
+  hfile=''
+  if [ -n "$dir" ] && [ -f "$dir/$kind.headers.$nth" ]; then hfile="$dir/$kind.headers.$nth"
+  elif [ -n "$dir" ] && [ -f "$dir/$kind.headers" ]; then hfile="$dir/$kind.headers"; fi
+  {
+    printf 'HTTP/1.1 %s\r\n' "$status"
+    [ -n "$hfile" ] && while IFS= read -r line || [ -n "$line" ]; do printf '%s\r\n' "$line"; done < "$hfile"
+    printf '\r\n'
+  } > "$hdr_out"
 fi
 if [ -n "$out" ]; then printf '%s' "$body" > "$out"; else printf '%s' "$body"; fi
 [ "$want_w" = 1 ] && printf '%s %s' "$status" "$secs"

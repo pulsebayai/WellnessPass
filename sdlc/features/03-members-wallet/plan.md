@@ -331,6 +331,72 @@ Runs: PR A CI **47407465319** (4ed48a5; PR merge commit bd7121a) · PR A `mobile
 - [ ] **Tester:** spec Test strategy §3 lists only #1–#12; add #13–#15 (list under Proof of done).
 - [ ] **Owner:** set a `DEV_DB_URL` that `assert-dev-db-url.sh` accepts. The current value is refused (fails closed); the owner is resetting the dev DB password. Needed for the AC-30 live run before R1, not for the A merge.
 
+## Fix after A merge: AC-30 timing (owner 5 Dec: "small fix PR now", "approve amendment")
+Branch `fix/03-ac30-timing` from main 4a55449; 03 holds the schema and architecture locks. Red evidence = dev regression 47495417676 (T2 db p95 60.0 ms > 50; T6 p95 2,083 ms > 1,500), both for the reasons below, not setup. Each step single (migration and CI-gate script: never batched, D-44).
+- [x] F0. Architect: D-43 amended (architecture.md row + release policy 2(b)); spec AC-30 T6 wording; this section.
+- [ ] F1. Tester: `scripts/tests/volume-timing.test.sh` `grant_time` adds `-H 'x-region: ap-south-1'` to the T6 curl and fails T6 unless every reply's `x-sb-edge-region` is `ap-south-1` (no new secret, nothing new printed); `supabase/tests/migrations/03_down.test.sh` `VERSIONS_03=(20261205000001 20261204000002 20261204000001)`.
+- [ ] F2. Builder: M3 `supabase/migrations/20261205000001_member_roster_page_bound.sql` + `supabase/migrations/down/20261205000001_member_roster_page_bound.down.sql`, SQL verbatim as below (F2 SQL). `create or replace view public.member_roster` with `security_invoker = true`; `has_live_opening_balance` = `coalesce((select true from public.credit_ledger o where o.membership_id = m.id and o.entry_type = 'opening_balance' and not exists (select 1 from public.credit_ledger v where v.voids_entry_id = o.id) limit 1), false)`; every other column unchanged in name, type and order; `revoke all … from anon, authenticated, service_role; grant select … to authenticated, service_role`. Down = the M1 view verbatim (M1 l.411–419) + the same revoke/grant. No table, index, policy, function or sequence change. Nothing else.
+- [ ] F3. PR "fix: 03 AC-30 timing (T2 view, T6 region pin)": full suite green on the last commit (db job: 0020 AC-24 semantics, 0022 grants, 03_down); verifier (migration checklist: SQL matches F2 exactly, no test weakened).
+- [ ] F4. Owner merge → `deploy.yml` applies M3 to dev.
+- [ ] F5. Dev regression dispatch (`--full`): T1–T6 PASS recorded here (run id, p95 per T). Then A19(h) AC-30 can close.
+
+F2 SQL — `supabase/migrations/20261205000001_member_roster_page_bound.sql`:
+```sql
+-- M3 (03, schema lock held by 03): member_roster.has_live_opening_balance as a scalar LIMIT 1 probe, not EXISTS.
+-- AC-30 T2 (dev regression 47495417676: db p95 60.0 ms > 50): for the default page the planner turned the
+-- correlated EXISTS into a hashed subplan that seq-scans every credit_ledger row the caller can read (RLS per row)
+-- and anti-joins all voids, once per query whatever the LIMIT. A scalar subquery is never hashed: it runs per
+-- returned row (index probe). Same columns, names, types, order and semantics (live = an opening_balance entry
+-- with no void). No table, index, policy, function or sequence change; grants restated (D-14).
+create or replace view public.member_roster with (security_invoker = true) as
+select m.id, m.center_id, m.user_id, m.display_name, m.phone_e164, m.status, m.status_changed_at, m.created_at,
+       m.consent_confirmed_at, m.consent_confirmed_by, m.consent_actor_role, m.consent_notice_version,
+       (select coalesce(sum(e.quantity), 0) from public.credit_ledger e where e.membership_id = m.id)::int as balance,
+       coalesce((select true from public.credit_ledger o
+                  where o.membership_id = m.id and o.entry_type = 'opening_balance'
+                    and not exists (select 1 from public.credit_ledger v where v.voids_entry_id = o.id)
+                  limit 1), false) as has_live_opening_balance
+  from public.center_memberships m;
+
+revoke all on public.member_roster from anon, authenticated, service_role;
+grant select on public.member_roster to authenticated, service_role;
+```
+`supabase/migrations/down/20261205000001_member_roster_page_bound.down.sql`:
+```sql
+-- Rollback for M3 20261205000001_member_roster_page_bound (dev/staging only; never prod). Run before
+-- 20261204000002.down. Restores the M1 member_roster verbatim (20261204000001_memberships_ledger.sql l.411–419).
+create or replace view public.member_roster with (security_invoker = true) as
+select m.id, m.center_id, m.user_id, m.display_name, m.phone_e164, m.status, m.status_changed_at, m.created_at,
+       m.consent_confirmed_at, m.consent_confirmed_by, m.consent_actor_role, m.consent_notice_version,
+       (select coalesce(sum(e.quantity), 0) from public.credit_ledger e where e.membership_id = m.id)::int as balance,
+       exists (select 1 from public.credit_ledger o
+                where o.membership_id = m.id and o.entry_type = 'opening_balance'
+                  and not exists (select 1 from public.credit_ledger v where v.voids_entry_id = o.id))
+         as has_live_opening_balance
+  from public.center_memberships m;
+
+revoke all on public.member_roster from anon, authenticated, service_role;
+grant select on public.member_roster to authenticated, service_role;
+```
+
+Architect analysis (short): **T2** — for the default page (≈1,400 estimated rows) the planner turns the correlated `EXISTS` of `has_live_opening_balance` into a hashed subplan: seq scan of every readable `credit_ledger` row (RLS per row) + anti-join of all voids, once per query whatever the LIMIT; grows with total ledger (04 debits, platform admins). Not cold cache, not the sort index (`center_memberships_center_name` is used), not the helpers. Local repro (PG 16, same seed 2,200/2,000/50,003): p95 11–17 ms → 2.3–3.5 ms with the scalar `LIMIT 1` probe (51 per-row probes, 3,984 → 1,626 buffers); T3–T5 ~2–3 ms either way; semantics identical on all rows incl. a voided opening balance. Partial index alone only 7.3 ms; rejected, as are a stored flag (D-35) and relaxing the gate. Expected hosted T2 ≈ 5–8 ms [Uncertain]. **T6** — `console-admin` runs in the region nearest the caller (`x-sb-edge-region: us-east-2` from a US client; `ap-south-1` with `x-region`), then makes 3 sequential calls to Mumbai (getUser, `hit_rate_limit`, `admin_record_grant`); SQL ≈ 10 ms locally, so ≥ 90 % of 2,083 ms is network. Pinned no-op p95 857 ms → expected pinned T6 p95 ≈ 0.9–1.1 s [Uncertain]. Code changes (merge the rate limit into SQL, local JWT verify) rejected: no gain in production, or weaker A-35/D-34. Console fetch pinning (`supabase-server.ts`) out of scope (owner 5 Dec). Scratch repro scripts: `/tmp/arch-t2/` (not in git).
+
+#### tester · F1 · 2026-12-05
+- Read: CLAUDE.md (D-44), architecture.md (D-43 amended row, release policy 2(b)), this section; `scripts/tests/volume-timing.test.sh`, `seed-volume-guard.test.ts` (A17 mode cases), `__fixtures__/curl-stub/curl`, `supabase/tests/migrations/03_down.test.sh`.
+- Produced: `volume-timing.test.sh` T6 sends `-H 'x-region: ap-south-1'` and `-D` the reply headers; T6 fails (`T6 console-admin ledger.grant: FAIL (call <n>: region <r>, want ap-south-1; …)`, exit 1) unless every reply's `x-sb-edge-region` is ap-south-1 (missing → `none` → fail); T1–T5 and sign-ins unchanged; nothing new printed but the region name. `--self-test` +14 cases (`edge_region` parsing: CRLF, case, missing/empty header, missing file; `region_ok`: only `ap-south-1`). curl stub: opt-in `-D` reply headers (`<kind>.headers`, `<kind>.headers.<n>` for the n-th call) and `CURL_STUB_REGION_LOG` (`<kind> x-region=<value|none>`, no other header); old behaviour unchanged. `seed-volume-guard.test.ts`: default console-admin replies pinned (so A17 control stays a pass), +3 cases: header sent on all 20 T6 calls and on no other call; pinned replies pass (2 header shapes); 6 off-region cases → exit 1 with one T6 region FAIL line, T1–T5 PASS (all us-east-2, ap-south-2, no header, no headers, only call 7, only call 20). `03_down.test.sh` `VERSIONS_03=(20261205000001 20261204000002 20261204000001)`.
+- Mutation proof (scratch copies in /tmp): pin removed → "every T6 call sends x-region" red (`console-admin call 1 did not send x-region: ap-south-1`); region check removed → off-region case red (`every reply us-east-2: want exit 1, got 0`); check on call 1 only → red (`only call 7 of 20 from us-west-1: want exit 1, got 0`).
+- State: local `pnpm lint`, `pnpm typecheck`, `bash scripts/tests/run.sh` green (node 30/30, self-test all pass). Mode cases are expected green at this commit (tester-owned script). Expected CI red, db job only: `03_down.test.sh` → `not ok 6 - apply down for 20261205000001` / `FAIL: no …/supabase/migrations/down/20261205000001_*.down.sql` (the M3 down file is absent; steps 1–5 pass first, the cleanup trap resets the stack). Not pushed: CI run id to be recorded by whoever pushes.
+- Assumptions: [Certain] the loop's `ls … || true` + `[ -n "$f" ]` makes a missing down file a clean named FAIL, not a `set -e` abort (simulated locally). [Likely] hosted replies carry `x-sb-edge-region` on every console-admin call (architect saw it on pinned and unpinned calls); if not, T6 fails with `region none`, which is the intended fail-closed behaviour. [Uncertain] none.
+- Next: push → confirm the db-job red reason above → builder F2.
+
+#### builder · F2 · 2026-12-05
+- Read: CLAUDE.md, architecture.md (grants rule, D-14, D-35, D-43 amended), this section (F2 SQL, F1 handoff, architect analysis), M1 l.411–443, down headers of M1/M2/pin_race. Red record: CI 47501003090 on 6703e47, db job, `03_down.test.sh` `not ok 6 - apply down for 20261205000001` / `FAIL: no …/down/20261205000001_*.down.sql`; pgTAP, unit, lint, typecheck, build, functions green.
+- Produced: `supabase/migrations/20261205000001_member_roster_page_bound.sql`, `supabase/migrations/down/20261205000001_member_roster_page_bound.down.sql`, both byte-identical to the F2 SQL blocks above (diffed); the down view body matches M1 l.411–419 except `create` → `create or replace`. No other file but this entry.
+- Local (scratch PG 16, `/tmp/b-f2`, architect shim): all 13 migrations apply; pgTAP 0016–0022 all ok (100/46/25/551/478/66/94, 0 not ok). `member_roster` columns (14, names/types/order), `reloptions {security_invoker=true}` and ACL (`authenticated=r`, `service_role=r`, no anon) identical after up, after down and after re-up; 0020 + 0022 re-run green after re-up. T2 on a copy of the architect's volume seed (2,200 memberships, 50,050 ledger rows), EXPLAIN ANALYZE as `authenticated` with real session claims, 30 runs after 3 warm-ups: M1 view p95 13.67 / 12.84 ms → M3 p95 3.16 / 3.34 ms (median 2.4–2.6); M3 plan has no `Seq Scan on credit_ledger` (index probes `credit_ledger_membership_time` / `credit_ledger_void_once`, 51 loops), M1 plan seq-scans `credit_ledger o` (2,162 rows). `has_live_opening_balance` = M1 EXISTS on all 2,200 rows (0 mismatches; 2,161 live, 1 voided opening balance). `pnpm lint` 0, `pnpm typecheck` 0, `bash scripts/tests/run.sh` 30/30.
+- State: committed, not pushed. F2 box left for the verifier after a full green run.
+- Assumptions: [Certain] semantics and shape unchanged (checked above). [Likely] `03_down.test.sh` turns green: the down file exists, applies on the M3 state and restores M1. [Uncertain] hosted T2 p95 (architect estimate 5–8 ms) until F5.
+- Next: push → full green CI on the last commit (db job: 03_down, 0020, 0022) → verifier F2 (migration checklist).
+
 ## Session log
 
 ### 2026-12-03
