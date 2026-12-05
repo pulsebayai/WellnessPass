@@ -670,3 +670,157 @@ describe('routing + Member view (03 B5) — access ended with a membership', () 
     expect(screen.queryByText(ENDED)).toBeNull();
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// 03 B5 fix 1 (verifier FAIL, 5 Dec). Additions only; every case above is unchanged.
+// Finding 1 — spec §9a l.476: the wallet re-reads its first history page on foreground (not only the balance), so the
+// history and the hero come from the same moment.
+// Finding 2 — spec §9a l.477 "Error while online": a failed `my_memberships` read while online shows the wallet's
+// card layout with "! We couldn't load your credits." + "Try again" and no numbers from an earlier read (§12
+// `wallet.error`). On a first load this is the wallet's card, not the 02 "We couldn't load your account." screen.
+// Staff (orchestrator default after the verifier's [Likely]; the owner may overrule): a failed memberships read never
+// blocks staff mode; Staff home shows without the Member view card, and the card appears once a read succeeds.
+// ---------------------------------------------------------------------------------------------
+const CREDITS_ERROR = "We couldn't load your credits.";
+const ACCOUNT_ERROR = "We couldn't load your account.";
+const grantRow = (quantity: number): Row => ({
+  id: 'eeeeeeee-0000-4000-8000-000000000002',
+  membership_id: 'aaaaaaaa-0000-4000-8000-0000000000a1',
+  center_id: B5_CENTER_A,
+  entry_type: 'grant',
+  quantity,
+  order_ref: 'E2E-ORDER-B5-0001',
+  voids_entry_id: null,
+  voided_by_entry_id: null,
+  voided_at: null,
+  created_at: '2026-12-04T05:00:00.000Z',
+});
+const OPENING_LABEL = 'Carried over from your old card, 3 December 2026, 10 credits added';
+const GRANT_LABEL = 'Plan added, order E2E-ORDER-B5-0001, 4 December 2026, 2 credits added';
+const MEMBERSHIPS_DOWN = { error: { message: 'Network request failed' } };
+
+describe('routing + Member view (03 B5 fix 1) — foreground history, memberships read error', () => {
+  beforeEach(() => {
+    eqCalls = [];
+    authCallback = null;
+    appStateHandlers = [];
+    mockDb.session = SESSION;
+    useOnline.mockReturnValue(true);
+    supabase.from.mockImplementation(richFrom);
+    auth.onAuthStateChange!.mockImplementation((cb: (event: string, session: unknown) => void) => {
+      authCallback = cb;
+      return { data: { subscription: { unsubscribe: jest.fn() } } };
+    });
+    auth.signOut!.mockImplementation(async () => {
+      mockDb.session = null;
+      authCallback?.('SIGNED_OUT', null);
+      return { error: null };
+    });
+    jest.spyOn(AppState, 'addEventListener').mockImplementation((type: string, handler: (s: AppStateStatus) => void) => {
+      if (type === 'change') appStateHandlers.push(handler);
+      return {
+        remove: () => {
+          appStateHandlers = appStateHandlers.filter((h) => h !== handler);
+        },
+      } as ReturnType<typeof AppState.addEventListener>;
+    });
+    jest.spyOn(secureStorage, 'setItem').mockResolvedValue(undefined);
+    jest.spyOn(secureStorage, 'getItem').mockResolvedValue(null);
+    mockDb.tables = {
+      profiles: { rows: [{ id: USER_ID, display_name: 'E2E Member' }] },
+      my_role_assignments: { rows: [] },
+      my_memberships: { rows: [membershipRow(10)] },
+      ledger_history: { rows: [openingRow(10)] },
+    };
+  });
+
+  afterEach(() => {
+    supabase.from.mockImplementation(originalFrom);
+    auth.onAuthStateChange!.mockImplementation(originalOnAuth);
+    auth.signOut!.mockImplementation(originalSignOut);
+    useOnline.mockReturnValue(true);
+    jest.restoreAllMocks();
+  });
+
+  it('foreground re-reads the first history page: a new entry shows with the new balance (§9a l.476)', async () => {
+    await render(<Index />);
+    expect(await screen.findByLabelText('10 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(screen.getByLabelText(OPENING_LABEL)).toBeOnTheScreen();
+    expect(screen.queryByLabelText(GRANT_LABEL)).toBeNull();
+    const historyBefore = callsTo('ledger_history');
+
+    // The center records a plan (+2) while the app is in the background: new balance and new history row.
+    mockDb.tables.my_memberships = { rows: [membershipRow(12)] };
+    mockDb.tables.ledger_history = { rows: [grantRow(2), openingRow(10)] };
+    await foreground();
+    expect(await screen.findByLabelText('12 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(await screen.findByLabelText(GRANT_LABEL)).toBeOnTheScreen();
+    expect(screen.getByLabelText(OPENING_LABEL)).toBeOnTheScreen();
+    expect(callsTo('ledger_history')).toBeGreaterThan(historyBefore);
+    expect(screen.queryByLabelText('10 shakes left at E2E Center')).toBeNull();
+  });
+
+  it('wallet loaded, foreground memberships read fails while online → credits error card, no earlier numbers; Try again recovers (§9a l.477)', async () => {
+    await render(<Index />);
+    expect(await screen.findByLabelText('10 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(screen.getByLabelText(OPENING_LABEL)).toBeOnTheScreen();
+
+    mockDb.tables.my_memberships = MEMBERSHIPS_DOWN;
+    await foreground();
+    expect(await screen.findByText(CREDITS_ERROR)).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeOnTheScreen();
+    // No numbers from the earlier read: no hero, no balance digits, no history row.
+    expect(screen.queryAllByLabelText(/shakes? left at /)).toHaveLength(0);
+    expect(screen.queryByText('10')).toBeNull();
+    expect(screen.queryByText('+10')).toBeNull();
+    expect(screen.queryByLabelText(OPENING_LABEL)).toBeNull();
+    expect(screen.queryByText('No connection')).toBeNull();
+    expect(screen.queryByText(ACCOUNT_ERROR)).toBeNull();
+
+    mockDb.tables.my_memberships = { rows: [membershipRow(10)] };
+    const before = callsTo('my_memberships');
+    await fireEvent.press(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(callsTo('my_memberships')).toBeGreaterThan(before));
+    expect(await screen.findByLabelText('10 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(await screen.findByLabelText(OPENING_LABEL)).toBeOnTheScreen();
+    expect(screen.queryByText(CREDITS_ERROR)).toBeNull();
+  });
+
+  it('first load: member whose memberships read fails (profile + roles fine) → credits error card, not the account error; Sign out reachable; Try again recovers', async () => {
+    mockDb.tables.my_memberships = MEMBERSHIPS_DOWN;
+    await render(<Index />);
+    expect(await screen.findByText(CREDITS_ERROR)).toBeOnTheScreen();
+    expect(screen.queryByText(ACCOUNT_ERROR)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeOnTheScreen();
+    // An error is not an empty wallet.
+    expect(screen.queryByText('No center yet')).toBeNull();
+    expect(screen.queryAllByLabelText(/shakes? left at /)).toHaveLength(0);
+
+    mockDb.tables.my_memberships = { rows: [membershipRow(10)] };
+    await fireEvent.press(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByLabelText('10 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(screen.queryByText(CREDITS_ERROR)).toBeNull();
+  });
+
+  it('first load: staff whose memberships read fails → Staff home without the Member view card, no error screen; the card appears after a good read', async () => {
+    mockDb.tables.profiles = { rows: [{ id: USER_ID, display_name: 'E2E Staff' }] };
+    mockDb.tables.my_role_assignments = { rows: [B5_STAFF_AT_A] };
+    mockDb.tables.my_memberships = MEMBERSHIPS_DOWN;
+    mockDb.tables.ledger_history = { rows: [openingRow(3)] };
+    await render(<Index />);
+    expect(await screen.findByText('Your centers')).toBeOnTheScreen();
+    expect(screen.getByText('Hello, E2E Staff')).toBeOnTheScreen();
+    expect(screen.getByLabelText('E2E Center, Staff, Active')).toBeOnTheScreen();
+    expect(screen.queryByRole('button', { name: MEMBER_VIEW_CARD })).toBeNull();
+    expect(screen.queryByText(ACCOUNT_ERROR)).toBeNull();
+    expect(screen.queryByText(CREDITS_ERROR)).toBeNull();
+    expect(callsTo('my_memberships')).toBeGreaterThan(0);
+
+    mockDb.tables.my_memberships = { rows: [membershipRow(3)] };
+    await foreground();
+    expect(await screen.findByRole('button', { name: MEMBER_VIEW_CARD })).toBeOnTheScreen();
+    expect(screen.getByText('Your centers')).toBeOnTheScreen();
+  });
+});
