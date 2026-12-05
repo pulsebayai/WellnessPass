@@ -86,6 +86,7 @@ export default function Index() {
 
   // A different (or no) user: forget the previous account and the run-scoped notice state.
   useEffect(() => {
+    loadSeq.current++; // a read still in flight for the previous user must not set its account
     setAccount(null);
     setLoadError(false);
     setEndedNotice(false);
@@ -110,10 +111,12 @@ export default function Index() {
     ]);
     if (seq !== loadSeq.current) return; // a newer read is in flight
     if (p.error || r.error) {
-      // Keep the last loaded account (offline: last known centers); only a first load shows the error screen.
-      // Memberships are the exception (§9a l.477): a failed read drops them into the error state, so no balance or
-      // history from an earlier read stays on screen.
-      if (!m) setAccount((prev) => (prev ? { ...prev, memberships: null } : prev));
+      // Keep the last loaded name, mode and centers (offline: last known centers); only a first load shows the error
+      // screen. Memberships follow their own read (§9a l.477): a failed read drops them into the error state, a
+      // successful one replaces them and bumps `loaded`, so the hero and the history always come from the same read.
+      // The counter is taken outside the updater (StrictMode may run it twice).
+      const loaded = m ? ++loadedCount.current : null;
+      setAccount((prev) => (prev ? { ...prev, memberships: m, loaded: loaded ?? prev.loaded } : prev));
       setLoadError(true);
       return;
     }
