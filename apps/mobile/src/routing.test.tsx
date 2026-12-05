@@ -414,3 +414,177 @@ describe('session no longer works: token refresh fails (02 step 30 follow-up, UX
     expect(screen.queryByText(ACCESS_CHANGED)).toBeNull();
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// 03 B5 — routing + Member view (AC-28, UX-AC-27, UX-AC-29; UX §9a, §9c, §9d). Additions only; every case above is
+// unchanged (approved change #4: the table-keyed fakes already return [] for `my_memberships`, which no case above
+// seeds). `index.tsx` reads `my_memberships` (through `lib/wallet.loadMemberships`, i.e. this fake) alongside the
+// profile and the role assignments, with the same loadSeq / AppState / reconnect re-reads; member mode → wallet;
+// staff mode stays the default on every launch, with a "Member view" card only when ≥ 1 membership is readable.
+// The member-view flag lives in memory: nothing about it is written to the device.
+// ---------------------------------------------------------------------------------------------
+import { secureStorage } from './lib/secureStorage';
+
+const B5_CENTER_A = 'aaaaaaaa-0000-4000-8000-00000000000a';
+const membershipRow = (balance: number): Row => ({
+  membership_id: 'aaaaaaaa-0000-4000-8000-0000000000a1',
+  center_id: B5_CENTER_A,
+  center_name: 'E2E Center',
+  center_location: null,
+  status: 'active',
+  balance,
+});
+const openingRow = (quantity: number): Row => ({
+  id: 'eeeeeeee-0000-4000-8000-000000000001',
+  membership_id: 'aaaaaaaa-0000-4000-8000-0000000000a1',
+  center_id: B5_CENTER_A,
+  entry_type: 'opening_balance',
+  quantity,
+  order_ref: null,
+  voids_entry_id: null,
+  voided_by_entry_id: null,
+  voided_at: null,
+  created_at: '2026-12-03T04:45:00.000Z',
+});
+const B5_STAFF_AT_A = assignment('staff', B5_CENTER_A, 'E2E Center', 'e2e-center');
+const MEMBER_VIEW_CARD = 'Member view, see your credits as a member';
+
+describe('routing + Member view (03 B5)', () => {
+  beforeEach(() => {
+    eqCalls = [];
+    authCallback = null;
+    appStateHandlers = [];
+    mockDb.session = SESSION;
+    useOnline.mockReturnValue(true);
+    supabase.from.mockImplementation(richFrom);
+    auth.onAuthStateChange!.mockImplementation((cb: (event: string, session: unknown) => void) => {
+      authCallback = cb;
+      return { data: { subscription: { unsubscribe: jest.fn() } } };
+    });
+    auth.signOut!.mockImplementation(async () => {
+      mockDb.session = null;
+      authCallback?.('SIGNED_OUT', null);
+      return { error: null };
+    });
+    jest.spyOn(AppState, 'addEventListener').mockImplementation((type: string, handler: (s: AppStateStatus) => void) => {
+      if (type === 'change') appStateHandlers.push(handler);
+      return {
+        remove: () => {
+          appStateHandlers = appStateHandlers.filter((h) => h !== handler);
+        },
+      } as ReturnType<typeof AppState.addEventListener>;
+    });
+    jest.spyOn(secureStorage, 'setItem').mockResolvedValue(undefined);
+    jest.spyOn(secureStorage, 'getItem').mockResolvedValue(null);
+    mockDb.tables = {
+      profiles: { rows: [{ id: USER_ID, display_name: 'E2E Member' }] },
+      my_role_assignments: { rows: [] },
+      my_memberships: { rows: [membershipRow(10)] },
+      ledger_history: { rows: [openingRow(10)] },
+    };
+  });
+
+  afterEach(() => {
+    supabase.from.mockImplementation(originalFrom);
+    auth.onAuthStateChange!.mockImplementation(originalOnAuth);
+    auth.signOut!.mockImplementation(originalSignOut);
+    useOnline.mockReturnValue(true);
+    jest.restoreAllMocks();
+  });
+
+  it('member with memberships → wallet', async () => {
+    await render(<Index />);
+    expect(await screen.findByLabelText('10 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(screen.getByText('Hello, E2E Member')).toBeOnTheScreen();
+    expect(screen.getByText('History at E2E Center')).toBeOnTheScreen();
+    expect(screen.getByLabelText('Carried over from your old card, 3 December 2026, 10 credits added')).toBeOnTheScreen();
+    expect(eqCalls).toContainEqual(['ledger_history', 'center_id', B5_CENTER_A]);
+    expect(screen.queryByText('No center yet')).toBeNull();
+    expect(screen.queryByText('Your centers')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Staff view' })).toBeNull();
+  });
+
+  it('member with 0 → "No center yet"', async () => {
+    mockDb.tables.my_memberships = { rows: [] };
+    await render(<Index />);
+    expect(await screen.findByText('No center yet')).toBeOnTheScreen();
+    expect(screen.getByText('Hello, E2E Member')).toBeOnTheScreen();
+    // The 0 comes from a real read of my_memberships, not from never asking.
+    expect(callsTo('my_memberships')).toBeGreaterThan(0);
+    expect(screen.queryAllByLabelText(/shakes? left at /)).toHaveLength(0);
+    expect(callsTo('ledger_history')).toBe(0);
+  });
+
+  it('staff with ≥ 1 membership → Staff home + Member view card; tap → wallet with pill + Staff view', async () => {
+    mockDb.tables.profiles = { rows: [{ id: USER_ID, display_name: 'E2E Staff' }] };
+    mockDb.tables.my_role_assignments = { rows: [B5_STAFF_AT_A] };
+    mockDb.tables.my_memberships = { rows: [membershipRow(3)] };
+    mockDb.tables.ledger_history = { rows: [openingRow(3)] };
+    await render(<Index />);
+    expect(await screen.findByText('Your centers')).toBeOnTheScreen();
+    expect(screen.getByLabelText('E2E Center, Staff, Active')).toBeOnTheScreen();
+    const card = await screen.findByRole('button', { name: MEMBER_VIEW_CARD });
+    expect(screen.queryAllByLabelText(/shakes? left at /)).toHaveLength(0);
+
+    await fireEvent.press(card);
+    expect(await screen.findByLabelText('3 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(screen.getByText('Member view')).toBeOnTheScreen(); // header pill
+    expect(screen.getByText('E2E Center')).toBeOnTheScreen();
+    expect(screen.queryByText('Your centers')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Change center/ })).toBeNull();
+
+    await fireEvent.press(screen.getByRole('button', { name: 'Staff view' }));
+    expect(await screen.findByText('Your centers')).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: MEMBER_VIEW_CARD })).toBeOnTheScreen();
+    expect(screen.queryByRole('button', { name: 'Staff view' })).toBeNull();
+  });
+
+  it('staff mode default on each launch', async () => {
+    mockDb.tables.profiles = { rows: [{ id: USER_ID, display_name: 'E2E Staff' }] };
+    mockDb.tables.my_role_assignments = { rows: [B5_STAFF_AT_A] };
+    mockDb.tables.my_memberships = { rows: [membershipRow(3)] };
+    mockDb.tables.ledger_history = { rows: [openingRow(3)] };
+
+    // Launch 1: Staff home first; switch to member view.
+    const first = await render(<Index />);
+    await fireEvent.press(await screen.findByRole('button', { name: MEMBER_VIEW_CARD }));
+    expect(await screen.findByLabelText('3 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'Staff view' })).toBeOnTheScreen();
+    await first.unmount();
+
+    // Launch 2 (app restart, same session): Staff home again, not the wallet.
+    await render(<Index />);
+    expect(await screen.findByText('Your centers')).toBeOnTheScreen();
+    expect(await screen.findByRole('button', { name: MEMBER_VIEW_CARD })).toBeOnTheScreen();
+    expect(screen.queryByRole('button', { name: 'Staff view' })).toBeNull();
+    expect(screen.queryAllByLabelText(/shakes? left at /)).toHaveLength(0);
+    // Member view is not remembered across launches: nothing was written to the device for it.
+    expect(secureStorage.setItem).not.toHaveBeenCalled();
+  });
+
+  it('staff with 0 memberships → no card', async () => {
+    mockDb.tables.profiles = { rows: [{ id: USER_ID, display_name: 'E2E Staff' }] };
+    mockDb.tables.my_role_assignments = { rows: [B5_STAFF_AT_A] };
+    mockDb.tables.my_memberships = { rows: [] };
+    await render(<Index />);
+    expect(await screen.findByText('Your centers')).toBeOnTheScreen();
+    // Non-vacuous: the memberships were read and came back empty.
+    await waitFor(() => expect(callsTo('my_memberships')).toBeGreaterThan(0));
+    expect(screen.queryByRole('button', { name: MEMBER_VIEW_CARD })).toBeNull();
+    expect(screen.queryByText('Member view')).toBeNull();
+  });
+
+  it('AppState active re-reads my_memberships', async () => {
+    await render(<Index />);
+    expect(await screen.findByLabelText('10 shakes left at E2E Center')).toBeOnTheScreen();
+    const before = callsTo('my_memberships');
+    expect(before).toBeGreaterThan(0);
+
+    // The center records a change while the app is in the background; foreground picks it up without a tap.
+    mockDb.tables.my_memberships = { rows: [membershipRow(12)] };
+    await foreground();
+    await waitFor(() => expect(callsTo('my_memberships')).toBeGreaterThan(before));
+    expect(await screen.findByLabelText('12 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(screen.queryByLabelText('10 shakes left at E2E Center')).toBeNull();
+  });
+});
