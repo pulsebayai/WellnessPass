@@ -72,7 +72,7 @@ $$, 'no sequence belongs to menu_items, visits or orders');
 select is(
   array(select n.nspname || '.' || c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace
          where c.relkind = 'S' and n.nspname in ('public', 'private')
-         order by 1 collate "C"),
+         order by (n.nspname || '.' || c.relname) collate "C"),
   array['public.audit_events_id_seq'],
   'guard: the only sequence in public/private is still the 02 audit_events_id_seq (04 adds none)');
 
