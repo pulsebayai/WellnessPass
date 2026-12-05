@@ -79,7 +79,7 @@ select is_empty(
                            where e.membership_id = s.membership_id) $$,
   'balance = SUM: my_memberships.balance equals SUM(credit_ledger.quantity) for every row read');
 select is(
-  array(select pg_temp.lbl(s.membership_id) || '=' || s.balance from pg_temp.seen s order by 1 collate "C"),
+  array(select pg_temp.lbl(s.membership_id) || '=' || s.balance from pg_temp.seen s order by pg_temp.lbl(s.membership_id) collate "C"),
   array['m:M2@A=3', 'm:M@A=15', 'm:MAB@A=0', 'm:MAB@B=5', 'm:SM@A=2'],
   'balance = SUM: values per membership (paused M2 keeps 3)');
 
