@@ -1,5 +1,9 @@
+import { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import type { MyMembership } from '../lib/supabase';
 import { colors, radius } from '../lib/theme';
+import { memberViewAvailable } from '../lib/useMemberCenter';
+import { MemberWallet } from './MemberWallet';
 import { OfflineBanner } from './OfflineBanner';
 import { StaffHome, type HomeCenter } from './StaffHome';
 
@@ -16,10 +20,54 @@ type Props = {
   /** One-time info on Member home after staff access ended in this run (UX §6). */
   notice?: string | null;
   onDismissNotice?: () => void;
+  /** Signed-in user (key of the stored center choice); the wallet needs it. */
+  userId?: string;
+  /** `my_memberships` rows read with the profile and roles (03 B5). Default: none. */
+  memberships?: readonly MyMembership[];
+  /** Re-read profile, roles and memberships (wallet Try again, pull-to-refresh). */
+  onRefresh?: () => void | Promise<void>;
 };
 
-export function HomeScreen({ displayName, mode, centers, onSignOut, onTestError, online = true, notice, onDismissNotice }: Props) {
+const NO_MEMBERSHIPS: readonly MyMembership[] = [];
+const noRefresh = () => {};
+
+export function HomeScreen({
+  displayName,
+  mode,
+  centers,
+  onSignOut,
+  onTestError,
+  online = true,
+  notice,
+  onDismissNotice,
+  userId,
+  memberships = NO_MEMBERSHIPS,
+  onRefresh = noRefresh,
+}: Props) {
   const staff = mode === 'staff';
+  const hasWallet = !!userId && memberViewAvailable(memberships.length);
+  // Staff "Member view" (UX §9c): in memory only, so every launch starts on Staff home; never written to the device.
+  const [memberView, setMemberView] = useState(false);
+  useEffect(() => {
+    if (!staff || !hasWallet) setMemberView(false);
+  }, [staff, hasWallet]);
+
+  if (hasWallet && (!staff || memberView)) {
+    return (
+      <MemberWallet
+        userId={userId}
+        displayName={displayName}
+        memberships={memberships}
+        online={online}
+        onRefresh={onRefresh}
+        onSignOut={onSignOut}
+        onStaffView={staff ? () => setMemberView(false) : undefined}
+        notice={staff ? null : notice}
+        onDismissNotice={onDismissNotice}
+        onTestError={onTestError}
+      />
+    );
+  }
   return (
     <ScrollView style={s.screen} contentContainerStyle={s.content}>
       {!online && <OfflineBanner />}
@@ -32,7 +80,7 @@ export function HomeScreen({ displayName, mode, centers, onSignOut, onTestError,
       {staff && <Text style={s.eyebrow}>Staff</Text>}
       <Text style={s.greeting} accessibilityRole="header">Hello, {displayName}</Text>
       {staff ? (
-        <StaffHome centers={centers} offline={!online} />
+        <StaffHome centers={centers} offline={!online} onMemberView={hasWallet ? () => setMemberView(true) : undefined} />
       ) : (
         <>
           {notice ? (

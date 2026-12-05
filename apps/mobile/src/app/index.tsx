@@ -6,9 +6,10 @@ import { HomeScreen, type HomeCenter } from '../components/HomeScreen';
 import { LoadingScreen } from '../components/LoadingScreen';
 import { SignInScreen } from '../components/SignInScreen';
 import { changePinAndSignIn, signInWithPin, signOutLocal } from '../lib/auth';
-import { supabase, type Profile } from '../lib/supabase';
+import { supabase, type MyMembership, type Profile } from '../lib/supabase';
 import { Sentry } from '../lib/sentry';
 import { useOnline } from '../lib/useOnline';
+import { loadMemberships } from '../lib/wallet';
 
 const DEBUG_ENV = ['dev', 'staging'].includes(process.env.EXPO_PUBLIC_WP_ENV ?? '');
 const sendTestError = () => Sentry.captureException(new Error('Wellness Pass Sentry test error (mobile)'));
@@ -17,16 +18,16 @@ const ASSIGNMENT_COLUMNS = 'id, role, center_id, center_name, center_slug, cente
 const ACCESS_ENDED = 'Your staff access has ended. Ask your center admin if this is wrong.';
 const ACCESS_CHANGED = 'Your access changed. Please sign in again.';
 
-type Account = { displayName: string; mode: 'member' | 'staff'; centers: HomeCenter[] };
+type Account = { displayName: string; mode: 'member' | 'staff'; centers: HomeCenter[]; memberships: MyMembership[] };
 
-function toAccount(profile: Profile, rows: readonly RoleAssignmentRow[]): Account {
+function toAccount(profile: Profile, rows: readonly RoleAssignmentRow[], memberships: MyMembership[]): Account {
   const centers: HomeCenter[] = [];
   for (const r of rows) {
     if ((r.role === 'staff' || r.role === 'center_admin') && r.center_id !== null) {
       centers.push({ id: r.center_id, name: r.center_name ?? '', location: r.center_location, role: r.role });
     }
   }
-  return { displayName: profile.display_name, mode: mobileMode(rows), centers };
+  return { displayName: profile.display_name, mode: mobileMode(rows), centers, memberships };
 }
 
 export default function Index() {
@@ -79,17 +80,22 @@ export default function Index() {
     if (userId) setAccessChanged(false);
   }, [userId]);
 
-  // Re-read own profile + assignments (start, foreground, Try again, reconnect; AC-11). RLS decides what comes back.
+  // Re-read own profile + assignments + memberships (start, foreground, Try again, reconnect, pull-to-refresh; AC-11).
+  // RLS decides what comes back.
   const load = useCallback(async () => {
     if (!userId) return;
     const seq = ++loadSeq.current;
     setLoadError(false);
-    const [p, r] = await Promise.all([
+    const [p, r, m] = await Promise.all([
       supabase.from('profiles').select('display_name').eq('id', userId).maybeSingle(),
       supabase.from('my_role_assignments').select(ASSIGNMENT_COLUMNS),
+      loadMemberships().then(
+        (rows) => rows,
+        () => null,
+      ),
     ]);
     if (seq !== loadSeq.current) return; // a newer read is in flight
-    if (p.error || r.error) {
+    if (p.error || r.error || !m) {
       // Keep the last loaded account (offline: last known centers); only a first load shows the error screen.
       setLoadError(true);
       return;
@@ -100,7 +106,7 @@ export default function Index() {
       await signOut();
       return;
     }
-    const next = toAccount(p.data as Profile, (r.data ?? []) as RoleAssignmentRow[]);
+    const next = toAccount(p.data as Profile, (r.data ?? []) as RoleAssignmentRow[], m);
     if (next.mode === 'staff') staffShown.current = true;
     else if (staffShown.current && !noticeDismissed.current) setEndedNotice(true);
     setAccount(next);
@@ -137,6 +143,9 @@ export default function Index() {
       displayName={account.displayName}
       mode={account.mode}
       centers={account.centers}
+      userId={userId ?? undefined}
+      memberships={account.memberships}
+      onRefresh={load}
       online={online}
       notice={account.mode === 'member' && endedNotice ? ACCESS_ENDED : null}
       onDismissNotice={dismissNotice}

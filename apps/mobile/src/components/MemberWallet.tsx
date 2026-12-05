@@ -19,6 +19,13 @@ type Props = {
   /** Ask the parent to re-read `my_memberships` (Try again, pull-to-refresh). */
   onRefresh: () => void | Promise<void>;
   onSignOut: () => void;
+  /** Staff in member view (UX §9c): header pill "Member view" + a "Staff view" button that calls this. */
+  onStaffView?: () => void;
+  /** One-time notice from the parent (02 §6 "Your staff access has ended…", UX §9c). */
+  notice?: string | null;
+  onDismissNotice?: () => void;
+  /** Dev/staging Sentry test button (01 AC-15), as on the member shell. */
+  onTestError?: () => void;
 };
 
 // Member wallet (UX §9a). One center at a time (`useMemberCenter`, a device UI preference, never sent to the
@@ -33,7 +40,18 @@ type History =
   | { state: 'error' }
   | { state: 'ok'; rows: LedgerRow[]; hasMore: boolean; page: 'idle' | 'loading' | 'error' };
 
-export function MemberWallet({ userId, displayName, memberships, online, onRefresh, onSignOut }: Props) {
+export function MemberWallet({
+  userId,
+  displayName,
+  memberships,
+  online,
+  onRefresh,
+  onSignOut,
+  onStaffView,
+  notice: parentNotice,
+  onDismissNotice,
+  onTestError,
+}: Props) {
   const { selected, select } = useMemberCenter(userId, memberships);
   const centerId = selected?.center_id ?? null;
   const centerName = selected?.center_name ?? '';
@@ -136,12 +154,32 @@ export function MemberWallet({ userId, displayName, memberships, online, onRefre
     >
       {!online && <OfflineBanner />}
       <View style={s.header}>
-        <Text style={s.brand}>WELLNESS PASS</Text>
+        <View style={s.brandRow}>
+          <Text style={s.brand}>WELLNESS PASS</Text>
+          {onStaffView ? <Text style={s.pill}>Member view</Text> : null}
+        </View>
+        {onStaffView ? (
+          <Pressable accessibilityRole="button" accessibilityLabel="Staff view" onPress={onStaffView} style={s.signOut}>
+            <Text style={s.signOutText}>Staff view</Text>
+          </Pressable>
+        ) : null}
         <Pressable testID="signout-button" accessibilityRole="button" accessibilityLabel="Sign out" onPress={onSignOut} style={s.signOut}>
           <Text style={s.signOutText}>Sign out</Text>
         </Pressable>
       </View>
       <Text style={s.greeting} accessibilityRole="header">Hello, {displayName}</Text>
+
+      {parentNotice ? (
+        <View style={s.notice} accessibilityLiveRegion="polite">
+          <View style={s.noticeRow}>
+            <Text style={s.noticeIcon} importantForAccessibility="no" accessibilityElementsHidden>i</Text>
+            <Text style={s.noticeText}>{parentNotice}</Text>
+          </View>
+          <Pressable accessibilityRole="button" accessibilityLabel="Dismiss" onPress={onDismissNotice} style={s.dismiss}>
+            <Text style={s.dismissText}>Dismiss</Text>
+          </Pressable>
+        </View>
+      ) : null}
 
       {notice ? (
         <View style={s.notice} accessibilityLiveRegion="polite">
@@ -264,6 +302,11 @@ export function MemberWallet({ userId, displayName, memberships, online, onRefre
           focusRef={centerNameRef}
         />
       ) : null}
+      {onTestError ? (
+        <Pressable accessibilityRole="button" accessibilityLabel="Send test error to Sentry" onPress={onTestError} style={s.debug}>
+          <Text style={s.debugText}>Send test error to Sentry (dev only)</Text>
+        </Pressable>
+      ) : null}
     </ScrollView>
   );
 }
@@ -289,7 +332,9 @@ const s = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.cream },
   content: { padding: 24, paddingTop: 56 },
   header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 24 },
+  brandRow: { flex: 1, flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 },
   brand: { color: colors.green, fontWeight: '700', letterSpacing: 2, fontSize: 12 },
+  pill: { color: colors.ink, backgroundColor: colors.mint, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 4, fontSize: 12, fontWeight: '600', overflow: 'hidden' },
   signOut: { minHeight: 48, minWidth: 48, justifyContent: 'center', paddingHorizontal: 12 },
   signOutText: { color: colors.green, fontWeight: '600' },
   greeting: { color: colors.ink, fontSize: 28, fontWeight: '600', marginBottom: 16 },
@@ -327,4 +372,6 @@ const s = StyleSheet.create({
   errorText: { flex: 1, color: colors.danger, fontSize: 16, fontWeight: '600' },
   primary: { minHeight: 52, borderRadius: radius.input, backgroundColor: colors.green, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 24 },
   primaryText: { color: colors.paper, fontWeight: '700', fontSize: 16 },
+  debug: { marginTop: 32, minHeight: 48, justifyContent: 'center' },
+  debugText: { color: colors.muted, textDecorationLine: 'underline' },
 });

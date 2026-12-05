@@ -1,4 +1,4 @@
-import { StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { colors, radius } from '../lib/theme';
 import { StatusBadge } from './StatusBadge';
 
@@ -6,11 +6,16 @@ export type HomeCenter = { id: string; name: string; location: string | null; ro
 
 const ROLE_LABEL: Record<HomeCenter['role'], string> = { staff: 'Staff', center_admin: 'Center admin' };
 
-type Props = { centers: readonly HomeCenter[]; offline?: boolean };
+type Props = {
+  centers: readonly HomeCenter[];
+  offline?: boolean;
+  /** Set only when the person has ≥ 1 readable membership (03 UX §9c): shows the "Member view" card. */
+  onMemberView?: () => void;
+};
 
 // Staff home body (spec UX §6, owner R3): lists every active assignment's center, sorted by name.
 // Cards are not tappable; the center chooser arrives with 04/05.
-export function StaffHome({ centers, offline }: Props) {
+export function StaffHome({ centers, offline, onMemberView }: Props) {
   const sorted = [...centers].sort((a, b) => a.name.localeCompare(b.name));
   const isCenterAdmin = centers.some((c) => c.role === 'center_admin');
   return (
@@ -30,6 +35,17 @@ export function StaffHome({ centers, offline }: Props) {
           </View>
         );
       })}
+      {onMemberView ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Member view, see your credits as a member"
+          onPress={onMemberView}
+          style={s.memberView}
+        >
+          <Text style={s.memberViewTitle}>Member view</Text>
+          <Text style={s.memberViewBody}>See your credits as a member.</Text>
+        </Pressable>
+      ) : null}
       <View style={s.soon}>
         <Text style={s.soonText}>Queues arrive soon. You'll manage tea and shake orders here.</Text>
       </View>
@@ -46,6 +62,9 @@ const s = StyleSheet.create({
   location: { color: colors.muted, fontSize: 14, marginTop: 2 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 10 },
   role: { color: colors.ink, fontSize: 14, fontWeight: '600' },
+  memberView: { minHeight: 48, backgroundColor: colors.paper, borderColor: colors.green, borderWidth: 1, borderRadius: radius.card, padding: 20, marginBottom: 12 },
+  memberViewTitle: { color: colors.green, fontSize: 18, fontWeight: '600' },
+  memberViewBody: { color: colors.ink, fontSize: 14, marginTop: 2 },
   soon: { borderWidth: 1, borderStyle: 'dashed', borderColor: colors.line, borderRadius: radius.card, backgroundColor: colors.paper, padding: 20, marginTop: 4 },
   soonText: { color: colors.muted, fontSize: 16 },
   hint: { color: colors.ink, fontSize: 14, marginTop: 16 },
