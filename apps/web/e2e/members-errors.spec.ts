@@ -132,11 +132,35 @@ async function openDialog(page: Page, trigger: Locator, title: string): Promise<
   return d;
 }
 
-/** Records every non-GET/HEAD request (server actions are POSTs) until stop(). */
+/** Origin of `u`, or null when it is not an http(s) URL. */
+function originOf(u: string | undefined): string | null {
+  if (!u) return null;
+  try {
+    const { protocol, origin } = new URL(u);
+    return protocol === 'http:' || protocol === 'https:' ? origin : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Owner-approved test change #18 (5 Dec, nightly 47470416587): "nothing sent" counts only requests to our app
+ * (same origin as the page / WP_BASE_URL, server actions included) and to Supabase (SUPABASE_URL /
+ * NEXT_PUBLIC_SUPABASE_URL). An allow-list, so the error-monitoring envelope (hosted Sentry) and any other
+ * third-party beacon are ignored while every app or Supabase mutation still counts.
+ */
+function isOurRequest(url: string, pageUrl: string): boolean {
+  const target = originOf(url);
+  if (!target) return false;
+  const ours = [pageUrl, BASE_URL, process.env.SUPABASE_URL, process.env.NEXT_PUBLIC_SUPABASE_URL].map(originOf);
+  return ours.includes(target);
+}
+
+/** Records every non-GET/HEAD request (server actions are POSTs) to our app or Supabase until stop(). */
 function watchMutations(page: Page) {
   const seen: string[] = [];
   const onRequest = (r: Request) => {
-    if (r.method() !== 'GET' && r.method() !== 'HEAD') seen.push(`${r.method()} ${r.url()}`);
+    if (r.method() !== 'GET' && r.method() !== 'HEAD' && isOurRequest(r.url(), page.url())) seen.push(`${r.method()} ${r.url()}`);
   };
   page.on('request', onRequest);
   return { seen, stop: () => page.off('request', onRequest) };
