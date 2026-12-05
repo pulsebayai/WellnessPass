@@ -213,3 +213,75 @@ describe('HomeScreen — 03 B5 routing + Member view', () => {
     expect(screen.queryByText('See your credits as a member.')).toBeNull();
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// 03 B6 (spec §9d; deviation B6 (a)). Additions only; every case above is unchanged.
+// The member "No center yet" screen gets pull-to-refresh ("Refresh credits") that calls `onRefresh` (the account
+// re-read incl. `my_memberships`), so a membership attached meanwhile shows without a restart. Staff home has none.
+// The ScrollView's `refreshControl` element is read from the rendered host tree (RNTL has no swipe gesture).
+// ---------------------------------------------------------------------------------------------
+import { act } from '@testing-library/react-native';
+import type { ReactElement } from 'react';
+
+type B6Host = { props: Record<string, unknown>; parent: B6Host | null };
+type B6Refresh = ReactElement<{ accessibilityLabel?: string; refreshing?: boolean; onRefresh?: () => unknown }>;
+const b6RefreshControlAbove = (el: unknown): B6Refresh | undefined => {
+  let node = el as B6Host | null;
+  while (node && node.props.refreshControl === undefined) node = node.parent;
+  return (node?.props.refreshControl ?? undefined) as B6Refresh | undefined;
+};
+
+describe('HomeScreen — 03 B6 pull-to-refresh on "No center yet"', () => {
+  beforeEach(() => {
+    jest.mocked(loadHistory).mockClear();
+    jest.mocked(loadHistory).mockResolvedValue([]);
+  });
+
+  it('member, 0 memberships: "Refresh credits" refresh control calls onRefresh; returned memberships → wallet', async () => {
+    let resolveRefresh: () => void = () => {};
+    const onRefresh = jest.fn(() => new Promise<void>((r) => (resolveRefresh = r)));
+    const element = (memberships: readonly MyMembership[]) => (
+      <HomeScreen
+        displayName="E2E Member"
+        mode="member"
+        centers={[]}
+        userId={B5_USER}
+        memberships={memberships}
+        onRefresh={onRefresh}
+        onSignOut={jest.fn()}
+      />
+    );
+    await render(element([]));
+    const rc = b6RefreshControlAbove(screen.getByText('No center yet'));
+    expect(rc).toBeDefined();
+    expect(rc!.props.accessibilityLabel).toBe('Refresh credits');
+    expect(rc!.props.refreshing).toBe(false);
+    expect(onRefresh).not.toHaveBeenCalled();
+
+    // Pull: the parent re-read starts; the control spins until it settles.
+    let pulled: unknown;
+    await act(async () => {
+      pulled = rc!.props.onRefresh!();
+    });
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+    expect(b6RefreshControlAbove(screen.getByText('No center yet'))!.props.refreshing).toBe(true);
+
+    // The re-read returns the newly attached membership (0 credits): the wallet replaces "No center yet".
+    await act(async () => {
+      resolveRefresh();
+      await pulled;
+    });
+    await screen.rerender(element([{ ...MEMBERSHIP_A, balance: 0 }]));
+    expect(await screen.findByLabelText('0 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(screen.queryByText('No center yet')).toBeNull();
+  });
+
+  it('staff home: no refresh control', async () => {
+    await render(
+      <HomeScreen displayName="E2E Staff" mode="staff" centers={[STAFF_AT_A]} userId={B5_USER} memberships={[]} onRefresh={jest.fn()} onSignOut={jest.fn()} />,
+    );
+    expect(screen.getByText('Your centers')).toBeOnTheScreen();
+    expect(b6RefreshControlAbove(screen.getByText('Your centers'))).toBeUndefined();
+    expect(screen.queryByLabelText('Refresh credits')).toBeNull();
+  });
+});

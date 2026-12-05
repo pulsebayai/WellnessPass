@@ -887,3 +887,89 @@ describe('routing + Member view (03 B5 fix 1) — foreground history, membership
     expect(screen.queryByText(ACCOUNT_ERROR)).toBeNull();
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// 03 B6 (UX-AC-28; owner ruling 5 Dec: "first load" = a cold start offline with a saved sign-in; owner option A;
+// deviation B6 (c)). Additions only; every case above is unchanged (the 01 online first-load error case still pins
+// "We couldn't load your account."). Cold start offline: saved session, every read fails, `useOnline` false → the
+// offline card (banner, "your center" fallback, Try again, Sign out), not the 02 account error. Back online → the
+// app re-reads and shows the wallet.
+// ---------------------------------------------------------------------------------------------
+const B6_OFFLINE_CARD = "You're offline. Your credits at your center show again when you're back online.";
+const B6_DOWN = { error: { message: 'Network request failed' } };
+
+describe('routing — 03 B6 cold start offline with a saved sign-in', () => {
+  beforeEach(() => {
+    eqCalls = [];
+    authCallback = null;
+    appStateHandlers = [];
+    mockDb.session = SESSION;
+    useOnline.mockReturnValue(false);
+    supabase.from.mockImplementation(richFrom);
+    auth.onAuthStateChange!.mockImplementation((cb: (event: string, session: unknown) => void) => {
+      authCallback = cb;
+      return { data: { subscription: { unsubscribe: jest.fn() } } };
+    });
+    auth.signOut!.mockImplementation(async () => {
+      mockDb.session = null;
+      authCallback?.('SIGNED_OUT', null);
+      return { error: null };
+    });
+    jest.spyOn(AppState, 'addEventListener').mockImplementation((type: string, handler: (s: AppStateStatus) => void) => {
+      if (type === 'change') appStateHandlers.push(handler);
+      return {
+        remove: () => {
+          appStateHandlers = appStateHandlers.filter((h) => h !== handler);
+        },
+      } as ReturnType<typeof AppState.addEventListener>;
+    });
+    jest.spyOn(secureStorage, 'setItem').mockResolvedValue(undefined);
+    jest.spyOn(secureStorage, 'getItem').mockResolvedValue(null);
+    mockDb.tables = {
+      profiles: B6_DOWN,
+      my_role_assignments: B6_DOWN,
+      my_memberships: B6_DOWN,
+      ledger_history: B6_DOWN,
+    };
+  });
+
+  afterEach(() => {
+    supabase.from.mockImplementation(originalFrom);
+    auth.onAuthStateChange!.mockImplementation(originalOnAuth);
+    auth.signOut!.mockImplementation(originalSignOut);
+    useOnline.mockReturnValue(true);
+    jest.restoreAllMocks();
+  });
+
+  it('cold start offline → offline card (banner, Try again, Sign out), not the account error; back online → wallet "10 shakes left at E2E Center"', async () => {
+    await render(<Index />);
+    expect(await screen.findByText(B6_OFFLINE_CARD)).toBeOnTheScreen();
+    expect(screen.getByText('No connection')).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeOnTheScreen();
+    expect(screen.queryByText(ACCOUNT_ERROR)).toBeNull();
+    expect(screen.queryByText(CREDITS_ERROR)).toBeNull();
+    expect(screen.queryByText(/^Hello,/)).toBeNull();
+    expect(screen.queryAllByLabelText(/shakes? left at /)).toHaveLength(0);
+    // The reads were really attempted (and failed); the saved sign-in is kept.
+    expect(callsTo('profiles')).toBeGreaterThan(0);
+    expect(auth.signOut).not.toHaveBeenCalled();
+
+    // The connection returns: the reads now succeed and the app re-reads without a tap.
+    mockDb.tables = {
+      profiles: { rows: [{ id: USER_ID, display_name: 'E2E Member' }] },
+      my_role_assignments: { rows: [] },
+      my_memberships: { rows: [membershipRow(10)] },
+      ledger_history: { rows: [openingRow(10)] },
+    };
+    const before = callsTo('profiles');
+    useOnline.mockReturnValue(true);
+    await screen.rerender(<Index />);
+    await waitFor(() => expect(callsTo('profiles')).toBeGreaterThan(before));
+    expect(await screen.findByLabelText('10 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(screen.getByText('Hello, E2E Member')).toBeOnTheScreen();
+    expect(screen.queryByText(B6_OFFLINE_CARD)).toBeNull();
+    expect(screen.queryByText('No connection')).toBeNull();
+    expect(screen.queryByText(ACCOUNT_ERROR)).toBeNull();
+  });
+});

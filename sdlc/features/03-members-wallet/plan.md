@@ -1292,3 +1292,19 @@ Runs: PR A CI **47407465319** (4ed48a5; PR merge commit bd7121a) · PR A `mobile
 - For the tester: jx `LoadingScreen.test.tsx` 'error + offline → offline card, Try again, Sign out, no "We couldn't load your account."'; `routing.test.tsx` cold start offline (session, reads fail, `useOnline` false) → that card; back online → wallet. Plus the `HomeScreen` pull-to-refresh cases from attempt 1.
 - Assumptions: [Likely] on the emulator, NetInfo reports offline before or soon after the failed first read; either order ends on the card because the screen re-renders on `online`. [Uncertain] none else.
 - Next: orchestrator pushes; dispatch `android-e2e.yml`; full green run; verifier once.
+
+#### tester · B6 jest coverage — pull-to-refresh on "No center yet" + cold-start offline card · 2026-12-05
+- Read: builder B6 handoffs (fix 1 + Blocked, fix 2 owner option A); diffs a6de398 (`HomeScreen.tsx`), c1d9e95 (`LoadingScreen.tsx`); `LoadingScreen.test.tsx`, `HomeScreen.test.tsx`, `routing.test.tsx`; deviations B6 (a), (c).
+- Produced (one `test:` commit on top of c1d9e95, not pushed; additions only, no existing case changed):
+  - `LoadingScreen.test.tsx` — 'error while offline: offline card with the exact copy, banner, Try again, Sign out; no account error'; 'error while online: still the 02 account error, no offline card, no banner'.
+  - `routing.test.tsx` — 'cold start offline → offline card (banner, Try again, Sign out), not the account error; back online → wallet "10 shakes left at E2E Center"' (saved session, all four reads fail, `useOnline` false; reads attempted, no sign-out; online + good reads → re-read without a tap).
+  - `HomeScreen.test.tsx` — 'member, 0 memberships: "Refresh credits" refresh control calls onRefresh; returned memberships → wallet' (reads the ScrollView's `refreshControl` from the host tree; label, `refreshing` false → true while the re-read is pending, `onRefresh` called once; memberships returned → "0 shakes left at E2E Center", "No center yet" gone); 'staff home: no refresh control'.
+- Mutation proof (scratch copy in /tmp/b6-mut, deleted after; repo untouched):
+  1. `LoadingScreen.tsx` reverted to c1d9e95^ → 2 fail: LoadingScreen 'error while offline…' and routing 'cold start offline…', both `Unable to find an element with text: You're offline. Your credits at your center show again when you're back online.` The online case passes (unchanged 02 behaviour, by design).
+  2. `HomeScreen.tsx` reverted to a6de398^ → 1 fails: 'member, 0 memberships…' at `expect(rc).toBeDefined()` (Received: undefined).
+  3. `staff ? undefined :` → `false ? undefined :` (staff gets the control) → 'staff home: no refresh control' fails (Received: `<RefreshControlMock accessibilityLabel="Refresh credits" …>`).
+  4. `await onRefresh()` → `await Promise.resolve()` → 'member, 0 memberships…' fails (expected 1 call, received 0).
+  Restored copy: all green.
+- State: local `pnpm lint` 0; `pnpm typecheck` 0; mobile jest 12 suites, 130/130 (125 + 5). Only test paths changed. Not pushed (Android run + CI on c1d9e95 in progress).
+- Assumptions: [Certain] these are characterization cases backed by the Maestro red (Android 47496212364); each new case except the online-error guard fails on the matching reverted builder change. [Likely] RNTL keeps `refreshControl` as a host prop on the ScrollView mock (observed with RN 0.88.1 / RNTL 14.1.0); a mock change would fail the member case loudly, not pass it vacuously (it asserts the control exists). [Uncertain] none.
+- Next: orchestrator pushes with the next B6 push; full green run; verifier once (B6 Android green + this commit's test-path-only diff).
