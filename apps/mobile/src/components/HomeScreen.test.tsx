@@ -82,3 +82,206 @@ describe('HomeScreen', () => {
     expect(Number(style.minHeight)).toBeGreaterThanOrEqual(48);
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// 03 B5 — routing + Member view (AC-28, UX-AC-27, UX-AC-29; UX §9a, §9c, §9d). Additions only; the cases above
+// are unchanged (approved change #4: no assertion change; `memberships` stays optional, so no render call above
+// needs `memberships={[]}`).
+// Contract (tester, B5): `HomeScreen` gains three OPTIONAL props, `userId?: string`,
+// `memberships?: readonly MyMembership[]` (default []) and `onRefresh?: () => void | Promise<void>` (re-read
+// `my_memberships`, handed to the wallet). Member mode with ≥ 1 membership renders `MemberWallet` (whole screen);
+// with 0 the 01/02 "No center yet" card stays. Staff mode with ≥ 1 membership shows, below "Your centers", the
+// card button "Member view" (label "Member view, see your credits as a member", body "See your credits as a
+// member.", ≥ 48 dp); tap → the wallet with a "Member view" pill (text, not a button) and a "Staff view" button
+// (≥ 48 dp) back to Staff home. The member-view flag is in-memory only (routing.test.tsx checks launches).
+// The wallet reads history through `lib/wallet` (mocked here; jest.mock is hoisted, the cases above never reach it).
+// ---------------------------------------------------------------------------------------------
+import type { MyMembership } from '../lib/supabase';
+import { loadHistory } from '../lib/wallet';
+
+jest.mock('../lib/wallet', () => ({ loadHistory: jest.fn(async () => []), loadMemberships: jest.fn(async () => []) }));
+jest.mock('../lib/supabase', () => ({
+  supabase: { from: jest.fn(() => { throw new Error('HomeScreen reads nothing itself'); }) },
+  SUPABASE_URL: 'http://fake.test',
+  SUPABASE_ANON_KEY: 'anon',
+}));
+
+const B5_USER = '00000000-0000-4000-8000-000000000002';
+const B5_CENTER_A = 'aaaaaaaa-0000-4000-8000-00000000000a';
+const MEMBERSHIP_A: MyMembership = {
+  membership_id: 'aaaaaaaa-0000-4000-8000-0000000000a1',
+  center_id: B5_CENTER_A,
+  center_name: 'E2E Center',
+  center_location: null,
+  status: 'active',
+  balance: 3,
+};
+const STAFF_AT_A = { id: B5_CENTER_A, name: 'E2E Center', location: null, role: 'staff' as const };
+const MEMBER_VIEW_CARD = 'Member view, see your credits as a member';
+const b5MinHeight = (el: { props: { style?: unknown } }) =>
+  Number((StyleSheet.flatten(el.props.style as never) ?? {}).minHeight);
+
+describe('HomeScreen — 03 B5 routing + Member view', () => {
+  beforeEach(() => {
+    jest.mocked(loadHistory).mockClear();
+    jest.mocked(loadHistory).mockResolvedValue([]);
+  });
+
+  it('member with memberships → wallet', async () => {
+    await render(
+      <HomeScreen
+        displayName="E2E Member"
+        mode="member"
+        centers={[]}
+        userId={B5_USER}
+        memberships={[{ ...MEMBERSHIP_A, balance: 10 }]}
+        onRefresh={jest.fn()}
+        onSignOut={jest.fn()}
+      />,
+    );
+    expect(await screen.findByLabelText('10 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(screen.getByText('Hello, E2E Member')).toBeOnTheScreen();
+    expect(screen.getByText('History at E2E Center')).toBeOnTheScreen();
+    expect(jest.mocked(loadHistory)).toHaveBeenCalledWith(B5_CENTER_A);
+    expect(screen.queryByText('No center yet')).toBeNull();
+    // A plain member is not in member view: no pill, no way "back" to a staff home.
+    expect(screen.queryByText('Member view')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Staff view' })).toBeNull();
+    expect(screen.getAllByRole('button', { name: 'Sign out' })).toHaveLength(1);
+  });
+
+  it('member with 0 → "No center yet"', async () => {
+    await render(
+      <HomeScreen displayName="E2E Member" mode="member" centers={[]} userId={B5_USER} memberships={[]} onRefresh={jest.fn()} onSignOut={jest.fn()} />,
+    );
+    expect(screen.getByText('No center yet')).toBeOnTheScreen();
+    expect(screen.getByText('Your center admin will add you to a center.')).toBeOnTheScreen();
+    expect(screen.queryAllByLabelText(/shakes? left at /)).toHaveLength(0);
+    expect(screen.queryByRole('button', { name: /Change center/ })).toBeNull();
+    expect(jest.mocked(loadHistory)).not.toHaveBeenCalled();
+  });
+
+  it('staff with ≥ 1 membership → Staff home + Member view card; tap → wallet with pill + Staff view', async () => {
+    await render(
+      <HomeScreen
+        displayName="E2E Staff"
+        mode="staff"
+        centers={[STAFF_AT_A]}
+        userId={B5_USER}
+        memberships={[MEMBERSHIP_A]}
+        onRefresh={jest.fn()}
+        onSignOut={jest.fn()}
+      />,
+    );
+    // Staff home first (staff mode is the default), the card below "Your centers".
+    expect(screen.getByText('Your centers')).toBeOnTheScreen();
+    expect(screen.getByLabelText('E2E Center, Staff, Active')).toBeOnTheScreen();
+    const card = screen.getByRole('button', { name: MEMBER_VIEW_CARD });
+    expect(within(card).getByText('Member view')).toBeOnTheScreen();
+    expect(within(card).getByText('See your credits as a member.')).toBeOnTheScreen();
+    expect(b5MinHeight(card)).toBeGreaterThanOrEqual(48);
+    expect(screen.queryAllByLabelText(/shakes? left at /)).toHaveLength(0);
+    expect(jest.mocked(loadHistory)).not.toHaveBeenCalled();
+
+    await fireEvent.press(card);
+    expect(await screen.findByLabelText('3 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(screen.getByText('E2E Center')).toBeOnTheScreen();
+    expect(screen.getByText('Member view')).toBeOnTheScreen(); // header pill
+    expect(screen.queryByRole('button', { name: MEMBER_VIEW_CARD })).toBeNull();
+    expect(screen.queryByText('Your centers')).toBeNull();
+    // One membership → no "Change center" (UX-AC-25).
+    expect(screen.queryByRole('button', { name: /Change center/ })).toBeNull();
+    const staffView = screen.getByRole('button', { name: 'Staff view' });
+    expect(b5MinHeight(staffView)).toBeGreaterThanOrEqual(48);
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeOnTheScreen();
+
+    await fireEvent.press(staffView);
+    expect(await screen.findByText('Your centers')).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: MEMBER_VIEW_CARD })).toBeOnTheScreen();
+    expect(screen.queryByRole('button', { name: 'Staff view' })).toBeNull();
+    expect(screen.queryAllByLabelText(/shakes? left at /)).toHaveLength(0);
+  });
+
+  it('staff with 0 memberships → no card', async () => {
+    await render(
+      <HomeScreen displayName="E2E Staff" mode="staff" centers={[STAFF_AT_A]} userId={B5_USER} memberships={[]} onRefresh={jest.fn()} onSignOut={jest.fn()} />,
+    );
+    expect(screen.getByText('Your centers')).toBeOnTheScreen();
+    expect(screen.getByLabelText('E2E Center, Staff, Active')).toBeOnTheScreen();
+    expect(screen.queryByRole('button', { name: MEMBER_VIEW_CARD })).toBeNull();
+    expect(screen.queryByText('Member view')).toBeNull();
+    expect(screen.queryByText('See your credits as a member.')).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// 03 B6 (spec §9d; deviation B6 (a)). Additions only; every case above is unchanged.
+// The member "No center yet" screen gets pull-to-refresh ("Refresh credits") that calls `onRefresh` (the account
+// re-read incl. `my_memberships`), so a membership attached meanwhile shows without a restart. Staff home has none.
+// The ScrollView's `refreshControl` element is read from the rendered host tree (RNTL has no swipe gesture).
+// ---------------------------------------------------------------------------------------------
+import { act } from '@testing-library/react-native';
+import type { ReactElement } from 'react';
+
+type B6Host = { props: Record<string, unknown>; parent: B6Host | null };
+type B6Refresh = ReactElement<{ accessibilityLabel?: string; refreshing?: boolean; onRefresh?: () => unknown }>;
+const b6RefreshControlAbove = (el: unknown): B6Refresh | undefined => {
+  let node = el as B6Host | null;
+  while (node && node.props.refreshControl === undefined) node = node.parent;
+  return (node?.props.refreshControl ?? undefined) as B6Refresh | undefined;
+};
+
+describe('HomeScreen — 03 B6 pull-to-refresh on "No center yet"', () => {
+  beforeEach(() => {
+    jest.mocked(loadHistory).mockClear();
+    jest.mocked(loadHistory).mockResolvedValue([]);
+  });
+
+  it('member, 0 memberships: "Refresh credits" refresh control calls onRefresh; returned memberships → wallet', async () => {
+    let resolveRefresh: () => void = () => {};
+    const onRefresh = jest.fn(() => new Promise<void>((r) => (resolveRefresh = r)));
+    const element = (memberships: readonly MyMembership[]) => (
+      <HomeScreen
+        displayName="E2E Member"
+        mode="member"
+        centers={[]}
+        userId={B5_USER}
+        memberships={memberships}
+        onRefresh={onRefresh}
+        onSignOut={jest.fn()}
+      />
+    );
+    await render(element([]));
+    const rc = b6RefreshControlAbove(screen.getByText('No center yet'));
+    expect(rc).toBeDefined();
+    expect(rc!.props.accessibilityLabel).toBe('Refresh credits');
+    expect(rc!.props.refreshing).toBe(false);
+    expect(onRefresh).not.toHaveBeenCalled();
+
+    // Pull: the parent re-read starts; the control spins until it settles.
+    let pulled: unknown;
+    await act(async () => {
+      pulled = rc!.props.onRefresh!();
+    });
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+    expect(b6RefreshControlAbove(screen.getByText('No center yet'))!.props.refreshing).toBe(true);
+
+    // The re-read returns the newly attached membership (0 credits): the wallet replaces "No center yet".
+    await act(async () => {
+      resolveRefresh();
+      await pulled;
+    });
+    await screen.rerender(element([{ ...MEMBERSHIP_A, balance: 0 }]));
+    expect(await screen.findByLabelText('0 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(screen.queryByText('No center yet')).toBeNull();
+  });
+
+  it('staff home: no refresh control', async () => {
+    await render(
+      <HomeScreen displayName="E2E Staff" mode="staff" centers={[STAFF_AT_A]} userId={B5_USER} memberships={[]} onRefresh={jest.fn()} onSignOut={jest.fn()} />,
+    );
+    expect(screen.getByText('Your centers')).toBeOnTheScreen();
+    expect(b6RefreshControlAbove(screen.getByText('Your centers'))).toBeUndefined();
+    expect(screen.queryByLabelText('Refresh credits')).toBeNull();
+  });
+});

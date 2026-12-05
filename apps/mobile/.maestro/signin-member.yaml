@@ -19,4 +19,5 @@ onFlowStart:
 - extendedWaitUntil:
     visible: "Hello, E2E Member"
     timeout: 20000
-- assertVisible: "No center yet"
+- assertVisible: "E2E Center"
+- assertVisible: "10 shakes left at E2E Center"

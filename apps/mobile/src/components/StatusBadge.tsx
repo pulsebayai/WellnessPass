@@ -1,22 +1,24 @@
 import { StyleSheet, Text, View } from 'react-native';
 import { colors } from '../lib/theme';
 
-type Status = 'active' | 'inactive';
+type Status = 'active' | 'inactive' | 'paused';
 
 const LOOK: Record<Status, { icon: string; label: string; fg: string; bg: string }> = {
   active: { icon: '●', label: 'Active', fg: colors.green, bg: colors.mint },
   inactive: { icon: '○', label: 'Inactive', fg: colors.muted, bg: colors.line },
+  paused: { icon: '‖', label: 'Paused', fg: colors.ink, bg: colors.line },
 };
 
 // Status is always text + icon, never colour alone (architecture: Accessibility).
-export function StatusBadge({ status }: { status: Status }) {
+// `label` replaces the default text (e.g. "Paused at E2E Center"); the icon stays.
+export function StatusBadge({ status, label }: { status: Status; label?: string }) {
   const look = LOOK[status];
   return (
     <View style={[s.badge, { backgroundColor: look.bg }]}>
       <Text style={[s.icon, { color: look.fg }]} importantForAccessibility="no" accessibilityElementsHidden>
         {look.icon}
       </Text>
-      <Text style={[s.label, { color: look.fg }]}>{look.label}</Text>
+      <Text style={[s.label, { color: look.fg }]}>{label ?? look.label}</Text>
     </View>
   );
 }

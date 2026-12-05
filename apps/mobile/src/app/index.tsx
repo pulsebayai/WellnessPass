@@ -6,9 +6,10 @@ import { HomeScreen, type HomeCenter } from '../components/HomeScreen';
 import { LoadingScreen } from '../components/LoadingScreen';
 import { SignInScreen } from '../components/SignInScreen';
 import { changePinAndSignIn, signInWithPin, signOutLocal } from '../lib/auth';
-import { supabase, type Profile } from '../lib/supabase';
+import { supabase, type MyMembership, type Profile } from '../lib/supabase';
 import { Sentry } from '../lib/sentry';
 import { useOnline } from '../lib/useOnline';
+import { loadMemberships } from '../lib/wallet';
 
 const DEBUG_ENV = ['dev', 'staging'].includes(process.env.EXPO_PUBLIC_WP_ENV ?? '');
 const sendTestError = () => Sentry.captureException(new Error('Wellness Pass Sentry test error (mobile)'));
@@ -17,16 +18,29 @@ const ASSIGNMENT_COLUMNS = 'id, role, center_id, center_name, center_slug, cente
 const ACCESS_ENDED = 'Your staff access has ended. Ask your center admin if this is wrong.';
 const ACCESS_CHANGED = 'Your access changed. Please sign in again.';
 
-type Account = { displayName: string; mode: 'member' | 'staff'; centers: HomeCenter[] };
+// memberships null = the `my_memberships` read failed (§9a "Error while online"); `loaded` counts successful reads,
+// so the wallet re-reads its first history page with every account read (§9a l.476).
+type Account = {
+  displayName: string;
+  mode: 'member' | 'staff';
+  centers: HomeCenter[];
+  memberships: MyMembership[] | null;
+  loaded: number;
+};
 
-function toAccount(profile: Profile, rows: readonly RoleAssignmentRow[]): Account {
+function toAccount(
+  profile: Profile,
+  rows: readonly RoleAssignmentRow[],
+  memberships: MyMembership[] | null,
+  loaded: number,
+): Account {
   const centers: HomeCenter[] = [];
   for (const r of rows) {
     if ((r.role === 'staff' || r.role === 'center_admin') && r.center_id !== null) {
       centers.push({ id: r.center_id, name: r.center_name ?? '', location: r.center_location, role: r.role });
     }
   }
-  return { displayName: profile.display_name, mode: mobileMode(rows), centers };
+  return { displayName: profile.display_name, mode: mobileMode(rows), centers, memberships, loaded };
 }
 
 export default function Index() {
@@ -40,6 +54,7 @@ export default function Index() {
   const staffShown = useRef(false);
   const noticeDismissed = useRef(false);
   const loadSeq = useRef(0);
+  const loadedCount = useRef(0);
   // Session no longer works (UX §6 R9, AC-17): a SIGNED_OUT the app did not ask for (e.g. supabase-js
   // dropped the session after a rejected token refresh) while a user was signed in → "Your access changed".
   const signedIn = useRef(false);
@@ -71,6 +86,7 @@ export default function Index() {
 
   // A different (or no) user: forget the previous account and the run-scoped notice state.
   useEffect(() => {
+    loadSeq.current++; // a read still in flight for the previous user must not set its account
     setAccount(null);
     setLoadError(false);
     setEndedNotice(false);
@@ -79,18 +95,28 @@ export default function Index() {
     if (userId) setAccessChanged(false);
   }, [userId]);
 
-  // Re-read own profile + assignments (start, foreground, Try again, reconnect; AC-11). RLS decides what comes back.
+  // Re-read own profile + assignments + memberships (start, foreground, Try again, reconnect, pull-to-refresh; AC-11).
+  // RLS decides what comes back.
   const load = useCallback(async () => {
     if (!userId) return;
     const seq = ++loadSeq.current;
     setLoadError(false);
-    const [p, r] = await Promise.all([
+    const [p, r, m] = await Promise.all([
       supabase.from('profiles').select('display_name').eq('id', userId).maybeSingle(),
       supabase.from('my_role_assignments').select(ASSIGNMENT_COLUMNS),
+      loadMemberships().then(
+        (rows) => rows,
+        () => null,
+      ),
     ]);
     if (seq !== loadSeq.current) return; // a newer read is in flight
     if (p.error || r.error) {
-      // Keep the last loaded account (offline: last known centers); only a first load shows the error screen.
+      // Keep the last loaded name, mode and centers (offline: last known centers); only a first load shows the error
+      // screen. Memberships follow their own read (§9a l.477): a failed read drops them into the error state, a
+      // successful one replaces them and bumps `loaded`, so the hero and the history always come from the same read.
+      // The counter is taken outside the updater (StrictMode may run it twice).
+      const loaded = m ? ++loadedCount.current : null;
+      setAccount((prev) => (prev ? { ...prev, memberships: m, loaded: loaded ?? prev.loaded } : prev));
       setLoadError(true);
       return;
     }
@@ -100,7 +126,9 @@ export default function Index() {
       await signOut();
       return;
     }
-    const next = toAccount(p.data as Profile, (r.data ?? []) as RoleAssignmentRow[]);
+    // A failed memberships read alone never blocks the account: member → credits error card, staff → Staff home
+    // without the Member view card.
+    const next = toAccount(p.data as Profile, (r.data ?? []) as RoleAssignmentRow[], m, ++loadedCount.current);
     if (next.mode === 'staff') staffShown.current = true;
     else if (staffShown.current && !noticeDismissed.current) setEndedNotice(true);
     setAccount(next);
@@ -130,13 +158,19 @@ export default function Index() {
     );
   }
   if (!account) {
-    return <LoadingScreen online={online} state={loadError ? 'error' : 'loading'} onRetry={load} onSignOut={signOut} />;
+    // Offline with no account yet: the offline card at once, not a spinner while the reads retry (owner choice, 5 Dec).
+    return <LoadingScreen online={online} state={loadError || !online ? 'error' : 'loading'} onRetry={load} onSignOut={signOut} />;
   }
   return (
     <HomeScreen
       displayName={account.displayName}
       mode={account.mode}
       centers={account.centers}
+      userId={userId ?? undefined}
+      memberships={account.memberships ?? undefined}
+      membershipsError={account.memberships === null}
+      refreshKey={account.loaded}
+      onRefresh={load}
       online={online}
       notice={account.mode === 'member' && endedNotice ? ACCESS_ENDED : null}
       onDismissNotice={dismissNotice}

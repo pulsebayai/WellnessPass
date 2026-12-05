@@ -1,0 +1,64 @@
+# 03 B6 — wallet offline on the device (UX-AC-28; spec §9a). Split out of member-wallet-states.yaml (owner change #23).
+# READ-ONLY fixture …0001 E2E Member goes offline with the wallet loaded → offline card, no balance or history
+# left on screen, Sign out reachable; back online → "10 shakes left" again without a tap; then offline on first
+# load (cold start in airplane mode) → the same offline card. No wallet is written.
+# Hero and history rows are single accessible elements (see member-wallet.yaml); matched by their full labels.
+appId: com.pulsebay.wellnesspass
+name: Member wallet offline
+onFlowStart:
+  - setAirplaneMode: disabled
+onFlowComplete:
+  - setAirplaneMode: disabled
+---
+- launchApp:
+    clearState: true
+- extendedWaitUntil:
+    visible: { id: "phone-input" }
+    timeout: 60000
+- tapOn: { id: "phone-input" }
+- inputText: "9000000001"
+- tapOn: { id: "pin-input" }
+- inputText: ${FIXTURE_PIN}
+- hideKeyboard
+- tapOn: { id: "signin-button" }
+- extendedWaitUntil:
+    visible: "10 shakes left at E2E Center"
+    timeout: 20000
+- assertVisible: "Carried over from your old card.*"
+- setAirplaneMode: enabled
+- extendedWaitUntil:
+    visible: "No connection"
+    timeout: 15000
+- extendedWaitUntil:
+    visible: "You're offline. Your credits at E2E Center show again when you're back online."
+    timeout: 15000
+- assertVisible: "Try again"
+- assertVisible: { id: "signout-button" }
+# No cache (owner cut): no balance number or history row left on screen.
+- assertNotVisible: "10 shakes left at E2E Center"
+- assertNotVisible: "10"
+- assertNotVisible: "Carried over from your old card.*"
+- assertNotVisible: "History at E2E Center"
+# Back online: re-read without a tap.
+- setAirplaneMode: disabled
+- extendedWaitUntil:
+    visible: "10 shakes left at E2E Center"
+    timeout: 30000
+- assertNotVisible: "You're offline.*"
+# Offline on first load: cold start (session kept) in airplane mode → the same offline card, then back online.
+- stopApp
+- setAirplaneMode: enabled
+- launchApp
+- extendedWaitUntil:
+    visible: "No connection"
+    timeout: 60000
+- extendedWaitUntil:
+    visible: "You're offline\\. Your credits at .+ show again when you're back online\\."
+    timeout: 15000
+- assertVisible: { id: "signout-button" }
+- assertNotVisible: "10 shakes left at E2E Center"
+- assertNotVisible: "10"
+- setAirplaneMode: disabled
+- extendedWaitUntil:
+    visible: "10 shakes left at E2E Center"
+    timeout: 30000

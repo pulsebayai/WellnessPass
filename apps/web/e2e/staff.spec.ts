@@ -11,6 +11,7 @@
 import { expect, test, type Page, type Request } from '@playwright/test';
 import { STORAGE } from './global-setup';
 import { formAlert, PHONES, signInPaced, storageFor } from './helpers';
+import { isOurRequest } from './test-utils/requests';
 import {
   activeAssignments,
   assignRole,
@@ -72,7 +73,7 @@ async function openStaff(page: Page) {
 function watchMutations(page: Page) {
   const seen: string[] = [];
   const onRequest = (r: Request) => {
-    if (r.method() !== 'GET' && r.method() !== 'HEAD') seen.push(`${r.method()} ${r.url()}`);
+    if (r.method() !== 'GET' && r.method() !== 'HEAD' && isOurRequest(r.url(), page.url())) seen.push(`${r.method()} ${r.url()}`);
   };
   page.on('request', onRequest);
   return { seen, stop: () => page.off('request', onRequest) };

@@ -1,5 +1,9 @@
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useEffect, useState } from 'react';
+import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import type { MyMembership } from '../lib/supabase';
 import { colors, radius } from '../lib/theme';
+import { memberViewAvailable } from '../lib/useMemberCenter';
+import { MemberWallet } from './MemberWallet';
 import { OfflineBanner } from './OfflineBanner';
 import { StaffHome, type HomeCenter } from './StaffHome';
 
@@ -16,12 +20,90 @@ type Props = {
   /** One-time info on Member home after staff access ended in this run (UX §6). */
   notice?: string | null;
   onDismissNotice?: () => void;
+  /** Signed-in user (key of the stored center choice); the wallet needs it. */
+  userId?: string;
+  /** `my_memberships` rows read with the profile and roles (03 B5). Default: none. */
+  memberships?: readonly MyMembership[];
+  /** Re-read profile, roles and memberships (wallet Try again, pull-to-refresh). */
+  onRefresh?: () => void | Promise<void>;
+  /** The last `my_memberships` read failed: the wallet shows its credits error card, Staff home hides the card. */
+  membershipsError?: boolean;
+  /** Changes with every account read; the wallet then re-reads its first history page. */
+  refreshKey?: number;
 };
 
-export function HomeScreen({ displayName, mode, centers, onSignOut, onTestError, online = true, notice, onDismissNotice }: Props) {
+const NO_MEMBERSHIPS: readonly MyMembership[] = [];
+const noRefresh = () => {};
+
+export function HomeScreen({
+  displayName,
+  mode,
+  centers,
+  onSignOut,
+  onTestError,
+  online = true,
+  notice,
+  onDismissNotice,
+  userId,
+  memberships = NO_MEMBERSHIPS,
+  onRefresh = noRefresh,
+  membershipsError = false,
+  refreshKey,
+}: Props) {
   const staff = mode === 'staff';
+  const hasWallet = !!userId && memberViewAvailable(memberships.length);
+  const cardAvailable = hasWallet && !membershipsError;
+  // Staff "Member view" (UX §9c): in memory only, so every launch starts on Staff home; never written to the device.
+  const [memberView, setMemberView] = useState(false);
+  useEffect(() => {
+    // A failed read keeps member view open (its wallet shows the error card); a good read with 0 memberships ends it.
+    if (!staff || (!membershipsError && !hasWallet)) setMemberView(false);
+  }, [staff, hasWallet, membershipsError]);
+  // §9d: on "No center yet", pull-to-refresh re-reads the account, so a newly attached membership shows.
+  const [refreshing, setRefreshing] = useState(false);
+  const pullToRefresh = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      await onRefresh();
+    } finally {
+      setRefreshing(false);
+    }
+  }, [onRefresh]);
+
+  if (userId && (staff ? memberView : hasWallet || membershipsError)) {
+    return (
+      <MemberWallet
+        userId={userId}
+        displayName={displayName}
+        memberships={membershipsError ? NO_MEMBERSHIPS : memberships}
+        membershipsError={membershipsError}
+        refreshKey={refreshKey}
+        online={online}
+        onRefresh={onRefresh}
+        onSignOut={onSignOut}
+        onStaffView={staff ? () => setMemberView(false) : undefined}
+        notice={staff ? null : notice}
+        onDismissNotice={onDismissNotice}
+        onTestError={onTestError}
+      />
+    );
+  }
   return (
-    <ScrollView style={s.screen} contentContainerStyle={s.content}>
+    <ScrollView
+      style={s.screen}
+      contentContainerStyle={s.content}
+      refreshControl={
+        staff ? undefined : (
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={pullToRefresh}
+            accessibilityLabel="Refresh credits"
+            colors={[colors.green]}
+            tintColor={colors.green}
+          />
+        )
+      }
+    >
       {!online && <OfflineBanner />}
       <View style={s.header}>
         <Text style={s.brand}>WELLNESS PASS</Text>
@@ -32,7 +114,7 @@ export function HomeScreen({ displayName, mode, centers, onSignOut, onTestError,
       {staff && <Text style={s.eyebrow}>Staff</Text>}
       <Text style={s.greeting} accessibilityRole="header">Hello, {displayName}</Text>
       {staff ? (
-        <StaffHome centers={centers} offline={!online} />
+        <StaffHome centers={centers} offline={!online} onMemberView={cardAvailable ? () => setMemberView(true) : undefined} />
       ) : (
         <>
           {notice ? (

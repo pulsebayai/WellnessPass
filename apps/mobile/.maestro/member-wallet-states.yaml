@@ -1,0 +1,88 @@
+# 03 B6 — wallet states on the device (UX-AC-26, UX-AC-27; spec §9a/§9d). Ephemeral CI stack only
+# (scripts/member-wallet.js refuses anything but localhost).
+# A NEW member-pool account "E2E Tmp Maestro Member <n>" (random +91 90000 6xxxx–9xxxx, fixture PIN, NEVER
+# deleted, D-38) with 0 memberships sees "No center yet"; the script attaches it at E2E Center through the real SQL
+# function and pull-to-refresh shows the zero wallet (UX-AC-27); a grant (E2E-MAESTRO-<n>, 7 credits) then shows
+# after pull-to-refresh; a pause with a reason shows "Paused at E2E Center" and the reason appears nowhere
+# (UX-AC-26). Actor: fixture center admin …0003. No fixture wallet is written.
+# UX-AC-28 (offline, read-only fixture …0001) is in member-wallet-offline.yaml (owner change #23: a mid-flow
+# clearState relaunch did not reach the sign-in screen on the CI emulator).
+# Hero and history rows are single accessible elements (see member-wallet.yaml); matched by their full labels.
+appId: com.pulsebay.wellnesspass
+name: Member wallet states
+onFlowStart:
+  - setAirplaneMode: disabled
+  - runScript: { file: scripts/member-wallet.js, env: { ACTION: create_pool } }
+onFlowComplete:
+  - setAirplaneMode: disabled
+---
+- launchApp:
+    clearState: true
+# Cold start (#28, #33): 60 s, as the other flows.
+- extendedWaitUntil:
+    visible: { id: "phone-input" }
+    timeout: 60000
+- tapOn: { id: "phone-input" }
+- inputText: ${output.poolLocal}
+- tapOn: { id: "pin-input" }
+- inputText: ${FIXTURE_PIN}
+- hideKeyboard
+- tapOn: { id: "signin-button" }
+- extendedWaitUntil:
+    visible: "Hello, ${output.poolName}"
+    timeout: 20000
+# §9d / UX-AC-27 (second half): no membership.
+- assertVisible: "No center yet"
+- assertVisible: "Your center admin will add you to a center."
+# Attach at E2E Center (no credits yet), then pull-to-refresh (§9d: pull-to-refresh picks up a new membership).
+- runScript: { file: scripts/member-wallet.js, env: { ACTION: attach, PHONE: "${output.poolPhone}", CENTER: e2e-center } }
+- swipe:
+    start: "50%, 25%"
+    end: "50%, 85%"
+    duration: 800
+- extendedWaitUntil:
+    visible: "0 shakes left at E2E Center"
+    timeout: 20000
+# UX-AC-27 (first half): zero balance, ask line, empty history card.
+- assertNotVisible: "No center yet"
+- assertVisible: "Ask E2E Center to add credits when you buy your next plan."
+- assertVisible: "Active"
+# #22: the empty card is below the fold on the default AVD (UiAutomator reports on-screen views only).
+- scrollUntilVisible: { element: "No credit history at E2E Center yet. It appears here when your center records your plan.", direction: DOWN, timeout: 10000 }
+- assertNotVisible: "Change center.*"
+# Grant 7 credits with a run-scoped order ID, then pull-to-refresh.
+- runScript:
+    file: scripts/member-wallet.js
+    env: { ACTION: grant, PHONE: "${output.poolPhone}", CENTER: e2e-center, CREDITS: "7", ORDER_ID: "E2E-MAESTRO-${output.poolN}" }
+# #22: RefreshControl triggers only at the top of the list.
+- scrollUntilVisible: { element: "Hello, ${output.poolName}", direction: UP, timeout: 10000 }
+- swipe:
+    start: "50%, 25%"
+    end: "50%, 85%"
+    duration: 800
+- extendedWaitUntil:
+    visible: "7 shakes left at E2E Center"
+    timeout: 20000
+# #22: scroll DOWN to the grant row (bottom of the list), then assert; the negatives below run at the bottom.
+- scrollUntilVisible: { element: "Plan added(, order E2E-MAESTRO-${output.poolN}, .+, 7 credits added)?", direction: DOWN, timeout: 10000 }
+- assertVisible: "Plan added(, order E2E-MAESTRO-${output.poolN}, .+, 7 credits added)?"
+- assertVisible: "(Order E2E-MAESTRO-${output.poolN}|Plan added, order E2E-MAESTRO-${output.poolN}, .+, 7 credits added)"
+- assertNotVisible: "Ask E2E Center to add credits.*"
+- assertNotVisible: "No credit history at E2E Center.*"
+# UX-AC-26: pause with a reason; the member sees the status and the explanation, never the reason.
+- runScript:
+    file: scripts/member-wallet.js
+    env: { ACTION: pause, PHONE: "${output.poolPhone}", CENTER: e2e-center, REASON: "Maestro pause reason ${output.poolN}" }
+- scrollUntilVisible: { element: "Hello, ${output.poolName}", direction: UP, timeout: 10000 }
+- swipe:
+    start: "50%, 25%"
+    end: "50%, 85%"
+    duration: 800
+- extendedWaitUntil:
+    visible: "Paused at E2E Center"
+    timeout: 20000
+- assertVisible: "You can't order here until your center resumes your membership. Your credits are kept."
+- assertVisible: "7 shakes left at E2E Center"
+- assertNotVisible: "Active"
+- assertNotVisible: ".*Maestro pause reason.*"
+- assertNotVisible: ".*E2E Admin.*"

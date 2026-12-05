@@ -414,3 +414,763 @@ describe('session no longer works: token refresh fails (02 step 30 follow-up, UX
     expect(screen.queryByText(ACCESS_CHANGED)).toBeNull();
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// 03 B5 — routing + Member view (AC-28, UX-AC-27, UX-AC-29; UX §9a, §9c, §9d). Additions only; every case above is
+// unchanged (approved change #4: the table-keyed fakes already return [] for `my_memberships`, which no case above
+// seeds). `index.tsx` reads `my_memberships` (through `lib/wallet.loadMemberships`, i.e. this fake) alongside the
+// profile and the role assignments, with the same loadSeq / AppState / reconnect re-reads; member mode → wallet;
+// staff mode stays the default on every launch, with a "Member view" card only when ≥ 1 membership is readable.
+// The member-view flag lives in memory: nothing about it is written to the device.
+// ---------------------------------------------------------------------------------------------
+import { secureStorage } from './lib/secureStorage';
+
+const B5_CENTER_A = 'aaaaaaaa-0000-4000-8000-00000000000a';
+const membershipRow = (balance: number): Row => ({
+  membership_id: 'aaaaaaaa-0000-4000-8000-0000000000a1',
+  center_id: B5_CENTER_A,
+  center_name: 'E2E Center',
+  center_location: null,
+  status: 'active',
+  balance,
+});
+const openingRow = (quantity: number): Row => ({
+  id: 'eeeeeeee-0000-4000-8000-000000000001',
+  membership_id: 'aaaaaaaa-0000-4000-8000-0000000000a1',
+  center_id: B5_CENTER_A,
+  entry_type: 'opening_balance',
+  quantity,
+  order_ref: null,
+  voids_entry_id: null,
+  voided_by_entry_id: null,
+  voided_at: null,
+  created_at: '2026-12-03T04:45:00.000Z',
+});
+const B5_STAFF_AT_A = assignment('staff', B5_CENTER_A, 'E2E Center', 'e2e-center');
+const MEMBER_VIEW_CARD = 'Member view, see your credits as a member';
+
+describe('routing + Member view (03 B5)', () => {
+  beforeEach(() => {
+    eqCalls = [];
+    authCallback = null;
+    appStateHandlers = [];
+    mockDb.session = SESSION;
+    useOnline.mockReturnValue(true);
+    supabase.from.mockImplementation(richFrom);
+    auth.onAuthStateChange!.mockImplementation((cb: (event: string, session: unknown) => void) => {
+      authCallback = cb;
+      return { data: { subscription: { unsubscribe: jest.fn() } } };
+    });
+    auth.signOut!.mockImplementation(async () => {
+      mockDb.session = null;
+      authCallback?.('SIGNED_OUT', null);
+      return { error: null };
+    });
+    jest.spyOn(AppState, 'addEventListener').mockImplementation((type: string, handler: (s: AppStateStatus) => void) => {
+      if (type === 'change') appStateHandlers.push(handler);
+      return {
+        remove: () => {
+          appStateHandlers = appStateHandlers.filter((h) => h !== handler);
+        },
+      } as ReturnType<typeof AppState.addEventListener>;
+    });
+    jest.spyOn(secureStorage, 'setItem').mockResolvedValue(undefined);
+    jest.spyOn(secureStorage, 'getItem').mockResolvedValue(null);
+    mockDb.tables = {
+      profiles: { rows: [{ id: USER_ID, display_name: 'E2E Member' }] },
+      my_role_assignments: { rows: [] },
+      my_memberships: { rows: [membershipRow(10)] },
+      ledger_history: { rows: [openingRow(10)] },
+    };
+  });
+
+  afterEach(() => {
+    supabase.from.mockImplementation(originalFrom);
+    auth.onAuthStateChange!.mockImplementation(originalOnAuth);
+    auth.signOut!.mockImplementation(originalSignOut);
+    useOnline.mockReturnValue(true);
+    jest.restoreAllMocks();
+  });
+
+  it('member with memberships → wallet', async () => {
+    await render(<Index />);
+    expect(await screen.findByLabelText('10 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(screen.getByText('Hello, E2E Member')).toBeOnTheScreen();
+    expect(screen.getByText('History at E2E Center')).toBeOnTheScreen();
+    expect(screen.getByLabelText('Carried over from your old card, 3 December 2026, 10 credits added')).toBeOnTheScreen();
+    expect(eqCalls).toContainEqual(['ledger_history', 'center_id', B5_CENTER_A]);
+    expect(screen.queryByText('No center yet')).toBeNull();
+    expect(screen.queryByText('Your centers')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Staff view' })).toBeNull();
+  });
+
+  it('member with 0 → "No center yet"', async () => {
+    mockDb.tables.my_memberships = { rows: [] };
+    await render(<Index />);
+    expect(await screen.findByText('No center yet')).toBeOnTheScreen();
+    expect(screen.getByText('Hello, E2E Member')).toBeOnTheScreen();
+    // The 0 comes from a real read of my_memberships, not from never asking.
+    expect(callsTo('my_memberships')).toBeGreaterThan(0);
+    expect(screen.queryAllByLabelText(/shakes? left at /)).toHaveLength(0);
+    expect(callsTo('ledger_history')).toBe(0);
+  });
+
+  it('staff with ≥ 1 membership → Staff home + Member view card; tap → wallet with pill + Staff view', async () => {
+    mockDb.tables.profiles = { rows: [{ id: USER_ID, display_name: 'E2E Staff' }] };
+    mockDb.tables.my_role_assignments = { rows: [B5_STAFF_AT_A] };
+    mockDb.tables.my_memberships = { rows: [membershipRow(3)] };
+    mockDb.tables.ledger_history = { rows: [openingRow(3)] };
+    await render(<Index />);
+    expect(await screen.findByText('Your centers')).toBeOnTheScreen();
+    expect(screen.getByLabelText('E2E Center, Staff, Active')).toBeOnTheScreen();
+    const card = await screen.findByRole('button', { name: MEMBER_VIEW_CARD });
+    expect(screen.queryAllByLabelText(/shakes? left at /)).toHaveLength(0);
+
+    await fireEvent.press(card);
+    expect(await screen.findByLabelText('3 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(screen.getByText('Member view')).toBeOnTheScreen(); // header pill
+    expect(screen.getByText('E2E Center')).toBeOnTheScreen();
+    expect(screen.queryByText('Your centers')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Change center/ })).toBeNull();
+
+    await fireEvent.press(screen.getByRole('button', { name: 'Staff view' }));
+    expect(await screen.findByText('Your centers')).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: MEMBER_VIEW_CARD })).toBeOnTheScreen();
+    expect(screen.queryByRole('button', { name: 'Staff view' })).toBeNull();
+  });
+
+  it('staff mode default on each launch', async () => {
+    mockDb.tables.profiles = { rows: [{ id: USER_ID, display_name: 'E2E Staff' }] };
+    mockDb.tables.my_role_assignments = { rows: [B5_STAFF_AT_A] };
+    mockDb.tables.my_memberships = { rows: [membershipRow(3)] };
+    mockDb.tables.ledger_history = { rows: [openingRow(3)] };
+
+    // Launch 1: Staff home first; switch to member view.
+    const first = await render(<Index />);
+    await fireEvent.press(await screen.findByRole('button', { name: MEMBER_VIEW_CARD }));
+    expect(await screen.findByLabelText('3 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'Staff view' })).toBeOnTheScreen();
+    await first.unmount();
+
+    // Launch 2 (app restart, same session): Staff home again, not the wallet.
+    await render(<Index />);
+    expect(await screen.findByText('Your centers')).toBeOnTheScreen();
+    expect(await screen.findByRole('button', { name: MEMBER_VIEW_CARD })).toBeOnTheScreen();
+    expect(screen.queryByRole('button', { name: 'Staff view' })).toBeNull();
+    expect(screen.queryAllByLabelText(/shakes? left at /)).toHaveLength(0);
+    // Member view is not remembered across launches: nothing was written to the device for it.
+    expect(secureStorage.setItem).not.toHaveBeenCalled();
+  });
+
+  it('staff with 0 memberships → no card', async () => {
+    mockDb.tables.profiles = { rows: [{ id: USER_ID, display_name: 'E2E Staff' }] };
+    mockDb.tables.my_role_assignments = { rows: [B5_STAFF_AT_A] };
+    mockDb.tables.my_memberships = { rows: [] };
+    await render(<Index />);
+    expect(await screen.findByText('Your centers')).toBeOnTheScreen();
+    // Non-vacuous: the memberships were read and came back empty.
+    await waitFor(() => expect(callsTo('my_memberships')).toBeGreaterThan(0));
+    expect(screen.queryByRole('button', { name: MEMBER_VIEW_CARD })).toBeNull();
+    expect(screen.queryByText('Member view')).toBeNull();
+  });
+
+  it('AppState active re-reads my_memberships', async () => {
+    await render(<Index />);
+    expect(await screen.findByLabelText('10 shakes left at E2E Center')).toBeOnTheScreen();
+    const before = callsTo('my_memberships');
+    expect(before).toBeGreaterThan(0);
+
+    // The center records a change while the app is in the background; foreground picks it up without a tap.
+    mockDb.tables.my_memberships = { rows: [membershipRow(12)] };
+    await foreground();
+    await waitFor(() => expect(callsTo('my_memberships')).toBeGreaterThan(before));
+    expect(await screen.findByLabelText('12 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(screen.queryByLabelText('10 shakes left at E2E Center')).toBeNull();
+  });
+});
+
+// 03 B5 (coordinator, 5 Dec): spec §9c + 02 §6 — staff access ends for someone who is also a member. The 02 copy is
+// unchanged ("Your staff access has ended. Ask your center admin if this is wrong."): one-time, dismissible, polite,
+// only if staff mode was shown earlier in this run. With ≥ 1 membership the person now lands on the wallet (not
+// "No center yet"), and the notice shows there, once.
+describe('routing + Member view (03 B5) — access ended with a membership', () => {
+  beforeEach(() => {
+    eqCalls = [];
+    authCallback = null;
+    appStateHandlers = [];
+    mockDb.session = SESSION;
+    useOnline.mockReturnValue(true);
+    supabase.from.mockImplementation(richFrom);
+    auth.onAuthStateChange!.mockImplementation((cb: (event: string, session: unknown) => void) => {
+      authCallback = cb;
+      return { data: { subscription: { unsubscribe: jest.fn() } } };
+    });
+    jest.spyOn(AppState, 'addEventListener').mockImplementation((type: string, handler: (s: AppStateStatus) => void) => {
+      if (type === 'change') appStateHandlers.push(handler);
+      return {
+        remove: () => {
+          appStateHandlers = appStateHandlers.filter((h) => h !== handler);
+        },
+      } as ReturnType<typeof AppState.addEventListener>;
+    });
+    jest.spyOn(secureStorage, 'setItem').mockResolvedValue(undefined);
+    jest.spyOn(secureStorage, 'getItem').mockResolvedValue(null);
+    mockDb.tables = {
+      profiles: { rows: [{ id: USER_ID, display_name: 'E2E Staff' }] },
+      my_role_assignments: { rows: [B5_STAFF_AT_A] },
+      my_memberships: { rows: [membershipRow(3)] },
+      ledger_history: { rows: [openingRow(3)] },
+    };
+  });
+
+  afterEach(() => {
+    supabase.from.mockImplementation(originalFrom);
+    auth.onAuthStateChange!.mockImplementation(originalOnAuth);
+    useOnline.mockReturnValue(true);
+    jest.restoreAllMocks();
+  });
+
+  it('staff role removed, membership kept → wallet + "Your staff access has ended…" once, dismissible; not on the next launch', async () => {
+    const first = await render(<Index />);
+    expect(await screen.findByText('Your centers')).toBeOnTheScreen();
+
+    // Role removed while signed in; the membership at E2E Center stays.
+    mockDb.tables.my_role_assignments = { rows: [] };
+    await foreground();
+    expect(await screen.findByText(ENDED)).toBeOnTheScreen();
+    // §9c: the wallet, with the notice on it (polite live region), not the 0-membership card.
+    expect(await screen.findByLabelText('3 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(screen.getAllByText(ENDED)).toHaveLength(1);
+    expect(screen.getByRole('button', { name: 'Dismiss' })).toBeOnTheScreen();
+    type Host = { props: Record<string, unknown>; parent: Host | null };
+    let live: Host | null = screen.getByText(ENDED) as unknown as Host;
+    while (live && live.props.accessibilityLiveRegion === undefined) live = live.parent;
+    expect(live?.props.accessibilityLiveRegion).toBe('polite');
+    expect(screen.queryByText('No center yet')).toBeNull();
+    expect(screen.queryByText('Your centers')).toBeNull();
+    // No staff role left: no way back to a staff home.
+    expect(screen.queryByRole('button', { name: 'Staff view' })).toBeNull();
+    expect(screen.queryByRole('button', { name: MEMBER_VIEW_CARD })).toBeNull();
+
+    // Once: another foreground does not duplicate it; dismissed, it does not come back in this run.
+    await foreground();
+    await waitFor(() => expect(screen.getByLabelText('3 shakes left at E2E Center')).toBeOnTheScreen());
+    expect(screen.getAllByText(ENDED)).toHaveLength(1);
+    await fireEvent.press(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(screen.queryByText(ENDED)).toBeNull();
+    expect(screen.getByLabelText('3 shakes left at E2E Center')).toBeOnTheScreen();
+    await foreground();
+    await waitFor(() => expect(callsTo('my_role_assignments')).toBeGreaterThan(2));
+    expect(screen.queryByText(ENDED)).toBeNull();
+    await first.unmount();
+
+    // Next launch: staff mode was never shown in this run, so no notice; the wallet shows directly.
+    await render(<Index />);
+    expect(await screen.findByLabelText('3 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(screen.queryByText(ENDED)).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// 03 B5 fix 1 (verifier FAIL, 5 Dec). Additions only; every case above is unchanged.
+// Finding 1 — spec §9a l.476: the wallet re-reads its first history page on foreground (not only the balance), so the
+// history and the hero come from the same moment.
+// Finding 2 — spec §9a l.477 "Error while online": a failed `my_memberships` read while online shows the wallet's
+// card layout with "! We couldn't load your credits." + "Try again" and no numbers from an earlier read (§12
+// `wallet.error`). On a first load this is the wallet's card, not the 02 "We couldn't load your account." screen.
+// Staff (orchestrator default after the verifier's [Likely]; the owner may overrule): a failed memberships read never
+// blocks staff mode; Staff home shows without the Member view card, and the card appears once a read succeeds.
+// ---------------------------------------------------------------------------------------------
+const CREDITS_ERROR = "We couldn't load your credits.";
+const ACCOUNT_ERROR = "We couldn't load your account.";
+const grantRow = (quantity: number): Row => ({
+  id: 'eeeeeeee-0000-4000-8000-000000000002',
+  membership_id: 'aaaaaaaa-0000-4000-8000-0000000000a1',
+  center_id: B5_CENTER_A,
+  entry_type: 'grant',
+  quantity,
+  order_ref: 'E2E-ORDER-B5-0001',
+  voids_entry_id: null,
+  voided_by_entry_id: null,
+  voided_at: null,
+  created_at: '2026-12-04T05:00:00.000Z',
+});
+const OPENING_LABEL = 'Carried over from your old card, 3 December 2026, 10 credits added';
+const GRANT_LABEL = 'Plan added, order E2E-ORDER-B5-0001, 4 December 2026, 2 credits added';
+const MEMBERSHIPS_DOWN = { error: { message: 'Network request failed' } };
+
+describe('routing + Member view (03 B5 fix 1) — foreground history, memberships read error', () => {
+  beforeEach(() => {
+    eqCalls = [];
+    authCallback = null;
+    appStateHandlers = [];
+    mockDb.session = SESSION;
+    useOnline.mockReturnValue(true);
+    supabase.from.mockImplementation(richFrom);
+    auth.onAuthStateChange!.mockImplementation((cb: (event: string, session: unknown) => void) => {
+      authCallback = cb;
+      return { data: { subscription: { unsubscribe: jest.fn() } } };
+    });
+    auth.signOut!.mockImplementation(async () => {
+      mockDb.session = null;
+      authCallback?.('SIGNED_OUT', null);
+      return { error: null };
+    });
+    jest.spyOn(AppState, 'addEventListener').mockImplementation((type: string, handler: (s: AppStateStatus) => void) => {
+      if (type === 'change') appStateHandlers.push(handler);
+      return {
+        remove: () => {
+          appStateHandlers = appStateHandlers.filter((h) => h !== handler);
+        },
+      } as ReturnType<typeof AppState.addEventListener>;
+    });
+    jest.spyOn(secureStorage, 'setItem').mockResolvedValue(undefined);
+    jest.spyOn(secureStorage, 'getItem').mockResolvedValue(null);
+    mockDb.tables = {
+      profiles: { rows: [{ id: USER_ID, display_name: 'E2E Member' }] },
+      my_role_assignments: { rows: [] },
+      my_memberships: { rows: [membershipRow(10)] },
+      ledger_history: { rows: [openingRow(10)] },
+    };
+  });
+
+  afterEach(() => {
+    supabase.from.mockImplementation(originalFrom);
+    auth.onAuthStateChange!.mockImplementation(originalOnAuth);
+    auth.signOut!.mockImplementation(originalSignOut);
+    useOnline.mockReturnValue(true);
+    jest.restoreAllMocks();
+  });
+
+  it('foreground re-reads the first history page: a new entry shows with the new balance (§9a l.476)', async () => {
+    await render(<Index />);
+    expect(await screen.findByLabelText('10 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(screen.getByLabelText(OPENING_LABEL)).toBeOnTheScreen();
+    expect(screen.queryByLabelText(GRANT_LABEL)).toBeNull();
+    const historyBefore = callsTo('ledger_history');
+
+    // The center records a plan (+2) while the app is in the background: new balance and new history row.
+    mockDb.tables.my_memberships = { rows: [membershipRow(12)] };
+    mockDb.tables.ledger_history = { rows: [grantRow(2), openingRow(10)] };
+    await foreground();
+    expect(await screen.findByLabelText('12 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(await screen.findByLabelText(GRANT_LABEL)).toBeOnTheScreen();
+    expect(screen.getByLabelText(OPENING_LABEL)).toBeOnTheScreen();
+    expect(callsTo('ledger_history')).toBeGreaterThan(historyBefore);
+    expect(screen.queryByLabelText('10 shakes left at E2E Center')).toBeNull();
+  });
+
+  it('wallet loaded, foreground memberships read fails while online → credits error card, no earlier numbers; Try again recovers (§9a l.477)', async () => {
+    await render(<Index />);
+    expect(await screen.findByLabelText('10 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(screen.getByLabelText(OPENING_LABEL)).toBeOnTheScreen();
+
+    mockDb.tables.my_memberships = MEMBERSHIPS_DOWN;
+    await foreground();
+    expect(await screen.findByText(CREDITS_ERROR)).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeOnTheScreen();
+    // No numbers from the earlier read: no hero, no balance digits, no history row.
+    expect(screen.queryAllByLabelText(/shakes? left at /)).toHaveLength(0);
+    expect(screen.queryByText('10')).toBeNull();
+    expect(screen.queryByText('+10')).toBeNull();
+    expect(screen.queryByLabelText(OPENING_LABEL)).toBeNull();
+    expect(screen.queryByText('No connection')).toBeNull();
+    expect(screen.queryByText(ACCOUNT_ERROR)).toBeNull();
+
+    mockDb.tables.my_memberships = { rows: [membershipRow(10)] };
+    const before = callsTo('my_memberships');
+    await fireEvent.press(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(callsTo('my_memberships')).toBeGreaterThan(before));
+    expect(await screen.findByLabelText('10 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(await screen.findByLabelText(OPENING_LABEL)).toBeOnTheScreen();
+    expect(screen.queryByText(CREDITS_ERROR)).toBeNull();
+  });
+
+  it('first load: member whose memberships read fails (profile + roles fine) → credits error card, not the account error; Sign out reachable; Try again recovers', async () => {
+    mockDb.tables.my_memberships = MEMBERSHIPS_DOWN;
+    await render(<Index />);
+    expect(await screen.findByText(CREDITS_ERROR)).toBeOnTheScreen();
+    expect(screen.queryByText(ACCOUNT_ERROR)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeOnTheScreen();
+    // An error is not an empty wallet.
+    expect(screen.queryByText('No center yet')).toBeNull();
+    expect(screen.queryAllByLabelText(/shakes? left at /)).toHaveLength(0);
+
+    mockDb.tables.my_memberships = { rows: [membershipRow(10)] };
+    await fireEvent.press(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByLabelText('10 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(screen.queryByText(CREDITS_ERROR)).toBeNull();
+  });
+
+  it('first load: staff whose memberships read fails → Staff home without the Member view card, no error screen; the card appears after a good read', async () => {
+    mockDb.tables.profiles = { rows: [{ id: USER_ID, display_name: 'E2E Staff' }] };
+    mockDb.tables.my_role_assignments = { rows: [B5_STAFF_AT_A] };
+    mockDb.tables.my_memberships = MEMBERSHIPS_DOWN;
+    mockDb.tables.ledger_history = { rows: [openingRow(3)] };
+    await render(<Index />);
+    expect(await screen.findByText('Your centers')).toBeOnTheScreen();
+    expect(screen.getByText('Hello, E2E Staff')).toBeOnTheScreen();
+    expect(screen.getByLabelText('E2E Center, Staff, Active')).toBeOnTheScreen();
+    expect(screen.queryByRole('button', { name: MEMBER_VIEW_CARD })).toBeNull();
+    expect(screen.queryByText(ACCOUNT_ERROR)).toBeNull();
+    expect(screen.queryByText(CREDITS_ERROR)).toBeNull();
+    expect(callsTo('my_memberships')).toBeGreaterThan(0);
+
+    mockDb.tables.my_memberships = { rows: [membershipRow(3)] };
+    await foreground();
+    expect(await screen.findByRole('button', { name: MEMBER_VIEW_CARD })).toBeOnTheScreen();
+    expect(screen.getByText('Your centers')).toBeOnTheScreen();
+  });
+
+  // 03 B5 fix 2 (verifier FAIL on fix 1, 5 Dec). Additions only.
+  // §9a l.477 "Error while online": also when the profile and role reads fail with the memberships read (one load):
+  // the wallet must not keep the hero and history of the earlier read.
+  it('fix 2: wallet loaded, all three reads fail while online → credits error card, no earlier numbers; Try again recovers (§9a l.477)', async () => {
+    await render(<Index />);
+    expect(await screen.findByLabelText('10 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(screen.getByLabelText(OPENING_LABEL)).toBeOnTheScreen();
+
+    mockDb.tables.profiles = { error: { message: 'Network request failed' } };
+    mockDb.tables.my_role_assignments = { error: { message: 'Network request failed' } };
+    mockDb.tables.my_memberships = MEMBERSHIPS_DOWN;
+    const before = callsTo('my_memberships');
+    await foreground();
+    await waitFor(() => expect(callsTo('my_memberships')).toBeGreaterThan(before));
+    expect(await screen.findByText(CREDITS_ERROR)).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeOnTheScreen();
+    expect(screen.queryAllByLabelText(/shakes? left at /)).toHaveLength(0);
+    expect(screen.queryByText('10')).toBeNull();
+    expect(screen.queryByText('+10')).toBeNull();
+    expect(screen.queryByLabelText(OPENING_LABEL)).toBeNull();
+    expect(screen.queryByText('No connection')).toBeNull();
+    expect(auth.signOut).not.toHaveBeenCalled();
+
+    mockDb.tables.profiles = { rows: [{ id: USER_ID, display_name: 'E2E Member' }] };
+    mockDb.tables.my_role_assignments = { rows: [] };
+    mockDb.tables.my_memberships = { rows: [membershipRow(10)] };
+    await fireEvent.press(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByLabelText('10 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(await screen.findByLabelText(OPENING_LABEL)).toBeOnTheScreen();
+    expect(screen.queryByText(CREDITS_ERROR)).toBeNull();
+  });
+
+  // §9a: "Offline (first load or after a load)" replaces the hero and history with the offline card; the credits error
+  // card is the "Error while online" state. A memberships error followed by a lost connection → offline card. The
+  // center name is not pinned here (the failed read leaves only screen state; §12 `wallet.offline` has `{center}`).
+  it('fix 2: memberships read in error, then the device goes offline → offline card (not the credits error card), banner, Sign out', async () => {
+    await render(<Index />);
+    expect(await screen.findByLabelText('10 shakes left at E2E Center')).toBeOnTheScreen();
+
+    mockDb.tables.my_memberships = MEMBERSHIPS_DOWN;
+    await foreground();
+    expect(await screen.findByText(CREDITS_ERROR)).toBeOnTheScreen();
+
+    // Connection lost: every read now fails.
+    mockDb.tables.profiles = { error: { message: 'Network request failed' } };
+    mockDb.tables.my_role_assignments = { error: { message: 'Network request failed' } };
+    useOnline.mockReturnValue(false);
+    await screen.rerender(<Index />);
+    await foreground();
+    expect(await screen.findByText('No connection')).toBeOnTheScreen();
+    expect(
+      await screen.findByText(/^You're offline\. Your credits at .+ show again when you're back online\.$/),
+    ).toBeOnTheScreen();
+    expect(screen.queryByText(CREDITS_ERROR)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeOnTheScreen();
+    expect(screen.queryAllByLabelText(/shakes? left at /)).toHaveLength(0);
+    expect(screen.queryByText('10')).toBeNull();
+    expect(screen.queryByLabelText(OPENING_LABEL)).toBeNull();
+    expect(screen.queryByText(ACCOUNT_ERROR)).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// 03 B6 (UX-AC-28; owner ruling 5 Dec: "first load" = a cold start offline with a saved sign-in; owner option A;
+// deviation B6 (c)). Additions only; every case above is unchanged (the 01 online first-load error case still pins
+// "We couldn't load your account."). Cold start offline: saved session, every read fails, `useOnline` false → the
+// offline card (banner, "your center" fallback, Try again, Sign out), not the 02 account error. Back online → the
+// app re-reads and shows the wallet.
+// ---------------------------------------------------------------------------------------------
+const B6_OFFLINE_CARD = "You're offline. Your credits at your center show again when you're back online.";
+const B6_DOWN = { error: { message: 'Network request failed' } };
+
+describe('routing — 03 B6 cold start offline with a saved sign-in', () => {
+  beforeEach(() => {
+    eqCalls = [];
+    authCallback = null;
+    appStateHandlers = [];
+    mockDb.session = SESSION;
+    useOnline.mockReturnValue(false);
+    supabase.from.mockImplementation(richFrom);
+    auth.onAuthStateChange!.mockImplementation((cb: (event: string, session: unknown) => void) => {
+      authCallback = cb;
+      return { data: { subscription: { unsubscribe: jest.fn() } } };
+    });
+    auth.signOut!.mockImplementation(async () => {
+      mockDb.session = null;
+      authCallback?.('SIGNED_OUT', null);
+      return { error: null };
+    });
+    jest.spyOn(AppState, 'addEventListener').mockImplementation((type: string, handler: (s: AppStateStatus) => void) => {
+      if (type === 'change') appStateHandlers.push(handler);
+      return {
+        remove: () => {
+          appStateHandlers = appStateHandlers.filter((h) => h !== handler);
+        },
+      } as ReturnType<typeof AppState.addEventListener>;
+    });
+    jest.spyOn(secureStorage, 'setItem').mockResolvedValue(undefined);
+    jest.spyOn(secureStorage, 'getItem').mockResolvedValue(null);
+    mockDb.tables = {
+      profiles: B6_DOWN,
+      my_role_assignments: B6_DOWN,
+      my_memberships: B6_DOWN,
+      ledger_history: B6_DOWN,
+    };
+  });
+
+  afterEach(() => {
+    supabase.from.mockImplementation(originalFrom);
+    auth.onAuthStateChange!.mockImplementation(originalOnAuth);
+    auth.signOut!.mockImplementation(originalSignOut);
+    useOnline.mockReturnValue(true);
+    jest.restoreAllMocks();
+  });
+
+  it('cold start offline → offline card (banner, Try again, Sign out), not the account error; back online → wallet "10 shakes left at E2E Center"', async () => {
+    await render(<Index />);
+    expect(await screen.findByText(B6_OFFLINE_CARD)).toBeOnTheScreen();
+    expect(screen.getByText('No connection')).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeOnTheScreen();
+    expect(screen.queryByText(ACCOUNT_ERROR)).toBeNull();
+    expect(screen.queryByText(CREDITS_ERROR)).toBeNull();
+    expect(screen.queryByText(/^Hello,/)).toBeNull();
+    expect(screen.queryAllByLabelText(/shakes? left at /)).toHaveLength(0);
+    // The reads were really attempted (and failed); the saved sign-in is kept.
+    expect(callsTo('profiles')).toBeGreaterThan(0);
+    expect(auth.signOut).not.toHaveBeenCalled();
+
+    // The connection returns: the reads now succeed and the app re-reads without a tap.
+    mockDb.tables = {
+      profiles: { rows: [{ id: USER_ID, display_name: 'E2E Member' }] },
+      my_role_assignments: { rows: [] },
+      my_memberships: { rows: [membershipRow(10)] },
+      ledger_history: { rows: [openingRow(10)] },
+    };
+    const before = callsTo('profiles');
+    useOnline.mockReturnValue(true);
+    await screen.rerender(<Index />);
+    await waitFor(() => expect(callsTo('profiles')).toBeGreaterThan(before));
+    expect(await screen.findByLabelText('10 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(screen.getByText('Hello, E2E Member')).toBeOnTheScreen();
+    expect(screen.queryByText(B6_OFFLINE_CARD)).toBeNull();
+    expect(screen.queryByText('No connection')).toBeNull();
+    expect(screen.queryByText(ACCOUNT_ERROR)).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// 03 B7 — reviewer B7(d) I-1 (Important). Additions only; every case above is unchanged.
+// A wallet is loaded; the center records a plan (+2). On pull-to-refresh the `profiles` (or `my_role_assignments`) read
+// fails while `my_memberships` returns the new balance. The wallet still re-reads its first history page, so the new
+// history row appears: the hero must show the fresh balance with it (§9a l.476: hero and history from the same
+// moment), never the old number next to the new row. The refresh control is read from the host tree (RNTL has no
+// swipe gesture; same approach as HomeScreen.test.tsx B6).
+// ---------------------------------------------------------------------------------------------
+type B7Host = { props: Record<string, unknown>; parent: B7Host | null };
+type B7Refresh = { props: { accessibilityLabel?: string; onRefresh?: () => unknown } };
+const b7RefreshControlAbove = (el: unknown): B7Refresh | undefined => {
+  let node = el as B7Host | null;
+  while (node && node.props.refreshControl === undefined) node = node.parent;
+  return (node?.props.refreshControl ?? undefined) as B7Refresh | undefined;
+};
+
+describe('routing — 03 B7 I-1 partial read failure on pull-to-refresh keeps the hero in step with history', () => {
+  beforeEach(() => {
+    eqCalls = [];
+    authCallback = null;
+    appStateHandlers = [];
+    mockDb.session = SESSION;
+    useOnline.mockReturnValue(true);
+    supabase.from.mockImplementation(richFrom);
+    auth.onAuthStateChange!.mockImplementation((cb: (event: string, session: unknown) => void) => {
+      authCallback = cb;
+      return { data: { subscription: { unsubscribe: jest.fn() } } };
+    });
+    auth.signOut!.mockImplementation(async () => {
+      mockDb.session = null;
+      authCallback?.('SIGNED_OUT', null);
+      return { error: null };
+    });
+    jest.spyOn(AppState, 'addEventListener').mockImplementation((type: string, handler: (s: AppStateStatus) => void) => {
+      if (type === 'change') appStateHandlers.push(handler);
+      return {
+        remove: () => {
+          appStateHandlers = appStateHandlers.filter((h) => h !== handler);
+        },
+      } as ReturnType<typeof AppState.addEventListener>;
+    });
+    jest.spyOn(secureStorage, 'setItem').mockResolvedValue(undefined);
+    jest.spyOn(secureStorage, 'getItem').mockResolvedValue(null);
+    mockDb.tables = {
+      profiles: { rows: [{ id: USER_ID, display_name: 'E2E Member' }] },
+      my_role_assignments: { rows: [] },
+      my_memberships: { rows: [membershipRow(10)] },
+      ledger_history: { rows: [openingRow(10)] },
+    };
+  });
+
+  afterEach(() => {
+    supabase.from.mockImplementation(originalFrom);
+    auth.onAuthStateChange!.mockImplementation(originalOnAuth);
+    auth.signOut!.mockImplementation(originalSignOut);
+    useOnline.mockReturnValue(true);
+    jest.restoreAllMocks();
+  });
+
+  it.each(['profiles', 'my_role_assignments'])(
+    'wallet loaded; grant recorded; pull-to-refresh where the %s read fails but my_memberships returns the new balance → the hero shows the fresh balance consistent with the new history row, never the old number next to the new row',
+    async (failing) => {
+      await render(<Index />);
+      const hero = await screen.findByLabelText('10 shakes left at E2E Center');
+      expect(screen.getByLabelText(OPENING_LABEL)).toBeOnTheScreen();
+      expect(screen.queryByLabelText(GRANT_LABEL)).toBeNull();
+
+      // The center records a plan (+2): new balance and a new history row; this one account read fails.
+      mockDb.tables.my_memberships = { rows: [membershipRow(12)] };
+      mockDb.tables.ledger_history = { rows: [grantRow(2), openingRow(10)] };
+      mockDb.tables[failing] = { error: { message: 'Network request failed' } };
+      const before = { m: callsTo('my_memberships'), h: callsTo('ledger_history') };
+
+      const rc = b7RefreshControlAbove(hero);
+      expect(rc).toBeDefined();
+      expect(rc!.props.accessibilityLabel).toBe('Refresh credits');
+      await act(async () => {
+        await rc!.props.onRefresh!();
+      });
+      // Non-vacuous: the account re-read and the history re-read both happened.
+      await waitFor(() => expect(callsTo('my_memberships')).toBeGreaterThan(before.m));
+      await waitFor(() => expect(callsTo('ledger_history')).toBeGreaterThan(before.h));
+      expect(await screen.findByLabelText(GRANT_LABEL)).toBeOnTheScreen();
+
+      // The new row is on screen: the hero must be the balance read with it.
+      expect(screen.getByLabelText('12 shakes left at E2E Center')).toBeOnTheScreen();
+      expect(screen.queryByLabelText('10 shakes left at E2E Center')).toBeNull();
+      expect(screen.queryByText(ACCOUNT_ERROR)).toBeNull();
+      expect(auth.signOut).not.toHaveBeenCalled();
+    },
+  );
+});
+
+// ---------------------------------------------------------------------------------------------
+// 03 B6 — owner choice B change 1 (5 Dec, after Android run 47510667146): "show card at once". Additions only; every
+// case above is unchanged. On the device the reads do not fail fast offline (postgrest-js retries each GET, and every
+// load trigger restarts them), so a cold start offline with a saved sign-in must show the offline card while the
+// reads are still pending, not a spinner. Online first load is unchanged: pending reads → spinner; a failed read →
+// "We couldn't load your account." Pending reads are chains whose promises never settle.
+// ---------------------------------------------------------------------------------------------
+const B6P_OFFLINE_CARD = "You're offline. Your credits at your center show again when you're back online.";
+const b6pPendingFrom = (table: string) => {
+  mockDb.calls.push(table);
+  const never = () => new Promise<never>(() => undefined);
+  const chain: unknown = new Proxy(
+    {},
+    {
+      get(_target, prop) {
+        if (prop === 'then') return (resolve: (v: unknown) => unknown, reject: (e: unknown) => unknown) => never().then(resolve, reject);
+        if (prop === 'maybeSingle' || prop === 'single') return never;
+        return () => chain;
+      },
+    },
+  );
+  return chain;
+};
+
+describe('routing — 03 B6 offline cold start shows the offline card while reads are pending', () => {
+  beforeEach(() => {
+    eqCalls = [];
+    authCallback = null;
+    appStateHandlers = [];
+    mockDb.session = SESSION;
+    useOnline.mockReturnValue(false);
+    supabase.from.mockImplementation(b6pPendingFrom);
+    auth.onAuthStateChange!.mockImplementation((cb: (event: string, session: unknown) => void) => {
+      authCallback = cb;
+      return { data: { subscription: { unsubscribe: jest.fn() } } };
+    });
+    jest.spyOn(AppState, 'addEventListener').mockImplementation((type: string, handler: (s: AppStateStatus) => void) => {
+      if (type === 'change') appStateHandlers.push(handler);
+      return {
+        remove: () => {
+          appStateHandlers = appStateHandlers.filter((h) => h !== handler);
+        },
+      } as ReturnType<typeof AppState.addEventListener>;
+    });
+    jest.spyOn(secureStorage, 'setItem').mockResolvedValue(undefined);
+    jest.spyOn(secureStorage, 'getItem').mockResolvedValue(null);
+    mockDb.tables = {
+      profiles: { rows: [{ id: USER_ID, display_name: 'E2E Member' }] },
+      my_role_assignments: { rows: [] },
+      my_memberships: { rows: [membershipRow(10)] },
+      ledger_history: { rows: [openingRow(10)] },
+    };
+  });
+
+  afterEach(() => {
+    supabase.from.mockImplementation(originalFrom);
+    auth.onAuthStateChange!.mockImplementation(originalOnAuth);
+    useOnline.mockReturnValue(true);
+    jest.restoreAllMocks();
+  });
+
+  it('cold start offline, reads still pending → offline card at once (banner, Try again, Sign out), no spinner; back online, reads resolve → wallet "10 shakes left at E2E Center"', async () => {
+    await render(<Index />);
+    // Non-vacuous: the reads were started and are still pending.
+    await waitFor(() => expect(callsTo('profiles')).toBeGreaterThan(0));
+    expect(await screen.findByText(B6P_OFFLINE_CARD)).toBeOnTheScreen();
+    expect(screen.getByText('No connection')).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeOnTheScreen();
+    expect(screen.queryByLabelText('Loading')).toBeNull();
+    expect(screen.queryByText(ACCOUNT_ERROR)).toBeNull();
+    expect(screen.queryAllByLabelText(/shakes? left at /)).toHaveLength(0);
+    expect(auth.signOut).not.toHaveBeenCalled();
+
+    // The connection returns and the reads resolve: the app re-reads without a tap and shows the wallet.
+    supabase.from.mockImplementation(richFrom);
+    const before = callsTo('profiles');
+    useOnline.mockReturnValue(true);
+    await screen.rerender(<Index />);
+    await waitFor(() => expect(callsTo('profiles')).toBeGreaterThan(before));
+    expect(await screen.findByLabelText('10 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(screen.getByText('Hello, E2E Member')).toBeOnTheScreen();
+    expect(screen.queryByText(B6P_OFFLINE_CARD)).toBeNull();
+    expect(screen.queryByText('No connection')).toBeNull();
+  });
+
+  it('online first load with reads pending → spinner only (no offline card, no account error)', async () => {
+    useOnline.mockReturnValue(true);
+    await render(<Index />);
+    await waitFor(() => expect(callsTo('profiles')).toBeGreaterThan(0));
+    expect(await screen.findByLabelText('Loading')).toBeOnTheScreen();
+    expect(screen.queryByText(B6P_OFFLINE_CARD)).toBeNull();
+    expect(screen.queryByText('No connection')).toBeNull();
+    expect(screen.queryByText(ACCOUNT_ERROR)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeOnTheScreen();
+  });
+
+  it('online first load with a failed read → "We couldn\'t load your account." (not the offline card)', async () => {
+    useOnline.mockReturnValue(true);
+    supabase.from.mockImplementation(richFrom);
+    mockDb.tables.profiles = { error: { message: 'Network request failed' } };
+    await render(<Index />);
+    expect(await screen.findByText(ACCOUNT_ERROR)).toBeOnTheScreen();
+    expect(screen.queryByText(B6P_OFFLINE_CARD)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeOnTheScreen();
+  });
+});

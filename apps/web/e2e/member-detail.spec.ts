@@ -13,6 +13,7 @@
 import { expect, test, type BrowserContext, type Locator, type Page, type Request } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { PHONES, storageFor } from './helpers';
+import { isOurRequest } from './test-utils/requests';
 import {
   attachPoolMember,
   createPoolMember,
@@ -141,7 +142,7 @@ async function openAction(page: Page, trigger: string, title: string): Promise<L
 function watchMutations(page: Page) {
   const seen: string[] = [];
   const onRequest = (r: Request) => {
-    if (r.method() !== 'GET' && r.method() !== 'HEAD') seen.push(`${r.method()} ${r.url()}`);
+    if (r.method() !== 'GET' && r.method() !== 'HEAD' && isOurRequest(r.url(), page.url())) seen.push(`${r.method()} ${r.url()}`);
   };
   page.on('request', onRequest);
   return { seen, stop: () => page.off('request', onRequest) };
