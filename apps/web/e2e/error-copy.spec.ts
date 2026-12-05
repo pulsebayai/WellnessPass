@@ -14,6 +14,7 @@
 // needs the service key (local + dev) and skips on staging. 0 pin-login / pin-change calls. Not @smoke: may write.
 import { expect, test, type Locator, type Page, type Request } from '@playwright/test';
 import { storageFor } from './helpers';
+import { isOurRequest } from './test-utils/requests';
 import {
   assignRole,
   centerNameExists,
@@ -52,7 +53,7 @@ const tmpName = (kind: string) => `E2E Tmp ${runId()} ${kind} ${Math.floor(Math.
 function watchMutations(page: Page) {
   const seen: string[] = [];
   const onRequest = (r: Request) => {
-    if (r.method() !== 'GET' && r.method() !== 'HEAD') seen.push(`${r.method()} ${r.url()}`);
+    if (r.method() !== 'GET' && r.method() !== 'HEAD' && isOurRequest(r.url(), page.url())) seen.push(`${r.method()} ${r.url()}`);
   };
   page.on('request', onRequest);
   return { seen, stop: () => page.off('request', onRequest) };
