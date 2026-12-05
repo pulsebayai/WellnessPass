@@ -1066,3 +1066,111 @@ describe('routing — 03 B7 I-1 partial read failure on pull-to-refresh keeps th
     },
   );
 });
+
+// ---------------------------------------------------------------------------------------------
+// 03 B6 — owner choice B change 1 (5 Dec, after Android run 47510667146): "show card at once". Additions only; every
+// case above is unchanged. On the device the reads do not fail fast offline (postgrest-js retries each GET, and every
+// load trigger restarts them), so a cold start offline with a saved sign-in must show the offline card while the
+// reads are still pending, not a spinner. Online first load is unchanged: pending reads → spinner; a failed read →
+// "We couldn't load your account." Pending reads are chains whose promises never settle.
+// ---------------------------------------------------------------------------------------------
+const B6P_OFFLINE_CARD = "You're offline. Your credits at your center show again when you're back online.";
+const b6pPendingFrom = (table: string) => {
+  mockDb.calls.push(table);
+  const never = () => new Promise<never>(() => undefined);
+  const chain: unknown = new Proxy(
+    {},
+    {
+      get(_target, prop) {
+        if (prop === 'then') return (resolve: (v: unknown) => unknown, reject: (e: unknown) => unknown) => never().then(resolve, reject);
+        if (prop === 'maybeSingle' || prop === 'single') return never;
+        return () => chain;
+      },
+    },
+  );
+  return chain;
+};
+
+describe('routing — 03 B6 offline cold start shows the offline card while reads are pending', () => {
+  beforeEach(() => {
+    eqCalls = [];
+    authCallback = null;
+    appStateHandlers = [];
+    mockDb.session = SESSION;
+    useOnline.mockReturnValue(false);
+    supabase.from.mockImplementation(b6pPendingFrom);
+    auth.onAuthStateChange!.mockImplementation((cb: (event: string, session: unknown) => void) => {
+      authCallback = cb;
+      return { data: { subscription: { unsubscribe: jest.fn() } } };
+    });
+    jest.spyOn(AppState, 'addEventListener').mockImplementation((type: string, handler: (s: AppStateStatus) => void) => {
+      if (type === 'change') appStateHandlers.push(handler);
+      return {
+        remove: () => {
+          appStateHandlers = appStateHandlers.filter((h) => h !== handler);
+        },
+      } as ReturnType<typeof AppState.addEventListener>;
+    });
+    jest.spyOn(secureStorage, 'setItem').mockResolvedValue(undefined);
+    jest.spyOn(secureStorage, 'getItem').mockResolvedValue(null);
+    mockDb.tables = {
+      profiles: { rows: [{ id: USER_ID, display_name: 'E2E Member' }] },
+      my_role_assignments: { rows: [] },
+      my_memberships: { rows: [membershipRow(10)] },
+      ledger_history: { rows: [openingRow(10)] },
+    };
+  });
+
+  afterEach(() => {
+    supabase.from.mockImplementation(originalFrom);
+    auth.onAuthStateChange!.mockImplementation(originalOnAuth);
+    useOnline.mockReturnValue(true);
+    jest.restoreAllMocks();
+  });
+
+  it('cold start offline, reads still pending → offline card at once (banner, Try again, Sign out), no spinner; back online, reads resolve → wallet "10 shakes left at E2E Center"', async () => {
+    await render(<Index />);
+    // Non-vacuous: the reads were started and are still pending.
+    await waitFor(() => expect(callsTo('profiles')).toBeGreaterThan(0));
+    expect(await screen.findByText(B6P_OFFLINE_CARD)).toBeOnTheScreen();
+    expect(screen.getByText('No connection')).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeOnTheScreen();
+    expect(screen.queryByLabelText('Loading')).toBeNull();
+    expect(screen.queryByText(ACCOUNT_ERROR)).toBeNull();
+    expect(screen.queryAllByLabelText(/shakes? left at /)).toHaveLength(0);
+    expect(auth.signOut).not.toHaveBeenCalled();
+
+    // The connection returns and the reads resolve: the app re-reads without a tap and shows the wallet.
+    supabase.from.mockImplementation(richFrom);
+    const before = callsTo('profiles');
+    useOnline.mockReturnValue(true);
+    await screen.rerender(<Index />);
+    await waitFor(() => expect(callsTo('profiles')).toBeGreaterThan(before));
+    expect(await screen.findByLabelText('10 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(screen.getByText('Hello, E2E Member')).toBeOnTheScreen();
+    expect(screen.queryByText(B6P_OFFLINE_CARD)).toBeNull();
+    expect(screen.queryByText('No connection')).toBeNull();
+  });
+
+  it('online first load with reads pending → spinner only (no offline card, no account error)', async () => {
+    useOnline.mockReturnValue(true);
+    await render(<Index />);
+    await waitFor(() => expect(callsTo('profiles')).toBeGreaterThan(0));
+    expect(await screen.findByLabelText('Loading')).toBeOnTheScreen();
+    expect(screen.queryByText(B6P_OFFLINE_CARD)).toBeNull();
+    expect(screen.queryByText('No connection')).toBeNull();
+    expect(screen.queryByText(ACCOUNT_ERROR)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeOnTheScreen();
+  });
+
+  it('online first load with a failed read → "We couldn\'t load your account." (not the offline card)', async () => {
+    useOnline.mockReturnValue(true);
+    supabase.from.mockImplementation(richFrom);
+    mockDb.tables.profiles = { error: { message: 'Network request failed' } };
+    await render(<Index />);
+    expect(await screen.findByText(ACCOUNT_ERROR)).toBeOnTheScreen();
+    expect(screen.queryByText(B6P_OFFLINE_CARD)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeOnTheScreen();
+  });
+});
