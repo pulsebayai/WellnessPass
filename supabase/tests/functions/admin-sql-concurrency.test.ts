@@ -954,8 +954,13 @@ Deno.test({
       const cs = await a10.from('centers').select('id').like('slug', `e2e-tmp-${p04.runId}-%`);
       assertEquals(cs.error, null);
       assert((cs.data ?? []).length > 0, 'A10 created centers');
-      const rec = await reconcile(a10, cs.data!.map((c) => c.id as string));
-      assertEquals([rec.perCenterMismatch, rec.debitsWithoutVisit, rec.visitsWithoutOneDebit, rec.rosterMismatch, rec.negative], [[], 0, [], [], []], 'AC-2 reconciliation over every A10 center');
+      // 5 centers per read (CI run 47626710955: one .in() over ~290 ids failed): ≤ 40 ledger rows per center
+      // (token race), so each read stays far below PostgREST max_rows 1000 and nothing is truncated.
+      const ids = cs.data!.map((c) => c.id as string);
+      for (let k = 0; k < ids.length; k += 5) {
+        const rec = await reconcile(a10, ids.slice(k, k + 5));
+        assertEquals([rec.perCenterMismatch, rec.debitsWithoutVisit, rec.visitsWithoutOneDebit, rec.rosterMismatch, rec.negative], [[], 0, [], [], []], `AC-2 reconciliation over A10 centers ${k}..${k + 4}`);
+      }
       console.log(`A10 outcome tally: ${JSON.stringify(Object.fromEntries(tally))}`);
     } finally {
       for (const c of [...opened04]) await disconnect04(c);
