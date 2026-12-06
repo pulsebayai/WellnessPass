@@ -478,3 +478,37 @@ Pre-declared at the plan gate (architect-accepted 6 Dec; the spec's "Existing co
 - Deviations: none beyond pre-declared D-2.
 - Assumptions: [Certain] 04_down ran against the real migrations and downs in CI (step log). [Certain] the 04 step runs only when the 03 step passed (default step semantics, as the tester's case requires).
 - Next: verifier A8 (red = 47622349562 job `unit`; green = 47622767393). Not ticked.
+
+#### tester · step A9 · 2026-12-06
+- Read: CLAUDE.md (D-44); architecture.md (Test paths, D-22/D-34/D-38, test data); plan.md A9 + Hygiene H-1..H-6 + A7 pre-build ruling #2/#3; spec API → Edge Function `member-checkin`, Error codes, Test strategy §3/§7; `console-admin` `actorFrom` (N-5); fn helpers `personas.ts`, `session.ts`; `regression-wiring.test.sh` (incl. A8's cases 9–10).
+- Produced: **d7d24c6** (`test:`; cherry-pick of prepared 7ff39dc onto 995feeb; conflict in `regression-wiring.test.sh` resolved by keeping A8's header text, cases 9–10 and the optional-file `steps_matching`/`count_steps` byte-for-byte, and adding the A9 check **after** them as **case 11**; commit message says #11). New `supabase/tests/functions/member-checkin.test.ts` (26 tests) + `supabase/tests/functions/test-utils/checkin.ts` (`checkinCenter()` throwaway `e2e-tmp-<runId>-<n>` + placeholder menu via `ops_upsert_menu_item`, `freshCheckInMember()` pool +91 90000 6xxxx–9xxxx with own grant via 03 SQL functions, `assertNoActiveVisit()` → "O-5 leftover", canonical request hash, reconciliation). Cases: AC-1 body/rows/audit/idem hash + AC-16; AC-3 replay + 5× race; AC-4/AC-5 status per code; AC-6 400 table; transport + check order; AC-12 (no/malformed/expired bearer, sign-out pass criterion, reset, PIN pending 403, 31st call 429, 405, > 4 KB, O-9 staff/CA/PA own); AC-9; AC-4/AC-33 races; AC-17 log scan (local); fixture wallets 10/5/3 unchanged; AC-2 reconciliation; cleanup. Writes only on local or hosted dev (H-5); a token-less parity case runs anywhere. `regression-wiring` case 11: the regression.yml Deno step running `console-admin.test.ts` also lists `member-checkin.test.ts`, is not skipped on dev, gets `SUPABASE_SERVICE_ROLE_KEY`, swallows nothing.
+- State: **RED as expected.** CI run **47623532504** (d7d24c6).
+  - Job `unit`: failure; only `scripts/tests/regression-wiring.test.sh` case 11 'the hosted Deno functions step (the one running console-admin.test.ts) lists supabase/tests/functions/member-checkin.test.ts' — regression.yml Deno line lacks the file. All other unit output green (domain 13 files, web 17 files, mobile 138/138, node:test 37/37; cases 1–10 ok). Local `bash scripts/tests/run.sh`: the same single failure.
+  - Job `functions (pin-login, ephemeral)`: failure; deno 185 tests, 22 failures, **all in member-checkin.test.ts** (every other suite 0 failures). Guards green: self-check (no network), fixture wallet snapshot, fixture wallets 10/5/3 unchanged, cleanup. Failing, one line each:
+    - AC-12 token-less parity — 404 "Function not found", expected 401
+    - AC-1 200 body shape — 404, expected 200
+    - AC-3 replay — precondition (AC-1 check-in exists) 0 ≠ 1, follows from AC-1 404
+    - AC-4 active_visit_exists — precondition (AC-1 visit) missing, follows from AC-1 404
+    - AC-4/AC-5 HTTP status per code — body null (non-JSON "Function not found") ≠ {ok:false, code:center_not_found}
+    - AC-6 table → 400 — 404, expected 400
+    - transport (non-JSON, array, key) → 400 — 404, expected 400
+    - AC-12 body > 4 KB — 404, expected 400
+    - AC-12 no/malformed bearer — 404, expected 401
+    - AC-12 expired bearer (local) — control call 404, expected 400
+    - AC-12 sign-out pass criterion — precondition live-token call 404, expected 400
+    - AC-12 reset-deleted session — precondition 404, expected 400
+    - AC-12 PIN pending — 404, expected 403
+    - AC-12 rate limit — calls 1–30 all 404, expected 400
+    - AC-12 / O-9 staff + CA own — 404, expected 200
+    - AC-12 / O-9 platform admin own (local) — 404, expected 200
+    - AC-9 per-center wallets — 404, expected 200
+    - AC-3 race 5× — all 5 "Function not found"
+    - AC-4 race — 0 winners (both 404), expected 1 + 1
+    - AC-33 race — 0 accepted (both 404), expected 1 + 1
+    - AC-17 log scan (local) — "no check-in of this file was accepted" (non-vacuity guard)
+    - AC-2 reconciliation — expected ≥ 14 accepted check-ins, got 0 (non-vacuity guard)
+  No syntax/type/setup error: `deno check` of the file passed in the job, setup and guard cases ran green.
+- Process slip (recorded): while preparing 7ff39dc I made a temporary, uncommitted edit to `.github/workflows/regression.yml` (outside tester paths) to check case 11 could match; it was reverted before commit, never pushed, and `git diff` of regression.yml vs 995feeb is empty. Not repeated; satisfiability is the builder's job.
+- Assumptions: [Certain] red reason is "function not served" for every HTTP case (404 body "Function not found"), and the two log/reconciliation cases are red by their non-vacuity guards. [Certain] A8's regression-wiring cases 9–10 and helpers unchanged (diff vs 995feeb adds only header lines and case 11). [Likely] hosted dev nightly runs the WRITES cases once the builder adds the Deno line. [Uncertain] the 31-call rate-limit case timing on a slow runner (ActorPacer keeps calls in one 60 s window; widen only via owner if flaky).
+  Builder notes (spec, as the tests read it): (1) order: method (405 `method_not_allowed`, before auth, also without a bearer) → Bearer shape → `getUser` (4xx → 401 `unauthorized`, 0/5xx → 500; copy console-admin `actorFrom` l.226–241, N-5) → `hit_rate_limit('member-checkin:<actor>', 60)` > 30 → 429 → body. (2) The rate limit counts invalid bodies too (calls 1–30 → 400, 31st → 429). (3) Body: JSON object only (non-JSON, array, null, string → 400 `invalid_request`), size ≤ 4 KB checked **before** the slug (5 KB → `invalid_request`, 3 KB with bad slug → 404 `center_not_found`). (4) `idempotencyKey` UUID; slug via `isValidCenterSlug` else 404 `center_not_found`; ids UUID or null and `surprise` strictly boolean (`"true"`, 1, null → `invalid_request`), then `validateOrderSelection` (`shake_required`/`invalid_order` → 400), all with no idempotency row (no SQL call). (5) `request_hash` = SHA-256 hex of the canonical body (keys sorted, JSON) without `idempotencyKey` and `scanToSubmitMs`; `scanToSubmitMs` via `normalizeScanToSubmitMs`, first value kept on replay. (6) PIN change pending → 403 `pin_change_required`, not stored; a signed-out or reset-deleted session → 401 (not 403). (7) Map: ok → 200 with exactly `acceptedAt, balance, centerId, centerName, ok, serviceDay, shake, tea, tokenNo, visitId`; known code → its status (404/409/403/400 per spec table, refusal extras visitId/tokenNo/centerName/balance passed through); else 500. (8) No CORS headers on any response; logs only fixed text, codes, statuses, UUIDs (AC-17 scans /tmp/functions.log for the file's phones/names); config `"member-checkin": {"verify_jwt": false}`, deploy with `--no-verify-jwt`.
+- Next: builder A9 — `supabase/functions/member-checkin/index.ts` + `supabase/config.jsonc` entry + `.github/workflows/deploy.yml` deploy line + `.github/workflows/regression.yml` Deno line (`… supabase/tests/functions/member-checkin.test.ts`) → full green run → verifier A9 (red = 47623532504, jobs `unit` and `functions (pin-login, ephemeral)`).
