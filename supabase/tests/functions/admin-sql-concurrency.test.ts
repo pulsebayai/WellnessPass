@@ -959,6 +959,11 @@ Deno.test({
       console.log(`A10 outcome tally: ${JSON.stringify(Object.fromEntries(tally))}`);
     } finally {
       for (const c of [...opened04]) await disconnect04(c);
+      // One UPDATE per center: centers_before_write reads pg_timezone_names per row (~30 ms), so a single bulk
+      // UPDATE over this run's ~290 centers exceeds the service-role statement timeout (CI run 47626211253).
+      const live = await a10.from('centers').select('id').like('slug', `e2e-tmp-${p04.runId}-%`).eq('is_active', true);
+      assertEquals(live.error, null);
+      for (const c of live.data ?? []) await deactivateCenter(a10, c.id as string);
       assertEquals(await p04.cleanup(), []);
     }
   },
