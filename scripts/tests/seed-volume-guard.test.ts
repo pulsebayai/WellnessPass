@@ -381,3 +381,166 @@ test('volume-timing.test.sh --full: a reply from another region (or none) -> T6 
     for (const s of r.secrets) assert.ok(!all.includes(s), `${label}: output holds a target URL`);
   }
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// 04 A11 (AC-20, R-5): seed-volume.ts writes the placeholder menu MENU_DEFAULT (scripts/menu-default.ts) at vol-a and
+// vol-b through public.ops_upsert_menu_item, in the SQL it sends with psql (owner connection, after the guards);
+// never a direct `insert into public.menu_items`. The accepted local run talks to a fake PostgREST on 127.0.0.1 (an
+// in-process http server: centers upsert → fixed ids, every volume phone already in profiles so GoTrue is never
+// called, both probe roles present, auth_pins upsert → 201) and to the psql stub, which records the SQL it is given in
+// PSQL_STUB_SQL_LOG (-f file contents, -c text, -v assignments; URLs masked). No real database or project is reached.
+// Red before A11: `Cannot find module …/scripts/menu-default.ts`, and the SQL sent has no ops_upsert_menu_item.
+// Test data: volume phones +91 90000 2xxxx (dev-only range), fake ids, fake key, the local DB URL is never contacted.
+import http from 'node:http';
+import { spawn } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
+
+const menuDefaultPath = path.join(here, '..', 'menu-default.ts');
+type MenuDefaultRow = { kind: string; code: string; label: string; sortOrder: number };
+
+async function loadMenuDefault(): Promise<MenuDefaultRow[]> {
+  const mod = (await import(pathToFileURL(menuDefaultPath).href)) as { MENU_DEFAULT?: unknown };
+  assert.ok(Array.isArray(mod.MENU_DEFAULT), 'scripts/menu-default.ts does not export a MENU_DEFAULT array');
+  const rows = mod.MENU_DEFAULT as MenuDefaultRow[];
+  for (const k of ['tea_flavor', 'tea_temperature', 'shake']) {
+    assert.ok(rows.filter((r) => r.kind === k).length >= 2, `MENU_DEFAULT has fewer than 2 ${k} items`);
+  }
+  return rows;
+}
+
+const VOL_IDS: Record<string, string> = {
+  'vol-a': '00000000-0000-4000-8000-0000000a11a0',
+  'vol-b': '00000000-0000-4000-8000-0000000a11b0',
+};
+const fakeUserId = (phone: string) => `00000000-0000-4000-8000-${phone.replace(/\D/g, '').slice(-12).padStart(12, '0')}`;
+
+type FakeApi = { url: string; requests: string[]; close: () => Promise<void> };
+
+/** Minimal PostgREST stand-in for seed-volume.ts steps (2)–(4); records "METHOD /path" of every request. */
+async function startFakeApi(): Promise<FakeApi> {
+  const requests: string[] = [];
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      const u = new URL(req.url ?? '/', 'http://127.0.0.1');
+      requests.push(`${req.method} ${u.pathname}`);
+      const wantObject = String(req.headers.accept ?? '').includes('vnd.pgrst.object');
+      const send = (status: number, payload: unknown) => {
+        res.writeHead(status, { 'content-type': 'application/json' });
+        res.end(payload === undefined ? '' : JSON.stringify(payload));
+      };
+      const listParam = (name: string): string[] => {
+        const v = u.searchParams.get(name) ?? '';
+        const m = /^(?:in\.\((.*)\)|eq\.(.*))$/.exec(v);
+        return m ? (m[1] ?? m[2]).split(',').map((s) => s.replace(/^"|"$/g, '')).filter((s) => s !== '') : [];
+      };
+      const centerRow = (slug: string) => ({ id: VOL_IDS[slug], slug, name: `E2E Vol Center ${slug.slice(-1).toUpperCase()}`, timezone: 'Asia/Kolkata', is_active: true });
+      if (u.pathname === '/rest/v1/centers' && req.method === 'POST') {
+        let parsed: unknown = {};
+        try { parsed = JSON.parse(body); } catch { /* empty */ }
+        const one = (Array.isArray(parsed) ? parsed[0] : parsed) as { slug?: string } | undefined;
+        const slug = one?.slug ?? '';
+        if (!VOL_IDS[slug]) return send(400, { code: 'FAKE', message: 'fake API: unknown center' });
+        return send(201, wantObject ? { id: VOL_IDS[slug] } : [{ id: VOL_IDS[slug] }]);
+      }
+      if (u.pathname === '/rest/v1/centers' && req.method === 'GET') {
+        const rows = listParam('slug').filter((s) => VOL_IDS[s]).map(centerRow);
+        return send(200, wantObject ? rows[0] : rows);
+      }
+      if (u.pathname === '/rest/v1/profiles' && req.method === 'GET') {
+        return send(200, listParam('phone_e164').map((p) => ({ id: fakeUserId(p), phone_e164: p })));
+      }
+      if (u.pathname === '/rest/v1/role_assignments' && req.method === 'GET') {
+        return send(200, Object.values(VOL_IDS).map((id) => ({ center_id: id })));
+      }
+      if (u.pathname === '/rest/v1/auth_pins' && req.method === 'POST') return send(201, undefined);
+      return send(404, { code: 'FAKE', message: 'fake API: unhandled request' });
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as { port: number };
+  return {
+    url: `http://127.0.0.1:${port}`,
+    requests,
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
+}
+
+type SqlRun = { status: number | null; stdout: string; stderr: string; psqlCalls: number; sql: string };
+
+/** Runs seed-volume.ts without blocking the event loop (the fake API lives in this process). */
+async function runSeedAccepted(dbUrl: string, apiUrl: string): Promise<SqlRun> {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wp-seed-volume-menu-'));
+  const psqlLog = path.join(dir, 'psql.log');
+  const sqlLog = path.join(dir, 'psql-sql.log');
+  const env: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (/^(https?_proxy|all_proxy|no_proxy|node_use_env_proxy|psql_stub_.*|dev_db_url|supabase_.*|fixture_pin)$/i.test(k)) continue;
+    env[k] = v;
+  }
+  try {
+    const child = spawn('node', [script], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: {
+        ...env,
+        NO_PROXY: '127.0.0.1,localhost',
+        PATH: `${psqlStubDir}${path.delimiter}${process.env.PATH ?? ''}`,
+        DEV_DB_URL: dbUrl,
+        SUPABASE_URL: apiUrl,
+        SUPABASE_SERVICE_ROLE_KEY: 'fake-service-key-a11',
+        FIXTURE_PIN: '482915',
+        PSQL_STUB_LOG: psqlLog,
+        PSQL_STUB_SQL_LOG: sqlLog,
+      },
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (c) => { stdout += c; });
+    child.stderr.on('data', (c) => { stderr += c; });
+    const timer = setTimeout(() => child.kill('SIGKILL'), 60_000);
+    const status = await new Promise<number | null>((resolve) => child.on('close', (code) => resolve(code)));
+    clearTimeout(timer);
+    return {
+      status, stdout, stderr, psqlCalls: countLines(psqlLog),
+      sql: fs.existsSync(sqlLog) ? fs.readFileSync(sqlLog, 'utf8') : '',
+    };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const quoted = (s: string) => new RegExp(`['"]${s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}['"]`);
+
+test('seed-volume.ts, accepted local URL (psql stub): the SQL sent holds public.ops_upsert_menu_item for vol-a and vol-b with every MENU_DEFAULT code and no direct insert into public.menu_items', async () => {
+  const menu = await loadMenuDefault();
+  const api = await startFakeApi();
+  let r: SqlRun;
+  try {
+    r = await runSeedAccepted(DB_LOCAL, api.url);
+  } finally {
+    await api.close();
+  }
+  const where = `-- ${redacted(r.stderr || r.stdout, [DB_LOCAL, api.url])}; API requests: ${[...new Set(api.requests)].join(', ')}`;
+  assert.equal(r.status, 0, `want exit 0, got ${r.status} ${where}`);
+  assert.ok(r.psqlCalls >= 1, `no psql call ${where}`);
+  assert.match(r.sql, /public\.ops_upsert_menu_item\s*\(/, 'the SQL sent with psql has no public.ops_upsert_menu_item( call');
+  for (const slug of ['vol-a', 'vol-b']) {
+    assert.ok(quoted(slug).test(r.sql) || r.sql.includes(VOL_IDS[slug]), `the SQL sent names neither '${slug}' nor its center id`);
+  }
+  const missing = menu.filter((m) => !quoted(m.code).test(r.sql)).map((m) => `${m.kind}/${m.code}`);
+  assert.deepEqual(missing, [], 'MENU_DEFAULT codes absent from the SQL sent');
+  assert.doesNotMatch(r.sql, /insert\s+into\s+(public\s*\.\s*)?"?menu_items"?/i, 'the SQL sent inserts into menu_items directly');
+  assert.ok(!api.requests.some((q) => q.includes('/rpc/ops_upsert_menu_item')), 'menu written over the REST API, not in the psql SQL');
+  assert.ok(!api.requests.some((q) => q.startsWith('POST /rest/v1/menu_items')), 'menu written into menu_items over the REST API');
+  const out = `${r.stdout}\n${r.stderr}`;
+  assert.ok(!out.includes('fake-service-key-a11'), 'output holds the service key');
+  assert.ok(!/\+?9190000[0-9]{5}/.test(out), 'output holds a volume phone');
+});
+
+test('seed-volume.ts with refused URLs (after the menu step): still exit 3, 0 network, 0 psql calls', () => {
+  assertRefusedNothingSent('other ref pooler, local API', DB_OTHER, API_LOCAL);
+  assertRefusedNothingSent('local DB, look-alike API host', DB_LOCAL, API_LOOKALIKE);
+  assertRefusedNothingSent('dev pooler DB + local API', DB_DEV_POOLER, API_LOCAL);
+  assertRefusedNothingSent('local DB + other ref API', DB_LOCAL, API_OTHER);
+});

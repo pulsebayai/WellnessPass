@@ -22,4 +22,30 @@ if [ -n "${PSQL_STUB_RESPONSES:-}" ] && [ -d "$PSQL_STUB_RESPONSES" ]; then
     esac
   done
 fi
+# 04 A11: if $PSQL_STUB_SQL_LOG is set, the stub also appends the SQL it was given to that file: the contents of every
+# -f/--file script (stdin for `-f -`), every -c/--command text, every -v/--set/--variable assignment (as a
+# `-- var name=value` line), and stdin when neither -f nor -c is given. Any postgres URL in that text is masked; the
+# connection argument itself is never written. Without $PSQL_STUB_SQL_LOG nothing changes.
+if [ -n "${PSQL_STUB_SQL_LOG:-}" ]; then
+  mask() { sed -E 's#postgres(ql)?://[^[:space:]]*#<url>#g'; }
+  sql_file() {
+    if [ "$1" = - ]; then [ -t 0 ] || cat; elif [ -f "$1" ]; then cat "$1"; fi
+  }
+  given=0
+  prev=''
+  for a in "$@"; do
+    case "$prev" in
+      -f|--file) given=1; sql_file "$a" | mask >> "$PSQL_STUB_SQL_LOG"; printf '\n' >> "$PSQL_STUB_SQL_LOG" ;;
+      -c|--command) given=1; printf '%s\n' "$a" | mask >> "$PSQL_STUB_SQL_LOG" ;;
+      -v|--set|--variable) printf -- '-- var %s\n' "$a" | mask >> "$PSQL_STUB_SQL_LOG" ;;
+    esac
+    case "$a" in
+      --file=*) given=1; sql_file "${a#--file=}" | mask >> "$PSQL_STUB_SQL_LOG"; printf '\n' >> "$PSQL_STUB_SQL_LOG" ;;
+      --command=*) given=1; printf '%s\n' "${a#--command=}" | mask >> "$PSQL_STUB_SQL_LOG" ;;
+      --set=*|--variable=*) printf -- '-- var %s\n' "${a#*=}" | mask >> "$PSQL_STUB_SQL_LOG" ;;
+    esac
+    prev="$a"
+  done
+  if [ "$given" = 0 ] && [ ! -t 0 ]; then cat | mask >> "$PSQL_STUB_SQL_LOG"; fi
+fi
 exit 0
