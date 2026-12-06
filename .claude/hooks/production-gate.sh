@@ -45,13 +45,15 @@ has 'gh pr merge|pulls/[0-9]+/merge' && block "merging a pull request"
 # 02 step 33: bootstrap-platform-admin only against local or SAFE_REFS (--confirm-env is not the owner's OK).
 # Triggers when the script is named (anywhere, quoted bodies too) or a glob token could expand to it, and any runner
 # word appears (incl. /usr/bin/node, $(which node), bash -c / sh -c); `cat` / `git diff` that only name it pass.
+# 04 step A12 (owner OK 6 Dec): the same rule covers scripts/seed-center-menu.ts; $1 = script name without ".ts".
 bp_named() {
-  has 'bootstrap-platform-admin' && return 0
+  local name="${1:-bootstrap-platform-admin}"
+  has "$name" && return 0
   # F4b: a glob token counts if its directory part could reach scripts/ or the current folder: empty after dropping "." and empty segments,
   # "$", "~" or ".." anywhere, any segment named scripts, a glob in any segment of an absolute path, or a glob
   # in the leading segment of a relative path (fail closed). apps/**/*.ts and /var/log/* do not count.
   local t d s a n p; while IFS= read -r t; do
-    [[ bootstrap-platform-admin.ts == ${t##*/} ]] || continue
+    [[ "$name.ts" == ${t##*/} ]] || continue
     d=""; [[ "$t" == */* ]] && d="${t%/*}"
     # Normalise: drop "." and empty segments (collapse //), keep a leading / for absolute paths.
     a=""; [[ "$d" == /* ]] && a="/"; n=""; IFS=/ read -ra p <<< "$d"
@@ -64,13 +66,15 @@ bp_named() {
   done < <(printf '%s' "$cmd" | tr "\"'\`;&|()=<>" ' ' | grep -Eo '[^[:space:]]*[]*?[][^[:space:]]*')
   return 1
 }
-if bp_named && has '(^|[^A-Za-z0-9_.-])(node(js)?|tsx|ts-node|npx|pnpm|yarn|npm|bunx?|deno|env|exec|eval|xargs|source|which|command|(ba|da|z)?sh)([^A-Za-z0-9_-]|$)'; then
+for gated in bootstrap-platform-admin seed-center-menu; do
+if bp_named "$gated" && has '(^|[^A-Za-z0-9_.-])(node(js)?|tsx|ts-node|npx|pnpm|yarn|npm|bunx?|deno|env|exec|eval|xargs|source|which|command|(ba|da|z)?sh)([^A-Za-z0-9_-]|$)'; then
   urls=$(printf '%s' "$cmd" | grep -Eo "SUPABASE_URL=['\"]?[^[:space:]'\";&|]*" | sed -E "s/^SUPABASE_URL=['\"]?//")
-  [ -z "$urls" ] && block "bootstrap-platform-admin without an inline SUPABASE_URL (the owner runs it on staging/prod at release)"
+  [ -z "$urls" ] && block "$gated without an inline SUPABASE_URL (the owner runs it on staging/prod at release)"
   while IFS= read -r u; do
     [[ "$u" =~ ^http://(127\.0\.0\.1|localhost):[0-9]+/?$ ]] && continue
     [[ "$u" =~ ^https://([a-z0-9]{20})\.supabase\.co/?$ ]] && printf ' %s ' "$SAFE_REFS" | grep -q " ${BASH_REMATCH[1]} " && continue
-    block "bootstrap-platform-admin against a non-local, non-dev project (the owner runs it on staging/prod at release)"
+    block "$gated against a non-local, non-dev project (the owner runs it on staging/prod at release)"
   done <<< "$urls"
 fi
+done
 exit 0
