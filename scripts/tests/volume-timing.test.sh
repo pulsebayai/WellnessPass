@@ -17,6 +17,16 @@
 #     5. T6: 20 × console-admin `ledger.grant` (1 credit, member 1999, order `VOL-T6-<runId>-<n>`) → p95 ≤ 1.5 s,
 #        with the function pinned to the DB region (D-43 amended 5 Dec): every call sends `x-region: ap-south-1` and
 #        T6 fails (exit 1, a `T6 … region …` line) unless every reply's `x-sb-edge-region` header is ap-south-1.
+#     5a. 04 A15 (AC-21, #29, I-3) T7: 30 × member_check_in as owner (psql step `T7`) for volume members 0002–0031
+#        (+91 90000 20001…20030; never 0001, which T8 uses) at vol-a, each in one round trip
+#        `begin; <t0 = clock_timestamp()>; select public.member_check_in(…); set constraints all immediate;
+#        <t1 = clock_timestamp()>` then `rollback;`, so the deferred visits_complete check is inside the timed window
+#        and nothing is kept. Stdout `t7|<code>|<ms>` per call; every call must be accepted (`ok`), p95 ≤ 50 ms.
+#     5b. T8: psql step `T8menu` (vol-a active temperature id | shake id), then 20 × POST member-checkin as member 0001
+#        (the existing sign-in) with `x-region: ap-south-1`; each reply must be 200 ok:true or 409
+#        active_visit_exists from region ap-south-1; p95 ≤ 1.5 s.
+#     5c. AC-2 reconciliation (psql step `reconcile`, read-only transaction, all of dev, after T8): per center
+#        count(debit) = count(visits), every visit exactly one −1 debit at its membership; 0 mismatches.
 #     6. Result lines in $TIMING_RESULTS_DIR/timing.txt (default <repo>/test-results/timing.txt). Any breach → exit 1.
 # Env (--full): DEV_DB_URL, SUPABASE_URL, SUPABASE_ANON_KEY, FIXTURE_PIN. No service key is used.
 # Never prints DEV_DB_URL (it holds the DB password), a PIN, a token, a phone or a name. psql output is never echoed
@@ -253,6 +263,11 @@ SQL
   # 5. T6 console-admin ledger.grant (probe admin → member 1999).
   grant_time "$t6" "$run_id" || fails=$((fails + 1))
 
+  # 5a–5c. 04 A15: T7 member_check_in DB time, T8 member-checkin HTTP time, then the AC-2 reconciliation.
+  checkin_db_time || fails=$((fails + 1))
+  checkin_http_time || fails=$((fails + 1))
+  reconcile || fails=$((fails + 1))
+
   if [ "$fails" -eq 0 ]; then
     say "RESULT: PASS"
     exit 0
@@ -395,6 +410,141 @@ grant_time() {
     return 0
   fi
   say "T6 console-admin ledger.grant: p95 $p ms over $GRANT_RUNS calls (limit $GRANT_P95_LIMIT_MS ms; region $PINNED_REGION on all) FAIL"
+  return 1
+}
+
+# 04 A15. SQL of one vol-a active menu item id of kind $1 (lowest code), '' when none.
+menu_id_sql() {
+  printf "coalesce((select i.id::text from public.menu_items i join public.centers c on c.id = i.center_id where c.slug = 'vol-a' and i.kind = '%s' and i.is_active order by i.code, i.id limit 1), '')" "$1"
+}
+
+# checkin_db_time: T7, 30 × member_check_in as owner for volume members 0002–0031 at vol-a, each rolled back. One
+# `\;`-joined request per call, so both clock readings are server-side and the deferred visits_complete check
+# (`set constraints all immediate`) is inside the window (I-3); the rollback is a separate statement, outside it.
+checkin_db_time() {
+  local label="member_check_in (owner, $CHECKIN_DB_RUNS calls, rolled back)" n line code ms i=0 p
+  local -a lines
+  {
+    for n in $(seq 2 $((CHECKIN_DB_RUNS + 1))); do
+      echo 'begin \;'
+      printf "select set_config('wp.actor', coalesce((select m.user_id::text from public.center_memberships m join public.centers c on c.id = m.center_id where c.slug = 'vol-a' and m.phone_e164 = '+91900002%04d'), ''), true), set_config('wp.temp', %s, true), set_config('wp.shake', %s, true) \\\\;\n" \
+        $((n - 1)) "$(menu_id_sql tea_temperature)" "$(menu_id_sql shake)"
+      echo "select set_config('wp.t0', clock_timestamp()::text, true) \\;"
+      echo "select set_config('wp.r', public.member_check_in(nullif(current_setting('wp.actor'), '')::uuid, gen_random_uuid(), repeat('0', 64), 'vol-a', null, true, nullif(current_setting('wp.temp'), '')::uuid, nullif(current_setting('wp.shake'), '')::uuid, null)::text, true) \\;"
+      echo 'set constraints all immediate \;'
+      echo "select 't7|' || case when x.r ->> 'ok' = 'true' then 'ok' else coalesce(x.r ->> 'code', 'unknown') end || '|' || round((extract(epoch from clock_timestamp() - current_setting('wp.t0')::timestamptz) * 1000)::numeric, 3) from (select nullif(current_setting('wp.r'), '')::jsonb as r) x;"
+      echo 'rollback;'
+    done
+  } > "$TMP/T7.sql"
+  run_psql T7 "$TMP/T7.sql"
+  mapfile -t lines < <(grep -E '^t7\|' "$TMP/T7.out")
+  if [ "${#lines[@]}" -ne "$CHECKIN_DB_RUNS" ]; then
+    say "T7 $label: FAIL (expected $CHECKIN_DB_RUNS results, got ${#lines[@]})"
+    return 1
+  fi
+  : > "$TMP/T7.samples"
+  for line in "${lines[@]}"; do
+    i=$((i + 1))
+    IFS='|' read -r _ code ms <<< "$line"
+    code="$(printf '%s' "$code" | tr -cd 'a-z_')"
+    if [ "$code" != ok ]; then
+      say "T7 $label: call $i code ${code:-none}, want ok FAIL"
+      return 1
+    fi
+    if ! [[ "$ms" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+      say "T7 $label: call $i returned no time FAIL"
+      return 1
+    fi
+    echo "$ms" >> "$TMP/T7.samples"
+  done
+  p="$(p95 < "$TMP/T7.samples")"
+  if within "$p" "$CHECKIN_DB_P95_LIMIT_MS"; then
+    say "T7 $label: db p95 $p ms (limit $CHECKIN_DB_P95_LIMIT_MS ms) PASS"
+    return 0
+  fi
+  say "T7 $label: db p95 $p ms (limit $CHECKIN_DB_P95_LIMIT_MS ms) FAIL"
+  return 1
+}
+
+# checkin_http_time: T8, 20 × member-checkin as member 0001 (existing sign-in), pinned to $PINNED_REGION. A reply
+# counts only if it is 200 ok:true or 409 active_visit_exists and its x-sb-edge-region is $PINNED_REGION.
+checkin_http_time() {
+  local label="member-checkin" n res status key p region temp shake uuid='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+  printf 'select %s, %s;\n' "$(menu_id_sql tea_temperature)" "$(menu_id_sql shake)" > "$TMP/T8menu.sql"
+  run_psql T8menu "$TMP/T8menu.sql"
+  IFS='|' read -r temp shake < <(head -n 1 "$TMP/T8menu.out")
+  if ! [[ "${temp:-}" =~ $uuid && "${shake:-}" =~ $uuid ]]; then
+    say "T8 $label: FAIL (no active vol-a temperature and shake in the menu; run scripts/seed-volume.ts)"
+    return 1
+  fi
+  : > "$TMP/T8.samples"
+  for n in $(seq 1 "$CHECKIN_HTTP_RUNS"); do
+    key="$(cat /proc/sys/kernel/random/uuid 2>/dev/null || node -e 'console.log(crypto.randomUUID())')"
+    printf '{"idempotencyKey":"%s","centerSlug":"vol-a","teaFlavorId":null,"surprise":true,"temperatureId":"%s","shakeId":"%s"}' \
+      "$key" "$temp" "$shake" > "$TMP/checkin.json"
+    rm -f "$TMP/checkin.hdr"
+    res="$(curl -sS -o "$TMP/checkin.resp" -D "$TMP/checkin.hdr" -w '%{http_code} %{time_total}' -X POST "$API/functions/v1/member-checkin" \
+      -H 'content-type: application/json' -H 'x-region: ap-south-1' -H "apikey: $SUPABASE_ANON_KEY" -H @"$TMP/member.auth" \
+      --data-binary @"$TMP/checkin.json" 2>/dev/null)"
+    status="${res%% *}"
+    if ! { [ "$status" = 200 ] && grep -qE '"ok"[[:space:]]*:[[:space:]]*true' "$TMP/checkin.resp"; } \
+      && ! { [ "$status" = 409 ] && [ "$(body_code "$TMP/checkin.resp")" = "code active_visit_exists" ]; }; then
+      say "T8 $label: FAIL (call $n: HTTP ${status:-none} $(body_code "$TMP/checkin.resp"); want 200 ok or 409 active_visit_exists)"
+      return 1
+    fi
+    region="$(edge_region "$TMP/checkin.hdr")"
+    if ! region_ok "$region"; then
+      say "T8 $label: FAIL (call $n: region $region, want $PINNED_REGION; x-sb-edge-region not pinned)"
+      return 1
+    fi
+    awk -v s="${res##* }" 'BEGIN { printf "%.1f\n", s * 1000 }' >> "$TMP/T8.samples"
+  done
+  p="$(p95 < "$TMP/T8.samples")"
+  if within "$p" "$CHECKIN_HTTP_P95_LIMIT_MS"; then
+    say "T8 $label: p95 $p ms over $CHECKIN_HTTP_RUNS calls (limit $CHECKIN_HTTP_P95_LIMIT_MS ms; region $PINNED_REGION on all) PASS"
+    return 0
+  fi
+  say "T8 $label: p95 $p ms over $CHECKIN_HTTP_RUNS calls (limit $CHECKIN_HTTP_P95_LIMIT_MS ms; region $PINNED_REGION on all) FAIL"
+  return 1
+}
+
+# reconcile: AC-2 over every center of the target (read-only transaction): per center count(debit) = count(visits),
+# every visit exactly one −1 debit at its own membership and center, no debit without its visit. Prints only counts.
+reconcile() {
+  local m v d
+  cat > "$TMP/reconcile.sql" <<'SQL'
+start transaction read only;
+with d as (
+  select e.id, e.visit_id, e.membership_id, e.center_id, e.quantity from public.credit_ledger e where e.entry_type = 'debit'
+), per_visit as (
+  select v.id,
+         (select count(*) from d where d.visit_id = v.id) as debits,
+         (select count(*) from d where d.visit_id = v.id and d.membership_id = v.membership_id
+                                   and d.center_id = v.center_id and d.quantity = -1) as good
+    from public.visits v
+), per_center as (
+  select coalesce(a.center_id, b.center_id) as center_id, coalesce(a.n, 0) as visits, coalesce(b.n, 0) as debits
+    from (select v.center_id, count(*) as n from public.visits v group by v.center_id) a
+    full join (select d.center_id, count(*) as n from d group by d.center_id) b on b.center_id = a.center_id
+)
+select (select count(*) from per_visit where debits <> 1 or good <> 1)
+     + (select count(*) from d where d.visit_id is null or not exists (select 1 from public.visits v where v.id = d.visit_id))
+     + (select count(*) from per_center where visits <> debits),
+       (select count(*) from public.visits),
+       (select count(*) from d);
+rollback;
+SQL
+  run_psql reconcile "$TMP/reconcile.sql"
+  IFS='|' read -r m v d < <(head -n 1 "$TMP/reconcile.out")
+  if ! [[ "${m:-}" =~ ^[0-9]+$ && "${v:-}" =~ ^[0-9]+$ && "${d:-}" =~ ^[0-9]+$ ]]; then
+    say "reconciliation (AC-2, all of dev, read-only): no usable result FAIL"
+    return 1
+  fi
+  if [ "$m" -eq 0 ]; then
+    say "reconciliation (AC-2, all of dev, read-only): 0 mismatches over $v visits / $d debits PASS"
+    return 0
+  fi
+  say "reconciliation (AC-2, all of dev, read-only): $m mismatches over $v visits / $d debits FAIL"
   return 1
 }
 
