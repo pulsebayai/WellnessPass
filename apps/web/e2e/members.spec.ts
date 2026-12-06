@@ -159,9 +159,11 @@ test.describe('Members roster: center admin …0003 at E2E Center (storageState,
     await expectNoFullPhone(page, '/console/members', res);
   });
 
-  test('UX-AC-3 search name/suffix/+91; short query → 0 requests; empty and no-results cards', async ({ page, context }) => {
-    // name, suffix and full +91 number: …0001 shown masked, …0002 not
-    for (const q of ['E2E Mem', '0001', '+91 90000 00001']) {
+  // UX-AC-3 is split into one test per search query, one for the short queries and one for the no-results/empty cards
+  // (owner-approved #36, 6 Dec; issue #50: the single test hit the 30 s timeout on hosted dev). Assertions unchanged.
+  // name, suffix and full +91 number: …0001 shown masked, …0002 not
+  for (const q of ['E2E Mem', '0001', '+91 90000 00001']) {
+    test(`UX-AC-3 search "${q}" finds …0001 masked, not …0002`, async ({ page }) => {
       await openMembers(page, CENTER);
       await searchBox(page).fill(q);
       await searchButton(page).click();
@@ -174,8 +176,10 @@ test.describe('Members roster: center admin …0003 at E2E Center (storageState,
       const res = await page.goto(path);
       await expect(row(page, 'E2E Member')).toHaveCount(1);
       await expectNoFullPhone(page, path, res);
-    }
+    });
+  }
 
+  test('UX-AC-3 short query → 0 requests, inline hint, URL unchanged', async ({ page }) => {
     // short queries: inline hint, no request at all, URL unchanged
     for (const q of ['E', '123']) {
       await openMembers(page, CENTER);
@@ -193,7 +197,9 @@ test.describe('Members roster: center admin …0003 at E2E Center (storageState,
       }
       expect(page.url(), `"${q}": URL unchanged`).toBe(before);
     }
+  });
 
+  test('UX-AC-3 no-results card with Clear search; empty and no-results cards at a throwaway center', async ({ page, context }) => {
     // no-results card with Clear search
     const q = 'zz E2E nobody';
     await openMembers(page, CENTER, `?q=${encodeURIComponent(q)}`);
