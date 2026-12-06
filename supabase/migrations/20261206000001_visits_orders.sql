@@ -265,3 +265,46 @@ revoke execute on function private.visits_check_complete() from public, anon, au
 create constraint trigger visits_complete after insert on public.visits
   deferrable initially deferred
   for each row execute function private.visits_check_complete();
+
+-- Part 3 (step A5): select policies + member views. Spec: Data model → M1 RLS, policies, views; M1 grants.
+-- Member-only reads in 04 (D-49, R-4): no staff/admin branch (my_center_ids / is_platform_admin → 05), no write
+-- policy, no new private helper (D-24 set unchanged). Member own-row template (architecture.md; D-34 via the helpers;
+-- D-40: my_member_center_ids() lists active centers only).
+create policy menu_items_select on public.menu_items
+  for select to authenticated
+  using (is_active and center_id in (select private.my_member_center_ids()));
+create policy visits_select on public.visits
+  for select to authenticated
+  using (user_id = (select auth.uid()) and not (select private.pin_change_pending())
+         and center_id in (select private.my_member_center_ids()));
+create policy orders_select on public.orders
+  for select to authenticated
+  using (user_id = (select auth.uid()) and not (select private.pin_change_pending())
+         and center_id in (select private.my_member_center_ids()));
+
+-- Views: security_invoker, so the base tables' RLS applies to the caller.
+create view public.my_visits with (security_invoker = true) as
+select v.id as visit_id, v.center_id, c.name as center_name, v.token_no, v.service_day, v.status, v.accepted_at,
+       t.state as tea_state, t.item_label as tea_label, t.temperature_label, t.surprise,
+       s.state as shake_state, s.item_label as shake_label
+  from public.visits v
+  join public.centers c on c.id = v.center_id
+  join public.orders t on t.visit_id = v.id and t.kind = 'tea'
+  join public.orders s on s.visit_id = v.id and s.kind = 'shake'
+ where v.user_id = (select auth.uid());
+
+-- I-7: create or replace resets reloptions unless restated, so security_invoker is restated here. The 03 columns
+-- stay unchanged and in order; two appended. visits RLS applies: an unreadable visit (staff/admin readers) → null.
+create or replace view public.ledger_history with (security_invoker = true) as
+select e.id, e.membership_id, e.user_id, e.center_id, e.entry_type, e.quantity, e.order_ref, e.voids_entry_id,
+       v.id as voided_by_entry_id, v.created_at as voided_at, e.created_at,
+       e.visit_id, vi.token_no as visit_token_no
+  from public.credit_ledger e
+  left join public.credit_ledger v on v.voids_entry_id = e.id
+  left join public.visits vi on vi.id = e.visit_id;
+
+-- View grants (D-14): revoke all, then SELECT only; ledger_history re-stated.
+revoke all on public.my_visits from anon, authenticated, service_role;
+grant select on public.my_visits to authenticated, service_role;
+revoke all on public.ledger_history from anon, authenticated, service_role;
+grant select on public.ledger_history to authenticated, service_role;
