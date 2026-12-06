@@ -2,7 +2,8 @@
 // their PIN state. Idempotent: centers are upserted by slug and users found by phone, so ids stay stable.
 // Centers, users, roles and PINs are written as service role with no audit rows (non-prod tooling).
 // 03 AC-29 (P-4): then the fixture memberships and wallets, through the real SQL functions (with their audit rows, consent).
-// Order (required): centers re-activated → users, roles, PIN reset (actors live, not pending) → wallets.
+// 04 AC-20: then the fixture menus (scripts/menu-default.ts) at both centers through ops_upsert_menu_item.
+// Order (required): centers re-activated → menus → users, roles, PIN reset (actors live, not pending) → wallets.
 // planFixtureWallet (live entries only): nothing live → write; live = target → nothing; else exit 4 (membership id only).
 // Targets: local stack or approved non-production refs only (scripts/assert-dev-ref.sh).
 // Env: SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, FIXTURE_PIN (6 digits; a secret for hosted envs).
@@ -16,6 +17,7 @@ import bcrypt from 'bcryptjs';
 import { BCRYPT_COST } from '../packages/domain/src/pin.ts';
 import { PRIVACY_NOTICE_VERSION } from '../packages/domain/src/members.ts';
 import { planFixtureWallet, type FixtureLedgerRow, type FixtureWalletTarget } from './fixture-wallets.ts';
+import { MENU_DEFAULT } from './menu-default.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const url = process.env.SUPABASE_URL ?? '';
@@ -60,6 +62,20 @@ for (const c of CENTERS) {
   if (r.error) throw r.error;
   centerIds.set(c.slug, r.data.id as string);
   process.stdout.write(`seeded center ${c.slug}\n`);
+}
+
+// ---- 04 AC-20: fixture menus (placeholder MENU_DEFAULT) through ops_upsert_menu_item, the only write path. ----
+// Upsert by (center, kind, code): ids stay stable, a drifted label/sort order is restored, items are only ever set
+// active (never deactivated). Writes no ledger, visit, order or audit row.
+for (const c of CENTERS) {
+  for (const item of MENU_DEFAULT) {
+    const r = await admin.rpc('ops_upsert_menu_item', {
+      p_center_id: centerIds.get(c.slug)!, p_kind: item.kind, p_code: item.code, p_label: item.label,
+      p_sort_order: item.sortOrder, p_is_active: true,
+    });
+    if (r.error) throw r.error;
+  }
+  process.stdout.write(`seeded menu ${c.slug} (${MENU_DEFAULT.length} items)\n`);
 }
 
 for (const f of FIXTURES) {

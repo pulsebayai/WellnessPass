@@ -7,7 +7,10 @@
 //     GoTrue admin API, exactly the seed-fixtures.ts sequence; only users missing from profiles are created
 //     (about 5 creates in flight).
 // (4) Probe admin: center_admin at vol-a and vol-b; probe admin and member 0001 get FIXTURE_PIN.
-// (5) psql "$DEV_DB_URL" -v ON_ERROR_STOP=1 -v probe_id=<uuid> -f scripts/seed-volume.sql (memberships + ledger).
+// (5) 04 AC-20: psql "$DEV_DB_URL" -c <menu SQL>: the placeholder menu (scripts/menu-default.ts) at vol-a and vol-b
+//     through public.ops_upsert_menu_item (never a direct menu_items insert, never REST); runs on every seed, so a
+//     drifted label is restored; no ledger, visit, order or audit row.
+// (6) psql "$DEV_DB_URL" -v ON_ERROR_STOP=1 -v probe_id=<uuid> -f scripts/seed-volume.sql (memberships + ledger).
 // Prints counts only: never a phone, a name or a URL (DEV_DB_URL holds the DB password). Errors print codes only.
 // Env: DEV_DB_URL, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, FIXTURE_PIN (6 digits).
 import { spawnSync } from 'node:child_process';
@@ -17,6 +20,7 @@ import { createClient } from '@supabase/supabase-js';
 import bcrypt from 'bcryptjs';
 // Direct file import, as seed-fixtures.ts.
 import { BCRYPT_COST } from '../packages/domain/src/pin.ts';
+import { MENU_DEFAULT } from './menu-default.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const dbUrl = process.env.DEV_DB_URL ?? '';
@@ -144,21 +148,54 @@ for (const id of [probeId, member1Id]) {
 }
 process.stdout.write(`probe roles added: ${roleRows.length}; pins set: 2\n`);
 
-// ---- (5) memberships + ledger (owner via psql, only after the guards above) ----
+// ---- (5) + (6) owner via psql, only after the guards above ----
 // psql by name (PATH). Output captured: stdout holds only the script's counts; stderr (notices, errors) is printed
 // with phone-like digit runs and quoted host names masked, and terse verbosity drops DETAIL lines (key values).
-const psql = spawnSync('psql', [
-  '-X', '-q', '-v', 'ON_ERROR_STOP=1', '-v', 'VERBOSITY=terse', '-v', `probe_id=${probeId}`,
-  '-f', path.join(here, 'seed-volume.sql'), dbUrl,
-], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024 });
 const mask = (s: string) => s
   .replace(/\+?\d{10,}/g, '<digits>')
   .replace(/"[^"\n]*\.[^"\n]*"/g, '"<host>"')
   .replace(/postgres(ql)?:\/\/\S*/g, '<url>');
-if (psql.stdout) process.stdout.write(mask(psql.stdout));
-if (psql.stderr) process.stderr.write(mask(psql.stderr));
-if (psql.status !== 0) {
-  process.stderr.write(`seed-volume: psql exited ${psql.status ?? 'by signal'}\n`);
-  process.exit(1);
+function runPsql(stage: string, args: string[]) {
+  const r = spawnSync('psql', ['-X', '-q', '-v', 'ON_ERROR_STOP=1', '-v', 'VERBOSITY=terse', ...args, dbUrl],
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024 });
+  if (r.stdout) process.stdout.write(mask(r.stdout));
+  if (r.stderr) process.stderr.write(mask(r.stderr));
+  if (r.status !== 0) {
+    process.stderr.write(`seed-volume: ${stage} psql exited ${r.status ?? 'by signal'}\n`);
+    process.exit(1);
+  }
 }
+
+// (5) menus: one DO block (one transaction) upserting every MENU_DEFAULT item at both volume centers.
+const CODE_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+const lit = (v: string) => `'${v.replace(/'/g, "''")}'`;
+for (const m of MENU_DEFAULT) {
+  if (!CODE_RE.test(m.code) || !Number.isInteger(m.sortOrder)) fail('menu definition', { code: 'invalid_menu_default' });
+}
+const menuValues = MENU_DEFAULT
+  .map((m) => `(${lit(m.kind)}, ${lit(m.code)}, ${lit(m.label)}, ${m.sortOrder})`)
+  .join(',\n      ');
+const menuSql = `do $menu$
+declare
+  v_center record;
+  v_item record;
+begin
+  if (select count(*) from public.centers c where c.slug in (${CENTERS.map((c) => lit(c.slug)).join(', ')})) <> ${CENTERS.length} then
+    raise exception 'volume seed: centers vol-a / vol-b missing';
+  end if;
+  for v_center in select c.id, c.slug from public.centers c where c.slug in (${CENTERS.map((c) => lit(c.slug)).join(', ')}) loop
+    for v_item in select * from (values
+      ${menuValues}
+    ) as m(kind, code, label, sort_order) loop
+      perform public.ops_upsert_menu_item(v_center.id, v_item.kind::public.menu_item_kind, v_item.code, v_item.label,
+                                          v_item.sort_order::integer, true);
+    end loop;
+  end loop;
+end
+$menu$;`;
+runPsql('menu', ['-c', menuSql]);
+process.stdout.write(`menus: ${CENTERS.length} centers x ${MENU_DEFAULT.length} items\n`);
+
+// (6) memberships + ledger.
+runPsql('volume', ['-v', `probe_id=${probeId}`, '-f', path.join(here, 'seed-volume.sql')]);
 process.stdout.write('seed-volume: done\n');
