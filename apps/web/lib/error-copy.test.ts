@@ -91,7 +91,27 @@ const SECTION_11: Row[] = [
   { code: 'not_voidable', ctx: { surface: 'ledger' }, copy: "This entry can't be voided." },
 ];
 
-const ALL_ROWS: Row[] = [...SECTION_10, ...SECTION_11];
+/**
+ * 04 spec.md UX §11 (+ §7 h1, §5/§6 lines), one row per 04 code × surface 'checkin' (literal copy; intentional
+ * test change #31, owner 6 Dec 2026, stricter). Keeps the coverage check below exhaustive over every ERROR_CODES member.
+ */
+const SECTION_12: Row[] = [
+  { code: 'center_not_found', ctx: { surface: 'checkin' }, copy: "We don't recognise this center" },
+  { code: 'center_inactive', ctx: { surface: 'checkin', center }, copy: "E2E Center isn't taking check-ins" },
+  { code: 'not_member', ctx: { surface: 'checkin', center }, copy: "You're not a member at E2E Center" },
+  { code: 'membership_paused', ctx: { surface: 'checkin', center }, copy: 'Paused at E2E Center' },
+  { code: 'no_credits', ctx: { surface: 'checkin', center }, copy: 'No credits left at E2E Center' },
+  {
+    code: 'active_visit_exists',
+    ctx: { surface: 'checkin', center, token: '012' },
+    copy: "You're already checked in at E2E Center, token 012.",
+  },
+  { code: 'shake_required', ctx: { surface: 'checkin' }, copy: 'Choose a shake.' },
+  { code: 'invalid_order', ctx: { surface: 'checkin' }, copy: 'Choose a tea and a shake.' },
+  { code: 'menu_item_unavailable', ctx: { surface: 'checkin' }, copy: "That choice isn't available now. Choose another." },
+];
+
+const ALL_ROWS: Row[] = [...SECTION_10, ...SECTION_11, ...SECTION_12];
 
 describe('UX-AC-25: §10 copy from @wp/domain errorCopy', () => {
   it('every ERROR_CODES member has a §10 row', () => {

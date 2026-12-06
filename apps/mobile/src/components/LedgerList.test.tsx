@@ -84,4 +84,18 @@ describe('LedgerList', () => {
     expect(tree).not.toContain('00000000-0000-4000-8000-0000000000ad');
     expect(tree).not.toMatch(/center_admin|Center admin|E2E Admin|Reason/);
   });
+
+  // 04 step A1 (characterization, spec Test strategy §2; green on 03 code): today's rule for a debit row with no
+  // visit_token_no (03 rows and any debit read before 04-B). B8 appends the token case; this one stays green.
+  it('debit −1 row without visit_token_no → "Shake", "−1", label "Shake, <date>, 1 credit removed"', async () => {
+    const DEBIT = entry({ id: 'eeeeeeee-0000-4000-8000-000000000005', entry_type: 'debit', quantity: -1 });
+    await render(<LedgerList rows={[DEBIT]} hasMore={false} onShowMore={jest.fn()} />);
+    const row = screen.getByLabelText('Shake, 3 December 2026, 1 credit removed');
+    expect(row.props.accessible).toBe(true);
+    expect(screen.getByText('Shake')).toBeOnTheScreen();
+    expect(screen.getByText('−1')).toBeOnTheScreen();
+    expect(screen.getByText('3 Dec 2026, 10:15 am')).toBeOnTheScreen();
+    const tree = JSON.stringify(screen.toJSON());
+    expect(tree).not.toMatch(/Token|Order /);
+  });
 });
