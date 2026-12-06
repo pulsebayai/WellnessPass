@@ -658,3 +658,42 @@ Pre-declared at the plan gate (architect-accepted 6 Dec; the spec's "Existing co
 - State: **GREEN — full ci run 47679560495 on 060f3d8: success**, every job: lint, typecheck, unit, build, db (pgTAP incl. 02_app_role, 03_down, 04_down), functions (deno 209 tests, 0 failures; A10 D1–D5 all pass), web e2e, evidence summary. android-e2e skipped by trigger (no app change). Local before push: precheck (all ups + downs) OK; scratch PG16 + pgTAP: 0026 133/133, 0027 24/24, 0023 238/238, 0028 58/58; `pnpm lint` 0, `pnpm typecheck` 0, `pnpm test` pass, `pnpm build` 0. 1 attempt.
 - Assumptions: [Certain] change exactly as specified; D5 passes with the unchanged test. [Certain] the tester's architect follow-up (spec "Forced D5" red-reason/risk-15 wording: no `visits` → `centers` FK) is still open, docs only.
 - Next: verifier (red 47678129623 `functions` D5 only; green 47679560495) → A17(c)(e).
+
+#### verifier · A17 reviewer-#2 fix + A17(c) · 2026-12-06
+- Read: df435ce (test: D5), 060f3d8 (build: center FOR SHARE), f7fb73c (arch: spec wording), plan f04e850/9cdab7c; red 47678129623 (`functions`: D5 only — the check-in was **accepted** while an uncommitted deactivation held the center; observed reason, not the 22023 the tester's commit message predicted); green 47679560495
+- State: PASS. Build diff = 2 lines; D5 not vacuous (block guard, exact stored body, replay, row deltas, 5 iterations); lock order idem → membership FOR UPDATE → center FOR SHARE → advisory lock; deadlock-free (no path locks a center then a membership).
+- A17(c) Result column (04-A):
+
+**Runs:** PR A CI **47679560495** (060f3d8, full green) · PR A `mobile-e2e` **47665953582** (attempts 1–3, per-flow evidence, owner exception 6 Dec 22:43) · dev regression after A: pending A17(g).
+
+| AC | Proof (ci = 47679560495) | Result |
+|---|---|---|
+| AC-1 accepted | db `0026`; fn "AC-1 200 body shape" | PASS · hosted pending A17(g) |
+| AC-2 credit accuracy | db `0026`, `0025`; fn reconciliation after every A10 race + `member-checkin` AC-2 | PASS · hosted reconciliation pending A17(g) |
+| AC-3 idempotent | db `0026`; fn AC-3 replay, race 5×, A10 same key ×5, two sessions | PASS |
+| AC-4 one active visit | db `0026`; fn AC-4, AC-4 race, A10 two keys | PASS |
+| AC-5 refusals + order | db `0026`; fn AC-4/AC-5 status per code | PASS |
+| AC-6 order shape | unit `checkin.test.ts`; db `0024`, `0026`; fn AC-6 table | PASS |
+| AC-7 surprise | db `0026` | PASS |
+| AC-8 tokens | db `0027`, `0024`; fn A10 tokens {1..20}, two centers | PASS |
+| AC-9 per-center wallets | db `0026`; fn AC-9 + A10 centers A/B | PASS |
+| AC-10 ledger backstop | db `0025`; `0017`/`0019` unedited, green | PASS |
+| AC-11 never deleted | db `0024` | PASS |
+| AC-12 caller | fn `getuser-signed-out` (2), `member-checkin` AC-12 cases (sign-out 401, reset 401, PIN pending 403, 429, 405, 4 KB, bearer, O-9); db `0026` | PASS (no D-51) |
+| AC-13 audit | db `0026` | PASS |
+| AC-14 isolation + grants | db `0023`, `0028`, `0008` (#24), `0009` | PASS |
+| AC-15 member reads | db `0029` part 2, `0020` (#25); web e2e `member-detail-debit` | PASS |
+| AC-16 metric | unit `checkin.test.ts`; db `0026`, `0029` | PASS |
+| AC-17 logs | fn `zz-functions-log`, AC-17 pool phones/names absent | PASS |
+| AC-18 QR script | unit `center-qr.test.ts` (7), `qr.test.ts` (50) | PASS |
+| AC-19 landing | web e2e `checkin-landing`, smoke `/c/…`; unit `landing-no-db` | PASS |
+| AC-20 menus | db `0029` part 3; fn `seed-fixtures` (13), `seed-center-menu` (3); unit guard, `production-gate`, `seed-volume-guard` | PASS |
+| AC-21 performance | unit `volume-timing.test.sh` self-test + stub cases (T7/T8/reconciliation) | PASS (PR part) · hosted T7/T8 pending A17(g) |
+| AC-22 no regression [A] | full 01–03 suite; `errorCopy-unchanged`; `0029` part 1; `LedgerList`; `mobile-native-unchanged` (02 fixtures). Android 47665953582: att.1 10/11, att.2 9/11, att.3 10/11 — every flow ≥ 1 pass; all failures = #44 cold start | PASS (Android per owner exception; #44 before R1) |
+| AC-26 code mapping (A part) | unit `errorCopy.test.ts` (#30), web `error-copy.test.ts` (#31) | PASS |
+| AC-33 balance-1 race | fn A10 AC-33 (20 via SQL), `member-checkin` AC-33 (3 HTTP) | PASS |
+| UX-AC-17 code copy (A part) | unit `errorCopy.test.ts` | PASS |
+| UX-AC-25 poster | unit `center-qr.test.ts` | PASS |
+| UX-AC-26 landing | web e2e `checkin-landing` | PASS |
+| Reviewer #2 (center race) | fn A10 D5 (red 47678129623 → green 47679560495) | PASS |
+
