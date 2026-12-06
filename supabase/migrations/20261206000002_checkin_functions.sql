@@ -49,7 +49,7 @@ grant execute on function public.ops_upsert_menu_item(uuid, public.menu_item_kin
 -- (5) under the membership lock (stored): center_inactive, membership_paused, active_visit_exists, no_credits,
 -- menu_item_unavailable; then the token (advisory lock per center + service day), visit, tea order (queued),
 -- shake order (locked), debit −1 → (6) one visit.checked_in audit row (actor_role self, O-9) → (7) idem_complete.
--- Lock order: idempotency key → membership FOR UPDATE → pg_advisory_xact_lock(4, hashtext(center || day)).
+-- Lock order: idempotency key → membership FOR UPDATE → center FOR SHARE → pg_advisory_xact_lock(4, hashtext(center || day)).
 -- No credit_ledger_notes row for the debit (member-initiated; notes are admin context, D-36).
 create function public.member_check_in(p_actor uuid, p_request_id uuid, p_request_hash text, p_center_slug text,
                                        p_tea_flavor_id uuid, p_surprise boolean, p_temperature_id uuid,
@@ -128,7 +128,7 @@ begin
 
   -- (5) membership lock, state-dependent codes (stored), mutation
   select * into v_m from public.center_memberships m where m.id = v_membership for update;
-  select c.is_active into v_active from public.centers c where c.id = v_center.id;
+  select c.is_active into v_active from public.centers c where c.id = v_center.id for share;
   if not coalesce(v_active, false) then
     v_resp := jsonb_build_object('ok', false, 'code', 'center_inactive');
   elsif v_m.status = 'paused' then
