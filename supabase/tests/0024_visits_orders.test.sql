@@ -340,8 +340,12 @@ create function pg_temp.del24(p_table text, p_op text) returns text language sql
     when 'TRUNCATE' then format('truncate public.%I cascade', p_table) end
 $$;
 
+-- TRUNCATE on visits runs without the visit-insert setup: an inserted visit queues the deferred visits_complete
+-- event (A4), and Postgres refuses TRUNCATE on a table with pending trigger events (55006) before any BEFORE
+-- TRUNCATE trigger runs. The statement trigger needs no rows; the precondition above still proves DELETE has rows.
 select is(
-  pg_temp.try24(r, (select setup from pg_temp.t24_full), pg_temp.del24(t, o)),
+  pg_temp.try24(r, case when t = 'visits' and o = 'TRUNCATE' then '{}'::text[] else (select setup from pg_temp.t24_full) end,
+                pg_temp.del24(t, o)),
   case when r = 'owner' then format('42501 %s is append-only', t) else format('42501 permission denied for table %s', t) end,
   format('AC-11: %s %s on %s → 42501 (%s)', r, o, t, case when r = 'owner' then 'append-only trigger' else 'no grant' end))
   from unnest(array['visits', 'orders', 'menu_items']) with ordinality as a(t, ti)
@@ -456,7 +460,7 @@ select is(
                  t.tgfoid::regproc, t.tgdeferrable, t.tginitdeferred, t.tgtype, t.tgconstraint <> 0, t.tgenabled)
      from pg_trigger t
     where t.tgrelid = 'public.visits'::regclass and t.tgname = 'visits_complete'),
-  'private.visits_check_complete|deferrable=true|initially_deferred=true|tgtype=5|constraint=true|enabled=O',
+  'private.visits_check_complete|deferrable=t|initially_deferred=t|tgtype=5|constraint=t|enabled=O',
   'visits_complete: constraint trigger AFTER INSERT FOR EACH ROW, DEFERRABLE INITIALLY DEFERRED, runs private.visits_check_complete()');
 
 -- guard (green before A4 as well): an incomplete visit raises nothing at statement end (the check is deferred);

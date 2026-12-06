@@ -135,7 +135,7 @@ select is(
                  regexp_replace(pg_get_expr(i.indpred, i.indrelid), '::(public\.)?ledger_entry_type', '', 'g'))
      from pg_index i
     where i.indexrelid = to_regclass('public.credit_ledger_one_debit_per_visit')),
-  'unique=true cols={visit_id} pred=(entry_type = ''debit'')',
+  'unique=t cols={visit_id} pred=(entry_type = ''debit'')',
   'credit_ledger_one_debit_per_visit: unique (visit_id) where entry_type = debit');
 
 -- control (2): the accepted debit path, so every refusal below is not vacuous -------------------------------------

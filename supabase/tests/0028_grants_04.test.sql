@@ -89,7 +89,7 @@ select is(
   (select format('returns=%s secdef=%s search_path_empty=%s', p.prorettype::regtype, p.prosecdef,
                  coalesce(p.proconfig @> array['search_path=""'], false))
      from pg_proc p where p.oid = to_regprocedure('private.visits_check_complete()')),
-  'returns=trigger secdef=false search_path_empty=true',
+  'returns=trigger secdef=f search_path_empty=t',
   'private.visits_check_complete() returns trigger, is SECURITY INVOKER and sets search_path ''''');
 select ok(
   to_regprocedure('private.credit_ledger_reserved_types()') is not null
