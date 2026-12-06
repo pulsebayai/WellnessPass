@@ -335,3 +335,10 @@ Pre-declared at the plan gate (architect-accepted 6 Dec; the spec's "Existing co
 - Assumptions: [Certain] the 4 failures are test-side (CI have/want above; reproduced locally on PG16). [Certain] every behavioural A4 case passes (0025 #5–27, 0024 #112–116, 0028 #25/#27). [Likely] once fixed, `02_app_role` and `03_down` pass (A4 down proven locally: down = 03 state, re-up = up). No fix attempt used (not a code defect).
 - Deviations from plan: none.
 - Next: tester fixes 0025 #4, 0024 #60/#111, 0028 #26 (test paths) → re-run → builder confirms green on the full run (no code change expected) → verifier A4 (red 47573280780 `db`). A4 not ticked.
+
+#### tester · step A4 (test fix) · 2026-12-06
+- Read: builder A4 handoff; CI run 47597621176 `db` log (have/want); 0024, 0025, 0028.
+- Produced: **84946e0** (`test:`) — 0024 #111, 0025 #4, 0028 #26: expected strings use `t`/`f` (the have-values of `format('%s', boolean)`; all other fields unchanged). 0024 AC-11: the 4 `visits` TRUNCATE cases (anon, M, service_role, owner) run with an empty setup, so no deferred `visits_complete` event is pending and the owner case reaches the BEFORE TRUNCATE trigger (42501 `visits is append-only`); DELETE cases keep the visit setup and the "1/2/6" precondition. Plan counts unchanged (116/27/27); no assertion weakened, nothing expects 55006.
+- State: **GREEN, full run 47598362190 (84946e0)**: what changed, lint, typecheck, unit, build, db (pgTAP Files=26, Tests=2823 PASS; `02_app_role` 1..29 and `03_down` 1..22 ok), functions, web e2e, evidence summary ✓; android-e2e 47598362202 skipped (no label). This is A4's green run (build code from 9f07c9f unchanged).
+- Assumptions: [Certain] the 4 failures were test-side only. Not pre-checked locally (relied on CI).
+- Next: verifier A4 (red 47573280780 `db`; green 47598362190).
