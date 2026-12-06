@@ -18,9 +18,14 @@
 -- menu_items that expect rows are not ok with 0 rows (RLS on, no policy yet), e.g. 'M visits SELECT = {v4:M@A}';
 -- then the first my_visits cell aborts the file with 42P01 `relation "public.my_visits" does not exist`
 -- (check_rows does not catch a missing relation), so ledger_history's cells do not run.
+-- Red before A6 (A5 built): every earlier line ok; the first EXECUTE cell (anon ops_upsert_menu_item, last block)
+-- aborts the file with 42883 `function public.ops_upsert_menu_item(uuid, menu_item_kind, text, text, integer,
+-- boolean) does not exist` (check_denied re-raises a missing function), so the service_day cells do not run.
+-- After A6, anon's service_day cell is 42501 at the schema (anon has no USAGE on private) and every other
+-- persona's EXECUTE cell is 42501 at the function (0028 proves both functions exist and the ACLs).
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(205);
+select plan(227);
 
 \ir test-utils/isolation_prelude_04.psql
 -- A5: menus + complete visits per persona (owner; H-4: the seed forces visits_complete once and defers it again)
@@ -90,6 +95,18 @@ insert into pg_temp.iso_sql (object, op, sql) values
   ('menu_items', 'UPDATE',   $q$ update public.menu_items set is_active = false $q$),
   ('menu_items', 'DELETE',   $q$ delete from public.menu_items $q$),
   ('menu_items', 'TRUNCATE', $q$ truncate public.menu_items cascade $q$);
+
+-- A6: "EXECUTE member_check_in, ops_upsert_menu_item, private.service_day | no for every client persona" (spec
+-- §Isolation matrix; M2: EXECUTE service_role only). 11 personas (service_role is the grantee, 0028).
+insert into pg_temp.iso_sql (object, op, sql) values
+  ('ops_upsert_menu_item', 'EXECUTE', $q$ select public.ops_upsert_menu_item(pg_temp.fx('A'), 'shake'::public.menu_item_kind, 'e2e-iso4-x'::text, 'E2E Iso4 X'::text, 1, true) $q$),
+  ('service_day',          'EXECUTE', $q$ select private.service_day('Asia/Kolkata'::text, now()) $q$);
+insert into pg_temp.iso_matrix (object, op, persona, expected)
+select f, 'EXECUTE', p.persona, '42501'
+  from unnest(array['ops_upsert_menu_item', 'service_day']) with ordinality as f(f, fi)
+ cross join pg_temp.iso_personas_04 p
+ where p.persona <> 'service_role'
+ order by fi, p.ord;
 
 -- A5: read cells (spec §Isolation matrix; 11 personas, no service_role). Expected labels come from seed04():
 --   menu_items  "active@X" = the active items of X (mi4:A:off, mi4:B:off are inactive; C is an inactive center)
@@ -246,7 +263,7 @@ select is(
   'visits=7 orders=14 debits=7 menu=12 inactive_menu=2 active_visits=6',
   'seed guard: 7 complete visits (14 orders, 7 debits; 6 active, 1 completed), 12 menu items (2 inactive) as owner');
 
--- matrix (144 writes + 55 reads): one statement per object, so a red object still prints its lines -------------
+-- matrix (144 writes + 55 reads + 22 EXECUTE): one statement per object, so a red object still prints its lines -------------
 -- visits first: before M1 the file aborts here (42P01 on public.visits)
 select * from pg_temp.run_matrix04('visits');          -- 4 × 12 + 11
 select * from pg_temp.run_matrix04('orders');          -- 4 × 12 + 11
@@ -254,6 +271,9 @@ select * from pg_temp.run_matrix04('menu_items');      -- 4 × 12 + 11
 -- views last: before A5 the file aborts at the first my_visits cell (42P01 on public.my_visits)
 select * from pg_temp.run_matrix04('my_visits');       -- 11
 select * from pg_temp.run_matrix04('ledger_history');  -- 11
+-- functions last (A6): before A6 the file aborts at the first ops_upsert_menu_item cell (42883)
+select * from pg_temp.run_matrix04('ops_upsert_menu_item');  -- 11
+select * from pg_temp.run_matrix04('service_day');           -- 11
 reset role;
 
 select * from finish();

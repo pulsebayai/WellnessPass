@@ -6,16 +6,22 @@
 --     (AC-16), my_visits columns + rows (own, active centers only, PIN-pending 0), ledger_history.visit_token_no
 --     (own = token; CA/CB/PA null with their 03 rows still visible). Data: pg_temp.seed04(), called after part 1,
 --     so part 1 reads the unchanged 03 prelude wallets.
---   part 3 (A6): ops_upsert_menu_item.
+--   part 3 (A6): public.ops_upsert_menu_item (AC-20; spec M2), called as service_role (its only EXECUTE holder):
+--     twice on (center, kind, code) → same id, one row, label/sort_order/is_active updated; the conflict key is
+--     (center_id, kind, code) (same code at B or as another kind → new rows); check violations raise 23514 for a
+--     new and for an existing code (label with an E.164 +91 number or a bcrypt prefix; bad code), nothing
+--     written; no audit, ledger, visit or order row (menu config is not audited, spec M2). Codes e2e-t29-*.
 -- Fixtures: test-utils/isolation_prelude_04.psql, which loads isolation_prelude_03.psql unchanged (data only,
 -- +91 90000 030xx, in-transaction, rolled back) and adds the opt-in seed04() (A5). Tests never touch fixture wallets.
 -- Red before A5 (A3 + A4 built): part 1 and the ledger_history reloptions guard stay ok; my_visits reloptions not ok
 -- (no view); the member menu_items reads are not ok (0 rows: RLS on, no policy); the median query is ok (owner,
 -- visits exists: guard beside the reds); then the my_visits column check aborts the file with 42P01
 -- `relation "public.my_visits" does not exist`.
+-- Red before A6 (A5 built): parts 1–2 ok; part 3's first call aborts the file with 42883
+-- `function public.ops_upsert_menu_item(uuid, menu_item_kind, text, text, integer, boolean) does not exist`.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(40);
+select plan(50);
 
 \ir test-utils/isolation_prelude_04.psql
 
@@ -272,6 +278,108 @@ reset role;
 select pg_temp."as"('T');
 select pg_temp.check_rows($q$ select id from public.ledger_history $q$, '{}', 'ledger_history as T (PIN change pending): 0 rows');
 reset role;
+
+-- part 3 (A6): ops_upsert_menu_item --------------------------------------------------------------------------------
+-- (41)–(50). Calls run as service_role (as04); every assertion reads as the owner (no RLS). Codes e2e-t29-* are
+-- disjoint from seed04 (e2e-iso4-*) and 0024 (e2e-t24-*).
+create temp table t29_ids (k text primary key, id uuid);
+grant select, insert on pg_temp.t29_ids to public;
+create temp table t29_before as
+  select (select count(*) from public.audit_events) as audit, (select count(*) from public.credit_ledger) as ledger,
+         (select count(*) from public.visits) as visits, (select count(*) from public.orders) as orders,
+         (select count(*) from public.menu_items) as menu;
+create function pg_temp.t29_row(p_id uuid) returns text language sql stable as $$
+  select format('center=%s kind=%s code=%s label=%s sort=%s active=%s', pg_temp.lbl(m.center_id), m.kind, m.code,
+                m.label, m.sort_order, m.is_active::text)
+    from public.menu_items m where m.id = p_id
+$$;
+
+-- (41) first call inserts and returns the new row's id
+select pg_temp.as04('service_role');
+insert into pg_temp.t29_ids (k, id)
+values ('a1', public.ops_upsert_menu_item(pg_temp.fx('A'), 'shake'::public.menu_item_kind, 'e2e-t29-berry'::text,
+                                          'E2E T29 Berry'::text, 5, true));
+select pg_temp.as04('owner');
+select is(pg_temp.t29_row((select id from pg_temp.t29_ids where k = 'a1')),
+  'center=A kind=shake code=e2e-t29-berry label=E2E T29 Berry sort=5 active=true',
+  'ops_upsert_menu_item as service_role: first call inserts the item and returns its id');
+
+-- (42)–(43) second call on the same (center, kind, code): same id, still one row, label/sort_order/is_active updated
+select pg_temp.as04('service_role');
+insert into pg_temp.t29_ids (k, id)
+values ('a2', public.ops_upsert_menu_item(pg_temp.fx('A'), 'shake'::public.menu_item_kind, 'e2e-t29-berry'::text,
+                                          'E2E T29 Berry Two'::text, 6, false));
+select pg_temp.as04('owner');
+select is((select id from pg_temp.t29_ids where k = 'a2'), (select id from pg_temp.t29_ids where k = 'a1'),
+  'ops_upsert_menu_item twice on (A, shake, e2e-t29-berry) → same id');
+select is(
+  (select format('rows=%s %s', count(*), max(pg_temp.t29_row(m.id)))
+     from public.menu_items m
+    where m.center_id = pg_temp.fx('A') and m.kind = 'shake' and m.code = 'e2e-t29-berry'),
+  'rows=1 center=A kind=shake code=e2e-t29-berry label=E2E T29 Berry Two sort=6 active=false',
+  'ops_upsert_menu_item twice → one row; label, sort_order and is_active take the second call''s values');
+
+-- (44)–(45) the conflict key is (center_id, kind, code): same code at B, or as another kind at A, is a new row
+select pg_temp.as04('service_role');
+insert into pg_temp.t29_ids (k, id)
+values ('b1', public.ops_upsert_menu_item(pg_temp.fx('B'), 'shake'::public.menu_item_kind, 'e2e-t29-berry'::text,
+                                          'E2E T29 Berry B'::text, 1, true));
+insert into pg_temp.t29_ids (k, id)
+values ('a_tea', public.ops_upsert_menu_item(pg_temp.fx('A'), 'tea_flavor'::public.menu_item_kind, 'e2e-t29-berry'::text,
+                                             'E2E T29 Berry Tea'::text, 3, true));
+select pg_temp.as04('owner');
+select is(
+  format('b_new_id=%s %s',
+         ((select id from pg_temp.t29_ids where k = 'b1') <> (select id from pg_temp.t29_ids where k = 'a1'))::text,
+         pg_temp.t29_row((select id from pg_temp.t29_ids where k = 'b1'))),
+  'b_new_id=true center=B kind=shake code=e2e-t29-berry label=E2E T29 Berry B sort=1 active=true',
+  'ops_upsert_menu_item: same kind + code at center B → its own row and id');
+select is(
+  format('tea_new_id=%s rows_with_code=%s a_shake=%s',
+         ((select id from pg_temp.t29_ids where k = 'a_tea') not in
+            (select id from pg_temp.t29_ids where k in ('a1', 'b1')))::text,
+         (select count(*) from public.menu_items where code = 'e2e-t29-berry'),
+         pg_temp.t29_row((select id from pg_temp.t29_ids where k = 'a1'))),
+  'tea_new_id=true rows_with_code=3 a_shake=center=A kind=shake code=e2e-t29-berry label=E2E T29 Berry Two sort=6 active=false',
+  'ops_upsert_menu_item: same code as another kind at A → its own row; 3 rows carry the code, A''s shake unchanged');
+
+-- (46)–(48) check violations raise 23514 (spec M2 "check violations raise"; menu_items label/code checks), as
+-- service_role, for a new code and for an existing one (the proposed row is checked either way)
+select pg_temp.as04('service_role');
+select throws_ok(
+  $q$ select public.ops_upsert_menu_item(pg_temp.fx('A'), 'shake'::public.menu_item_kind, 'e2e-t29-phone'::text,
+                                         'E2E T29 +919000003099'::text, 1, true) $q$,
+  '23514', null,
+  'ops_upsert_menu_item: new item whose label holds an E.164 +91 number → 23514');
+select throws_ok(
+  $q$ select public.ops_upsert_menu_item(pg_temp.fx('A'), 'shake'::public.menu_item_kind, 'e2e-t29-berry'::text,
+                                         'E2E T29 $2b$08$abcdefgh'::text, 6, false) $q$,
+  '23514', null,
+  'ops_upsert_menu_item: existing (A, shake, e2e-t29-berry) with a bcrypt-prefixed label → 23514');
+select throws_ok(
+  $q$ select public.ops_upsert_menu_item(pg_temp.fx('A'), 'shake'::public.menu_item_kind, 'E2E T29 Bad'::text,
+                                         'E2E T29 Bad'::text, 1, true) $q$,
+  '23514', null,
+  'ops_upsert_menu_item: code not matching ^[a-z0-9]+(-[a-z0-9]+)*$ → 23514');
+select pg_temp.as04('owner');
+
+-- (49) the refused calls wrote nothing
+select is(
+  format('%s phone_rows=%s bad_rows=%s', pg_temp.t29_row((select id from pg_temp.t29_ids where k = 'a1')),
+         (select count(*) from public.menu_items where code = 'e2e-t29-phone'),
+         (select count(*) from public.menu_items where code = 'E2E T29 Bad')),
+  'center=A kind=shake code=e2e-t29-berry label=E2E T29 Berry Two sort=6 active=false phone_rows=0 bad_rows=0',
+  'ops_upsert_menu_item refusals: no row inserted, the existing row keeps its label');
+
+-- (50) menu config only: no audit, ledger, visit or order row; exactly the 3 new menu rows
+select is(
+  (select format('audit=+%s ledger=+%s visits=+%s orders=+%s menu=+%s',
+                 (select count(*) from public.audit_events) - b.audit, (select count(*) from public.credit_ledger) - b.ledger,
+                 (select count(*) from public.visits) - b.visits, (select count(*) from public.orders) - b.orders,
+                 (select count(*) from public.menu_items) - b.menu)
+     from pg_temp.t29_before b),
+  'audit=+0 ledger=+0 visits=+0 orders=+0 menu=+3',
+  'ops_upsert_menu_item writes no audit, ledger, visit or order row (spec M2: menu config is not audited)');
 
 select * from finish();
 rollback;

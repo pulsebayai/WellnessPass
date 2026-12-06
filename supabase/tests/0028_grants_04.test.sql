@@ -14,9 +14,13 @@
 -- credit_ledger_reserved_types EXECUTE check is a guard (03 already revokes it; create or replace keeps the ACL).
 -- Red before A5 (A5 part, appended at the end): my_visits missing → table_privs_are not ok ×3; the three
 -- ledger_history checks are guards (03 grants; the A5 create or replace must keep them exact).
+-- Red before A6 (A6 part, appended at the end; no case aborts, names resolve with to_regprocedure): both M2
+-- functions missing (42883 class: to_regprocedure is null) → not ok for every EXECUTE, PUBLIC, return-type,
+-- argument-name and attribute case (16); the private authenticated EXECUTE set case is a guard (ok already;
+-- service_day must not join it).
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(33);
+select plan(50);
 
 create function pg_temp.public_execute(p_fn oid) returns boolean language sql stable as $$
   select exists (select 1 from aclexplode(coalesce((select proacl from pg_proc where oid = p_fn),
@@ -107,6 +111,64 @@ select table_privs_are('public', v, r, case when r = 'anon' then '{}'::text[] el
   from unnest(array['my_visits', 'ledger_history']) with ordinality as a(v, vi)
  cross join unnest(array['anon', 'authenticated', 'service_role']) with ordinality as b(r, ri)
  order by vi, ri;
+
+-- A6 (17): M2 part 1 (spec M2 functions; plan Migrations M2 row, N-1). EXECUTE service_role only (AC-14);
+-- signatures exactly as the plan (PostgREST/RPC callers name the arguments, so the names are checked too) --------
+create temp table g28_fn (i int primary key, sig text not null, returns text not null, args text not null);
+insert into pg_temp.g28_fn values
+  (1, 'private.service_day(text, timestamp with time zone)', 'date', '{p_timezone,p_at}'),
+  (2, 'public.ops_upsert_menu_item(uuid, public.menu_item_kind, text, text, integer, boolean)', 'uuid',
+      '{p_center_id,p_kind,p_code,p_label,p_sort_order,p_is_active}');
+-- (2) service_role has EXECUTE
+select ok(to_regprocedure(f.sig) is not null and has_function_privilege('service_role', to_regprocedure(f.sig), 'EXECUTE'),
+  format('%s exists; service_role has EXECUTE', f.sig))
+  from pg_temp.g28_fn f order by f.i;
+-- (4) anon and authenticated have none
+select ok(to_regprocedure(f.sig) is not null and not has_function_privilege(r, to_regprocedure(f.sig), 'EXECUTE'),
+  format('%s exists; %s has no EXECUTE', f.sig, r))
+  from pg_temp.g28_fn f
+ cross join unnest(array['anon', 'authenticated']) with ordinality as y(r, j)
+ order by f.i, j;
+-- (2) PUBLIC has none (create function grants EXECUTE to PUBLIC by default: the migration must revoke it)
+select ok(to_regprocedure(f.sig) is not null and not pg_temp.public_execute(to_regprocedure(f.sig)),
+  format('%s exists; PUBLIC has no EXECUTE', f.sig))
+  from pg_temp.g28_fn f order by f.i;
+-- (2) return type
+select is((select format_type(p.prorettype, null) from pg_proc p where p.oid = to_regprocedure(f.sig)), f.returns,
+  format('%s returns %s', f.sig, f.returns))
+  from pg_temp.g28_fn f order by f.i;
+-- (2) argument names, in order
+select is((select p.proargnames::text from pg_proc p where p.oid = to_regprocedure(f.sig)), f.args,
+  format('%s argument names %s', f.sig, f.args))
+  from pg_temp.g28_fn f order by f.i;
+-- (2) attributes: service_day = language sql, STABLE, SECURITY DEFINER, search_path '' (N-1); ops_upsert_menu_item =
+-- plpgsql, VOLATILE (it writes), SECURITY DEFINER, search_path '' (spec M2 header)
+select is(
+  (select format('lang=%s volatile=%s secdef=%s search_path_empty=%s', l.lanname, p.provolatile, p.prosecdef::text,
+                 coalesce(p.proconfig @> array['search_path=""'], false)::text)
+     from pg_proc p join pg_language l on l.oid = p.prolang where p.oid = to_regprocedure('private.service_day(text, timestamp with time zone)')),
+  'lang=sql volatile=s secdef=true search_path_empty=true',
+  'private.service_day: language sql, STABLE, SECURITY DEFINER, search_path ''''');
+select is(
+  (select format('lang=%s volatile=%s secdef=%s search_path_empty=%s', l.lanname, p.provolatile, p.prosecdef::text,
+                 coalesce(p.proconfig @> array['search_path=""'], false)::text)
+     from pg_proc p join pg_language l on l.oid = p.prolang
+    where p.oid = to_regprocedure('public.ops_upsert_menu_item(uuid, public.menu_item_kind, text, text, integer, boolean)')),
+  'lang=plpgsql volatile=v secdef=true search_path_empty=true',
+  'public.ops_upsert_menu_item: plpgsql, VOLATILE, SECURITY DEFINER, search_path ''''');
+-- (2) one overload each (a second signature would escape the checks above)
+select is((select count(*)::int from pg_proc p where p.pronamespace = n::regnamespace and p.proname = fn), 1,
+  format('%s.%s: exactly one overload', n, fn))
+  from (values (1, 'private', 'service_day'), (2, 'public', 'ops_upsert_menu_item')) as v(i, n, fn)
+ order by i;
+-- (1) guard: the private authenticated EXECUTE set is unchanged (0009/0022 list; service_day is service_role only)
+select is(
+  array(select distinct p.proname::text from pg_proc p
+         where p.pronamespace = 'private'::regnamespace and has_function_privilege('authenticated', p.oid, 'EXECUTE')
+         order by 1),
+  array['can_reset_pin', 'has_center_role', 'is_platform_admin', 'my_center_ids', 'my_member_center_ids',
+        'pin_change_pending', 'visible_profile_ids'],
+  'guard: private EXECUTE set for authenticated unchanged by 04 (02 five + 03 two; service_day not in it)');
 
 select * from finish();
 rollback;
