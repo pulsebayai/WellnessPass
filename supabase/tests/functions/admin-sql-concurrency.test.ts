@@ -944,6 +944,44 @@ Deno.test({
   }),
 });
 
+// 04 A17 (appended before the end case, which closes the connections and deactivates the run's centers): reviewer #2,
+// spec M2 step (5) center FOR SHARE, Test strategy "Forced D5", risk 15. Red on the A7 code: the step-5 center re-read
+// is unlocked and sees is_active = true; the visits insert's FK check (FOR KEY SHARE on the center) waits for T1's
+// FOR UPDATE; after T1 commits the debit insert's D-45 trigger raises 22023, so the RPC errors (no stored refusal).
+Deno.test({
+  ...T04,
+  name: 'A10 D5 check-in ∥ uncommitted center deactivation — T1 runs admin_set_center_active(false) uncommitted; check-in passes step 3 (center still active), claims its key and blocks on T1; T1 commits → check-in exactly {ok:false, code:"center_inactive"}, no RPC error, stored (1 idempotency row, same key replays the identical body), 0 visit/order/debit/audit rows, SUM unchanged; reconciled (5 forced iterations)',
+  fn: () => withPlatformAdmin(a10, async (actor) => {
+    for (let i = 0; i < FORCED; i++) {
+      const c = await checkinCenter(p04);
+      const m = await poolAt(actor, [{ c, credits: 2 }]);
+      const before = await rowCounts(a10, m.id);
+      const args = await ciArgs(m.id, c);
+      const t1 = await openT1();
+      let r: Rpc | null = null;
+      try {
+        const [k, h] = await keyHash('deactivate');
+        assertEquals(await rpcOn(t1.conn, SET_ACTIVE_SQL, actor, k, h, c.id), { ok: true, centerId: c.id, isActive: false }, `iteration ${i}: T1 deactivates (uncommitted)`);
+        const pending = checkIn(args);
+        await waitBlockedOn04(t1.pid, pending, 'check-in');
+        await t1.commit();
+        r = await pending;
+      } finally {
+        await t1.close();
+      }
+      assertEquals([r!.error, r!.data], [null, { ok: false, code: 'center_inactive' }], `iteration ${i}: refused with center_inactive, not an error`);
+      assertEquals(await idemRows(m.id, args.p_request_id), 1, `iteration ${i}: the refusal is stored`);
+      assertEquals(diffCounts(before, await rowCounts(a10, m.id)), IDEM_ONLY, `iteration ${i}: nothing but the idempotency row`);
+      const replay = await checkIn(args);
+      assertEquals([replay.error, replay.data], [null, r!.data], `iteration ${i}: same key replays the identical body`);
+      assertEquals(diffCounts(before, await rowCounts(a10, m.id)), IDEM_ONLY, `iteration ${i}: the replay wrote nothing`);
+      assertEquals(await isActive(a10, c.id), false, `iteration ${i}: center inactive`);
+      assertEquals(await balanceOf(a10, m.ms[c.id]), 2, `iteration ${i}: SUM 2 (unchanged)`);
+      await reconciled(`iteration ${i}`, [c.id], []);
+    }
+  }),
+});
+
 Deno.test({
   ...T04,
   name: 'A10 end: fixture wallets 10/5/3 unchanged (as at the A10 start: balance and visits); every A10 center reconciled; this run\'s e2e-tmp centers deactivated (pool members never deleted, D-38)',
