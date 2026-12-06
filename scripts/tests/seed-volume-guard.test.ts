@@ -141,18 +141,40 @@ type Stubs = {
   consoleHeaders?: string | null;
   /** console-admin reply headers for the n-th call only (1-based), overriding consoleHeaders. */
   consoleHeadersNth?: Record<number, string>;
+  // 04 A15 (#29): canned replies for T7, T8 and the reconciliation (see the 04 A15 block below for the contract).
+  /** psql step T7 stdout: one `t7|<code>|<ms>` line per call; default 30 × `t7|ok|<fast>`. */
+  t7?: string;
+  /** psql step T8menu stdout: `<temperature id>|<shake id>` at vol-a; default two fake ids. */
+  t8menu?: string;
+  /** psql step reconcile stdout: `<mismatches>|<visits>|<debits>`; default `0|12|12`. */
+  reconcile?: string;
+  /** member-checkin reply headers for every call (null: none); default PINNED_HDR. */
+  checkinHeaders?: string | null;
+  /** member-checkin reply headers for the n-th call only (1-based), overriding checkinHeaders. */
+  checkinHeadersNth?: Record<number, string>;
+  /** member-checkin HTTP status / body / seconds for every call; default 409 active_visit_exists, 0.010 s. */
+  checkinStatus?: number; checkinBody?: string; checkinTime?: string;
 };
 type TimingRun = {
   status: number | null; stdout: string; stderr: string; timing: string | null;
   psqlCalls: number; curlCalls: string[]; secrets: string[];
-  /** one "<kind> x-region=<value|none>" line per curl call */
+  /** one "<kind> x-region=<value|none>" line per curl call (member-checkin calls excluded, see checkinRegionCalls) */
   regionCalls: string[];
+  /** 04 A15: one "member-checkin x-region=<value|none>" line per member-checkin call */
+  checkinRegionCalls: string[];
+  /** 04 A15: the SQL every psql call was given (psql stub PSQL_STUB_SQL_LOG; URLs masked) */
+  sql: string;
 };
 
 /** 3 warm-ups + 30 measured "Execution Time" lines, as psql -At prints EXPLAIN (FORMAT JSON). */
 const explainOut = (measured: number[]) =>
   [900, 900, 900, ...measured].map((ms) => `  "Execution Time": ${ms.toFixed(3)}`).join('\n') + '\n';
 const fast = () => Array.from({ length: 30 }, (_, i) => 1 + i / 100);
+// 04 A15: T7 psql stdout, one `t7|<code>|<ms>` line per member_check_in call (code `ok` = accepted).
+const t7Out = (measured: number[], code: (i: number) => string = () => 'ok') =>
+  measured.map((ms, i) => `t7|${code(i)}|${ms.toFixed(3)}`).join('\n') + '\n';
+const T8_TEMP = '00000000-0000-4000-8000-0000000a15e1';
+const T8_SHAKE = '00000000-0000-4000-8000-0000000a15e2';
 
 function runTiming(args: string[], env: Record<string, string | undefined>, stubs: Stubs = {}): TimingRun {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wp-volume-timing-'));
@@ -176,6 +198,21 @@ function runTiming(args: string[], env: Record<string, string | undefined>, stub
   for (const [n, h] of Object.entries(stubs.consoleHeadersNth ?? {})) {
     fs.writeFileSync(path.join(curlRes, `console-admin.headers.${n}`), `${h}\n`);
   }
+  // 04 A15 defaults: every T7 call accepted and fast, menu ids found, reconciliation clean, every T8 reply pinned.
+  fs.writeFileSync(path.join(psqlRes, 'T7.out'), stubs.t7 ?? t7Out(fast()));
+  fs.writeFileSync(path.join(psqlRes, 'T8menu.out'), `${stubs.t8menu ?? `${T8_TEMP}|${T8_SHAKE}`}\n`);
+  fs.writeFileSync(path.join(psqlRes, 'reconcile.out'), `${stubs.reconcile ?? '0|12|12'}\n`);
+  fs.writeFileSync(path.join(curlRes, 'member-checkin.json'), stubs.checkinBody ?? JSON.stringify(
+    { ok: false, code: 'active_visit_exists', visitId: HEAVY, tokenNo: 1, centerName: 'E2E Vol Center A' }));
+  fs.writeFileSync(path.join(curlRes, 'member-checkin.status'), String(stubs.checkinStatus ?? 409));
+  if (stubs.checkinTime !== undefined) fs.writeFileSync(path.join(curlRes, 'member-checkin.time'), stubs.checkinTime);
+  const chdr = stubs.checkinHeaders === undefined ? PINNED_HDR : stubs.checkinHeaders;
+  if (chdr !== null) fs.writeFileSync(path.join(curlRes, 'member-checkin.headers'), `${chdr}\n`);
+  for (const [n, h] of Object.entries(stubs.checkinHeadersNth ?? {})) {
+    fs.writeFileSync(path.join(curlRes, `member-checkin.headers.${n}`), `${h}\n`);
+  }
+  const sqlLog = path.join(dir, 'psql-sql.log');
+  const checkinRegionLog = path.join(dir, 'checkin-region.log');
   // Only the variables this case sets: nothing from the caller's environment can point the script elsewhere.
   const base: Record<string, string | undefined> = {};
   for (const [k, v] of Object.entries(process.env)) {
@@ -192,6 +229,8 @@ function runTiming(args: string[], env: Record<string, string | undefined>, stub
         PSQL_STUB_LOG: psqlLog,
         CURL_STUB_LOG: curlLog,
         CURL_STUB_REGION_LOG: regionLog,
+        CURL_STUB_CHECKIN_REGION_LOG: checkinRegionLog,
+        PSQL_STUB_SQL_LOG: sqlLog,
         PSQL_STUB_RESPONSES: psqlRes,
         CURL_STUB_RESPONSES: curlRes,
         TIMING_RESULTS_DIR: results,
@@ -209,6 +248,9 @@ function runTiming(args: string[], env: Record<string, string | undefined>, stub
       timing: fs.existsSync(timingFile) ? fs.readFileSync(timingFile, 'utf8') : null,
       psqlCalls: countLines(psqlLog), curlCalls, secrets,
       regionCalls: fs.existsSync(regionLog) ? fs.readFileSync(regionLog, 'utf8').split('\n').filter((l) => l.trim() !== '') : [],
+      checkinRegionCalls: fs.existsSync(checkinRegionLog)
+        ? fs.readFileSync(checkinRegionLog, 'utf8').split('\n').filter((l) => l.trim() !== '') : [],
+      sql: fs.existsSync(sqlLog) ? fs.readFileSync(sqlLog, 'utf8') : '',
     };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -543,4 +585,176 @@ test('seed-volume.ts with refused URLs (after the menu step): still exit 3, 0 ne
   assertRefusedNothingSent('local DB, look-alike API host', DB_LOCAL, API_LOOKALIKE);
   assertRefusedNothingSent('dev pooler DB + local API', DB_DEV_POOLER, API_LOCAL);
   assertRefusedNothingSent('local DB + other ref API', DB_LOCAL, API_OTHER);
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// 04 A15 (AC-21 T7/T8, AC-2 reconciliation; #29 stricter, owner 6 Dec; I-3; T9 dropped, R-4): volume-timing.test.sh
+// --full adds, after T1–T6 and in this order:
+//   T7  30 × `begin; <start clock_timestamp()>; select public.member_check_in(…); set constraints all immediate;
+//       <end clock_timestamp()>; rollback;` as owner (psql step `T7`, no `set local role`) on volume members 0002–0031
+//       (+91 90000 20001 … 20030; never member 0001), so the deferred visits_complete check runs inside the timed
+//       window (I-3). Stdout contract: one `t7|<code>|<ms>` line per call (`ok` = accepted). Gate: 30 accepted calls,
+//       p95 ≤ 50 ms → a `T7 …` line in timing.txt.
+//   T8  psql step `T8menu` (vol-a active temperature id | shake id), then 20 × POST functions/v1/member-checkin as member
+//       0001 (the token of the existing sign-in: still exactly 2 pin-login calls), each with `x-region: ap-south-1`;
+//       a reply counts only if HTTP 200 ok:true or 409 active_visit_exists and its x-sb-edge-region is ap-south-1;
+//       p95 ≤ 1.5 s → a `T8 …` line (same wording as T6: `call <n>: region <r>, want ap-south-1`).
+//   reconciliation  psql step `reconcile`, read-only, over all of dev (no center filter): stdout
+//       `<mismatches>|<visits>|<debits>`; 0 mismatches → a `reconciliation …` line with PASS, else FAIL, exit 1.
+// Each breach counts as one gate in `RESULT: FAIL (<n> gate(s) breached)`. The psql stub records the SQL it is given
+// (PSQL_STUB_SQL_LOG); a step's SQL starts at its `-- var wp_step=<step>` line. The curl stub logs member-checkin
+// regions to their own log, so the 03 F1 region cases above keep their counts.
+// RED before the --full part exists: no psql step T7/T8menu/reconcile, no member-checkin call, no T7/T8/reconciliation
+// line in timing.txt, and a reconciliation mismatch still exits 0.
+
+/** The SQL of psql step <step>: from its `-- var wp_step=<step>` line to the next step's, '' when never sent. */
+function sqlSegment(sql: string, step: string): string {
+  const parts = sql.split(/^-- var wp_step=/m).slice(1);
+  return parts.filter((p) => p.split('\n', 1)[0].trim() === step).join('\n');
+}
+
+const LOCAL_ENV = () => ({ DEV_DB_URL: DB_LOCAL_PW, SUPABASE_URL: API_LOCAL });
+const linesOf = (r: TimingRun, prefix: string) => (r.timing ?? '').split('\n').filter((l) => l.startsWith(prefix));
+const volPhone = (n: number) => `+91900002${String(n - 1).padStart(4, '0')}`; // member 0001 = +91 90000 20000
+
+test('volume-timing.test.sh --full: T7 SQL holds `set constraints all immediate` before `rollback`, inside the timed window', () => {
+  const r = runTiming(['--full'], LOCAL_ENV());
+  const seg = sqlSegment(r.sql, 'T7');
+  assert.notEqual(seg, '', `no psql step T7 was sent (member_check_in never timed) -- ${shown(r)}`);
+  const blocks = seg.split(/\bbegin\b[^;]*;/i).slice(1).filter((b) => /public\.member_check_in\s*\(/i.test(b));
+  assert.equal(blocks.length, 30, `want 30 begin … member_check_in blocks in the T7 SQL, got ${blocks.length}`);
+  for (const [i, b] of blocks.entries()) {
+    const end = b.search(/\brollback\b/i);
+    assert.ok(end > 0, `T7 call ${i + 1}: no rollback after member_check_in`);
+    const tx = b.slice(0, end);
+    const call = tx.search(/public\.member_check_in\s*\(/i);
+    const set = tx.search(/set\s+constraints\s+all\s+immediate/i);
+    const t0 = tx.indexOf('clock_timestamp()');
+    const t1 = tx.lastIndexOf('clock_timestamp()');
+    assert.ok(set > call, `T7 call ${i + 1}: \`set constraints all immediate\` is not after member_check_in, before rollback`);
+    assert.ok(t0 >= 0 && t0 < call, `T7 call ${i + 1}: no clock_timestamp() start reading before member_check_in`);
+    assert.ok(t1 > set, `T7 call ${i + 1}: the end clock_timestamp() reading is not after \`set constraints all immediate\` (deferred check outside the timed window, I-3)`);
+  }
+  assert.doesNotMatch(seg, /\bcommit\b/i, 'T7 SQL commits (must roll every call back)');
+  assert.doesNotMatch(seg, /set\s+local\s+role/i, 'T7 must run as owner, not as authenticated');
+  for (let n = 2; n <= 31; n++) assert.ok(seg.includes(volPhone(n)), `T7 SQL does not use volume member ${String(n).padStart(4, '0')}`);
+  assert.ok(!seg.includes(volPhone(1)), 'T7 SQL uses volume member 0001 (reserved for T8)');
+  // Verdicts from the stub samples (same nearest-rank p95 as T1–T5).
+  assert.equal(r.status, 0, `T7 fast and accepted: want exit 0, got ${r.status} -- ${shown(r)}`);
+  assert.equal(linesOf(r, 'T7 ').length, 1, 'want one T7 line in timing.txt');
+  assert.match(r.timing ?? '', /^T7 .*PASS$/m, 'timing.txt has no T7 PASS line');
+  const breach = runTiming(['--full'], LOCAL_ENV(), { t7: t7Out([...fast().slice(0, 28), 50.1, 50.1]) });
+  assert.equal(breach.status, 1, `T7 p95 50.1 ms: want exit 1, got ${breach.status} -- ${shown(breach)}`);
+  assert.match(breach.timing ?? '', /^T7 .*50\.1.*FAIL$/m, 'timing.txt does not name T7 with its p95 and FAIL');
+  assert.match(breach.timing ?? '', /RESULT: FAIL \(1 gate/, 'T7 breach: timing.txt lacks RESULT: FAIL (1 gate…)');
+  const refused = runTiming(['--full'], LOCAL_ENV(), { t7: t7Out(fast(), (i) => (i === 4 ? 'no_credits' : 'ok')) });
+  assert.equal(refused.status, 1, `T7 call 5 refused no_credits: want exit 1, got ${refused.status} -- ${shown(refused)}`);
+  assert.match(refused.timing ?? '', /^T7 .*no_credits.*FAIL/m, 'a refused T7 call (fast refusal path) is not a T7 FAIL naming its code');
+  const short = runTiming(['--full'], LOCAL_ENV(), { t7: t7Out(fast().slice(0, 29)) });
+  assert.equal(short.status, 1, `T7 29 results for 30 calls: want exit 1, got ${short.status} -- ${shown(short)}`);
+  assert.match(short.timing ?? '', /^T7 .*FAIL/m, 'T7 with a missing result is not a FAIL');
+  const seed = runTiming(['--full'], LOCAL_ENV(), { counts: `49999|2000|2|${VOL_A}|${HEAVY}|${T6_MID}` });
+  assert.equal(sqlSegment(seed.sql, 'T7'), '', 'T7 ran although the counts check failed (short seed)');
+  for (const [label, x] of [['pass', r], ['breach', breach], ['refused', refused], ['short', short]] as const) assertNoLeak(`T7 ${label}`, x);
+});
+
+test('volume-timing.test.sh --full: every T8 call sends x-region: ap-south-1; another region → T8 FAIL line, exit 1', () => {
+  const r = runTiming(['--full'], LOCAL_ENV());
+  assert.equal(r.checkinRegionCalls.length, 20, `want 20 member-checkin calls, got ${r.checkinRegionCalls.length} -- ${shown(r)}`);
+  for (const [i, l] of r.checkinRegionCalls.entries()) {
+    assert.equal(l, 'member-checkin x-region=ap-south-1', `member-checkin call ${i + 1} did not send x-region: ap-south-1 (${l})`);
+  }
+  assert.equal(r.curlCalls.filter((c) => c.endsWith('pin-login')).length, 2, 'T8 must reuse the member 0001 sign-in (want exactly 2 pin-login calls)');
+  assert.equal(r.status, 0, `pinned, active_visit_exists replies: want exit 0, got ${r.status} -- ${shown(r)}`);
+  assert.equal(linesOf(r, 'T8 ').length, 1, 'want one T8 line in timing.txt');
+  assert.match(r.timing ?? '', /^T8 .*ap-south-1.*PASS$/m, 'timing.txt has no T8 PASS line naming ap-south-1');
+  const accepted = runTiming(['--full'], LOCAL_ENV(), { checkinStatus: 200, checkinBody: JSON.stringify({ ok: true, visitId: HEAVY, tokenNo: 1 }) });
+  assert.equal(accepted.status, 0, `200 ok:true replies: want exit 0, got ${accepted.status} -- ${shown(accepted)}`);
+  const atLimit = runTiming(['--full'], LOCAL_ENV(), { checkinTime: '1.500' });
+  assert.match(atLimit.timing ?? '', /^T8 .*1500.*PASS$/m, 'T8 p95 1500 ms is not a PASS');
+  const slow = runTiming(['--full'], LOCAL_ENV(), { checkinTime: '1.501' });
+  assert.equal(slow.status, 1, `T8 p95 1501 ms: want exit 1, got ${slow.status} -- ${shown(slow)}`);
+  assert.match(slow.timing ?? '', /^T8 .*1501.*FAIL$/m, 'T8 p95 1501 ms is not a FAIL naming its p95');
+  const cases: Array<[string, Stubs, string, number]> = [
+    ['every reply us-east-2', { checkinHeaders: 'x-sb-edge-region: us-east-2' }, 'us-east-2', 1],
+    ['every reply ap-south-2 (look-alike)', { checkinHeaders: 'x-sb-edge-region: ap-south-2' }, 'ap-south-2', 1],
+    ['no x-sb-edge-region header', { checkinHeaders: 'content-type: application/json' }, 'none', 1],
+    ['no reply headers at all', { checkinHeaders: null }, 'none', 1],
+    ['only call 13 of 20 from us-west-1', { checkinHeadersNth: { 13: 'x-sb-edge-region: us-west-1' } }, 'us-west-1', 13],
+  ];
+  for (const [label, stubs, region, call] of cases) {
+    const x = runTiming(['--full'], LOCAL_ENV(), stubs);
+    assert.equal(x.status, 1, `${label}: want exit 1, got ${x.status} -- ${shown(x)}`);
+    const t8 = linesOf(x, 'T8 ');
+    assert.equal(t8.length, 1, `${label}: want one T8 line in timing.txt, got ${t8.length}`);
+    assert.match(t8[0], /FAIL/, `${label}: T8 line is not a FAIL: ${t8[0]}`);
+    assert.ok(t8[0].includes(`call ${call}:`), `${label}: T8 line does not name call ${call}: ${t8[0]}`);
+    assert.ok(t8[0].includes(`region ${region},`), `${label}: T8 line does not report region ${region}: ${t8[0]}`);
+    assert.ok(t8[0].includes('ap-south-1'), `${label}: T8 line does not name the wanted region: ${t8[0]}`);
+    for (const t of ['T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7']) {
+      assert.match(x.timing ?? '', new RegExp(`^${t} .*PASS$`, 'm'), `${label}: ${t} no longer passes`);
+    }
+    assert.match(x.timing ?? '', /RESULT: FAIL \(1 gate/, `${label}: timing.txt lacks RESULT: FAIL (1 gate…)`);
+    assertNoLeak(label, x);
+  }
+  const refused = runTiming(['--full'], LOCAL_ENV(), { checkinStatus: 500, checkinBody: JSON.stringify({ ok: false, code: 'internal' }) });
+  assert.equal(refused.status, 1, `member-checkin HTTP 500: want exit 1, got ${refused.status} -- ${shown(refused)}`);
+  assert.match(linesOf(refused, 'T8 ')[0] ?? '', /FAIL.*call 1:.*500/, 'member-checkin HTTP 500 is not a T8 FAIL naming call 1 and the status');
+  const noMenu = runTiming(['--full'], LOCAL_ENV(), { t8menu: '' });
+  assert.equal(noMenu.status, 1, `no vol-a menu ids: want exit 1, got ${noMenu.status} -- ${shown(noMenu)}`);
+  assert.match(noMenu.timing ?? '', /^T8 .*FAIL/m, 'missing vol-a menu ids is not a T8 FAIL');
+  assert.equal(noMenu.checkinRegionCalls.length, 0, 'member-checkin was called without menu ids');
+  for (const [label, x] of [['pass', r], ['accepted', accepted], ['slow', slow], ['500', refused]] as const) assertNoLeak(`T8 ${label}`, x);
+});
+
+test('volume-timing.test.sh --full: stub reconciliation mismatch → exit 1, a reconciliation line in timing.txt', () => {
+  const ok = runTiming(['--full'], LOCAL_ENV());
+  const seg = sqlSegment(ok.sql, 'reconcile');
+  assert.notEqual(seg, '', `no psql step reconcile was sent -- ${shown(ok)}`);
+  assert.match(seg, /read\s+only/i, 'reconciliation SQL is not run read-only');
+  assert.doesNotMatch(seg, /\b(insert|update|delete|truncate|merge)\b|member_check_in/i, 'reconciliation SQL writes');
+  assert.match(seg, /public\.visits\b/i, 'reconciliation SQL does not read public.visits');
+  assert.match(seg, /public\.credit_ledger\b/i, 'reconciliation SQL does not read public.credit_ledger');
+  assert.match(seg, /'debit'/, 'reconciliation SQL does not select debit entries');
+  assert.doesNotMatch(seg, /vol-[ab]/, 'reconciliation is filtered to the volume centers (must cover all of dev)');
+  assert.equal(ok.status, 0, `0 mismatches: want exit 0, got ${ok.status} -- ${shown(ok)}`);
+  assert.equal(linesOf(ok, 'reconciliation ').length, 1, 'want one reconciliation line in timing.txt');
+  assert.match(ok.timing ?? '', /^reconciliation .*PASS$/m, 'timing.txt has no reconciliation PASS line');
+  const t = ok.timing ?? '';
+  assert.ok(t.indexOf('\nT8 ') >= 0 && t.indexOf('\nreconciliation ') > t.indexOf('\nT8 '), 'reconciliation does not run after T8 (T8 may write a visit)');
+  for (const [label, reconcile] of [['3 mismatches', '3|12|10'], ['1 mismatch, counts equal', '1|12|12'], ['no output', ''], ['garbled output', 'x|y|z']] as const) {
+    const r = runTiming(['--full'], LOCAL_ENV(), { reconcile });
+    assert.equal(r.status, 1, `${label}: want exit 1, got ${r.status} -- ${shown(r)}`);
+    const line = linesOf(r, 'reconciliation ');
+    assert.equal(line.length, 1, `${label}: want one reconciliation line in timing.txt, got ${line.length}`);
+    assert.match(line[0], /FAIL/, `${label}: reconciliation line is not a FAIL: ${line[0]}`);
+    if (label === '3 mismatches') assert.match(line[0], /\b3\b/, `reconciliation line does not report 3 mismatches: ${line[0]}`);
+    for (const g of ['T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'T8']) {
+      assert.match(r.timing ?? '', new RegExp(`^${g} .*PASS$`, 'm'), `${label}: ${g} no longer passes`);
+    }
+    assert.match(r.timing ?? '', /RESULT: FAIL \(1 gate/, `${label}: timing.txt lacks RESULT: FAIL (1 gate…)`);
+    assertNoLeak(label, r);
+  }
+});
+
+test('volume-timing.test.sh --full: T1–T6 cases unchanged (with T7, T8 and the reconciliation added)', () => {
+  const r = runTiming(['--full'], LOCAL_ENV());
+  assert.equal(r.status, 0, `all fast: want exit 0, got ${r.status} -- ${shown(r)}`);
+  assert.match(r.timing ?? '', /RESULT: PASS/, 'timing.txt lacks RESULT: PASS');
+  for (const t of ['T1', 'T2', 'T3', 'T4', 'T5', 'T6']) {
+    assert.equal(linesOf(r, `${t} `).filter((l) => / PASS$/.test(l)).length, 1, `want one ${t} PASS line`);
+  }
+  for (const p of ['T7 ', 'T8 ', 'reconciliation ']) assert.equal(linesOf(r, p).length, 1, `want one "${p.trim()}" line in timing.txt`);
+  assert.equal(r.curlCalls.filter((c) => c.endsWith('pin-login')).length, 2, 'want exactly 2 pin-login sign-ins');
+  assert.equal(r.curlCalls.filter((c) => c.endsWith('console-admin')).length, 20, 'want 20 T6 ledger.grant calls');
+  assert.equal(r.curlCalls.filter((c) => c.endsWith(' rest')).length, 50, 'want 50 T1–T5 rest calls');
+  assert.equal(r.curlCalls.filter((c) => c.endsWith('member-checkin')).length, 20, 'want 20 T8 member-checkin calls');
+  assert.equal(r.curlCalls.length, 2 + 50 + 20 + 20, `unexpected extra curl calls: ${r.curlCalls.length}`);
+  for (const t of ['T1', 'T2', 'T3', 'T4', 'T5']) {
+    const seg = sqlSegment(r.sql, t);
+    assert.match(seg, /set local role authenticated;/, `${t} SQL no longer runs as authenticated`);
+    assert.equal((seg.match(/explain \(analyze, format json\)/g) ?? []).length, 33, `${t} SQL no longer has 3 + 30 EXPLAIN ANALYZE`);
+    assert.doesNotMatch(seg, /member_check_in|set\s+constraints/i, `${t} SQL holds T7 statements`);
+  }
+  assertNoLeak('T1–T6 with T7/T8', r);
 });

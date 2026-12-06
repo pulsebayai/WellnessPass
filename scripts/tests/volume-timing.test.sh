@@ -36,6 +36,11 @@ DB_RUNS=30
 GRANT_RUNS=20
 HTTP_RUNS=10
 PINNED_REGION=ap-south-1   # D-43 amended: T6 runs console-admin in the DB region (production topology)
+# 04 A15 (#29, AC-21): T7 member_check_in DB time and T8 member-checkin HTTP time (T9 dropped, R-4).
+CHECKIN_DB_P95_LIMIT_MS=50
+CHECKIN_HTTP_P95_LIMIT_MS=1500
+CHECKIN_DB_RUNS=30
+CHECKIN_HTTP_RUNS=20
 MIN_LEDGER_ROWS=50000
 MIN_MEMBERS=2000
 WANT_CENTERS=2
@@ -106,6 +111,17 @@ self_test() {
   got="$(verdict 1500 "$GRANT_P95_LIMIT_MS")"; eq 'T6 p95 1500 ms → PASS' PASS "$got"
   got="$(verdict 1501 "$GRANT_P95_LIMIT_MS")"; eq 'T6 p95 1501 ms → FAIL' FAIL "$got"
   if verdict 50.1 "$DB_P95_LIMIT_MS" >/dev/null; then eq 'FAIL verdict exits non-zero' 'exit 1' 'exit 0'; else eq 'FAIL verdict exits non-zero' x x; fi
+
+  echo "# self-test verdict (04 A15, #29): T7 p95 50.0 ms pass / 50.1 fail; T8 1500 ms pass / 1501 fail"
+  got="$(verdict 50.0 "$CHECKIN_DB_P95_LIMIT_MS")"; eq 'T7 member_check_in p95 50.0 ms → PASS' PASS "$got"
+  got="$(verdict 50.1 "$CHECKIN_DB_P95_LIMIT_MS")"; eq 'T7 member_check_in p95 50.1 ms → FAIL' FAIL "$got"
+  got="$(verdict 1500 "$CHECKIN_HTTP_P95_LIMIT_MS")"; eq 'T8 member-checkin p95 1500 ms → PASS' PASS "$got"
+  got="$(verdict 1501 "$CHECKIN_HTTP_P95_LIMIT_MS")"; eq 'T8 member-checkin p95 1501 ms → FAIL' FAIL "$got"
+  eq 'T7 limit 50 ms, 30 calls (AC-21)' '50 30' "$CHECKIN_DB_P95_LIMIT_MS $CHECKIN_DB_RUNS"
+  eq 'T8 limit 1500 ms, 20 calls (AC-21)' '1500 20' "$CHECKIN_HTTP_P95_LIMIT_MS $CHECKIN_HTTP_RUNS"
+  eq 'T7 p95 of 29 × 12 + 1 × 400 = 12 (one slow check-in in 30 tolerated)' 12 "$( { for _ in $(seq 1 29); do echo 12; done; echo 400; } | p95)"
+  eq 'T8 p95 of 19 × 300 + 1 × 4000 = 300 (one slow call in 20 is tolerated)' 300 "$( { for _ in $(seq 1 19); do echo 300; done; echo 4000; } | p95)"
+  eq 'T8 p95 of 18 × 300 + 2 × 4000 = 4000 (two slow calls in 20 are not)' 4000 "$( { for _ in $(seq 1 18); do echo 300; done; echo 4000; echo 4000; } | p95)"
 
   echo "# self-test T6 region (D-43 amended): x-sb-edge-region parsed from curl -D headers; only $PINNED_REGION passes"
   local h r

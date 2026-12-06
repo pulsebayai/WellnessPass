@@ -12,6 +12,9 @@
 #   <kind>.headers, else none; then a blank line. CRLF line ends, as curl writes them.
 # - $CURL_STUB_REGION_LOG set: appends "<kind> x-region=<value|none>" (value of a request header `x-region:`; letters,
 #   digits and dashes only). No other header, key or token is ever logged.
+# 04 A15 (AC-21 T8, #29), opt-in: `*/functions/v1/member-checkin*` is its own kind `member-checkin` (was `other`; no
+# 03 caller used it). Its region line goes to $CURL_STUB_CHECKIN_REGION_LOG (when set), never to
+# $CURL_STUB_REGION_LOG, so the 03 F1 region-log cases keep counting exactly the sign-in, rest and console-admin calls.
 if [ -z "${CURL_STUB_LOG:-}" ]; then
   echo "curl-stub: CURL_STUB_LOG is not set" >&2
   exit 1
@@ -33,13 +36,18 @@ while [ "$#" -gt 0 ]; do
       case "$1" in
         */functions/v1/pin-login*) kind=pin-login ;;
         */functions/v1/console-admin*) kind=console-admin ;;
+        */functions/v1/member-checkin*) kind=member-checkin ;;
         */rest/v1/*) kind=rest ;;
       esac ;;
   esac
   shift
 done
 printf 'curl call %s\n' "$kind" >> "$CURL_STUB_LOG"
-[ -n "${CURL_STUB_REGION_LOG:-}" ] && printf '%s x-region=%s\n' "$kind" "$region" >> "$CURL_STUB_REGION_LOG"
+if [ "$kind" = member-checkin ]; then
+  [ -n "${CURL_STUB_CHECKIN_REGION_LOG:-}" ] && printf '%s x-region=%s\n' "$kind" "$region" >> "$CURL_STUB_CHECKIN_REGION_LOG"
+else
+  [ -n "${CURL_STUB_REGION_LOG:-}" ] && printf '%s x-region=%s\n' "$kind" "$region" >> "$CURL_STUB_REGION_LOG"
+fi
 dir="${CURL_STUB_RESPONSES:-}"
 body=''; status=200; secs=0.010
 if [ -n "$dir" ] && [ -d "$dir" ]; then
