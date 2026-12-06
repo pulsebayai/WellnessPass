@@ -11,8 +11,11 @@
 --     and 'owner' (back to the session user);
 --   * pg_temp.run_matrix04(object): as pg_temp.run_matrix, switching with as04 (so iso_matrix rows may name
 --     service_role).
--- A3 (this version): helpers only; it references no 04 object, so it loads before M1 exists.
--- A5 extends it with menus and complete visits per persona (as owner; H-4: tea + shake + −1 debit per visit).
+--   * (A5) pg_temp.seed04(): menus and complete visits per persona, as owner (H-4: tea + shake + −1 debit per
+--     visit). OPT-IN: loading this file writes no 04 row; 0023 and 0029 call `select pg_temp.seed04();`, 0024 does
+--     not (its own menu count at A, active visits and tokens on 2026-12-06 stay exactly as written in A3/A4).
+-- Loading the file references no 04 object (plpgsql bodies resolve at call time), so it loads before M1 exists;
+-- seed04() needs A3 (tables) + A4 (credit_ledger.visit_id, debit rule, visits_complete).
 -- Test numbers: +91 90000 030xx only (from the 03 prelude), in-transaction, rolled back (H-1). It prints nothing.
 
 \ir isolation_prelude_03.psql
@@ -56,4 +59,129 @@ begin
     end if;
     perform set_config('role', 'none', true);
   end loop;
+end $$;
+
+-- A5: menus + complete visits per persona (opt-in seed) ---------------------------------------------------------
+-- Menus (codes e2e-iso4-*, disjoint from 0023's write literals e2e-iso4-x/-tea/-hot and 0024's e2e-t24-*):
+--   A: mi4:A:tea (ginger), mi4:A:tea2 (lemon), mi4:A:hot (warm), mi4:A:shake (vanilla), mi4:A:off (retired shake,
+--      inactive) · B: mi4:B:tea, mi4:B:hot, mi4:B:shake, mi4:B:off (inactive) · C (inactive center): mi4:C:tea,
+--      mi4:C:hot, mi4:C:shake.
+-- Visits (service_day 2026-12-01, a day no other 04 file uses; one per membership; tea queued + shake locked +
+--   one −1 debit each, so visits_complete holds; the seed forces the deferred check once and defers it again):
+--   label      token  tea               surprise  scan_to_submit_ms  final status
+--   v4:M@A       41   mi4:A:tea         false     12000              active
+--   v4:MAB@A     42   mi4:A:tea2        true      18000              active   (MAB@A first gets e4:MAB@A:ob2 +2:
+--                                                                             its 03 wallet is 0)
+--   v4:M2@A      43   mi4:A:tea         false     null               active   (M2@A is set active for the debit,
+--                                                                             then paused again)
+--   v4:SM@A      44   mi4:A:tea         false     30000              active
+--   v4:T@A       45   mi4:A:tea         false     6000               active
+--   v4:MAB@B     46   mi4:B:tea         false     9000               completed (after its debit)
+--   v4:MC@C      47   mi4:C:tea         false     20000              active   (C is reactivated for the debit,
+--                                                                             then deactivated again)
+--   orders o4:<m>:tea / o4:<m>:shake; debits e4:<m>:d; each debit's '#null' twin label (e4:<m>:d#null) marks
+--   "row visible, visit_token_no null" in pg_temp.iso04_tokens (entry_id, token_no, null_id), readable by every role.
+-- Wallets after the seed: M@A 14, MAB@A 1, MAB@B 4, M2@A 2, SM@A 1, T@A 0, MC@C 10.
+create temp table iso04_tokens (entry_id uuid primary key, token_no int not null, null_id uuid not null unique);
+grant select on pg_temp.iso04_tokens to public;
+
+create function pg_temp.seed04() returns void language plpgsql as $$
+declare
+  r record;
+  v_m uuid; v_u uuid; v_c uuid; v_v uuid; v_tea uuid; v_hot uuid; v_shake uuid;
+begin
+  perform set_config('role', 'none', true);
+  perform set_config('request.jwt.claims', '', true);
+
+  insert into pg_temp.iso_fx (label, id) values
+    ('mi4:A:tea',   '00000000-0000-4000-8000-00000004a101'),
+    ('mi4:A:tea2',  '00000000-0000-4000-8000-00000004a102'),
+    ('mi4:A:hot',   '00000000-0000-4000-8000-00000004a103'),
+    ('mi4:A:shake', '00000000-0000-4000-8000-00000004a104'),
+    ('mi4:A:off',   '00000000-0000-4000-8000-00000004a105'),
+    ('mi4:B:tea',   '00000000-0000-4000-8000-00000004a201'),
+    ('mi4:B:hot',   '00000000-0000-4000-8000-00000004a203'),
+    ('mi4:B:shake', '00000000-0000-4000-8000-00000004a204'),
+    ('mi4:B:off',   '00000000-0000-4000-8000-00000004a205'),
+    ('mi4:C:tea',   '00000000-0000-4000-8000-00000004a301'),
+    ('mi4:C:hot',   '00000000-0000-4000-8000-00000004a303'),
+    ('mi4:C:shake', '00000000-0000-4000-8000-00000004a304'),
+    ('e4:MAB@A:ob2', '00000000-0000-4000-8000-00000004d201');
+  insert into pg_temp.iso_fx (label, id)
+  select x.p || x.m || x.s, format('00000000-0000-4000-8000-00000004%s%s', x.h, lpad(x.i::text, 3, '0'))::uuid
+    from (select m, i, p, s, h
+            from unnest(array['M@A', 'MAB@A', 'M2@A', 'SM@A', 'T@A', 'MAB@B', 'MC@C']) with ordinality as a(m, i)
+           cross join (values ('v4:', '', 'b'), ('o4:', ':tea', 'c'), ('o4:', ':shake', 'e'),
+                              ('e4:', ':d', 'd'), ('e4:', ':d#null', 'f')) as k(p, s, h)) as x;
+
+  insert into public.menu_items (id, center_id, kind, code, label, sort_order, is_active)
+  select pg_temp.fx(l), pg_temp.fx(c), k::public.menu_item_kind, code, label, so, act
+    from (values
+      ('mi4:A:tea',   'A', 'tea_flavor',      'e2e-iso4-ginger',  'E2E Iso4 Ginger',  1, true),
+      ('mi4:A:tea2',  'A', 'tea_flavor',      'e2e-iso4-lemon',   'E2E Iso4 Lemon',   2, true),
+      ('mi4:A:hot',   'A', 'tea_temperature', 'e2e-iso4-warm',    'E2E Iso4 Warm',    1, true),
+      ('mi4:A:shake', 'A', 'shake',           'e2e-iso4-vanilla', 'E2E Iso4 Vanilla', 1, true),
+      ('mi4:A:off',   'A', 'shake',           'e2e-iso4-retired', 'E2E Iso4 Retired', 2, false),
+      ('mi4:B:tea',   'B', 'tea_flavor',      'e2e-iso4-ginger',  'E2E Iso4 Ginger',  1, true),
+      ('mi4:B:hot',   'B', 'tea_temperature', 'e2e-iso4-warm',    'E2E Iso4 Warm',    1, true),
+      ('mi4:B:shake', 'B', 'shake',           'e2e-iso4-vanilla', 'E2E Iso4 Vanilla', 1, true),
+      ('mi4:B:off',   'B', 'shake',           'e2e-iso4-retired', 'E2E Iso4 Retired', 2, false),
+      ('mi4:C:tea',   'C', 'tea_flavor',      'e2e-iso4-ginger',  'E2E Iso4 Ginger',  1, true),
+      ('mi4:C:hot',   'C', 'tea_temperature', 'e2e-iso4-warm',    'E2E Iso4 Warm',    1, true),
+      ('mi4:C:shake', 'C', 'shake',           'e2e-iso4-vanilla', 'E2E Iso4 Vanilla', 1, true)
+    ) as x(l, c, k, code, label, so, act);
+
+  -- MAB@A holds 0 credits in the 03 prelude (its opening balance is voided): a new live opening balance of 2
+  insert into public.credit_ledger (id, membership_id, user_id, center_id, entry_type, quantity)
+  values (pg_temp.fx('e4:MAB@A:ob2'), pg_temp.fx('m:MAB@A'), pg_temp.fx('MAB'), pg_temp.fx('A'), 'opening_balance', 2);
+
+  -- the debit rule needs an active membership at an active center: M2@A and center C are switched for the seed
+  update public.center_memberships set status = 'active' where id = pg_temp.fx('m:M2@A');
+  update public.centers set is_active = true where id = pg_temp.fx('C');
+
+  for r in
+    select * from (values
+      ('M@A'::text,   41, 'tea'::text, false, 12000::int, 'active'::text),
+      ('MAB@A',       42, 'tea2',      true,  18000,       'active'),
+      ('M2@A',        43, 'tea',       false, null,        'active'),
+      ('SM@A',        44, 'tea',       false, 30000,       'active'),
+      ('T@A',         45, 'tea',       false, 6000,        'active'),
+      ('MAB@B',       46, 'tea',       false, 9000,        'completed'),
+      ('MC@C',        47, 'tea',       false, 20000,       'active')
+    ) as x(m, tok, tea, surprise, ms, fin)
+  loop
+    v_m := pg_temp.fx('m:' || r.m);
+    v_u := pg_temp.fx(split_part(r.m, '@', 1));
+    v_c := pg_temp.fx(split_part(r.m, '@', 2));
+    v_v := pg_temp.fx('v4:' || r.m);
+    v_tea := pg_temp.fx('mi4:' || split_part(r.m, '@', 2) || ':' || r.tea);
+    v_hot := pg_temp.fx('mi4:' || split_part(r.m, '@', 2) || ':hot');
+    v_shake := pg_temp.fx('mi4:' || split_part(r.m, '@', 2) || ':shake');
+    insert into public.visits (id, membership_id, user_id, center_id, service_day, token_no, scan_to_submit_ms, request_id)
+    values (v_v, v_m, v_u, v_c, date '2026-12-01', r.tok, r.ms, gen_random_uuid());
+    insert into public.orders (id, visit_id, user_id, center_id, kind, state, item_id, item_code, item_label,
+                               temperature_id, temperature_code, temperature_label, surprise)
+    select pg_temp.fx('o4:' || r.m || ':tea'), v_v, v_u, v_c, 'tea', 'queued', f.id, f.code, f.label,
+           t.id, t.code, t.label, r.surprise
+      from public.menu_items f, public.menu_items t
+     where f.id = v_tea and t.id = v_hot;
+    insert into public.orders (id, visit_id, user_id, center_id, kind, state, item_id, item_code, item_label)
+    select pg_temp.fx('o4:' || r.m || ':shake'), v_v, v_u, v_c, 'shake', 'locked', s.id, s.code, s.label
+      from public.menu_items s
+     where s.id = v_shake;
+    insert into public.credit_ledger (id, membership_id, user_id, center_id, entry_type, quantity, visit_id)
+    values (pg_temp.fx('e4:' || r.m || ':d'), v_m, v_u, v_c, 'debit', -1, v_v);
+    if r.fin = 'completed' then
+      update public.visits set status = 'completed', ended_at = now() where id = v_v;
+    end if;
+    insert into pg_temp.iso04_tokens (entry_id, token_no, null_id)
+    values (pg_temp.fx('e4:' || r.m || ':d'), r.tok, pg_temp.fx('e4:' || r.m || ':d#null'));
+  end loop;
+
+  update public.center_memberships set status = 'paused', status_changed_at = now() where id = pg_temp.fx('m:M2@A');
+  update public.centers set is_active = false where id = pg_temp.fx('C');
+
+  -- H-4: every seeded visit is complete; force the deferred check once (raises 23514 if not), then defer again
+  set constraints public.visits_complete immediate;
+  set constraints public.visits_complete deferred;
 end $$;

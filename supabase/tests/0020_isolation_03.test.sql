@@ -313,8 +313,8 @@ select columns_are('public', 'my_memberships',
 select col_type_is('public', 'my_memberships', 'balance', 'integer', 'my_memberships.balance is integer');
 select columns_are('public', 'ledger_history',
   array['id', 'membership_id', 'user_id', 'center_id', 'entry_type', 'quantity', 'order_ref', 'voids_entry_id',
-        'voided_by_entry_id', 'voided_at', 'created_at'],
-  'ledger_history columns = spec M1 (no reason, no actor)');
+        'voided_by_entry_id', 'voided_at', 'created_at', 'visit_id', 'visit_token_no'],
+  'ledger_history columns = spec M1 (no reason, no actor) + visit token (04)');
 select hasnt_column('public', 'ledger_history', 'reason', 'ledger_history has no reason column (D-36)');
 select hasnt_column('public', 'ledger_history', 'actor_id', 'ledger_history has no actor_id column (D-36)');
 select hasnt_column('public', 'ledger_history', 'actor_role', 'ledger_history has no actor_role column (D-36)');

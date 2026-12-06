@@ -12,9 +12,11 @@
 -- USAGE not ok ×8, trigger functions not ok ×5; the sequence guards are ok already (nothing exists yet).
 -- Red before A4 (A4 part, appended at the end): private.visits_check_complete() missing → not ok ×2; the
 -- credit_ledger_reserved_types EXECUTE check is a guard (03 already revokes it; create or replace keeps the ACL).
+-- Red before A5 (A5 part, appended at the end): my_visits missing → table_privs_are not ok ×3; the three
+-- ledger_history checks are guards (03 grants; the A5 create or replace must keep them exact).
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(27);
+select plan(33);
 
 create function pg_temp.public_execute(p_fn oid) returns boolean language sql stable as $$
   select exists (select 1 from aclexplode(coalesce((select proacl from pg_proc where oid = p_fn),
@@ -97,6 +99,14 @@ select ok(
   and not has_function_privilege('anon', to_regprocedure('private.credit_ledger_reserved_types()'), 'EXECUTE')
   and not has_function_privilege('authenticated', to_regprocedure('private.credit_ledger_reserved_types()'), 'EXECUTE'),
   'guard: private.credit_ledger_reserved_types() (create or replace in A4) still has no EXECUTE for PUBLIC, anon, authenticated');
+
+-- A5 (6): member views my_visits (new) and ledger_history (re-stated), spec M1 grants: anon nothing,
+-- authenticated and service_role SELECT only ------------------------------------------------------------------
+select table_privs_are('public', v, r, case when r = 'anon' then '{}'::text[] else array['SELECT'] end,
+    format('%s holds %s on %s', r, case when r = 'anon' then 'nothing' else 'SELECT only' end, v))
+  from unnest(array['my_visits', 'ledger_history']) with ordinality as a(v, vi)
+ cross join unnest(array['anon', 'authenticated', 'service_role']) with ordinality as b(r, ri)
+ order by vi, ri;
 
 select * from finish();
 rollback;
