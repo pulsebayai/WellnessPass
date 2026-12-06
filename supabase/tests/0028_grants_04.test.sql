@@ -18,9 +18,11 @@
 -- functions missing (42883 class: to_regprocedure is null) → not ok for every EXECUTE, PUBLIC, return-type,
 -- argument-name and attribute case (16); the private authenticated EXECUTE set case is a guard (ok already;
 -- service_day must not join it).
+-- Red before A7 (A7 part, appended at the end; no case aborts): public.member_check_in missing (to_regprocedure is
+-- null) → not ok for its EXECUTE, PUBLIC, return-type, argument-name, attribute and overload cases (8).
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(50);
+select plan(58);
 
 create function pg_temp.public_execute(p_fn oid) returns boolean language sql stable as $$
   select exists (select 1 from aclexplode(coalesce((select proacl from pg_proc where oid = p_fn),
@@ -169,6 +171,39 @@ select is(
   array['can_reset_pin', 'has_center_role', 'is_platform_admin', 'my_center_ids', 'my_member_center_ids',
         'pin_change_pending', 'visible_profile_ids'],
   'guard: private EXECUTE set for authenticated unchanged by 04 (02 five + 03 two; service_day not in it)');
+
+-- A7 (8): M2 part 2, public.member_check_in (spec M2 signature; no p_session_id: the A1 GoTrue probe was green,
+-- D-51 not needed). EXECUTE service_role only (AC-14); argument names checked (member-checkin calls it by name) -----
+create temp table g28_ci (sig text not null);
+insert into pg_temp.g28_ci values
+  ('public.member_check_in(uuid, uuid, text, text, uuid, boolean, uuid, uuid, integer)');
+select ok(to_regprocedure(c.sig) is not null and has_function_privilege('service_role', to_regprocedure(c.sig), 'EXECUTE'),
+  format('%s exists; service_role has EXECUTE', c.sig))
+  from pg_temp.g28_ci c;
+select ok(to_regprocedure(c.sig) is not null and not has_function_privilege(r, to_regprocedure(c.sig), 'EXECUTE'),
+  format('%s exists; %s has no EXECUTE', c.sig, r))
+  from pg_temp.g28_ci c
+ cross join unnest(array['anon', 'authenticated']) with ordinality as y(r, j)
+ order by j;
+select ok(to_regprocedure(c.sig) is not null and not pg_temp.public_execute(to_regprocedure(c.sig)),
+  format('%s exists; PUBLIC has no EXECUTE', c.sig))
+  from pg_temp.g28_ci c;
+select is((select format_type(p.prorettype, null) from pg_proc p where p.oid = to_regprocedure(c.sig)), 'jsonb',
+  format('%s returns jsonb', c.sig))
+  from pg_temp.g28_ci c;
+select is((select p.proargnames::text from pg_proc p where p.oid = to_regprocedure(c.sig)),
+  '{p_actor,p_request_id,p_request_hash,p_center_slug,p_tea_flavor_id,p_surprise,p_temperature_id,p_shake_id,p_scan_to_submit_ms}',
+  format('%s argument names as spec M2', c.sig))
+  from pg_temp.g28_ci c;
+select is(
+  (select format('lang=%s volatile=%s secdef=%s search_path_empty=%s', l.lanname, p.provolatile, p.prosecdef::text,
+                 coalesce(p.proconfig @> array['search_path=""'], false)::text)
+     from pg_proc p join pg_language l on l.oid = p.prolang
+    where p.oid = to_regprocedure('public.member_check_in(uuid, uuid, text, text, uuid, boolean, uuid, uuid, integer)')),
+  'lang=plpgsql volatile=v secdef=true search_path_empty=true',
+  'public.member_check_in: plpgsql, VOLATILE, SECURITY DEFINER, search_path ''''');
+select is((select count(*)::int from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = 'member_check_in'), 1,
+  'public.member_check_in: exactly one overload (no second signature escapes the checks above)');
 
 select * from finish();
 rollback;

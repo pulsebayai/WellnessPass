@@ -1,0 +1,261 @@
+-- Check-in prelude for 04 step A7 (public.member_check_in). Used by 0026_member_check_in.test.sql and
+-- 0027_tokens_04.test.sql (part 2). Named .psql so `supabase test db` (pg_prove --ext .sql --ext .pg) never
+-- collects it as a test. Load it inside the test transaction, after `create extension pgtap`:
+--     \ir test-utils/checkin_prelude_04.psql
+-- It may be loaded with or without test-utils/isolation_prelude_03.psql (separate label map, no name clash).
+-- Loading it writes nothing and references no 04 object (plpgsql bodies resolve at call time).
+--
+-- Data hygiene (H-1): every user made here is a pgTAP persona +91 90000 030nn (nn = 20..99; the 03 prelude uses
+-- 01..11 and 0019 uses 12), in-transaction and rolled back with the test file. Names "E2E Ck4 Member nn", centers
+-- "E2E Ck4 …" / slugs e2e-ck4-…, menu labels "E2E Ck4 …". No fixture user, center or wallet is read or written
+-- (fixture wallets 10/5/3 belong to seed-fixtures, which the pgTAP stack never runs; see pg_temp.ck_fixture_wallets).
+--
+-- Contract
+--   pg_temp.ck(label) → uuid of a label in pg_temp.ck_fx (raises on an unknown label)
+--   pg_temp.ck_user(n) → creates (once) user n: auth.users, profiles ('E2E Ck4 Member nn', +9190000030nn),
+--       auth_pins (not pending); label 'u<n>'
+--   pg_temp.ck_center(label, slug, name, timezone, active) → center (owner insert); label = label
+--   pg_temp.ck_item(center label, key, kind, code, label text, active) → menu item (owner insert); label
+--       '<center>:<key>' (e.g. 'A:tea')
+--   pg_temp.ck_member(n, center label, balance, status) → membership of user n at that center (owner insert) with
+--       one opening_balance of `balance` when > 0 (written while active; status applied after); label 'm<n>@<center>'
+--   pg_temp.ck_k(n) → request key uuid; pg_temp.ck_h(n) → 64 lowercase hex (sha256), as member-checkin sends
+--   pg_temp.ck_q(actor, key, hash, slug, tea, surprise, temperature, shake, ms) → SQL text of one
+--       public.member_check_in call (spec M2 signature, positional, typed literals; nulls allowed everywhere)
+--   pg_temp.ck_ci(user label, key n, center label, tea key, temp key, shake key, surprise, ms, hash n) → ck_q with
+--       labels: user 'u20' / any ck_fx label; items are keys of the center ('tea', 'hot', …) or a full label with
+--       ':' ('B:tea') or 'UNKNOWN' (an id nothing has) or null; hash n defaults to key n
+--   pg_temp.ck_call(sql) → the jsonb the call returns, run as service_role with service-role claims (as
+--       member-checkin will); an unexpected raise → {"raised": sqlstate, "message": …}. A missing function or
+--       relation (42883 / 42P01) is re-raised: it aborts the file (structural red).
+--   pg_temp.ck_run(sql) → {"r": <response>, "d": [Δvisits, Δorders, Δcredit_ledger, Δaudit_events,
+--       Δidempotency_keys]} (counts as the owner, before/after the call)
+--   pg_temp.ck_zero() → '[0,0,0,0,0]'; pg_temp.ck_idem_only() → '[0,0,0,0,1]'; pg_temp.ck_accept() → '[1,2,1,1,1]'
+--   pg_temp.ck_err(code) → {"ok": false, "code": code}
+--   pg_temp.ck_check(desc) → TAP line: lives_ok('set constraints public.visits_complete immediate'), then
+--       `set constraints public.visits_complete deferred` again (I-3, H-4: an accepted check-in leaves a pending
+--       deferred visits_complete event; forcing it proves the visit is complete, deferring again lets the next
+--       member_check_in insert its visit before its orders and debit)
+--   pg_temp.ck_as(user uuid) → role authenticated with claims {sub, role, session_id}, one auth.sessions row per
+--       user (D-34); pg_temp.ck_owner() → back to the session user, claims cleared
+--   pg_temp.ck_visit(user uuid, center uuid) → id of that member's newest visit at that center (null if none)
+--   pg_temp.ck_balance(membership uuid) → SUM(credit_ledger.quantity) as the owner
+--   pg_temp.ck_expect_ok(visit uuid) → the spec ok body built from the visit's rows (without acceptedAt;
+--       balance = SUM now): {ok, visitId, centerId, centerName, tokenNo, serviceDay, balance, tea{…}, shake{…}}
+--   pg_temp.ck_fixture_wallets() → text snapshot of the seed-fixtures wallets (memberships of +919000000001/02:
+--       slug, balance, visit count); '' on the pgTAP stack (no fixtures). Compared at file start and end.
+
+create temp table ck_fx (label text primary key, id uuid not null unique);
+grant select on pg_temp.ck_fx to public;
+
+create function pg_temp.ck(p_label text) returns uuid language plpgsql stable as $$
+declare v uuid;
+begin
+  select f.id into v from pg_temp.ck_fx f where f.label = p_label;
+  if v is null then
+    raise exception 'ck: unknown label %', p_label;
+  end if;
+  return v;
+end $$;
+
+create function pg_temp.ck_user(p_n int) returns uuid language plpgsql as $$
+declare v uuid := ('00000000-0000-4000-8000-0000000030' || lpad(p_n::text, 2, '0'))::uuid;
+begin
+  if p_n < 20 or p_n > 99 then
+    raise exception 'ck_user: n must be 20..99 (+91 90000 030nn)';
+  end if;
+  if not exists (select 1 from pg_temp.ck_fx where label = 'u' || p_n) then
+    insert into auth.users (id, instance_id, aud, role, email, phone)
+    values (v, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated',
+            'u-30' || lpad(p_n::text, 2, '0') || '@users.wellnesspass.invalid', '9190000030' || lpad(p_n::text, 2, '0'));
+    insert into public.profiles (id, display_name, phone_e164)
+    values (v, 'E2E Ck4 Member ' || p_n, '+9190000030' || lpad(p_n::text, 2, '0'));
+    insert into public.auth_pins (user_id, pin_hash, must_change_pin) values (v, 'x', false);
+    insert into pg_temp.ck_fx (label, id) values ('u' || p_n, v);
+  end if;
+  return v;
+end $$;
+
+create function pg_temp.ck_center(p_label text, p_slug text, p_name text, p_tz text, p_active boolean)
+returns uuid language plpgsql as $$
+declare v uuid := md5('e2e-ck4-center-' || p_label)::uuid;
+begin
+  insert into public.centers (id, slug, name, location, timezone, is_active)
+  values (v, p_slug, p_name, 'E2E Ck4 Street', p_tz, p_active);
+  insert into pg_temp.ck_fx (label, id) values (p_label, v);
+  return v;
+end $$;
+
+create function pg_temp.ck_item(p_center text, p_key text, p_kind text, p_code text, p_text text, p_active boolean)
+returns uuid language plpgsql as $$
+declare v uuid := md5('e2e-ck4-item-' || p_center || ':' || p_key)::uuid;
+begin
+  insert into public.menu_items (id, center_id, kind, code, label, sort_order, is_active)
+  values (v, pg_temp.ck(p_center), p_kind::public.menu_item_kind, p_code, p_text, 1, p_active);
+  insert into pg_temp.ck_fx (label, id) values (p_center || ':' || p_key, v);
+  return v;
+end $$;
+
+create function pg_temp.ck_member(p_n int, p_center text, p_balance int, p_status text default 'active')
+returns uuid language plpgsql as $$
+declare
+  v_u uuid := pg_temp.ck_user(p_n);
+  v_c uuid := pg_temp.ck(p_center);
+  v uuid := md5('e2e-ck4-membership-' || p_n || '@' || p_center)::uuid;
+begin
+  insert into public.center_memberships
+    (id, user_id, center_id, phone_e164, display_name, status, status_changed_at,
+     consent_confirmed_at, consent_confirmed_by, consent_actor_role, consent_notice_version, created_by)
+  values (v, v_u, v_c, '+9190000030' || lpad(p_n::text, 2, '0'), 'E2E Ck4 Member ' || p_n, 'active', null,
+          now(), '00000000-0000-4000-8000-0000000030ff', 'system', 'r1-draft', '00000000-0000-4000-8000-0000000030ff');
+  if p_balance > 0 then
+    insert into public.credit_ledger (membership_id, user_id, center_id, entry_type, quantity)
+    values (v, v_u, v_c, 'opening_balance', p_balance);
+  end if;
+  if p_status = 'paused' then
+    update public.center_memberships set status = 'paused', status_changed_at = now() where id = v;
+  end if;
+  insert into pg_temp.ck_fx (label, id) values ('m' || p_n || '@' || p_center, v);
+  return v;
+end $$;
+
+create function pg_temp.ck_k(p_n int) returns uuid language sql immutable as $$
+  select md5('e2e-ck4-key-' || p_n)::uuid $$;
+create function pg_temp.ck_h(p_n int) returns text language sql immutable as $$
+  select encode(sha256(convert_to('e2e-ck4-request-' || p_n, 'UTF8')), 'hex') $$;
+
+create function pg_temp.ck_q(p_actor uuid, p_key uuid, p_hash text, p_slug text, p_tea uuid, p_surprise boolean,
+                             p_temp uuid, p_shake uuid, p_ms integer) returns text language sql immutable as $$
+  select format('select public.member_check_in(%L::uuid, %L::uuid, %L::text, %L::text, %L::uuid, %L::boolean, '
+                '%L::uuid, %L::uuid, %L::integer)',
+                p_actor, p_key, p_hash, p_slug, p_tea, p_surprise, p_temp, p_shake, p_ms) $$;
+
+-- item argument: null → null; 'UNKNOWN' → an id nothing has; 'X:key' → that label; 'key' → '<center>:key'
+create function pg_temp.ck_itm(p_center text, p_item text) returns uuid language plpgsql stable as $$
+begin
+  if p_item is null then return null; end if;
+  if p_item = 'UNKNOWN' then return '00000000-0000-4000-8000-0000000cdea4'::uuid; end if;
+  if position(':' in p_item) > 0 then return pg_temp.ck(p_item); end if;
+  return pg_temp.ck(p_center || ':' || p_item);
+end $$;
+
+create function pg_temp.ck_ci(p_user text, p_key int, p_center text, p_tea text, p_temp text, p_shake text,
+                              p_surprise boolean default false, p_ms int default 1000, p_hash int default null)
+returns text language plpgsql stable as $$
+begin
+  return pg_temp.ck_q(pg_temp.ck(p_user), pg_temp.ck_k(p_key), pg_temp.ck_h(coalesce(p_hash, p_key)),
+                      (select c.slug from public.centers c where c.id = pg_temp.ck(p_center)),
+                      pg_temp.ck_itm(p_center, p_tea), p_surprise, pg_temp.ck_itm(p_center, p_temp),
+                      pg_temp.ck_itm(p_center, p_shake), p_ms);
+end $$;
+
+create function pg_temp.ck_owner() returns void language plpgsql as $$
+begin
+  perform set_config('role', 'none', true);
+  perform set_config('request.jwt.claims', '', true);
+end $$;
+
+create function pg_temp.ck_call(p_sql text) returns jsonb language plpgsql as $$
+declare r jsonb;
+begin
+  perform set_config('role', 'none', true);
+  perform set_config('request.jwt.claims', '{"role":"service_role"}', true);
+  perform set_config('role', 'service_role', true);
+  begin
+    execute p_sql into r;
+  exception
+    when undefined_function or undefined_table then raise;  -- structural red: abort the file
+    when others then r := jsonb_build_object('raised', sqlstate, 'message', sqlerrm);
+  end;
+  perform pg_temp.ck_owner();
+  return r;
+end $$;
+
+create function pg_temp.ck_counts() returns int[] language plpgsql as $$
+begin
+  return array[(select count(*) from public.visits)::int, (select count(*) from public.orders)::int,
+               (select count(*) from public.credit_ledger)::int, (select count(*) from public.audit_events)::int,
+               (select count(*) from public.idempotency_keys)::int];
+end $$;
+
+create function pg_temp.ck_run(p_sql text) returns jsonb language plpgsql as $$
+declare b int[]; a int[]; r jsonb;
+begin
+  perform pg_temp.ck_owner();
+  b := pg_temp.ck_counts();
+  r := pg_temp.ck_call(p_sql);
+  a := pg_temp.ck_counts();
+  return jsonb_build_object('r', r, 'd', jsonb_build_array(a[1] - b[1], a[2] - b[2], a[3] - b[3], a[4] - b[4], a[5] - b[5]));
+end $$;
+
+create function pg_temp.ck_zero() returns jsonb language sql immutable as $$ select '[0,0,0,0,0]'::jsonb $$;
+create function pg_temp.ck_idem_only() returns jsonb language sql immutable as $$ select '[0,0,0,0,1]'::jsonb $$;
+create function pg_temp.ck_accept() returns jsonb language sql immutable as $$ select '[1,2,1,1,1]'::jsonb $$;
+create function pg_temp.ck_err(p_code text) returns jsonb language sql immutable as $$
+  select jsonb_build_object('ok', false, 'code', p_code) $$;
+
+create function pg_temp.ck_check(p_desc text) returns text language plpgsql as $$
+declare r text;
+begin
+  perform pg_temp.ck_owner();
+  r := lives_ok('set constraints public.visits_complete immediate', p_desc);
+  execute 'set constraints public.visits_complete deferred';
+  return r;
+end $$;
+
+create function pg_temp.ck_as(p_user uuid) returns void language plpgsql as $$
+declare v_sid uuid := md5('e2e-ck4-session-' || p_user)::uuid;
+begin
+  perform pg_temp.ck_owner();
+  if not exists (select 1 from auth.sessions s where s.id = v_sid) then
+    insert into auth.sessions (id, user_id) values (v_sid, p_user);
+  end if;
+  perform set_config('request.jwt.claims',
+    json_build_object('sub', p_user, 'role', 'authenticated', 'session_id', v_sid)::text, true);
+  perform set_config('role', 'authenticated', true);
+end $$;
+
+create function pg_temp.ck_visit(p_user uuid, p_center uuid) returns uuid language plpgsql as $$
+declare v uuid;
+begin
+  select x.id into v from public.visits x where x.user_id = p_user and x.center_id = p_center
+   order by x.accepted_at desc, x.token_no desc limit 1;
+  return v;
+end $$;
+
+create function pg_temp.ck_balance(p_membership uuid) returns int language plpgsql as $$
+begin
+  return (select coalesce(sum(e.quantity), 0) from public.credit_ledger e where e.membership_id = p_membership)::int;
+end $$;
+
+create function pg_temp.ck_expect_ok(p_visit uuid) returns jsonb language plpgsql as $$
+declare r jsonb;
+begin
+  select jsonb_build_object(
+           'ok', true, 'visitId', v.id, 'centerId', v.center_id, 'centerName', c.name, 'tokenNo', v.token_no,
+           'serviceDay', v.service_day, 'balance', pg_temp.ck_balance(v.membership_id),
+           'tea', jsonb_build_object('orderId', t.id, 'state', t.state::text, 'flavorId', t.item_id,
+                                     'label', t.item_label, 'temperatureLabel', t.temperature_label,
+                                     'surprise', t.surprise),
+           'shake', jsonb_build_object('orderId', s.id, 'state', s.state::text, 'shakeId', s.item_id,
+                                       'label', s.item_label))
+    into r
+    from public.visits v
+    join public.centers c on c.id = v.center_id
+    left join public.orders t on t.visit_id = v.id and t.kind = 'tea'
+    left join public.orders s on s.visit_id = v.id and s.kind = 'shake'
+   where v.id = p_visit;
+  return r;
+end $$;
+
+create function pg_temp.ck_fixture_wallets() returns text language plpgsql as $$
+begin
+  return coalesce((
+    select string_agg(format('%s:%s:%s', c.slug,
+                             (select coalesce(sum(e.quantity), 0) from public.credit_ledger e where e.membership_id = m.id),
+                             (select count(*) from public.visits v where v.membership_id = m.id)),
+                      ',' order by c.slug, m.phone_e164)
+      from public.center_memberships m
+      join public.centers c on c.id = m.center_id
+     where m.phone_e164 in ('+919000000001', '+919000000002')), '');
+end $$;
