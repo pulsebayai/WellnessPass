@@ -194,6 +194,8 @@ Level = suite · where (PR = CI ephemeral; N = hosted-dev nightly too; L = ephem
 | UX-AC-27 no test entry outside e2e | sh · PR | `scripts/tests/eas-scan-hook.test.sh` | B3a | |
 
 ## Deviations from plan
+- **D-7 (A10, verifier/architect-accepted):** forced-ordering races D1–D4 (and D5) run 5 iterations, not spec §3's 20 — the held T1 fixes the interleaving, so more iterations repeat it (architecture/spec risk 14).
+- **D-8 (A17 reviewer #5, hygiene):** test paths changed but not named in the tester row of "Files that change": `supabase/tests/test-utils/checkin_prelude_04.psql` (new, A7), `scripts/tests/__fixtures__/psql-stub/psql` (A11), `scripts/tests/__fixtures__/curl-stub/curl` (A15). All tester-owned, none weakens a test.
 - **D-6 (A15, 6 Dec, orchestrator):** the nightly timing script `scripts/tests/volume-timing.test.sh` is a test path, so its T7/T8/reconciliation `--full` part is written by a *separate* tester session (author ≠ checker: the stub cases in `seed-volume-guard.test.ts` are by another tester session; the verifier checks one against the other), not by the builder — as in 03.
 - **D-4 (W1b, 6 Dec, orchestrator; verifier-accepted):** `member-detail-debit.spec.ts` runs the console side as PA …0004 at a throwaway `e2e-tmp-*` center with its own menu (H-3), not CA …0003 at E2E Center, so the hosted E2E Center roster stops growing (D-38; owner 6 Dec 12:52: no roster deletion, 03 tests move to throwaway centers after 04-A).
 - **D-5 (A17 follow-up, 6 Dec):** raise root `package.json` `engines.node` to `>=22.15` (`center-qr.ts` uses `module.registerHooks`; architecture.md A16); builder, inside A17 (root package.json is already in Files that change for A13).
@@ -632,3 +634,11 @@ Pre-declared at the plan gate (architect-accepted 6 Dec; the spec's "Existing co
 - Assumptions: [Likely] cold-start flake #44, not this change (A changes no Android flow; the diff is one engines line; native fingerprint unchanged). [Uncertain] `Member wallet, two centers` failed in both attempts right after `Session restore and sign out`, so the flake may be order-dependent rather than random.
 - Deviations: none.
 - Next: orchestrator/owner decide on the Android evidence (per-flow, as for 03-B) or #44 fix; verifier A17(b).
+
+#### orchestrator · A17 owner decisions + reviewer · 2026-12-06
+- Reviewer (A17(d)): no Important findings beyond the then-unpushed head (since pushed: 3714f1d, 8b1f02f, 3e2183f). Nits: #2 center race (below), #3/#4 spec/architecture wording (fixed by the architect in 6a3a76a), #5/#6 → D-8/D-7 above, #7 merge commits use `chore:` (no rewrite).
+- A17(b): full ci run **47665953577** on 3e2183f green (db 28 files / 3141, 04_down 1..36, junit-db-migrations-04.xml; unit mobile-native-unchanged ok on 02 fixtures). android-e2e **47665953582**, 3 attempts: att.1 10/11 (Member wallet, two centers ✗), att.2 9/11 (Member wallet, two centers ✗, Staff with two centers ✗), att.3 10/11 (Session restore and sign out ✗) — every flow passed in ≥ 1 attempt; all failures at app launch (`phone-input` not visible ≤ 60 s), the #44 cold-start flake; A changes no app code (fingerprint unchanged).
+- **Owner decisions (Sid, 6 Dec 22:43 IST):** (1) fix reviewer #2 now (center FOR SHARE in `member_check_in`); (2) Android: accept per-flow evidence for 04-A; fix #44 before R1 (already on the roadmap's R1 must-fix list).
+- Architect: 6a3a76a — spec M2 step (5) + lock order idem key → membership FOR UPDATE → center FOR SHARE → token advisory lock; deadlock analysis (risk 15); test D5 named; AC-6 / Test strategy row 6 `invalid_request` for non-boolean surprise; architecture.md lock order + engines `>=22.15`.
+- Next: tester D5 (red) → builder (`for share` at l.~131 + header comment) → verifier → A17(c)(e).
+
