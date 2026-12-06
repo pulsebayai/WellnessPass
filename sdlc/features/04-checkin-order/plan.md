@@ -411,3 +411,12 @@ Pre-declared at the plan gate (architect-accepted 6 Dec; the spec's "Existing co
 - Assumptions: [Certain] no D-51. [Certain] cap covered only by 0027 case (17). [Likely] the 0027 cap center is Asia/Kolkata.
 - Next: tester red run on 531905f (expected 42883) after A5/A6 green → builder A7.
 
+
+#### builder · step A6 · 2026-12-06
+- Read: CLAUDE.md (D-44); architecture.md (definer/grant rules, D-22, D-24, A-37, Test paths); plan.md A6, Migrations note (I-5 amended: A6 creates `…02.down`), M2 row, N-1, tester A6 handoff (red 47601802259 `db`); spec.md M2 functions, Down scripts, M1 `menu_items`; tests 0023, 0027, 0028, 0029.
+- Produced: **1809ecf** (`build:`) `supabase/migrations/20261206000002_checkin_functions.sql` part 1 only: `private.service_day(p_timezone text, p_at timestamptz) returns date` (`language sql stable security definer set search_path = ''`, body `(p_at at time zone p_timezone)::date`); `public.ops_upsert_menu_item(p_center_id, p_kind, p_code, p_label, p_sort_order, p_is_active) returns uuid` (plpgsql, definer, `search_path=''`, `insert … on conflict (center_id, kind, code) do update set label, sort_order, is_active … returning id`; checks left to the `menu_items` constraints; no audit/ledger/visit row); both: EXECUTE revoked from public/anon/authenticated, granted to service_role. `supabase/migrations/down/20261206000002_checkin_functions.down.sql` A6 part: drop `ops_upsert_menu_item`, then `private.service_day`. No `member_check_in` (A7), no sequence.
+- Local: precheck `OK applied 15 migrations` + `--down` OK; scratch PG16 + pgTAP (in `extensions`): full suite 27 files / 2972 tests PASS, also after M2 down + re-apply; scratch DB dropped. `pnpm lint`, `typecheck`, `test`, `build` exit 0.
+- State: **green full CI run 47602296539** (1809ecf): what changed, lint, typecheck, unit, build, db, functions, web e2e, evidence summary all success. db: pgTAP Files=27, Tests=2972 PASS (0023, 0027, 0028, 0029 green); `02_app_role` 1..29 ok (M2 down + re-up); `03_down` 1..22 ok. Not ticked (verifier).
+- Deviations from plan: none.
+- Assumptions: [Certain] `sort_order` integer → smallint assignment cast; out-of-range raises 22003 (no test asks otherwise). [Certain] A7 prepends `drop function public.member_check_in(…)` to `…02.down` (spec statement order).
+- Next: verifier A6 (red 47601802259 `db`, green 47602296539) → tick → tester A7 red run → builder A7.
