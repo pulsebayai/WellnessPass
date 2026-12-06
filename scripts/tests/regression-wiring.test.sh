@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Static checks of workflow wiring in .github/workflows/regression.yml (03 A17: nightly timing, cases 1-8) and
-# .github/workflows/ci.yml (04 A8: the 04 downs migration test in the db job, cases 9-10).
+# .github/workflows/ci.yml (04 A8: the 04 downs migration test in the db job, cases 9-10); case 11 (04 A9) is
+# regression.yml again (member-checkin in the hosted Deno list).
 # Plain grep/awk (no YAML library in the repo). A "step" is the block from a `      - ` line (6-space step item) to the
 # next one, or to the first less-indented non-blank line. A "job" (ci.yml) is the block from a `  <name>:` line
 # (2-space job key) to the next one. regression.yml (03 A17; AC-30, D-43, P-9 as ruled) asserts:
@@ -24,6 +25,9 @@
 #      swallowing; exactly one step runs 04_down.test.sh in the whole workflow.
 #  10. the db job's TAP to JUnit step (`if: always()`) converts test-results/db-migrations-04.tap to
 #      junit-db-migrations-04.xml.
+# regression.yml (04 A9; spec Test strategy §7) asserts:
+#  11. the hosted Deno functions step (the one running console-admin.test.ts) also runs
+#      supabase/tests/functions/member-checkin.test.ts, is not skipped on dev, gets the service key, swallows nothing.
 # Never reads or prints a secret value (the workflow holds only `${{ secrets.* }}` expressions).
 set -uo pipefail
 export LC_ALL=C
@@ -168,6 +172,16 @@ else
   check 'ci.yml the TAP to JUnit step with the 04 line runs if: always()' \
     bash -c '[ -n "$2" ] && grep -Eq "$1" <<<"$2" && grep -Eq "^ +(- )?if: always\(\)" <<<"$2"' _ "$JUNIT04_RE" "$junit_step"
 fi
+
+# regression.yml (04 A9) ----------------------------------------------------------------------------------------
+echo "# 11. 04 A9: member-checkin.test.ts joins the hosted Deno list (spec Test strategy §7; AC-12 sign-out case on hosted)"
+deno_step="$(steps_matching 'deno[[:space:]]+test.*supabase/tests/functions/console-admin\.test\.ts')"
+check 'the hosted Deno functions step (the one running console-admin.test.ts) lists supabase/tests/functions/member-checkin.test.ts' \
+  bash -c '[ -n "$1" ] && grep -Eq "deno[[:space:]]+test[^#]*[[:space:]]supabase/tests/functions/member-checkin\.test\.ts([[:space:]]|$)" <<<"$1"' _ "$deno_step"
+check 'that step is not skipped on dev and gets the service key' \
+  bash -c '[ -n "$1" ] && ! grep -Eq "^ +if:.*TARGET *(!= *.dev.|== *.(staging|prod).)" <<<"$1" && grep -Eq "^[[:space:]]+SUPABASE_SERVICE_ROLE_KEY:" <<<"$1"' _ "$deno_step"
+check 'that step has no || true, || :, || exit 0, set +e or continue-on-error: true' \
+  bash -c '[ -n "$2" ] && ! grep -Eq "$1" <<<"$2"' _ "$LOOSE_RE" "$deno_step"
 
 if [ "$fail" = 0 ]; then echo "regression-wiring: all cases pass"; else echo "regression-wiring: FAILURES"; fi
 exit "$fail"
