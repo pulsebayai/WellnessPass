@@ -195,3 +195,73 @@ revoke all on public.visits from anon, authenticated, service_role;
 grant select on public.visits to authenticated, service_role;
 revoke all on public.orders from anon, authenticated, service_role;
 grant select on public.orders to authenticated, service_role;
+
+-- Part 2 (step A4): the first debit path (D-45). Spec: Data model → M1 ledger changes, M1 triggers.
+-- credit_ledger (03 table, no row updated): visit_id, FK to the visit of the same membership, one debit per visit,
+-- shape (Option B: the four 03 types require visit_id null; the debit rule lives in credit_ledger_reserved_types,
+-- so 0017 l.160 / 0019 l.1181 stay valid unedited). Existing rows all have visit_id null and satisfy the new check.
+alter table public.credit_ledger add column visit_id uuid;
+alter table public.credit_ledger add constraint credit_ledger_visit_fk
+  foreign key (visit_id, membership_id) references public.visits (id, membership_id) on delete restrict;
+create unique index credit_ledger_one_debit_per_visit on public.credit_ledger (visit_id) where entry_type = 'debit';
+alter table public.credit_ledger drop constraint credit_ledger_shape, add constraint credit_ledger_shape check (case entry_type
+  when 'grant' then quantity between 1 and 100 and subscription_id is not null and voids_entry_id is null and order_ref is not null and visit_id is null
+  when 'grant_void' then quantity between -100 and -1 and subscription_id is not null and voids_entry_id is not null and order_ref is null and visit_id is null
+  when 'opening_balance' then quantity between 1 and 200 and subscription_id is null and voids_entry_id is null and order_ref is null and visit_id is null
+  when 'opening_balance_void' then quantity between -200 and -1 and subscription_id is null and voids_entry_id is not null and order_ref is null and visit_id is null
+  when 'debit' then quantity < 0          -- unchanged: the debit rule lives in the trigger (Option B below)
+  when 'refund' then quantity > 0 end);   -- 05 defines refund
+
+-- create or replace: the trigger credit_ledger_reserved_types is unchanged and still fires after
+-- credit_ledger_before_insert by name (N1), so the 03 lock / void / non-negative rules run first.
+-- refund stays reserved (05). A debit is allowed only for quantity −1 naming an active visit of the same
+-- membership inserted in this transaction (accepted_at = now(), the transaction start), with the membership active
+-- and its center active; anything else keeps the 03 error text (0017 l.160).
+create or replace function private.credit_ledger_reserved_types() returns trigger
+language plpgsql security invoker set search_path = '' as $$
+begin
+  if new.entry_type = 'refund' then
+    raise exception 'credit_ledger: entry type reserved' using errcode = '22023';
+  end if;
+  if new.entry_type = 'debit' then
+    if new.visit_id is null
+       or new.quantity <> -1
+       or not exists (
+         select 1
+           from public.visits v
+           join public.center_memberships m on m.id = v.membership_id
+           join public.centers c on c.id = v.center_id
+          where v.id = new.visit_id
+            and v.membership_id = new.membership_id
+            and v.status = 'active'
+            and v.accepted_at = pg_catalog.now()
+            and m.status = 'active'
+            and c.is_active) then
+      raise exception 'credit_ledger: entry type reserved' using errcode = '22023';
+    end if;
+  end if;
+  return new;
+end;
+$$;
+revoke execute on function private.credit_ledger_reserved_types() from public, anon, authenticated;
+
+-- AC-6 / AC-2 backstop, checked at commit: every visit carries exactly one tea order, one shake order and one
+-- −1 debit of its own membership (07 guest visits will amend).
+create function private.visits_check_complete() returns trigger
+language plpgsql security invoker set search_path = '' as $$
+begin
+  if (select count(*) from public.orders o where o.visit_id = new.id and o.kind = 'tea') <> 1
+     or (select count(*) from public.orders o where o.visit_id = new.id and o.kind = 'shake') <> 1
+     or (select count(*) from public.credit_ledger e
+          where e.visit_id = new.id and e.entry_type = 'debit' and e.quantity = -1
+            and e.membership_id = new.membership_id) <> 1 then
+    raise exception 'visits: a visit needs one tea, one shake and one debit' using errcode = '23514';
+  end if;
+  return null;
+end;
+$$;
+revoke execute on function private.visits_check_complete() from public, anon, authenticated;
+
+create constraint trigger visits_complete after insert on public.visits
+  deferrable initially deferred
+  for each row execute function private.visits_check_complete();
