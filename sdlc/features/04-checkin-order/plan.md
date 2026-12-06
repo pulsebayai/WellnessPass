@@ -372,3 +372,10 @@ Pre-declared at the plan gate (architect-accepted 6 Dec; the spec's "Existing co
 - Assumptions: [Certain] both failures are test-side (have/want above; the spec requires the two appended columns and the test query's ORDER BY binds to the output alias in every Postgres). [Certain] down order follows the spec "Down scripts" text (views after the reserved-types restore, before the ledger restores), as the I-5 note requires ("in the spec's statement order"); its "A5 prepends" wording is read as "before the A4 ledger restores". [Likely] once both tests are fixed, db (incl. `02_app_role`, `03_down`) and functions go green with fd973ad unchanged.
 - Deviations from plan: none.
 - Next: tester fixes 0029 #13 (ORDER BY) and, with owner approval (#35), `console-admin-members.test.ts` l.731 → full green run on the test commit (no code change expected) → verifier A5 (red 47599037941 `db`). A5 not ticked.
+
+#### tester · step A5 (fix) · 2026-12-06
+- Read: builder A5 handoff (Blocked - needs tester, run 47600264950); 0029 l.122; console-admin-members.test.ts l.731.
+- Produced: **b368090** (`test:`, test paths only, 2 lines) — `0029_menu_reads_04` #13: `order by public.menu_items.kind, sort_order` (enum column, not the `kind::text` output alias; assertion unchanged). `console-admin-members.test.ts` AC-21: **owner-approved change #35 (owner, 6 Dec 2026, 08:30 IST, same strength)** — `allowed` ledger_history keys + `visit_id`, `visit_token_no`; exact-key equality and the "no reason, actor or request id" check kept. Local scratch PG16 + pgTAP: 0029 45/45 ok.
+- State: **A5 green run 47601127588** (b368090, code = fd973ad): what changed, lint, typecheck, unit, build, db (pgTAP + `02_app_role` + `03 downs`), functions, web e2e, evidence summary all ✓.
+- Assumptions: [Certain] neither change weakens a test (same rows, same order expectation; same exact key set plus the two spec M1/AC-15 columns).
+- Next: verifier A5 (red 47599037941 `db`; green 47601127588).
