@@ -119,7 +119,7 @@ select ok((select count(*) = 2 from public.menu_items where not is_active and id
   'menu_items guard: the inactive seed items mi4:A:off and mi4:B:off exist (as owner)');
 select pg_temp."as"('M');
 select results_eq(
-  format($q$ select kind::text, code, label from public.menu_items where center_id = %L and is_active order by kind, sort_order $q$,
+  format($q$ select kind::text, code, label from public.menu_items where center_id = %L and is_active order by public.menu_items.kind, sort_order $q$,
          pg_temp.fx('A')),
   $$ values ('tea_flavor'::text, 'e2e-iso4-ginger'::text, 'E2E Iso4 Ginger'::text),
             ('tea_flavor', 'e2e-iso4-lemon', 'E2E Iso4 Lemon'),
