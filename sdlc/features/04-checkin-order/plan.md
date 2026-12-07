@@ -866,3 +866,10 @@ Pre-declared at the plan gate (architect-accepted 6 Dec; the spec's "Existing co
 - Deviations from plan: none.
 - Assumptions: [Likely] the camera-error "!" is `importantForAccessibility="no"` without `accessibilityElementsHidden` (the B4b test finds it by text; RNTL treats `accessibilityElementsHidden` as hidden); TalkBack still skips it. [Likely] returning to `active` also clears a camera-error card and retries (spec "on return it restarts"). [Likely] `inactive` counts as leaving the foreground (camera released), as only `active` keeps it.
 - Next: tester adds the `useOnline` mocks to the two files (test-only commit) → full green run (no code change expected) → verifier B4b (red 47780652295 `unit`). B4b not ticked.
+
+#### tester · step B4b (unblock) · 2026-12-07
+- Read: builder B4b handoff (Blocked - needs tester, ci 47785450582 `unit`); `ScannerScreen.test.tsx`/`routing.test.tsx` `useOnline` mock pattern; grep of mobile tests rendering `ScannerScreen` / `app/scan` (4 files: `ScannerScreen`, `routing` already mocked; `CameraPermissionScreen`, `e2e-scan` not).
+- Produced: **9c1daa5** (`test:`) — setup only, +2 lines each, no assertion changed: `jest.mock('../../lib/useOnline', () => ({ useOnline: jest.fn(() => true) }))` in `apps/mobile/src/components/checkin/CameraPermissionScreen.test.tsx`; `jest.mock('./lib/useOnline', …)` in `apps/mobile/src/e2e-scan.test.tsx`.
+- State: **GREEN.** Local mobile jest 18/18 suites, 158/158 tests. CI ci **47786597535** (9c1daa5): what changed, lint, typecheck, unit, build, db, functions, web e2e, evidence summary all success; android-e2e 47786597494 skipped (no label).
+- Assumptions: [Certain] no other mobile test renders `ScannerScreen` or `app/scan` without a `useOnline` mock.
+- Next: verifier B4b (red 47780652295 `unit`, green 47786597535; build 01a0d51 + this setup commit).
