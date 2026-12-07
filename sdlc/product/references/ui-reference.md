@@ -16,6 +16,8 @@ System font. Sizes: 12 caption · 14 body-small · 16 body · 20 title · 28 scr
 Touch targets ≥ 48 dp (staff ≥ 56 dp for queue actions in 05). Primary button full width, height 52.
 ## State patterns
 - **Loading/submitting:** button label changes ("Signing in…") + spinner; inputs disabled; no second submit.
+- **Disabled (from 04, 7 Dec):** `line` fill with ink text (9.87:1), no opacity fade, never muted on line (4.35:1); `accessibilityState.disabled` / `aria-disabled`; the reason is visible directly under the control in muted on cream or paper.
+- **Spinner with text:** one accessible element labelled with the text; the spinner itself is hidden from assistive tech, so it is read once.
 - **Error:** text in danger under the field, announced (`accessibilityLiveRegion="polite"` / `role="alert"`); never colour alone (prefix icon "!").
 - **Offline:** lime banner at top "No connection" with icon; actions that need the server disabled.
 - **Empty:** dashed-border card, one sentence of what happens next.
