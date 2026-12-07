@@ -1,0 +1,49 @@
+--------- beginning of main
+2026-12-08 10:00:05.100  1234  1260 I ActivityManager: OUT_OF_WINDOW_BEFORE_MARKER
+2026-12-08 10:00:40.200  1234  1260 I ActivityManager: Start proc 4321:com.pulsebay.wellnesspass/u0a190 for next-top-activity {com.pulsebay.wellnesspass/com.pulsebay.wellnesspass.MainActivity}
+2026-12-08 10:00:41.300   999   999 D chatty  : IRRELEVANT_TAG_MARKER uid=1000 system_server expire 3 lines
+2026-12-08 10:00:42.400  4321  4350 I ReactNativeJS: IN_WINDOW_APP_PID_MARKER phone=9000060001 code=246813 port=54321
+2026-12-08 10:00:50.500  1234  1260 W ActivityManager: IN_WINDOW_TAG_MARKER Slow operation
+2026-12-08 10:01:00.000  5555  5555 E AndroidRuntime: FATAL EXCEPTION: main
+2026-12-08 10:01:00.000  5555  5555 E AndroidRuntime: Process: com.example.otherapp, PID: 5555
+2026-12-08 10:01:00.000  5555  5555 E AndroidRuntime: java.lang.IllegalStateException: OTHER_PACKAGE_CRASH_MARKER
+2026-12-08 10:01:00.000  5555  5555 E AndroidRuntime: 	at com.example.otherapp.Main.run(Main.java:10)
+2026-12-08 10:01:01.000  1234  1260 I ActivityManager: Process com.example.otherapp (pid 5555) has died: fg  TOP
+2026-12-08 10:01:02.000  1234  1260 I ActivityManager: filler 01
+2026-12-08 10:01:02.000  1234  1260 I ActivityManager: filler 02
+2026-12-08 10:01:02.000  1234  1260 I ActivityManager: filler 03
+2026-12-08 10:01:02.000  1234  1260 I ActivityManager: filler 04
+2026-12-08 10:01:02.000  1234  1260 I ActivityManager: filler 05
+2026-12-08 10:01:02.000  1234  1260 I ActivityManager: filler 06
+2026-12-08 10:01:02.000  1234  1260 I ActivityManager: filler 07
+2026-12-08 10:01:02.000  1234  1260 I ActivityManager: filler 08
+2026-12-08 10:01:02.000  1234  1260 I ActivityManager: filler 09
+2026-12-08 10:01:02.000  1234  1260 I ActivityManager: filler 10
+2026-12-08 10:01:02.000  1234  1260 I ActivityManager: filler 11
+2026-12-08 10:01:02.000  1234  1260 I ActivityManager: filler 12
+2026-12-08 10:01:02.000  1234  1260 I ActivityManager: filler 13
+2026-12-08 10:01:02.000  1234  1260 I ActivityManager: filler 14
+2026-12-08 10:01:02.000  1234  1260 I ActivityManager: filler 15
+2026-12-08 10:01:02.000  1234  1260 I ActivityManager: filler 16
+2026-12-08 10:01:02.000  1234  1260 I ActivityManager: filler 17
+2026-12-08 10:01:02.000  1234  1260 I ActivityManager: filler 18
+2026-12-08 10:01:02.000  1234  1260 I ActivityManager: filler 19
+2026-12-08 10:01:02.000  1234  1260 I ActivityManager: filler 20
+2026-12-08 10:01:02.000  1234  1260 I ActivityManager: filler 21
+2026-12-08 10:01:02.000  1234  1260 I ActivityManager: filler 22
+2026-12-08 10:01:02.000  1234  1260 I ActivityManager: filler 23
+2026-12-08 10:01:02.000  1234  1260 I ActivityManager: filler 24
+2026-12-08 10:01:02.000  1234  1260 I ActivityManager: filler 25
+2026-12-08 10:01:02.000  1234  1260 I ActivityManager: filler 26
+2026-12-08 10:01:02.000  1234  1260 I ActivityManager: filler 27
+2026-12-08 10:01:02.000  1234  1260 I ActivityManager: filler 28
+2026-12-08 10:01:02.000  1234  1260 I ActivityManager: filler 29
+2026-12-08 10:01:02.000  1234  1260 I ActivityManager: filler 30
+2026-12-08 10:01:02.000  1234  1260 I ActivityManager: filler 31
+2026-12-08 10:01:02.000  1234  1260 I ActivityManager: filler 32
+2026-12-08 10:01:30.000  4321  4321 E AndroidRuntime: FATAL EXCEPTION: main
+2026-12-08 10:01:30.000  4321  4321 E AndroidRuntime: Process: com.pulsebay.wellnesspass, PID: 4321
+2026-12-08 10:01:30.000  4321  4321 E AndroidRuntime: java.lang.RuntimeException: APP_CRASH_MARKER
+2026-12-08 10:01:30.000  4321  4321 E AndroidRuntime: 	at com.pulsebay.wellnesspass.MainApplication.onCreate(MainApplication.kt:42)
+2026-12-08 10:01:31.000  1234  1260 I ActivityManager: Process com.pulsebay.wellnesspass (pid 4321) has died: fg  TOP
+2026-12-08 10:02:30.000  1234  1260 I ActivityManager: OUT_OF_WINDOW_AFTER_MARKER
