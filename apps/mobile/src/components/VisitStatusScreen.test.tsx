@@ -1077,3 +1077,63 @@ describe('VisitStatusScreen — accessibility + §8 states (B9)', () => {
     b9NoFixedBar();
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// 04 B9b — §7d notice label (designer follow-up F2, 6151c7a; spec UX §0 9.4, §7d, §12 `status.alreadyCheckedIn`;
+// UX-AC-13, UX-AC-24; P-9). Additions only (owner, 7 Dec): no case, helper or mock line above is changed.
+// Contract (tester, B9b): the §7d notice is ONE accessible element (like the placed notice) labelled with the visible
+// text whose trailing token is spoken digit by digit ("…, token 0 1 2."); the visible Text is unchanged; focus once on
+// the first frame; no live region; never announced; the "i" glyph hidden. A notice without a trailing token keeps its
+// text as the label.
+// ---------------------------------------------------------------------------------------------
+const B9B_NOTICE_LABEL = "You're already checked in at E2E Center, token 0 1 2.";
+
+describe('VisitStatusScreen — §7d notice label (B9b, F2)', () => {
+  let a11y: ReturnType<typeof b9SpyA11y>;
+  beforeEach(() => {
+    a11y = b9SpyA11y();
+    jest.spyOn(ReactNative.Vibration, 'vibrate').mockImplementation(() => undefined);
+  });
+  const entryLabelled = (label: string) => b9Walk().filter((e) => e.node.props.accessibilityLabel === label);
+
+  it('F2: §7d notice is one accessible element labelled "You\'re already checked in at E2E Center, token 0 1 2.", visible text "…, token 012." unchanged, focused once, no live region, not announced, "i" hidden', async () => {
+    await renderStatus({ notice: NOTICE });
+    await advance(600);
+    // One element carries the spoken label; it holds the unchanged visible text.
+    const notice = screen.getByLabelText(B9B_NOTICE_LABEL);
+    expect(notice.props.accessible).toBe(true);
+    expect(within(notice).getByText(NOTICE)).toBeOnTheScreen();
+    expect(entryLabelled(B9B_NOTICE_LABEL)).toHaveLength(1);
+    expect(b9Exposures(B9B_NOTICE_LABEL)).toBe(1);
+    // The visible text is not a second stop.
+    expect(b9Exposures(NOTICE)).toBe(0);
+    // No live region on the element or above it.
+    expect(b9InLiveRegion(entryLabelled(B9B_NOTICE_LABEL)[0]!)).toBe(false);
+    // Focus once, on the labelled element (not on the Text with "token 012.").
+    expect(a11y.focused().filter((t) => t === B9B_NOTICE_LABEL)).toHaveLength(1);
+    expect(a11y.focused().filter((t) => t === NOTICE)).toHaveLength(0);
+    expect(a11y.focused().filter((t) => t === TOKEN_LABEL)).toHaveLength(0);
+    // Never announced.
+    expect(a11y.announced().filter((m) => /already checked in/.test(m))).toEqual([]);
+    b9GlyphsHidden();
+    expect(screen.getAllByText('i', { includeHiddenElements: true }).length).toBeGreaterThan(0);
+    // Refreshes do not move focus back to it.
+    await advance(2 * REFRESH_MS);
+    expect(a11y.focused().filter((t) => t === B9B_NOTICE_LABEL)).toHaveLength(1);
+    expect(screen.getByText(NOTICE)).toBeOnTheScreen();
+  });
+
+  it('F2: a notice without a trailing token → the element\'s label is the notice text unchanged', async () => {
+    const PLAIN = "You're already checked in at E2E Center.";
+    await renderStatus({ notice: PLAIN });
+    await advance(600);
+    const notice = screen.getByLabelText(PLAIN);
+    expect(notice.props.accessible).toBe(true);
+    expect(entryLabelled(PLAIN)).toHaveLength(1);
+    expect(within(notice).getByText(PLAIN)).toBeOnTheScreen();
+    expect(b9InLiveRegion(entryLabelled(PLAIN)[0]!)).toBe(false);
+    expect(a11y.focused().filter((t) => t === PLAIN)).toHaveLength(1);
+    expect(a11y.announced().filter((m) => /already checked in/.test(m))).toEqual([]);
+    b9GlyphsHidden();
+  });
+});

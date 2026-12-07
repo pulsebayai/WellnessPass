@@ -24,7 +24,11 @@ onFlowComplete:
 - extendedWaitUntil:
     visible: "10 shakes left at E2E Center"
     timeout: 20000
+# 04 B9b (owner, 7 Dec): the 04 Check in block sits above the hero, so this is below the fold on the CI emulator.
+- scrollUntilVisible: { element: "Carried over from your old card.*", direction: DOWN, timeout: 10000 }
 - assertVisible: "Carried over from your old card.*"
+# 04 B9b: back to the top, where the "No connection" banner appears.
+- scrollUntilVisible: { element: "Hello, E2E Member", direction: UP, timeout: 10000 }
 - setAirplaneMode: enabled
 - extendedWaitUntil:
     visible: "No connection"

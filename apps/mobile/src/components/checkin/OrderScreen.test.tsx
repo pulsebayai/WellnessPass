@@ -1571,3 +1571,224 @@ describe('OrderScreen — accessibility (B9)', () => {
     b9NoFixedBar();
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// 04 B9b — designer follow-up rulings F1–F4 (6151c7a; spec UX §0 9.4 "Errors after a Place order press are
+// focus-only", §0 9.6 "Locked choice tiles", §5 Validation / Menu states / States; ui-reference "Disabled" / "Error";
+// UX-AC-6, 19, 22, 24; P-9). Additions only (owner, 7 Dec): no case, helper or mock line above is changed.
+// Contract (tester, B9b):
+//   - F1a: the inline refusal line under the summary (`menu_item_unavailable`, …) is outside any live region, focused
+//     once, never announced.
+//   - F1b: every group error line ("Choose a tea flavor." / "…temperature." / "…shake.", server `shake_required`) is
+//     outside any live region; focus moves once to the first incomplete radiogroup; while a group has an error its
+//     radiogroup carries the error text as `accessibilityHint` (label unchanged); the hint goes when the error clears.
+//   - F3: locked tiles (submitting, §6 alert): unselected = `line` fill + `line` border, ink label and sub-text, no
+//     opacity, `accessibilityState.disabled`; selected = mint fill + green border + "✓" + ink label, disabled.
+//   - F4: a temperature cleared by the `menu_item_unavailable` re-read is not re-preselected; the next Place order shows
+//     "! Choose a tea temperature." whatever the number of options, focus to that group, nothing sent.
+// ---------------------------------------------------------------------------------------------
+describe('OrderScreen — follow-up rulings F1–F4 (B9b)', () => {
+  let a11y: ReturnType<typeof b9SpyA11y>;
+  beforeEach(() => {
+    a11y = b9SpyA11y();
+  });
+  const wait = async (ms: number) => {
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, ms));
+    });
+  };
+  /** The line's Text is not inside a polite/assertive live region (it may be absent → vacuous guard below). */
+  const lineLive = (text: string) => {
+    const entries = b9TextEntries(text);
+    expect(entries.length).toBeGreaterThan(0);
+    return entries.some(b9InLiveRegion);
+  };
+  const hintOf = (group: () => ReturnType<typeof teaGroup>) => group().props.accessibilityHint as unknown;
+
+  it('F1a: menu_item_unavailable → "! That choice isn\'t available now. Choose another." not in a live region, focused once, not announced', async () => {
+    await renderOrder();
+    await chooseAll();
+    await wait(300);
+    a11y.clear();
+    answerNext(refuse(409, { ok: false, code: 'menu_item_unavailable' }));
+    await press(PLACE);
+    expect(await screen.findByText(UNAVAILABLE)).toBeOnTheScreen();
+    await wait(400);
+    expect(lineLive(UNAVAILABLE)).toBe(false);
+    expect(a11y.focused().filter((t) => t.includes(UNAVAILABLE))).toHaveLength(1);
+    expect(a11y.announced().filter((m) => m.includes(UNAVAILABLE))).toEqual([]);
+    expect(a11y.announced()).toEqual([]);
+    b9GlyphsHidden();
+  });
+
+  it('F1b: all groups empty → every group error line outside any live region; focus once on the Tea flavor radiogroup, whose accessibilityHint is "Choose a tea flavor." and accessibilityLabel stays "Tea flavor"; picking a flavor removes the hint; nothing announced', async () => {
+    await renderOrder();
+    // No error yet → no hint.
+    expect(hintOf(teaGroup)).toBeUndefined();
+    await wait(300);
+    a11y.clear();
+    await press(PLACE);
+    expect(await screen.findByText(NEED_TEA)).toBeOnTheScreen();
+    await wait(400);
+    for (const line of [NEED_TEA, B8B_NEED_TEMP, NEED_SHAKE]) expect(lineLive(line)).toBe(false);
+    // Focus once on the Tea flavor radiogroup (label unchanged), which carries the error as its hint.
+    expect(a11y.focused().filter((t) => t === 'Tea flavor')).toHaveLength(1);
+    expect(a11y.focused().filter((t) => t === NEED_TEA)).toHaveLength(0);
+    expect(teaGroup().props.accessibilityLabel).toBe('Tea flavor');
+    expect(hintOf(teaGroup)).toBe(NEED_TEA);
+    expect(hintOf(tempGroup)).toBe(B8B_NEED_TEMP);
+    expect(hintOf(shakeGroup)).toBe(NEED_SHAKE);
+    expect(a11y.announced()).toEqual([]);
+    expect(mockInvoke).not.toHaveBeenCalled();
+
+    // Picking a flavor clears the tea error and its hint; the other groups keep theirs.
+    await pick(teaGroup, 'Ginger');
+    await waitFor(() => expect(screen.queryByText(NEED_TEA)).toBeNull());
+    expect(hintOf(teaGroup)).toBeUndefined();
+    expect(teaGroup().props.accessibilityLabel).toBe('Tea flavor');
+    expect(hintOf(tempGroup)).toBe(B8B_NEED_TEMP);
+    expect(a11y.announced()).toEqual([]);
+  });
+
+  it('F1b: only the temperature missing → Tea temperature radiogroup hint "Choose a tea temperature.", line not live', async () => {
+    await renderOrder();
+    await pick(teaGroup, 'Ginger');
+    await pick(shakeGroup, 'Vanilla');
+    await wait(300);
+    a11y.clear();
+    await press(PLACE);
+    expect(await screen.findByText(B8B_NEED_TEMP)).toBeOnTheScreen();
+    await wait(400);
+    expect(lineLive(B8B_NEED_TEMP)).toBe(false);
+    expect(tempGroup().props.accessibilityLabel).toBe('Tea temperature');
+    expect(hintOf(tempGroup)).toBe(B8B_NEED_TEMP);
+    expect(hintOf(teaGroup)).toBeUndefined();
+    expect(hintOf(shakeGroup)).toBeUndefined();
+    expect(a11y.focused().filter((t) => t === 'Tea temperature')).toHaveLength(1);
+    expect(a11y.announced()).toEqual([]);
+    expect(mockInvoke).not.toHaveBeenCalled();
+    // Picking Hot clears the hint.
+    await pick(tempGroup, 'Hot');
+    await waitFor(() => expect(screen.queryByText(B8B_NEED_TEMP)).toBeNull());
+    expect(hintOf(tempGroup)).toBeUndefined();
+  });
+
+  it('F1b: server shake_required → Shake radiogroup hint = the shake error copy, line not live, focus once on the Shake group', async () => {
+    const SHAKE_COPY = errorCopy('shake_required', { surface: 'checkin' });
+    await renderOrder();
+    await chooseAll();
+    await wait(300);
+    a11y.clear();
+    answerNext(refuse(400, { ok: false, code: 'shake_required' }));
+    await press(PLACE);
+    expect(await screen.findByText(SHAKE_COPY)).toBeOnTheScreen();
+    await wait(400);
+    expect(lineLive(SHAKE_COPY)).toBe(false);
+    expect(shakeGroup().props.accessibilityLabel).toBe('Shake');
+    expect(hintOf(shakeGroup)).toBe(SHAKE_COPY);
+    expect(hintOf(teaGroup)).toBeUndefined();
+    expect(hintOf(tempGroup)).toBeUndefined();
+    expect(a11y.focused().filter((t) => t === 'Shake')).toHaveLength(1);
+    expect(a11y.focused().filter((t) => t === SHAKE_COPY)).toHaveLength(0);
+    expect(a11y.announced()).toEqual([]);
+    expect(mockInvoke).toHaveBeenCalledTimes(1);
+  });
+
+  it('F3: while submitting and during the §6 alert, unselected tiles and segments: backgroundColor line, borderColor line, label and sub-text ink, no opacity (undefined or 1), accessibilityState.disabled; the selected tile keeps mint fill + green border + "✓" + ink label, accessibilityState.disabled', async () => {
+    await renderOrder();
+    await chooseAll('Ginger', 'Hot', 'Vanilla');
+    const SELECTED = { tea: 'Ginger', temp: 'Hot', shake: 'Vanilla' };
+    const expectLocked = () => {
+      const groups: Array<[() => ReturnType<typeof teaGroup>, string]> = [
+        [teaGroup, SELECTED.tea],
+        [tempGroup, SELECTED.temp],
+        [shakeGroup, SELECTED.shake],
+      ];
+      let unselected = 0;
+      for (const [group, chosen] of groups) {
+        for (const r of within(group()).getAllByRole('radio')) {
+          const look = b9Flat(r);
+          expect((r.props.accessibilityState as { disabled?: boolean } | undefined)?.disabled).toBe(true);
+          expect(look.opacity === undefined || look.opacity === 1).toBe(true);
+          const name = String(r.props.accessibilityLabel);
+          const visible = name === SURPRISE_LABEL ? 'Surprise me' : name;
+          const label = within(r).getByText(visible, { includeHiddenElements: true });
+          expect(b9Flat(label).color).toBe(b9Colors.ink);
+          expect(b9Flat(label).opacity === undefined || b9Flat(label).opacity === 1).toBe(true);
+          if (name === chosen) {
+            expect(r).toBeChecked();
+            expect(look.backgroundColor).toBe(b9Colors.mint);
+            expect(look.borderColor).toBe(b9Colors.green);
+            expect(within(r).getAllByText('✓', { includeHiddenElements: true })).toHaveLength(1);
+          } else {
+            unselected++;
+            expect(r).not.toBeChecked();
+            expect(look.backgroundColor).toBe(b9Colors.line);
+            expect(look.borderColor).toBe(b9Colors.line);
+            expect(within(r).queryAllByText('✓', { includeHiddenElements: true })).toHaveLength(0);
+            if (name === SURPRISE_LABEL) {
+              const sub = within(r).getByText(SURPRISE_SUB, { includeHiddenElements: true });
+              expect(b9Flat(sub).color).toBe(b9Colors.ink);
+              expect(b9Flat(sub).opacity === undefined || b9Flat(sub).opacity === 1).toBe(true);
+            }
+          }
+        }
+      }
+      // Mint, Surprise me, Warm, Mango.
+      expect(unselected).toBe(4);
+    };
+
+    // Submitting.
+    const answer = answerLater();
+    await press(PLACE);
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledTimes(1));
+    expect(screen.getByText(PLACING)).toBeOnTheScreen();
+    expectLocked();
+
+    // §6 no-answer alert: still locked, same look.
+    answer.resolve(noAnswer());
+    expect(await screen.findByText(NETWORK)).toBeOnTheScreen();
+    expectLocked();
+  });
+
+  it('F4: one-option temperature cleared by the menu_item_unavailable re-read (Hot → menu with Warm only) → not re-preselected; Place order → "! Choose a tea temperature." under Tea temperature, focus to that group, 0 requests', async () => {
+    // One temperature (Hot) → preselected when Order opens.
+    await renderOrder({ menu: [ITEM.ginger!, ITEM.mint!, ITEM.hot!, ITEM.vanilla!, ITEM.mango!] });
+    expect(within(tempGroup()).getByRole('radio', { name: 'Hot' })).toBeChecked();
+    await pick(teaGroup, 'Ginger');
+    await pick(shakeGroup, 'Vanilla');
+
+    // Hot was deactivated meanwhile; the re-read menu has Warm only.
+    mockFetchMenu.mockImplementation(async () => [ITEM.ginger!, ITEM.mint!, ITEM.warm!, ITEM.vanilla!, ITEM.mango!]);
+    answerNext(refuse(409, { ok: false, code: 'menu_item_unavailable' }));
+    await press(PLACE);
+    expect(await screen.findByText(UNAVAILABLE)).toBeOnTheScreen();
+    await waitFor(() => expect(within(tempGroup()).queryByRole('radio', { name: 'Hot' })).toBeNull());
+    // The single remaining option is not re-preselected; the other choices stay.
+    expect(within(tempGroup()).getByRole('radio', { name: 'Warm' })).not.toBeChecked();
+    expect(within(teaGroup()).getByRole('radio', { name: 'Ginger' })).toBeChecked();
+    expect(within(shakeGroup()).getByRole('radio', { name: 'Vanilla' })).toBeChecked();
+    // No group error until the next press.
+    expect(screen.queryByText(B8B_NEED_TEMP)).toBeNull();
+    expect(mockInvoke).toHaveBeenCalledTimes(1);
+
+    await wait(300);
+    a11y.clear();
+    await press(PLACE);
+    expect(await screen.findByText(B8B_NEED_TEMP)).toBeOnTheScreen();
+    const text = renderedText();
+    expect(text.indexOf(B8B_NEED_TEMP)).toBeGreaterThan(text.indexOf('Tea temperature'));
+    expect(text.indexOf(B8B_NEED_TEMP)).toBeLessThan(text.indexOf(SHAKE_HEADING));
+    expect(screen.queryByText(NEED_TEA)).toBeNull();
+    expect(screen.queryByText(NEED_SHAKE)).toBeNull();
+    await wait(400);
+    expect(a11y.focused().filter((t) => t === 'Tea temperature')).toHaveLength(1);
+    // Nothing more was sent: still only the refused request.
+    expect(mockInvoke).toHaveBeenCalledTimes(1);
+
+    // Picking Warm clears the error.
+    await pick(tempGroup, 'Warm');
+    await waitFor(() => expect(screen.queryByText(B8B_NEED_TEMP)).toBeNull());
+    expect(mockInvoke).toHaveBeenCalledTimes(1);
+  });
+});

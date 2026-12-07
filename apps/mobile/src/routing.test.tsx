@@ -1514,3 +1514,243 @@ describe('routing — 04 B8b failed visit read (W2 verifier Low 2)', () => {
     expect(b8Nav.replace).not.toHaveBeenCalled();
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// 04 B9b — wallet re-read on return from the check-in flow (UX-AC-8, AC-30; tester B10 handoff: `checkin.yaml` Back
+// from status showed the old wallet; P-9). Owner approval 7 Dec: additions only, every case above is unchanged.
+// Same fake, router double and setup as the B8 block above.
+// Contract (tester, B9b): `index.tsx` does exactly ONE account read (profiles, my_role_assignments, my_memberships,
+// my_visits; the wallet then re-reads its first ledger_history page) per blur → focus of the index route
+// (`useIsFocused()` false → true: the member comes back from /scan, /checkin/[slug] or /visit). No read on mount
+// beyond the start read, on a re-render while focused, or while blurred. The re-read never opens /visit and clears a
+// pending start/foreground open. Mode and the staff Member view are unchanged by it.
+// Focus is driven through the file's `useIsFocused` jest.fn.
+// ---------------------------------------------------------------------------------------------
+import { useIsFocused as b9bUseIsFocused } from 'expo-router';
+
+describe('routing — 04 B9b wallet re-read on return from the check-in flow', () => {
+  let currentStateDesc: PropertyDescriptor | undefined;
+  const focus = { current: true };
+  const ROW = 'View your order, token 0 1 2';
+  const OPENING = 'Carried over from your old card, 3 December 2026, 10 credits added';
+  const DEBIT = 'Shake, token 0 1 2, 7 December 2026, 1 credit removed';
+  const TABLES = ['profiles', 'my_role_assignments', 'my_memberships', 'my_visits', 'ledger_history'] as const;
+  const debitRow = (token: number): Row => ({
+    id: 'eeeeeeee-0000-4000-8000-000000000009',
+    membership_id: 'aaaaaaaa-0000-4000-8000-0000000000a1',
+    center_id: B5_CENTER_A,
+    entry_type: 'debit',
+    quantity: -1,
+    order_ref: null,
+    voids_entry_id: null,
+    voided_by_entry_id: null,
+    voided_at: null,
+    created_at: '2026-12-07T05:10:00.000Z',
+    visit_token_no: token,
+  });
+  const counts = () => Object.fromEntries(TABLES.map((t) => [t, callsTo(t)])) as Record<(typeof TABLES)[number], number>;
+  const settle = async () => {
+    await b8Settle();
+    await b8Settle();
+    await b8Settle();
+  };
+  const setFocused = async (view: { rerender: (el: React.ReactElement) => unknown }, value: boolean) => {
+    focus.current = value;
+    await act(async () => {
+      await view.rerender(<Index />);
+    });
+    await settle();
+  };
+  /** The check-in happened while the wallet was blurred: balance −1, the debit with token 012, the active visit. */
+  const checkedInMeanwhile = () => {
+    mockDb.tables.my_memberships = { rows: [membershipRow(9)] };
+    mockDb.tables.ledger_history = { rows: [debitRow(12), openingRow(10)] };
+    mockDb.tables.my_visits = { rows: [b8Visit(B5_CENTER_A, 'E2E Center', 12)] };
+  };
+  const expectOneMoreRead = async (before: ReturnType<typeof counts>) => {
+    await waitFor(() => {
+      for (const t of TABLES) expect(callsTo(t)).toBeGreaterThan(before[t]);
+    });
+    await settle();
+    for (const t of TABLES) expect([t, callsTo(t)]).toEqual([t, before[t] + 1]);
+  };
+
+  beforeEach(() => {
+    eqCalls = [];
+    authCallback = null;
+    appStateHandlers = [];
+    mockB8Params.current = {};
+    focus.current = true;
+    jest.mocked(b9bUseIsFocused).mockImplementation(() => focus.current);
+    mockDb.session = SESSION;
+    useOnline.mockReturnValue(true);
+    supabase.from.mockImplementation(richFrom);
+    auth.onAuthStateChange!.mockImplementation((cb: (event: string, session: unknown) => void) => {
+      authCallback = cb;
+      return { data: { subscription: { unsubscribe: jest.fn() } } };
+    });
+    auth.signOut!.mockImplementation(async () => {
+      mockDb.session = null;
+      authCallback?.('SIGNED_OUT', null);
+      return { error: null };
+    });
+    jest.spyOn(AppState, 'addEventListener').mockImplementation((type: string, handler: (s: AppStateStatus) => void) => {
+      if (type === 'change') appStateHandlers.push(handler);
+      return {
+        remove: () => {
+          appStateHandlers = appStateHandlers.filter((h) => h !== handler);
+        },
+      } as ReturnType<typeof AppState.addEventListener>;
+    });
+    currentStateDesc = Object.getOwnPropertyDescriptor(AppState, 'currentState');
+    Object.defineProperty(AppState, 'currentState', { value: 'active', configurable: true, writable: true });
+    jest.spyOn(secureStorage, 'setItem').mockResolvedValue(undefined);
+    jest.spyOn(secureStorage, 'getItem').mockResolvedValue(null);
+    mockDb.tables = {
+      profiles: { rows: [{ id: USER_ID, display_name: 'E2E Member' }] },
+      my_role_assignments: { rows: [] },
+      my_memberships: { rows: [membershipRow(10)] },
+      ledger_history: { rows: [openingRow(10)] },
+      my_visits: { rows: [] },
+    };
+  });
+
+  afterEach(() => {
+    if (currentStateDesc) Object.defineProperty(AppState, 'currentState', currentStateDesc);
+    jest.mocked(b9bUseIsFocused).mockImplementation(() => true);
+    supabase.from.mockImplementation(originalFrom);
+    auth.onAuthStateChange!.mockImplementation(originalOnAuth);
+    auth.signOut!.mockImplementation(originalSignOut);
+    useOnline.mockReturnValue(true);
+    jest.restoreAllMocks();
+  });
+
+  it('return to the wallet → exactly one more read of profiles, my_role_assignments, my_memberships, my_visits (and the first ledger_history page); "View your order, token 0 1 2" row shown, hero balance one lower than before the blur, history first line the new debit with token 012 (LedgerList copy as in `LedgerList.test.tsx`)', async () => {
+    const view = await render(<Index />);
+    expect(await screen.findByLabelText('10 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(await screen.findByLabelText(OPENING)).toBeOnTheScreen();
+    await settle();
+    expect(screen.queryByRole('button', { name: ROW })).toBeNull();
+
+    // The member opens the check-in flow (the wallet loses focus) and places an order.
+    await setFocused(view, false);
+    checkedInMeanwhile();
+    const before = counts();
+
+    // Back to the wallet.
+    await setFocused(view, true);
+    await expectOneMoreRead(before);
+    expect(await screen.findByLabelText('9 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(screen.queryByLabelText('10 shakes left at E2E Center')).toBeNull();
+    expect(screen.getByRole('button', { name: ROW })).toBeOnTheScreen();
+    expect(await screen.findByLabelText(DEBIT)).toBeOnTheScreen();
+    expect(screen.getByText('Token 012')).toBeOnTheScreen();
+    // History: the new debit is the first line, above the opening balance.
+    const lines = screen.getAllByLabelText(new RegExp(`^(${DEBIT}|${OPENING})$`));
+    expect(lines.map((l) => l.props.accessibilityLabel)).toEqual([DEBIT, OPENING]);
+    // The re-read never opens /visit.
+    expect(b8Opened()).toEqual([]);
+    expect(b8Nav.replace).not.toHaveBeenCalled();
+  });
+
+  it('return after an auto-opened /visit (foreground open) → one re-read, /visit pushed only once in total', async () => {
+    // Start: no active visit, so the start open is used without opening anything.
+    const view = await render(<Index />);
+    await screen.findByLabelText('10 shakes left at E2E Center');
+    await settle();
+    expect(b8Opened()).toEqual([]);
+    // The visit exists by the next foreground, which opens the status screen on top of the wallet.
+    checkedInMeanwhile();
+    await foreground();
+    await waitFor(() => expect(b8Opened()).toEqual([B5_CENTER_A]));
+    await settle();
+    // /visit is on top: the wallet is blurred.
+    await setFocused(view, false);
+    const before = counts();
+
+    // Back from /visit.
+    await setFocused(view, true);
+    await expectOneMoreRead(before);
+    await settle();
+    expect(b8Opened()).toEqual([B5_CENTER_A]);
+    expect(screen.getByLabelText('9 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: ROW })).toBeOnTheScreen();
+    expect(b8Nav.replace).not.toHaveBeenCalled();
+  });
+
+  it('foreground while /visit is on top with a failed my_visits read, then return → one re-read, no /visit push', async () => {
+    mockDb.tables.my_memberships = { rows: [membershipRow(9)] };
+    mockDb.tables.my_visits = { rows: [b8Visit(B5_CENTER_A, 'E2E Center', 12)] };
+    const view = await render(<Index />);
+    await screen.findByLabelText('9 shakes left at E2E Center');
+    // The start opens /visit once; it is now on top of the wallet.
+    await waitFor(() => expect(b8Opened()).toEqual([B5_CENTER_A]));
+    await setFocused(view, false);
+
+    // The app goes to the background and back while /visit is on top; that visit read fails.
+    mockDb.tables.my_visits = { error: { message: 'Network request failed' } };
+    const fgBefore = callsTo('my_visits');
+    await foreground();
+    await waitFor(() => expect(callsTo('my_visits')).toBeGreaterThan(fgBefore));
+    await settle();
+    expect(b8Opened()).toEqual([B5_CENTER_A]);
+
+    // The visit is readable again; the member goes Back to the wallet.
+    mockDb.tables.my_visits = { rows: [b8Visit(B5_CENTER_A, 'E2E Center', 12)] };
+    const before = counts();
+    await setFocused(view, true);
+    await expectOneMoreRead(before);
+    await settle();
+    // The return read never re-opens /visit (the member was just there).
+    expect(b8Opened()).toEqual([B5_CENTER_A]);
+    expect(screen.getByRole('button', { name: ROW })).toBeOnTheScreen();
+    expect(b8Nav.replace).not.toHaveBeenCalled();
+  });
+
+  it('staff in Member view: return → one re-read, still the Member view with the new row (no switch to Staff home)', async () => {
+    mockDb.tables.profiles = { rows: [{ id: USER_ID, display_name: 'E2E Staff' }] };
+    mockDb.tables.my_role_assignments = { rows: [B5_STAFF_AT_A] };
+    const view = await render(<Index />);
+    expect(await screen.findByText('Your centers')).toBeOnTheScreen();
+    await fireEvent.press(await screen.findByRole('button', { name: MEMBER_VIEW_CARD }));
+    expect(await screen.findByLabelText('10 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(screen.getByText('Member view')).toBeOnTheScreen();
+    await settle();
+
+    await setFocused(view, false);
+    checkedInMeanwhile();
+    const before = counts();
+    await setFocused(view, true);
+    await expectOneMoreRead(before);
+    expect(await screen.findByLabelText('9 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: ROW })).toBeOnTheScreen();
+    expect(screen.getByText('Member view')).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'Staff view' })).toBeOnTheScreen();
+    expect(screen.queryByText('Your centers')).toBeNull();
+    // Staff (and Member view) never auto-open /visit.
+    expect(b8Opened()).toEqual([]);
+  });
+
+  it('guard: no extra read on mount, on a re-render while focused, or on blur alone', async () => {
+    const view = await render(<Index />);
+    await screen.findByLabelText('10 shakes left at E2E Center');
+    await screen.findByLabelText(OPENING);
+    await settle();
+    // Mount: the start read only.
+    for (const t of ['profiles', 'my_role_assignments', 'my_memberships', 'my_visits'] as const) {
+      expect([t, callsTo(t)]).toEqual([t, 1]);
+    }
+    const mounted = counts();
+
+    // Re-render while focused: nothing read.
+    await setFocused(view, true);
+    await setFocused(view, true);
+    expect(counts()).toEqual(mounted);
+
+    // Blur alone (and a re-render while blurred): nothing read.
+    await setFocused(view, false);
+    await setFocused(view, false);
+    expect(counts()).toEqual(mounted);
+    expect(b8Opened()).toEqual([]);
+  });
+});
