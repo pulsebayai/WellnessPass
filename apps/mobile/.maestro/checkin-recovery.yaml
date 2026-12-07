@@ -92,12 +92,52 @@ onFlowComplete:
 - extendedWaitUntil:
     notVisible: "Connect to the internet to place your order."
     timeout: 30000
+# As a member would (B10 re-run, run 47868470493): look up, see the "No connection" banner gone, then come back down
+# to an enabled Place order before tapping it.
+- scrollUntilVisible: { element: "Choose your tea and shake", direction: UP, timeout: 10000 }
+- extendedWaitUntil:
+    notVisible: "No connection"
+    timeout: 15000
 - scrollUntilVisible: { element: "Place order", direction: DOWN, timeout: 10000 }
+- extendedWaitUntil:
+    visible: { text: "Place order", enabled: true }
+    timeout: 15000
 - runScript: { file: scripts/checkin.js, env: { ACTION: assert_no_active, PHONE: "${output.mPhone}" } }
+- takeScreenshot: checkin-recovery-before-place-order
 - tapOn: "Place order"
+# Wait for any state the tap can lead to (the client gives up after CHECKIN_TIMEOUT_MS = 15 s): placed, the §6
+# no-answer alert, the offline reason (app went offline again), or a choice error (choices lost). A timeout HERE
+# (failure message = this whole pattern) means nothing changed after a tap on an enabled Place order.
+- extendedWaitUntil:
+    visible: "(Order placed\\.( Your token is \\d \\d \\d\\.)?|We couldn't confirm your order\\. .*|Connect to the internet to place your order\\.|Choose a tea flavor\\.|Choose a tea temperature\\.|Choose a shake\\.)"
+    timeout: 30000
+- takeScreenshot: checkin-recovery-after-place-order
+# Diagnosis: each wrong state fails with its own message (these assertions fail by design when their branch runs).
+- runFlow:
+    when: { visible: "Choose a (tea flavor|tea temperature|shake)\\." }
+    commands:
+      # Choices lost after reconnect (summary was complete before the tap).
+      - assertNotVisible: "Choose a (tea flavor|tea temperature|shake)\\."
+- runFlow:
+    when:
+      visible: "Connect to the internet to place your order\\."
+      notVisible: "We couldn't confirm your order\\. .*"
+    commands:
+      # The app thinks it is offline again after the tap: nothing was sent.
+      - assertNotVisible: "Connect to the internet to place your order\\."
+# §6 no answer (the request left before the emulator's network carried traffic, or got no reply): the member taps
+# Try again, which resends the same idempotency key (D-48), so a request that did reach the server is not doubled.
+- runFlow:
+    when: { visible: "We couldn't confirm your order\\. .*" }
+    commands:
+      - extendedWaitUntil:
+          visible: { text: "Try again", enabled: true }
+          timeout: 15000
+      - takeScreenshot: checkin-recovery-no-answer
+      - tapOn: "Try again"
 - extendedWaitUntil:
     visible: "Order placed\\.( Your token is \\d \\d \\d\\.)?"
-    timeout: 20000
+    timeout: 30000
 # Exactly one visit, one −1 debit, one token.
 - runScript: { file: scripts/checkin.js, env: { ACTION: expect_visits, PHONE: "${output.mPhone}", CENTER: e2e-center, COUNT: "1" } }
 - assertVisible: "Your token is ${output.tokenSpoken} at E2E Center"
