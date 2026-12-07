@@ -1165,3 +1165,30 @@ Pre-declared at the plan gate (architect-accepted 6 Dec; the spec's "Existing co
 - State: B9b open; B10 not ticked (awaits B9b + re-run).
 - Assumptions: [Certain] all five source files were already in Files that change (Step columns extended). [Likely] no existing assertion conflicts with F1–F4 or the re-read (P-9); tester reports any as `Blocked - needs planner`. [Likely] the UX-AC-8 Maestro failure is fully explained by the missing re-read (tester B10 [Likely]); the re-run confirms. [Uncertain] whether the scroll-only edits suffice on the CI AVD for all assertions in the three 03 flows; the tester adds scrolls before any further below-the-fold assertion found on the run, never changing an assertion.
 - Next: tester B9b (jx appends + 03 flow scrolls in one `test:` commit, red in CI `unit`) → builder B9b (five source files) → full green run + `mobile-e2e` label run on the builder commit → verifier B9b, then verifier B10 → B11.
+
+#### tester · B9b follow-ups (F1–F4, wallet re-read, 03 flow scrolls) · 2026-12-07
+- Read: CLAUDE.md (D-44), architecture.md (Test paths), plan.md B9b / P-9 / tester B10 handoff, spec UX §0 9.3–9.6, §5, §7d, §12 and the follow-up rulings (6151c7a), ui-reference "Disabled"/"Error"; the five B9b source files read only.
+- Produced: 558712e (`test:`), test paths only, additions only (new `describe` blocks; no existing case, helper or mock line changed; no source touched).
+  - jx `components/checkin/OrderScreen.test.tsx` `describe('OrderScreen — follow-up rulings F1–F4 (B9b)')`: 6 cases (reuses the B9 module helpers).
+  - jx `components/VisitStatusScreen.test.tsx` `describe('VisitStatusScreen — §7d notice label (B9b, F2)')`: 2 cases.
+  - jx `routing.test.tsx` `describe('routing — 04 B9b wallet re-read on return from the check-in flow')`: 4 red + 1 guard; focus driven by the file's `useIsFocused` jest.fn (reset to `true` after each case); same fake/setup as B8.
+  - mo (c), owner 7 Dec: `scrollUntilVisible` (plus `#` comments) added before below-the-fold assertions in `member-wallet.yaml` (Active, History at E2E Center, both Carried-over patterns, History at E2E Center B ×2, three Plan-added patterns; UP to "Change center, current E2E Center" before its tap), `member-wallet-offline.yaml` (Carried over; UP to "Hello, E2E Member" before airplane mode so the banner is on screen), `member-wallet-states.yaml` (Ask line, Active, Paused at E2E Center, the pause explanation; UP to "7 shakes left at E2E Center"). `git diff` of the three files: 0 removed lines; no assertion changed.
+  - F5: `git grep "Loading the menu"` outside `sdlc/` → no match (exit 1): in no source or test file.
+- Red: CI `ci` run **47866660692**, job `unit` (146794785465) failed: mobile 12 failed / 266 passed; web and domain green. Same 12 locally. Failing names and reasons:
+  - OrderScreen 'F1a: menu_item_unavailable → … not in a live region, focused once, not announced' — refusal line inside a polite live region (`ErrorLine` default `live`).
+  - OrderScreen 'F1b: all groups empty → every group error line outside any live region; …' — group error lines polite (no radiogroup hint either).
+  - OrderScreen 'F1b: only the temperature missing → Tea temperature radiogroup hint …, line not live' — same.
+  - OrderScreen 'F1b: server shake_required → Shake radiogroup hint = the shake error copy, …' — same.
+  - OrderScreen 'F3: while submitting and during the §6 alert, unselected tiles and segments: …' — unselected locked tile has `opacity` 0.6 (first assertion hit; paper fill / muted sub-text also differ).
+  - OrderScreen 'F4: one-option temperature cleared by the menu_item_unavailable re-read …' — no "Choose a tea temperature." after Place order (error suppressed for a 1-option group, B8b f1); the cleared group is correctly not re-preselected.
+  - VisitStatusScreen 'F2: §7d notice is one accessible element labelled "… token 0 1 2." …' — no element carries that label.
+  - VisitStatusScreen 'F2: a notice without a trailing token → the element's label is the notice text unchanged' — the notice `View` is not a labelled accessible element.
+  - routing 'return to the wallet → exactly one more read of …' — 0 extra reads on blur → focus (profiles stays 1).
+  - routing 'return after an auto-opened /visit (foreground open) → one re-read, /visit pushed only once in total' — 0 extra reads.
+  - routing 'foreground while /visit is on top with a failed my_visits read, then return → one re-read, no /visit push' — 0 extra reads.
+  - routing 'staff in Member view: return → one re-read, still the Member view with the new row …' — 0 extra reads.
+  - Guard (green on arrival, as planned): routing 'guard: no extra read on mount, on a re-render while focused, or on blur alone'.
+- Existing tests: whole three files run locally before pushing; no existing case failed, no conflict (no `Blocked - needs planner`). Lint and typecheck green. android-e2e run 47866660742 started on this commit (label); not waited for (the 03 scroll lines are proven in the B10 re-run on the builder commit).
+- State: B9b tests red in CI `unit` for the intended reasons; box not ticked.
+- Assumptions: [Certain] every red is an assertion failure on behaviour, not a syntax/setup error (the guard and 266 others pass in the same files). [Likely] the routing cases are satisfiable by the P-9 effect (one `load()` per blur → focus; the wallet re-reads its first history page once per `refreshKey` bump, as in the 03 foreground case). [Likely] the 03 scroll additions cover every below-the-fold assertion; [Uncertain] the CI AVD may still hide another one (then add scroll-only lines, owner ruling unchanged). In `member-wallet-states.yaml` a `scrollUntilVisible` DOWN now precedes the existing "Paused at E2E Center" wait (it keeps retrying until the refresh lands; the wait is unchanged).
+- Next: builder B9b (five source files) → full green run + `mobile-e2e` run on the builder commit → verifier B9b (red run 47866660692) → verifier B10.
