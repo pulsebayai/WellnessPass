@@ -1,11 +1,19 @@
 // maint/centers-list-paging — the platform admin's centers list must not stop at PostgREST max_rows (1000).
 // Cause [Likely]: `loadCenters()` ran one unranged `centers` select, so on hosted dev (test centers accumulate, D-25:
 // never deleted) the newest centers were cut and dev regression `centers.spec.ts:197`/`:259` failed (runs 47737156518,
-// 47737679224). Fix contract for the builder: `apps/web/lib/centers-query.ts` exports
-//   `CENTERS_PAGE_SIZE` (= POSTGREST_MAX_ROWS, 1000) and `loadCenters(): Promise<CenterRow[] | null>`,
-// which orders in SQL (is_active desc, name, id), pages with `.range(from, from + 999)` until a short page, and returns
-// null (the "couldn't load" card) if any page fails, never a partial list. `CentersTable.tsx` uses that loader.
-// `supabaseServer` is mocked; no network. Fixture-style ids and names only.
+// 47737679224).
+// Contract v2 (verifier finding on dee47f0, owner 7 Dec "fix first, then merge"): offset paging over
+// `is_active desc, name, id` can repeat or skip a row at a page boundary when a center is created, deactivated or
+// reactivated between page requests (parallel e2e workers on hosted dev). So `apps/web/lib/centers-query.ts` exports
+//   `CENTERS_PAGE_SIZE` (= POSTGREST_MAX_ROWS, 1000) and `loadCenters(): Promise<CenterRow[] | null>`, which
+// - pages by keyset on the immutable `id` only: every page `.select(<7 columns>).order('id')` (ascending) `.limit(1000)`;
+//   the first page has no filter, every later page `.gt('id', <id of the last row of the previous page>)`; no `.range`;
+// - stops on a short page (< 1000 rows, including an empty page);
+// - returns null (the "couldn't load" card) if any page has an error or null data, never a partial list;
+// - returns each id at most once;
+// - sorts in JS: active first, then `name` by plain UTF-16 code-unit comparison (`a < b`, NOT localeCompare, so the
+//   order is deterministic across runtimes/locales), then `id` (same comparison) as the tie-break.
+// `CentersTable.tsx` uses that loader. `supabaseServer` is mocked; no network. Fixture-style ids and names only.
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -48,7 +56,7 @@ function fakeClient(replies: Reply[]) {
       const index = requests.length;
       requests.push(req);
       const builder: Record<string, unknown> = {};
-      for (const method of ['select', 'order', 'range', 'limit', 'eq', 'neq', 'in', 'is']) {
+      for (const method of ['select', 'order', 'range', 'limit', 'gt', 'gte', 'lt', 'eq', 'neq', 'in', 'is', 'filter']) {
         builder[method] = (...args: unknown[]) => {
           req.calls.push({ method, args });
           return builder;
@@ -76,7 +84,14 @@ function rows(n: number, prefix: string, active = true): CenterRow[] {
   }));
 }
 
-const ranges = () => requests.map((r) => r.calls.filter((c) => c.method === 'range').map((c) => c.args));
+const callsOf = (method: string) => requests.map((r) => r.calls.filter((c) => c.method === method).map((c) => c.args));
+const lastId = (page: CenterRow[]) => page[page.length - 1]!.id;
+
+/** The expected final order: active first, then name, then id, by plain code-unit comparison. */
+function expectedOrder(list: CenterRow[]): CenterRow[] {
+  const cmp = (x: string, y: string) => (x < y ? -1 : x > y ? 1 : 0);
+  return [...list].sort((x, y) => Number(y.is_active) - Number(x.is_active) || cmp(x.name, y.name) || cmp(x.id, y.id));
+}
 
 beforeEach(() => {
   vi.mocked(supabaseServer).mockReset();
@@ -86,46 +101,130 @@ function use(replies: Reply[]) {
   vi.mocked(supabaseServer).mockResolvedValue(fakeClient(replies) as never);
 }
 
-describe('loadCenters pages past PostgREST max_rows (centers list, spec UX §3a)', () => {
+describe('loadCenters pages past PostgREST max_rows by keyset on id (centers list, spec UX §3a)', () => {
   it('page size is the PostgREST max_rows (1000)', () => {
     expect(CENTERS_PAGE_SIZE).toBe(1000);
   });
 
-  it('a full page of 1000 then a short page: fetches ranges 0–999 and 1000–1999 and concatenates in order', async () => {
-    const page1 = [...rows(990, 'A', true), ...rows(10, 'B', false)];
-    const page2 = rows(3, 'C', false);
+  it('(a) every page selects the same columns, orders by id ascending only, limit 1000, no range; later pages gt(id, last id of previous page)', async () => {
+    const page1 = rows(1000, 'A');
+    const page2 = rows(1000, 'B');
+    const page3 = rows(2, 'C');
+    use([
+      { data: page1, error: null },
+      { data: page2, error: null },
+      { data: page3, error: null },
+    ]);
+    await loadCenters();
+    expect(requests).toHaveLength(3);
+    expect(requests.every((r) => r.table === 'centers')).toBe(true);
+    for (const req of requests) {
+      const select = req.calls.filter((c) => c.method === 'select');
+      expect(select).toHaveLength(1);
+      const cols = String(select[0]!.args[0] ?? '')
+        .split(',')
+        .map((s) => s.trim())
+        .sort();
+      expect(cols).toEqual(['created_at', 'id', 'is_active', 'location', 'name', 'slug', 'timezone']);
+      const orders = req.calls.filter((c) => c.method === 'order');
+      expect(orders).toHaveLength(1);
+      expect(orders[0]!.args[0]).toBe('id');
+      expect((orders[0]!.args[1] as { ascending?: boolean } | undefined)?.ascending ?? true).toBe(true);
+    }
+    expect(callsOf('limit')).toEqual([[[1000]], [[1000]], [[1000]]]);
+    expect(callsOf('range')).toEqual([[], [], []]);
+    expect(callsOf('gt')).toEqual([[], [['id', lastId(page1)]], [['id', lastId(page2)]]]);
+    // No other filter narrows a page (RLS decides visibility).
+    for (const m of ['gte', 'lt', 'eq', 'neq', 'in', 'is', 'filter']) expect(callsOf(m)).toEqual([[], [], []]);
+  });
+
+  it('(b) a full page of 1000 then a short page: exactly two requests, rows joined', async () => {
+    const page1 = rows(1000, 'A');
+    const page2 = rows(3, 'C');
     use([
       { data: page1, error: null },
       { data: page2, error: null },
     ]);
     const result = await loadCenters();
     expect(requests).toHaveLength(2);
-    expect(requests.every((r) => r.table === 'centers')).toBe(true);
-    expect(ranges()).toEqual([[[0, 999]], [[1000, 1999]]]);
-    expect(result).toEqual([...page1, ...page2]);
+    expect(result).not.toBeNull();
+    expect(result).toHaveLength(1003);
+    expect(new Set(result!.map((r) => r.id))).toEqual(new Set([...page1, ...page2].map((r) => r.id)));
   });
 
-  it('a full page then an empty page: stops after the empty page, returns the 1000 rows', async () => {
+  it('(b) a full page then an empty page: stops after the empty page, returns the 1000 rows', async () => {
     const page1 = rows(1000, 'A');
     use([
       { data: page1, error: null },
       { data: [], error: null },
     ]);
     const result = await loadCenters();
-    expect(ranges()).toEqual([[[0, 999]], [[1000, 1999]]]);
-    expect(result).toEqual(page1);
+    expect(requests).toHaveLength(2);
+    expect(result).toEqual(expectedOrder(page1));
   });
 
-  it('one short page: exactly one request (range 0–999)', async () => {
+  it('(b) one short page: exactly one request, no gt', async () => {
     const page1 = rows(5, 'A');
     use([{ data: page1, error: null }]);
     const result = await loadCenters();
     expect(requests).toHaveLength(1);
-    expect(ranges()).toEqual([[[0, 999]]]);
-    expect(result).toEqual(page1);
+    expect(callsOf('gt')).toEqual([[]]);
+    expect(result).toEqual(expectedOrder(page1));
   });
 
-  it('an error on a later page returns null (the "couldn\'t load" card), never a partial list', async () => {
+  it('(c) final order is active first, then name, then id, though pages arrive in id order with mixed active states', async () => {
+    // Pages are in id order (as the server returns them); active state and names are interleaved across both pages.
+    const page1 = rows(1000, 'A').map((r, i) => ({
+      ...r,
+      is_active: i % 3 !== 0,
+      name: `E2E Tmp ${String((i * 7919) % 1000).padStart(4, '0')}`,
+    }));
+    const page2 = rows(4, 'B').map((r, i) => ({ ...r, is_active: i % 2 === 0, name: 'E2E Tmp 0000' }));
+    use([
+      { data: page1, error: null },
+      { data: page2, error: null },
+    ]);
+    const result = await loadCenters();
+    expect(result).not.toBeNull();
+    const all = [...page1, ...page2];
+    expect(result!.map((r) => r.id)).toEqual(expectedOrder(all).map((r) => r.id));
+    // Spot checks of the rule itself, independent of the helper above.
+    const firstInactive = result!.findIndex((r) => !r.is_active);
+    expect(result!.slice(0, firstInactive).every((r) => r.is_active)).toBe(true);
+    expect(result!.slice(firstInactive).every((r) => !r.is_active)).toBe(true);
+    // Same name and same active state → id ascending (tie-break).
+    const ties = result!.filter((r) => r.is_active && r.name === 'E2E Tmp 0000').map((r) => r.id);
+    expect(ties.length).toBeGreaterThan(1);
+    expect(ties).toEqual([...ties].sort());
+  });
+
+  it('(c) names compare by plain code units, not locale: "E2E Tmp Z" sorts before "E2E Tmp a"', async () => {
+    const base = rows(3, 'A');
+    const page = [
+      { ...base[0]!, name: 'E2E Tmp a' },
+      { ...base[1]!, name: 'E2E Tmp Z' },
+      { ...base[2]!, name: 'E2E Tmp B' },
+    ];
+    use([{ data: page, error: null }]);
+    const result = await loadCenters();
+    expect(result!.map((r) => r.name)).toEqual(['E2E Tmp B', 'E2E Tmp Z', 'E2E Tmp a']);
+  });
+
+  it('the result has no duplicate ids, even if a page repeats a row', async () => {
+    const page1 = rows(1000, 'A');
+    const page2 = [page1[999]!, ...rows(2, 'B')];
+    use([
+      { data: page1, error: null },
+      { data: page2, error: null },
+    ]);
+    const result = await loadCenters();
+    expect(result).not.toBeNull();
+    const ids = result!.map((r) => r.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids).toHaveLength(1002);
+  });
+
+  it('(d) an error on a later page returns null (the "couldn\'t load" card), never a partial list', async () => {
     use([
       { data: rows(1000, 'A'), error: null },
       { data: null, error: { message: 'boom' } },
@@ -133,32 +232,17 @@ describe('loadCenters pages past PostgREST max_rows (centers list, spec UX §3a)
     expect(await loadCenters()).toBeNull();
   });
 
-  it('an error on the first page returns null', async () => {
+  it('(d) an error on the first page returns null', async () => {
     use([{ data: null, error: { message: 'boom' } }]);
     expect(await loadCenters()).toBeNull();
   });
 
-  it('every page orders in SQL: is_active desc, then name, then id (stable across pages)', async () => {
+  it('(d) null data without an error on a later page returns null', async () => {
     use([
       { data: rows(1000, 'A'), error: null },
-      { data: rows(1, 'B'), error: null },
+      { data: null, error: null },
     ]);
-    await loadCenters();
-    expect(requests).toHaveLength(2);
-    for (const req of requests) {
-      const orders = req.calls.filter((c) => c.method === 'order');
-      expect(orders.map((c) => c.args[0])).toEqual(['is_active', 'name', 'id']);
-      expect(orders[0]!.args[1]).toMatchObject({ ascending: false });
-      for (const o of orders.slice(1)) {
-        expect((o.args[1] as { ascending?: boolean } | undefined)?.ascending ?? true).toBe(true);
-      }
-      const select = req.calls.find((c) => c.method === 'select');
-      const cols = String(select?.args[0] ?? '')
-        .split(',')
-        .map((s) => s.trim())
-        .sort();
-      expect(cols).toEqual(['created_at', 'id', 'is_active', 'location', 'name', 'slug', 'timezone']);
-    }
+    expect(await loadCenters()).toBeNull();
   });
 });
 
