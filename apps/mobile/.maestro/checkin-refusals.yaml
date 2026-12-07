@@ -1,0 +1,227 @@
+# 04 B10 — check-in refusals on the E2E-variant APK (UX-AC-4 foreign codes, UX-AC-14 not your center, UX-AC-13 active
+# visit, UX-AC-12 paused / 0 credits / paused at A but funded at B, UX-AC-5 Back keeps the wallet's center).
+# Ephemeral CI stack only (scripts/checkin.js refuses anything but localhost). Three NEW never-deleted pool members
+# (+91 90000 6xxxx–9xxxx, fixture PIN), one per scenario group (O-5):
+#   a — 3 credits at E2E Center: foreign codes, not-your-center (unknown slug; E2E Center B, where a has no membership),
+#       then its one check-in (by the script, with its own session) for the active-visit case;
+#   p — paused at E2E Center (3 credits), active with 2 credits at E2E Center B;
+#   z — member at E2E Center with 0 credits.
+# Every refusal is decided on the device from the member's own reads (R-1): no member-checkin request, so no visit
+# and no debit (checked through the service key after each case). No fixture wallet is touched.
+# Scanner entry (plan B10 F3): each link is opened from the running wallet; the scanner or blocked screen is closed
+# back to the wallet before the next link; never over an open scanner, never on cold start.
+appId: com.pulsebay.wellnesspass
+name: Check-in refusals
+onFlowStart:
+  - setAirplaneMode: disabled
+  - runScript: { file: scripts/checkin.js, env: { ACTION: create_pool, AS: a } }
+  - runScript: { file: scripts/checkin.js, env: { ACTION: attach, PHONE: "${output.aPhone}", CENTER: e2e-center } }
+  - runScript: { file: scripts/checkin.js, env: { ACTION: grant, PHONE: "${output.aPhone}", CENTER: e2e-center, CREDITS: "3" } }
+  - runScript: { file: scripts/checkin.js, env: { ACTION: create_pool, AS: p } }
+  - runScript: { file: scripts/checkin.js, env: { ACTION: attach, PHONE: "${output.pPhone}", CENTER: e2e-center } }
+  - runScript: { file: scripts/checkin.js, env: { ACTION: grant, PHONE: "${output.pPhone}", CENTER: e2e-center, CREDITS: "3" } }
+  - runScript: { file: scripts/checkin.js, env: { ACTION: pause, PHONE: "${output.pPhone}", CENTER: e2e-center } }
+  - runScript: { file: scripts/checkin.js, env: { ACTION: attach, PHONE: "${output.pPhone}", CENTER: e2e-center-b } }
+  - runScript: { file: scripts/checkin.js, env: { ACTION: grant, PHONE: "${output.pPhone}", CENTER: e2e-center-b, CREDITS: "2" } }
+  - runScript: { file: scripts/checkin.js, env: { ACTION: create_pool, AS: z } }
+  - runScript: { file: scripts/checkin.js, env: { ACTION: attach, PHONE: "${output.zPhone}", CENTER: e2e-center } }
+onFlowComplete:
+  - setAirplaneMode: disabled
+---
+- launchApp:
+    clearState: true
+    permissions:
+      camera: allow
+# Cold start (#28, #33): 60 s, as the other flows.
+- extendedWaitUntil:
+    visible: { id: "phone-input" }
+    timeout: 60000
+- tapOn: { id: "phone-input" }
+- inputText: ${output.aLocal}
+- tapOn: { id: "pin-input" }
+- inputText: ${FIXTURE_PIN}
+- hideKeyboard
+- tapOn: { id: "signin-button" }
+- extendedWaitUntil:
+    visible: "Hello, ${output.aName}"
+    timeout: 20000
+- extendedWaitUntil:
+    visible: "3 shakes left at E2E Center"
+    timeout: 20000
+
+# UX-AC-4: a link with another host → inline message, the scanner stays open, nothing is requested.
+- openLink: "wellnesspass://e2e-scan?url=https%3A%2F%2Fexample.test%2Fc%2Fe2e-center"
+- extendedWaitUntil:
+    visible: "This isn't a Wellness Pass center code. Scan the QR code shown at your center's counter."
+    timeout: 20000
+- assertVisible: "Scan the center QR"
+- assertVisible: "Close scanner"
+- assertNotVisible: "CHECK IN AT"
+- tapOn: "Close scanner"
+- extendedWaitUntil:
+    visible: "Check in, scan the QR code at your center"
+    timeout: 10000
+# UX-AC-4: plain text.
+- openLink: "wellnesspass://e2e-scan?url=Hello%20from%20Maestro"
+- extendedWaitUntil:
+    visible: "This isn't a Wellness Pass center code. Scan the QR code shown at your center's counter."
+    timeout: 20000
+- assertVisible: "Scan the center QR"
+- assertNotVisible: "CHECK IN AT"
+- tapOn: "Close scanner"
+- extendedWaitUntil:
+    visible: "Check in, scan the QR code at your center"
+    timeout: 10000
+# UX-AC-4: our host with a malformed slug.
+- openLink: "wellnesspass://e2e-scan?url=https%3A%2F%2Fwellnesspass-dev.vercel.app%2Fc%2FNot_A_Slug"
+- extendedWaitUntil:
+    visible: "This isn't a Wellness Pass center code. Scan the QR code shown at your center's counter."
+    timeout: 20000
+- assertVisible: "Scan the center QR"
+- assertNotVisible: "CHECK IN AT"
+- tapOn: "Close scanner"
+- extendedWaitUntil:
+    visible: "Check in, scan the QR code at your center"
+    timeout: 10000
+
+# UX-AC-14: a valid link for an unknown center → not-your-center (§7c′): no center name, "Scan again".
+- openLink: "wellnesspass://e2e-scan?url=https%3A%2F%2Fwellnesspass-dev.vercel.app%2Fc%2Fe2e-no-such-center"
+- extendedWaitUntil:
+    visible: "You're not a member at this center"
+    timeout: 20000
+- assertVisible: "Ask the center admin here to add you, or scan the code at your own center."
+- assertVisible: "Scan again"
+- assertVisible: "Back to home"
+- assertNotVisible: "Continue"
+- tapOn: "Back to home"
+- extendedWaitUntil:
+    visible: "Check in, scan the QR code at your center"
+    timeout: 10000
+# UX-AC-14: a real center where this member has no membership → the same screen, and its name is never shown.
+- openLink: "wellnesspass://e2e-scan?url=https%3A%2F%2Fwellnesspass-dev.vercel.app%2Fc%2Fe2e-center-b"
+- extendedWaitUntil:
+    visible: "You're not a member at this center"
+    timeout: 20000
+- assertVisible: "Ask the center admin here to add you, or scan the code at your own center."
+- assertVisible: "Scan again"
+- assertNotVisible: ".*E2E Center B.*"
+- assertNotVisible: "Continue"
+- tapOn: "Back to home"
+- extendedWaitUntil:
+    visible: "Check in, scan the QR code at your center"
+    timeout: 10000
+- runScript: { file: scripts/checkin.js, env: { ACTION: expect_visits, PHONE: "${output.aPhone}", CENTER: e2e-center, COUNT: "0" } }
+
+# UX-AC-13: an active visit at E2E Center (made by the script with a's own session; O-5 guard inside) → the wallet row
+# after pull-to-refresh; the link opens that visit's status with the notice, never the Order screen.
+- runScript: { file: scripts/checkin.js, env: { ACTION: checkin, PHONE: "${output.aPhone}", CENTER: e2e-center } }
+- swipe:
+    start: "50%, 25%"
+    end: "50%, 85%"
+    duration: 800
+- extendedWaitUntil:
+    visible: "(View your order, token ${output.tokenSpoken}|View your order · Token ${output.token})"
+    timeout: 20000
+- extendedWaitUntil:
+    visible: "2 shakes left at E2E Center"
+    timeout: 20000
+- openLink: "wellnesspass://e2e-scan?url=https%3A%2F%2Fwellnesspass-dev.vercel.app%2Fc%2Fe2e-center"
+- extendedWaitUntil:
+    visible: "You're already checked in at E2E Center, token ${output.token}\\."
+    timeout: 20000
+- assertVisible: "Your token is ${output.tokenSpoken} at E2E Center"
+- assertNotVisible: "Choose your tea and shake"
+- assertNotVisible: "Continue"
+- assertNotVisible: "Order placed.*"
+# One status screen on the stack: Back lands on the wallet.
+- tapOn: "Back to home"
+- extendedWaitUntil:
+    visible: "Check in, scan the QR code at your center"
+    timeout: 10000
+- assertNotVisible: "Your token is .*"
+- runScript: { file: scripts/checkin.js, env: { ACTION: expect_visits, PHONE: "${output.aPhone}", CENTER: e2e-center, COUNT: "1" } }
+
+# Next member: p (paused at E2E Center, active with credits at E2E Center B).
+- tapOn: { id: "signout-button" }
+- extendedWaitUntil:
+    visible: { id: "signin-button" }
+    timeout: 10000
+- tapOn: { id: "phone-input" }
+- inputText: ${output.pLocal}
+- tapOn: { id: "pin-input" }
+- inputText: ${FIXTURE_PIN}
+- hideKeyboard
+- tapOn: { id: "signin-button" }
+- extendedWaitUntil:
+    visible: "Hello, ${output.pName}"
+    timeout: 20000
+- extendedWaitUntil:
+    visible: "3 shakes left at E2E Center"
+    timeout: 20000
+# Check in stays available while the selected center is paused (spec §1).
+- assertVisible: "Check in, scan the QR code at your center"
+# UX-AC-12: paused at E2E Center → blocked §7a, no menu, no request.
+- openLink: "wellnesspass://e2e-scan?url=https%3A%2F%2Fwellnesspass-dev.vercel.app%2Fc%2Fe2e-center"
+- extendedWaitUntil:
+    visible: "Your membership at E2E Center is paused, so you can't order here right now. Your credits are kept. Please speak to the center admin."
+    timeout: 20000
+- assertVisible: "Paused at E2E Center"
+- assertVisible: "Back to home"
+- assertNotVisible: "Scan again"
+- assertNotVisible: "Choose your tea and shake"
+- assertNotVisible: "Continue"
+- tapOn: "Back to home"
+- extendedWaitUntil:
+    visible: "Check in, scan the QR code at your center"
+    timeout: 10000
+- runScript: { file: scripts/checkin.js, env: { ACTION: expect_visits, PHONE: "${output.pPhone}", CENTER: e2e-center, COUNT: "0" } }
+# UX-AC-12 (multi-center) + UX-AC-5: paused at A, funded at B → B's link shows Confirm for B normally; Back keeps A.
+- openLink: "wellnesspass://e2e-scan?url=https%3A%2F%2Fwellnesspass-dev.vercel.app%2Fc%2Fe2e-center-b"
+- extendedWaitUntil:
+    visible: "Tea is free. Your shake uses 1 credit from E2E Center B."
+    timeout: 20000
+- assertVisible: "CHECK IN AT"
+- assertVisible: "E2E Center B"
+- assertVisible: "2 shakes left at E2E Center B"
+- assertVisible: "This is a different center from the one you were viewing \\(E2E Center\\)\\."
+- assertVisible: "Continue"
+- assertNotVisible: "Paused at E2E Center B"
+- assertNotVisible: "3 shakes left at E2E Center"
+- tapOn: "Back"
+- extendedWaitUntil:
+    visible: "Paused at E2E Center"
+    timeout: 10000
+- assertVisible: "Change center, current E2E Center"
+- runScript: { file: scripts/checkin.js, env: { ACTION: expect_visits, PHONE: "${output.pPhone}", CENTER: e2e-center-b, COUNT: "0" } }
+
+# Next member: z (0 credits at E2E Center).
+- tapOn: { id: "signout-button" }
+- extendedWaitUntil:
+    visible: { id: "signin-button" }
+    timeout: 10000
+- tapOn: { id: "phone-input" }
+- inputText: ${output.zLocal}
+- tapOn: { id: "pin-input" }
+- inputText: ${FIXTURE_PIN}
+- hideKeyboard
+- tapOn: { id: "signin-button" }
+- extendedWaitUntil:
+    visible: "Hello, ${output.zName}"
+    timeout: 20000
+- extendedWaitUntil:
+    visible: "0 shakes left at E2E Center"
+    timeout: 20000
+# UX-AC-12: 0 credits → blocked §7b, no menu, no request.
+- openLink: "wellnesspass://e2e-scan?url=https%3A%2F%2Fwellnesspass-dev.vercel.app%2Fc%2Fe2e-center"
+- extendedWaitUntil:
+    visible: "No credits left at E2E Center"
+    timeout: 20000
+- assertVisible: "You have 0 shakes left at E2E Center. Ask the center admin to add your plan. Tea is served only with a shake order."
+- assertVisible: "Back to home"
+- assertNotVisible: "Choose your tea and shake"
+- assertNotVisible: "Continue"
+- tapOn: "Back to home"
+- extendedWaitUntil:
+    visible: "Check in, scan the QR code at your center"
+    timeout: 10000
+- runScript: { file: scripts/checkin.js, env: { ACTION: expect_visits, PHONE: "${output.zPhone}", CENTER: e2e-center, COUNT: "0" } }

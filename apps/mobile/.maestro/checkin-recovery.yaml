@@ -1,0 +1,126 @@
+# 04 B10 — check-in recovery on the E2E-variant APK (UX-AC-1 offline, spec §4 offline + reconnect, §5 offline,
+# AC-25 / UX-AC-11 resume after the app is killed, W2 verifier (3) cold-start double open).
+# Ephemeral CI stack only (scripts/checkin.js refuses anything but localhost). A NEW never-deleted pool member
+# (+91 90000 6xxxx–9xxxx, fixture PIN) with 3 credits at E2E Center. No fixture wallet is touched.
+# The "no answer → Try again with the same key" path (UX-AC-10) needs a request that fails while the app still thinks it
+# is online; that cannot be made deterministic on the emulator, so it stays proven by jest-expo with a test double
+# (spec UX-AC-10 is a jest-expo criterion). Here airplane mode is switched while the app is idle on a screen, and the
+# result must be exactly 1 visit, 1 debit and 1 token.
+# Scanner entry (plan B10 F3): the link is opened from the running wallet only, never on cold start.
+appId: com.pulsebay.wellnesspass
+name: Check-in recovery
+onFlowStart:
+  - setAirplaneMode: disabled
+  - runScript: { file: scripts/checkin.js, env: { ACTION: create_pool, AS: m } }
+  - runScript: { file: scripts/checkin.js, env: { ACTION: attach, PHONE: "${output.mPhone}", CENTER: e2e-center } }
+  - runScript: { file: scripts/checkin.js, env: { ACTION: grant, PHONE: "${output.mPhone}", CENTER: e2e-center, CREDITS: "3" } }
+onFlowComplete:
+  - setAirplaneMode: disabled
+---
+- launchApp:
+    clearState: true
+    permissions:
+      camera: allow
+# Cold start (#28, #33): 60 s, as the other flows.
+- extendedWaitUntil:
+    visible: { id: "phone-input" }
+    timeout: 60000
+- tapOn: { id: "phone-input" }
+- inputText: ${output.mLocal}
+- tapOn: { id: "pin-input" }
+- inputText: ${FIXTURE_PIN}
+- hideKeyboard
+- tapOn: { id: "signin-button" }
+- extendedWaitUntil:
+    visible: "Hello, ${output.mName}"
+    timeout: 20000
+- extendedWaitUntil:
+    visible: "3 shakes left at E2E Center"
+    timeout: 20000
+
+# UX-AC-1 offline: Check in disabled, the reason visible under it.
+- setAirplaneMode: enabled
+- extendedWaitUntil:
+    visible: "No connection"
+    timeout: 15000
+- extendedWaitUntil:
+    visible: "Connect to the internet to check in."
+    timeout: 10000
+- assertVisible:
+    text: "Check in, scan the QR code at your center"
+    enabled: false
+
+# Network lost while scanning (spec §3 "scanning still works"): Confirm shows its offline card, keeps the slug, and
+# reads again by itself when the connection returns (spec §4 Offline), with no rescan.
+- runScript: { file: scripts/checkin.js, env: { ACTION: assert_no_active, PHONE: "${output.mPhone}" } }
+- openLink: "wellnesspass://e2e-scan?url=https%3A%2F%2Fwellnesspass-dev.vercel.app%2Fc%2Fe2e-center"
+- extendedWaitUntil:
+    visible: "You're offline. Connect to the internet to check in at this center."
+    timeout: 20000
+- assertNotVisible: "Continue"
+- setAirplaneMode: disabled
+- extendedWaitUntil:
+    visible: "Tea is free. Your shake uses 1 credit from E2E Center."
+    timeout: 30000
+- assertVisible: "3 shakes left at E2E Center"
+- assertNotVisible: "You're offline. Connect to the internet to check in at this center."
+- tapOn: "Continue"
+- extendedWaitUntil:
+    visible: "Choose your tea and shake"
+    timeout: 10000
+- tapOn: "Ginger"
+- scrollUntilVisible: { element: "Hot", direction: DOWN, timeout: 10000 }
+- tapOn: "Hot"
+- scrollUntilVisible: { element: "Vanilla", direction: DOWN, timeout: 10000 }
+- tapOn: "Vanilla"
+- scrollUntilVisible: { element: "Place order", direction: DOWN, timeout: 10000 }
+
+# Order offline (spec §5 States): Place order disabled with the visible reason, choices kept; nothing is sent.
+- setAirplaneMode: enabled
+- extendedWaitUntil:
+    visible: "Connect to the internet to place your order."
+    timeout: 15000
+- assertVisible:
+    text: "Place order"
+    enabled: false
+- assertVisible: "Ginger · Hot — free"
+- assertVisible: "Vanilla — 1 shake credit"
+- runScript: { file: scripts/checkin.js, env: { ACTION: expect_visits, PHONE: "${output.mPhone}", CENTER: e2e-center, COUNT: "0" } }
+- setAirplaneMode: disabled
+- extendedWaitUntil:
+    notVisible: "Connect to the internet to place your order."
+    timeout: 30000
+- assertVisible: "Ginger · Hot — free"
+- runScript: { file: scripts/checkin.js, env: { ACTION: assert_no_active, PHONE: "${output.mPhone}" } }
+- scrollUntilVisible: { element: "Place order", direction: DOWN, timeout: 10000 }
+- tapOn: "Place order"
+- extendedWaitUntil:
+    visible: "Order placed\\.( Your token is \\d \\d \\d\\.)?"
+    timeout: 20000
+# Exactly one visit, one −1 debit, one token.
+- runScript: { file: scripts/checkin.js, env: { ACTION: expect_visits, PHONE: "${output.mPhone}", CENTER: e2e-center, COUNT: "1" } }
+- assertVisible: "Your token is ${output.tokenSpoken} at E2E Center"
+- assertVisible: "${output.token}"
+- assertVisible: "(In queue|Tea, Ginger, hot, in queue\\. Wait for token ${output.tokenSpoken} at the tea counter\\.)"
+- assertVisible: "(Waiting for tea|Shake, Vanilla, waiting for tea\\..*)"
+
+# AC-25 / UX-AC-11: the app is killed and started again → the status screen of the same visit opens by itself
+# (spec §9), without the placed notice (taken once, §8).
+- killApp
+- launchApp
+- extendedWaitUntil:
+    visible: "Your token is ${output.tokenSpoken} at E2E Center"
+    timeout: 60000
+- assertVisible: "${output.token}"
+- assertNotVisible: "Order placed.*"
+- assertNotVisible: { id: "phone-input" }
+# W2 verifier (3): exactly one status screen was opened at cold start, so one Back lands on the wallet.
+- tapOn: "Back to home"
+- extendedWaitUntil:
+    visible: "Check in, scan the QR code at your center"
+    timeout: 10000
+- assertNotVisible: "Your token is .*"
+- assertVisible: "(View your order, token ${output.tokenSpoken}|View your order · Token ${output.token})"
+- assertVisible: "2 shakes left at E2E Center"
+- scrollUntilVisible: { element: "(Shake, token ${output.tokenSpoken}, .+, 1 credit removed|Token ${output.token})", direction: DOWN, timeout: 10000 }
+- runScript: { file: scripts/checkin.js, env: { ACTION: expect_visits, PHONE: "${output.mPhone}", CENTER: e2e-center, COUNT: "1" } }

@@ -1,0 +1,48 @@
+# 04 B10 — camera permission not granted (AC-27, UX-AC-2 first ask, O-7) on the E2E-variant APK.
+# The fixture member …0001 E2E Member is used READ ONLY (display checks; nothing is checked in or written).
+# The app is launched with the camera permission denied and state cleared, so it has never asked: Check in shows the
+# first-ask screen (§2a) before any system dialog, with no way to pick a center instead of scanning; "Not now" returns
+# to the wallet. The system dialog, "Don't ask again" and the Settings return are on the B11 manual checklist.
+appId: com.pulsebay.wellnesspass
+name: Check-in camera permission
+onFlowStart:
+  - setAirplaneMode: disabled
+---
+- launchApp:
+    clearState: true
+    permissions:
+      camera: deny
+# Cold start (#28, #33): 60 s, as the other flows.
+- extendedWaitUntil:
+    visible: { id: "phone-input" }
+    timeout: 60000
+- tapOn: { id: "phone-input" }
+- inputText: "9000000001"
+- tapOn: { id: "pin-input" }
+- inputText: ${FIXTURE_PIN}
+- hideKeyboard
+- tapOn: { id: "signin-button" }
+- extendedWaitUntil:
+    visible: "Hello, E2E Member"
+    timeout: 20000
+- extendedWaitUntil:
+    visible: "10 shakes left at E2E Center"
+    timeout: 20000
+- tapOn: "Check in, scan the QR code at your center"
+- extendedWaitUntil:
+    visible: "Scan to check in"
+    timeout: 10000
+- assertVisible: "Wellness Pass uses your camera only to read the QR code at your center's counter. It doesn't take or save photos."
+- assertVisible: "Allow camera"
+- assertVisible: "Not now"
+- assertVisible: "Back"
+# No scanner without the permission, and no fallback to picking a center (O-7).
+- assertNotVisible: "Scan the center QR"
+- assertNotVisible: ".*[Cc]hoose (a )?center.*"
+- assertNotVisible: ".*[Pp]ick (a )?center.*"
+- tapOn: "Not now"
+- extendedWaitUntil:
+    visible: "10 shakes left at E2E Center"
+    timeout: 10000
+- assertVisible: "Check in, scan the QR code at your center"
+- assertNotVisible: "Scan to check in"
