@@ -22,8 +22,8 @@ type Props = {
   onClose: () => void;
   /** "Not this center? Scan again" / "Scan again": back to the scanner. */
   onScanAgain: () => void;
-  /** "Continue": Order with the matched membership and its prefetched menu. */
-  onContinue: (next: { membership: MyMembership; menu: MenuItem[] }) => void;
+  /** "Continue": Order with the matched membership, its prefetched menu and every own membership read. */
+  onContinue: (next: { membership: MyMembership; menu: MenuItem[]; memberships: MyMembership[] }) => void;
   /** Own active visit at the scanned center (§7d): its status screen with the notice. */
   onActiveVisit: (next: { visit: MyVisit; notice: string }) => void;
 };
@@ -186,7 +186,7 @@ export function ConfirmCenterScreen({ slug, userId, onClose, onScanAgain, onCont
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Continue"
-          onPress={() => onContinue({ membership, menu })}
+          onPress={() => onContinue({ membership, menu, memberships })}
           style={s.primary}
         >
           <Text style={s.primaryText}>Continue</Text>

@@ -1,10 +1,13 @@
-// Confirm center route (UX §0, §4): the scanner replaces itself with `/checkin/<slug>`, so Back returns to the wallet.
-// The signed-in user comes from the local session (no request); the screen does every read itself (R-1).
+// Confirm center → Order route (UX §0, §4, §5): the scanner replaces itself with `/checkin/<slug>`, so Back returns to
+// the wallet. The signed-in user comes from the local session (no request); Confirm does every read itself (R-1) and
+// "Continue" shows Order in place with what Confirm read; Order's Back shows Confirm again. The scan time (UX §0) is
+// recorded when this route opens (the scanner replaced itself with it right after decoding).
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, StyleSheet, View } from 'react-native';
 import { ConfirmCenterScreen } from '../../components/checkin/ConfirmCenterScreen';
-import { supabase } from '../../lib/supabase';
+import { OrderScreen } from '../../components/checkin/OrderScreen';
+import { supabase, type MenuItem, type MyMembership } from '../../lib/supabase';
 import { colors } from '../../lib/theme';
 
 export default function CheckInSlug() {
@@ -12,6 +15,10 @@ export default function CheckInSlug() {
   const params = useLocalSearchParams<{ slug?: string | string[] }>();
   const slug = typeof params.slug === 'string' ? params.slug : undefined;
   const [userId, setUserId] = useState<string | null | undefined>(undefined);
+  const [scannedAt] = useState(() => Date.now());
+  const [order, setOrder] = useState<{ membership: MyMembership; menu: MenuItem[]; memberships: MyMembership[] } | null>(
+    null,
+  );
 
   useEffect(() => {
     let live = true;
@@ -40,8 +47,12 @@ export default function CheckInSlug() {
 
   const scanAgain = useCallback(() => router.replace('/scan'), [router]);
 
-  // Order (B6) and the visit status screen (B7/B8) take over these two outcomes when they land.
-  const toOrder = useCallback(() => undefined, []);
+  const toOrder = useCallback(
+    (next: { membership: MyMembership; menu: MenuItem[]; memberships: MyMembership[] }) => setOrder(next),
+    [],
+  );
+  const backToConfirm = useCallback(() => setOrder(null), []);
+  // The visit status screen (B7/B8) takes over this outcome when it lands.
   const toVisit = useCallback(() => undefined, []);
 
   if (!userId) {
@@ -49,6 +60,21 @@ export default function CheckInSlug() {
       <View style={s.loading}>
         <ActivityIndicator accessibilityLabel="Loading" color={colors.green} />
       </View>
+    );
+  }
+
+  if (order) {
+    return (
+      <OrderScreen
+        userId={userId}
+        membership={order.membership}
+        memberships={order.memberships}
+        menu={order.menu}
+        scannedAt={scannedAt}
+        onBack={backToConfirm}
+        onClose={close}
+        onScanAgain={scanAgain}
+      />
     );
   }
 
