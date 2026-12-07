@@ -267,6 +267,12 @@ function main(): number {
 
   // ---- per failed flow -----------------------------------------------------------------------------------------
   const shotNames = shotsDir ? walkFiles(shotsDir).map((f) => path.basename(f)) : [];
+  // Maestro also keeps its failure screenshots in its debug output (under --debug, not copied to --shots).
+  const debugShotNames = debugDir
+    ? walkFiles(debugDir)
+        .filter((f) => f.endsWith('.png'))
+        .map((f) => path.basename(f))
+    : [];
 
   for (const f of flows.filter((x) => x.result === 'failed')) {
     const start = mod(f.end - f.seconds - WINDOW_BEFORE_S);
@@ -287,6 +293,11 @@ function main(): number {
         out(
           `commands files under --debug (${names.length}): ${names.slice(0, 40).join(', ') || 'none'}`,
         );
+        if (names.length === 0 && debugDir) {
+          // Where Maestro actually wrote its debug output (names only), so the next run shows the layout.
+          const all = walkFiles(debugDir).map((x) => path.relative(debugDir, x));
+          out(`files under --debug (${all.length}): ${all.slice(0, 40).join(', ') || 'none'}`);
+        }
       }
     }
 
@@ -327,7 +338,7 @@ function main(): number {
     out('-- screenshots');
     if (!shotsDir) out('shots: not captured');
     else {
-      const names = shotNames.filter((n) => n.includes(f.name));
+      const names = [...shotNames, ...debugShotNames].filter((n) => n.includes(f.name));
       out(names.length > 0 ? names.join('\n') : 'no screenshot for this flow');
     }
     out('::endgroup::');
