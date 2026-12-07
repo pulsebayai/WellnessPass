@@ -25,6 +25,9 @@ type Props = {
 // and never a red screen: the member cannot fix these in the app. Pure presentation: no read, no request.
 // §7d (active visit) is not a blocked screen (status screen + notice).
 
+// react-native's exports are lazy getters: resolving ScrollView at module load keeps the first render light.
+const Scroll = ScrollView;
+
 const FOCUS_DELAY_MS = 300;
 const FALLBACK_CENTER = 'this center';
 
@@ -81,7 +84,7 @@ export function CheckInBlocked({ reason, centerName, onScanAgain, onClose }: Pro
   }, [reason]);
 
   return (
-    <ScrollView style={s.screen} contentContainerStyle={s.content}>
+    <Scroll style={s.screen} contentContainerStyle={s.content}>
       <View style={s.header}>
         <Pressable accessibilityRole="button" accessibilityLabel="Close" onPress={onClose} style={s.headerButton}>
           <Text style={s.headerText}>Close</Text>
@@ -110,7 +113,7 @@ export function CheckInBlocked({ reason, centerName, onScanAgain, onClose }: Pro
           <Text style={s.primaryText}>Back to home</Text>
         </Pressable>
       )}
-    </ScrollView>
+    </Scroll>
   );
 }
 

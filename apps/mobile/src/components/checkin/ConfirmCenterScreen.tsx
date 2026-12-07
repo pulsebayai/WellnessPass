@@ -40,6 +40,10 @@ type State =
   | { kind: 'visit' }
   | { kind: 'ready'; membership: MyMembership; menu: MenuItem[] };
 
+// react-native's exports are lazy getters: resolving these at module load keeps the first render light.
+const Scroll = ScrollView;
+const Spinner = ActivityIndicator;
+
 const FINDING = 'Finding your center…';
 const FOCUS_DELAY_MS = 300;
 
@@ -217,14 +221,14 @@ export function ConfirmCenterScreen({ slug, userId, onClose, onScanAgain, onCont
   } else {
     body = (
       <View style={s.loading} accessible accessibilityLabel={FINDING}>
-        <ActivityIndicator color={colors.green} />
+        <Spinner color={colors.green} />
         <Text style={s.loadingText}>{FINDING}</Text>
       </View>
     );
   }
 
   return (
-    <ScrollView style={s.screen} contentContainerStyle={s.content}>
+    <Scroll style={s.screen} contentContainerStyle={s.content}>
       {!online ? <OfflineBanner /> : null}
       <View style={s.header}>
         <Pressable accessibilityRole="button" accessibilityLabel="Back" onPress={onClose} style={s.headerButton}>
@@ -232,7 +236,7 @@ export function ConfirmCenterScreen({ slug, userId, onClose, onScanAgain, onCont
         </Pressable>
       </View>
       {body}
-    </ScrollView>
+    </Scroll>
   );
 }
 
