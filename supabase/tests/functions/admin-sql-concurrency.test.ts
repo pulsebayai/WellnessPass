@@ -373,18 +373,39 @@ async function openT1() {
   };
 }
 
-/** Waits until some backend is blocked by `pid`; fails if `pending` settles first or nothing blocks within 5 s. */
-async function waitBlockedOn04(pid: number, pending: Promise<unknown>, label: string): Promise<void> {
+/** Waits until the pending call's own session is blocked by `pid`: a backend in a heavyweight-lock wait
+ * (`wait_event_type = 'Lock'`) that `pid` blocks and whose running statement calls `fn` (the SQL function the pending
+ * RPC runs, e.g. `member_check_in`). Any other session blocked by T1 is ignored, so T1 never proceeds before the
+ * pending call has reached its lock wait. The PostgREST backend's pid cannot be learned from the client, so the
+ * statement text is the narrowest available match; the poller's and T1's own connections are excluded. Logs the
+ * matched pid, wait_event and the first 60 characters of its statement (no bodies; parameters are not in the text).
+ * Fails if `pending` settles first or no such session is seen within 5 s. */
+async function waitBlockedOn04(pid: number, pending: Promise<unknown>, label: string, fn: string): Promise<void> {
+  if (!/^[a-z_][a-z0-9_]*$/.test(fn)) throw new Error(`harness: bad function name for waitBlockedOn04 (${label})`);
   const settled: { done: boolean; v?: unknown } = { done: false };
   pending.then((v) => { settled.done = true; settled.v = v; }, (e) => { settled.done = true; settled.v = e; });
   const deadline = Date.now() + 5_000;
   while (Date.now() < deadline) {
     if (settled.done) throw new Error(`harness: call never blocked on T1 (${label} finished first: ${JSON.stringify(settled.v)?.slice(0, 200)})`);
-    const rows = await q04(await poller(), 'select pid from pg_stat_activity where $1::int = any (pg_blocking_pids(pid))', pid);
-    if (rows.length > 0) return;
+    const rows = await q04<{ pid: number; wait_event: string | null; q: string }>(
+      await poller(),
+      `select a.pid, a.wait_event, left(a.query, 60) as q
+         from pg_stat_activity a
+        where $1::int = any (pg_blocking_pids(a.pid))
+          and a.wait_event_type = 'Lock'
+          and a.pid not in ($1::int, pg_backend_pid())
+          and strpos(a.query, $2::text) > 0
+        order by a.pid`,
+      pid, fn,
+    );
+    if (rows.length > 0) {
+      const w = rows[0];
+      console.log(`waitBlockedOn04 ${label} (${fn}): pid ${w.pid} wait_event ${w.wait_event} query ${JSON.stringify(w.q)}${rows.length > 1 ? ` (+${rows.length - 1} more)` : ''}`);
+      return;
+    }
     await new Promise((r) => setTimeout(r, 50));
   }
-  throw new Error(`harness: call never blocked on T1 (${label})`);
+  throw new Error(`harness: call never blocked on T1 (${label}: no ${fn} session in a Lock wait on T1 within 5 s)`);
 }
 
 // --- check-in calls ---------------------------------------------------------------------------------------------
@@ -792,7 +813,7 @@ Deno.test({
       try {
         await q04(t1.conn, 'select 1 from public.center_memberships where id = $1::uuid for update', m.ms[c.id]);
         const pending = checkIn(args);
-        await waitBlockedOn04(t1.pid, pending, 'check-in');
+        await waitBlockedOn04(t1.pid, pending, 'check-in', 'member_check_in');
         const [k, h] = await keyHash('deactivate');
         assertEquals(await rpcOn(t1.conn, SET_ACTIVE_SQL, actor, k, h, c.id), { ok: true, centerId: c.id, isActive: false }, `iteration ${i}: T1 deactivates`);
         await t1.commit();
@@ -826,7 +847,7 @@ Deno.test({
         w = await checkInOn(t1.conn, await ciArgs(m.id, c));
         assertEquals([w.ok, w.balance], [true, 0], `iteration ${i}: T1 check-in accepted (uncommitted)`);
         const pending = checkIn(a2);
-        await waitBlockedOn04(t1.pid, pending, 'second check-in');
+        await waitBlockedOn04(t1.pid, pending, 'second check-in', 'member_check_in');
         await t1.commit();
         const r = await pending;
         assertEquals([r.error, r.data], [null, { ok: false, code: 'active_visit_exists', visitId: w.visitId, tokenNo: w.tokenNo, centerName: c.name }], `iteration ${i}: key 2 refused`);
@@ -857,7 +878,7 @@ Deno.test({
         w = await checkInOn(t1.conn, await ciArgs(ma.id, ca));
         assertEquals(w.ok, true, `iteration ${i} (a): T1 check-in accepted`);
         const pending = pause03(actor, ma.ms[ca.id]);
-        await waitBlockedOn04(t1.pid, pending, 'pause');
+        await waitBlockedOn04(t1.pid, pending, 'pause', 'admin_set_membership_status');
         await t1.commit();
         const p = await pending;
         assertEquals([p.error, p.data], [null, { ok: true, membershipId: ma.ms[ca.id], status: 'paused' }], `iteration ${i} (a): pause after`);
@@ -878,7 +899,7 @@ Deno.test({
         const [k, h] = await keyHash('pause');
         assertEquals(await rpcOn(t2.conn, PAUSE_SQL, actor, k, h, mb.ms[cb.id]), { ok: true, membershipId: mb.ms[cb.id], status: 'paused' }, `iteration ${i} (b): T1 pauses`);
         const pending = checkIn(args);
-        await waitBlockedOn04(t2.pid, pending, 'check-in');
+        await waitBlockedOn04(t2.pid, pending, 'check-in', 'member_check_in');
         await t2.commit();
         const r = await pending;
         assertEquals([r.error, r.data], [null, { ok: false, code: 'membership_paused', centerName: cb.name }], `iteration ${i} (b): refused`);
@@ -908,7 +929,7 @@ Deno.test({
         w = await checkInOn(t1.conn, await ciArgs(ma.id, ca));
         assertEquals([w.ok, w.balance], [true, 0], `iteration ${i} (a): T1 check-in accepted`);
         const pending = void03(a10, actor, ma.grants[ca.id]);
-        await waitBlockedOn04(t1.pid, pending, 'void');
+        await waitBlockedOn04(t1.pid, pending, 'void', 'admin_void_entry');
         await t1.commit();
         const v = await pending;
         assertEquals([v.error, v.data], [null, { ok: false, code: 'would_go_negative', balance: 0 }], `iteration ${i} (a): void refused`);
@@ -930,7 +951,7 @@ Deno.test({
         const v = await rpcOn(t2.conn, VOID_SQL, actor, k, h, mb.grants[cb.id]);
         assertEquals([v.ok, v.voidedEntryId, v.balance], [true, mb.grants[cb.id], 0], `iteration ${i} (b): T1 voids`);
         const pending = checkIn(args);
-        await waitBlockedOn04(t2.pid, pending, 'check-in');
+        await waitBlockedOn04(t2.pid, pending, 'check-in', 'member_check_in');
         await t2.commit();
         const r = await pending;
         assertEquals([r.error, r.data], [null, { ok: false, code: 'no_credits', centerName: cb.name, balance: 0 }], `iteration ${i} (b): refused`);
@@ -963,7 +984,7 @@ Deno.test({
         const [k, h] = await keyHash('deactivate');
         assertEquals(await rpcOn(t1.conn, SET_ACTIVE_SQL, actor, k, h, c.id), { ok: true, centerId: c.id, isActive: false }, `iteration ${i}: T1 deactivates (uncommitted)`);
         const pending = checkIn(args);
-        await waitBlockedOn04(t1.pid, pending, 'check-in');
+        await waitBlockedOn04(t1.pid, pending, 'check-in', 'member_check_in');
         await t1.commit();
         r = await pending;
       } finally {
