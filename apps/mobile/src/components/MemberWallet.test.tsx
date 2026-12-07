@@ -634,3 +634,20 @@ describe('MemberWallet — accessibility: Check in (B9)', () => {
     expect(b9Flat(next as B9Json).backgroundColor === undefined || b9Flat(next as B9Json).backgroundColor === b9Colors.cream).toBe(true);
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// 04 B10b — single navigation (B11 reviewer I-2; plan B10b, P-10). Additions only: no case, helper or mock line above
+// is changed. Contract: Check in pushes through `useNavGuard()` (lib/navGuard); rendered alone the wallet owns one
+// guard, so a second tap before the screen is left pushes nothing more (one `/scan` per press, never two).
+// ---------------------------------------------------------------------------------------------
+describe('MemberWallet — single navigation (B10b, I-2)', () => {
+  it('double tap Check in → one push to /scan', async () => {
+    await render(<MemberWallet {...props()} />);
+    await screen.findByLabelText('10 shakes left at E2E Center');
+    const button = screen.getByRole('button', { name: B8_CHECKIN });
+    await fireEvent.press(button);
+    await fireEvent.press(button);
+    expect(b8ToScan()).toHaveLength(1);
+    expect(b8Navigations()).toHaveLength(1);
+  });
+});

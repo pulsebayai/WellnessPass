@@ -1792,3 +1792,59 @@ describe('OrderScreen — follow-up rulings F1–F4 (B9b)', () => {
     expect(mockInvoke).toHaveBeenCalledTimes(1);
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// 04 B10b — navigation never waits on storage (B11 reviewer M-3; plan B10b, P-10). Additions only: no case, helper or
+// mock line above is changed. Contract: `goToVisit` starts `select(centerId)` (its synchronous part, `setPicked` +
+// listeners, runs first) but does not await it; `router.replace({ pathname: '/visit', params })` follows in the same
+// tick, so a device-storage write that never settles cannot keep the member on Order after the server answered.
+// Two memberships, so the real `select()` writes `wp_member_center:<user>`; that write never settles here.
+// ---------------------------------------------------------------------------------------------
+describe('OrderScreen — navigation never waits on storage (B10b, M-3)', () => {
+  let originalSetItem: ReturnType<typeof mockSetItem.getMockImplementation>;
+  beforeEach(() => {
+    originalSetItem = mockSetItem.getMockImplementation();
+    mockSetItem.mockImplementation(() => new Promise<void>(() => undefined));
+  });
+  afterEach(() => {
+    if (originalSetItem) mockSetItem.mockImplementation(originalSetItem);
+  });
+
+  it('a hanging select() still navigates: accept → select once, then replace /visit with placed', async () => {
+    mockStore.set(KEY, CENTER_A);
+    await renderOrder({ membership: B, memberships: [A, B] });
+    await chooseAll();
+    answerNext(ok(accepted({ centerId: CENTER_B, centerName: 'E2E Center B', balance: 4, tokenNo: 12 })));
+    await press(PLACE);
+    await waitFor(() => expect(nav.replace).toHaveBeenCalledTimes(1));
+    expect(mockSelect).toHaveBeenCalledTimes(1);
+    expect(mockSelect).toHaveBeenCalledWith(CENTER_B);
+    expect(mockSelect.mock.invocationCallOrder[0]!).toBeLessThan(nav.replace.mock.invocationCallOrder[0]!);
+    // The write was started (and is still pending) when the status screen opened.
+    expect(mockSetItem).toHaveBeenCalledWith(KEY, CENTER_B);
+    expect(nav.replace).toHaveBeenCalledWith({ pathname: '/visit', params: { centerId: CENTER_B, placed: '12' } });
+    expect(nav.push).not.toHaveBeenCalled();
+    expect(nav.navigate).not.toHaveBeenCalled();
+  });
+
+  it('active_visit_exists with a hanging select() → replace /visit with the notice flag', async () => {
+    mockStore.set(KEY, CENTER_A);
+    await renderOrder({ membership: B, memberships: [A, B] });
+    await chooseAll();
+    answerNext(refuse(409, { ok: false, code: 'active_visit_exists', visitId: VISIT_ID, tokenNo: 12, centerName: 'E2E Center B' }));
+    await press(PLACE);
+    await waitFor(() => expect(nav.replace).toHaveBeenCalledTimes(1));
+    expect(mockSelect).toHaveBeenCalledTimes(1);
+    expect(mockSelect).toHaveBeenCalledWith(CENTER_B);
+    expect(mockSelect.mock.invocationCallOrder[0]!).toBeLessThan(nav.replace.mock.invocationCallOrder[0]!);
+    const [to] = nav.replace.mock.calls[0] as [{ pathname: string; params: Record<string, unknown> }];
+    expect(to.pathname).toBe('/visit');
+    expect(to.params.centerId).toBe(CENTER_B);
+    // `notice` is a flag for the status screen (D-51): present and non-empty; never `placed` with it.
+    expect(typeof to.params.notice).toBe('string');
+    expect(String(to.params.notice).length).toBeGreaterThan(0);
+    expect(to.params.placed).toBeUndefined();
+    expect(nav.push).not.toHaveBeenCalled();
+    expect(nav.navigate).not.toHaveBeenCalled();
+  });
+});

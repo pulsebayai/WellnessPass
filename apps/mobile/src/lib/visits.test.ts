@@ -121,18 +121,25 @@ it('own my_visits, status=eq.active, optional center filter', async () => {
     ['status', 'eq', 'active'],
   ]);
 
-  // Without a center (app start / resume, UX §6 lost response): only status=eq.active, no center or user filter.
+  // T-1 (owner 8 Dec, B10b N-1): the center is required and its filter unconditional; even '' is filtered
+  // (center_id=eq.''), never an any-center read.
   mockState.calls = [];
   mockState.rows = [VISIT];
-  await expect(fetchActiveVisit()).resolves.toEqual(VISIT);
+  await expect(fetchActiveVisit('')).resolves.toEqual(VISIT);
   call = onlyCall();
   expect(call.table).toBe('my_visits');
-  expect(filters(call)).toEqual([['status', 'eq', 'active']]);
+  expect(filters(call)).toEqual([
+    ['center_id', 'eq', ''],
+    ['status', 'eq', 'active'],
+  ]);
 
   mockState.calls = [];
   mockState.rows = [];
-  await expect(fetchActiveVisit()).resolves.toBeNull();
-  expect(filters(onlyCall())).toEqual([['status', 'eq', 'active']]);
+  await expect(fetchActiveVisit('')).resolves.toBeNull();
+  expect(filters(onlyCall())).toEqual([
+    ['center_id', 'eq', ''],
+    ['status', 'eq', 'active'],
+  ]);
 
   // Never a user filter or a non-view source: the view and RLS decide whose rows these are.
   for (const c of mockState.calls) {
@@ -143,5 +150,24 @@ it('own my_visits, status=eq.active, optional center filter', async () => {
   // A failed read rejects: the caller shows its error state, never "no active visit".
   mockState.error = { message: 'network down' };
   await expect(fetchActiveVisit(CENTER_A)).rejects.toBeDefined();
-  await expect(fetchActiveVisit()).rejects.toBeDefined();
+  await expect(fetchActiveVisit('')).rejects.toBeDefined();
+});
+
+// ---------------------------------------------------------------------------------------------
+// 04 B10b — N-1 (reviewer; owner ruling T-1, 8 Dec): `fetchActiveVisit(centerId: string)` always filters by the center
+// it is given, so no input (not even '') can produce an unfiltered, any-center read. Additions only.
+// ---------------------------------------------------------------------------------------------
+describe('fetchActiveVisit — required center (B10b, N-1)', () => {
+  it('fetchActiveVisit("") → center_id=eq."" + status=eq.active, never unfiltered', async () => {
+    mockState.rows = [];
+    await expect(fetchActiveVisit('')).resolves.toBeNull();
+    const call = onlyCall();
+    expect(call.table).toBe('my_visits');
+    expect(filters(call)).toEqual([
+      ['center_id', 'eq', ''],
+      ['status', 'eq', 'active'],
+    ]);
+    // Never the status filter alone (that would read the active visit at any center).
+    expect(filters(call).some(([c]) => c === 'center_id')).toBe(true);
+  });
 });

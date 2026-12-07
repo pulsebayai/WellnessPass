@@ -1320,11 +1320,29 @@ describe('routing — 04 B8 active visit → status screen', () => {
     await b8Settle();
     expect(b8Opened()).toEqual([B5_CENTER_A]);
 
-    // Next foreground: opened once more.
-    await foreground();
-    await waitFor(() => expect(b8Opened()).toEqual([B5_CENTER_A, B5_CENTER_A]));
-    await b8Settle();
-    expect(b8Opened()).toHaveLength(2);
+    // T-2 (owner 8 Dec, B10b M-2): the member came back from /visit (blur → focus of the wallet) before the next
+    // foreground; a second foreground with the wallet still focused is the M-2 double open (B10b block below).
+    const t2Focused = jest.mocked(b9bUseIsFocused);
+    try {
+      t2Focused.mockImplementation(() => false);
+      await act(async () => {
+        await screen.rerender(<Index />);
+      });
+      await b8Settle();
+      t2Focused.mockImplementation(() => true);
+      await act(async () => {
+        await screen.rerender(<Index />);
+      });
+      await b8Settle();
+
+      // Next foreground: opened once more.
+      await foreground();
+      await waitFor(() => expect(b8Opened()).toEqual([B5_CENTER_A, B5_CENTER_A]));
+      await b8Settle();
+      expect(b8Opened()).toHaveLength(2);
+    } finally {
+      t2Focused.mockImplementation(() => true);
+    }
   });
 
   it('active visits at both centers, E2E Center selected → status for E2E Center only (extra)', async () => {
@@ -1752,5 +1770,199 @@ describe('routing — 04 B9b wallet re-read on return from the check-in flow', (
     await setFocused(view, false);
     expect(counts()).toEqual(mounted);
     expect(b8Opened()).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// 04 B10b — single navigation guard (B11 reviewer I-2 double tap, M-2 double auto-open; plan B10b, P-10; owner T-2,
+// 8 Dec). Additions only (apart from the T-2 blur → focus in the B8 case above). Same fake, router double and setup
+// as the B9b block; focus is driven through the file's `useIsFocused` jest.fn.
+// Contract (plan B10b): `index.tsx` owns one guard (`createNavGuard`, lib/navGuard) and provides it through
+// `NavGuardContext`; the wallet's Check in (`/scan`), the "View your order" row (`/visit`) and the §9 auto-open
+// (`/visit`) all push through it. From a press or an auto-open until the wallet regains focus (blur → focus, the B9b
+// effect) or the user changes, none of them pushes anything more. No timer releases it.
+// ---------------------------------------------------------------------------------------------
+describe('routing — 04 B10b single navigation guard (I-2, M-2)', () => {
+  let currentStateDesc: PropertyDescriptor | undefined;
+  const focus = { current: true };
+  const ROW = 'View your order, token 0 1 2';
+  const CHECK_IN = 'Check in, scan the QR code at your center';
+  const settle = async () => {
+    await b8Settle();
+    await b8Settle();
+    await b8Settle();
+  };
+  const setFocused = async (view: { rerender: (el: React.ReactElement) => unknown }, value: boolean) => {
+    focus.current = value;
+    await act(async () => {
+      await view.rerender(<Index />);
+    });
+    await settle();
+  };
+  /** The member checked in on another path meanwhile: balance −1 and an active visit at E2E Center. */
+  const checkedInMeanwhile = () => {
+    mockDb.tables.my_memberships = { rows: [membershipRow(9)] };
+    mockDb.tables.my_visits = { rows: [b8Visit(B5_CENTER_A, 'E2E Center', 12)] };
+  };
+  /** Every push/navigate target, in order: '/scan' or '/visit:<centerId>'. */
+  const pushes = (): string[] =>
+    [...b8Nav.push.mock.calls, ...b8Nav.navigate.mock.calls]
+      .map(([to]) => to as string | { pathname?: string; params?: { centerId?: string } })
+      .map((t) =>
+        typeof t === 'string'
+          ? t
+          : t?.pathname === '/visit'
+            ? `/visit:${String(t.params?.centerId)}`
+            : String(t?.pathname),
+      );
+  const pullToRefresh = async () => {
+    const rc = b7RefreshControlAbove(screen.getByLabelText('9 shakes left at E2E Center'));
+    expect(rc).toBeDefined();
+    await act(async () => {
+      await rc!.props.onRefresh!();
+    });
+    await settle();
+  };
+
+  beforeEach(() => {
+    eqCalls = [];
+    authCallback = null;
+    appStateHandlers = [];
+    mockB8Params.current = {};
+    focus.current = true;
+    jest.mocked(b9bUseIsFocused).mockImplementation(() => focus.current);
+    mockDb.session = SESSION;
+    useOnline.mockReturnValue(true);
+    supabase.from.mockImplementation(richFrom);
+    auth.onAuthStateChange!.mockImplementation((cb: (event: string, session: unknown) => void) => {
+      authCallback = cb;
+      return { data: { subscription: { unsubscribe: jest.fn() } } };
+    });
+    auth.signOut!.mockImplementation(async () => {
+      mockDb.session = null;
+      authCallback?.('SIGNED_OUT', null);
+      return { error: null };
+    });
+    jest.spyOn(AppState, 'addEventListener').mockImplementation((type: string, handler: (s: AppStateStatus) => void) => {
+      if (type === 'change') appStateHandlers.push(handler);
+      return {
+        remove: () => {
+          appStateHandlers = appStateHandlers.filter((h) => h !== handler);
+        },
+      } as ReturnType<typeof AppState.addEventListener>;
+    });
+    currentStateDesc = Object.getOwnPropertyDescriptor(AppState, 'currentState');
+    Object.defineProperty(AppState, 'currentState', { value: 'active', configurable: true, writable: true });
+    jest.spyOn(secureStorage, 'setItem').mockResolvedValue(undefined);
+    jest.spyOn(secureStorage, 'getItem').mockResolvedValue(null);
+    mockDb.tables = {
+      profiles: { rows: [{ id: USER_ID, display_name: 'E2E Member' }] },
+      my_role_assignments: { rows: [] },
+      my_memberships: { rows: [membershipRow(10)] },
+      ledger_history: { rows: [openingRow(10)] },
+      my_visits: { rows: [] },
+    };
+  });
+
+  afterEach(() => {
+    if (currentStateDesc) Object.defineProperty(AppState, 'currentState', currentStateDesc);
+    jest.mocked(b9bUseIsFocused).mockImplementation(() => true);
+    supabase.from.mockImplementation(originalFrom);
+    auth.onAuthStateChange!.mockImplementation(originalOnAuth);
+    auth.signOut!.mockImplementation(originalSignOut);
+    useOnline.mockReturnValue(true);
+    jest.restoreAllMocks();
+  });
+
+  it('row tap + auto-open → one /visit', async () => {
+    // Start without a visit: the start open is used, nothing opens.
+    await render(<Index />);
+    await screen.findByLabelText('10 shakes left at E2E Center');
+    await settle();
+    expect(pushes()).toEqual([]);
+    // Checked in meanwhile; pull-to-refresh (no open of its own) shows the row.
+    checkedInMeanwhile();
+    const rc = b7RefreshControlAbove(screen.getByLabelText('10 shakes left at E2E Center'));
+    await act(async () => {
+      await rc!.props.onRefresh!();
+    });
+    await settle();
+    expect(await screen.findByRole('button', { name: ROW })).toBeOnTheScreen();
+    expect(pushes()).toEqual([]);
+
+    // The member taps the row; before the wallet blurs, the app comes back to the foreground (auto-open).
+    await fireEvent.press(screen.getByRole('button', { name: ROW }));
+    const visitsBefore = callsTo('my_visits');
+    await foreground();
+    await waitFor(() => expect(callsTo('my_visits')).toBeGreaterThan(visitsBefore));
+    await settle();
+    expect(pushes()).toEqual([`/visit:${B5_CENTER_A}`]);
+    expect(b8Nav.replace).not.toHaveBeenCalled();
+  });
+
+  it('foreground second read before blur → one /visit', async () => {
+    await render(<Index />);
+    await screen.findByLabelText('10 shakes left at E2E Center');
+    await settle();
+    checkedInMeanwhile();
+    // First foreground: the auto-open pushes /visit.
+    await foreground();
+    await waitFor(() => expect(pushes()).toEqual([`/visit:${B5_CENTER_A}`]));
+    await settle();
+    // A second foreground before the wallet ever blurred (the push has not landed yet): nothing more.
+    const visitsBefore = callsTo('my_visits');
+    await foreground();
+    await waitFor(() => expect(callsTo('my_visits')).toBeGreaterThan(visitsBefore));
+    await settle();
+    expect(pushes()).toEqual([`/visit:${B5_CENTER_A}`]);
+    expect(b8Nav.replace).not.toHaveBeenCalled();
+  });
+
+  it('Check in then auto-open before blur → only /scan', async () => {
+    await render(<Index />);
+    await screen.findByLabelText('10 shakes left at E2E Center');
+    await settle();
+    checkedInMeanwhile();
+    // The member taps Check in; before the wallet blurs, a foreground read finds an active visit.
+    await fireEvent.press(screen.getByRole('button', { name: CHECK_IN }));
+    expect(pushes()).toEqual(['/scan']);
+    const visitsBefore = callsTo('my_visits');
+    await foreground();
+    await waitFor(() => expect(callsTo('my_visits')).toBeGreaterThan(visitsBefore));
+    await settle();
+    expect(await screen.findByRole('button', { name: ROW })).toBeOnTheScreen();
+    expect(pushes()).toEqual(['/scan']);
+    expect(b8Nav.replace).not.toHaveBeenCalled();
+  });
+
+  it('after blur → focus, Check in and the row push again', async () => {
+    const view = await render(<Index />);
+    await screen.findByLabelText('10 shakes left at E2E Center');
+    await settle();
+
+    // Check in → /scan; the scanner covers the wallet (blur); the member checks in and comes back (focus).
+    await fireEvent.press(screen.getByRole('button', { name: CHECK_IN }));
+    expect(pushes()).toEqual(['/scan']);
+    await setFocused(view, false);
+    checkedInMeanwhile();
+    await setFocused(view, true);
+    expect(await screen.findByRole('button', { name: ROW })).toBeOnTheScreen();
+    await screen.findByLabelText('9 shakes left at E2E Center');
+
+    // Released: Check in pushes again.
+    await fireEvent.press(screen.getByRole('button', { name: CHECK_IN }));
+    expect(pushes()).toEqual(['/scan', '/scan']);
+    await setFocused(view, false);
+    await setFocused(view, true);
+
+    // Released: the row pushes /visit; back from it, the row pushes again.
+    await fireEvent.press(screen.getByRole('button', { name: ROW }));
+    expect(pushes()).toEqual(['/scan', '/scan', `/visit:${B5_CENTER_A}`]);
+    await setFocused(view, false);
+    await setFocused(view, true);
+    await pullToRefresh();
+    await fireEvent.press(screen.getByRole('button', { name: ROW }));
+    expect(pushes()).toEqual(['/scan', '/scan', `/visit:${B5_CENTER_A}`, `/visit:${B5_CENTER_A}`]);
+    expect(b8Nav.replace).not.toHaveBeenCalled();
   });
 });

@@ -49,8 +49,23 @@ var rest = SUPABASE_URL + '/rest/v1/';
 var gotrue = SUPABASE_URL + '/auth/v1/admin/users';
 var functions = SUPABASE_URL + '/functions/v1/';
 
+// M-4 (04 B10b): a failure names what failed, the HTTP status and, when the body is JSON with a string `code`
+// (PostgREST / edge) or `error_code` (GoTrue), that code. Never the raw body or any other field (it may echo a
+// phone, a name or a token).
 function must(r, okStatuses, what) {
-  if (okStatuses.indexOf(r.status) < 0) throw new Error('checkin.js: ' + what + ' failed ' + r.status + ' ' + r.body);
+  if (okStatuses.indexOf(r.status) < 0) {
+    var code = '';
+    try {
+      var b = JSON.parse(r.body);
+      if (b && typeof b.code === 'string') code = ' ' + b.code;
+      else if (b && typeof b.error_code === 'string') code = ' ' + b.error_code;
+    } catch (notJson) {
+      // Not JSON: status only (the parse error text may quote the body, so it is never used).
+      void notJson;
+      code = '';
+    }
+    throw new Error('checkin.js: ' + what + ' failed ' + r.status + code);
+  }
   return r;
 }
 function rows(path, what) {

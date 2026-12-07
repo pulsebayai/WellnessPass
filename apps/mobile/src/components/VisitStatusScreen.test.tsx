@@ -547,84 +547,9 @@ describe('VisitStatusScreen — placed notice + joined announcement (B8b)', () =
     delete routerDouble.setParams;
   });
 
-  type Props = Parameters<typeof VisitStatusScreen>[0];
-  const renderPlaced = async (placed: number) => {
-    const props = { centerId: CENTER_A, placed, onClose: jest.fn() } as unknown as Props;
-    const view = await render(<VisitStatusScreen {...props} />);
-    await flush();
-    return { props, view };
-  };
-
-  /** Everything rendered (text and accessibility labels) in tree order. */
-  const b8bText = (): string => {
-    type Node = { props: Record<string, unknown>; children: Array<Node | string> | null };
-    const out: string[] = [];
-    const walk = (n: Node | string | null) => {
-      if (n === null) return;
-      if (typeof n === 'string') return void out.push(n);
-      if (typeof n.props.accessibilityLabel === 'string') out.push(n.props.accessibilityLabel);
-      for (const c of n.children ?? []) walk(c);
-    };
-    const root = screen.toJSON() as unknown as Node | Node[] | null;
-    for (const n of Array.isArray(root) ? root : [root]) walk(n);
-    return out.join('\n');
-  };
-
-  /** A focus move landed on the placed notice. */
-  const focusedOnPlaced = () => {
-    const send = jest.mocked(AccessibilityInfo.sendAccessibilityEvent).mock.calls.filter(([, t]) => t === 'focus').map(([n]) => n);
-    const set = jest.mocked(AccessibilityInfo.setAccessibilityFocus).mock.calls.map(([n]) => n);
-    return [...send, ...set].some((node) => {
-      const p = (node as { props?: Record<string, unknown> } | null)?.props ?? {};
-      return p.accessibilityLabel === B8B_PLACED_LABEL || p.children === B8B_PLACED;
-    });
-  };
+  // #36 (owner 8 Dec): the helpers of the two removed placed cases (renderPlaced, b8bText, focusedOnPlaced) went
+  // with them; the D-51 block below covers placed with its own helpers.
   const allAnnouncements = () => [...announce.mock.calls, ...announceOpts.mock.calls].map(([m]) => String(m));
-
-  it('placed 12 → "Order placed." labelled "Order placed. Your token is 0 1 2.", one vibration, focus on the notice before the first read resolves, not announced (item 1)', async () => {
-    const first = readLater();
-    await renderPlaced(12);
-    // The first read has not answered yet: the notice is there already.
-    expect(screen.getByText(LOADING)).toBeOnTheScreen();
-    expect(screen.queryByLabelText(TOKEN_LABEL)).toBeNull();
-    expect(screen.getByText(B8B_PLACED)).toBeOnTheScreen();
-    expect(screen.getByLabelText(B8B_PLACED_LABEL)).toBeOnTheScreen();
-    // "✓" shown, hidden from TalkBack.
-    expect(screen.getAllByText('✓', { includeHiddenElements: true }).length).toBeGreaterThan(0);
-    expect(screen.queryByText('✓')).toBeNull();
-    // Focus on the first frame, still before the read resolves.
-    await advance(300);
-    expect(reads()).toBe(1);
-    expect(focusedOnPlaced()).toBe(true);
-    expect(vibrate).toHaveBeenCalledTimes(1);
-
-    // The read answers: the notice stays at the top, above the eyebrow.
-    await act(async () => {
-      first.resolve(VISIT_A);
-      await first.promise;
-    });
-    await flush();
-    expect(screen.getByLabelText(TOKEN_LABEL)).toBeOnTheScreen();
-    const text = b8bText();
-    expect(text.indexOf(B8B_PLACED_LABEL)).toBeGreaterThanOrEqual(0);
-    expect(text.indexOf(B8B_PLACED_LABEL)).toBeLessThan(text.indexOf(EYEBROW));
-    // Further reads: still one vibration; the notice is never announced.
-    await advance(2 * REFRESH_MS);
-    expect(vibrate).toHaveBeenCalledTimes(1);
-    expect(allAnnouncements().filter((m) => /Order placed/.test(m))).toEqual([]);
-  });
-
-  it('placed + first read fails → notice above "We couldn\'t load your order." (item 1)', async () => {
-    mockFetch.mockReset();
-    mockFetch.mockRejectedValue(new Error('network'));
-    await renderPlaced(12);
-    expect(screen.getByText(B8B_LOAD_ERROR)).toBeOnTheScreen();
-    expect(screen.getByLabelText(B8B_PLACED_LABEL)).toBeOnTheScreen();
-    const text = b8bText();
-    expect(text.indexOf(B8B_PLACED_LABEL)).toBeGreaterThanOrEqual(0);
-    expect(text.indexOf(B8B_PLACED_LABEL)).toBeLessThan(text.indexOf(B8B_LOAD_ERROR));
-    expect(vibrate).toHaveBeenCalledTimes(1);
-  });
 
   it('route: placed param taken once and cleared with setParams; re-render, refresh and a fresh mount without placed → no notice, no second vibration (item 1)', async () => {
     mockParams.current = { centerId: CENTER_A, placed: '12' };
@@ -978,20 +903,6 @@ describe('VisitStatusScreen — accessibility + §8 states (B9)', () => {
     expect(screen.queryByText(B9_LOAD_ERROR)).toBeNull();
   });
 
-  it('placed + first-load error → focus stays on the placed notice, never moves to the error (B8b carry-forward 2)', async () => {
-    mockFetch.mockReset();
-    mockFetch.mockRejectedValue(new Error('network'));
-    await render(<VisitStatusScreen {...({ centerId: CENTER_A, placed: 12, onClose: jest.fn() } as Parameters<typeof VisitStatusScreen>[0])} />);
-    await flush();
-    await advance(600);
-    expect(screen.getByText(B9_LOAD_ERROR)).toBeOnTheScreen();
-    expect(a11y.focused().filter((t) => t === B9_PLACED_LABEL)).toHaveLength(1);
-    expect(a11y.focused().filter((t) => t.includes(B9_LOAD_ERROR))).toHaveLength(0);
-    await advance(2 * REFRESH_MS);
-    expect(a11y.focused().filter((t) => t.includes(B9_LOAD_ERROR))).toHaveLength(0);
-    expect(a11y.focused().filter((t) => t === TOKEN_LABEL)).toHaveLength(0);
-  });
-
   it('§8 refresh error: "! Couldn\'t update. Last updated {time}." + inline Try again ≥ 48, announced once on updated → failing (not per failed poll), no focus move', async () => {
     await renderStatus();
     await advance(600);
@@ -1122,18 +1033,327 @@ describe('VisitStatusScreen — §7d notice label (B9b, F2)', () => {
     expect(a11y.focused().filter((t) => t === B9B_NOTICE_LABEL)).toHaveLength(1);
     expect(screen.getByText(NOTICE)).toBeOnTheScreen();
   });
+});
 
-  it('F2: a notice without a trailing token → the element\'s label is the notice text unchanged', async () => {
-    const PLAIN = "You're already checked in at E2E Center.";
-    await renderStatus({ notice: PLAIN });
-    await advance(600);
-    const notice = screen.getByLabelText(PLAIN);
+// ---------------------------------------------------------------------------------------------
+// 04 B10b — D-51 untrusted route params (B11 reviewer I-1; architect 06b1aee: spec API "Mobile deep-link routes",
+// DL-1…DL-11; owner 8 Dec #36). Every route is openable as `wellnesspass://visit?centerId=…&notice=…&placed=…`, so
+// the params are untrusted. Contract (spec, exact):
+//   - `notice` is a FLAG: its value is never rendered, parsed, logged or used as a label. With an active visit V the
+//     §7d notice is built from V only: visible "You're already checked in at <V.center_name>, token <012>.", label the
+//     same with the token digit by digit; one element, no live region, never announced, "i" hidden, focus once.
+//   - `placed` shows "Order placed." (label "Order placed. Your token is 0 1 2."), one `Vibration.vibrate()` and focus
+//     once on it ONLY when it equals V.token_no and no `notice` came with it.
+//   - Decision point = the FIRST SUCCESSFUL read (open, Try again, periodic refresh, reconnect), made once. Before it
+//     the screen is exactly the no-param screen (loading / first-load error, focus per §0 9.5): no notice, no
+//     vibration. A null read, a mismatch, or both params → no notice, no vibration (focus on the token block when V).
+// Rendered through `app/visit.tsx` with `mockParams`. Additions only, apart from the #36 removals above.
+// ---------------------------------------------------------------------------------------------
+const DL_PLACED = 'Order placed.';
+const DL_CENTER_B = 'bbbbbbbb-0000-4000-8000-00000000000b';
+
+describe('VisitStatusScreen — D-51 untrusted route params (B10b, I-1)', () => {
+  let a11y: ReturnType<typeof b9SpyA11y>;
+  let vibrate: jest.SpyInstance;
+  let setParams: jest.Mock;
+  const routerDouble = nav as unknown as Record<string, unknown>;
+
+  beforeEach(() => {
+    a11y = b9SpyA11y();
+    vibrate = jest.spyOn(ReactNative.Vibration, 'vibrate').mockImplementation(() => undefined);
+    setParams = jest.fn();
+    routerDouble.setParams = setParams;
+  });
+
+  afterEach(() => {
+    delete routerDouble.setParams;
+  });
+
+  const openRoute = async (params: Record<string, string>) => {
+    mockParams.current = params;
+    const view = await render(<VisitRoute />);
+    await flush();
+    return view;
+  };
+  const answer = async (d: Deferred<MyVisit | null>, v: MyVisit | null) => {
+    await act(async () => {
+      d.resolve(v);
+      await d.promise;
+    });
+    await flush();
+  };
+  /** Everything in the host tree, hidden elements included: every string child and every string prop (labels, hints,
+   *  values, nested plain objects); React elements held in props (e.g. refreshControl) are skipped. */
+  const everything = (): string => {
+    const out: string[] = [];
+    const seen = new WeakSet<object>();
+    const walkValue = (v: unknown) => {
+      if (typeof v === 'string') return void out.push(v);
+      if (typeof v === 'number') return void out.push(String(v));
+      if (!v || typeof v !== 'object' || seen.has(v)) return;
+      // Host JSON nodes carry $$typeof react.test.json; anything else with $$typeof is a React element in a prop.
+      const tag = (v as { $$typeof?: unknown }).$$typeof;
+      if (tag !== undefined && tag !== Symbol.for('react.test.json')) return;
+      seen.add(v);
+      if (Array.isArray(v)) return void v.forEach(walkValue);
+      if ('props' in v && 'type' in v) {
+        const n = v as { props: Record<string, unknown>; children?: unknown };
+        for (const [k, pv] of Object.entries(n.props)) if (k !== 'children') walkValue(pv);
+        return void walkValue(n.children);
+      }
+      for (const pv of Object.values(v)) walkValue(pv);
+    };
+    walkValue(screen.toJSON());
+    return out.join('\n');
+  };
+  const noPlacedNotice = () => {
+    expect(screen.queryByText(DL_PLACED, { includeHiddenElements: true })).toBeNull();
+    expect(screen.queryByLabelText(/^Order placed/, { includeHiddenElements: true })).toBeNull();
+    expect(everything()).not.toMatch(/Order placed/);
+  };
+  const noSection7d = () => {
+    expect(screen.queryByLabelText(B9B_NOTICE_LABEL, { includeHiddenElements: true })).toBeNull();
+    expect(everything()).not.toMatch(/already checked in/);
+  };
+  const focusedOn = (label: string) => a11y.focused().filter((t) => t === label).length;
+  const section7dShownOnce = () => {
+    const notice = screen.getByLabelText(B9B_NOTICE_LABEL);
     expect(notice.props.accessible).toBe(true);
-    expect(entryLabelled(PLAIN)).toHaveLength(1);
-    expect(within(notice).getByText(PLAIN)).toBeOnTheScreen();
-    expect(b9InLiveRegion(entryLabelled(PLAIN)[0]!)).toBe(false);
-    expect(a11y.focused().filter((t) => t === PLAIN)).toHaveLength(1);
+    expect(within(notice).getByText(NOTICE)).toBeOnTheScreen();
+    expect(b9Walk().filter((e) => e.node.props.accessibilityLabel === B9B_NOTICE_LABEL)).toHaveLength(1);
+    expect(b9InLiveRegion(b9Walk().find((e) => e.node.props.accessibilityLabel === B9B_NOTICE_LABEL)!)).toBe(false);
+    expect(focusedOn(B9B_NOTICE_LABEL)).toBe(1);
+    expect(focusedOn(TOKEN_LABEL)).toBe(0);
     expect(a11y.announced().filter((m) => /already checked in/.test(m))).toEqual([]);
     b9GlyphsHidden();
+  };
+
+  it('DL-1: free `notice` text (fixture-range number) + read VISIT_A → that text absent everywhere (hidden elements, every label, logs); §7d copy built from the read, label "…, token 0 1 2.", focused once', async () => {
+    const FREE = 'Call +91 90000 05555 for a refund';
+    const logs = (['log', 'info', 'warn', 'error'] as const).map((k) => jest.spyOn(console, k));
+    await openRoute({ centerId: CENTER_A, notice: FREE });
+    await advance(600);
+    expect(screen.getByLabelText(TOKEN_LABEL)).toBeOnTheScreen();
+    // The link's text is nowhere: not shown, not hidden, not a label, not logged.
+    const all = everything();
+    for (const part of [FREE, 'Call +91', '90000 05555', '9000005555', 'refund']) expect(all).not.toContain(part);
+    expect(screen.queryByText(/refund/, { includeHiddenElements: true })).toBeNull();
+    expect(screen.queryByLabelText(/refund|05555/, { includeHiddenElements: true })).toBeNull();
+    for (const spy of logs) {
+      for (const args of spy.mock.calls) expect(args.map(String).join(' ')).not.toMatch(/05555|refund/);
+    }
+    // The §7d notice is the screen's own copy from VISIT_A.
+    expect(screen.getByText(NOTICE)).toBeOnTheScreen();
+    section7dShownOnce();
+    await advance(2 * REFRESH_MS);
+    expect(focusedOn(B9B_NOTICE_LABEL)).toBe(1);
+    expect(everything()).not.toContain('05555');
+  });
+
+  it('DL-2: `notice` + read held pending → "Loading your order…" shown and focused, no notice text or label; resolve VISIT_A → notice appears, focused once, token block not focused', async () => {
+    const first = readLater();
+    await openRoute({ centerId: CENTER_A, notice: NOTICE });
+    await advance(600);
+    noSection7d();
+    expect(screen.queryByText(NOTICE, { includeHiddenElements: true })).toBeNull();
+    expect(screen.getByText(LOADING)).toBeOnTheScreen();
+    expect(a11y.focused()).toContain(LOADING);
+
+    await answer(first, VISIT_A);
+    await advance(600);
+    expect(screen.getByLabelText(TOKEN_LABEL)).toBeOnTheScreen();
+    section7dShownOnce();
+    // Refreshes never repeat it.
+    await advance(2 * REFRESH_MS);
+    expect(focusedOn(B9B_NOTICE_LABEL)).toBe(1);
+  });
+
+  it('DL-3: `notice` + read null → "This visit has ended…", no notice', async () => {
+    mockFetch.mockResolvedValue(null);
+    await openRoute({ centerId: CENTER_A, notice: NOTICE });
+    await advance(600);
+    expect(screen.getByText(B9_NOT_FOUND)).toBeOnTheScreen();
+    noSection7d();
+    expect(screen.queryByLabelText(TOKEN_LABEL)).toBeNull();
+  });
+
+  it('DL-4: `notice` + first read fails → first-load error focused, no notice; Try again → VISIT_A → notice appears, focused once', async () => {
+    mockFetch.mockReset();
+    mockFetch.mockRejectedValue(new Error('network'));
+    await openRoute({ centerId: CENTER_A, notice: NOTICE });
+    await advance(600);
+    expect(screen.getByText(B9_LOAD_ERROR)).toBeOnTheScreen();
+    noSection7d();
+    expect(a11y.focused().filter((t) => t.includes(B9_LOAD_ERROR))).toHaveLength(1);
+
+    mockFetch.mockResolvedValue(VISIT_A);
+    await fireEvent.press(screen.getByRole('button', { name: 'Try again' }));
+    await flush();
+    await advance(600);
+    expect(screen.getByLabelText(TOKEN_LABEL)).toBeOnTheScreen();
+    section7dShownOnce();
+  });
+
+  it('DL-5: `placed` 12 + read held pending → no "Order placed.", no vibration, loading focused; resolve VISIT_A (token 12) → notice + label "Order placed. Your token is 0 1 2.", exactly one vibration, focus once on the notice, not the token block', async () => {
+    const first = readLater();
+    await openRoute({ centerId: CENTER_A, placed: '12' });
+    await advance(300);
+    expect(reads()).toBe(1);
+    expect(screen.getByText(LOADING)).toBeOnTheScreen();
+    noPlacedNotice();
+    expect(vibrate).not.toHaveBeenCalled();
+    expect(a11y.focused()).toContain(LOADING);
+    // `placed` is still taken once and cleared (unchanged).
+    expect(setParams).toHaveBeenCalledTimes(1);
+    expect(setParams.mock.calls[0]![0]).toEqual({ placed: undefined });
+
+    await answer(first, VISIT_A);
+    await advance(600);
+    expect(screen.getByLabelText(TOKEN_LABEL)).toBeOnTheScreen();
+    expect(screen.getByText(DL_PLACED)).toBeOnTheScreen();
+    expect(screen.getByLabelText(B9_PLACED_LABEL)).toBeOnTheScreen();
+    expect(vibrate).toHaveBeenCalledTimes(1);
+    expect(focusedOn(B9_PLACED_LABEL)).toBe(1);
+    expect(focusedOn(TOKEN_LABEL)).toBe(0);
+    // After-read assertions carried over from the removed B8b case (#36): "✓" shown but hidden from TalkBack; the
+    // notice sits at the top, above the eyebrow; further reads: still one vibration; never announced.
+    expect(screen.getAllByText('✓', { includeHiddenElements: true }).length).toBeGreaterThan(0);
+    expect(screen.queryByText('✓')).toBeNull();
+    const all = everything();
+    expect(all.indexOf(B9_PLACED_LABEL)).toBeGreaterThanOrEqual(0);
+    expect(all.indexOf(B9_PLACED_LABEL)).toBeLessThan(all.indexOf(EYEBROW));
+    await advance(2 * REFRESH_MS);
+    expect(vibrate).toHaveBeenCalledTimes(1);
+    expect(focusedOn(B9_PLACED_LABEL)).toBe(1);
+    expect(a11y.announced().filter((m) => /Order placed/.test(m))).toEqual([]);
+  });
+
+  it('DL-6: `placed` 7 + read VISIT_A (token 12) → no notice, no vibration (also after 2 refreshes), focus on the token block', async () => {
+    await openRoute({ centerId: CENTER_A, placed: '7' });
+    await advance(600);
+    expect(screen.getByLabelText(TOKEN_LABEL)).toBeOnTheScreen();
+    noPlacedNotice();
+    expect(vibrate).not.toHaveBeenCalled();
+    expect(focusedOn(TOKEN_LABEL)).toBe(1);
+    await advance(2 * REFRESH_MS);
+    expect(reads()).toBe(3);
+    noPlacedNotice();
+    expect(vibrate).not.toHaveBeenCalled();
+  });
+
+  it('DL-7: `placed` 12 + read null → no notice, no vibration', async () => {
+    mockFetch.mockResolvedValue(null);
+    await openRoute({ centerId: CENTER_A, placed: '12' });
+    await advance(600);
+    expect(screen.getByText(B9_NOT_FOUND)).toBeOnTheScreen();
+    noPlacedNotice();
+    expect(vibrate).not.toHaveBeenCalled();
+  });
+
+  it('DL-8: `placed` 12 + first read fails → no notice, no vibration, focus on the error; next successful read VISIT_A → notice + one vibration; further reads → still one', async () => {
+    mockFetch.mockReset();
+    mockFetch.mockRejectedValue(new Error('network'));
+    await openRoute({ centerId: CENTER_A, placed: '12' });
+    await advance(600);
+    expect(screen.getByText(B8B_LOAD_ERROR)).toBeOnTheScreen();
+    noPlacedNotice();
+    expect(vibrate).not.toHaveBeenCalled();
+    // #36 (replaces 'placed + first-load error → focus stays on the placed notice'): focus on the error, as without params.
+    expect(a11y.focused().filter((t) => t.includes(B9_LOAD_ERROR))).toHaveLength(1);
+    expect(focusedOn(B9_PLACED_LABEL)).toBe(0);
+
+    // The periodic refresh succeeds: that is the first successful read.
+    mockFetch.mockResolvedValue(VISIT_A);
+    await advance(REFRESH_MS);
+    await advance(600);
+    expect(screen.getByLabelText(TOKEN_LABEL)).toBeOnTheScreen();
+    expect(screen.getByText(DL_PLACED)).toBeOnTheScreen();
+    expect(screen.getByLabelText(B9_PLACED_LABEL)).toBeOnTheScreen();
+    expect(vibrate).toHaveBeenCalledTimes(1);
+    await advance(2 * REFRESH_MS);
+    expect(vibrate).toHaveBeenCalledTimes(1);
+  });
+
+  it('DL-9: `placed` 12 + `notice` + read VISIT_A → neither notice, no vibration', async () => {
+    await openRoute({ centerId: CENTER_A, placed: '12', notice: NOTICE });
+    await advance(600);
+    expect(screen.getByLabelText(TOKEN_LABEL)).toBeOnTheScreen();
+    noPlacedNotice();
+    noSection7d();
+    expect(vibrate).not.toHaveBeenCalled();
+    expect(focusedOn(TOKEN_LABEL)).toBe(1);
+  });
+
+  it('DL-10: `placed` 12 + first successful read null, then a later read VISIT_A → no notice, no vibration (decision made once)', async () => {
+    mockFetch.mockResolvedValueOnce(null);
+    await openRoute({ centerId: CENTER_A, placed: '12' });
+    await advance(600);
+    expect(screen.getByText(B9_NOT_FOUND)).toBeOnTheScreen();
+    noPlacedNotice();
+    expect(vibrate).not.toHaveBeenCalled();
+
+    // A later read (pull-to-refresh) finds the visit: the decision was already made.
+    await act(async () => {
+      await refreshControlAbove(screen.getByText(B9_NOT_FOUND))!.props.onRefresh!();
+    });
+    await flush();
+    await advance(600);
+    expect(screen.getByLabelText(TOKEN_LABEL)).toBeOnTheScreen();
+    noPlacedNotice();
+    expect(vibrate).not.toHaveBeenCalled();
+    await advance(2 * REFRESH_MS);
+    noPlacedNotice();
+    expect(vibrate).not.toHaveBeenCalled();
+  });
+
+  it('DL-11: `centerId` of another center (read null) + `notice` + `placed` → "This visit has ended…" only', async () => {
+    mockFetch.mockResolvedValue(null);
+    // The file-level afterEach checks that every read was for CENTER_A; this case deliberately opens another center,
+    // so its reads are checked here (the screen read the center it was given; RLS: own rows only, none there) and
+    // cleared, pass or fail.
+    try {
+      await openRoute({ centerId: DL_CENTER_B, notice: NOTICE, placed: '12' });
+      await advance(600);
+      expect(screen.getByText(B9_NOT_FOUND)).toBeOnTheScreen();
+      noPlacedNotice();
+      noSection7d();
+      expect(vibrate).not.toHaveBeenCalled();
+      expect(screen.queryByLabelText(TOKEN_LABEL)).toBeNull();
+      expect(mockFetch.mock.calls.length).toBeGreaterThan(0);
+      for (const call of mockFetch.mock.calls) expect(call[0]).toBe(DL_CENTER_B);
+    } finally {
+      mockFetch.mockClear();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// 04 B10b — N-2 (reviewer): one foreground rule in `useVisitStatus`, `state !== 'background'`, for the initial
+// `AppState.currentState` and for the `change` listener (P-10: Android emits only active/background, so R1 devices are
+// unchanged; `inactive`/`unknown` count as foreground in both places). Additions only.
+// ---------------------------------------------------------------------------------------------
+describe('useVisitStatus — inactive (B10b, N-2)', () => {
+  it('N-2: AppState inactive after mount → polling continues (a read at +10 s)', async () => {
+    await renderStatus();
+    expect(reads()).toBe(1);
+    await setAppState('inactive');
+    await advance(REFRESH_MS);
+    expect(reads()).toBe(2);
+    // Background still stops it; active resumes.
+    await setAppState('background');
+    const backgrounded = reads();
+    await advance(3 * REFRESH_MS);
+    expect(reads()).toBe(backgrounded);
+    await setAppState('active');
+    await advance(REFRESH_MS);
+    expect(reads()).toBeGreaterThan(backgrounded);
+  });
+
+  it('N-2: mount with currentState inactive → first read and polling', async () => {
+    Object.defineProperty(AppState, 'currentState', { value: 'inactive', configurable: true, writable: true });
+    await renderStatus();
+    expect(reads()).toBe(1);
+    await advance(REFRESH_MS);
+    expect(reads()).toBe(2);
   });
 });

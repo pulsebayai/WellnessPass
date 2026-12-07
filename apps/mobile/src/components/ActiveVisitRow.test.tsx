@@ -80,3 +80,20 @@ describe('ActiveVisitRow — accessibility (B9)', () => {
     expect(screen.queryByText('›')).toBeNull();
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// 04 B10b — single navigation (B11 reviewer I-2; plan B10b, P-10). Additions only. Contract: the row pushes through
+// `useNavGuard()` (lib/navGuard); rendered alone it owns one guard, so a second tap before the wallet is left pushes
+// nothing more.
+// ---------------------------------------------------------------------------------------------
+describe('ActiveVisitRow — single navigation (B10b, I-2)', () => {
+  it('double tap row → one push to /visit', async () => {
+    await render(<ActiveVisitRow visit={VISIT_A} />);
+    const row = screen.getByRole('button', { name: 'View your order, token 0 1 2' });
+    await fireEvent.press(row);
+    await fireEvent.press(row);
+    expect(toStatus(CENTER_A)).toHaveLength(1);
+    expect(nav.push.mock.calls.length + nav.navigate.mock.calls.length).toBe(1);
+    expect(nav.replace).not.toHaveBeenCalled();
+  });
+});
