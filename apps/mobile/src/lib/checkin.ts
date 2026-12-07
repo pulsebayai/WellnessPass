@@ -6,13 +6,48 @@ import { uuid } from 'expo';
 import { CHECKIN_TIMEOUT_MS, type ErrorCode } from '@wp/domain';
 import { supabase, type CheckInOk, type CheckInRefusal } from './supabase';
 
+/** The open scanner's decision for one scanned text (ScannerScreen registers it while mounted). */
+export type ScanSink = (text: string) => void;
+
+let scanSink: ScanSink | null = null;
+let pendingScan: string | null = null;
+
+/**
+ * Called by the open ScannerScreen; returns the unregister function. A text that arrived while no scanner was open
+ * (E2E entry only) is handed to it once, then dropped.
+ */
+export function registerScanner(sink: ScanSink): () => void {
+  scanSink = sink;
+  if (pendingScan !== null) {
+    const text = pendingScan;
+    pendingScan = null;
+    sink(text);
+  }
+  return () => {
+    if (scanSink === sink) scanSink = null;
+  };
+}
+
+/** Drops a text waiting for a scanner (the scan route was left before a scanner opened). */
+export function clearPendingScan(): void {
+  pendingScan = null;
+}
+
 /**
  * Single entry for a scanned code: the camera's decoded text, or the already-decoded `url` param of the
- * E2E-only route. Callers pass the text unchanged; any parsing belongs here.
+ * E2E-only route. Callers pass the text unchanged. With a scanner open, that scanner decides (UX §3: parse with
+ * `parseCenterQr`, no request). With none open (the E2E route opened from the wallet), the text waits for the
+ * scanner and the route is replaced by `/scan`, so the non-visual E2E route never stays on the stack and the text
+ * gets exactly the camera's handling. The text is never logged.
  */
 export function onScanned(text: string): void {
-  // Placeholder until B4 (thin typed entry; intentionally no behaviour yet).
-  void text;
+  if (scanSink) {
+    scanSink(text);
+    return;
+  }
+  pendingScan = text;
+  // Loaded lazily: this module is also used where no router is mounted (lib tests).
+  void import('expo-router').then(({ router }) => router.replace('/scan'));
 }
 
 /** The member's order as the Order screen sends it (`teaFlavorId` null with Surprise me). */
