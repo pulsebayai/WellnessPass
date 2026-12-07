@@ -90,6 +90,8 @@ onFlowComplete:
 - assertVisible: "You can't order here until your center resumes your membership. Your credits are kept."
 - scrollUntilVisible: { element: "7 shakes left at E2E Center", direction: UP, timeout: 10000 }
 - assertVisible: "7 shakes left at E2E Center"
+# 04 B10 (B9b verifier): back down to the status line, where "Active" would show.
+- scrollUntilVisible: { element: "Paused at E2E Center", direction: DOWN, timeout: 10000 }
 - assertNotVisible: "Active"
 - assertNotVisible: ".*Maestro pause reason.*"
 - assertNotVisible: ".*E2E Admin.*"

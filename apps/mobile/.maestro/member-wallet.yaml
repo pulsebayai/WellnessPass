@@ -74,7 +74,11 @@ onFlowStart:
 - assertVisible: "(Order E2E-FIX-B-0001|Plan added, order E2E-FIX-B-0001, .+, 5 credits added)"
 - scrollUntilVisible: { element: '(\+5|Plan added, order E2E-FIX-B-0001, .+, 5 credits added)', direction: DOWN, timeout: 10000 }
 - assertVisible: '(\+5|Plan added, order E2E-FIX-B-0001, .+, 5 credits added)'
+# 04 B10 (B9b verifier): back to the hero, so the negative below looks where a stale balance would show.
+- scrollUntilVisible: { element: "5 shakes left at E2E Center B", direction: UP, timeout: 10000 }
 - assertNotVisible: "10 shakes left at E2E Center"
+# 04 B10: and back down to the history rows for the history negatives.
+- scrollUntilVisible: { element: '(\+5|Plan added, order E2E-FIX-B-0001, .+, 5 credits added)', direction: DOWN, timeout: 10000 }
 - assertNotVisible: "Carried over from your old card.*"
 - assertNotVisible: ".*E2E Platform Admin.*"
 # Restart: the device preference keeps E2E Center B (session restored, no new sign-in).
@@ -87,4 +91,6 @@ onFlowStart:
 # 04 B9b (owner, 7 Dec): the 04 Check in block sits above the hero, so this is below the fold on the CI emulator.
 - scrollUntilVisible: { element: "History at E2E Center B", direction: DOWN, timeout: 10000 }
 - assertVisible: "History at E2E Center B"
+# 04 B10 (B9b verifier): back to the hero for the stale-balance negative.
+- scrollUntilVisible: { element: "5 shakes left at E2E Center B", direction: UP, timeout: 10000 }
 - assertNotVisible: "10 shakes left at E2E Center"
