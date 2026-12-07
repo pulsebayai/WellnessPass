@@ -502,9 +502,14 @@ wtest('AC-12 PIN change pending (session issued before the flag) → 403 pin_cha
 
 // Gateway 5xx (issue #40, hosted dev run 47737679224; owner 7 Dec): a platform-made 502/503/504/546 (or 500 with a
 // non-function body) restarts the whole case with a fresh pool member, max 2 restarts (test-utils/gateway.ts).
+// Each attempt gets its OWN fresh center (menu included, via checkinCenter), deliberately NOT registered in
+// fileCenters: call 31 is a valid check-in, so if the platform answers it with a gateway 5xx after the function
+// already committed a visit, that orphan visit (unknowable, never in `accepted`) sits only at the abandoned attempt's
+// center, outside the AC-2 reconciliation scope, and cannot fail it. A completed attempt proves its center has no
+// visit at all. personas.cleanup() still deactivates these centers (it matches every e2e-tmp-<runId>-% slug; D-25).
 wtest('AC-12 rate limit: one pool member, calls 1–30 with invalid bodies → 400 (none limited); the 31st within the minute (a valid check-in) → 429 rate_limited, nothing written', async () => {
-  const x = await authCenter();
   await restartOnGateway('member-checkin AC-12 rate limit', async () => {
+    const x = await checkinCenter(personas, true);
     const m = await member([{ center: x, credits: 2 }]);
     const before = await rowCounts(admin, m.id);
     const started = Date.now();
@@ -522,6 +527,7 @@ wtest('AC-12 rate limit: one pool member, calls 1–30 with invalid bodies → 4
     assertCode(r31, 429, { ok: false, code: 'rate_limited' }, '31st call');
     assertEquals(diffCounts(before, await rowCounts(admin, m.id)), ZERO, 'nothing written');
     assertEquals(await balanceOf(admin, m.memberships[x.id]), 2, 'balance unchanged');
+    assertEquals(await visitsAt(x.id), [], 'no visit at this attempt\'s center');
   });
 });
 
