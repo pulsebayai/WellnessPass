@@ -28,6 +28,11 @@ const FOCUS_DELAY_MS = 100;
 /** Token read digit by digit by TalkBack: 12 → "0 1 2" (UX §0 Words). */
 const spokenToken = (tokenNo: number) => formatToken(tokenNo).split('').join(' ');
 
+/** §7d notice label (F2): a trailing "token 012." is read digit by digit ("token 0 1 2."); otherwise unchanged. */
+function noticeLabel(notice: string): string {
+  return notice.replace(/token (\d{3,4})\.$/, (_m, digits: string) => `token ${digits.split('').join(' ')}.`);
+}
+
 /** "10:42 am" (device clock). */
 function clock(d: Date): string {
   const h = d.getHours();
@@ -89,8 +94,8 @@ export function VisitStatusScreen({ centerId, notice, placed: placedProp, onClos
     }, FOCUS_DELAY_MS);
     return () => clearTimeout(t);
   }, [placed]);
-  // §7d notice: focus once, never announced (no live region; §0 item 9.4).
-  const noticeRef = useRef<ComponentRef<typeof Text> | null>(null);
+  // §7d notice: one labelled element (F2), focus once, never announced (no live region; §0 item 9.4).
+  const noticeRef = useRef<ComponentRef<typeof View> | null>(null);
   const hasNotice = Boolean(notice);
   useEffect(() => {
     if (!hasNotice) return;
@@ -228,11 +233,9 @@ export function VisitStatusScreen({ centerId, notice, placed: placedProp, onClos
         </View>
       ) : null}
       {notice ? (
-        <View style={s.notice}>
+        <View ref={noticeRef} style={s.notice} accessible accessibilityLabel={noticeLabel(notice)}>
           <Text style={s.noticeIcon} importantForAccessibility="no" accessibilityElementsHidden>i</Text>
-          <Text ref={noticeRef} style={s.noticeText}>
-            {notice}
-          </Text>
+          <Text style={s.noticeText}>{notice}</Text>
         </View>
       ) : null}
       {body}

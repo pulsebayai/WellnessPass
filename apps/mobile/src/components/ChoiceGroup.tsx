@@ -31,7 +31,14 @@ export const ChoiceGroup = forwardRef<ComponentRef<typeof View>, Props>(function
   return (
     <View style={s.wrap}>
       <Text style={s.heading}>{heading ?? label}</Text>
-      <View ref={ref} accessible accessibilityRole="radiogroup" accessibilityLabel={label} style={s.options}>
+      <View
+        ref={ref}
+        accessible
+        accessibilityRole="radiogroup"
+        accessibilityLabel={label}
+        accessibilityHint={error ?? undefined}
+        style={s.options}
+      >
         {options.map((o) => (
           <ChoiceTile
             key={o.id}
@@ -46,7 +53,8 @@ export const ChoiceGroup = forwardRef<ComponentRef<typeof View>, Props>(function
           />
         ))}
       </View>
-      {error ? <ErrorLine text={error} /> : null}
+      {/* Focus-only (F1b): the group gets focus and its hint carries the error; the line is not a live region. */}
+      {error ? <ErrorLine text={error} live={false} /> : null}
     </View>
   );
 });

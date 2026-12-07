@@ -253,8 +253,8 @@ export function OrderScreen({ userId, membership, memberships, menu: initialMenu
     const missingTea = teaChoice === null;
     const missingShake = shakeId === null;
     setTeaError(missingTea);
-    // A 1-option temperature group is preselected; the error is for a real choice only (designer item 5).
-    setTemperatureError(temperatureId === null && temperatures.length > 1);
+    // Shown whenever no temperature is chosen (F4): a 1-option group is preselected only at open, never after a re-read.
+    setTemperatureError(temperatureId === null);
     setShakeError(missingShake);
     setSubmitError(null);
     const selection = { teaFlavorId: flavorId, surprise, temperatureId, shakeId };
@@ -295,7 +295,6 @@ export function OrderScreen({ userId, membership, memberships, menu: initialMenu
     flavorId,
     surprise,
     temperatureId,
-    temperatures.length,
     membership.center_slug,
     scannedAt,
     handle,
@@ -432,7 +431,7 @@ export function OrderScreen({ userId, membership, memberships, menu: initialMenu
           <>
             {submitError ? (
               <View ref={alertRef}>
-                <ErrorLine text={submitError} />
+                <ErrorLine text={submitError} live={false} />
               </View>
             ) : null}
             <Pressable

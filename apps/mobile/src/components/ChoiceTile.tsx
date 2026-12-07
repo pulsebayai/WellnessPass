@@ -20,6 +20,8 @@ type Props = {
 // Radio tile (04 UX §5): selected = 2 dp green border + mint fill + "✓" glyph + `accessibilityState.checked`, never
 // colour alone. The glyph is hidden from TalkBack (the checked state is announced).
 export function ChoiceTile({ label, sub, accessibilityLabel, checked, disabled, onPress, variant = 'tile', fullWidth }: Props) {
+  // Locked (F3, ui-reference "Disabled"): `line` fill and border, ink text, no opacity fade; a checked tile keeps its look.
+  const locked = disabled && !checked;
   return (
     <Pressable
       accessibilityRole="radio"
@@ -34,7 +36,7 @@ export function ChoiceTile({ label, sub, accessibilityLabel, checked, disabled, 
         variant === 'segment' ? s.segment : s.tile,
         fullWidth ? s.full : variant === 'tile' ? s.half : null,
         checked ? s.checked : null,
-        disabled && !checked ? s.disabled : null,
+        locked ? s.locked : null,
       ]}
     >
       <View style={s.row}>
@@ -45,7 +47,7 @@ export function ChoiceTile({ label, sub, accessibilityLabel, checked, disabled, 
         ) : null}
         <Text style={s.label}>{label}</Text>
       </View>
-      {sub ? <Text style={s.sub}>{sub}</Text> : null}
+      {sub ? <Text style={[s.sub, locked ? s.lockedSub : null]}>{sub}</Text> : null}
     </Pressable>
   );
 }
@@ -65,7 +67,8 @@ const s = StyleSheet.create({
   half: { flexBasis: '47%', flexGrow: 1 },
   full: { alignSelf: 'stretch', flexBasis: '100%' },
   checked: { borderColor: colors.green, backgroundColor: colors.mint },
-  disabled: { opacity: 0.6 },
+  locked: { backgroundColor: colors.line, borderColor: colors.line },
+  lockedSub: { color: colors.ink },
   row: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   glyph: { color: colors.green, fontWeight: '700', fontSize: 16 },
   label: { flexShrink: 1, color: colors.ink, fontSize: 16, fontWeight: '600' },

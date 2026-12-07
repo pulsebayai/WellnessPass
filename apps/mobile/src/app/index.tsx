@@ -186,6 +186,21 @@ export default function Index() {
     return () => sub.remove();
   }, [load]);
 
+  // 04 UX-AC-8 (P-9): re-read once when the wallet regains focus after a blur, i.e. on return from the check-in flow
+  // (`/scan`, `/checkin/[slug]`, `/visit`). Never on mount, on a re-render or on blur alone. The re-read clears a
+  // pending start/foreground open, so it can never re-open `/visit`.
+  const blurred = useRef(false);
+  useEffect(() => {
+    if (!focused) {
+      blurred.current = true;
+      return;
+    }
+    if (!blurred.current) return;
+    blurred.current = false;
+    wantOpen.current = false;
+    void load();
+  }, [focused, load]);
+
   // 04 UX §9: member mode only (never staff, never Member view), once per start/foreground, when an active visit is at
   // the wallet's selected center: open its status screen on top of the wallet (Back → wallet).
   const { selected } = useMemberCenter(userId ?? '', account?.memberships ?? NO_MEMBERSHIPS);
