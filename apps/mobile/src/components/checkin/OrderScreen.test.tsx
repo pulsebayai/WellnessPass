@@ -1019,3 +1019,244 @@ describe('app/checkin/[slug] route: active visit → status (W2, B5 finding 1)',
     expect(mockInvoke).toHaveBeenCalledTimes(1);
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// 04 B8b — designer rulings 7 Dec (spec UX rulings note items 1, 5, 8; §5 Validation, §6 Accepted + Network failure,
+// §12 `order.*`, `order.errors`; P-8). Additions only: no case, helper or mock line above is changed.
+// Contract (tester, B8b):
+//   - Item 1: on `ok:true` Order calls `select(centerId)` first (unchanged), then
+//     `router.replace({ pathname: '/visit', params: { centerId, placed: String(tokenNo) } })` — `placed` and `notice`
+//     never together. Order itself neither announces (`announceForAccessibility[WithOptions]`) nor vibrates
+//     (`Vibration.vibrate`) on acceptance: the status screen confirms it from `placed`.
+//   - Item 5: Place order with groups empty shows, each under its own group with the "!" glyph, "Choose a tea flavor."
+//     / "Choose a tea temperature." (only when the temperature group has 2+ options) / "Choose a shake."; focus to the
+//     first incomplete group in screen order (Tea → Temperature → Shake); 0 requests. Summary: "Choose a tea and a
+//     shake to see the total." while tea or shake is missing; "Choose a tea temperature to see the total." when only
+//     the temperature is missing. Each error clears when its group gets a choice.
+//   - Item 8: while the §6 no-answer alert shows, "Cancel" is NOT rendered; header "Back" and hardware back stay
+//     enabled and call `onBack` (nothing re-sent); choices stay locked. After "Change order" "Cancel" is back. While
+//     submitting: Back and Cancel disabled, hardware back ignored (consumed, `onBack` not called).
+//   - Hardware back = a `BackHandler.addEventListener('hardwareBackPress', …)` listener (captured below).
+// ---------------------------------------------------------------------------------------------
+const B8B_NEED_TEMP = 'Choose a tea temperature.';
+const B8B_NEED_TEMP_TOTAL = 'Choose a tea temperature to see the total.';
+
+describe('OrderScreen — designer rulings 7 Dec (B8b)', () => {
+  let backHandlers: Array<() => boolean | null | undefined> = [];
+  let vibrate: jest.SpyInstance;
+  let announceAny: () => unknown[];
+
+  beforeEach(() => {
+    backHandlers = [];
+    jest.spyOn(ReactNative.BackHandler, 'addEventListener').mockImplementation(((
+      type: string,
+      h: () => boolean | null | undefined,
+    ) => {
+      if (type === 'hardwareBackPress') backHandlers.push(h);
+      return {
+        remove: () => {
+          backHandlers = backHandlers.filter((x) => x !== h);
+        },
+      };
+    }) as unknown as typeof ReactNative.BackHandler.addEventListener);
+    vibrate = jest.spyOn(ReactNative.Vibration, 'vibrate').mockImplementation(() => undefined);
+    const opts = jest.spyOn(AccessibilityInfo, 'announceForAccessibilityWithOptions').mockImplementation(() => undefined);
+    announceAny = () => [...jest.mocked(AccessibilityInfo.announceForAccessibility).mock.calls, ...opts.mock.calls].map((c) => c[0]);
+  });
+
+  /** Android hardware back: the newest listener first, until one consumes it. Returns whether it was consumed. */
+  const hardwareBack = async (): Promise<boolean> => {
+    let handled = false;
+    await act(async () => {
+      for (const h of [...backHandlers].reverse()) {
+        if (h()) {
+          handled = true;
+          break;
+        }
+      }
+    });
+    return handled;
+  };
+
+  /** A focus move landed on the Tea temperature group (its radiogroup or its error line). */
+  const focusedOnTemperature = () =>
+    [...sendEvent.mock.calls.filter(([, type]) => type === 'focus').map(([node]) => node), ...setFocus.mock.calls.map(([n]) => n)]
+      .map((node) => {
+        const p = (node as { props?: Record<string, unknown> } | null)?.props ?? {};
+        return [typeof p.accessibilityLabel === 'string' ? p.accessibilityLabel : '', typeof p.children === 'string' ? p.children : ''];
+      })
+      .some((pair) => pair.some((s) => /^(Tea temperature|Choose a tea temperature\.)$/.test(s)));
+
+  it('accept → replace /visit with centerId + placed "12", no notice; Order neither announces nor vibrates (item 1)', async () => {
+    await renderOrder();
+    await chooseAll();
+    answerNext(ok(accepted({ tokenNo: 12 })));
+    await press(PLACE);
+    await waitFor(() => expect(nav.replace).toHaveBeenCalledTimes(1));
+
+    expect(mockSelect).toHaveBeenCalledTimes(1);
+    expect(mockSelect).toHaveBeenCalledWith(CENTER_A);
+    expect(mockSelect.mock.invocationCallOrder[0]!).toBeLessThan(nav.replace.mock.invocationCallOrder[0]!);
+    const [to] = nav.replace.mock.calls[0] as [{ pathname: string; params: Record<string, unknown> }];
+    expect(to.pathname).toBe('/visit');
+    expect(to.params.centerId).toBe(CENTER_A);
+    expect(to.params.placed).toBe('12');
+    // `placed` and `notice` never together.
+    expect(to.params.notice).toBeUndefined();
+    expect(nav.push).not.toHaveBeenCalled();
+
+    // No announcement and no vibration from Order (the status screen confirms the order).
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 150));
+    });
+    expect(announceAny()).toEqual([]);
+    expect(vibrate).not.toHaveBeenCalled();
+  });
+
+  it('all groups empty → "Choose a tea flavor.", "Choose a tea temperature.", "Choose a shake." under their groups in screen order, focus Tea, 0 requests (item 5)', async () => {
+    await renderOrder();
+    sendEvent.mockClear();
+    setFocus.mockClear();
+    await press(PLACE);
+
+    expect(await screen.findByText(NEED_TEA)).toBeOnTheScreen();
+    expect(screen.getByText(B8B_NEED_TEMP)).toBeOnTheScreen();
+    expect(screen.getByText(NEED_SHAKE)).toBeOnTheScreen();
+    // One "!" glyph per error line (hidden from TalkBack).
+    expect(screen.getAllByText('!', { includeHiddenElements: true }).length).toBeGreaterThanOrEqual(3);
+    // Screen order: Tea group → its error → Temperature group → its error → Shake group → its error.
+    const text = renderedText();
+    const iTea = text.indexOf('Tea flavor');
+    const iNeedTea = text.indexOf(NEED_TEA);
+    const iTemp = text.indexOf('Tea temperature');
+    const iNeedTemp = text.indexOf(B8B_NEED_TEMP);
+    const iShake = text.indexOf(SHAKE_HEADING);
+    const iNeedShake = text.indexOf(NEED_SHAKE);
+    expect(iTea).toBeGreaterThanOrEqual(0);
+    expect(iNeedTea).toBeGreaterThan(iTea);
+    expect(iTemp).toBeGreaterThan(iNeedTea);
+    expect(iNeedTemp).toBeGreaterThan(iTemp);
+    expect(iShake).toBeGreaterThan(iNeedTemp);
+    expect(iNeedShake).toBeGreaterThan(iShake);
+    // Tea or shake missing → the tea-and-shake summary line, not the temperature one.
+    expect(shows(NEED_BOTH)).toBe(true);
+    expect(shows(B8B_NEED_TEMP_TOTAL)).toBe(false);
+    // Focus to the first incomplete group in screen order: Tea.
+    await waitFor(() => expect(focusedOnTea()).toBe(true));
+    expect(mockInvoke).not.toHaveBeenCalled();
+  });
+
+  it('only the temperature missing → "! Choose a tea temperature." under Tea temperature, summary "Choose a tea temperature to see the total.", focus to the temperature group, 0 requests; picking Hot clears it (item 5)', async () => {
+    await renderOrder();
+    await pick(teaGroup, 'Ginger');
+    await pick(shakeGroup, 'Vanilla');
+    sendEvent.mockClear();
+    setFocus.mockClear();
+    await press(PLACE);
+
+    expect(await screen.findByText(B8B_NEED_TEMP)).toBeOnTheScreen();
+    expect(screen.queryByText(NEED_TEA)).toBeNull();
+    expect(screen.queryByText(NEED_SHAKE)).toBeNull();
+    // Exactly the one error line, with its "!" glyph.
+    expect(screen.getAllByText('!', { includeHiddenElements: true })).toHaveLength(1);
+    // Under Tea temperature (after the temperature group, before the shake group).
+    const text = renderedText();
+    expect(text.indexOf(B8B_NEED_TEMP)).toBeGreaterThan(text.indexOf('Tea temperature'));
+    expect(text.indexOf(B8B_NEED_TEMP)).toBeLessThan(text.indexOf(SHAKE_HEADING));
+    // Summary: only the temperature is missing.
+    expect(shows(B8B_NEED_TEMP_TOTAL)).toBe(true);
+    expect(shows(NEED_BOTH)).toBe(false);
+    await waitFor(() => expect(focusedOnTemperature()).toBe(true));
+    expect(focusedOnTea()).toBe(false);
+    expect(mockInvoke).not.toHaveBeenCalled();
+
+    // Picking Hot clears the error and completes the summary.
+    await pick(tempGroup, 'Hot');
+    await waitFor(() => expect(screen.queryByText(B8B_NEED_TEMP)).toBeNull());
+    expect(shows(B8B_NEED_TEMP_TOTAL)).toBe(false);
+    expect(shows('Ginger · Hot — free')).toBe(true);
+    expect(screen.queryAllByText('!', { includeHiddenElements: true })).toHaveLength(0);
+    expect(mockInvoke).not.toHaveBeenCalled();
+  });
+
+  it('one-option temperature group → preselected, no temperature error (item 5)', async () => {
+    await renderOrder({ menu: [ITEM.ginger!, ITEM.mint!, ITEM.hot!, ITEM.vanilla!, ITEM.mango!] });
+    expect(within(tempGroup()).getByRole('radio', { name: 'Hot' })).toBeChecked();
+    await press(PLACE);
+    expect(await screen.findByText(NEED_TEA)).toBeOnTheScreen();
+    expect(screen.getByText(NEED_SHAKE)).toBeOnTheScreen();
+    expect(screen.queryByText(B8B_NEED_TEMP)).toBeNull();
+    expect(renderedText()).not.toContain(B8B_NEED_TEMP);
+    expect(shows(B8B_NEED_TEMP_TOTAL)).toBe(false);
+    expect(mockInvoke).not.toHaveBeenCalled();
+
+    // Tea + shake complete the order: one request.
+    await pick(teaGroup, 'Mint');
+    await pick(shakeGroup, 'Mango');
+    expect(screen.queryByText(B8B_NEED_TEMP)).toBeNull();
+    answerLater();
+    await press(PLACE);
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledTimes(1));
+    expect(sent(0).temperatureId).toBe(HOT);
+  });
+
+  it('no-answer alert → no Cancel; header Back and hardware back → onBack once, nothing re-sent; Change order → Cancel shown again (item 8)', async () => {
+    const { props } = await renderOrder();
+    await chooseAll();
+    // Idle: Cancel is there.
+    expect(screen.getByRole('button', { name: CANCEL })).toBeOnTheScreen();
+    answerNext(noAnswer());
+    await press(PLACE);
+    expect(await screen.findByText(NETWORK)).toBeOnTheScreen();
+
+    // While the alert shows: no Cancel at all; choices stay locked.
+    expect(screen.queryByRole('button', { name: CANCEL })).toBeNull();
+    expect(screen.queryByText(CANCEL)).toBeNull();
+    for (const r of screen.getAllByRole('radio')) expect(r).toBeDisabled();
+
+    // Header Back is enabled and goes to Confirm, once per press.
+    const back = screen.getByRole('button', { name: 'Back' });
+    expect(back).not.toBeDisabled();
+    await fireEvent.press(back);
+    expect(props.onBack).toHaveBeenCalledTimes(1);
+    // Hardware back too: consumed, onBack once more.
+    expect(await hardwareBack()).toBe(true);
+    expect(props.onBack).toHaveBeenCalledTimes(2);
+    expect(props.onClose).not.toHaveBeenCalled();
+    // Leaving never re-sends anything.
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 50));
+    });
+    expect(mockInvoke).toHaveBeenCalledTimes(1);
+
+    // Change order → the alert goes and Cancel is back (enabled, → wallet).
+    await press(CHANGE_ORDER);
+    await waitFor(() => expect(screen.queryByText(NETWORK)).toBeNull());
+    const cancel = screen.getByRole('button', { name: CANCEL });
+    expect(cancel).not.toBeDisabled();
+    await fireEvent.press(cancel);
+    expect(props.onClose).toHaveBeenCalledTimes(1);
+    expect(mockInvoke).toHaveBeenCalledTimes(1);
+  });
+
+  it('submitting → Cancel and Back disabled, hardware back ignored (item 8)', async () => {
+    const { props } = await renderOrder();
+    await chooseAll();
+    answerLater();
+    await press(PLACE);
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledTimes(1));
+    expect(screen.getByText(PLACING)).toBeOnTheScreen();
+
+    const cancel = screen.getByRole('button', { name: CANCEL });
+    const back = screen.getByRole('button', { name: 'Back' });
+    expect(cancel).toBeDisabled();
+    expect(back).toBeDisabled();
+    await fireEvent.press(cancel);
+    await fireEvent.press(back);
+    // Hardware back is consumed and does nothing while the request is in flight.
+    expect(await hardwareBack()).toBe(true);
+    expect(props.onBack).not.toHaveBeenCalled();
+    expect(props.onClose).not.toHaveBeenCalled();
+    expect(mockInvoke).toHaveBeenCalledTimes(1);
+  });
+});

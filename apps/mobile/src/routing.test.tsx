@@ -1389,3 +1389,128 @@ describe('routing — 04 B8 active visit → status screen', () => {
     expect(eqCalls).toContainEqual(['my_visits', 'center_id', B5_CENTER_A]);
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// 04 B8b — failed visit read (W2 verifier Low 2; UX §9, AC-25, UX-AC-11; P-8; owner approval 7 Dec: additions only,
+// every case above is unchanged). Same fake, router double and setup as the B8 block above.
+// Contract (tester, B8b): when the `my_visits` read fails on an otherwise successful account read, `index.tsx` keeps
+// the previous `visits` list (never `[]` over a good list) and does NOT consume the pending start/foreground open; the
+// open is delivered by the next account read whose visit read succeeds (reconnect, Try again, pull-to-refresh), once.
+// Successful reads behave as in B8.
+// ---------------------------------------------------------------------------------------------
+describe('routing — 04 B8b failed visit read (W2 verifier Low 2)', () => {
+  let currentStateDesc: PropertyDescriptor | undefined;
+  const VISITS_DOWN = { error: { message: 'Network request failed' } };
+  const ROW = 'View your order, token 0 1 2';
+
+  beforeEach(() => {
+    eqCalls = [];
+    authCallback = null;
+    appStateHandlers = [];
+    mockB8Params.current = {};
+    mockDb.session = SESSION;
+    useOnline.mockReturnValue(true);
+    supabase.from.mockImplementation(richFrom);
+    auth.onAuthStateChange!.mockImplementation((cb: (event: string, session: unknown) => void) => {
+      authCallback = cb;
+      return { data: { subscription: { unsubscribe: jest.fn() } } };
+    });
+    auth.signOut!.mockImplementation(async () => {
+      mockDb.session = null;
+      authCallback?.('SIGNED_OUT', null);
+      return { error: null };
+    });
+    jest.spyOn(AppState, 'addEventListener').mockImplementation((type: string, handler: (s: AppStateStatus) => void) => {
+      if (type === 'change') appStateHandlers.push(handler);
+      return {
+        remove: () => {
+          appStateHandlers = appStateHandlers.filter((h) => h !== handler);
+        },
+      } as ReturnType<typeof AppState.addEventListener>;
+    });
+    currentStateDesc = Object.getOwnPropertyDescriptor(AppState, 'currentState');
+    Object.defineProperty(AppState, 'currentState', { value: 'active', configurable: true, writable: true });
+    jest.spyOn(secureStorage, 'setItem').mockResolvedValue(undefined);
+    jest.spyOn(secureStorage, 'getItem').mockResolvedValue(null);
+    mockDb.tables = {
+      profiles: { rows: [{ id: USER_ID, display_name: 'E2E Member' }] },
+      my_role_assignments: { rows: [] },
+      my_memberships: { rows: [membershipRow(9)] },
+      ledger_history: { rows: [openingRow(10)] },
+      my_visits: { rows: [b8Visit(B5_CENTER_A, 'E2E Center', 12)] },
+    };
+  });
+
+  afterEach(() => {
+    if (currentStateDesc) Object.defineProperty(AppState, 'currentState', currentStateDesc);
+    supabase.from.mockImplementation(originalFrom);
+    auth.onAuthStateChange!.mockImplementation(originalOnAuth);
+    auth.signOut!.mockImplementation(originalSignOut);
+    useOnline.mockReturnValue(true);
+    jest.restoreAllMocks();
+  });
+
+  it('wallet with the active-visit row; foreground my_visits read fails → row "View your order, token 0 1 2" still shown, no second /visit open', async () => {
+    await render(<Index />);
+    await screen.findByLabelText('9 shakes left at E2E Center');
+    await waitFor(() => expect(b8Opened()).toEqual([B5_CENTER_A]));
+    expect(screen.getByRole('button', { name: ROW })).toBeOnTheScreen();
+
+    // Foreground: profile, roles and memberships read fine; the visit read fails.
+    mockDb.tables.my_visits = VISITS_DOWN;
+    const visitsBefore = callsTo('my_visits');
+    const membershipsBefore = callsTo('my_memberships');
+    await foreground();
+    await waitFor(() => expect(callsTo('my_visits')).toBeGreaterThan(visitsBefore));
+    await waitFor(() => expect(callsTo('my_memberships')).toBeGreaterThan(membershipsBefore));
+    await b8Settle();
+    await b8Settle();
+
+    // The last good list is kept: the row stays; nothing opens a second time.
+    expect(screen.getByLabelText('9 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: ROW })).toBeOnTheScreen();
+    expect(b8Opened()).toEqual([B5_CENTER_A]);
+    expect(b8Nav.replace).not.toHaveBeenCalled();
+  });
+
+  it('cold start my_visits read fails with an active visit at the selected center → no open; next successful read (reconnect) → /visit opened once; a further reconnect → no new open', async () => {
+    mockDb.tables.my_visits = VISITS_DOWN;
+    const view = await render(<Index />);
+    await screen.findByLabelText('9 shakes left at E2E Center');
+    await waitFor(() => expect(callsTo('my_visits')).toBeGreaterThan(0));
+    await b8Settle();
+    await b8Settle();
+    expect(b8Opened()).toEqual([]);
+    expect(screen.queryByRole('button', { name: ROW })).toBeNull();
+
+    // Connection drops (the read on the way down still fails), then comes back with the visit readable.
+    useOnline.mockReturnValue(false);
+    await view.rerender(<Index />);
+    await b8Settle();
+    await b8Settle();
+    expect(b8Opened()).toEqual([]);
+    mockDb.tables.my_visits = { rows: [b8Visit(B5_CENTER_A, 'E2E Center', 12)] };
+    const visitsBefore = callsTo('my_visits');
+    useOnline.mockReturnValue(true);
+    await view.rerender(<Index />);
+    await waitFor(() => expect(callsTo('my_visits')).toBeGreaterThan(visitsBefore));
+    // The start's open is delivered now, once.
+    await waitFor(() => expect(b8Opened()).toEqual([B5_CENTER_A]));
+    expect(await screen.findByRole('button', { name: ROW })).toBeOnTheScreen();
+    await b8Settle();
+    expect(b8Opened()).toEqual([B5_CENTER_A]);
+
+    // A further reconnect (no foreground in between): the open was used; nothing new opens.
+    useOnline.mockReturnValue(false);
+    await view.rerender(<Index />);
+    await b8Settle();
+    const visitsAgain = callsTo('my_visits');
+    useOnline.mockReturnValue(true);
+    await view.rerender(<Index />);
+    await waitFor(() => expect(callsTo('my_visits')).toBeGreaterThan(visitsAgain));
+    await b8Settle();
+    await b8Settle();
+    expect(b8Opened()).toEqual([B5_CENTER_A]);
+    expect(b8Nav.replace).not.toHaveBeenCalled();
+  });
+});

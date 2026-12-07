@@ -510,3 +510,192 @@ describe('app/visit route (B6 contract: params centerId + notice)', () => {
     expect(flow).toHaveLength(0);
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// 04 B8b — placed notice + joined announcement (spec UX rulings note items 1, 2; §8 Reads / Placed notice / Refresh,
+// §12 `status.placed`, `status.announce`; P-8). Additions only: no case, helper or mock line above is changed (the
+// router double gets `setParams` assigned in this block's beforeEach and removed in its afterEach).
+// Contract (tester, B8b):
+//   - `VisitStatusScreen({ centerId, notice?, placed?, onClose })`: with `placed` (a token number, taken once at
+//     mount) a notice at the top, above the eyebrow, visible text "Order placed." (the "✓" glyph hidden from TalkBack),
+//     `accessibilityLabel` "Order placed. Your token is 0 1 2."; `Vibration.vibrate()` exactly once on mount;
+//     accessibility focus (`sendAccessibilityEvent(node, 'focus')` / `setAccessibilityFocus`) on the notice on the
+//     first frame, without waiting for the read; never announced; stays above the first-load error if the read fails.
+//   - `app/visit.tsx`: params `{ centerId, notice?, placed? }`; `placed` read once at mount, valid only if it matches
+//     /^[1-9]\d{0,3}$/; when a `placed` param was present (valid or not) `useRouter().setParams({ placed: undefined })`
+//     once after mount (never without it); a re-render, a refresh or a fresh mount without `placed` never shows the
+//     notice again or vibrates again.
+//   - `useVisitStatus`: per read, when tea and/or shake changed, ONE announcement with the changed parts, tea first,
+//     joined by one space ("Tea: done. Shake: in queue."); first load and unchanged reads announce nothing.
+// ---------------------------------------------------------------------------------------------
+const B8B_PLACED = 'Order placed.';
+const B8B_PLACED_LABEL = 'Order placed. Your token is 0 1 2.';
+const B8B_LOAD_ERROR = "We couldn't load your order.";
+
+describe('VisitStatusScreen — placed notice + joined announcement (B8b)', () => {
+  let vibrate: jest.SpyInstance;
+  let setParams: jest.Mock;
+  const routerDouble = nav as unknown as Record<string, unknown>;
+
+  beforeEach(() => {
+    vibrate = jest.spyOn(ReactNative.Vibration, 'vibrate').mockImplementation(() => undefined);
+    setParams = jest.fn();
+    routerDouble.setParams = setParams;
+  });
+
+  afterEach(() => {
+    delete routerDouble.setParams;
+  });
+
+  type Props = Parameters<typeof VisitStatusScreen>[0];
+  const renderPlaced = async (placed: number) => {
+    const props = { centerId: CENTER_A, placed, onClose: jest.fn() } as unknown as Props;
+    const view = await render(<VisitStatusScreen {...props} />);
+    await flush();
+    return { props, view };
+  };
+
+  /** Everything rendered (text and accessibility labels) in tree order. */
+  const b8bText = (): string => {
+    type Node = { props: Record<string, unknown>; children: Array<Node | string> | null };
+    const out: string[] = [];
+    const walk = (n: Node | string | null) => {
+      if (n === null) return;
+      if (typeof n === 'string') return void out.push(n);
+      if (typeof n.props.accessibilityLabel === 'string') out.push(n.props.accessibilityLabel);
+      for (const c of n.children ?? []) walk(c);
+    };
+    const root = screen.toJSON() as unknown as Node | Node[] | null;
+    for (const n of Array.isArray(root) ? root : [root]) walk(n);
+    return out.join('\n');
+  };
+
+  /** A focus move landed on the placed notice. */
+  const focusedOnPlaced = () => {
+    const send = jest.mocked(AccessibilityInfo.sendAccessibilityEvent).mock.calls.filter(([, t]) => t === 'focus').map(([n]) => n);
+    const set = jest.mocked(AccessibilityInfo.setAccessibilityFocus).mock.calls.map(([n]) => n);
+    return [...send, ...set].some((node) => {
+      const p = (node as { props?: Record<string, unknown> } | null)?.props ?? {};
+      return p.accessibilityLabel === B8B_PLACED_LABEL || p.children === B8B_PLACED;
+    });
+  };
+  const allAnnouncements = () => [...announce.mock.calls, ...announceOpts.mock.calls].map(([m]) => String(m));
+
+  it('placed 12 → "Order placed." labelled "Order placed. Your token is 0 1 2.", one vibration, focus on the notice before the first read resolves, not announced (item 1)', async () => {
+    const first = readLater();
+    await renderPlaced(12);
+    // The first read has not answered yet: the notice is there already.
+    expect(screen.getByText(LOADING)).toBeOnTheScreen();
+    expect(screen.queryByLabelText(TOKEN_LABEL)).toBeNull();
+    expect(screen.getByText(B8B_PLACED)).toBeOnTheScreen();
+    expect(screen.getByLabelText(B8B_PLACED_LABEL)).toBeOnTheScreen();
+    // "✓" shown, hidden from TalkBack.
+    expect(screen.getAllByText('✓', { includeHiddenElements: true }).length).toBeGreaterThan(0);
+    expect(screen.queryByText('✓')).toBeNull();
+    // Focus on the first frame, still before the read resolves.
+    await advance(300);
+    expect(reads()).toBe(1);
+    expect(focusedOnPlaced()).toBe(true);
+    expect(vibrate).toHaveBeenCalledTimes(1);
+
+    // The read answers: the notice stays at the top, above the eyebrow.
+    await act(async () => {
+      first.resolve(VISIT_A);
+      await first.promise;
+    });
+    await flush();
+    expect(screen.getByLabelText(TOKEN_LABEL)).toBeOnTheScreen();
+    const text = b8bText();
+    expect(text.indexOf(B8B_PLACED_LABEL)).toBeGreaterThanOrEqual(0);
+    expect(text.indexOf(B8B_PLACED_LABEL)).toBeLessThan(text.indexOf(EYEBROW));
+    // Further reads: still one vibration; the notice is never announced.
+    await advance(2 * REFRESH_MS);
+    expect(vibrate).toHaveBeenCalledTimes(1);
+    expect(allAnnouncements().filter((m) => /Order placed/.test(m))).toEqual([]);
+  });
+
+  it('placed + first read fails → notice above "We couldn\'t load your order." (item 1)', async () => {
+    mockFetch.mockReset();
+    mockFetch.mockRejectedValue(new Error('network'));
+    await renderPlaced(12);
+    expect(screen.getByText(B8B_LOAD_ERROR)).toBeOnTheScreen();
+    expect(screen.getByLabelText(B8B_PLACED_LABEL)).toBeOnTheScreen();
+    const text = b8bText();
+    expect(text.indexOf(B8B_PLACED_LABEL)).toBeGreaterThanOrEqual(0);
+    expect(text.indexOf(B8B_PLACED_LABEL)).toBeLessThan(text.indexOf(B8B_LOAD_ERROR));
+    expect(vibrate).toHaveBeenCalledTimes(1);
+  });
+
+  it('route: placed param taken once and cleared with setParams; re-render, refresh and a fresh mount without placed → no notice, no second vibration (item 1)', async () => {
+    mockParams.current = { centerId: CENTER_A, placed: '12' };
+    const view = await render(<VisitRoute />);
+    await flush();
+    expect(screen.getByLabelText(B8B_PLACED_LABEL)).toBeOnTheScreen();
+    expect(screen.getByLabelText(TOKEN_LABEL)).toBeOnTheScreen();
+    expect(vibrate).toHaveBeenCalledTimes(1);
+    // Cleared once after mount: only `placed`, set to undefined.
+    expect(setParams).toHaveBeenCalledTimes(1);
+    const cleared = setParams.mock.calls[0]![0] as Record<string, unknown>;
+    expect(Object.keys(cleared)).toEqual(['placed']);
+    expect(cleared.placed).toBeUndefined();
+
+    // A re-render while the param is still there (setParams not applied yet): no second vibration or clear.
+    await view.rerender(<VisitRoute />);
+    await flush();
+    expect(vibrate).toHaveBeenCalledTimes(1);
+    expect(setParams).toHaveBeenCalledTimes(1);
+
+    // The param is gone (as setParams leaves it); re-render + periodic refresh + pull-to-refresh: nothing repeats.
+    mockParams.current = { centerId: CENTER_A };
+    await view.rerender(<VisitRoute />);
+    await flush();
+    await advance(REFRESH_MS);
+    await act(async () => {
+      await refreshControlAbove(screen.getByLabelText(TOKEN_LABEL))!.props.onRefresh!();
+    });
+    await flush();
+    expect(vibrate).toHaveBeenCalledTimes(1);
+    expect(setParams).toHaveBeenCalledTimes(1);
+
+    // A later reopen (wallet row, auto-open) mounts without `placed`: no notice, no vibration, no clear.
+    await view.unmount();
+    await render(<VisitRoute />);
+    await flush();
+    expect(screen.getByLabelText(TOKEN_LABEL)).toBeOnTheScreen();
+    expect(screen.queryByText(B8B_PLACED)).toBeNull();
+    expect(screen.queryByLabelText(B8B_PLACED_LABEL)).toBeNull();
+    expect(vibrate).toHaveBeenCalledTimes(1);
+    expect(setParams).toHaveBeenCalledTimes(1);
+    expect(allAnnouncements().filter((m) => /Order placed/.test(m))).toEqual([]);
+  });
+
+  it('route: placed "0", "abc", "10000" → no notice, no vibration (item 1)', async () => {
+    for (const placed of ['0', 'abc', '10000']) {
+      mockParams.current = { centerId: CENTER_A, placed };
+      const view = await render(<VisitRoute />);
+      await flush();
+      expect(screen.getByLabelText(TOKEN_LABEL)).toBeOnTheScreen();
+      expect(screen.queryByText(B8B_PLACED)).toBeNull();
+      expect(screen.queryByLabelText(/^Order placed/)).toBeNull();
+      expect(vibrate).not.toHaveBeenCalled();
+      await view.unmount();
+    }
+  });
+
+  it('tea and shake change in one read → exactly one announcement "Tea: done. Shake: in queue." (item 2)', async () => {
+    await renderStatus();
+    expect(within(teaCard()).getByText('In queue')).toBeOnTheScreen();
+    expect(allAnnouncements()).toEqual([]);
+
+    // 05's normal case: tea done and the shake unlocked into the queue, seen by one read.
+    mockFetch.mockResolvedValue(visit({ tea_state: 'completed', shake_state: 'queued' }));
+    await advance(REFRESH_MS);
+    expect(within(teaCard()).getByText('Done')).toBeOnTheScreen();
+    expect(within(shakeCard()).getByText('In queue')).toBeOnTheScreen();
+    expect(allAnnouncements()).toEqual(['Tea: done. Shake: in queue.']);
+
+    // Unchanged reads add nothing.
+    await advance(2 * REFRESH_MS);
+    expect(allAnnouncements()).toEqual(['Tea: done. Shake: in queue.']);
+  });
+});

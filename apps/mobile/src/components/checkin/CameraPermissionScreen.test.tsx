@@ -288,3 +288,71 @@ describe('CameraPermissionScreen (UX §2)', () => {
     }
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// 04 B8b — "Camera is on." only after Settings (spec UX rulings note item 7; §2c; UX-AC-3; P-8). Additions only: no
+// case, helper or mock line above is changed.
+// Contract (tester, B8b): `app/scan.tsx` announces "Camera is on." on AppState `active` only if the permission held
+// WHEN THE EVENT ARRIVES was 2c (`!granted && canAskAgain === false`) and the re-check returns granted. After "Allow
+// camera" in 2a/2b no announcement, even if the system dialog's return raises `active` (the scanner's title focus
+// confirms it). The decision uses the permission at the `active` event, not a preceding `background` event.
+// ---------------------------------------------------------------------------------------------
+describe('Camera is on. only after Settings (B8b, item 7)', () => {
+  /** "Allow camera" opens the system dialog; it stays open until `allow()` (the member taps Allow). */
+  const dialog = () => {
+    let answer: ((p: PermissionResponse) => void) | null = null;
+    mockCamera.request = jest.fn(
+      () =>
+        new Promise<PermissionResponse>((res) => {
+          answer = res;
+        }),
+    );
+    return {
+      allow: async () => {
+        await act(async () => {
+          mockCamera.perm = GRANTED;
+          answer?.(GRANTED);
+        });
+      },
+    };
+  };
+  const active = async () => {
+    await act(async () => {
+      for (const h of [...appStateHandlers]) h('active');
+    });
+  };
+
+  for (const [name, perm, h1] of [
+    ['2a "Allow camera" → granted, AppState active during the dialog → scanner, no "Camera is on."', UNDETERMINED, FIRST_H1],
+    ['2b "Allow camera" → same', DENIED, DENIED_H1],
+  ] as const) {
+    it(name, async () => {
+      const announced = announcedSpies();
+      mockCamera.perm = perm;
+      const d = dialog();
+      await render(<Scan />);
+      expect(await screen.findByText(h1)).toBeOnTheScreen();
+
+      // The system dialog is open; the member taps Allow (the OS now reports granted) and the dialog's return raises
+      // AppState `active` before the request promise settles.
+      await press(ALLOW);
+      expect(mockCamera.request).toHaveBeenCalledTimes(1);
+      mockCamera.perm = GRANTED;
+      await active();
+      await d.allow();
+
+      // The scanner opens without another tap; "Camera is on." is not announced.
+      expect(await screen.findByText(SCANNER_TITLE)).toBeOnTheScreen();
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 50));
+      });
+      // A later foreground with the camera already allowed says nothing either.
+      await active();
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 50));
+      });
+      expect(screen.getByText(SCANNER_TITLE)).toBeOnTheScreen();
+      expect(announced()).not.toContain(CAMERA_ON);
+    });
+  }
+});

@@ -555,3 +555,61 @@ describe('ScannerScreen states (UX §3, B4b)', () => {
     expectNoRequest();
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// 04 B8b — foreign QR held in view (spec UX rulings note item 7; §3 Invalid / foreign QR; UX-AC-4; P-8). Additions
+// only: no case, helper or mock line above is changed.
+// Contract (tester, B8b): the same-code window SLIDES: every callback with the same invalid text restarts the 3 s
+// window (also callbacks that are ignored), so a foreign code held in front of the camera is announced once only. It is
+// announced again only after ≥ 3 s with no callback for it, or after a different code was seen. The inline message
+// stays visible throughout.
+// ---------------------------------------------------------------------------------------------
+describe('ScannerScreen — foreign QR held in view (B8b, item 7)', () => {
+  const invalidAnnouncements = () => announced().filter((m) => m === INVALID).length;
+  const tick = async (ms: number) => {
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(ms);
+    });
+  };
+
+  it('same foreign code every 1 s for 10 s → announced once, message visible throughout; then 3 s with no callback → announced again', async () => {
+    await renderScanner();
+    jest.useFakeTimers();
+    await scan(FOREIGN); // t = 0
+    expect(screen.getByText(INVALID)).toBeOnTheScreen();
+    expect(invalidAnnouncements()).toBe(1);
+    for (let t = 1; t <= 10; t++) {
+      await tick(1_000);
+      await scan(FOREIGN); // held in view: a callback every second
+      expect(screen.getByText(INVALID)).toBeOnTheScreen();
+      expect(invalidAnnouncements()).toBe(1);
+    }
+
+    // Out of view for 3 s (no callback), then seen again: announced once more.
+    await tick(3_000);
+    await scan(FOREIGN);
+    expect(screen.getByText(INVALID)).toBeOnTheScreen();
+    expect(invalidAnnouncements()).toBe(2);
+    expect(navigations()).toHaveLength(0);
+    expect(vibrate).not.toHaveBeenCalled();
+    expectNoRequest();
+    expectMarkerNowhere();
+    jest.useRealTimers();
+  });
+
+  it('A, B, A within 3 s → three announcements', async () => {
+    await renderScanner();
+    jest.useFakeTimers();
+    await scan(FOREIGN);
+    await tick(500);
+    await scan(PLAIN);
+    await tick(500);
+    await scan(FOREIGN);
+    expect(screen.getByText(INVALID)).toBeOnTheScreen();
+    expect(invalidAnnouncements()).toBe(3);
+    expect(navigations()).toHaveLength(0);
+    expectNoRequest();
+    expectMarkerNowhere();
+    jest.useRealTimers();
+  });
+});
