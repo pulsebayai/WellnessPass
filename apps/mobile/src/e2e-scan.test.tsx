@@ -36,6 +36,8 @@ jest.mock('./lib/supabase', () => ({
   SUPABASE_URL: 'http://fake.test',
   SUPABASE_ANON_KEY: 'anon',
 }));
+// Setup only (B4b): NetInfo has no native module under jest-expo; the scanner reads connectivity via useOnline.
+jest.mock('./lib/useOnline', () => ({ useOnline: jest.fn(() => true) }));
 // B4: expo-camera as in components/checkin/ScannerScreen.test.tsx (CameraView = View that reports ready and records
 // its props; permission granted).
 const mockCamera: { props: Array<Record<string, unknown>> } = { props: [] };

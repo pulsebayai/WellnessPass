@@ -74,6 +74,8 @@ jest.mock('../../lib/supabase', () => ({
   SUPABASE_URL: 'http://fake.test',
   SUPABASE_ANON_KEY: 'anon',
 }));
+// Setup only (B4b): NetInfo has no native module under jest-expo; the scanner reads connectivity via useOnline.
+jest.mock('../../lib/useOnline', () => ({ useOnline: jest.fn(() => true) }));
 
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import { AccessibilityInfo, AppState, Linking, type AppStateStatus } from 'react-native';
