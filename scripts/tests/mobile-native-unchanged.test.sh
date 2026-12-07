@@ -6,7 +6,8 @@
 #   2a. Delta (#27): current native snapshot minus __fixtures__/mobile-native-02.json = exactly `expo-camera`:
 #       every 02 native dependency present with the same range and installed version; exactly one added native
 #       dependency, `expo-camera`, as an exact pin (x.y.z, no ^/~) with installed = pin; app.json `plugins` = the 02 list
-#       (same entries, same order) plus exactly one `["expo-camera", { "cameraPermission": "<text>" }]` entry.
+#       (same entries, same order) plus exactly one `["expo-camera", { "cameraPermission": "<text>" }]` entry whose
+#       options have exactly the keys cameraPermission (= $camera_text) and recordAudioAndroid (= false; architect b15d38f).
 #   2b. Native dependency snapshot = __fixtures__/mobile-native-04.json, always (fixture recorded by the tester at the
 #       B2 builder commit, only after 2a is green; the fixture itself must also pass 2a).
 #       Snapshot = every apps/mobile dependency that ships native code (package has android/, expo-module.config.json
@@ -22,6 +23,8 @@ root="${WP_REPO_ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}"
 fixtures="$(cd "$(dirname "$0")" && pwd)/__fixtures__"
 mobile="$root/apps/mobile"
 fp_cmd="pnpm --filter @wp/mobile exec expo-updates fingerprint:generate --platform android"
+# AC-29 CAMERA text (spec §12 perm.first, straight apostrophes; architect B2 ruling b15d38f).
+camera_text="Wellness Pass uses your camera only to read the QR code at your center's counter. It doesn't take or save photos."
 
 snapshot() {
   node - "$mobile" <<'EOF'
@@ -69,7 +72,7 @@ delta_errors() {
   node -e '
     const assert = require("node:assert");
     const eq = (a, b) => { try { assert.deepStrictEqual(a, b); return true; } catch { return false; } };
-    const [label, base02Path, gotJson] = process.argv.slice(1);
+    const [label, base02Path, gotJson, cameraText] = process.argv.slice(1);
     const base = require(base02Path);
     const got = JSON.parse(gotJson);
     const errs = [];
@@ -96,11 +99,20 @@ delta_errors() {
       const opts = Array.isArray(cam[0]) ? cam[0][1] : undefined;
       const text = opts && opts.cameraPermission;
       if (typeof text !== "string" || text.trim() === "") errs.push("expo-camera plugin entry has no cameraPermission (CAMERA) text");
+      // Architect B2 ruling (b15d38f) item 4: exactly ["expo-camera", {cameraPermission: <AC-29 text>, recordAudioAndroid: false}].
+      if (!Array.isArray(cam[0]) || cam[0].length !== 2) errs.push(`expo-camera plugin entry = ${JSON.stringify(cam[0])}, expected a 2-element array ["expo-camera", {…}]`);
+      if (opts === null || typeof opts !== "object" || Array.isArray(opts)) errs.push("expo-camera plugin options are not an object");
+      else {
+        const keys = Object.keys(opts).sort();
+        if (!eq(keys, ["cameraPermission", "recordAudioAndroid"])) errs.push(`expo-camera plugin options keys = [${keys.join(", ")}], expected [cameraPermission, recordAudioAndroid]`);
+        if (opts.recordAudioAndroid !== false) errs.push(`expo-camera recordAudioAndroid = ${JSON.stringify(opts.recordAudioAndroid)}, expected false`);
+        if (opts.cameraPermission !== cameraText) errs.push(`expo-camera cameraPermission text differs from spec AC-29: ${JSON.stringify(opts.cameraPermission)}`);
+      }
     }
     const rest = plugins.filter((p) => name(p) !== "expo-camera");
     if (!eq(rest, base.plugins)) errs.push(`app.json plugins other than expo-camera = ${JSON.stringify(rest)}, expected the 02 list ${JSON.stringify(base.plugins)}`);
     for (const e of errs) console.log(`${label}: ${e}`);
-  ' "$1" "$fixtures/mobile-native-02.json" "$2"
+  ' "$1" "$fixtures/mobile-native-02.json" "$2" "$camera_text"
 }
 
 # 1. App version and runtime policy (1.0.x APKs accept updates only for runtime 1.0.x; 1.1.0 is a new build).
