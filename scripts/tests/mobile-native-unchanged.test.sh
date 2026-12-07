@@ -1,19 +1,27 @@
 #!/usr/bin/env bash
-# 03 AC-28 (plan A1, characterization; expected GREEN on current code). 03-B ships to existing APKs by EAS Update only,
-# so the Android native side must equal the 02 release build (baseline commit d09a6ad, re-checked at the 03 plan HEAD).
-#   1. expo.version = "1.0.0" and expo.runtimeVersion.policy = "appVersion" (apps/mobile/app.json).
-#   2. Native dependency snapshot = __fixtures__/mobile-native-02.json, always: every apps/mobile dependency that ships
-#      native code (package has android/, expo-module.config.json or react-native.config.js) with its package.json range
-#      and installed version, plus app.json `plugins`.
+# Android native-side guard. History: 03 AC-28 (plan 03 A1, characterization vs the 02 release build, baseline commit
+# d09a6ad). 04 AC-29 / owner-approved test change #27 (stricter, 6 Dec; plan 04 B2): APK 1.1.0 adds exactly `expo-camera`.
+# The 02 fixtures stay as history and as the base of the delta check.
+#   1. expo.version = "1.1.0" and expo.runtimeVersion.policy = "appVersion" (apps/mobile/app.json).
+#   2a. Delta (#27): current native snapshot minus __fixtures__/mobile-native-02.json = exactly `expo-camera`:
+#       every 02 native dependency present with the same range and installed version; exactly one added native
+#       dependency, `expo-camera`, as an exact pin (x.y.z, no ^/~) with installed = pin; app.json `plugins` = the 02 list
+#       (same entries, same order) plus exactly one `["expo-camera", { "cameraPermission": "<text>" }]` entry.
+#   2b. Native dependency snapshot = __fixtures__/mobile-native-04.json, always (fixture recorded by the tester at the
+#       B2 builder commit, only after 2a is green; the fixture itself must also pass 2a).
+#       Snapshot = every apps/mobile dependency that ships native code (package has android/, expo-module.config.json
+#       or react-native.config.js) with its package.json range and installed version, plus app.json `plugins`.
 #   3. Expo fingerprint, exactly `pnpm --filter @wp/mobile exec expo-updates fingerprint:generate --platform android`
-#      (plan N3) = __fixtures__/mobile-fingerprint-02.json `hash`. CLI not installed → prints FALLBACK and checks 1–2 only
-#      (spec AC-28 fallback); a CLI that is installed but fails is a failure, never a fallback.
-# Recording helper (tester only): `--print-snapshot` prints check 2's current value as JSON. WP_REPO_ROOT overrides the
-# repo root (used to record from a worktree at the baseline commit).
+#      (03 plan N3) = __fixtures__/mobile-fingerprint-04.json `hash` (≠ the 02 hash). Never FALLBACK (04 plan B2/B11):
+#      a missing expo-updates CLI is a failure, and so is a CLI that is installed but fails.
+# Recording helpers (tester only): `--print-snapshot` prints check 2's current value as JSON; `--print-fingerprint`
+# prints the current fingerprint as fixture JSON (hash, platform, command, sources; the recorder adds `recordedFrom`).
+# WP_REPO_ROOT overrides the repo root (used to record from a worktree at a given commit).
 set -euo pipefail
 root="${WP_REPO_ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}"
 fixtures="$(cd "$(dirname "$0")" && pwd)/__fixtures__"
 mobile="$root/apps/mobile"
+fp_cmd="pnpm --filter @wp/mobile exec expo-updates fingerprint:generate --platform android"
 
 snapshot() {
   node - "$mobile" <<'EOF'
@@ -38,34 +46,111 @@ process.stdout.write(JSON.stringify({ nativeDependencies, plugins: app.expo.plug
 EOF
 }
 
+fingerprint() {
+  (cd "$root" && env -u WP_E2E -u EXPO_PUBLIC_WP_SCAN_HOOK $fp_cmd)
+}
+
 if [ "${1:-}" = "--print-snapshot" ]; then snapshot; exit 0; fi
-
-fail() { echo "mobile-native-unchanged: FAIL $*"; exit 1; }
-
-# 1. App version and runtime policy (existing APKs accept an update only for the same runtime version).
-version="$(node -e 'const a=require(process.argv[1]).expo; process.stdout.write(`${a.version}|${a.runtimeVersion?.policy}`)' "$mobile/app.json")"
-[ "$version" = "1.0.0|appVersion" ] || fail "expo.version|runtimeVersion.policy = '$version', expected '1.0.0|appVersion'"
-echo "mobile-native-unchanged: ok expo.version = 1.0.0, runtimeVersion.policy = appVersion"
-
-# 2. Native dependency + plugin snapshot (always checked, FALLBACK or not).
-current="$(snapshot)" || fail "could not build the native dependency snapshot"
-node -e '
-  const assert = require("node:assert");
-  const want = require(process.argv[1]);
-  const got = JSON.parse(process.argv[2]);
-  try { assert.deepStrictEqual(got, want); } catch (e) { console.error(e.message); process.exit(1); }
-' "$fixtures/mobile-native-02.json" "$current" || fail "native deps / app.json plugins differ from __fixtures__/mobile-native-02.json"
-echo "mobile-native-unchanged: ok native deps + app.json plugins = mobile-native-02.json"
-
-# 3. Expo native fingerprint (preferred proof: also covers config fields, autolinked transitive modules, patches).
-if [ ! -x "$mobile/node_modules/.bin/expo-updates" ]; then
-  echo "mobile-native-unchanged: FALLBACK expo-updates CLI not installed; fingerprint not checked (snapshot only)"
+if [ "${1:-}" = "--print-fingerprint" ]; then
+  out="$(fingerprint)"
+  node -e '
+    const fp = JSON.parse(process.argv[1]);
+    process.stdout.write(JSON.stringify({ hash: fp.hash, platform: "android", command: process.argv[2], sources: fp.sources }, null, 2) + "\n");
+  ' "$out" "$fp_cmd"
   exit 0
 fi
-want_hash="$(node -e 'process.stdout.write(require(process.argv[1]).hash)' "$fixtures/mobile-fingerprint-02.json")"
-out="$(cd "$root" && env -u WP_E2E pnpm --filter @wp/mobile exec expo-updates fingerprint:generate --platform android)" \
-  || fail "fingerprint:generate exited non-zero (CLI installed, so this is not a FALLBACK)"
-got_hash="$(node -e 'process.stdout.write(String(JSON.parse(process.argv[1]).hash))' "$out")" \
-  || fail "fingerprint:generate printed no JSON"
-[ "$got_hash" = "$want_hash" ] || fail "fingerprint $got_hash != baseline $want_hash (mobile-fingerprint-02.json, d09a6ad)"
-echo "mobile-native-unchanged: ok fingerprint = $want_hash (mobile-fingerprint-02.json)"
+
+failures=0
+fail() { echo "mobile-native-unchanged: FAIL $*"; failures=$((failures + 1)); }
+ok() { echo "mobile-native-unchanged: ok $*"; }
+
+# 2a helper: prints one line per violation of the #27 delta rule (nothing = exact delta); $1 label, $2 snapshot JSON.
+delta_errors() {
+  node -e '
+    const assert = require("node:assert");
+    const eq = (a, b) => { try { assert.deepStrictEqual(a, b); return true; } catch { return false; } };
+    const [label, base02Path, gotJson] = process.argv.slice(1);
+    const base = require(base02Path);
+    const got = JSON.parse(gotJson);
+    const errs = [];
+    if (!eq(Object.keys(got).sort(), ["nativeDependencies", "plugins"])) errs.push(`keys = ${Object.keys(got)}, expected nativeDependencies, plugins`);
+    const bd = base.nativeDependencies, gd = got.nativeDependencies ?? {};
+    if ("expo-camera" in bd) errs.push("mobile-native-02.json already holds expo-camera (wrong base fixture)");
+    for (const k of Object.keys(bd)) {
+      if (!(k in gd)) errs.push(`native dependency removed: ${k}`);
+      else if (!eq(gd[k], bd[k])) errs.push(`native dependency changed: ${k} ${JSON.stringify(bd[k])} -> ${JSON.stringify(gd[k])}`);
+    }
+    const added = Object.keys(gd).filter((k) => !(k in bd));
+    if (added.length === 0) errs.push("native dependency delta ∅, expected exactly [expo-camera]");
+    else if (!eq(added, ["expo-camera"])) errs.push(`native dependency delta = [${added.join(", ")}], expected exactly [expo-camera]`);
+    if (gd["expo-camera"]) {
+      const { range, installed } = gd["expo-camera"];
+      if (!/^\d+\.\d+\.\d+$/.test(String(range))) errs.push(`expo-camera range "${range}" is not an exact pin (x.y.z, no ^/~)`);
+      if (installed !== range) errs.push(`expo-camera installed ${installed} != pinned ${range}`);
+    }
+    const plugins = Array.isArray(got.plugins) ? got.plugins : [];
+    const name = (p) => (Array.isArray(p) ? p[0] : p);
+    const cam = plugins.filter((p) => name(p) === "expo-camera");
+    if (cam.length !== 1) errs.push(`app.json plugins hold ${cam.length} expo-camera entries, expected exactly 1`);
+    else {
+      const opts = Array.isArray(cam[0]) ? cam[0][1] : undefined;
+      const text = opts && opts.cameraPermission;
+      if (typeof text !== "string" || text.trim() === "") errs.push("expo-camera plugin entry has no cameraPermission (CAMERA) text");
+    }
+    const rest = plugins.filter((p) => name(p) !== "expo-camera");
+    if (!eq(rest, base.plugins)) errs.push(`app.json plugins other than expo-camera = ${JSON.stringify(rest)}, expected the 02 list ${JSON.stringify(base.plugins)}`);
+    for (const e of errs) console.log(`${label}: ${e}`);
+  ' "$1" "$fixtures/mobile-native-02.json" "$2"
+}
+
+# 1. App version and runtime policy (1.0.x APKs accept updates only for runtime 1.0.x; 1.1.0 is a new build).
+version="$(node -e 'const a=require(process.argv[1]).expo; process.stdout.write(`${a.version}|${a.runtimeVersion?.policy}`)' "$mobile/app.json")"
+if [ "$version" = "1.1.0|appVersion" ]; then ok "expo.version = 1.1.0, runtimeVersion.policy = appVersion"
+else fail "expo.version|runtimeVersion.policy = '$version', expected '1.1.0|appVersion'"; fi
+
+# 2a. Exact delta vs the 02 release build (#27).
+current="$(snapshot)" || { fail "could not build the native dependency snapshot"; echo "mobile-native-unchanged: $failures failure(s)"; exit 1; }
+errs="$(delta_errors current "$current")"
+if [ -z "$errs" ]; then ok "native delta vs mobile-native-02.json = exactly expo-camera (exact pin + plugin with CAMERA text)"
+else while IFS= read -r line; do fail "delta $line"; done <<<"$errs"; fi
+
+# 2b. Native dependency + plugin snapshot = 04 fixture (always checked).
+if [ ! -f "$fixtures/mobile-native-04.json" ]; then
+  fail "__fixtures__/mobile-native-04.json not recorded (tester records it with --print-snapshot at the B2 builder commit, after 2a is green)"
+else
+  ferrs="$(delta_errors fixture "$(cat "$fixtures/mobile-native-04.json")")"
+  if [ -n "$ferrs" ]; then while IFS= read -r line; do fail "mobile-native-04.json breaks the #27 delta: $line"; done <<<"$ferrs"; fi
+  if node -e '
+    const assert = require("node:assert");
+    const want = require(process.argv[1]);
+    const got = JSON.parse(process.argv[2]);
+    try { assert.deepStrictEqual(got, want); } catch (e) { console.error(e.message); process.exit(1); }
+  ' "$fixtures/mobile-native-04.json" "$current"; then ok "native deps + app.json plugins = mobile-native-04.json"
+  else fail "native deps / app.json plugins differ from __fixtures__/mobile-native-04.json"; fi
+fi
+
+# 3. Expo native fingerprint (also covers config fields, autolinked transitive modules, patches). Never FALLBACK.
+if [ ! -x "$mobile/node_modules/.bin/expo-updates" ]; then
+  fail "expo-updates CLI not installed; the fingerprint must be checked (no FALLBACK from 04-B)"
+elif [ ! -f "$fixtures/mobile-fingerprint-04.json" ]; then
+  fail "__fixtures__/mobile-fingerprint-04.json not recorded (tester records it with --print-fingerprint at the B2 builder commit; final at B3a)"
+else
+  want_hash="$(node -e 'const f=require(process.argv[1]); if (f.platform !== "android") process.exit(1); process.stdout.write(String(f.hash))' "$fixtures/mobile-fingerprint-04.json")" \
+    || want_hash=""
+  hash_02="$(node -e 'process.stdout.write(require(process.argv[1]).hash)' "$fixtures/mobile-fingerprint-02.json")"
+  if [ -z "$want_hash" ] || [ "$want_hash" = "undefined" ]; then
+    fail "mobile-fingerprint-04.json has no android hash"
+  elif [ "$want_hash" = "$hash_02" ]; then
+    fail "mobile-fingerprint-04.json hash = the 02 hash $hash_02 (a native change must change the fingerprint)"
+  elif ! out="$(fingerprint)"; then
+    fail "fingerprint:generate exited non-zero (CLI installed, so this is not a FALLBACK)"
+  elif ! got_hash="$(node -e 'process.stdout.write(String(JSON.parse(process.argv[1]).hash))' "$out")"; then
+    fail "fingerprint:generate printed no JSON"
+  elif [ "$got_hash" != "$want_hash" ]; then
+    fail "fingerprint $got_hash != $want_hash (mobile-fingerprint-04.json)"
+  else
+    ok "fingerprint = $want_hash (mobile-fingerprint-04.json)"
+  fi
+fi
+
+if [ "$failures" -gt 0 ]; then echo "mobile-native-unchanged: $failures failure(s)"; exit 1; fi
