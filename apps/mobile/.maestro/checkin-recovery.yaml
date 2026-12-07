@@ -78,12 +78,14 @@ onFlowComplete:
 # Order offline (spec §5 States): Place order disabled with the visible reason, choices kept; nothing is sent.
 - setAirplaneMode: enabled
 - extendedWaitUntil:
-    visible: "Connect to the internet to place your order."
+    visible: "No connection"
     timeout: 15000
+# The reason sits under Place order (below the fold on the CI emulator).
+- scrollUntilVisible: { element: "Connect to the internet to place your order.", direction: DOWN, timeout: 20000 }
 - assertVisible:
     text: "Place order"
     enabled: false
-- assertVisible: "Ginger · Hot — free"
+- scrollUntilVisible: { element: "Ginger · Hot — free", direction: UP, timeout: 10000 }
 - assertVisible: "Vanilla — 1 shake credit"
 - runScript: { file: scripts/checkin.js, env: { ACTION: expect_visits, PHONE: "${output.mPhone}", CENTER: e2e-center, COUNT: "0" } }
 - setAirplaneMode: disabled
@@ -101,7 +103,9 @@ onFlowComplete:
 - runScript: { file: scripts/checkin.js, env: { ACTION: expect_visits, PHONE: "${output.mPhone}", CENTER: e2e-center, COUNT: "1" } }
 - assertVisible: "Your token is ${output.tokenSpoken} at E2E Center"
 - assertVisible: "${output.token}"
+- scrollUntilVisible: { element: "Tea, Ginger, hot, in queue\\. Wait for token ${output.tokenSpoken} at the tea counter\\.", direction: DOWN, timeout: 10000 }
 - assertVisible: "(In queue|Tea, Ginger, hot, in queue\\. Wait for token ${output.tokenSpoken} at the tea counter\\.)"
+- scrollUntilVisible: { element: "Shake, Vanilla, waiting for tea\\..*", direction: DOWN, timeout: 10000 }
 - assertVisible: "(Waiting for tea|Shake, Vanilla, waiting for tea\\..*)"
 
 # AC-25 / UX-AC-11: the app is killed and started again → the status screen of the same visit opens by itself
@@ -113,6 +117,7 @@ onFlowComplete:
     timeout: 60000
 - assertVisible: "${output.token}"
 - assertNotVisible: "Order placed.*"
+- scrollUntilVisible: { element: "Back to home", direction: UP, timeout: 10000 }
 - assertNotVisible: { id: "phone-input" }
 # W2 verifier (3): exactly one status screen was opened at cold start, so one Back lands on the wallet.
 - tapOn: "Back to home"

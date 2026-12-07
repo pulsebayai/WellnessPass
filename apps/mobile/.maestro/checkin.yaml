@@ -79,6 +79,8 @@ onFlowComplete:
 - assertVisible: "YOUR ORDER AT E2E CENTER"
 
 # UX-AC-6: nothing chosen → Place order sends nothing and names the empty groups.
+# The summary card sits below the groups (below the fold on the CI emulator).
+- scrollUntilVisible: { element: "Choose a tea and a shake to see the total.", direction: DOWN, timeout: 10000 }
 - assertVisible: "Choose a tea and a shake to see the total."
 - scrollUntilVisible: { element: "Place order", direction: DOWN, timeout: 10000 }
 - tapOn: "Place order"
@@ -121,12 +123,16 @@ onFlowComplete:
 # A 3-digit token, the server's.
 - assertVisible: "\\d{3}"
 - assertVisible: "${output.token}"
+# The order cards sit below the token block (below the fold on the CI emulator).
+- scrollUntilVisible: { element: "Tea, surprise me: (Ginger|Lemon|Peach), hot, in queue\\. Wait for token ${output.tokenSpoken} at the tea counter\\.", direction: DOWN, timeout: 10000 }
 - assertVisible: "(In queue|Tea, surprise me: (Ginger|Lemon|Peach), hot, in queue\\. Wait for token ${output.tokenSpoken} at the tea counter\\.)"
+- scrollUntilVisible: { element: "Shake, Vanilla, waiting for tea\\. Your shake is ordered\\. It joins the shake queue when your tea is done\\.", direction: DOWN, timeout: 10000 }
 - assertVisible: "(Waiting for tea|Shake, Vanilla, waiting for tea\\. Your shake is ordered\\. It joins the shake queue when your tea is done\\.)"
 # Surprise me: the flavor the server chose (R-6 Q7).
 - assertVisible: "(Surprise me: (Ginger|Lemon|Peach) · Hot|Tea, surprise me: (Ginger|Lemon|Peach), hot, in queue\\..*)"
 - assertVisible: "Shake, Vanilla, waiting for tea\\..*"
 - scrollUntilVisible: { element: "1 shake credit used at E2E Center\\.", direction: DOWN, timeout: 10000 }
+- scrollUntilVisible: { element: "Updated \\d{1,2}:\\d{2} (am|pm)", direction: DOWN, timeout: 10000 }
 - assertVisible: "Updated \\d{1,2}:\\d{2} (am|pm)"
 - assertNotVisible: "Choose your tea and shake"
 

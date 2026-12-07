@@ -189,9 +189,10 @@ onFlowComplete:
 - assertNotVisible: "3 shakes left at E2E Center"
 - tapOn: "Back"
 - extendedWaitUntil:
-    visible: "Paused at E2E Center"
+    visible: "Change center, current E2E Center"
     timeout: 10000
-- assertVisible: "Change center, current E2E Center"
+# The paused status sits under the balance hero (below the fold on the CI emulator).
+- scrollUntilVisible: { element: "Paused at E2E Center", direction: DOWN, timeout: 10000 }
 - runScript: { file: scripts/checkin.js, env: { ACTION: expect_visits, PHONE: "${output.pPhone}", CENTER: e2e-center-b, COUNT: "0" } }
 
 # Next member: z (0 credits at E2E Center).
