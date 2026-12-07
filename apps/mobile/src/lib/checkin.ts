@@ -9,22 +9,26 @@ import { supabase, type CheckInOk, type CheckInRefusal } from './supabase';
 /** The open scanner's decision for one scanned text (ScannerScreen registers it while mounted). */
 export type ScanSink = (text: string) => void;
 
-let scanSink: ScanSink | null = null;
+/** Registered scanners, newest last; the newest one receives scans (a second scanner may open from Confirm). */
+const scanSinks: Array<{ sink: ScanSink }> = [];
 let pendingScan: string | null = null;
 
 /**
- * Called by the open ScannerScreen; returns the unregister function. A text that arrived while no scanner was open
- * (E2E entry only) is handed to it once, then dropped.
+ * Called by the open ScannerScreen; returns the unregister function. The newest registered scanner receives scans;
+ * its unregister removes only its own entry, so the previous scanner receives scans again. A text that arrived while
+ * no scanner was open (E2E-variant bundles only) is handed to it once, then dropped.
  */
 export function registerScanner(sink: ScanSink): () => void {
-  scanSink = sink;
+  const entry = { sink };
+  scanSinks.push(entry);
   if (pendingScan !== null) {
     const text = pendingScan;
     pendingScan = null;
     sink(text);
   }
   return () => {
-    if (scanSink === sink) scanSink = null;
+    const i = scanSinks.indexOf(entry);
+    if (i !== -1) scanSinks.splice(i, 1);
   };
 }
 
@@ -35,19 +39,25 @@ export function clearPendingScan(): void {
 
 /**
  * Single entry for a scanned code: the camera's decoded text, or the already-decoded `url` param of the
- * E2E-only route. Callers pass the text unchanged. With a scanner open, that scanner decides (UX §3: parse with
- * `parseCenterQr`, no request). With none open (the E2E route opened from the wallet), the text waits for the
- * scanner and the route is replaced by `/scan`, so the non-visual E2E route never stays on the stack and the text
- * gets exactly the camera's handling. The text is never logged.
+ * E2E-only route. Callers pass the text unchanged. With a scanner open, the newest one decides (UX §3: parse with
+ * `parseCenterQr`, no request). With none open: only in E2E-variant bundles (`EXPO_PUBLIC_WP_SCAN_HOOK=1`, D-50; the
+ * E2E route opened from the wallet) the text waits for the scanner and the route is replaced by `/scan`, so the
+ * non-visual E2E route never stays on the stack and the text gets exactly the camera's handling; every other bundle
+ * does nothing (nothing held, no navigation). The text is never logged.
  */
 export function onScanned(text: string): void {
-  if (scanSink) {
-    scanSink(text);
+  const newest = scanSinks[scanSinks.length - 1];
+  if (newest) {
+    newest.sink(text);
     return;
   }
+  // Read here (not at module level) so Expo inlines it per bundle and member bundles drop this branch.
+  if (process.env.EXPO_PUBLIC_WP_SCAN_HOOK !== '1') return;
   pendingScan = text;
-  // Loaded lazily: this module is also used where no router is mounted (lib tests).
-  void import('expo-router').then(({ router }) => router.replace('/scan'));
+  // Required lazily (no dynamic import: jest-expo cannot run `import()`), so this module loads without a router.
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { router } = require('expo-router') as typeof import('expo-router');
+  router.replace('/scan');
 }
 
 /** The member's order as the Order screen sends it (`teaFlavorId` null with Surprise me). */

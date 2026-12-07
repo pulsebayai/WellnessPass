@@ -6,9 +6,11 @@ import { colors, radius } from '../lib/theme';
 import { useMemberCenter } from '../lib/useMemberCenter';
 import { loadHistory } from '../lib/wallet';
 import { CenterSwitcher } from './CenterSwitcher';
+import { ErrorLine } from './ErrorLine';
 import { LedgerList } from './LedgerList';
 import { OfflineBanner } from './OfflineBanner';
 import { StatusBadge } from './StatusBadge';
+import { TryAgain } from './TryAgain';
 
 type Props = {
   userId: string;
@@ -332,23 +334,6 @@ export function MemberWallet({
   );
 }
 
-function ErrorLine({ text }: { text: string }) {
-  return (
-    <View style={s.errorRow} accessibilityLiveRegion="polite">
-      <Text style={s.errorIcon} importantForAccessibility="no" accessibilityElementsHidden>!</Text>
-      <Text style={s.errorText}>{text}</Text>
-    </View>
-  );
-}
-
-function TryAgain({ onPress }: { onPress: () => void }) {
-  return (
-    <Pressable accessibilityRole="button" accessibilityLabel="Try again" onPress={onPress} style={s.primary}>
-      <Text style={s.primaryText}>Try again</Text>
-    </Pressable>
-  );
-}
-
 const s = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.cream },
   content: { padding: 24, paddingTop: 56 },
@@ -388,11 +373,6 @@ const s = StyleSheet.create({
   card: { backgroundColor: colors.paper, borderRadius: radius.card, borderWidth: 1, borderColor: colors.line, padding: 24, gap: 16 },
   cardText: { color: colors.ink, fontSize: 16 },
   pageError: { gap: 12, marginTop: 8 },
-  errorRow: { flexDirection: 'row', gap: 8 },
-  errorIcon: { color: colors.danger, fontWeight: '700' },
-  errorText: { flex: 1, color: colors.danger, fontSize: 16, fontWeight: '600' },
-  primary: { minHeight: 52, borderRadius: radius.input, backgroundColor: colors.green, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 24 },
-  primaryText: { color: colors.paper, fontWeight: '700', fontSize: 16 },
   debug: { marginTop: 32, minHeight: 48, justifyContent: 'center' },
   debugText: { color: colors.muted, textDecorationLine: 'underline' },
 });
