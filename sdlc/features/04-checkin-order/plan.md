@@ -1109,3 +1109,13 @@ Pre-declared at the plan gate (architect-accepted 6 Dec; the spec's "Existing co
 - Deviations from plan: none (`ErrorLine.tsx` is listed in Files that change for B9).
 - Assumptions: [Certain] the remaining failure is the fixture above (local debug log showed `{"kind":"refused","status":409,"body":{"ok":false,"code":"error"}}`). [Likely] the Order §5/§6 inline definite-refusal line (`submitError`) keeps its live region and its focus move (the contract keeps §5 inline errors live; not in the "replace content" list); designer may rule it focus-only. [Likely] the camera-error "!" keeps `importantForAccessibility="no"` only (adding `accessibilityElementsHidden` hides it from RNTL and breaks the B4b case `getByText('!')`); TalkBack skips it either way. [Uncertain] the §7d notice label with digits ("…, token 0 1 2.") is not built (focus lands on the visible Text); unasserted, B11 manual.
 - Next: tester fixes the l.1531 fixture (`ok: false`), pushes; builder/orchestrator confirm a full green run; then verifier B9 (red 47828718948 `unit` 146661732110).
+
+#### tester · B9 unblock (fixture fix) · 2026-12-07
+- Read: builder B9 handoff (Blocked - needs tester); `OrderScreen.test.tsx` B8b + B9 blocks and `refuse()` helper; `lib/checkin.ts` `refusal()` (read only).
+- Diagnosis confirmed: B9 case 'focus targets per screen: h1 "Choose your tea and shake" on open; hardware back → Confirm, ignored while submitting' resolved `refuse(409, { code: 'menu_item_unavailable' })` without `ok: false`, so `refusal()` (B3 contract: body used only when `ok === false`) fell back to `code: 'error'` → network copy.
+- Produced: commit 7249e13 (`test:`), one line: `OrderScreen.test.tsx` l.1531 → `refuse(409, { ok: false, code: 'menu_item_unavailable' })`. No assertion changed. Searched every refusal fixture in the B8b and B9 blocks (and all mobile test files): no other body lacks `ok: false` (CheckInBlocked `code:` entries are table fields, not refusal bodies).
+- Local: mobile jest 265/265 at 7249e13 (with eb1c650's source).
+- Green run: **ci 47832065077 on 7249e13 — success**, all 9 jobs (what changed, lint, typecheck, unit — mobile 265 passed, build, db, functions, web e2e, evidence summary). android-e2e 47832065233 skipped (no label, D-07).
+- State: B9 green; box not ticked (verifier).
+- Assumptions: [Certain] fixture defect only; the case had never passed before this fix.
+- Next: verifier B9 (red ci 47828718948 job `unit` 146661732110; builder run 47830346361; green ci 47832065077).
