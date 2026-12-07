@@ -7,7 +7,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, StyleSheet, View } from 'react-native';
 import { ConfirmCenterScreen } from '../../components/checkin/ConfirmCenterScreen';
 import { OrderScreen } from '../../components/checkin/OrderScreen';
-import { supabase, type MenuItem, type MyMembership } from '../../lib/supabase';
+import { supabase, type MenuItem, type MyMembership, type MyVisit } from '../../lib/supabase';
 import { colors } from '../../lib/theme';
 
 export default function CheckInSlug() {
@@ -52,8 +52,12 @@ export default function CheckInSlug() {
     [],
   );
   const backToConfirm = useCallback(() => setOrder(null), []);
-  // The visit status screen (B7/B8) takes over this outcome when it lands.
-  const toVisit = useCallback(() => undefined, []);
+  // Own active visit at the scanned center (§7d): its status screen with the notice, replacing the flow (Back → wallet).
+  const toVisit = useCallback(
+    ({ visit, notice }: { visit: MyVisit; notice: string }) =>
+      router.replace({ pathname: '/visit', params: { centerId: visit.center_id, notice } }),
+    [router],
+  );
 
   if (!userId) {
     return (

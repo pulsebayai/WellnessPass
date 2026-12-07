@@ -1,4 +1,4 @@
-import { formatCreditChange, ledgerEntryLabel } from '@wp/domain';
+import { formatCreditChange, formatToken, ledgerEntryLabel } from '@wp/domain';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { LedgerRow } from '../lib/supabase';
 import { colors, radius } from '../lib/theme';
@@ -47,16 +47,20 @@ export function LedgerList({ rows, hasMore, onShowMore }: Props) {
       {rows.map((row) => {
         const label = ledgerEntryLabel(row.entry_type, 'android');
         const order = row.order_ref ? `, order ${row.order_ref}` : '';
+        // 04: a debit names its visit token (UX §1 History, §12 `ledger.debit.secondary`).
+        const token = row.entry_type === 'debit' && row.visit_token_no != null ? row.visit_token_no : null;
+        const tokenSpoken = token !== null ? `, token ${formatToken(token).split('').join(' ')}` : '';
         return (
           <View
             key={row.id}
             style={s.row}
             accessible
-            accessibilityLabel={`${label}${order}, ${spokenDate(row.created_at)}, ${spokenChange(row.quantity)}`}
+            accessibilityLabel={`${label}${order}${tokenSpoken}, ${spokenDate(row.created_at)}, ${spokenChange(row.quantity)}`}
           >
             <View style={s.main}>
               <Text style={s.label}>{label}</Text>
               {row.order_ref ? <Text style={s.secondary}>Order {row.order_ref}</Text> : null}
+              {token !== null ? <Text style={s.secondary}>{`Token ${formatToken(token)}`}</Text> : null}
               <Text style={s.date}>{shownDate(row.created_at)}</Text>
             </View>
             <Text style={s.change}>{formatCreditChange(row.quantity)}</Text>

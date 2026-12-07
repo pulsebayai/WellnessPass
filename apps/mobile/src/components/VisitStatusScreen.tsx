@@ -1,0 +1,188 @@
+import { formatToken, orderStateLabel } from '@wp/domain';
+import type { ReactNode } from 'react';
+import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import type { MyVisit } from '../lib/supabase';
+import { colors, radius } from '../lib/theme';
+import { useVisitStatus, visitEnded } from '../lib/useVisitStatus';
+import { ErrorLine } from './ErrorLine';
+import { OfflineBanner } from './OfflineBanner';
+import { OrderStatePill } from './OrderStatePill';
+import { TryAgain } from './TryAgain';
+
+type Props = {
+  /** Center of the member's active visit (route param). */
+  centerId: string;
+  /** §7d notice ("You're already checked in at …, token 012."). */
+  notice?: string;
+  /** "Back to home": the route takes the member to the wallet. */
+  onClose: () => void;
+};
+
+// react-native's exports are lazy getters: resolving them at module load keeps the first render light (B5 lesson).
+const Scroll = ScrollView;
+const Refresh = RefreshControl;
+
+/** Token read digit by digit by TalkBack: 12 → "0 1 2" (UX §0 Words). */
+const spokenToken = (tokenNo: number) => formatToken(tokenNo).split('').join(' ');
+
+/** "10:42 am" (device clock). */
+function clock(d: Date): string {
+  const h = d.getHours();
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return `${h12}:${String(d.getMinutes()).padStart(2, '0')} ${h < 12 ? 'am' : 'pm'}`;
+}
+
+function teaItem(v: MyVisit, spoken: boolean): string {
+  const temp = spoken ? v.temperature_label.toLowerCase() : v.temperature_label;
+  const sep = spoken ? ', ' : ' · ';
+  return `${v.surprise ? 'Surprise me: ' : ''}${v.tea_label}${sep}${temp}`;
+}
+
+type CardProps = { visit: MyVisit; kind: 'tea' | 'shake'; stale: boolean; lastUpdated: string | null };
+
+function OrderCard({ visit, kind, stale, lastUpdated }: CardProps) {
+  const state = kind === 'tea' ? visit.tea_state : visit.shake_state;
+  const shown = orderStateLabel(kind, state, formatToken(visit.token_no));
+  const spoken = orderStateLabel(kind, state, spokenToken(visit.token_no));
+  const title = kind === 'tea' ? 'Tea' : 'Shake';
+  const item = kind === 'tea' ? teaItem(visit, false) : visit.shake_label;
+  const spokenItem = kind === 'tea' ? teaItem(visit, true) : visit.shake_label;
+  const label =
+    `${title}, ${spokenItem}, ${spoken.label.toLowerCase()}.` +
+    (spoken.helper ? ` ${spoken.helper}` : '') +
+    (stale && lastUpdated ? ` Last updated ${lastUpdated}.` : '');
+  return (
+    <View style={s.card} accessible accessibilityLabel={label}>
+      <View style={s.cardHead}>
+        <Text style={s.cardTitle}>{title}</Text>
+        <OrderStatePill kind={kind} state={state} stale={stale} />
+      </View>
+      <Text style={s.item}>{item}</Text>
+      {shown.helper ? <Text style={s.helper}>{shown.helper}</Text> : null}
+    </View>
+  );
+}
+
+// Visit status (04 UX §8): the screen the member shows at the counter. Reads through `useVisitStatus` only; the last
+// read stays in memory, never on the device. No balance here.
+export function VisitStatusScreen({ centerId, notice, onClose }: Props) {
+  const { visit, failed, updatedAt, online, refreshing, refresh } = useVisitStatus(centerId);
+  const time = updatedAt ? clock(updatedAt) : null;
+  const stale = !online;
+
+  let body: ReactNode;
+  if (visit === undefined) {
+    body = failed && online ? (
+      <View style={s.block}>
+        <ErrorLine text="We couldn't load your order." />
+        <TryAgain onPress={() => void refresh()} />
+      </View>
+    ) : (
+      <Text style={s.loading}>Loading your order…</Text>
+    );
+  } else if (visit === null) {
+    body = (
+      <View style={s.block}>
+        <Text style={s.bodyText}>{"This visit has ended. Ask at the counter if something's wrong."}</Text>
+      </View>
+    );
+  } else {
+    const center = visit.center_name;
+    const token = formatToken(visit.token_no);
+    const ended = visitEnded(visit);
+    body = (
+      <>
+        <Text style={s.eyebrow}>{`YOUR VISIT AT ${center.toUpperCase()}`}</Text>
+        <View
+          style={[s.token, ended ? s.tokenEnded : null]}
+          accessible
+          accessibilityLabel={`Your token is ${spokenToken(visit.token_no)} at ${center}`}
+        >
+          <Text style={[s.tokenEyebrow, ended ? s.inkText : null]}>YOUR TOKEN</Text>
+          <Text style={[s.tokenNo, ended ? s.inkText : null]} maxFontSizeMultiplier={1.5}>{token}</Text>
+          <Text style={[s.tokenLine, ended ? s.inkText : null]}>Show this token at the counter.</Text>
+        </View>
+        {ended ? (
+          <View style={s.block}>
+            <Text style={s.h1} accessibilityRole="header">Enjoy your shake!</Text>
+            <Text style={s.bodyText}>{`Your visit at ${center} is complete.`}</Text>
+          </View>
+        ) : (
+          <>
+            <OrderCard visit={visit} kind="tea" stale={stale} lastUpdated={time} />
+            <OrderCard visit={visit} kind="shake" stale={stale} lastUpdated={time} />
+          </>
+        )}
+        <Text style={s.bodyText}>{`1 shake credit used at ${center}.`}</Text>
+        {stale ? (
+          time ? <Text style={s.updated}>{`Last updated ${time}`}</Text> : null
+        ) : failed ? (
+          <View style={s.block}>
+            <ErrorLine text={`Couldn't update. Last updated ${time ?? ''}.`} />
+            <TryAgain onPress={() => void refresh()} />
+          </View>
+        ) : time ? (
+          <Text style={s.updated}>{`Updated ${time}`}</Text>
+        ) : null}
+      </>
+    );
+  }
+
+  return (
+    <Scroll
+      style={s.screen}
+      contentContainerStyle={s.content}
+      refreshControl={
+        <Refresh
+          refreshing={refreshing}
+          onRefresh={refresh}
+          accessibilityLabel="Refresh order status"
+          colors={[colors.green]}
+          tintColor={colors.green}
+        />
+      }
+    >
+      {!online && <OfflineBanner />}
+      <View style={s.header}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Back to home" onPress={onClose} style={s.back}>
+          <Text style={s.backText}>Back to home</Text>
+        </Pressable>
+      </View>
+      {notice ? (
+        <View style={s.notice} accessibilityLiveRegion="polite">
+          <Text style={s.noticeIcon} importantForAccessibility="no" accessibilityElementsHidden>i</Text>
+          <Text style={s.noticeText}>{notice}</Text>
+        </View>
+      ) : null}
+      {body}
+    </Scroll>
+  );
+}
+
+const s = StyleSheet.create({
+  screen: { flex: 1, backgroundColor: colors.cream },
+  content: { padding: 24, paddingTop: 56, gap: 16 },
+  header: { flexDirection: 'row', alignItems: 'center' },
+  back: { minHeight: 48, minWidth: 48, justifyContent: 'center' },
+  backText: { color: colors.green, fontWeight: '600', fontSize: 16 },
+  notice: { flexDirection: 'row', gap: 8, backgroundColor: colors.mint, borderRadius: radius.input, padding: 16 },
+  noticeIcon: { color: colors.ink, fontWeight: '700' },
+  noticeText: { flex: 1, color: colors.ink, fontSize: 16 },
+  loading: { color: colors.ink, fontSize: 16 },
+  block: { gap: 12 },
+  eyebrow: { color: colors.muted, fontSize: 12, fontWeight: '700', letterSpacing: 1 },
+  token: { backgroundColor: colors.green, borderRadius: radius.card, padding: 24, alignItems: 'center' },
+  tokenEnded: { backgroundColor: colors.mint },
+  tokenEyebrow: { color: colors.paper, fontSize: 12, fontWeight: '700', letterSpacing: 1 },
+  tokenNo: { color: colors.paper, fontSize: 64, fontWeight: '700', letterSpacing: 4, fontVariant: ['tabular-nums'] },
+  tokenLine: { color: colors.paper, fontSize: 16 },
+  inkText: { color: colors.ink },
+  h1: { color: colors.ink, fontSize: 24, fontWeight: '700' },
+  card: { backgroundColor: colors.paper, borderRadius: radius.card, borderWidth: 1, borderColor: colors.line, padding: 20, gap: 8 },
+  cardHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 },
+  cardTitle: { color: colors.ink, fontSize: 18, fontWeight: '600' },
+  item: { color: colors.ink, fontSize: 16 },
+  helper: { color: colors.ink, fontSize: 14 },
+  bodyText: { color: colors.ink, fontSize: 16 },
+  updated: { color: colors.muted, fontSize: 14 },
+});

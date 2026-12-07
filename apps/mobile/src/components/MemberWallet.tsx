@@ -1,10 +1,12 @@
 import { shakesLeftText } from '@wp/domain';
+import { router } from 'expo-router';
 import { useCallback, useEffect, useRef, useState, type ComponentRef } from 'react';
 import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
-import type { LedgerRow, MyMembership } from '../lib/supabase';
+import type { LedgerRow, MyMembership, MyVisit } from '../lib/supabase';
 import { colors, radius } from '../lib/theme';
 import { useMemberCenter } from '../lib/useMemberCenter';
 import { loadHistory } from '../lib/wallet';
+import { ActiveVisitRow } from './ActiveVisitRow';
 import { CenterSwitcher } from './CenterSwitcher';
 import { ErrorLine } from './ErrorLine';
 import { LedgerList } from './LedgerList';
@@ -32,6 +34,8 @@ type Props = {
   membershipsError?: boolean;
   /** Changes with every parent re-read (start, foreground, reconnect): re-read the first history page. */
   refreshKey?: number;
+  /** 04: the member's active `my_visits` rows (any center), read by the parent; the selected center's shows as a row. */
+  activeVisits?: readonly MyVisit[];
 };
 
 // Member wallet (UX §9a). One center at a time (`useMemberCenter`, a device UI preference, never sent to the
@@ -40,6 +44,8 @@ type Props = {
 
 // Same page size as `loadHistory` (a full page means older entries may exist).
 const PAGE_SIZE = 20;
+
+const NO_VISITS: readonly MyVisit[] = [];
 
 type History =
   | { state: 'loading' }
@@ -59,10 +65,13 @@ export function MemberWallet({
   onTestError,
   membershipsError = false,
   refreshKey,
+  activeVisits = NO_VISITS,
 }: Props) {
   const { selected, select } = useMemberCenter(userId, memberships);
   const centerId = selected?.center_id ?? null;
   const centerName = selected?.center_name ?? '';
+  // 04 UX §1: one row for the active visit at the selected center (a visit elsewhere shows when that center is selected).
+  const activeVisit = centerId ? (activeVisits.find((v) => v.center_id === centerId) ?? null) : null;
 
   const [history, setHistory] = useState<History>({ state: 'loading' });
   const [reload, setReload] = useState(0);
@@ -244,6 +253,23 @@ export function MemberWallet({
             <Text style={s.separate}>Credits are kept separately at each center.</Text>
           </View>
 
+          {activeVisit ? <ActiveVisitRow visit={activeVisit} /> : null}
+          <View style={s.checkIn}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Check in, scan the QR code at your center"
+              accessibilityState={{ disabled: !online }}
+              disabled={!online}
+              onPress={() => router.push('/scan')}
+              style={[s.checkInButton, !online ? s.checkInDisabled : null]}
+            >
+              <Text style={s.checkInText}>Check in</Text>
+            </Pressable>
+            <Text style={online ? s.checkInSub : s.checkInReason}>
+              {online ? "Scan the QR code at your center's counter." : 'Connect to the internet to check in.'}
+            </Text>
+          </View>
+
           {!online ? (
             <View style={s.card}>
               <Text style={s.cardText}>{`You're offline. Your credits at ${centerName} show again when you're back online.`}</Text>
@@ -372,6 +398,15 @@ const s = StyleSheet.create({
   emptyBody: { color: colors.muted, fontSize: 16 },
   card: { backgroundColor: colors.paper, borderRadius: radius.card, borderWidth: 1, borderColor: colors.line, padding: 24, gap: 16 },
   cardText: { color: colors.ink, fontSize: 16 },
+  checkIn: { marginBottom: 16, gap: 6 },
+  checkInButton: {
+    minHeight: 52, borderRadius: radius.input, backgroundColor: colors.green, alignItems: 'center', justifyContent: 'center',
+    paddingHorizontal: 24, paddingVertical: 12,
+  },
+  checkInDisabled: { backgroundColor: colors.muted },
+  checkInText: { color: colors.paper, fontWeight: '700', fontSize: 16 },
+  checkInSub: { color: colors.muted, fontSize: 14 },
+  checkInReason: { color: colors.ink, fontSize: 14, fontWeight: '600' },
   pageError: { gap: 12, marginTop: 8 },
   debug: { marginTop: 32, minHeight: 48, justifyContent: 'center' },
   debugText: { color: colors.muted, textDecorationLine: 'underline' },

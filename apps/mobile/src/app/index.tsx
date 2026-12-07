@@ -1,14 +1,17 @@
 import type { Session } from '@supabase/supabase-js';
 import { mobileMode, type RoleAssignmentRow } from '@wp/domain';
+import { router, useIsFocused } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import { HomeScreen, type HomeCenter } from '../components/HomeScreen';
 import { LoadingScreen } from '../components/LoadingScreen';
 import { SignInScreen } from '../components/SignInScreen';
 import { changePinAndSignIn, signInWithPin, signOutLocal } from '../lib/auth';
-import { supabase, type MyMembership, type Profile } from '../lib/supabase';
+import { supabase, type MyMembership, type MyVisit, type Profile } from '../lib/supabase';
 import { Sentry } from '../lib/sentry';
+import { useMemberCenter } from '../lib/useMemberCenter';
 import { useOnline } from '../lib/useOnline';
+import { fetchActiveVisits } from '../lib/visits';
 import { loadMemberships } from '../lib/wallet';
 
 const DEBUG_ENV = ['dev', 'staging'].includes(process.env.EXPO_PUBLIC_WP_ENV ?? '');
@@ -20,19 +23,27 @@ const ACCESS_CHANGED = 'Your access changed. Please sign in again.';
 
 // memberships null = the `my_memberships` read failed (§9a "Error while online"); `loaded` counts successful reads,
 // so the wallet re-reads its first history page with every account read (§9a l.476).
+// 04: `visits` = the member's active visits (one per center at most; the last successful read); `openKey` changes
+// once per start/foreground read, so the status screen opens at most once per start/foreground (UX §9).
 type Account = {
   displayName: string;
   mode: 'member' | 'staff';
   centers: HomeCenter[];
   memberships: MyMembership[] | null;
   loaded: number;
+  visits: readonly MyVisit[];
+  openKey: number;
 };
+
+const NO_MEMBERSHIPS: readonly MyMembership[] = [];
 
 function toAccount(
   profile: Profile,
   rows: readonly RoleAssignmentRow[],
   memberships: MyMembership[] | null,
   loaded: number,
+  visits: readonly MyVisit[],
+  openKey: number,
 ): Account {
   const centers: HomeCenter[] = [];
   for (const r of rows) {
@@ -40,7 +51,7 @@ function toAccount(
       centers.push({ id: r.center_id, name: r.center_name ?? '', location: r.center_location, role: r.role });
     }
   }
-  return { displayName: profile.display_name, mode: mobileMode(rows), centers, memberships, loaded };
+  return { displayName: profile.display_name, mode: mobileMode(rows), centers, memberships, loaded, visits, openKey };
 }
 
 export default function Index() {
@@ -60,6 +71,11 @@ export default function Index() {
   const signedIn = useRef(false);
   const appSignOut = useRef(false);
   const userId = session?.user.id ?? null;
+  // 04 UX §9: a start or foreground asks the next successful account read to open the active visit (once).
+  const wantOpen = useRef(false);
+  const openSeq = useRef(0);
+  const openConsumed = useRef(0);
+  const focused = useIsFocused();
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => {
@@ -92,6 +108,7 @@ export default function Index() {
     setEndedNotice(false);
     staffShown.current = false;
     noticeDismissed.current = false;
+    wantOpen.current = !!userId;
     if (userId) setAccessChanged(false);
   }, [userId]);
 
@@ -101,10 +118,15 @@ export default function Index() {
     if (!userId) return;
     const seq = ++loadSeq.current;
     setLoadError(false);
-    const [p, r, m] = await Promise.all([
+    const [p, r, m, v] = await Promise.all([
       supabase.from('profiles').select('display_name').eq('id', userId).maybeSingle(),
       supabase.from('my_role_assignments').select(ASSIGNMENT_COLUMNS),
       loadMemberships().then(
+        (rows) => rows,
+        () => null,
+      ),
+      // Active visits (04 UX §1/§9): a failed read keeps the last list; it never blocks the account.
+      fetchActiveVisits().then(
         (rows) => rows,
         () => null,
       ),
@@ -116,7 +138,9 @@ export default function Index() {
       // successful one replaces them and bumps `loaded`, so the hero and the history always come from the same read.
       // The counter is taken outside the updater (StrictMode may run it twice).
       const loaded = m ? ++loadedCount.current : null;
-      setAccount((prev) => (prev ? { ...prev, memberships: m, loaded: loaded ?? prev.loaded } : prev));
+      setAccount((prev) =>
+        prev ? { ...prev, memberships: m, loaded: loaded ?? prev.loaded, visits: v ?? prev.visits } : prev,
+      );
       setLoadError(true);
       return;
     }
@@ -128,7 +152,19 @@ export default function Index() {
     }
     // A failed memberships read alone never blocks the account: member → credits error card, staff → Staff home
     // without the Member view card.
-    const next = toAccount(p.data as Profile, (r.data ?? []) as RoleAssignmentRow[], m, ++loadedCount.current);
+    let openKey = openSeq.current;
+    if (wantOpen.current) {
+      wantOpen.current = false;
+      openKey = ++openSeq.current;
+    }
+    const next = toAccount(
+      p.data as Profile,
+      (r.data ?? []) as RoleAssignmentRow[],
+      m,
+      ++loadedCount.current,
+      v ?? [],
+      openKey,
+    );
     if (next.mode === 'staff') staffShown.current = true;
     else if (staffShown.current && !noticeDismissed.current) setEndedNotice(true);
     setAccount(next);
@@ -140,10 +176,26 @@ export default function Index() {
   // Re-read whenever the app returns to the foreground.
   useEffect(() => {
     const sub = AppState.addEventListener('change', (state) => {
-      if (state === 'active') void load();
+      if (state === 'active') {
+        wantOpen.current = true;
+        void load();
+      }
     });
     return () => sub.remove();
   }, [load]);
+
+  // 04 UX §9: member mode only (never staff, never Member view), once per start/foreground, when an active visit is at
+  // the wallet's selected center: open its status screen on top of the wallet (Back → wallet).
+  const { selected } = useMemberCenter(userId ?? '', account?.memberships ?? NO_MEMBERSHIPS);
+  useEffect(() => {
+    if (!account || account.openKey === openConsumed.current) return;
+    const ms = account.memberships;
+    if (account.mode === 'member' && ms && ms.length > 0 && !selected) return; // stored center not read yet
+    openConsumed.current = account.openKey;
+    if (account.mode !== 'member' || !focused || !selected) return;
+    const visit = account.visits.find((x) => x.center_id === selected.center_id);
+    if (visit) router.push({ pathname: '/visit', params: { centerId: visit.center_id } });
+  }, [account, selected, focused]);
 
   const dismissNotice = useCallback(() => {
     noticeDismissed.current = true;
@@ -170,6 +222,7 @@ export default function Index() {
       memberships={account.memberships ?? undefined}
       membershipsError={account.memberships === null}
       refreshKey={account.loaded}
+      activeVisits={account.visits}
       onRefresh={load}
       online={online}
       notice={account.mode === 'member' && endedNotice ? ACCESS_ENDED : null}
