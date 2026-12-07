@@ -3,9 +3,9 @@ import { supabase, type LedgerRow, type MyMembership } from './supabase';
 // Member wallet reads (spec API → Reads → Mobile). Members read only `my_memberships` and `ledger_history`;
 // neither has a reason or actor column (D-36). A failed read rejects: the screen shows its error card, never an
 // empty wallet. Errors carry fixed text only (no server message).
-const MEMBERSHIP_COLUMNS = 'membership_id,center_id,center_name,center_location,status,balance';
+const MEMBERSHIP_COLUMNS = 'membership_id,center_id,center_name,center_location,status,balance,center_slug';
 const LEDGER_COLUMNS =
-  'id,membership_id,center_id,entry_type,quantity,order_ref,voids_entry_id,voided_by_entry_id,voided_at,created_at';
+  'id,membership_id,center_id,entry_type,quantity,order_ref,voids_entry_id,voided_by_entry_id,voided_at,created_at,visit_token_no';
 
 export const HISTORY_PAGE_SIZE = 20;
 
