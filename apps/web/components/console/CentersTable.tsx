@@ -1,19 +1,11 @@
 import Link from 'next/link';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { NewCenterButton } from './NewCenterDialog';
-import { supabaseServer } from '@/lib/supabase-server';
+import { loadCenters, type CenterRow } from '@/lib/centers-query';
 
-// Platform admin centers list (spec UX §3a) with "+ New center" (B, step 22).
+// Platform admin centers list (spec UX §3a) with "+ New center" (B, step 22). Rows come from the paged loader.
 
-export type CenterRow = { id: string; slug: string; name: string; location: string | null; timezone: string; is_active: boolean; created_at: string };
-
-/** Every center the viewer can read (RLS: all for a platform admin), active first, then by name. Null on error. */
-export async function loadCenters(): Promise<CenterRow[] | null> {
-  const supabase = await supabaseServer();
-  const { data, error } = await supabase.from('centers').select('id, slug, name, location, timezone, is_active, created_at').order('name');
-  if (error || !data) return null;
-  return (data as CenterRow[]).sort((a, b) => Number(b.is_active) - Number(a.is_active) || a.name.localeCompare(b.name));
-}
+export type { CenterRow };
 
 export function CentersTable({ rows }: { rows: CenterRow[] }) {
   return (
