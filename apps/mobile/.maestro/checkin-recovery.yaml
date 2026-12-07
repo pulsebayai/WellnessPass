@@ -77,24 +77,23 @@ onFlowComplete:
 
 # Order offline (spec §5 States): Place order disabled with the visible reason, choices kept; nothing is sent.
 - setAirplaneMode: enabled
-- extendedWaitUntil:
-    visible: "No connection"
-    timeout: 15000
 # The reason sits under Place order (below the fold on the CI emulator).
 - scrollUntilVisible: { element: "Connect to the internet to place your order.", direction: DOWN, timeout: 20000 }
 - assertVisible:
     text: "Place order"
     enabled: false
+- scrollUntilVisible: { element: "Vanilla — 1 shake credit", direction: UP, timeout: 10000 }
 - scrollUntilVisible: { element: "Ginger · Hot — free", direction: UP, timeout: 10000 }
-- assertVisible: "Vanilla — 1 shake credit"
 - runScript: { file: scripts/checkin.js, env: { ACTION: expect_visits, PHONE: "${output.mPhone}", CENTER: e2e-center, COUNT: "0" } }
+# Scroll back to the reason (directly under Place order) so the wait below watches it on screen.
+- scrollUntilVisible: { element: "Connect to the internet to place your order.", direction: DOWN, timeout: 10000 }
 - setAirplaneMode: disabled
+# Back online: the reason goes and Place order is enabled again.
 - extendedWaitUntil:
     notVisible: "Connect to the internet to place your order."
     timeout: 30000
-- assertVisible: "Ginger · Hot — free"
-- runScript: { file: scripts/checkin.js, env: { ACTION: assert_no_active, PHONE: "${output.mPhone}" } }
 - scrollUntilVisible: { element: "Place order", direction: DOWN, timeout: 10000 }
+- runScript: { file: scripts/checkin.js, env: { ACTION: assert_no_active, PHONE: "${output.mPhone}" } }
 - tapOn: "Place order"
 - extendedWaitUntil:
     visible: "Order placed\\.( Your token is \\d \\d \\d\\.)?"

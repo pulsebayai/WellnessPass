@@ -142,6 +142,7 @@ onFlowComplete:
 - runScript: { file: scripts/checkin.js, env: { ACTION: expect_visits, PHONE: "${output.aPhone}", CENTER: e2e-center, COUNT: "1" } }
 
 # Next member: p (paused at E2E Center, active with credits at E2E Center B).
+- scrollUntilVisible: { element: { id: "signout-button" }, direction: UP, timeout: 10000 }
 - tapOn: { id: "signout-button" }
 - extendedWaitUntil:
     visible: { id: "signin-button" }
@@ -196,6 +197,7 @@ onFlowComplete:
 - runScript: { file: scripts/checkin.js, env: { ACTION: expect_visits, PHONE: "${output.pPhone}", CENTER: e2e-center-b, COUNT: "0" } }
 
 # Next member: z (0 credits at E2E Center).
+- scrollUntilVisible: { element: { id: "signout-button" }, direction: UP, timeout: 10000 }
 - tapOn: { id: "signout-button" }
 - extendedWaitUntil:
     visible: { id: "signin-button" }

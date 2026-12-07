@@ -97,17 +97,16 @@ onFlowComplete:
 - tapOn: "Hot"
 - scrollUntilVisible: { element: "Vanilla", direction: DOWN, timeout: 10000 }
 - tapOn: "Vanilla"
+- scrollUntilVisible: { element: "Ginger · Hot — free", direction: DOWN, timeout: 10000 }
+- scrollUntilVisible: { element: "Vanilla — 1 shake credit", direction: DOWN, timeout: 10000 }
+- scrollUntilVisible: { element: "1 shake credit will be used at E2E Center.", direction: DOWN, timeout: 10000 }
 - scrollUntilVisible: { element: "Shakes left after: 2", direction: DOWN, timeout: 10000 }
-- assertVisible: "Ginger · Hot — free"
-- assertVisible: "Vanilla — 1 shake credit"
-- assertVisible: "1 shake credit will be used at E2E Center."
-- assertVisible: "Shakes left after: 2"
 - assertNotVisible: "Choose a tea flavor."
 - assertNotVisible: "Choose a shake."
 - scrollUntilVisible: { element: "Surprise me, we pick a tea flavor for you", direction: UP, timeout: 10000 }
 - tapOn: "Surprise me, we pick a tea flavor for you"
 - scrollUntilVisible: { element: "Surprise me · Hot — free", direction: DOWN, timeout: 10000 }
-- assertVisible: "Vanilla — 1 shake credit"
+- scrollUntilVisible: { element: "Vanilla — 1 shake credit", direction: DOWN, timeout: 10000 }
 
 # UX-AC-8: place the order → status screen with the server's token.
 - runScript: { file: scripts/checkin.js, env: { ACTION: assert_no_active, PHONE: "${output.mPhone}" } }
