@@ -62,3 +62,21 @@ describe('ActiveVisitRow', () => {
     expect(screen.getByText('View your order · Token 1234')).toBeOnTheScreen();
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// 04 B9 — accessibility pass (spec UX §0 "Accessibility mechanics for B9" items 1, 4; UX-AC-22). Additions only.
+// Contract (tester, B9): the row is one ≥ 48 dp button stop; its visible text is not a separate stop (grouped in the
+// button) and the chevron glyph is hidden from TalkBack.
+// ---------------------------------------------------------------------------------------------
+describe('ActiveVisitRow — accessibility (B9)', () => {
+  it('targets: one ≥ 48 dp button stop; text grouped, chevron hidden (§0 9.1, 9.4)', async () => {
+    await render(<ActiveVisitRow visit={VISIT_A} />);
+    const row = screen.getByRole('button', { name: 'View your order, token 0 1 2' });
+    expect(row.props.accessible).toBe(true);
+    expect(Number((StyleSheet.flatten(row.props.style) ?? {}).minHeight)).toBeGreaterThanOrEqual(48);
+    expect(screen.getAllByRole('button')).toHaveLength(1);
+    const chevron = screen.getByText('›', { includeHiddenElements: true });
+    expect(chevron.props.importantForAccessibility === 'no' || chevron.props.accessibilityElementsHidden === true).toBe(true);
+    expect(screen.queryByText('›')).toBeNull();
+  });
+});

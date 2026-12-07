@@ -613,3 +613,247 @@ describe('ScannerScreen — foreign QR held in view (B8b, item 7)', () => {
     jest.useRealTimers();
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// 04 B9 — accessibility pass (spec UX §0 "Accessibility mechanics for B9" items 1–5, §3 States; UX-AC-21, 22, 23,
+// 24; B4b verifier carry-forward 2). Additions only: no case, helper or mock line above is changed.
+// Contract (tester, B9):
+//   - Open: accessibility focus once on the title "Scan the center QR"; the preview is not focusable; "Close scanner"
+//     is a ≥ 48 dp button.
+//   - Camera-error card: primary "Try again" minHeight 52, "Back to home" ≥ 48; the card sits in a `ScrollView` below
+//     the top bar (the camera preview is never inside a ScrollView); when it appears, focus moves once to "We couldn't
+//     start the camera." and nothing is announced (no announcement call, no live region); the "!" glyph is hidden.
+//     After "Try again", focus returns to the title.
+//   - "Starting camera": one accessible element labelled with the text; the spinner is hidden from TalkBack (or
+//     grouped inside that one element), so the words are read once.
+//   - Foreign QR and "Code scanned." are announced politely and move no focus.
+// ---------------------------------------------------------------------------------------------
+import * as B9RN from 'react-native';
+
+type B9Json = { type: string; props: Record<string, unknown>; children: Array<B9Json | string> | null };
+type B9Entry = { node: B9Json; ancestors: B9Json[] };
+const b9Walk = (): B9Entry[] => {
+  const out: B9Entry[] = [];
+  const visit = (n: B9Json | string, ancestors: B9Json[]) => {
+    if (typeof n === 'string') return;
+    out.push({ node: n, ancestors });
+    for (const c of n.children ?? []) visit(c, [...ancestors, n]);
+  };
+  const root = screen.toJSON() as unknown as B9Json | B9Json[] | null;
+  for (const n of Array.isArray(root) ? root : root ? [root] : []) visit(n, []);
+  return out;
+};
+const b9Flat = (n: { props: Record<string, unknown> }) =>
+  (B9RN.StyleSheet.flatten(n.props.style as never) ?? {}) as Record<string, unknown>;
+const b9MinHeight = (n: { props: Record<string, unknown> }) => Number(b9Flat(n).minHeight ?? 0);
+const b9OwnText = (n: B9Json) => (n.children ?? []).filter((c): c is string => typeof c === 'string').join('');
+const b9HidesAll = (n: B9Json) =>
+  n.props.importantForAccessibility === 'no-hide-descendants' || n.props.accessibilityElementsHidden === true;
+const b9Hidden = (e: B9Entry) => e.node.props.importantForAccessibility === 'no' || b9HidesAll(e.node) || e.ancestors.some(b9HidesAll);
+const b9Grouped = (e: B9Entry) => e.ancestors.some((a) => a.props.accessible === true);
+/** TalkBack stops that read exactly `text` (an element labelled with it, or a free-standing Text with it). */
+const b9Exposures = (text: string) =>
+  b9Walk().filter(
+    (e) =>
+      !b9Hidden(e) &&
+      (e.node.props.accessibilityLabel === text ||
+        (e.node.type === 'Text' && typeof e.node.props.accessibilityLabel !== 'string' && b9OwnText(e.node) === text && !b9Grouped(e))),
+  ).length;
+const b9Spinners = () => b9Walk().filter((e) => e.node.type === 'ActivityIndicator');
+/** Every Text showing `text` (own string children). */
+const b9TextEntries = (text: string) => b9Walk().filter((e) => e.node.type === 'Text' && b9OwnText(e.node) === text);
+const b9InLiveRegion = (e: B9Entry) =>
+  [e.node, ...e.ancestors].some((n) => n.props.accessibilityLiveRegion === 'polite' || n.props.accessibilityLiveRegion === 'assertive');
+const b9InScroll = (e: B9Entry) => e.ancestors.some((a) => a.type === 'RCTScrollView');
+/** Readable text of a node handed to a focus call: its label, else its (nested) string children and `text` props. */
+const b9NodeText = (node: unknown): string => {
+  const p = (node as { props?: Record<string, unknown> } | null)?.props ?? {};
+  if (typeof p.accessibilityLabel === 'string') return p.accessibilityLabel;
+  const out: string[] = [];
+  const walk = (c: unknown) => {
+    if (typeof c === 'string' || typeof c === 'number') out.push(String(c));
+    else if (Array.isArray(c)) c.forEach(walk);
+    else if (c && typeof c === 'object' && 'props' in c) {
+      const cp = (c as { props: Record<string, unknown> }).props;
+      if (typeof cp.text === 'string') out.push(cp.text);
+      walk(cp.children);
+    }
+  };
+  walk(p.children);
+  return out.join(' ');
+};
+const b9Focused = (): string[] => [
+  ...sendEvent.mock.calls.filter(([, t]) => t === 'focus').map(([n]) => b9NodeText(n)),
+  ...setFocus.mock.calls.map(([n]) => b9NodeText(n)),
+];
+const b9Wait = async (ms: number) => {
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, ms));
+  });
+};
+const b9Glyphs = ['!', 'i', '✓'];
+/** Every "!", "i", "✓" glyph on screen is hidden from TalkBack. */
+const b9GlyphsHidden = () => {
+  for (const e of b9Walk().filter((x) => x.node.type === 'Text' && b9Glyphs.includes(b9OwnText(x.node)))) {
+    expect(b9Hidden(e)).toBe(true);
+  }
+};
+
+describe('ScannerScreen — accessibility (B9, §0 item 9)', () => {
+  beforeEach(() => {
+    mockCamera.autoReady = false;
+    mockCamera.mounts = 0;
+    mockCamera.unmounts = 0;
+  });
+  afterEach(() => {
+    mockCamera.autoReady = true;
+  });
+
+  const b9Render = async () => {
+    const onClose = jest.fn();
+    const view = await render(<ScannerScreen onClose={onClose} />);
+    expect(screen.getByTestId('mock-camera-view')).toBeOnTheScreen();
+    return { onClose, view };
+  };
+  const b9Ready = async () => {
+    await act(async () => {
+      (lastCamera().onCameraReady as (() => void) | undefined)?.();
+    });
+  };
+  const b9MountError = async () => {
+    await act(async () => {
+      (lastCamera().onMountError as ((e: { message: string }) => void) | undefined)?.({ message: 'Camera is in use by another app' });
+    });
+  };
+
+  it('scanner focus, preview not focusable, Close scanner reachable (UX-AC-21)', async () => {
+    await b9Render();
+    await b9Ready();
+    await b9Wait(600);
+    // Focus starts on the title, once; nothing is announced on open.
+    expect(b9Focused()).toEqual([TITLE]);
+    expect(announced()).toEqual([]);
+    // The instruction follows the title in reading order.
+    const json = JSON.stringify(screen.toJSON());
+    expect(json.indexOf(JSON.stringify(TITLE))).toBeLessThan(json.indexOf(JSON.stringify(INSTRUCTION)));
+    // The preview is not focusable.
+    const preview = screen.getByTestId('mock-camera-view');
+    expect(['no', 'no-hide-descendants']).toContain(preview.props.importantForAccessibility);
+    expect(preview.props.accessible).not.toBe(true);
+    // "Close scanner": a reachable button, ≥ 48 × 48.
+    const close = screen.getByRole('button', { name: CLOSE });
+    expect(b9MinHeight(close)).toBeGreaterThanOrEqual(48);
+    expect(Number(b9Flat(close).minWidth ?? 0)).toBeGreaterThanOrEqual(48);
+  });
+
+  it('targets: camera-error card primary "Try again" minHeight 52, "Back to home" ≥ 48 (§0 9.1)', async () => {
+    await b9Render();
+    await b9MountError();
+    expect(await screen.findByText(CAMERA_ERROR)).toBeOnTheScreen();
+    expect(b9MinHeight(screen.getByRole('button', { name: TRY_AGAIN }))).toBeGreaterThanOrEqual(52);
+    expect(b9MinHeight(screen.getByRole('button', { name: BACK_HOME }))).toBeGreaterThanOrEqual(48);
+    expect(b9MinHeight(screen.getByRole('button', { name: CLOSE }))).toBeGreaterThanOrEqual(48);
+  });
+
+  it('every full-screen state body and card in a ScrollView: camera-error card under the top bar, the preview never scrolls (§0 9.2)', async () => {
+    await b9Render();
+    // The preview is never inside a ScrollView.
+    const previewEntry = b9Walk().find((e) => e.node.props.testID === 'mock-camera-view');
+    expect(previewEntry).toBeDefined();
+    expect(b9InScroll(previewEntry!)).toBe(false);
+
+    await b9MountError();
+    expect(await screen.findByText(CAMERA_ERROR)).toBeOnTheScreen();
+    const [message] = b9TextEntries(CAMERA_ERROR);
+    expect(message).toBeDefined();
+    expect(b9InScroll(message!)).toBe(true);
+    for (const name of [TRY_AGAIN, BACK_HOME]) {
+      const entry = b9TextEntries(name)[0];
+      expect(entry).toBeDefined();
+      expect(b9InScroll(entry!)).toBe(true);
+    }
+    // Under the top bar: the title is not inside the card's scroll and comes first.
+    const title = b9TextEntries(TITLE)[0]!;
+    expect(b9InScroll(title)).toBe(false);
+    const json = JSON.stringify(screen.toJSON());
+    expect(json.indexOf(JSON.stringify(TITLE))).toBeLessThan(json.indexOf(JSON.stringify(CAMERA_ERROR)));
+  });
+
+  it('spinner with text = one accessible element labelled with the text, ActivityIndicator hidden: "Starting camera" (§0 9.3)', async () => {
+    await b9Render();
+    expect(screen.getByText(STARTING)).toBeOnTheScreen();
+    expect(b9Spinners().length).toBeGreaterThan(0);
+    // Read once: exactly one TalkBack stop says "Starting camera" …
+    expect(b9Exposures(STARTING)).toBe(1);
+    // … and the spinner itself is hidden (or grouped inside that one element).
+    for (const e of b9Spinners()) expect(b9Hidden(e) || b9Grouped(e)).toBe(true);
+  });
+
+  it('focus or announce, never both: camera-error card → focus once on "We couldn\'t start the camera.", no announcement; "!" hidden (§0 9.4)', async () => {
+    await b9Render();
+    await b9Ready();
+    await b9Wait(600);
+    sendEvent.mockClear();
+    setFocus.mockClear();
+    announce.mockClear();
+    announceOpts.mockClear();
+
+    await b9MountError();
+    expect(await screen.findByText(CAMERA_ERROR)).toBeOnTheScreen();
+    await b9Wait(600);
+    // Focus moves to the message, once.
+    expect(b9Focused().filter((t) => t.includes(CAMERA_ERROR))).toHaveLength(1);
+    // Not announced: no announcement call and no live region around the message.
+    expect(announced().filter((m) => m.includes(CAMERA_ERROR))).toEqual([]);
+    for (const e of b9TextEntries(CAMERA_ERROR)) expect(b9InLiveRegion(e)).toBe(false);
+    b9GlyphsHidden();
+  });
+
+  it('focus or announce, never both: foreign QR and "Code scanned." → polite announcement, focus unchanged (§0 9.4)', async () => {
+    await b9Render();
+    await b9Ready();
+    await b9Wait(600);
+    const focusBefore = b9Focused().length;
+    await scan(FOREIGN);
+    expect(await screen.findByText(INVALID)).toBeOnTheScreen();
+    expect(announced().filter((m) => m === INVALID)).toHaveLength(1);
+    await b9Wait(400);
+    expect(b9Focused()).toHaveLength(focusBefore);
+    b9GlyphsHidden();
+
+    await scan(CENTER_QR);
+    await waitFor(() => expect(navigations()).toHaveLength(1));
+    expect(announced().filter((m) => m === SCANNED)).toHaveLength(1);
+    expect(b9Focused()).toHaveLength(focusBefore);
+  });
+
+  it('focus targets per screen: after camera-card "Try again" focus returns to "Scan the center QR" (UX-AC-24, §0 9.5)', async () => {
+    await b9Render();
+    await b9MountError();
+    expect(await screen.findByText(CAMERA_ERROR)).toBeOnTheScreen();
+    await b9Wait(600);
+    sendEvent.mockClear();
+    setFocus.mockClear();
+
+    await fireEvent.press(screen.getByRole('button', { name: TRY_AGAIN }));
+    await waitFor(() => expect(screen.queryByText(CAMERA_ERROR)).toBeNull());
+    await b9Wait(600);
+    const focused = b9Focused();
+    expect(focused.length).toBeGreaterThan(0);
+    expect(focused[focused.length - 1]).toBe(TITLE);
+  });
+
+  it('320 dp × 200 %: camera-error card in a ScrollView, its buttons in the scroll flow (UX-AC-23, B4b carry-forward)', async () => {
+    jest
+      .spyOn(B9RN as unknown as Record<string, unknown>, 'useWindowDimensions', 'get')
+      .mockReturnValue((() => ({ width: 320, height: 640, scale: 2, fontScale: 2 })) as never);
+    await b9Render();
+    await b9MountError();
+    expect(await screen.findByText(CAMERA_ERROR)).toBeOnTheScreen();
+    for (const text of [CAMERA_ERROR, TRY_AGAIN, BACK_HOME]) {
+      const entry = b9TextEntries(text)[0];
+      expect(entry).toBeDefined();
+      expect(b9InScroll(entry!)).toBe(true);
+    }
+  });
+});

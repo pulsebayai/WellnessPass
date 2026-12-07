@@ -1260,3 +1260,314 @@ describe('OrderScreen — designer rulings 7 Dec (B8b)', () => {
     expect(mockInvoke).toHaveBeenCalledTimes(1);
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// 04 B9 — accessibility pass (spec UX §0 "Accessibility mechanics for B9" items 1–7, §5, §6, ui-reference
+// "Disabled" / "Spinner with text"; UX-AC-19, 22, 23, 24; W2 verifier carry-forward 4, B6 carry-forward 2).
+// Additions only: no case, helper or mock line above is changed.
+// Contract (tester, B9):
+//   - Reading order: banner → Back → eyebrow → h1 → Tea radiogroup → Temperature → Shake → summary → Place order →
+//     Cancel; every tile its own stop (`radio`, `checked`), the radiogroup may add one stop (accepted, §0 9.7).
+//   - Targets: Place order and the §6 alert "Try again" minHeight 52; Change order, Cancel, Back ≥ 48; tiles ≥ 56;
+//     temperature segments ≥ 48.
+//   - Busy: the button's label is "Placing order…", `accessibilityState.disabled`, spinner hidden (or grouped in it).
+//   - §6 alert: focus once to the message, nothing announced (no call, no live region); "!" hidden.
+//   - Focus on open: h1 "Choose your tea and shake". Hardware back → Confirm; ignored while submitting.
+//   - Disabled Place order (offline, busy): `line` fill, ink text, no opacity fade, `accessibilityState.disabled`;
+//     offline reason directly under it in `muted`.
+//   - 320 dp × 200 %: ScrollView, no fixed bottom bar, tiles one column, Place order in the scroll flow.
+// ---------------------------------------------------------------------------------------------
+import { colors as b9Colors } from '../../lib/theme';
+import * as B9RN from 'react-native';
+
+type B9Json = { type: string; props: Record<string, unknown>; children: Array<B9Json | string> | null };
+type B9Entry = { node: B9Json; ancestors: B9Json[] };
+const b9Walk = (): B9Entry[] => {
+  const out: B9Entry[] = [];
+  const visit = (n: B9Json | string, ancestors: B9Json[]) => {
+    if (typeof n === 'string') return;
+    out.push({ node: n, ancestors });
+    for (const c of n.children ?? []) visit(c, [...ancestors, n]);
+  };
+  const root = screen.toJSON() as unknown as B9Json | B9Json[] | null;
+  for (const n of Array.isArray(root) ? root : root ? [root] : []) visit(n, []);
+  return out;
+};
+const b9Flat = (n: { props: Record<string, unknown> }) =>
+  (B9RN.StyleSheet.flatten(n.props.style as never) ?? {}) as Record<string, unknown>;
+const b9MinHeight = (n: { props: Record<string, unknown> }) => Number(b9Flat(n).minHeight ?? 0);
+const b9OwnText = (n: B9Json) => (n.children ?? []).filter((c): c is string => typeof c === 'string').join('');
+const b9HidesAll = (n: B9Json) =>
+  n.props.importantForAccessibility === 'no-hide-descendants' || n.props.accessibilityElementsHidden === true;
+const b9Hidden = (e: B9Entry) => e.node.props.importantForAccessibility === 'no' || b9HidesAll(e.node) || e.ancestors.some(b9HidesAll);
+const b9Grouped = (e: B9Entry) => e.ancestors.some((a) => a.props.accessible === true);
+/** TalkBack stops that read exactly `text` (an element labelled with it, or a free-standing Text with it). */
+const b9Exposures = (text: string) =>
+  b9Walk().filter(
+    (e) =>
+      !b9Hidden(e) &&
+      (e.node.props.accessibilityLabel === text ||
+        (e.node.type === 'Text' && typeof e.node.props.accessibilityLabel !== 'string' && b9OwnText(e.node) === text && !b9Grouped(e))),
+  ).length;
+const b9Spinners = () => b9Walk().filter((e) => e.node.type === 'ActivityIndicator');
+/** Every spinner is hidden from TalkBack or grouped inside one labelled element. */
+const b9SpinnersQuiet = () => {
+  for (const e of b9Spinners()) expect(b9Hidden(e) || b9Grouped(e)).toBe(true);
+};
+/** Every Text showing `text` (own string children). */
+const b9TextEntries = (text: string | RegExp) =>
+  b9Walk().filter((e) => e.node.type === 'Text' && (typeof text === 'string' ? b9OwnText(e.node) === text : text.test(b9OwnText(e.node))));
+const b9InLiveRegion = (e: B9Entry) =>
+  [e.node, ...e.ancestors].some((n) => n.props.accessibilityLiveRegion === 'polite' || n.props.accessibilityLiveRegion === 'assertive');
+const b9InScroll = (e: B9Entry) => e.ancestors.some((a) => a.type === 'RCTScrollView');
+/** No element is pinned with absolute position (no fixed bottom bar at 200 %). */
+const b9NoFixedBar = () => {
+  for (const e of b9Walk()) expect(b9Flat(e.node).position).not.toBe('absolute');
+};
+/** Readable text of a node handed to a focus call: its label, else its (nested) string children and `text` props. */
+const b9NodeText = (node: unknown): string => {
+  const p = (node as { props?: Record<string, unknown> } | null)?.props ?? {};
+  if (typeof p.accessibilityLabel === 'string') return p.accessibilityLabel;
+  const out: string[] = [];
+  const walk = (c: unknown) => {
+    if (typeof c === 'string' || typeof c === 'number') out.push(String(c));
+    else if (Array.isArray(c)) c.forEach(walk);
+    else if (c && typeof c === 'object' && 'props' in c) {
+      const cp = (c as { props: Record<string, unknown> }).props;
+      if (typeof cp.text === 'string') out.push(cp.text);
+      walk(cp.children);
+    }
+  };
+  walk(p.children);
+  return out.join(' ');
+};
+const b9SpyA11y = () => {
+  const send = jest.spyOn(B9RN.AccessibilityInfo, 'sendAccessibilityEvent').mockImplementation(() => undefined);
+  const focus = jest.spyOn(B9RN.AccessibilityInfo, 'setAccessibilityFocus').mockImplementation(() => undefined);
+  const say = jest.spyOn(B9RN.AccessibilityInfo, 'announceForAccessibility').mockImplementation(() => undefined);
+  const sayOpts = jest.spyOn(B9RN.AccessibilityInfo, 'announceForAccessibilityWithOptions').mockImplementation(() => undefined);
+  return {
+    focused: (): string[] => [
+      ...send.mock.calls.filter(([, t]) => t === 'focus').map(([n]) => b9NodeText(n)),
+      ...focus.mock.calls.map(([n]) => b9NodeText(n)),
+    ],
+    announced: (): string[] => [...say.mock.calls, ...sayOpts.mock.calls].map(([m]) => String(m)),
+    clear: () => {
+      send.mockClear();
+      focus.mockClear();
+      say.mockClear();
+      sayOpts.mockClear();
+    },
+  };
+};
+const b9Glyphs = ['!', 'i', '✓'];
+/** Every "!", "i", "✓" glyph on screen is hidden from TalkBack. */
+const b9GlyphsHidden = () => {
+  for (const e of b9Walk().filter((x) => x.node.type === 'Text' && b9Glyphs.includes(b9OwnText(x.node)))) {
+    expect(b9Hidden(e)).toBe(true);
+  }
+};
+/** 320 dp wide at font scale 200 % (UX-AC-23). */
+const b9SmallLargeFont = () =>
+  jest
+    .spyOn(B9RN as unknown as Record<string, unknown>, 'useWindowDimensions', 'get')
+    .mockReturnValue((() => ({ width: 320, height: 640, scale: 2, fontScale: 2 })) as never);
+/** Message shown by focus or by announcement, never both: true when it is announced (call or live region). */
+const b9AnnouncedOrLive = (text: string | RegExp, announced: string[]) => {
+  const re = typeof text === 'string' ? null : text;
+  const calls = announced.filter((m) => (re ? re.test(m) : m.includes(text as string))).length;
+  const live = b9TextEntries(text).some(b9InLiveRegion);
+  return { calls, live };
+};
+
+describe('OrderScreen — accessibility (B9)', () => {
+  let a11y: ReturnType<typeof b9SpyA11y>;
+  let b9BackHandlers: Array<() => boolean | null | undefined> = [];
+  beforeEach(() => {
+    a11y = b9SpyA11y();
+    b9BackHandlers = [];
+    jest.spyOn(ReactNative.BackHandler, 'addEventListener').mockImplementation(((
+      type: string,
+      h: () => boolean | null | undefined,
+    ) => {
+      if (type === 'hardwareBackPress') b9BackHandlers.push(h);
+      return {
+        remove: () => {
+          b9BackHandlers = b9BackHandlers.filter((x) => x !== h);
+        },
+      };
+    }) as unknown as typeof ReactNative.BackHandler.addEventListener);
+  });
+  const b9Wait = async (ms: number) => {
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, ms));
+    });
+  };
+  const b9HardwareBack = async (): Promise<boolean> => {
+    let handled = false;
+    await act(async () => {
+      for (const h of [...b9BackHandlers].reverse()) {
+        if (h()) {
+          handled = true;
+          break;
+        }
+      }
+    });
+    return handled;
+  };
+  /** The button entry and the element right after it in its parent. */
+  const b9ButtonAndNext = (label: string) => {
+    const e = b9Walk().find((x) => x.node.props.accessibilityLabel === label && x.node.props.accessibilityRole === 'button');
+    expect(e).toBeDefined();
+    const parent = e!.ancestors[e!.ancestors.length - 1]!;
+    const i = (parent.children ?? []).indexOf(e!.node);
+    return { button: e!.node, next: (parent.children ?? [])[i + 1] };
+  };
+  const b9ExpectDisabledLook = (label: string, visible: string) => {
+    const { button } = b9ButtonAndNext(label);
+    const look = b9Flat(button);
+    expect(look.backgroundColor).toBe(b9Colors.line);
+    expect(look.opacity === undefined || look.opacity === 1).toBe(true);
+    expect((button.props.accessibilityState as { disabled?: boolean } | undefined)?.disabled).toBe(true);
+    const text = within(screen.getByRole('button', { name: label })).getByText(visible, { includeHiddenElements: true });
+    expect(b9Flat(text).color).toBe(b9Colors.ink);
+    expect(b9Flat(text).opacity === undefined || b9Flat(text).opacity === 1).toBe(true);
+  };
+
+  it('reading order / radiogroup + radio + checked; a group stop is allowed, each tile its own stop (UX-AC-19, §0 9.7)', async () => {
+    mockOnline.current = false;
+    await renderOrder();
+    const text = renderedText();
+    const order = ['No connection', 'Back', EYEBROW('E2E Center'), H1, 'Tea flavor', 'Tea temperature', SHAKE_HEADING, WILL_USE('E2E Center'), PLACE, CANCEL];
+    const at = order.map((t) => text.indexOf(t));
+    for (const i of at) expect(i).toBeGreaterThanOrEqual(0);
+    for (let k = 1; k < at.length; k++) expect(at[k]!).toBeGreaterThan(at[k - 1]!);
+    expect(screen.getByRole('header', { name: H1 })).toBeOnTheScreen();
+
+    // Each tile is its own stop: role radio, accessible, labelled, checked false until chosen.
+    for (const [group, names] of [
+      [teaGroup, ['Ginger', 'Mint', SURPRISE_LABEL]],
+      [tempGroup, ['Hot', 'Warm']],
+      [shakeGroup, ['Vanilla', 'Mango']],
+    ] as const) {
+      for (const name of names) {
+        const tile = within(group()).getByRole('radio', { name });
+        expect(tile.props.accessible).not.toBe(false);
+        expect(tile).not.toBeChecked();
+      }
+    }
+    // Selecting sets checked; the selected tile carries "✓" (hidden) and a border, not colour alone.
+    mockOnline.current = true;
+    await pick(teaGroup, 'Ginger');
+    const ginger = within(teaGroup()).getByRole('radio', { name: 'Ginger' });
+    expect(ginger).toBeChecked();
+    expect(within(ginger).getAllByText('✓', { includeHiddenElements: true }).length).toBe(1);
+    expect(Number(b9Flat(ginger).borderWidth ?? 0)).toBeGreaterThanOrEqual(2);
+    expect(b9Flat(ginger).borderColor).toBe(b9Colors.green);
+    expect(within(teaGroup()).getByRole('radio', { name: 'Mint' })).not.toBeChecked();
+    b9GlyphsHidden();
+  });
+
+  it('targets: Place order and §6 alert "Try again" minHeight 52; Change order, Cancel, Back ≥ 48; tiles ≥ 56, segments ≥ 48 (§0 9.1)', async () => {
+    await renderOrder();
+    expect(b9MinHeight(placeButton())).toBeGreaterThanOrEqual(52);
+    for (const name of [CANCEL, 'Back']) expect(b9MinHeight(screen.getByRole('button', { name }))).toBeGreaterThanOrEqual(48);
+    for (const r of within(teaGroup()).getAllByRole('radio')) expect(b9MinHeight(r)).toBeGreaterThanOrEqual(56);
+    for (const r of within(shakeGroup()).getAllByRole('radio')) expect(b9MinHeight(r)).toBeGreaterThanOrEqual(56);
+    for (const r of within(tempGroup()).getAllByRole('radio')) expect(b9MinHeight(r)).toBeGreaterThanOrEqual(48);
+    await chooseAll();
+    answerNext(noAnswer());
+    await press(PLACE);
+    expect(await screen.findByText(NETWORK)).toBeOnTheScreen();
+    expect(b9MinHeight(screen.getByRole('button', { name: TRY_AGAIN }))).toBeGreaterThanOrEqual(52);
+    expect(b9MinHeight(screen.getByRole('button', { name: CHANGE_ORDER }))).toBeGreaterThanOrEqual(48);
+  });
+
+  it('spinner with text: busy Place order reads "Placing order…", disabled, spinner hidden (§0 9.3)', async () => {
+    await renderOrder();
+    await chooseAll();
+    answerLater();
+    await press(PLACE);
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledTimes(1));
+    const busy = screen.getByRole('button', { name: PLACING });
+    expect(busy).toBeDisabled();
+    expect((busy.props.accessibilityState as { disabled?: boolean }).disabled).toBe(true);
+    expect(b9Exposures(PLACING)).toBe(1);
+    expect(b9Exposures(PLACE)).toBe(0);
+    b9SpinnersQuiet();
+  });
+
+  it('focus or announce, never both: §6 alert → focus once on the message, not announced; "!" hidden (§0 9.4)', async () => {
+    await renderOrder();
+    await chooseAll();
+    await b9Wait(300);
+    a11y.clear();
+    answerNext(noAnswer());
+    await press(PLACE);
+    expect(await screen.findByText(NETWORK)).toBeOnTheScreen();
+    await b9Wait(400);
+    expect(a11y.focused().filter((t) => t.includes(NETWORK))).toHaveLength(1);
+    const { calls, live } = b9AnnouncedOrLive(NETWORK, a11y.announced());
+    expect(calls).toBe(0);
+    expect(live).toBe(false);
+    b9GlyphsHidden();
+  });
+
+  it('focus targets per screen: h1 "Choose your tea and shake" on open; hardware back → Confirm, ignored while submitting (UX-AC-24, §0 9.5)', async () => {
+    const { props } = await renderOrder();
+    await b9Wait(400);
+    expect(a11y.focused().filter((t) => t === H1)).toHaveLength(1);
+    // Choosing does not move focus.
+    await chooseAll();
+    await b9Wait(200);
+    expect(a11y.focused()).toHaveLength(1);
+    // Submitting: hardware back is consumed and ignored.
+    const answer = answerLater();
+    await press(PLACE);
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledTimes(1));
+    expect(await b9HardwareBack()).toBe(true);
+    expect(props.onBack).not.toHaveBeenCalled();
+    // A definite refusal keeps Order: hardware back → Confirm.
+    answer.resolve(refuse(409, { code: 'menu_item_unavailable' }));
+    expect(await screen.findByText(UNAVAILABLE)).toBeOnTheScreen();
+    expect(await b9HardwareBack()).toBe(true);
+    expect(props.onBack).toHaveBeenCalledTimes(1);
+  });
+
+  it('disabled Place order (offline/busy): `line` fill + ink text, no opacity, accessibilityState.disabled, reason visible under it in muted on cream (§0 9.6)', async () => {
+    mockOnline.current = false;
+    const { view } = await renderOrder();
+    await chooseAll();
+    b9ExpectDisabledLook(PLACE, PLACE);
+    // The reason sits directly under the button, muted.
+    const { next } = b9ButtonAndNext(PLACE);
+    expect(next && typeof next !== 'string' && next.type === 'Text' && b9OwnText(next) === OFFLINE_REASON).toBe(true);
+    expect(b9Flat(next as B9Json).color).toBe(b9Colors.muted);
+    await view.unmount();
+
+    // Busy: same disabled look, labelled "Placing order…".
+    mockOnline.current = true;
+    await renderOrder();
+    await chooseAll();
+    answerLater();
+    await press(PLACE);
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledTimes(1));
+    b9ExpectDisabledLook(PLACING, PLACING);
+  });
+
+  it('320 dp × 200 %: ScrollView, no fixed footer, one-column tiles, Place order in the scroll flow (UX-AC-23)', async () => {
+    b9SmallLargeFont();
+    await renderOrder();
+    for (const r of screen.getAllByRole('radio')) {
+      const look = b9Flat(r);
+      expect(look.flexBasis === '100%' || look.width === '100%' || look.alignSelf === 'stretch').toBe(true);
+      expect(look.flexBasis).not.toBe('47%');
+    }
+    for (const text of [H1, PLACE, CANCEL, WILL_USE('E2E Center')]) {
+      const entry = b9TextEntries(text)[0];
+      expect(entry).toBeDefined();
+      expect(b9InScroll(entry!)).toBe(true);
+    }
+    b9NoFixedBar();
+  });
+});

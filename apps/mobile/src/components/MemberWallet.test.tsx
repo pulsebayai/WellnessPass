@@ -561,3 +561,76 @@ describe('MemberWallet — 04 B8 Check in + active visit row', () => {
     expect(screen.getByRole('button', { name: B8_CHECKIN })).toBeOnTheScreen();
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// 04 B9 — accessibility pass: Check in button (spec UX §0 "Accessibility mechanics for B9" items 1, 6; §1;
+// ui-reference "Disabled"; UX-AC-22; W2 verifier carry-forward 4). Owner approval 7 Dec: additions only to this 03
+// file; no case, helper or mock line above is changed.
+// Contract (tester, B9):
+//   - "Check in" minHeight 52; the 03 wallet "Try again" stays ≥ 48 (unchanged by any 04 size prop).
+//   - Offline: `line` fill with ink text (9.87:1), no opacity fade, `accessibilityState.disabled`; the reason
+//     "Connect to the internet to check in." directly under the button in `muted` (on the cream screen).
+//   - Online: green fill, paper text (7.71:1).
+// ---------------------------------------------------------------------------------------------
+import { colors as b9Colors } from '../lib/theme';
+
+type B9Json = { type: string; props: Record<string, unknown>; children: Array<B9Json | string> | null };
+const b9Flat = (n: { props: Record<string, unknown> }) => (StyleSheet.flatten(n.props.style as never) ?? {}) as Record<string, unknown>;
+/** The Check in button node (host tree) and the element right after it in its parent. */
+const b9CheckInAndNext = () => {
+  let found: { button: B9Json; next: B9Json | string | undefined } | null = null;
+  const visit = (n: B9Json | string) => {
+    if (typeof n === 'string' || found) return;
+    const kids = n.children ?? [];
+    kids.forEach((c, i) => {
+      if (!found && typeof c !== 'string' && c.props.accessibilityLabel === B8_CHECKIN && c.props.accessibilityRole === 'button') {
+        found = { button: c, next: kids[i + 1] };
+      }
+    });
+    kids.forEach(visit);
+  };
+  const root = screen.toJSON() as unknown as B9Json | B9Json[] | null;
+  for (const n of Array.isArray(root) ? root : root ? [root] : []) visit(n);
+  expect(found).not.toBeNull();
+  return found as unknown as { button: B9Json; next: B9Json | string | undefined };
+};
+
+describe('MemberWallet — accessibility: Check in (B9)', () => {
+  it('targets: Check in minHeight 52; 03 wallet TryAgain stays ≥ 48 (§0 9.1)', async () => {
+    const view = await render(<MemberWallet {...props()} />);
+    await screen.findByLabelText('10 shakes left at E2E Center');
+    expect(minHeight(screen.getByRole('button', { name: B8_CHECKIN }))).toBeGreaterThanOrEqual(52);
+    await view.unmount();
+
+    mockLoadHistory.mockRejectedValueOnce(new Error('network down'));
+    await render(<MemberWallet {...props()} />);
+    expect(await screen.findByText(/We couldn't load your credits\./)).toBeOnTheScreen();
+    expect(minHeight(screen.getByRole('button', { name: 'Try again' }))).toBeGreaterThanOrEqual(48);
+  });
+
+  it('disabled Check in (offline): `line` fill + ink text, no opacity, accessibilityState.disabled, reason visible under it in muted on cream (§0 9.6)', async () => {
+    const p = props();
+    const view = await render(<MemberWallet {...p} />);
+    await screen.findByLabelText('10 shakes left at E2E Center');
+    // Online: green fill, paper text.
+    const on = b9CheckInAndNext();
+    expect(b9Flat(on.button).backgroundColor).toBe(b9Colors.green);
+    expect(b9Flat(within(screen.getByRole('button', { name: B8_CHECKIN })).getByText('Check in')).color).toBe(b9Colors.paper);
+
+    await view.rerender(<MemberWallet {...p} online={false} />);
+    const off = await screen.findByRole('button', { name: B8_CHECKIN });
+    expect((off.props.accessibilityState as { disabled?: boolean }).disabled).toBe(true);
+    const { button, next } = b9CheckInAndNext();
+    const look = b9Flat(button);
+    expect(look.backgroundColor).toBe(b9Colors.line);
+    expect(look.opacity === undefined || look.opacity === 1).toBe(true);
+    const label = within(off).getByText('Check in');
+    expect(b9Flat(label).color).toBe(b9Colors.ink);
+    expect(b9Flat(label).opacity === undefined || b9Flat(label).opacity === 1).toBe(true);
+    // The reason, directly under the button, muted.
+    expect(next !== undefined && typeof next !== 'string' && next.type === 'Text').toBe(true);
+    expect((next as B9Json).children).toEqual([B8_OFFLINE]);
+    expect(b9Flat(next as B9Json).color).toBe(b9Colors.muted);
+    expect(b9Flat(next as B9Json).backgroundColor === undefined || b9Flat(next as B9Json).backgroundColor === b9Colors.cream).toBe(true);
+  });
+});

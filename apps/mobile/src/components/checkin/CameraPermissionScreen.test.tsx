@@ -356,3 +356,176 @@ describe('Camera is on. only after Settings (B8b, item 7)', () => {
     });
   }
 });
+
+// ---------------------------------------------------------------------------------------------
+// 04 B9 — accessibility pass (spec UX §0 "Accessibility mechanics for B9" items 1, 2, 3, 5; §2; UX-AC-22, 23, 24).
+// Additions only: no case, helper or mock line above is changed.
+// Contract (tester, B9):
+//   - Targets: "Allow camera" / "Open Settings" minHeight 52; "Not now", "Back to home", "Back" ≥ 48.
+//   - "Checking camera access" (permission being read): one accessible element labelled with the text, spinner
+//     hidden (or grouped in it), so it is read once.
+//   - Focus on each sub-state's h1, once per sub-state, nothing announced.
+//   - 320 dp × 200 %: every sub-state in the ScrollView, nothing absolutely positioned.
+// ---------------------------------------------------------------------------------------------
+import * as B9RN from 'react-native';
+
+type B9Json = { type: string; props: Record<string, unknown>; children: Array<B9Json | string> | null };
+type B9Entry = { node: B9Json; ancestors: B9Json[] };
+const b9Walk = (): B9Entry[] => {
+  const out: B9Entry[] = [];
+  const visit = (n: B9Json | string, ancestors: B9Json[]) => {
+    if (typeof n === 'string') return;
+    out.push({ node: n, ancestors });
+    for (const c of n.children ?? []) visit(c, [...ancestors, n]);
+  };
+  const root = screen.toJSON() as unknown as B9Json | B9Json[] | null;
+  for (const n of Array.isArray(root) ? root : root ? [root] : []) visit(n, []);
+  return out;
+};
+const b9Flat = (n: { props: Record<string, unknown> }) =>
+  (B9RN.StyleSheet.flatten(n.props.style as never) ?? {}) as Record<string, unknown>;
+const b9MinHeight = (n: { props: Record<string, unknown> }) => Number(b9Flat(n).minHeight ?? 0);
+const b9OwnText = (n: B9Json) => (n.children ?? []).filter((c): c is string => typeof c === 'string').join('');
+const b9HidesAll = (n: B9Json) =>
+  n.props.importantForAccessibility === 'no-hide-descendants' || n.props.accessibilityElementsHidden === true;
+const b9Hidden = (e: B9Entry) => e.node.props.importantForAccessibility === 'no' || b9HidesAll(e.node) || e.ancestors.some(b9HidesAll);
+const b9Grouped = (e: B9Entry) => e.ancestors.some((a) => a.props.accessible === true);
+/** TalkBack stops that read exactly `text` (an element labelled with it, or a free-standing Text with it). */
+const b9Exposures = (text: string) =>
+  b9Walk().filter(
+    (e) =>
+      !b9Hidden(e) &&
+      (e.node.props.accessibilityLabel === text ||
+        (e.node.type === 'Text' && typeof e.node.props.accessibilityLabel !== 'string' && b9OwnText(e.node) === text && !b9Grouped(e))),
+  ).length;
+const b9Spinners = () => b9Walk().filter((e) => e.node.type === 'ActivityIndicator');
+/** Every spinner is hidden from TalkBack or grouped inside one labelled element. */
+const b9SpinnersQuiet = () => {
+  for (const e of b9Spinners()) expect(b9Hidden(e) || b9Grouped(e)).toBe(true);
+};
+/** Every Text showing `text` (own string children). */
+const b9TextEntries = (text: string | RegExp) =>
+  b9Walk().filter((e) => e.node.type === 'Text' && (typeof text === 'string' ? b9OwnText(e.node) === text : text.test(b9OwnText(e.node))));
+const b9InLiveRegion = (e: B9Entry) =>
+  [e.node, ...e.ancestors].some((n) => n.props.accessibilityLiveRegion === 'polite' || n.props.accessibilityLiveRegion === 'assertive');
+const b9InScroll = (e: B9Entry) => e.ancestors.some((a) => a.type === 'RCTScrollView');
+/** No element is pinned with absolute position (no fixed bottom bar at 200 %). */
+const b9NoFixedBar = () => {
+  for (const e of b9Walk()) expect(b9Flat(e.node).position).not.toBe('absolute');
+};
+/** Readable text of a node handed to a focus call: its label, else its (nested) string children and `text` props. */
+const b9NodeText = (node: unknown): string => {
+  const p = (node as { props?: Record<string, unknown> } | null)?.props ?? {};
+  if (typeof p.accessibilityLabel === 'string') return p.accessibilityLabel;
+  const out: string[] = [];
+  const walk = (c: unknown) => {
+    if (typeof c === 'string' || typeof c === 'number') out.push(String(c));
+    else if (Array.isArray(c)) c.forEach(walk);
+    else if (c && typeof c === 'object' && 'props' in c) {
+      const cp = (c as { props: Record<string, unknown> }).props;
+      if (typeof cp.text === 'string') out.push(cp.text);
+      walk(cp.children);
+    }
+  };
+  walk(p.children);
+  return out.join(' ');
+};
+const b9SpyA11y = () => {
+  const send = jest.spyOn(B9RN.AccessibilityInfo, 'sendAccessibilityEvent').mockImplementation(() => undefined);
+  const focus = jest.spyOn(B9RN.AccessibilityInfo, 'setAccessibilityFocus').mockImplementation(() => undefined);
+  const say = jest.spyOn(B9RN.AccessibilityInfo, 'announceForAccessibility').mockImplementation(() => undefined);
+  const sayOpts = jest.spyOn(B9RN.AccessibilityInfo, 'announceForAccessibilityWithOptions').mockImplementation(() => undefined);
+  return {
+    focused: (): string[] => [
+      ...send.mock.calls.filter(([, t]) => t === 'focus').map(([n]) => b9NodeText(n)),
+      ...focus.mock.calls.map(([n]) => b9NodeText(n)),
+    ],
+    announced: (): string[] => [...say.mock.calls, ...sayOpts.mock.calls].map(([m]) => String(m)),
+    clear: () => {
+      send.mockClear();
+      focus.mockClear();
+      say.mockClear();
+      sayOpts.mockClear();
+    },
+  };
+};
+/** 320 dp wide at font scale 200 % (UX-AC-23). */
+const b9SmallLargeFont = () =>
+  jest
+    .spyOn(B9RN as unknown as Record<string, unknown>, 'useWindowDimensions', 'get')
+    .mockReturnValue((() => ({ width: 320, height: 640, scale: 2, fontScale: 2 })) as never);
+/** Message shown by focus or by announcement, never both: true when it is announced (call or live region). */
+const b9AnnouncedOrLive = (text: string | RegExp, announced: string[]) => {
+  const re = typeof text === 'string' ? null : text;
+  const calls = announced.filter((m) => (re ? re.test(m) : m.includes(text as string))).length;
+  const live = b9TextEntries(text).some(b9InLiveRegion);
+  return { calls, live };
+};
+
+describe('CameraPermissionScreen — accessibility (B9)', () => {
+  let a11y: ReturnType<typeof b9SpyA11y>;
+  beforeEach(() => {
+    a11y = b9SpyA11y();
+  });
+  const b9Wait = async (ms: number) => {
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, ms));
+    });
+  };
+  const SUBSTATES = [
+    { perm: UNDETERMINED, h1: FIRST_H1, body: FIRST_BODY, primary: ALLOW, secondary: [NOT_NOW, 'Back'] },
+    { perm: DENIED, h1: DENIED_H1, body: DENIED_BODY, primary: ALLOW, secondary: [NOT_NOW] },
+    { perm: BLOCKED, h1: BLOCKED_H1, body: BLOCKED_BODY, primary: OPEN_SETTINGS, secondary: [BACK_HOME] },
+  ] as const;
+
+  it('targets: "Allow camera" / "Open Settings" minHeight 52; "Not now", "Back to home", "Back" ≥ 48 (§0 9.1)', async () => {
+    for (const s of SUBSTATES) {
+      mockCamera.perm = s.perm;
+      await renderScreen();
+      expect(await screen.findByText(s.h1)).toBeOnTheScreen();
+      expect(b9MinHeight(screen.getByRole('button', { name: s.primary }))).toBeGreaterThanOrEqual(52);
+      for (const name of s.secondary) expect(b9MinHeight(screen.getByRole('button', { name }))).toBeGreaterThanOrEqual(48);
+      await screen.unmount();
+    }
+  });
+
+  it('spinner with text = one accessible element labelled with the text, ActivityIndicator hidden: "Checking camera access" (§0 9.3)', async () => {
+    mockCamera.hold = true;
+    await renderScreen();
+    expect(screen.queryAllByText(CHECKING).length + screen.queryAllByLabelText(CHECKING).length).toBeGreaterThan(0);
+    expect(b9Spinners().length).toBeGreaterThan(0);
+    expect(b9Exposures(CHECKING)).toBe(1);
+    b9SpinnersQuiet();
+  });
+
+  it('focus targets per screen: each permission sub-state → its h1, once, nothing announced (UX-AC-24, §0 9.5)', async () => {
+    for (const s of SUBSTATES) {
+      a11y.clear();
+      mockCamera.perm = s.perm;
+      await renderScreen();
+      expect(await screen.findByRole('header', { name: s.h1 })).toBeOnTheScreen();
+      await b9Wait(600);
+      expect(a11y.focused()).toEqual([s.h1]);
+      expect(a11y.announced()).toEqual([]);
+      for (const text of [s.h1, s.body]) expect(b9AnnouncedOrLive(text, a11y.announced()).live).toBe(false);
+      await screen.unmount();
+    }
+  });
+
+  it('320 dp × 200 %: every sub-state in a ScrollView, no fixed bottom bar (UX-AC-23)', async () => {
+    b9SmallLargeFont();
+    for (const s of SUBSTATES) {
+      mockCamera.perm = s.perm;
+      await renderScreen();
+      expect(await screen.findByText(s.h1)).toBeOnTheScreen();
+      for (const text of [s.h1, s.body, s.primary, ...s.secondary]) {
+        const entry = b9TextEntries(text)[0];
+        expect(entry).toBeDefined();
+        expect(b9InScroll(entry!)).toBe(true);
+      }
+      b9NoFixedBar();
+      await waitFor(() => expect(screen.getByText(s.h1)).toBeOnTheScreen());
+      await screen.unmount();
+    }
+  });
+});

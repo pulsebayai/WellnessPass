@@ -699,3 +699,381 @@ describe('VisitStatusScreen — placed notice + joined announcement (B8b)', () =
     expect(allAnnouncements()).toEqual(['Tea: done. Shake: in queue.']);
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// 04 B9 — accessibility pass + W2 leftovers (spec UX §0 "Accessibility mechanics for B9" items 1–5, §8 States, §12
+// `status.card`, `status.*`; UX-AC-20, 22, 23, 24; W2 verifier carry-forwards; B8b verifier carry-forward 2).
+// Additions only: no case, helper or mock line above is changed.
+// Contract (tester, B9):
+//   - Focus targets (§0 9.5): placed or §7d notice when present (focus once, never announced: no live region);
+//     else, while the first read is pending, the loading text; when the first read succeeds, the token block, which
+//     is one element with `accessibilityRole="header"`; when it fails, the error message. With `placed`, focus never
+//     moves to the token block or to a first-load error.
+//   - First-load error: "! We couldn't load your order." (glyph hidden) + primary "Try again" (minHeight 52) +
+//     "Back to home"; focus once to the message, not announced.
+//   - Refresh error (after a successful read): "! Couldn't update. Last updated {time}." + inline "Try again" (≥ 48);
+//     announced politely ONCE when the screen goes from updated to failing (an announcement call or a live region,
+//     not both), not per failed poll; no focus move.
+//   - Card labels exactly §12 `status.card`; offline they end " Last updated {time}.".
+//   - Visit ended: token block mint with ink text, h1 "Enjoy your shake!", "Your visit at <center> is complete.",
+//     "Back to home", polling stops. Not found: "This visit has ended. Ask at the counter if something's wrong." +
+//     "Back to home", polling stops.
+//   - 320 dp × 200 %: everything in the ScrollView, nothing absolutely positioned, token maxFontSizeMultiplier 1.5.
+// ---------------------------------------------------------------------------------------------
+import * as B9RN from 'react-native';
+
+type B9Json = { type: string; props: Record<string, unknown>; children: Array<B9Json | string> | null };
+type B9Entry = { node: B9Json; ancestors: B9Json[] };
+const b9Walk = (): B9Entry[] => {
+  const out: B9Entry[] = [];
+  const visit = (n: B9Json | string, ancestors: B9Json[]) => {
+    if (typeof n === 'string') return;
+    out.push({ node: n, ancestors });
+    for (const c of n.children ?? []) visit(c, [...ancestors, n]);
+  };
+  const root = screen.toJSON() as unknown as B9Json | B9Json[] | null;
+  for (const n of Array.isArray(root) ? root : root ? [root] : []) visit(n, []);
+  return out;
+};
+const b9Flat = (n: { props: Record<string, unknown> }) =>
+  (B9RN.StyleSheet.flatten(n.props.style as never) ?? {}) as Record<string, unknown>;
+const b9MinHeight = (n: { props: Record<string, unknown> }) => Number(b9Flat(n).minHeight ?? 0);
+const b9OwnText = (n: B9Json) => (n.children ?? []).filter((c): c is string => typeof c === 'string').join('');
+const b9HidesAll = (n: B9Json) =>
+  n.props.importantForAccessibility === 'no-hide-descendants' || n.props.accessibilityElementsHidden === true;
+const b9Hidden = (e: B9Entry) => e.node.props.importantForAccessibility === 'no' || b9HidesAll(e.node) || e.ancestors.some(b9HidesAll);
+const b9Grouped = (e: B9Entry) => e.ancestors.some((a) => a.props.accessible === true);
+/** TalkBack stops that read exactly `text` (an element labelled with it, or a free-standing Text with it). */
+const b9Exposures = (text: string) =>
+  b9Walk().filter(
+    (e) =>
+      !b9Hidden(e) &&
+      (e.node.props.accessibilityLabel === text ||
+        (e.node.type === 'Text' && typeof e.node.props.accessibilityLabel !== 'string' && b9OwnText(e.node) === text && !b9Grouped(e))),
+  ).length;
+const b9Spinners = () => b9Walk().filter((e) => e.node.type === 'ActivityIndicator');
+/** Every spinner is hidden from TalkBack or grouped inside one labelled element. */
+const b9SpinnersQuiet = () => {
+  for (const e of b9Spinners()) expect(b9Hidden(e) || b9Grouped(e)).toBe(true);
+};
+/** Every Text showing `text` (own string children). */
+const b9TextEntries = (text: string | RegExp) =>
+  b9Walk().filter((e) => e.node.type === 'Text' && (typeof text === 'string' ? b9OwnText(e.node) === text : text.test(b9OwnText(e.node))));
+const b9InLiveRegion = (e: B9Entry) =>
+  [e.node, ...e.ancestors].some((n) => n.props.accessibilityLiveRegion === 'polite' || n.props.accessibilityLiveRegion === 'assertive');
+const b9InScroll = (e: B9Entry) => e.ancestors.some((a) => a.type === 'RCTScrollView');
+/** No element is pinned with absolute position (no fixed bottom bar at 200 %). */
+const b9NoFixedBar = () => {
+  for (const e of b9Walk()) expect(b9Flat(e.node).position).not.toBe('absolute');
+};
+/** Readable text of a node handed to a focus call: its label, else its (nested) string children and `text` props. */
+const b9NodeText = (node: unknown): string => {
+  const p = (node as { props?: Record<string, unknown> } | null)?.props ?? {};
+  if (typeof p.accessibilityLabel === 'string') return p.accessibilityLabel;
+  const out: string[] = [];
+  const walk = (c: unknown) => {
+    if (typeof c === 'string' || typeof c === 'number') out.push(String(c));
+    else if (Array.isArray(c)) c.forEach(walk);
+    else if (c && typeof c === 'object' && 'props' in c) {
+      const cp = (c as { props: Record<string, unknown> }).props;
+      if (typeof cp.text === 'string') out.push(cp.text);
+      walk(cp.children);
+    }
+  };
+  walk(p.children);
+  return out.join(' ');
+};
+const b9SpyA11y = () => {
+  const send = jest.spyOn(B9RN.AccessibilityInfo, 'sendAccessibilityEvent').mockImplementation(() => undefined);
+  const focus = jest.spyOn(B9RN.AccessibilityInfo, 'setAccessibilityFocus').mockImplementation(() => undefined);
+  const say = jest.spyOn(B9RN.AccessibilityInfo, 'announceForAccessibility').mockImplementation(() => undefined);
+  const sayOpts = jest.spyOn(B9RN.AccessibilityInfo, 'announceForAccessibilityWithOptions').mockImplementation(() => undefined);
+  return {
+    focused: (): string[] => [
+      ...send.mock.calls.filter(([, t]) => t === 'focus').map(([n]) => b9NodeText(n)),
+      ...focus.mock.calls.map(([n]) => b9NodeText(n)),
+    ],
+    announced: (): string[] => [...say.mock.calls, ...sayOpts.mock.calls].map(([m]) => String(m)),
+    clear: () => {
+      send.mockClear();
+      focus.mockClear();
+      say.mockClear();
+      sayOpts.mockClear();
+    },
+  };
+};
+const b9Glyphs = ['!', 'i', '✓'];
+/** Every "!", "i", "✓" glyph on screen is hidden from TalkBack. */
+const b9GlyphsHidden = () => {
+  for (const e of b9Walk().filter((x) => x.node.type === 'Text' && b9Glyphs.includes(b9OwnText(x.node)))) {
+    expect(b9Hidden(e)).toBe(true);
+  }
+};
+/** 320 dp wide at font scale 200 % (UX-AC-23). */
+const b9SmallLargeFont = () =>
+  jest
+    .spyOn(B9RN as unknown as Record<string, unknown>, 'useWindowDimensions', 'get')
+    .mockReturnValue((() => ({ width: 320, height: 640, scale: 2, fontScale: 2 })) as never);
+/** Message shown by focus or by announcement, never both: true when it is announced (call or live region). */
+const b9AnnouncedOrLive = (text: string | RegExp, announced: string[]) => {
+  const re = typeof text === 'string' ? null : text;
+  const calls = announced.filter((m) => (re ? re.test(m) : m.includes(text as string))).length;
+  const live = b9TextEntries(text).some(b9InLiveRegion);
+  return { calls, live };
+};
+
+const B9_LOAD_ERROR = "We couldn't load your order.";
+const B9_REFRESH_ERROR = /^Couldn't update\. Last updated \d{1,2}:\d{2} (am|pm)\.$/;
+const B9_ENDED_H1 = 'Enjoy your shake!';
+const B9_ENDED_BODY = 'Your visit at E2E Center is complete.';
+const B9_NOT_FOUND = "This visit has ended. Ask at the counter if something's wrong.";
+const B9_PLACED_LABEL = 'Order placed. Your token is 0 1 2.';
+const B9_TEA_QUEUED = 'Tea, Ginger, hot, in queue. Wait for token 0 1 2 at the tea counter.';
+const B9_SHAKE_LOCKED = 'Shake, Vanilla, waiting for tea. Your shake is ordered. It joins the shake queue when your tea is done.';
+
+describe('VisitStatusScreen — accessibility + §8 states (B9)', () => {
+  let a11y: ReturnType<typeof b9SpyA11y>;
+  beforeEach(() => {
+    a11y = b9SpyA11y();
+    jest.spyOn(ReactNative.Vibration, 'vibrate').mockImplementation(() => undefined);
+  });
+
+  it('token one element "Your token is 0 1 2 at …"; pill glyph not read (UX-AC-20)', async () => {
+    await renderStatus();
+    const token = screen.getByLabelText(TOKEN_LABEL);
+    expect(token.props.accessible).toBe(true);
+    // The parts of the token block are not separate stops.
+    for (const part of ['YOUR TOKEN', '012', 'Show this token at the counter.']) expect(b9Exposures(part)).toBe(0);
+    expect(b9Exposures(TOKEN_LABEL)).toBe(1);
+    // Each card is one element including state and helper; its parts are not separate stops.
+    expect(teaCard().props.accessible).toBe(true);
+    expect(shakeCard().props.accessible).toBe(true);
+    for (const part of ['In queue', 'Waiting for tea', 'Ginger · Hot', 'Vanilla']) expect(b9Exposures(part)).toBe(0);
+    // Pills carry text + glyph; the glyph is not read.
+    expect(within(teaCard()).getAllByText('○', { includeHiddenElements: true }).length).toBeGreaterThan(0);
+    b9GlyphsHidden();
+    for (const e of b9Walk().filter((x) => x.node.type === 'Text' && ['○', '‖', '◐', '●'].includes(b9OwnText(x.node)))) {
+      expect(b9Hidden(e)).toBe(true);
+    }
+  });
+
+  it('status card labels exact (§12 status.card): tea, Surprise me, shake; offline ends " Last updated {time}."', async () => {
+    const { props, view } = await renderStatus();
+    expect(teaCard().props.accessibilityLabel).toBe(B9_TEA_QUEUED);
+    expect(shakeCard().props.accessibilityLabel).toBe(B9_SHAKE_LOCKED);
+
+    // A state with no helper ends after the state; a token inside a helper is read as digits.
+    mockFetch.mockResolvedValue(visit({ tea_state: 'completed', shake_state: 'queued' }));
+    await advance(REFRESH_MS);
+    expect(teaCard().props.accessibilityLabel).toBe('Tea, Ginger, hot, done.');
+    expect(shakeCard().props.accessibilityLabel).toBe('Shake, Vanilla, in queue. Wait for token 0 1 2 at the shake counter.');
+
+    // Surprise me: "Tea, surprise me: {flavor}, {temp lower}, {state lower}." + helper.
+    mockFetch.mockResolvedValue(visit({ surprise: true, tea_label: 'Mint', temperature_label: 'Warm' }));
+    await advance(REFRESH_MS);
+    expect(teaCard().props.accessibilityLabel).toBe('Tea, surprise me: Mint, warm, in queue. Wait for token 0 1 2 at the tea counter.');
+
+    // Offline: the label appends " Last updated {time}." (sentence case, full stop; designer item 4).
+    mockFetch.mockResolvedValue(VISIT_A);
+    await advance(REFRESH_MS);
+    mockOnline.current = false;
+    await rerenderStatus(view, props);
+    const at = '\\d{1,2}:\\d{2} (am|pm)';
+    expect(teaCard().props.accessibilityLabel).toMatch(
+      new RegExp(`^Tea, Ginger, hot, in queue\\. Wait for token 0 1 2 at the tea counter\\. Last updated ${at}\\.$`),
+    );
+    expect(shakeCard().props.accessibilityLabel).toMatch(
+      new RegExp(`^Shake, Vanilla, waiting for tea\\. Your shake is ordered\\. It joins the shake queue when your tea is done\\. Last updated ${at}\\.$`),
+    );
+  });
+
+  it('targets: §8 first-load error "Try again" minHeight 52, refresh-error inline "Try again" ≥ 48, "Back to home" ≥ 48 (§0 9.1)', async () => {
+    mockFetch.mockReset();
+    mockFetch.mockRejectedValueOnce(new Error('network'));
+    mockFetch.mockResolvedValue(VISIT_A);
+    const { view } = await renderStatus();
+    expect(screen.getByText(B9_LOAD_ERROR)).toBeOnTheScreen();
+    expect(b9MinHeight(screen.getByRole('button', { name: 'Try again' }))).toBeGreaterThanOrEqual(52);
+    for (const b of screen.getAllByRole('button', { name: BACK_HOME })) expect(b9MinHeight(b)).toBeGreaterThanOrEqual(48);
+    await view.unmount();
+
+    mockFetch.mockReset();
+    mockFetch.mockResolvedValueOnce(VISIT_A);
+    mockFetch.mockRejectedValue(new Error('network'));
+    await renderStatus();
+    await advance(REFRESH_MS);
+    expect(screen.getAllByText(B9_REFRESH_ERROR).length).toBeGreaterThan(0);
+    expect(b9MinHeight(screen.getByRole('button', { name: 'Try again' }))).toBeGreaterThanOrEqual(48);
+  });
+
+  it('spinner with text = one accessible element: "Loading your order…" read once, any spinner hidden (§0 9.3)', async () => {
+    readLater();
+    await renderStatus();
+    expect(screen.getByText(LOADING)).toBeOnTheScreen();
+    expect(b9Exposures(LOADING)).toBe(1);
+    b9SpinnersQuiet();
+  });
+
+  it('focus targets: loading text while the first read is pending, then the token block (header) once; refreshes never move focus (UX-AC-24, §0 9.5)', async () => {
+    const first = readLater();
+    await renderStatus();
+    await advance(600);
+    expect(a11y.focused()).toContain(LOADING);
+    await act(async () => {
+      first.resolve(VISIT_A);
+      await first.promise;
+    });
+    await flush();
+    await advance(600);
+    // The token block is a header and gets focus once the first read succeeds.
+    expect(screen.getByRole('header', { name: TOKEN_LABEL })).toBeOnTheScreen();
+    expect(a11y.focused().filter((t) => t === TOKEN_LABEL)).toHaveLength(1);
+    // Periodic refreshes (with and without a state change) never move focus.
+    const before = a11y.focused().length;
+    mockFetch.mockResolvedValue(visit({ tea_state: 'served' }));
+    await advance(2 * REFRESH_MS);
+    expect(a11y.focused()).toHaveLength(before);
+    expect(a11y.announced()).toEqual(['Tea: ready at the tea counter.']);
+  });
+
+  it('focus or announce, never both: §7d notice → focus once on the notice, not announced (no live region), "i" hidden (§0 9.4)', async () => {
+    await renderStatus({ notice: NOTICE });
+    await advance(600);
+    expect(screen.getByText(NOTICE)).toBeOnTheScreen();
+    expect(a11y.focused().filter((t) => t.includes(NOTICE) || t.includes('token 0 1 2.'))).toHaveLength(1);
+    // The notice keeps focus: the token block does not take it.
+    expect(a11y.focused().filter((t) => t === TOKEN_LABEL)).toHaveLength(0);
+    const { calls, live } = b9AnnouncedOrLive(NOTICE, a11y.announced());
+    expect(calls).toBe(0);
+    expect(live).toBe(false);
+    b9GlyphsHidden();
+    // Later refreshes do not repeat it.
+    await advance(2 * REFRESH_MS);
+    expect(a11y.focused().filter((t) => t.includes(NOTICE) || t.includes('token 0 1 2.'))).toHaveLength(1);
+  });
+
+  it('§8 first-load error: "! We couldn\'t load your order." + Try again + Back to home; focus once on the message, not announced', async () => {
+    mockFetch.mockReset();
+    mockFetch.mockRejectedValue(new Error('network'));
+    await renderStatus();
+    expect(screen.getByText(B9_LOAD_ERROR)).toBeOnTheScreen();
+    expect(screen.getAllByText('!', { includeHiddenElements: true }).length).toBeGreaterThan(0);
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeOnTheScreen();
+    expect(screen.getAllByRole('button', { name: BACK_HOME }).length).toBeGreaterThan(0);
+    await advance(600);
+    expect(a11y.focused().filter((t) => t.includes(B9_LOAD_ERROR))).toHaveLength(1);
+    const { calls, live } = b9AnnouncedOrLive(B9_LOAD_ERROR, a11y.announced());
+    expect(calls).toBe(0);
+    expect(live).toBe(false);
+    b9GlyphsHidden();
+    // Failed polls do not refocus it.
+    await advance(3 * REFRESH_MS);
+    expect(a11y.focused().filter((t) => t.includes(B9_LOAD_ERROR))).toHaveLength(1);
+
+    // Try again → the read succeeds → the token shows.
+    mockFetch.mockResolvedValue(VISIT_A);
+    await fireEvent.press(screen.getByRole('button', { name: 'Try again' }));
+    await flush();
+    expect(screen.getByLabelText(TOKEN_LABEL)).toBeOnTheScreen();
+    expect(screen.queryByText(B9_LOAD_ERROR)).toBeNull();
+  });
+
+  it('placed + first-load error → focus stays on the placed notice, never moves to the error (B8b carry-forward 2)', async () => {
+    mockFetch.mockReset();
+    mockFetch.mockRejectedValue(new Error('network'));
+    await render(<VisitStatusScreen {...({ centerId: CENTER_A, placed: 12, onClose: jest.fn() } as Parameters<typeof VisitStatusScreen>[0])} />);
+    await flush();
+    await advance(600);
+    expect(screen.getByText(B9_LOAD_ERROR)).toBeOnTheScreen();
+    expect(a11y.focused().filter((t) => t === B9_PLACED_LABEL)).toHaveLength(1);
+    expect(a11y.focused().filter((t) => t.includes(B9_LOAD_ERROR))).toHaveLength(0);
+    await advance(2 * REFRESH_MS);
+    expect(a11y.focused().filter((t) => t.includes(B9_LOAD_ERROR))).toHaveLength(0);
+    expect(a11y.focused().filter((t) => t === TOKEN_LABEL)).toHaveLength(0);
+  });
+
+  it('§8 refresh error: "! Couldn\'t update. Last updated {time}." + inline Try again ≥ 48, announced once on updated → failing (not per failed poll), no focus move', async () => {
+    await renderStatus();
+    await advance(600);
+    const focusBefore = a11y.focused().length;
+    mockFetch.mockRejectedValue(new Error('network'));
+    await advance(REFRESH_MS);
+    const [line] = b9TextEntries(B9_REFRESH_ERROR);
+    expect(line).toBeDefined();
+    // Last token and states kept.
+    expect(screen.getByLabelText(TOKEN_LABEL)).toBeOnTheScreen();
+    expect(within(teaCard()).getByText('In queue')).toBeOnTheScreen();
+    b9GlyphsHidden();
+    const once = b9AnnouncedOrLive(B9_REFRESH_ERROR, a11y.announced());
+    // Exactly one way of announcing: one call, or a live region whose text does not change between polls.
+    expect((once.calls === 1 && !once.live) || (once.calls === 0 && once.live)).toBe(true);
+    const text = b9OwnText(line!.node);
+
+    // More failed polls: same text, no further announcement, no focus move.
+    await advance(3 * REFRESH_MS);
+    expect(b9TextEntries(B9_REFRESH_ERROR).map((e) => b9OwnText(e.node))).toEqual([text]);
+    expect(b9AnnouncedOrLive(B9_REFRESH_ERROR, a11y.announced()).calls).toBe(once.calls);
+    expect(a11y.focused()).toHaveLength(focusBefore);
+
+    // Inline Try again reads at once; success clears the line.
+    mockFetch.mockResolvedValue(VISIT_A);
+    const n = reads();
+    const tryAgain = screen.getByRole('button', { name: 'Try again' });
+    expect(b9MinHeight(tryAgain)).toBeGreaterThanOrEqual(48);
+    await fireEvent.press(tryAgain);
+    await flush();
+    expect(reads()).toBe(n + 1);
+    expect(b9TextEntries(B9_REFRESH_ERROR)).toHaveLength(0);
+    expect(updatedText(UPDATED)).toMatch(UPDATED);
+
+    // Failing again after an update → announced once more (one more call, or the live line appears again).
+    mockFetch.mockRejectedValue(new Error('network'));
+    await advance(REFRESH_MS);
+    const again = b9AnnouncedOrLive(B9_REFRESH_ERROR, a11y.announced());
+    expect(again.calls === once.calls + 1 || (once.live && again.live)).toBe(true);
+    expect(a11y.focused()).toHaveLength(focusBefore);
+  });
+
+  it('§8 visit ended: token block mint + ink, "Enjoy your shake!" (h1), "Your visit at E2E Center is complete.", Back to home, polling stops', async () => {
+    mockFetch.mockResolvedValue(visit({ tea_state: 'completed', shake_state: 'served' }));
+    const onClose = jest.fn();
+    await renderStatus({ onClose });
+    expect(screen.getByRole('header', { name: B9_ENDED_H1 })).toBeOnTheScreen();
+    expect(screen.getByText(B9_ENDED_BODY)).toBeOnTheScreen();
+    const token = screen.getByLabelText(TOKEN_LABEL);
+    expect(b9Flat(token).backgroundColor).toBe(colors.mint);
+    expect(b9Flat(within(token).getByText('012', { includeHiddenElements: true })).color).toBe(colors.ink);
+    const n = reads();
+    await advance(3 * REFRESH_MS);
+    expect(reads()).toBe(n);
+    await fireEvent.press(screen.getAllByRole('button', { name: BACK_HOME })[0]!);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('§8 visit not found: "This visit has ended. Ask at the counter if something\'s wrong." + Back to home, no token, polling stops', async () => {
+    mockFetch.mockResolvedValue(null);
+    const onClose = jest.fn();
+    await renderStatus({ onClose });
+    expect(screen.getByText(B9_NOT_FOUND)).toBeOnTheScreen();
+    expect(screen.queryByLabelText(TOKEN_LABEL)).toBeNull();
+    const n = reads();
+    await advance(3 * REFRESH_MS);
+    expect(reads()).toBe(n);
+    await fireEvent.press(screen.getAllByRole('button', { name: BACK_HOME })[0]!);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('320 dp × 200 %: ScrollView, no fixed footer, token maxFontSizeMultiplier 1.5 (UX-AC-23)', async () => {
+    b9SmallLargeFont();
+    await renderStatus();
+    const token = screen.getByLabelText(TOKEN_LABEL);
+    const digits = within(token).getByText('012', { includeHiddenElements: true });
+    expect(digits.props.maxFontSizeMultiplier).toBe(1.5);
+    for (const text of ['012', USED, BACK_HOME]) {
+      const entry = b9TextEntries(text)[0];
+      expect(entry).toBeDefined();
+      expect(b9InScroll(entry!)).toBe(true);
+    }
+    b9NoFixedBar();
+  });
+});

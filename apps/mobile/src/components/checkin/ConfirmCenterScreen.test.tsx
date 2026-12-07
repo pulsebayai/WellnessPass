@@ -478,3 +478,241 @@ describe('ConfirmCenterScreen (UX §4)', () => {
     expect(visitErr.props.onContinue).not.toHaveBeenCalled();
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// 04 B9 — accessibility pass (spec UX §0 "Accessibility mechanics for B9" items 1–5, §4 States; UX-AC-22, 23, 24).
+// Additions only: no case, helper or mock line above is changed.
+// Contract (tester, B9):
+//   - Targets: "Continue" and the error/offline card "Try again" minHeight 52; "Not this center? Scan again",
+//     "Back to home", header "Back" ≥ 48.
+//   - "Finding your center…": one accessible element labelled with the text, spinner hidden (or grouped in it).
+//   - Focus targets (§0 9.5): the loading text while loading; the center name (header) on success; the error message
+//     or the offline text when that card replaces the content: focus once, nothing announced (no announcement call,
+//     no live region); "!" and "i" glyphs hidden. The different-center info line is announced politely, no focus.
+//   - 320 dp × 200 %: every state in the ScrollView, nothing absolutely positioned, Continue in the scroll flow.
+// ---------------------------------------------------------------------------------------------
+import { act as b9Act } from '@testing-library/react-native';
+import * as B9RN from 'react-native';
+
+type B9Json = { type: string; props: Record<string, unknown>; children: Array<B9Json | string> | null };
+type B9Entry = { node: B9Json; ancestors: B9Json[] };
+const b9Walk = (): B9Entry[] => {
+  const out: B9Entry[] = [];
+  const visit = (n: B9Json | string, ancestors: B9Json[]) => {
+    if (typeof n === 'string') return;
+    out.push({ node: n, ancestors });
+    for (const c of n.children ?? []) visit(c, [...ancestors, n]);
+  };
+  const root = screen.toJSON() as unknown as B9Json | B9Json[] | null;
+  for (const n of Array.isArray(root) ? root : root ? [root] : []) visit(n, []);
+  return out;
+};
+const b9Flat = (n: { props: Record<string, unknown> }) =>
+  (B9RN.StyleSheet.flatten(n.props.style as never) ?? {}) as Record<string, unknown>;
+const b9MinHeight = (n: { props: Record<string, unknown> }) => Number(b9Flat(n).minHeight ?? 0);
+const b9OwnText = (n: B9Json) => (n.children ?? []).filter((c): c is string => typeof c === 'string').join('');
+const b9HidesAll = (n: B9Json) =>
+  n.props.importantForAccessibility === 'no-hide-descendants' || n.props.accessibilityElementsHidden === true;
+const b9Hidden = (e: B9Entry) => e.node.props.importantForAccessibility === 'no' || b9HidesAll(e.node) || e.ancestors.some(b9HidesAll);
+const b9Grouped = (e: B9Entry) => e.ancestors.some((a) => a.props.accessible === true);
+/** TalkBack stops that read exactly `text` (an element labelled with it, or a free-standing Text with it). */
+const b9Exposures = (text: string) =>
+  b9Walk().filter(
+    (e) =>
+      !b9Hidden(e) &&
+      (e.node.props.accessibilityLabel === text ||
+        (e.node.type === 'Text' && typeof e.node.props.accessibilityLabel !== 'string' && b9OwnText(e.node) === text && !b9Grouped(e))),
+  ).length;
+const b9Spinners = () => b9Walk().filter((e) => e.node.type === 'ActivityIndicator');
+/** Every spinner is hidden from TalkBack or grouped inside one labelled element. */
+const b9SpinnersQuiet = () => {
+  for (const e of b9Spinners()) expect(b9Hidden(e) || b9Grouped(e)).toBe(true);
+};
+/** Every Text showing `text` (own string children). */
+const b9TextEntries = (text: string | RegExp) =>
+  b9Walk().filter((e) => e.node.type === 'Text' && (typeof text === 'string' ? b9OwnText(e.node) === text : text.test(b9OwnText(e.node))));
+const b9InLiveRegion = (e: B9Entry) =>
+  [e.node, ...e.ancestors].some((n) => n.props.accessibilityLiveRegion === 'polite' || n.props.accessibilityLiveRegion === 'assertive');
+const b9InScroll = (e: B9Entry) => e.ancestors.some((a) => a.type === 'RCTScrollView');
+/** No element is pinned with absolute position (no fixed bottom bar at 200 %). */
+const b9NoFixedBar = () => {
+  for (const e of b9Walk()) expect(b9Flat(e.node).position).not.toBe('absolute');
+};
+/** Readable text of a node handed to a focus call: its label, else its (nested) string children and `text` props. */
+const b9NodeText = (node: unknown): string => {
+  const p = (node as { props?: Record<string, unknown> } | null)?.props ?? {};
+  if (typeof p.accessibilityLabel === 'string') return p.accessibilityLabel;
+  const out: string[] = [];
+  const walk = (c: unknown) => {
+    if (typeof c === 'string' || typeof c === 'number') out.push(String(c));
+    else if (Array.isArray(c)) c.forEach(walk);
+    else if (c && typeof c === 'object' && 'props' in c) {
+      const cp = (c as { props: Record<string, unknown> }).props;
+      if (typeof cp.text === 'string') out.push(cp.text);
+      walk(cp.children);
+    }
+  };
+  walk(p.children);
+  return out.join(' ');
+};
+const b9SpyA11y = () => {
+  const send = jest.spyOn(B9RN.AccessibilityInfo, 'sendAccessibilityEvent').mockImplementation(() => undefined);
+  const focus = jest.spyOn(B9RN.AccessibilityInfo, 'setAccessibilityFocus').mockImplementation(() => undefined);
+  const say = jest.spyOn(B9RN.AccessibilityInfo, 'announceForAccessibility').mockImplementation(() => undefined);
+  const sayOpts = jest.spyOn(B9RN.AccessibilityInfo, 'announceForAccessibilityWithOptions').mockImplementation(() => undefined);
+  return {
+    focused: (): string[] => [
+      ...send.mock.calls.filter(([, t]) => t === 'focus').map(([n]) => b9NodeText(n)),
+      ...focus.mock.calls.map(([n]) => b9NodeText(n)),
+    ],
+    announced: (): string[] => [...say.mock.calls, ...sayOpts.mock.calls].map(([m]) => String(m)),
+    clear: () => {
+      send.mockClear();
+      focus.mockClear();
+      say.mockClear();
+      sayOpts.mockClear();
+    },
+  };
+};
+const b9Glyphs = ['!', 'i', '✓'];
+/** Every "!", "i", "✓" glyph on screen is hidden from TalkBack. */
+const b9GlyphsHidden = () => {
+  for (const e of b9Walk().filter((x) => x.node.type === 'Text' && b9Glyphs.includes(b9OwnText(x.node)))) {
+    expect(b9Hidden(e)).toBe(true);
+  }
+};
+/** 320 dp wide at font scale 200 % (UX-AC-23). */
+const b9SmallLargeFont = () =>
+  jest
+    .spyOn(B9RN as unknown as Record<string, unknown>, 'useWindowDimensions', 'get')
+    .mockReturnValue((() => ({ width: 320, height: 640, scale: 2, fontScale: 2 })) as never);
+/** Message shown by focus or by announcement, never both: true when it is announced (call or live region). */
+const b9AnnouncedOrLive = (text: string | RegExp, announced: string[]) => {
+  const re = typeof text === 'string' ? null : text;
+  const calls = announced.filter((m) => (re ? re.test(m) : m.includes(text as string))).length;
+  const live = b9TextEntries(text).some(b9InLiveRegion);
+  return { calls, live };
+};
+
+describe('ConfirmCenterScreen — accessibility (B9)', () => {
+  let a11y: ReturnType<typeof b9SpyA11y>;
+  beforeEach(() => {
+    a11y = b9SpyA11y();
+  });
+  const b9Wait = async (ms: number) => {
+    await b9Act(async () => {
+      await new Promise((r) => setTimeout(r, ms));
+    });
+  };
+
+  it('targets: Continue and card "Try again" minHeight 52; Scan again, Back to home, Back ≥ 48 (§0 9.1)', async () => {
+    await renderConfirm('e2e-center');
+    const cont = await screen.findByRole('button', { name: CONTINUE });
+    expect(b9MinHeight(cont)).toBeGreaterThanOrEqual(52);
+    expect(b9MinHeight(screen.getByRole('button', { name: SCAN_AGAIN_SECONDARY }))).toBeGreaterThanOrEqual(48);
+    expect(b9MinHeight(screen.getByRole('button', { name: 'Back' }))).toBeGreaterThanOrEqual(48);
+    await screen.unmount();
+
+    mockLoadMemberships.mockRejectedValueOnce(new Error('memberships_unavailable'));
+    await renderConfirm('e2e-center');
+    expect(await screen.findByText(LOAD_ERROR)).toBeOnTheScreen();
+    expect(b9MinHeight(screen.getByRole('button', { name: TRY_AGAIN }))).toBeGreaterThanOrEqual(52);
+    expect(b9MinHeight(screen.getByRole('button', { name: BACK_HOME }))).toBeGreaterThanOrEqual(48);
+    await screen.unmount();
+
+    mockOnline.current = false;
+    await renderConfirm('e2e-center');
+    expect(await screen.findByText(OFFLINE)).toBeOnTheScreen();
+    expect(b9MinHeight(screen.getByRole('button', { name: TRY_AGAIN }))).toBeGreaterThanOrEqual(52);
+  });
+
+  it('spinner with text = one accessible element labelled with the text, ActivityIndicator hidden: "Finding your center…" (§0 9.3)', async () => {
+    const memberships = deferred<MyMembership[]>();
+    mockLoadMemberships.mockImplementationOnce(() => memberships.promise);
+    await renderConfirm('e2e-center');
+    expect(screen.queryAllByText(FINDING).length + screen.queryAllByLabelText(FINDING).length).toBeGreaterThan(0);
+    expect(b9Spinners().length).toBeGreaterThan(0);
+    expect(b9Exposures(FINDING)).toBe(1);
+    b9SpinnersQuiet();
+    memberships.resolve([A, B]);
+    expect(await screen.findByRole('button', { name: CONTINUE })).toBeOnTheScreen();
+  });
+
+  it('focus targets per screen: loading text, then the center name (header) once (UX-AC-24, §0 9.5)', async () => {
+    const memberships = deferred<MyMembership[]>();
+    mockLoadMemberships.mockImplementationOnce(() => memberships.promise);
+    await renderConfirm('e2e-center');
+    await b9Wait(600);
+    expect(a11y.focused().filter((t) => t.includes(FINDING))).toHaveLength(1);
+    memberships.resolve([A, B]);
+    expect(await screen.findByRole('button', { name: CONTINUE })).toBeOnTheScreen();
+    await b9Wait(600);
+    expect(screen.getByRole('header', { name: 'E2E Center' })).toBeOnTheScreen();
+    expect(a11y.focused().filter((t) => t === 'E2E Center')).toHaveLength(1);
+  });
+
+  it('focus or announce, never both: §4 error card → focus once on "We couldn\'t load this center.", not announced; "!" hidden (§0 9.4)', async () => {
+    mockLoadMemberships.mockRejectedValueOnce(new Error('memberships_unavailable'));
+    await renderConfirm('e2e-center');
+    expect(await screen.findByText(LOAD_ERROR)).toBeOnTheScreen();
+    await b9Wait(600);
+    expect(a11y.focused().filter((t) => t.includes(LOAD_ERROR))).toHaveLength(1);
+    const { calls, live } = b9AnnouncedOrLive(LOAD_ERROR, a11y.announced());
+    expect(calls).toBe(0);
+    expect(live).toBe(false);
+    b9GlyphsHidden();
+  });
+
+  it('focus or announce, never both: §4 offline card → focus once on the offline text, not announced (§0 9.4)', async () => {
+    mockOnline.current = false;
+    await renderConfirm('e2e-center');
+    expect(await screen.findByText(OFFLINE)).toBeOnTheScreen();
+    await b9Wait(600);
+    expect(a11y.focused().filter((t) => t.includes(OFFLINE))).toHaveLength(1);
+    const { calls, live } = b9AnnouncedOrLive(OFFLINE, a11y.announced());
+    expect(calls).toBe(0);
+    expect(live).toBe(false);
+  });
+
+  it('focus or announce, never both: different-center line announced politely, focus stays on the center name; "i" hidden (§0 9.4)', async () => {
+    mockStore.set(KEY, CENTER_A);
+    await renderConfirm('e2e-center-b');
+    expect(await screen.findByText(DIFFERENT('E2E Center'))).toBeOnTheScreen();
+    await b9Wait(600);
+    const { calls, live } = b9AnnouncedOrLive(DIFFERENT('E2E Center'), a11y.announced());
+    expect(calls + (live ? 1 : 0)).toBe(1);
+    expect(a11y.focused().filter((t) => t.includes(DIFFERENT('E2E Center')))).toHaveLength(0);
+    expect(a11y.focused().filter((t) => t === 'E2E Center B')).toHaveLength(1);
+    b9GlyphsHidden();
+  });
+
+  it('320 dp × 200 %: loading, success, error and offline in a ScrollView, no fixed bottom bar, Continue in the scroll flow (UX-AC-23)', async () => {
+    b9SmallLargeFont();
+    const memberships = deferred<MyMembership[]>();
+    mockLoadMemberships.mockImplementationOnce(() => memberships.promise);
+    await renderConfirm('e2e-center');
+    expect(b9TextEntries(FINDING).every(b9InScroll) && b9TextEntries(FINDING).length > 0).toBe(true);
+    memberships.resolve([A, B]);
+    expect(await screen.findByRole('button', { name: CONTINUE })).toBeOnTheScreen();
+    for (const text of ['E2E Center', CONTINUE, SCAN_AGAIN_SECONDARY, TEA_FREE('E2E Center')]) {
+      const entry = b9TextEntries(text)[0];
+      expect(entry).toBeDefined();
+      expect(b9InScroll(entry!)).toBe(true);
+    }
+    b9NoFixedBar();
+    await screen.unmount();
+
+    mockLoadMemberships.mockRejectedValueOnce(new Error('memberships_unavailable'));
+    await renderConfirm('e2e-center');
+    expect(await screen.findByText(LOAD_ERROR)).toBeOnTheScreen();
+    for (const text of [LOAD_ERROR, TRY_AGAIN, BACK_HOME]) expect(b9InScroll(b9TextEntries(text)[0]!)).toBe(true);
+    b9NoFixedBar();
+    await screen.unmount();
+
+    mockOnline.current = false;
+    await renderConfirm('e2e-center');
+    expect(await screen.findByText(OFFLINE)).toBeOnTheScreen();
+    for (const text of [OFFLINE, TRY_AGAIN]) expect(b9InScroll(b9TextEntries(text)[0]!)).toBe(true);
+    b9NoFixedBar();
+  });
+});
