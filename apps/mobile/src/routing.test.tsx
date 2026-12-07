@@ -1174,3 +1174,218 @@ describe('routing — 03 B6 offline cold start shows the offline card while read
     expect(screen.getByRole('button', { name: 'Try again' })).toBeOnTheScreen();
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// 04 B8 — routing with an active visit (UX §9, §6 "Lost response, app killed or reopened"; AC-25 part, UX-AC-11,
+// UX-AC-18 guard; owner-approved #28: additions only, every case above is unchanged).
+// Contract (tester, B8): with every account read (start, foreground, reconnect, pull-to-refresh, Try again)
+// `index.tsx` also reads the member's active visits from `my_visits` (status = active; through lib/visits, i.e. this
+// fake; a member may hold one active visit per center, so the read must not use a single-row read across centers)
+// and hands them to `HomeScreen` as `activeVisits`. In MEMBER MODE only, when one of them is at the wallet's selected
+// center, the app opens the status screen for it ONCE per start/foreground:
+// `router.push({ pathname: '/visit', params: { centerId } })` (push or navigate; never replace, Back → wallet).
+// Other re-reads in the same foreground (pull-to-refresh) do not reopen it; the next foreground does. Staff mode (and
+// Member view): never. The status route then reads `my_visits` for that center and shows the same token.
+// expo-router is mocked for the whole file (jest.mock is hoisted; the cases above never navigate).
+// ---------------------------------------------------------------------------------------------
+const mockB8Params: { current: Record<string, string> } = { current: {} };
+jest.mock('expo-router', () => {
+  const nav = {
+    push: jest.fn(),
+    replace: jest.fn(),
+    navigate: jest.fn(),
+    back: jest.fn(),
+    dismiss: jest.fn(),
+    dismissAll: jest.fn(),
+    canGoBack: jest.fn(() => true),
+  };
+  return {
+    useLocalSearchParams: jest.fn(() => mockB8Params.current),
+    useRouter: jest.fn(() => nav),
+    useIsFocused: jest.fn(() => true),
+    useFocusEffect: jest.fn(),
+    useNavigation: jest.fn(() => ({ addListener: jest.fn(() => jest.fn()), setOptions: jest.fn() })),
+    router: nav,
+  };
+});
+import { router as b8Router } from 'expo-router';
+import type { ComponentType } from 'react';
+
+const b8Nav = b8Router as unknown as { push: jest.Mock; replace: jest.Mock; navigate: jest.Mock };
+const B8_CENTER_B = 'bbbbbbbb-0000-4000-8000-00000000000b';
+const b8MembershipB = (balance: number): Row => ({
+  membership_id: 'bbbbbbbb-0000-4000-8000-0000000000b1',
+  center_id: B8_CENTER_B,
+  center_name: 'E2E Center B',
+  center_location: null,
+  status: 'active',
+  balance,
+});
+const b8Visit = (centerId: string, centerName: string, token: number): Row => ({
+  visit_id: `22222222-0000-4000-8000-${String(token).padStart(12, '0')}`,
+  center_id: centerId,
+  center_name: centerName,
+  token_no: token,
+  service_day: '2026-12-07',
+  status: 'active',
+  accepted_at: '2026-12-07T05:10:00.000+00:00',
+  tea_state: 'queued',
+  tea_label: 'Ginger',
+  temperature_label: 'Hot',
+  surprise: false,
+  shake_state: 'locked',
+  shake_label: 'Vanilla',
+});
+/** Status-screen openings on top of the wallet, as [centerId, …]. */
+const b8Opened = (): string[] =>
+  [...b8Nav.push.mock.calls, ...b8Nav.navigate.mock.calls]
+    .map(([to]) => to as { pathname?: string; params?: { centerId?: string } })
+    .filter((t) => t?.pathname === '/visit')
+    .map((t) => String(t.params?.centerId));
+const b8Settle = async () => {
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 0));
+  });
+};
+
+describe('routing — 04 B8 active visit → status screen', () => {
+  let currentStateDesc: PropertyDescriptor | undefined;
+
+  beforeEach(() => {
+    eqCalls = [];
+    authCallback = null;
+    appStateHandlers = [];
+    mockB8Params.current = {};
+    mockDb.session = SESSION;
+    useOnline.mockReturnValue(true);
+    supabase.from.mockImplementation(richFrom);
+    auth.onAuthStateChange!.mockImplementation((cb: (event: string, session: unknown) => void) => {
+      authCallback = cb;
+      return { data: { subscription: { unsubscribe: jest.fn() } } };
+    });
+    auth.signOut!.mockImplementation(async () => {
+      mockDb.session = null;
+      authCallback?.('SIGNED_OUT', null);
+      return { error: null };
+    });
+    jest.spyOn(AppState, 'addEventListener').mockImplementation((type: string, handler: (s: AppStateStatus) => void) => {
+      if (type === 'change') appStateHandlers.push(handler);
+      return {
+        remove: () => {
+          appStateHandlers = appStateHandlers.filter((h) => h !== handler);
+        },
+      } as ReturnType<typeof AppState.addEventListener>;
+    });
+    // The jest-expo AppState mock has no string `currentState`; the app starts in the foreground.
+    currentStateDesc = Object.getOwnPropertyDescriptor(AppState, 'currentState');
+    Object.defineProperty(AppState, 'currentState', { value: 'active', configurable: true, writable: true });
+    jest.spyOn(secureStorage, 'setItem').mockResolvedValue(undefined);
+    jest.spyOn(secureStorage, 'getItem').mockResolvedValue(null);
+    mockDb.tables = {
+      profiles: { rows: [{ id: USER_ID, display_name: 'E2E Member' }] },
+      my_role_assignments: { rows: [] },
+      my_memberships: { rows: [membershipRow(9)] },
+      ledger_history: { rows: [openingRow(10)] },
+      my_visits: { rows: [b8Visit(B5_CENTER_A, 'E2E Center', 12)] },
+    };
+  });
+
+  afterEach(() => {
+    if (currentStateDesc) Object.defineProperty(AppState, 'currentState', currentStateDesc);
+    supabase.from.mockImplementation(originalFrom);
+    auth.onAuthStateChange!.mockImplementation(originalOnAuth);
+    auth.signOut!.mockImplementation(originalSignOut);
+    useOnline.mockReturnValue(true);
+    jest.restoreAllMocks();
+  });
+
+  it('active visit at selected center → status once per foreground', async () => {
+    await render(<Index />);
+    const hero = await screen.findByLabelText('9 shakes left at E2E Center');
+    await waitFor(() => expect(b8Opened()).toEqual([B5_CENTER_A]));
+    expect(callsTo('my_visits')).toBeGreaterThan(0);
+    expect(eqCalls).toContainEqual(['my_visits', 'status', 'active']);
+    // The wallet under it shows the row for the same visit.
+    expect(screen.getByRole('button', { name: 'View your order, token 0 1 2' })).toBeOnTheScreen();
+    expect(b8Nav.replace).not.toHaveBeenCalled();
+
+    // Another account read in the same foreground (pull-to-refresh) re-reads the visit but does not reopen it.
+    const visitsBefore = callsTo('my_visits');
+    const rc = b7RefreshControlAbove(hero);
+    expect(rc).toBeDefined();
+    await act(async () => {
+      await rc!.props.onRefresh!();
+    });
+    await waitFor(() => expect(callsTo('my_visits')).toBeGreaterThan(visitsBefore));
+    await b8Settle();
+    expect(b8Opened()).toEqual([B5_CENTER_A]);
+
+    // Next foreground: opened once more.
+    await foreground();
+    await waitFor(() => expect(b8Opened()).toEqual([B5_CENTER_A, B5_CENTER_A]));
+    await b8Settle();
+    expect(b8Opened()).toHaveLength(2);
+  });
+
+  it('active visits at both centers, E2E Center selected → status for E2E Center only (extra)', async () => {
+    mockDb.tables.my_memberships = { rows: [membershipRow(9), b8MembershipB(5)] };
+    mockDb.tables.my_visits = { rows: [b8Visit(B8_CENTER_B, 'E2E Center B', 7), b8Visit(B5_CENTER_A, 'E2E Center', 12)] };
+    await render(<Index />);
+    await screen.findByLabelText('9 shakes left at E2E Center');
+    await waitFor(() => expect(b8Opened()).toEqual([B5_CENTER_A]));
+    expect(screen.getByRole('button', { name: 'View your order, token 0 1 2' })).toBeOnTheScreen();
+    expect(screen.queryByText('View your order · Token 007')).toBeNull();
+  });
+
+  it('only at other center → none', async () => {
+    mockDb.tables.my_memberships = { rows: [membershipRow(9), b8MembershipB(5)] };
+    mockDb.tables.my_visits = { rows: [b8Visit(B8_CENTER_B, 'E2E Center B', 7)] };
+    await render(<Index />);
+    await screen.findByLabelText('9 shakes left at E2E Center');
+    // Non-vacuous: the visits were read.
+    await waitFor(() => expect(callsTo('my_visits')).toBeGreaterThan(0));
+    await b8Settle();
+    await foreground();
+    await waitFor(() => expect(callsTo('my_visits')).toBeGreaterThan(1));
+    await b8Settle();
+    expect(b8Opened()).toEqual([]);
+    expect(screen.queryByText(/View your order/)).toBeNull();
+    expect(screen.getByLabelText('9 shakes left at E2E Center')).toBeOnTheScreen();
+  });
+
+  it('staff mode: no auto-open (UX-AC-18 guard)', async () => {
+    mockDb.tables.profiles = { rows: [{ id: USER_ID, display_name: 'E2E Staff' }] };
+    mockDb.tables.my_role_assignments = { rows: [B5_STAFF_AT_A] };
+    await render(<Index />);
+    expect(await screen.findByText('Your centers')).toBeOnTheScreen();
+    await screen.findByRole('button', { name: MEMBER_VIEW_CARD });
+    await b8Settle();
+    await foreground();
+    await b8Settle();
+    expect(b8Opened()).toEqual([]);
+    expect(screen.queryByRole('button', { name: 'Check in, scan the QR code at your center' })).toBeNull();
+  });
+
+  it('UX-AC-11 fresh render + my_visits double → same token', async () => {
+    // The accepted response never reached the app; the app restarts with no stored order. Nothing about the order
+    // was kept on the device: the only source is the my_visits read.
+    const first = await render(<Index />);
+    await screen.findByLabelText('9 shakes left at E2E Center');
+    await waitFor(() => expect(b8Opened()).toEqual([B5_CENTER_A]));
+    const opened = [...b8Nav.push.mock.calls, ...b8Nav.navigate.mock.calls]
+      .map(([to]) => to as { pathname?: string; params?: Record<string, string> })
+      .find((t) => t?.pathname === '/visit')!;
+    expect(jest.mocked(secureStorage.setItem).mock.calls.filter(([k]) => !String(k).startsWith('wp_member_center:'))).toEqual([]);
+    await first.unmount();
+
+    // The status route opened with those params shows the same token, read from my_visits for that center.
+    mockB8Params.current = { ...opened.params };
+    const visitsBefore = callsTo('my_visits');
+    // Required here (not imported at the top) so the 01–03 cases above keep running while the route does not exist.
+    const VisitRoute = jest.requireActual<{ default: ComponentType }>('./app/visit').default;
+    await render(<VisitRoute />);
+    expect(await screen.findByLabelText('Your token is 0 1 2 at E2E Center')).toBeOnTheScreen();
+    expect(callsTo('my_visits')).toBeGreaterThan(visitsBefore);
+    expect(eqCalls).toContainEqual(['my_visits', 'center_id', B5_CENTER_A]);
+  });
+});

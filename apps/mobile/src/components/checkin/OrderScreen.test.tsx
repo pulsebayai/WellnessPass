@@ -957,3 +957,65 @@ describe('app/checkin/[slug] route: Confirm → Order (B5 verifier finding 1)', 
     await waitFor(() => expect(wallet.result.current.selected?.center_id).toBe(CENTER_B));
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// 04 B7/B8 — `app/checkin/[slug].tsx` wires Confirm's `onActiveVisit` to the status screen (B5 verifier finding 1,
+// B6 verifier carry-forward (1)/(4); UX §4 States "Active visit at this center", §7d). Additions only.
+// Contract (tester, W2): `onActiveVisit({ visit, notice })` →
+// `router.replace({ pathname: '/visit', params: { centerId: visit.center_id, notice } })` (replace: Back from the
+// status screen goes to the wallet, never into the flow; B6 `/visit` contract).
+// ---------------------------------------------------------------------------------------------
+const W2_NOTICE = "You're already checked in at E2E Center, token 012.";
+const W2_VISIT_A = {
+  visit_id: VISIT_ID,
+  center_id: CENTER_A,
+  center_name: 'E2E Center',
+  token_no: 12,
+  service_day: '2026-12-07',
+  status: 'active',
+  accepted_at: '2026-12-07T04:45:00.123+00:00',
+  tea_state: 'queued',
+  tea_label: 'Ginger',
+  temperature_label: 'Hot',
+  surprise: false,
+  shake_state: 'locked',
+  shake_label: 'Vanilla',
+} as Awaited<ReturnType<typeof fetchActiveVisit>> & object;
+const w2ToVisit = () =>
+  nav.replace.mock.calls
+    .map(([to]) => to as { pathname?: string; params?: Record<string, string> })
+    .filter((t) => t?.pathname === '/visit');
+
+describe('app/checkin/[slug] route: active visit → status (W2, B5 finding 1)', () => {
+  it('Confirm finds an active visit at the scanned center → replace to /visit with centerId + notice', async () => {
+    mockParams.current = { slug: 'e2e-center' };
+    mockFetchActiveVisit.mockImplementation(async (centerId?: string) => (centerId === CENTER_A ? W2_VISIT_A : null));
+    await render(<CheckInSlug />);
+    await waitFor(() => expect(w2ToVisit()).toHaveLength(1));
+    expect(w2ToVisit()[0]).toEqual({ pathname: '/visit', params: expect.objectContaining({ centerId: CENTER_A, notice: W2_NOTICE }) });
+    // No Order, no request, no push into the flow.
+    expect(screen.queryByRole('header', { name: H1 })).toBeNull();
+    expect(mockInvoke).not.toHaveBeenCalled();
+    expect(nav.push).not.toHaveBeenCalled();
+  });
+
+  it('no answer → Back during the alert → Confirm re-reads → active visit → status with notice (B6 carry-forward 1)', async () => {
+    mockParams.current = { slug: 'e2e-center' };
+    await render(<CheckInSlug />);
+    await fireEvent.press(await screen.findByRole('button', { name: 'Continue' }));
+    expect(await screen.findByRole('header', { name: H1 })).toBeOnTheScreen();
+    await chooseAll();
+    answerNext(noAnswer());
+    await press(PLACE);
+    expect(await screen.findByText(NETWORK)).toBeOnTheScreen();
+
+    // The lost request went through: the visit now exists. The member goes Back instead of Try again.
+    mockFetchActiveVisit.mockImplementation(async (centerId?: string) => (centerId === CENTER_A ? W2_VISIT_A : null));
+    await press('Back');
+    await waitFor(() => expect(w2ToVisit()).toHaveLength(1));
+    expect(w2ToVisit()[0]).toEqual({ pathname: '/visit', params: expect.objectContaining({ centerId: CENTER_A, notice: W2_NOTICE }) });
+    expect(mockFetchActiveVisit).toHaveBeenLastCalledWith(CENTER_A);
+    // Exactly the one request that got no answer: nothing was sent again.
+    expect(mockInvoke).toHaveBeenCalledTimes(1);
+  });
+});

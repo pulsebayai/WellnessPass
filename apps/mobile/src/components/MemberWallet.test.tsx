@@ -427,3 +427,137 @@ describe('MemberWallet — 03 B7 N-2 stale history response after a center switc
     expect(screen.queryByText(/We couldn't load more history\./)).toBeNull();
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// 04 B8 — Check in entry + "View your order" row (UX §1; UX-AC-1, UX-AC-8 part; owner-approved #28: additions only,
+// every case above is unchanged and no render call above changes, because the new prop is optional).
+// Contract (tester, B8): `MemberWallet` gains the OPTIONAL prop `activeVisits?: readonly MyVisit[]` (default []):
+// the member's active `my_visits` rows (any center), read by the parent with every account read. The wallet shows
+// the row at its selected center only (`ActiveVisitRow`), above the Check in button.
+//   - "Check in" (visible text) primary button, label "Check in, scan the QR code at your center", sub-text
+//     "Scan the QR code at your center's counter.", placed between the center row and the balance hero; shown with
+//     ≥ 1 membership (also paused or at 0); press → the scanner: `router.push('/scan')` (push or navigate, string or
+//     `{ pathname: '/scan' }`).
+//   - Offline: the button is disabled (`accessibilityState.disabled`), the sub-text is replaced by "Connect to the
+//     internet to check in." right under it; a press does nothing.
+//   - 0 memberships: no button.
+// expo-router is mocked for the whole file (jest.mock is hoisted; the cases above never navigate).
+// ---------------------------------------------------------------------------------------------
+jest.mock('expo-router', () => {
+  const nav = { push: jest.fn(), replace: jest.fn(), navigate: jest.fn(), back: jest.fn(), canGoBack: jest.fn(() => true) };
+  return { useRouter: jest.fn(() => nav), useLocalSearchParams: jest.fn(() => ({})), router: nav };
+});
+import { router as b8Router } from 'expo-router';
+import type { MyVisit } from '../lib/supabase';
+
+const b8Nav = b8Router as unknown as { push: jest.Mock; replace: jest.Mock; navigate: jest.Mock };
+const B8_CHECKIN = 'Check in, scan the QR code at your center';
+const B8_SUB = "Scan the QR code at your center's counter.";
+const B8_OFFLINE = 'Connect to the internet to check in.';
+const B8_ROW = 'View your order, token 0 1 2';
+const b8Visit = (centerId: string, centerName: string, token: number): MyVisit => ({
+  visit_id: `22222222-0000-4000-8000-${String(token).padStart(12, '0')}`,
+  center_id: centerId,
+  center_name: centerName,
+  token_no: token,
+  service_day: '2026-12-07',
+  status: 'active',
+  accepted_at: '2026-12-07T05:10:00.000+00:00',
+  tea_state: 'queued',
+  tea_label: 'Ginger',
+  temperature_label: 'Hot',
+  surprise: false,
+  shake_state: 'locked',
+  shake_label: 'Vanilla',
+});
+const b8Navigations = () => [...b8Nav.push.mock.calls, ...b8Nav.navigate.mock.calls, ...b8Nav.replace.mock.calls];
+const b8ToScan = () =>
+  [...b8Nav.push.mock.calls, ...b8Nav.navigate.mock.calls].filter(
+    ([to]) => to === '/scan' || (to as { pathname?: string })?.pathname === '/scan',
+  );
+const b8ToVisit = (centerId: string) =>
+  [...b8Nav.push.mock.calls, ...b8Nav.navigate.mock.calls].filter(([to]) => {
+    const t = to as { pathname?: string; params?: { centerId?: string } };
+    return t?.pathname === '/visit' && t.params?.centerId === centerId;
+  });
+const b8Disabled = (el: { props: Record<string, unknown> }) =>
+  (el.props.accessibilityState as { disabled?: boolean } | undefined)?.disabled === true;
+
+describe('MemberWallet — 04 B8 Check in + active visit row', () => {
+  it('button + sub-text; offline disabled + reason', async () => {
+    const p = props();
+    const view = await render(<MemberWallet {...p} />);
+    await screen.findByLabelText('10 shakes left at E2E Center');
+    const button = screen.getByRole('button', { name: B8_CHECKIN });
+    expect(within(button).getByText('Check in')).toBeOnTheScreen();
+    expect(screen.getByText(B8_SUB)).toBeOnTheScreen();
+    expect(b8Disabled(button)).toBe(false);
+    // Between the center row and the balance hero (§1).
+    const order = renderedText();
+    expect(order.indexOf('YOUR CENTER')).toBeGreaterThanOrEqual(0);
+    expect(order.indexOf('YOUR CENTER')).toBeLessThan(order.indexOf(B8_SUB));
+    expect(order.indexOf(B8_SUB)).toBeLessThan(order.indexOf('SHAKES LEFT AT E2E CENTER'));
+
+    await fireEvent.press(button);
+    expect(b8ToScan()).toHaveLength(1);
+
+    // Offline: disabled, reason visible right under it instead of the sub-text; a press does nothing.
+    jest.clearAllMocks();
+    await view.rerender(<MemberWallet {...p} online={false} />);
+    const off = await screen.findByRole('button', { name: B8_CHECKIN });
+    expect(b8Disabled(off)).toBe(true);
+    expect(screen.getByText(B8_OFFLINE)).toBeOnTheScreen();
+    expect(screen.queryByText(B8_SUB)).toBeNull();
+    await fireEvent.press(off);
+    expect(b8Navigations()).toHaveLength(0);
+
+    // Back online: enabled again with the sub-text.
+    await view.rerender(<MemberWallet {...p} online />);
+    expect(b8Disabled(await screen.findByRole('button', { name: B8_CHECKIN }))).toBe(false);
+    expect(screen.getByText(B8_SUB)).toBeOnTheScreen();
+    expect(screen.queryByText(B8_OFFLINE)).toBeNull();
+  });
+
+  it('paused or 0 at the selected center: Check in still shown (the scanned center decides, §7)', async () => {
+    for (const m of [{ ...A, status: 'paused' as const }, { ...A, balance: 0 }]) {
+      const view = await render(<MemberWallet {...props({ memberships: [m] })} />);
+      await screen.findByLabelText(/shakes? left at E2E Center/);
+      expect(screen.getByRole('button', { name: B8_CHECKIN })).toBeOnTheScreen();
+      await view.unmount();
+    }
+  });
+
+  it('0 memberships none', async () => {
+    await render(<MemberWallet {...props({ memberships: [], activeVisits: [b8Visit(CENTER_A, 'E2E Center', 12)] })} />);
+    expect(await screen.findByText('No center yet')).toBeOnTheScreen();
+    expect(screen.queryByRole('button', { name: B8_CHECKIN })).toBeNull();
+    expect(screen.queryByText('Check in')).toBeNull();
+    expect(screen.queryByLabelText(B8_ROW)).toBeNull();
+  });
+
+  it('active visit at the selected center → "View your order · Token 012" row above Check in → status; other center → no row', async () => {
+    const visitA = b8Visit(CENTER_A, 'E2E Center', 12);
+    const view = await render(<MemberWallet {...props({ memberships: [A, B], activeVisits: [visitA] })} />);
+    await screen.findByLabelText('10 shakes left at E2E Center');
+    const row = screen.getByRole('button', { name: B8_ROW });
+    expect(screen.getByText('View your order · Token 012')).toBeOnTheScreen();
+    const order = renderedText();
+    expect(order.indexOf('View your order · Token 012')).toBeLessThan(order.indexOf(B8_SUB));
+    // The Check in button stays (one active visit per member per center).
+    expect(screen.getByRole('button', { name: B8_CHECKIN })).toBeOnTheScreen();
+    // The wallet never opens the status screen by itself.
+    expect(b8Navigations()).toHaveLength(0);
+    await fireEvent.press(row);
+    expect(b8ToVisit(CENTER_A)).toHaveLength(1);
+    await view.unmount();
+
+    // Selected center B, visit only at A: no row (the visit shows when A is selected).
+    jest.clearAllMocks();
+    mockStore.set(KEY, CENTER_B);
+    await render(<MemberWallet {...props({ memberships: [A, B], activeVisits: [visitA] })} />);
+    await screen.findByLabelText('5 shakes left at E2E Center B');
+    expect(screen.queryByRole('button', { name: B8_ROW })).toBeNull();
+    expect(screen.queryByText(/View your order/)).toBeNull();
+    expect(screen.getByRole('button', { name: B8_CHECKIN })).toBeOnTheScreen();
+  });
+});
