@@ -17,7 +17,12 @@
 // expo-camera is mocked: `CameraView` is a View that reports ready on mount and records its props; the test fires
 // `onBarcodeScanned` itself, as the native view would. A burst = the handler captured once and called repeatedly
 // before any re-render (the camera delivers frames faster than React re-renders).
-const mockCamera: { props: Array<Record<string, unknown>> } = { props: [] };
+const mockCamera: { props: Array<Record<string, unknown>>; autoReady: boolean; mounts: number; unmounts: number } = {
+  props: [],
+  autoReady: true, // B4b: false = the test fires `onCameraReady` itself
+  mounts: 0,
+  unmounts: 0,
+};
 const mockParams: { current: Record<string, string> } = { current: {} };
 const mockEvents: string[] = [];
 
@@ -29,7 +34,11 @@ jest.mock('expo-camera', () => {
   function CameraView(props: Record<string, unknown>) {
     mockCamera.props.push(props);
     React.useEffect(() => {
-      (props.onCameraReady as (() => void) | undefined)?.();
+      mockCamera.mounts += 1;
+      if (mockCamera.autoReady) (props.onCameraReady as (() => void) | undefined)?.();
+      return () => {
+        mockCamera.unmounts += 1;
+      };
     }, []);
     const { children, onBarcodeScanned, barcodeScannerSettings, onCameraReady, onMountError, ...rest } = props;
     void onBarcodeScanned;
@@ -86,9 +95,12 @@ jest.mock('../../lib/supabase', () => ({
   SUPABASE_ANON_KEY: 'anon',
 }));
 
+// B4b: connectivity through the shared hook (as routing.test.tsx); online unless a case says otherwise.
+jest.mock('../../lib/useOnline', () => ({ useOnline: jest.fn(() => true) }));
+
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import { centerQrUrl, QR_BASE_URL } from '@wp/domain';
-import { AccessibilityInfo, Linking, Vibration } from 'react-native';
+import { AccessibilityInfo, AppState, Linking, Vibration } from 'react-native';
 import E2eScan from '../../app/e2e-scan';
 import { supabase } from '../../lib/supabase';
 import { ScannerScreen } from './ScannerScreen';
@@ -329,5 +341,217 @@ describe('ScannerScreen (UX §3)', () => {
     expect(iAnnounce).toBeGreaterThanOrEqual(0);
     expect(iAnnounce).toBeLessThan(iNav);
     expect(vibrate).toHaveBeenCalledTimes(1);
+  });
+});
+
+// 04 B4b — scanner states (spec UX §3 "States"; B4 verifier F2). Contract (tester, B4b):
+//   - Starting: until `CameraView.onCameraReady`, black + spinner (`ActivityIndicator`) + "Starting camera"; gone
+//     once the camera reports ready.
+//   - Camera error: `CameraView.onMountError` → the camera is unmounted and a card shows a separate "!" glyph +
+//     "We couldn't start the camera." + "Try again" (remounts `CameraView`, Starting again) + "Back to home"
+//     (`onClose`). Nothing is decoded while the card shows (a frame still in flight from the failed camera is
+//     dropped).
+//   - Offline (`useOnline()` false): the shared `OfflineBanner` ("No connection") at the top of the ink bar, above
+//     Close and the title; scanning and deciding are unchanged (no request either way).
+//   - App leaves `active` → `CameraView` unmounted (camera released); back to `active` → a new `CameraView` with
+//     Starting shown until it is ready.
+// The camera mock here does not report ready by itself (`mockCamera.autoReady = false`); the test fires
+// `onCameraReady` / `onMountError` from the latest props, as the native view would.
+const STARTING = 'Starting camera';
+const CAMERA_ERROR = "We couldn't start the camera.";
+const TRY_AGAIN = 'Try again';
+const BACK_HOME = 'Back to home';
+const NO_CONNECTION = 'No connection';
+
+describe('ScannerScreen states (UX §3, B4b)', () => {
+  const { useOnline } = jest.requireMock('../../lib/useOnline') as { useOnline: jest.Mock };
+  let appStateHandlers: Array<(s: string) => void> = [];
+  let currentStateDesc: PropertyDescriptor | undefined;
+
+  beforeEach(() => {
+    mockCamera.autoReady = false;
+    mockCamera.mounts = 0;
+    mockCamera.unmounts = 0;
+    useOnline.mockReturnValue(true);
+    appStateHandlers = [];
+    // The jest-expo AppState mock has no string `currentState`; the app starts in the foreground.
+    currentStateDesc = Object.getOwnPropertyDescriptor(AppState, 'currentState');
+    Object.defineProperty(AppState, 'currentState', { value: 'active', configurable: true, writable: true });
+    jest.spyOn(AppState, 'addEventListener').mockImplementation(((type: string, h: (s: string) => void) => {
+      if (type === 'change') appStateHandlers.push(h);
+      return {
+        remove: () => {
+          appStateHandlers = appStateHandlers.filter((x) => x !== h);
+        },
+      };
+    }) as unknown as typeof AppState.addEventListener);
+  });
+
+  afterEach(() => {
+    if (currentStateDesc) Object.defineProperty(AppState, 'currentState', currentStateDesc);
+    mockCamera.autoReady = true;
+    useOnline.mockReturnValue(true);
+  });
+
+  const hasSpinner = () => JSON.stringify(screen.toJSON()).includes('"type":"ActivityIndicator"');
+  const cameraReady = async () => {
+    await act(async () => {
+      (lastCamera().onCameraReady as (() => void) | undefined)?.();
+    });
+  };
+  const cameraMountError = async () => {
+    await act(async () => {
+      (lastCamera().onMountError as ((e: { message: string }) => void) | undefined)?.({
+        message: 'Camera is in use by another app',
+      });
+    });
+  };
+  const appState = async (state: string) => {
+    await act(async () => {
+      appStateHandlers.forEach((h) => h(state));
+    });
+  };
+  const checkinNavs = () => navigations().filter((e) => /checkin/.test(e));
+  const renderStates = async () => {
+    const onClose = jest.fn();
+    const view = await render(<ScannerScreen onClose={onClose} />);
+    expect(screen.getByTestId('mock-camera-view')).toBeOnTheScreen();
+    return { onClose, view };
+  };
+
+  it('starting: "Starting camera" spinner until onCameraReady, then gone', async () => {
+    await renderStates();
+    expect(screen.getByText(STARTING)).toBeOnTheScreen();
+    expect(hasSpinner()).toBe(true);
+    expect(screen.getByText(TITLE)).toBeOnTheScreen(); // the top bar (Close) stays usable while starting
+    expect(screen.getByRole('button', { name: CLOSE })).toBeOnTheScreen();
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 50));
+    });
+    expect(screen.getByText(STARTING)).toBeOnTheScreen(); // not on a timer: only the camera's ready ends it
+
+    await cameraReady();
+    await waitFor(() => expect(screen.queryByText(STARTING)).toBeNull());
+    expect(hasSpinner()).toBe(false);
+    expect(screen.getByTestId('mock-camera-view')).toBeOnTheScreen();
+    expect(mockCamera.mounts).toBe(1);
+
+    await scan(CENTER_QR);
+    await waitFor(() => expect(navigations()).toHaveLength(1));
+    expect(navigations()[0]).toMatch(/checkin.*e2e-center/);
+    expectNoRequest();
+  });
+
+  it("onMountError → \"We couldn't start the camera.\" card, Try again remounts the camera (Starting again), Back to home → onClose, no decode while the card shows", async () => {
+    const r = await renderStates();
+    const staleHandler = handler(); // a frame may still arrive from the failed camera
+    await cameraMountError();
+
+    expect(await screen.findByText(CAMERA_ERROR)).toBeOnTheScreen();
+    expect(screen.getByText('!')).toBeOnTheScreen(); // glyph is its own element, text carries the meaning
+    expect(screen.getByRole('button', { name: TRY_AGAIN })).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: BACK_HOME })).toBeOnTheScreen();
+    expect(screen.queryByTestId('mock-camera-view')).toBeNull(); // camera unmounted
+    expect(mockCamera.unmounts).toBe(1);
+    expect(screen.queryByText(STARTING)).toBeNull();
+
+    // No decode while the card shows.
+    await act(async () => {
+      staleHandler?.(result(CENTER_QR));
+    });
+    await act(async () => {
+      await new Promise((res) => setTimeout(res, 50));
+    });
+    expect(checkinNavs()).toHaveLength(0);
+    expect(vibrate).not.toHaveBeenCalled();
+    expect(announced()).not.toContain(SCANNED);
+    expect(screen.getByText(CAMERA_ERROR)).toBeOnTheScreen();
+
+    // Try again → a new CameraView, Starting again until it is ready; then scanning works.
+    await fireEvent.press(screen.getByRole('button', { name: TRY_AGAIN }));
+    await waitFor(() => expect(screen.getByTestId('mock-camera-view')).toBeOnTheScreen());
+    expect(mockCamera.mounts).toBe(2);
+    expect(screen.queryByText(CAMERA_ERROR)).toBeNull();
+    expect(screen.getByText(STARTING)).toBeOnTheScreen();
+    expect(hasSpinner()).toBe(true);
+    await cameraReady();
+    await waitFor(() => expect(screen.queryByText(STARTING)).toBeNull());
+    expect(r.onClose).not.toHaveBeenCalled();
+
+    // Fails again → card again; Back to home closes the scanner.
+    await cameraMountError();
+    expect(await screen.findByText(CAMERA_ERROR)).toBeOnTheScreen();
+    expect(screen.queryByTestId('mock-camera-view')).toBeNull();
+    await fireEvent.press(screen.getByRole('button', { name: BACK_HOME }));
+    expect(r.onClose).toHaveBeenCalledTimes(1);
+    expect(checkinNavs()).toHaveLength(0);
+    expectNoRequest();
+  });
+
+  it('offline → "No connection" banner in the top bar, valid code still navigates once', async () => {
+    useOnline.mockReturnValue(false);
+    const r = await renderStates();
+    await cameraReady();
+    expect(screen.getByText(NO_CONNECTION)).toBeOnTheScreen();
+    // At the top of the ink bar: before Close and the title in reading order, above the instruction.
+    const json = JSON.stringify(screen.toJSON());
+    const iBanner = json.indexOf(`"${NO_CONNECTION}"`);
+    expect(iBanner).toBeGreaterThanOrEqual(0);
+    expect(iBanner).toBeLessThan(json.indexOf('"Close"'));
+    expect(iBanner).toBeLessThan(json.indexOf(JSON.stringify(TITLE)));
+    expect(iBanner).toBeLessThan(json.indexOf(JSON.stringify(INSTRUCTION)));
+    expect(screen.getByText(TITLE)).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: CLOSE })).toBeOnTheScreen();
+    expect(typeof handler()).toBe('function'); // scanning unchanged
+
+    // A foreign code still gets the inline copy offline.
+    await scan(FOREIGN);
+    expect(await screen.findByText(INVALID)).toBeOnTheScreen();
+    expectMarkerNowhere();
+
+    // A valid code (a burst) still goes to Confirm exactly once; the network is needed only there.
+    const h = handler()!;
+    await act(async () => {
+      for (let i = 0; i < 3; i++) h(result(CENTER_QR));
+    });
+    await scan(CENTER_QR);
+    await act(async () => {
+      await new Promise((res) => setTimeout(res, 50));
+    });
+    expect(navigations()).toHaveLength(1);
+    expect(navigations()[0]).toMatch(/checkin.*e2e-center/);
+    expect(vibrate).toHaveBeenCalledTimes(1);
+    expectNoRequest();
+
+    // Back online → the banner goes.
+    useOnline.mockReturnValue(true);
+    await r.view.rerender(<ScannerScreen onClose={r.onClose} />);
+    await waitFor(() => expect(screen.queryByText(NO_CONNECTION)).toBeNull());
+  });
+
+  it('background → camera unmounted; active → camera remounted + Starting', async () => {
+    await renderStates();
+    await cameraReady();
+    expect(screen.queryByText(STARTING)).toBeNull();
+    expect(mockCamera.mounts).toBe(1);
+
+    await appState('background');
+    await waitFor(() => expect(screen.queryByTestId('mock-camera-view')).toBeNull()); // camera released
+    expect(mockCamera.unmounts).toBe(1);
+    expect(screen.getByText(TITLE)).toBeOnTheScreen(); // the scanner itself stays open
+
+    await appState('active');
+    await waitFor(() => expect(screen.getByTestId('mock-camera-view')).toBeOnTheScreen());
+    expect(mockCamera.mounts).toBe(2);
+    expect(screen.getByText(STARTING)).toBeOnTheScreen();
+    expect(hasSpinner()).toBe(true);
+    await cameraReady();
+    await waitFor(() => expect(screen.queryByText(STARTING)).toBeNull());
+
+    // The restarted camera decodes as before.
+    await scan(CENTER_QR);
+    await waitFor(() => expect(navigations()).toHaveLength(1));
+    expect(navigations()[0]).toMatch(/checkin.*e2e-center/);
+    expectNoRequest();
   });
 });
