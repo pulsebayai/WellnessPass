@@ -152,8 +152,10 @@ export default function Index() {
     }
     // A failed memberships read alone never blocks the account: member → credits error card, staff → Staff home
     // without the Member view card.
+    // A failed visit read (`v === null`) keeps the previous list and leaves a pending start/foreground open for the
+    // next read whose visit read succeeds (reconnect, Try again, pull-to-refresh), once.
     let openKey = openSeq.current;
-    if (wantOpen.current) {
+    if (wantOpen.current && v !== null) {
       wantOpen.current = false;
       openKey = ++openSeq.current;
     }
@@ -167,7 +169,7 @@ export default function Index() {
     );
     if (next.mode === 'staff') staffShown.current = true;
     else if (staffShown.current && !noticeDismissed.current) setEndedNotice(true);
-    setAccount(next);
+    setAccount((prev) => (v === null && prev ? { ...next, visits: prev.visits } : next));
   }, [userId, signOut]);
 
   // Load on sign-in, and again when the connection comes back.

@@ -51,6 +51,9 @@ const BLOCKED: ReadonlySet<string> = new Set<CheckInBlockedReason>([
 const NETWORK = errorCopy('error', { surface: 'checkin' });
 const NEED_TEA = 'Choose a tea flavor.';
 const NEED_SHAKE = errorCopy('shake_required', { surface: 'checkin' });
+const NEED_TEMPERATURE = 'Choose a tea temperature.';
+const NEED_BOTH_TOTAL = 'Choose a tea and a shake to see the total.';
+const NEED_TEMPERATURE_TOTAL = 'Choose a tea temperature to see the total.';
 
 /** §5/§6 copy for a definite refusal that keeps the member on Order. */
 function inlineCopy(code: ErrorCode): string {
@@ -97,6 +100,7 @@ export function OrderScreen({ userId, membership, memberships, menu: initialMenu
   /** Definite refusal shown under the summary (§5/§6). */
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [teaError, setTeaError] = useState(false);
+  const [temperatureError, setTemperatureError] = useState(false);
   const [shakeError, setShakeError] = useState(false);
   const [blocked, setBlocked] = useState<Blocked | null>(null);
   const [focusTarget, setFocusTarget] = useState<{ group: 'tea' | 'temperature' | 'shake' | 'alert'; n: number } | null>(null);
@@ -157,14 +161,15 @@ export function OrderScreen({ userId, membership, memberships, menu: initialMenu
     return () => sub.remove();
   }, [showingOrder]);
 
+  // `placed` (acceptance, designer item 1) and `notice` (§7d) never go together; the status screen confirms the order.
   const goToVisit = useCallback(
-    async (centerId: string, notice?: string) => {
+    async (centerId: string, extra?: { notice: string } | { placed: string }) => {
       try {
         await select(centerId);
       } catch {
         // Selecting the wallet's center is a UI preference; the visit is accepted either way.
       }
-      router.replace({ pathname: '/visit', params: notice === undefined ? { centerId } : { centerId, notice } });
+      router.replace({ pathname: '/visit', params: { centerId, ...extra } });
     },
     [router, select],
   );
@@ -174,7 +179,7 @@ export function OrderScreen({ userId, membership, memberships, menu: initialMenu
       if (!mounted.current) return;
       if (result.kind === 'accepted') {
         // Stays busy: the status screen replaces this one.
-        await goToVisit(result.body.centerId);
+        await goToVisit(result.body.centerId, { placed: String(result.body.tokenNo) });
         return;
       }
       if (result.kind === 'no_answer' || result.kind === 'idle') {
@@ -206,7 +211,7 @@ export function OrderScreen({ userId, membership, memberships, menu: initialMenu
         } catch {
           notice = undefined;
         }
-        await goToVisit(membership.center_id, notice);
+        await goToVisit(membership.center_id, notice === undefined ? undefined : { notice });
         return;
       }
       setBusy(false);
@@ -238,6 +243,8 @@ export function OrderScreen({ userId, membership, memberships, menu: initialMenu
     const missingTea = teaChoice === null;
     const missingShake = shakeId === null;
     setTeaError(missingTea);
+    // A 1-option temperature group is preselected; the error is for a real choice only (designer item 5).
+    setTemperatureError(temperatureId === null && temperatures.length > 1);
     setShakeError(missingShake);
     setSubmitError(null);
     const selection = { teaFlavorId: flavorId, surprise, temperatureId, shakeId };
@@ -268,7 +275,21 @@ export function OrderScreen({ userId, membership, memberships, menu: initialMenu
       inFlight.current = false;
     }
     await handle(result);
-  }, [busy, noAnswer, online, menuReady, teaChoice, shakeId, flavorId, surprise, temperatureId, membership.center_slug, scannedAt, handle]);
+  }, [
+    busy,
+    noAnswer,
+    online,
+    menuReady,
+    teaChoice,
+    shakeId,
+    flavorId,
+    surprise,
+    temperatureId,
+    temperatures.length,
+    membership.center_slug,
+    scannedAt,
+    handle,
+  ]);
 
   const tryAgain = useCallback(async () => {
     if (inFlight.current || busy || !online) return;
@@ -316,6 +337,7 @@ export function OrderScreen({ userId, membership, memberships, menu: initialMenu
   const pickTemperature = (id: string) => {
     if (locked) return;
     setTemperature(id);
+    setTemperatureError(false);
   };
   const pickShake = (id: string) => {
     if (locked) return;
@@ -350,6 +372,7 @@ export function OrderScreen({ userId, membership, memberships, menu: initialMenu
           onSelect={pickTemperature}
           disabled={locked}
           layout="row"
+          error={temperatureError ? NEED_TEMPERATURE : null}
         />
         <ChoiceGroup
           ref={shakeRef}
@@ -368,7 +391,9 @@ export function OrderScreen({ userId, membership, memberships, menu: initialMenu
               <Text style={s.summaryLine}>{`${shakeName} — 1 shake credit`}</Text>
             </>
           ) : (
-            <Text style={s.summaryMuted}>Choose a tea and a shake to see the total.</Text>
+            <Text style={s.summaryMuted}>
+              {teaChoice !== null && shakeId !== null ? NEED_TEMPERATURE_TOTAL : NEED_BOTH_TOTAL}
+            </Text>
           )}
           <View style={s.divider} />
           <Text style={s.cardText}>{`1 shake credit will be used at ${center}.`}</Text>
@@ -445,18 +470,21 @@ export function OrderScreen({ userId, membership, memberships, menu: initialMenu
         Choose your tea and shake
       </Text>
       {body}
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="Cancel"
-        accessibilityState={{ disabled: busy }}
-        disabled={busy}
-        onPress={() => {
-          if (!busyRef.current) onClose();
-        }}
-        style={s.secondary}
-      >
-        <Text style={s.secondaryText}>Cancel</Text>
-      </Pressable>
+      {noAnswer ? null : (
+        // Hidden during the §6 no-answer alert (designer item 8): Back → Confirm is the way out there.
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Cancel"
+          accessibilityState={{ disabled: busy }}
+          disabled={busy}
+          onPress={() => {
+            if (!busyRef.current) onClose();
+          }}
+          style={s.secondary}
+        >
+          <Text style={s.secondaryText}>Cancel</Text>
+        </Pressable>
+      )}
     </Scroll>
   );
 }

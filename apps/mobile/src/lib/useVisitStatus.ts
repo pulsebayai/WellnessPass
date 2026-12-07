@@ -31,9 +31,7 @@ export function visitEnded(v: MyVisit): boolean {
 const lowerFirst = (t: string) => t.charAt(0).toLowerCase() + t.slice(1);
 const KIND_NAME: Record<OrderKind, string> = { tea: 'Tea', shake: 'Shake' };
 
-function announceChange(kind: OrderKind, state: OrderState) {
-  AccessibilityInfo.announceForAccessibility(`${KIND_NAME[kind]}: ${lowerFirst(orderStateLabel(kind, state).label)}.`);
-}
+const changePart = (kind: OrderKind, state: OrderState) => `${KIND_NAME[kind]}: ${lowerFirst(orderStateLabel(kind, state).label)}.`;
 
 export function useVisitStatus(centerId: string): VisitStatus {
   const focused = useIsFocused();
@@ -67,9 +65,12 @@ export function useVisitStatus(centerId: string): VisitStatus {
       if (!mounted.current) return;
       const prev = last.current;
       if (next && prev) {
-        // One polite announcement per order whose state changed; an unchanged read says nothing.
-        if (next.tea_state !== prev.tea) announceChange('tea', next.tea_state);
-        if (next.shake_state !== prev.shake) announceChange('shake', next.shake_state);
+        // One polite announcement per read with every changed order, tea first (designer item 2, 7 Dec):
+        // "Tea: done. Shake: in queue."; an unchanged read says nothing.
+        const parts: string[] = [];
+        if (next.tea_state !== prev.tea) parts.push(changePart('tea', next.tea_state));
+        if (next.shake_state !== prev.shake) parts.push(changePart('shake', next.shake_state));
+        if (parts.length > 0) AccessibilityInfo.announceForAccessibility(parts.join(' '));
       }
       last.current = next ? { tea: next.tea_state, shake: next.shake_state } : null;
       setVisit(next);

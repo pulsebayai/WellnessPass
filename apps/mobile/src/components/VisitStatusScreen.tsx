@@ -1,6 +1,6 @@
 import { formatToken, orderStateLabel } from '@wp/domain';
-import type { ReactNode } from 'react';
-import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useEffect, useRef, useState, type ComponentRef, type ReactNode } from 'react';
+import { AccessibilityInfo, Pressable, RefreshControl, ScrollView, StyleSheet, Text, Vibration, View } from 'react-native';
 import type { MyVisit } from '../lib/supabase';
 import { colors, radius } from '../lib/theme';
 import { useVisitStatus, visitEnded } from '../lib/useVisitStatus';
@@ -14,6 +14,8 @@ type Props = {
   centerId: string;
   /** §7d notice ("You're already checked in at …, token 012."). */
   notice?: string;
+  /** Token just accepted by the server (designer item 1, 7 Dec): "Order placed." notice + one vibration on mount. */
+  placed?: number;
   /** "Back to home": the route takes the member to the wallet. */
   onClose: () => void;
 };
@@ -21,6 +23,7 @@ type Props = {
 // react-native's exports are lazy getters: resolving them at module load keeps the first render light (B5 lesson).
 const Scroll = ScrollView;
 const Refresh = RefreshControl;
+const FOCUS_DELAY_MS = 100;
 
 /** Token read digit by digit by TalkBack: 12 → "0 1 2" (UX §0 Words). */
 const spokenToken = (tokenNo: number) => formatToken(tokenNo).split('').join(' ');
@@ -65,8 +68,25 @@ function OrderCard({ visit, kind, stale, lastUpdated }: CardProps) {
 
 // Visit status (04 UX §8): the screen the member shows at the counter. Reads through `useVisitStatus` only; the last
 // read stays in memory, never on the device. No balance here.
-export function VisitStatusScreen({ centerId, notice, onClose }: Props) {
+export function VisitStatusScreen({ centerId, notice, placed: placedProp, onClose }: Props) {
   const { visit, failed, updatedAt, online, refreshing, refresh } = useVisitStatus(centerId);
+  // The placed notice is taken once at mount; later prop changes are ignored (designer item 1).
+  const [placed] = useState(placedProp);
+  const placedRef = useRef<ComponentRef<typeof View> | null>(null);
+  const vibrated = useRef(false);
+  useEffect(() => {
+    if (placed === undefined) return;
+    if (!vibrated.current) {
+      vibrated.current = true;
+      Vibration.vibrate();
+    }
+    // Focus on the first frame, not after the read; never announced (focus or announce, never both).
+    const t = setTimeout(() => {
+      const node = placedRef.current;
+      if (node) AccessibilityInfo.sendAccessibilityEvent(node, 'focus');
+    }, FOCUS_DELAY_MS);
+    return () => clearTimeout(t);
+  }, [placed]);
   const time = updatedAt ? clock(updatedAt) : null;
   const stale = !online;
 
@@ -148,6 +168,19 @@ export function VisitStatusScreen({ centerId, notice, onClose }: Props) {
           <Text style={s.backText}>Back to home</Text>
         </Pressable>
       </View>
+      {placed !== undefined ? (
+        <View
+          ref={placedRef}
+          style={s.notice}
+          accessible
+          accessibilityLabel={`Order placed. Your token is ${spokenToken(placed)}.`}
+        >
+          <Text style={s.noticeIcon} importantForAccessibility="no" accessibilityElementsHidden>
+            ✓
+          </Text>
+          <Text style={s.noticeText}>Order placed.</Text>
+        </View>
+      ) : null}
       {notice ? (
         <View style={s.notice} accessibilityLiveRegion="polite">
           <Text style={s.noticeIcon} importantForAccessibility="no" accessibilityElementsHidden>i</Text>

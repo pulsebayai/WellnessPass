@@ -64,7 +64,12 @@ export function ScannerScreen({ onClose }: Props) {
     if (slug === null) {
       const now = Date.now();
       const last = lastInvalid.current;
-      if (last && last.text === text && now - last.at < SAME_CODE_IGNORE_MS) return;
+      if (last && last.text === text && now - last.at < SAME_CODE_IGNORE_MS) {
+        // Held in view (designer item 7): every callback restarts the window, so it is announced again only after
+        // 3 s without it (or after another code); the inline message stays.
+        last.at = now;
+        return;
+      }
       lastInvalid.current = { text, at: now };
       setInvalid(true);
       AccessibilityInfo.announceForAccessibility(INVALID);
