@@ -12,6 +12,7 @@ import bcrypt from 'npm:bcryptjs@3.0.3';
 import { BCRYPT_COST, suggestPin } from '../../functions/_shared/pin.ts';
 import { Personas, type Persona, type TmpCenter } from './test-utils/personas.ts';
 import { sessionFor, syntheticEmail, type TestSession, userClient } from './test-utils/session.ts';
+import { restartOnGateway, throwIfGateway } from './test-utils/gateway.ts';
 
 const URL_ = Deno.env.get('SUPABASE_URL') ?? '';
 const ANON = Deno.env.get('SUPABASE_ANON_KEY') ?? '';
@@ -1130,22 +1131,29 @@ Deno.test('part 2 teardown: register every GoTrue user holding a phone this part
 Deno.test({
   name: '121st call in a minute for one actor → 429 rate_limited (local stack only)',
   ignore: !LOCAL,
+  // Issue #40 (owner 7 Dec): a runtime/gateway answer (500/502/503/504/546 with a non-function body, e.g. the local
+  // runtime's WORKER_ERROR after "early termination") restarts the whole case with a fresh user (fresh rate-limit
+  // key), max 2 restarts (test-utils/gateway.ts). A function-shaped answer is never retried.
   fn: async () => {
-    const u = await personas.user();
-    const s = await sessionFor(u.id, admin);
-    const started = Date.now();
-    const statuses: number[] = [];
-    for (let batch = 0; batch < 12; batch++) {
-      const rs = await Promise.all(Array.from({ length: 10 }, () => call(s.accessToken, createBody(personas.nextCenterIds()))));
-      statuses.push(...rs.map((r) => r.status));
-    }
-    const elapsed = Date.now() - started;
-    assert(elapsed < 55_000, `120 calls took ${elapsed} ms; the 60 s window may have rolled, so the case is inconclusive`);
-    assertEquals(statuses.filter((st) => st !== 403), [], 'calls 1–120: all 403 forbidden (member), none limited');
-    const r121 = await call(s.accessToken, createBody(personas.nextCenterIds()));
-    assertEquals(r121.status, 429, r121.text.slice(0, 200));
-    assertEquals(r121.body, { ok: false, code: 'rate_limited' });
-    assertEquals(await count('audit_events', { actor_id: u.id }), 0, '0 audit rows');
+    await restartOnGateway('console-admin 121st call', async () => {
+      const u = await personas.user();
+      const s = await sessionFor(u.id, admin);
+      const started = Date.now();
+      const statuses: number[] = [];
+      for (let batch = 0; batch < 12; batch++) {
+        const rs = await Promise.all(Array.from({ length: 10 }, () => call(s.accessToken, createBody(personas.nextCenterIds()))));
+        throwIfGateway(rs, batch * 10 + 1);
+        statuses.push(...rs.map((r) => r.status));
+      }
+      const elapsed = Date.now() - started;
+      assert(elapsed < 55_000, `120 calls took ${elapsed} ms; the 60 s window may have rolled, so the case is inconclusive`);
+      assertEquals(statuses.filter((st) => st !== 403), [], 'calls 1–120: all 403 forbidden (member), none limited');
+      const r121 = await call(s.accessToken, createBody(personas.nextCenterIds()));
+      throwIfGateway([r121], 121);
+      assertEquals(r121.status, 429, r121.text.slice(0, 200));
+      assertEquals(r121.body, { ok: false, code: 'rate_limited' });
+      assertEquals(await count('audit_events', { actor_id: u.id }), 0, '0 audit rows');
+    });
   },
 });
 

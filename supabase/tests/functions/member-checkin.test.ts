@@ -34,6 +34,7 @@ import {
   type CheckinCenter, type CheckInMember, checkinRequestHash, diffCounts, fixtureWallets, freshCheckInMember,
   IDEM_ONLY, localDay, menuRow, pauseMembership, reconcile, type Res, rowCounts, setCenterActive, SETUP_REASON, sha256Hex, ZERO,
 } from './test-utils/checkin.ts';
+import { restartOnGateway, throwIfGateway } from './test-utils/gateway.ts';
 
 const URL_ = Deno.env.get('SUPABASE_URL') ?? '';
 const ANON = Deno.env.get('SUPABASE_ANON_KEY') ?? '';
@@ -499,23 +500,35 @@ wtest('AC-12 PIN change pending (session issued before the flag) → 403 pin_cha
   assertEquals(await balanceOf(admin, m.memberships[x.id]), 2, 'balance unchanged');
 });
 
+// Gateway 5xx (issue #40, hosted dev run 47737679224; owner 7 Dec): a platform-made 502/503/504/546 (or 500 with a
+// non-function body) restarts the whole case with a fresh pool member, max 2 restarts (test-utils/gateway.ts).
+// Each attempt gets its OWN fresh center (menu included, via checkinCenter), deliberately NOT registered in
+// fileCenters: call 31 is a valid check-in, so if the platform answers it with a gateway 5xx after the function
+// already committed a visit, that orphan visit (unknowable, never in `accepted`) sits only at the abandoned attempt's
+// center, outside the AC-2 reconciliation scope, and cannot fail it. A completed attempt proves its center has no
+// visit at all. personas.cleanup() still deactivates these centers (it matches every e2e-tmp-<runId>-% slug; D-25).
 wtest('AC-12 rate limit: one pool member, calls 1–30 with invalid bodies → 400 (none limited); the 31st within the minute (a valid check-in) → 429 rate_limited, nothing written', async () => {
-  const x = await authCenter();
-  const m = await member([{ center: x, credits: 2 }]);
-  const before = await rowCounts(admin, m.id);
-  const started = Date.now();
-  const statuses: number[] = [];
-  for (let batch = 0; batch < 3; batch++) {
-    const rs = await Promise.all(Array.from({ length: 10 }, () => callCheckin(m.s.accessToken, { ...checkinBody(x), idempotencyKey: 'abc' })));
-    statuses.push(...rs.map((r) => r.status));
-  }
-  assertEquals(statuses, Array(30).fill(400), 'calls 1–30: 400 invalid_request, none limited');
-  const r31 = await callCheckin(m.s.accessToken, checkinBody(x));
-  const elapsed = Date.now() - started;
-  assert(elapsed < 55_000, `31 calls took ${elapsed} ms; the 60 s window may have rolled, so the case is inconclusive`);
-  assertCode(r31, 429, { ok: false, code: 'rate_limited' }, '31st call');
-  assertEquals(diffCounts(before, await rowCounts(admin, m.id)), ZERO, 'nothing written');
-  assertEquals(await balanceOf(admin, m.memberships[x.id]), 2, 'balance unchanged');
+  await restartOnGateway('member-checkin AC-12 rate limit', async () => {
+    const x = await checkinCenter(personas, true);
+    const m = await member([{ center: x, credits: 2 }]);
+    const before = await rowCounts(admin, m.id);
+    const started = Date.now();
+    const statuses: number[] = [];
+    for (let batch = 0; batch < 3; batch++) {
+      const rs = await Promise.all(Array.from({ length: 10 }, () => callCheckin(m.s.accessToken, { ...checkinBody(x), idempotencyKey: 'abc' })));
+      throwIfGateway(rs, batch * 10 + 1);
+      statuses.push(...rs.map((r) => r.status));
+    }
+    assertEquals(statuses, Array(30).fill(400), 'calls 1–30: 400 invalid_request, none limited');
+    const r31 = await callCheckin(m.s.accessToken, checkinBody(x));
+    throwIfGateway([r31], 31);
+    const elapsed = Date.now() - started;
+    assert(elapsed < 55_000, `31 calls took ${elapsed} ms; the 60 s window may have rolled, so the case is inconclusive`);
+    assertCode(r31, 429, { ok: false, code: 'rate_limited' }, '31st call');
+    assertEquals(diffCounts(before, await rowCounts(admin, m.id)), ZERO, 'nothing written');
+    assertEquals(await balanceOf(admin, m.memberships[x.id]), 2, 'balance unchanged');
+    assertEquals(await visitsAt(x.id), [], 'no visit at this attempt\'s center');
+  });
 });
 
 wtest('AC-12 / O-9: one pool member who is staff at S and center_admin at C checks in on its own memberships at S and C → 200 both (active visit at S does not block C); audit actor_role self', async () => {
