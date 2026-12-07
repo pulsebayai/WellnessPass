@@ -763,3 +763,9 @@ Pre-declared at the plan gate (architect-accepted 6 Dec; the spec's "Existing co
 - Assumptions: [Certain] Metro `resolver.blockList` is honoured by Expo Router's route context (export check both ways); [Certain] fingerprint unaffected by metro.config.js (local check 3 ok against the provisional 04 fixture); [Likely] the tester may drop `provisional` from `mobile-fingerprint-04.json` (same hash) — tester's call, no builder action.
 - Next: verifier B3a (red 47742767374 `unit`, green 47744308303; D-44 mobile + script/CI checklists). Then B3.
 
+#### tester · step B3 · 2026-12-07 (recorded by the orchestrator from the tester session's report)
+- Produced: B3 `test:` commit (from 5327423): `apps/mobile/src/lib/checkin.test.ts` (5 cases: key on first submit; network / 15 s / 5xx → same key + frozen payload via retry; 2xx/4xx → new key, reset() drops it; double submit → 1 call; invoke `member-checkin` with region ap-south-1, body = payload + idempotencyKey, Surprise → teaFlavorId explicit null), `visits.test.ts` (`fetchActiveVisit(centerId?)`: my_visits, status=active [+ center_id], no user filter, row|null, rejects on error), `menu.test.ts` (`fetchMenu(centerId)`: id,kind,code,label; center_id + is_active; order kind, sort_order; [] on no data), **#32 (same)** `wallet.test.ts` column arrays + `center_slug`, `visit_token_no`.
+- State: RED — CI **47745600325** `unit`: 4 suites / 7 tests fail (`createCheckInAttempt is not a function`; `Cannot find module './visits'`, `'./menu'`; wallet column arrays), 137 pass; typecheck red for the same missing exports.
+- Assumptions: result shape left to the builder (resolve, never reject; definite answer's body carried; no-answer result holds no visit). **UUID: Hermes may lack `crypto.randomUUID` — use a pure-JS generator; a native module (e.g. expo-crypto) would break AC-28 → architect.**
+- Next: builder B3.
+
