@@ -1,8 +1,8 @@
 import { shakesLeftText } from '@wp/domain';
-import { router } from 'expo-router';
 import { useCallback, useEffect, useRef, useState, type ComponentRef } from 'react';
 import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { LedgerRow, MyMembership, MyVisit } from '../lib/supabase';
+import { useNavGuard } from '../lib/navGuard';
 import { colors, radius } from '../lib/theme';
 import { useMemberCenter } from '../lib/useMemberCenter';
 import { loadHistory } from '../lib/wallet';
@@ -68,6 +68,8 @@ export function MemberWallet({
   activeVisits = NO_VISITS,
 }: Props) {
   const { selected, select } = useMemberCenter(userId, memberships);
+  // Check in pushes once until the wallet regains focus (B10b I-2; the home route's guard when provided).
+  const nav = useNavGuard();
   const centerId = selected?.center_id ?? null;
   const centerName = selected?.center_name ?? '';
   // 04 UX §1: one row for the active visit at the selected center (a visit elsewhere shows when that center is selected).
@@ -260,7 +262,7 @@ export function MemberWallet({
               accessibilityLabel="Check in, scan the QR code at your center"
               accessibilityState={{ disabled: !online }}
               disabled={!online}
-              onPress={() => router.push('/scan')}
+              onPress={() => nav.push('/scan')}
               style={[s.checkInButton, !online ? s.checkInDisabled : null]}
             >
               <Text style={[s.checkInText, !online ? s.checkInTextDisabled : null]}>Check in</Text>

@@ -31,12 +31,15 @@ export function visitEnded(v: MyVisit): boolean {
 const lowerFirst = (t: string) => t.charAt(0).toLowerCase() + t.slice(1);
 const KIND_NAME: Record<OrderKind, string> = { tea: 'Tea', shake: 'Shake' };
 
-const changePart = (kind: OrderKind, state: OrderState) => `${KIND_NAME[kind]}: ${lowerFirst(orderStateLabel(kind, state).label)}.`;
+/** One foreground rule for the initializer and the listener (B10b N-2): only `background` stops polling. */
+const isForeground = (state: string | null | undefined) => state !== 'background';
+
+const changePart =(kind: OrderKind, state: OrderState) => `${KIND_NAME[kind]}: ${lowerFirst(orderStateLabel(kind, state).label)}.`;
 
 export function useVisitStatus(centerId: string): VisitStatus {
   const focused = useIsFocused();
   const online = useOnline();
-  const [foreground, setForeground] = useState(() => AppState.currentState !== 'background');
+  const [foreground, setForeground] = useState(() => isForeground(AppState.currentState));
   const [visit, setVisit] = useState<MyVisit | null | undefined>(undefined);
   const [failed, setFailed] = useState(false);
   const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
@@ -53,7 +56,7 @@ export function useVisitStatus(centerId: string): VisitStatus {
   }, []);
 
   useEffect(() => {
-    const sub = AppState.addEventListener('change', (state) => setForeground(state === 'active'));
+    const sub = AppState.addEventListener('change', (state) => setForeground(isForeground(state)));
     return () => sub.remove();
   }, []);
 

@@ -1,6 +1,6 @@
 import type { Session } from '@supabase/supabase-js';
 import { mobileMode, type RoleAssignmentRow } from '@wp/domain';
-import { router, useIsFocused } from 'expo-router';
+import { useIsFocused } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import { HomeScreen, type HomeCenter } from '../components/HomeScreen';
@@ -8,6 +8,7 @@ import { LoadingScreen } from '../components/LoadingScreen';
 import { SignInScreen } from '../components/SignInScreen';
 import { changePinAndSignIn, signInWithPin, signOutLocal } from '../lib/auth';
 import { supabase, type MyMembership, type MyVisit, type Profile } from '../lib/supabase';
+import { createNavGuard, NavGuardContext } from '../lib/navGuard';
 import { Sentry } from '../lib/sentry';
 import { useMemberCenter } from '../lib/useMemberCenter';
 import { useOnline } from '../lib/useOnline';
@@ -76,6 +77,9 @@ export default function Index() {
   const openSeq = useRef(0);
   const openConsumed = useRef(0);
   const focused = useIsFocused();
+  // 04 B10b (I-2, M-2): one guard for Check in, the wallet row and the auto-open; released only when the wallet
+  // regains focus (blur → focus) or the user changes.
+  const navGuard = useRef(createNavGuard()).current;
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => {
@@ -109,8 +113,9 @@ export default function Index() {
     staffShown.current = false;
     noticeDismissed.current = false;
     wantOpen.current = !!userId;
+    navGuard.release();
     if (userId) setAccessChanged(false);
-  }, [userId]);
+  }, [userId, navGuard]);
 
   // Re-read own profile + assignments + memberships (start, foreground, Try again, reconnect, pull-to-refresh; AC-11).
   // RLS decides what comes back.
@@ -197,9 +202,10 @@ export default function Index() {
     }
     if (!blurred.current) return;
     blurred.current = false;
+    navGuard.release();
     wantOpen.current = false;
     void load();
-  }, [focused, load]);
+  }, [focused, load, navGuard]);
 
   // 04 UX §9: member mode only (never staff, never Member view), once per start/foreground, when an active visit is at
   // the wallet's selected center: open its status screen on top of the wallet (Back → wallet).
@@ -211,8 +217,8 @@ export default function Index() {
     openConsumed.current = account.openKey;
     if (account.mode !== 'member' || !focused || !selected) return;
     const visit = account.visits.find((x) => x.center_id === selected.center_id);
-    if (visit) router.push({ pathname: '/visit', params: { centerId: visit.center_id } });
-  }, [account, selected, focused]);
+    if (visit) navGuard.push({ pathname: '/visit', params: { centerId: visit.center_id } });
+  }, [account, selected, focused, navGuard]);
 
   const dismissNotice = useCallback(() => {
     noticeDismissed.current = true;
@@ -231,6 +237,7 @@ export default function Index() {
     return <LoadingScreen online={online} state={loadError || !online ? 'error' : 'loading'} onRetry={load} onSignOut={signOut} />;
   }
   return (
+    <NavGuardContext.Provider value={navGuard}>
     <HomeScreen
       displayName={account.displayName}
       mode={account.mode}
@@ -247,6 +254,7 @@ export default function Index() {
       onSignOut={signOut}
       onTestError={DEBUG_ENV ? sendTestError : undefined}
     />
+    </NavGuardContext.Provider>
   );
 }
 

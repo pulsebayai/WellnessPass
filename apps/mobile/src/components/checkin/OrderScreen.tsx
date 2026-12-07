@@ -173,12 +173,10 @@ export function OrderScreen({ userId, membership, memberships, menu: initialMenu
 
   // `placed` (acceptance, designer item 1) and `notice` (§7d) never go together; the status screen confirms the order.
   const goToVisit = useCallback(
-    async (centerId: string, extra?: { notice: string } | { placed: string }) => {
-      try {
-        await select(centerId);
-      } catch {
-        // Selecting the wallet's center is a UI preference; the visit is accepted either way.
-      }
+    (centerId: string, extra?: { notice: string } | { placed: string }) => {
+      // Selecting the wallet's center is a UI preference: its synchronous part runs first, the storage write is never
+      // awaited (B10b M-3), so navigation never waits on (or fails with) the device store.
+      select(centerId).catch(() => {});
       router.replace({ pathname: '/visit', params: { centerId, ...extra } });
     },
     [router, select],
@@ -189,7 +187,7 @@ export function OrderScreen({ userId, membership, memberships, menu: initialMenu
       if (!mounted.current) return;
       if (result.kind === 'accepted') {
         // Stays busy: the status screen replaces this one.
-        await goToVisit(result.body.centerId, { placed: String(result.body.tokenNo) });
+        goToVisit(result.body.centerId, { placed: String(result.body.tokenNo) });
         return;
       }
       if (result.kind === 'no_answer' || result.kind === 'idle') {
@@ -221,7 +219,7 @@ export function OrderScreen({ userId, membership, memberships, menu: initialMenu
         } catch {
           notice = undefined;
         }
-        await goToVisit(membership.center_id, notice === undefined ? undefined : { notice });
+        goToVisit(membership.center_id, notice === undefined ? undefined : { notice });
         return;
       }
       setBusy(false);

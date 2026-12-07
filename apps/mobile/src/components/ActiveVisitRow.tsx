@@ -1,17 +1,19 @@
 import { formatToken } from '@wp/domain';
-import { router } from 'expo-router';
 import { Pressable, StyleSheet, Text } from 'react-native';
+import { useNavGuard } from '../lib/navGuard';
 import type { MyVisit } from '../lib/supabase';
 import { colors, radius } from '../lib/theme';
 
 // Wallet "View your order" row (04 UX §1, R-4: one row, not a card; no order states on the wallet). Pushes the status
 // screen for the visit's center, so Back returns to the wallet.
 export function ActiveVisitRow({ visit }: { visit: MyVisit }) {
+  // One push per press until the wallet regains focus (B10b I-2; the home route's guard when provided).
+  const nav = useNavGuard();
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={`View your order, token ${formatToken(visit.token_no).split('').join(' ')}`}
-      onPress={() => router.push({ pathname: '/visit', params: { centerId: visit.center_id } })}
+      onPress={() => nav.push({ pathname: '/visit', params: { centerId: visit.center_id } })}
       style={s.row}
     >
       <Text style={s.text}>{`View your order · Token ${formatToken(visit.token_no)}`}</Text>

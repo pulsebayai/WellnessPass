@@ -5,13 +5,16 @@ import { supabase, type MyVisit } from './supabase';
 // "no active visit".
 
 /**
- * The caller's active visit, at `centerId` when given (Confirm center, status screen), else at any center
- * (app start / resume, UX §6 lost response). Resolves to the row or null.
+ * The caller's active visit at `centerId` (Confirm center, status screen). Resolves to the row or null. The center
+ * filter is unconditional (B10b N-1): no input, not even '', produces an any-center read.
  */
-export async function fetchActiveVisit(centerId?: string): Promise<MyVisit | null> {
-  let query = supabase.from('my_visits').select('*').eq('status', 'active');
-  if (centerId) query = query.eq('center_id', centerId);
-  const { data, error } = await query.maybeSingle();
+export async function fetchActiveVisit(centerId: string): Promise<MyVisit | null> {
+  const { data, error } = await supabase
+    .from('my_visits')
+    .select('*')
+    .eq('status', 'active')
+    .eq('center_id', centerId)
+    .maybeSingle();
   if (error) throw new Error('visit_unavailable');
   return (data ?? null) as MyVisit | null;
 }

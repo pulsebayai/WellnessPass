@@ -1,4 +1,4 @@
-import { formatToken, orderStateLabel } from '@wp/domain';
+import { errorCopy, formatToken, orderStateLabel } from '@wp/domain';
 import { useEffect, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import { AccessibilityInfo, Pressable, RefreshControl, ScrollView, StyleSheet, Text, Vibration, View } from 'react-native';
 import type { MyVisit } from '../lib/supabase';
@@ -12,9 +12,9 @@ import { TryAgain } from './TryAgain';
 type Props = {
   /** Center of the member's active visit (route param). */
   centerId: string;
-  /** §7d notice ("You're already checked in at …, token 012."). */
+  /** §7d flag (D-51): only `Boolean(notice)` is used; the value is never rendered, parsed, logged or used as a label. */
   notice?: string;
-  /** Token just accepted by the server (designer item 1, 7 Dec): "Order placed." notice + one vibration on mount. */
+  /** Token just accepted (designer item 1): "Order placed." only if the first successful read's token equals it (D-51). */
   placed?: number;
   /** "Back to home": the route takes the member to the wallet. */
   onClose: () => void;
@@ -28,9 +28,33 @@ const FOCUS_DELAY_MS = 100;
 /** Token read digit by digit by TalkBack: 12 → "0 1 2" (UX §0 Words). */
 const spokenToken = (tokenNo: number) => formatToken(tokenNo).split('').join(' ');
 
-/** §7d notice label (F2): a trailing "token 012." is read digit by digit ("token 0 1 2."); otherwise unchanged. */
-function noticeLabel(notice: string): string {
-  return notice.replace(/token (\d{3,4})\.$/, (_m, digits: string) => `token ${digits.split('').join(' ')}.`);
+/**
+ * What the route params may show (D-51), decided once at the first successful read: `undefined` = not decided yet.
+ * Built from that read only (`center_name`, `token_no`), never from param text.
+ */
+type Decision =
+  | { kind: 'none' }
+  | { kind: 'placed'; tokenNo: number }
+  | { kind: 'notice'; text: string; label: string };
+
+function decide(visit: MyVisit | null, placed: number | undefined, hasNotice: boolean): Decision {
+  if (visit === null) return { kind: 'none' };
+  if (placed !== undefined && !hasNotice) {
+    return placed === visit.token_no ? { kind: 'placed', tokenNo: visit.token_no } : { kind: 'none' };
+  }
+  if (hasNotice && placed === undefined) {
+    try {
+      const center = visit.center_name;
+      return {
+        kind: 'notice',
+        text: errorCopy('active_visit_exists', { surface: 'checkin', center, token: formatToken(visit.token_no) }),
+        label: errorCopy('active_visit_exists', { surface: 'checkin', center, token: spokenToken(visit.token_no) }),
+      };
+    } catch {
+      return { kind: 'none' };
+    }
+  }
+  return { kind: 'none' };
 }
 
 /** "10:42 am" (device clock). */
@@ -77,34 +101,32 @@ function OrderCard({ visit, kind, stale, lastUpdated }: CardProps) {
 // read stays in memory, never on the device. No balance here.
 export function VisitStatusScreen({ centerId, notice, placed: placedProp, onClose }: Props) {
   const { visit, failed, updatedAt, online, refreshing, refresh } = useVisitStatus(centerId);
-  // The placed notice is taken once at mount; later prop changes are ignored (designer item 1).
-  const [placed] = useState(placedProp);
+  // Route params are pending from mount (D-51); later prop changes are ignored. Nothing from them shows before the first
+  // successful read, which decides once (open, Try again, periodic refresh or reconnect); then they are discarded.
+  const [pending] = useState(() => ({ placed: placedProp, hasNotice: Boolean(notice) }));
+  const [decision, setDecision] = useState<Decision | undefined>(undefined);
+  if (decision === undefined && visit !== undefined) {
+    // Derived state, set during render: the decision lands in the same commit as the first read.
+    setDecision(decide(visit, pending.placed, pending.hasNotice));
+  }
+  const shown = decision?.kind ?? null;
   const placedRef = useRef<ComponentRef<typeof View> | null>(null);
+  const noticeRef = useRef<ComponentRef<typeof View> | null>(null);
   const vibrated = useRef(false);
+  // Placed: one vibration when the notice appears. Placed or §7d: focus once on the notice, never announced
+  // (focus or announce, never both; no live region, §0 item 9.4).
   useEffect(() => {
-    if (placed === undefined) return;
-    if (!vibrated.current) {
+    if (shown !== 'placed' && shown !== 'notice') return;
+    if (shown === 'placed' && !vibrated.current) {
       vibrated.current = true;
       Vibration.vibrate();
     }
-    // Focus on the first frame, not after the read; never announced (focus or announce, never both).
     const t = setTimeout(() => {
-      const node = placedRef.current;
+      const node = (shown === 'placed' ? placedRef : noticeRef).current;
       if (node) AccessibilityInfo.sendAccessibilityEvent(node, 'focus');
     }, FOCUS_DELAY_MS);
     return () => clearTimeout(t);
-  }, [placed]);
-  // §7d notice: one labelled element (F2), focus once, never announced (no live region; §0 item 9.4).
-  const noticeRef = useRef<ComponentRef<typeof View> | null>(null);
-  const hasNotice = Boolean(notice);
-  useEffect(() => {
-    if (!hasNotice) return;
-    const t = setTimeout(() => {
-      const node = noticeRef.current;
-      if (node) AccessibilityInfo.sendAccessibilityEvent(node, 'focus');
-    }, FOCUS_DELAY_MS);
-    return () => clearTimeout(t);
-  }, [hasNotice]);
+  }, [shown]);
 
   // Focus target without a notice (§0 item 9.5): the loading text, the first-load error, then the token block once
   // after the first successful read. Refreshes never move focus; a placed or §7d notice keeps it.
@@ -113,12 +135,12 @@ export function VisitStatusScreen({ centerId, notice, placed: placedProp, onClos
   const tokenRef = useRef<ComponentRef<typeof View> | null>(null);
   const tokenFocused = useRef(false);
   const target: 'loading' | 'error' | 'token' | null =
-    placed !== undefined || hasNotice
-      ? null
-      : visit === undefined
-        ? failed && online
-          ? 'error'
-          : 'loading'
+    visit === undefined
+      ? failed && online
+        ? 'error'
+        : 'loading'
+      : shown === 'placed' || shown === 'notice'
+        ? null
         : visit !== null
           ? 'token'
           : null;
@@ -219,12 +241,12 @@ export function VisitStatusScreen({ centerId, notice, placed: placedProp, onClos
           <Text style={s.backText}>Back to home</Text>
         </Pressable>
       </View>
-      {placed !== undefined ? (
+      {decision?.kind === 'placed' ? (
         <View
           ref={placedRef}
           style={s.notice}
           accessible
-          accessibilityLabel={`Order placed. Your token is ${spokenToken(placed)}.`}
+          accessibilityLabel={`Order placed. Your token is ${spokenToken(decision.tokenNo)}.`}
         >
           <Text style={s.noticeIcon} importantForAccessibility="no" accessibilityElementsHidden>
             ✓
@@ -232,10 +254,10 @@ export function VisitStatusScreen({ centerId, notice, placed: placedProp, onClos
           <Text style={s.noticeText}>Order placed.</Text>
         </View>
       ) : null}
-      {notice ? (
-        <View ref={noticeRef} style={s.notice} accessible accessibilityLabel={noticeLabel(notice)}>
+      {decision?.kind === 'notice' ? (
+        <View ref={noticeRef} style={s.notice} accessible accessibilityLabel={decision.label}>
           <Text style={s.noticeIcon} importantForAccessibility="no" accessibilityElementsHidden>i</Text>
-          <Text style={s.noticeText}>{notice}</Text>
+          <Text style={s.noticeText}>{decision.text}</Text>
         </View>
       ) : null}
       {body}

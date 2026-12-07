@@ -1,4 +1,6 @@
 // Visit status route (04 UX §8): params `centerId` (+ `notice`, §7d, or `placed`, the accepted token, designer item 1).
+// Params are untrusted (D-51, any app can open this route): `notice` is only a flag, `placed` only a number; the screen
+// shows either only after its own first successful read confirms it (spec API → Mobile deep-link routes).
 // `placed` is taken once at mount and cleared from the params, so a re-render or a reopen never repeats the notice. The flow reaches it with `replace` and the wallet
 // with `push`, so Back to home (and hardware back) always lands on the wallet, never in the order flow.
 import { useLocalSearchParams, useRouter } from 'expo-router';
