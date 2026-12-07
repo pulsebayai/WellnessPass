@@ -132,16 +132,20 @@ insert into pg_temp.iso_sql (object, op, sql) values
   ('my_role_assignments', 'SELECT', $q$ select id from public.my_role_assignments $q$);
 
 -- 03 tables (approved test change #2, 03 step A3, T-1): covered by 0020's matrix and its own coverage guard
+-- 04 tables (approved test change #24, 04 step A3): covered by 0023's matrix and its own coverage guard
 insert into pg_temp.iso_covered_elsewhere (object, test_file) values
   ('center_memberships',        '0020_isolation_03.test.sql'),
   ('subscriptions',             '0020_isolation_03.test.sql'),
   ('credit_ledger',             '0020_isolation_03.test.sql'),
   ('credit_ledger_notes',       '0020_isolation_03.test.sql'),
-  ('membership_status_changes', '0020_isolation_03.test.sql');
+  ('membership_status_changes', '0020_isolation_03.test.sql'),
+  ('menu_items',                '0023_isolation_04.test.sql'),
+  ('visits',                    '0023_isolation_04.test.sql'),
+  ('orders',                    '0023_isolation_04.test.sql');
 
 -- coverage guard (2) ---------------------------------------------------------------------------------------
 -- A public table with center_id passes when RLS is on and it is either fully in iso_matrix (SELECT for all
--- 7 personas, INSERT/UPDATE/DELETE/TRUNCATE for all 7) or listed in iso_covered_elsewhere (03: 0020).
+-- 7 personas, INSERT/UPDATE/DELETE/TRUNCATE for all 7) or listed in iso_covered_elsewhere (03: 0020, 04: 0023).
 select is(
   array(
     select c.relname::text

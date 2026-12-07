@@ -502,6 +502,8 @@
     "pin-login": { "verify_jwt": false },
     // pin-change runs before sign-in too (temporary PIN, D-21): same lockout and per-IP limit as pin-login.
     "pin-change": { "verify_jwt": false },
-    "console-admin": { "verify_jwt": false }
+    "console-admin": { "verify_jwt": false },
+    // member-checkin (04) verifies the member itself (Bearer shape check + getUser), like console-admin (A-35).
+    "member-checkin": { "verify_jwt": false }
   }
 }

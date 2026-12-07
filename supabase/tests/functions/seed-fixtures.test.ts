@@ -257,3 +257,113 @@ Deno.test('AC-29 re-seed adds 0 ledger, 0 audit rows; ids stable', async () => {
   const entriesAfter = await Promise.all(after.map((m) => ledgerOf(m.id)));
   assertEquals(entriesAfter.map((rows) => rows.map((r) => r.id)), entriesBefore.map((rows) => rows.map((r) => r.id)), 'fixture ledger ids stable');
 });
+
+// ---- 04 A11, AC-20 (owner-approved change #34, stricter; the 10 cases above are unchanged). ----
+// seed-fixtures.ts writes the placeholder menu `MENU_DEFAULT` (scripts/menu-default.ts) at e2e-center and e2e-center-b
+// through public.ops_upsert_menu_item (service_role has SELECT only on menu_items, so no other write path exists).
+// "seed writes no audit rows" above still holds: ops_upsert_menu_item writes none. Fixture menus are read here and
+// never deactivated; the one label drift below goes through ops_upsert_menu_item and is restored in `finally`.
+// MENU_DEFAULT is imported through a variable specifier, so before A11 only these cases fail (module not found) and
+// the 10 cases above still run.
+type MenuKind = 'tea_flavor' | 'tea_temperature' | 'shake';
+type MenuDefaultRow = { kind: MenuKind; code: string; label: string; sortOrder: number };
+type MenuView = [kind: string, code: string, label: string, sortOrder: number, isActive: boolean];
+const MENU_KINDS: readonly string[] = ['tea_flavor', 'tea_temperature', 'shake'];
+
+async function menuDefault(): Promise<MenuDefaultRow[]> {
+  const spec = new URL('../../../scripts/menu-default.ts', import.meta.url).href;
+  const mod = (await import(spec)) as { MENU_DEFAULT?: unknown };
+  assert(Array.isArray(mod.MENU_DEFAULT), 'scripts/menu-default.ts does not export a MENU_DEFAULT array');
+  const rows = mod.MENU_DEFAULT as MenuDefaultRow[];
+  for (const k of MENU_KINDS) {
+    assert(rows.filter((r) => r.kind === k).length >= 2, `MENU_DEFAULT has fewer than 2 ${k} items`);
+  }
+  assertEquals(rows.filter((r) => !MENU_KINDS.includes(r.kind)).map((r) => r.kind), [], 'MENU_DEFAULT kinds');
+  assertEquals(new Set(rows.map((r) => `${r.kind}|${r.code}`)).size, rows.length, 'MENU_DEFAULT (kind, code) unique');
+  return rows;
+}
+
+const byKindCode = (a: { 0: string; 1: string }, b: { 0: string; 1: string }) => `${a[0]}|${a[1]}`.localeCompare(`${b[0]}|${b[1]}`);
+
+function wantMenu(menu: MenuDefaultRow[]): MenuView[] {
+  return menu.map((r): MenuView => [r.kind, r.code, r.label, r.sortOrder, true]).sort(byKindCode);
+}
+
+type MenuRowDb = { id: string; kind: string; code: string; label: string; sort_order: number; is_active: boolean };
+
+async function menuAt(slug: string): Promise<MenuRowDb[]> {
+  const { data, error } = await admin.from('menu_items').select('id, kind, code, label, sort_order, is_active')
+    .eq('center_id', await centerId(slug));
+  if (error) throw error;
+  return (data as MenuRowDb[]).slice().sort((a, b) => `${a.kind}|${a.code}`.localeCompare(`${b.kind}|${b.code}`));
+}
+
+const viewOf = (rows: MenuRowDb[]): MenuView[] => rows.map((r): MenuView => [r.kind, r.code, r.label, r.sort_order, r.is_active]);
+const idsOf = (rows: MenuRowDb[]) => rows.map((r) => [r.kind, r.code, r.id]);
+
+async function upsertMenuItem(slug: string, r: MenuDefaultRow, label: string) {
+  const { data, error } = await admin.rpc('ops_upsert_menu_item', {
+    p_center_id: await centerId(slug), p_kind: r.kind, p_code: r.code, p_label: label, p_sort_order: r.sortOrder, p_is_active: true,
+  });
+  if (error) throw error;
+  return data as string;
+}
+
+Deno.test('AC-20 seed twice → same menu ids/codes = MENU_DEFAULT at e2e-center, e2e-center-b', async () => {
+  const want = wantMenu(await menuDefault());
+  await seed();
+  const first = new Map<string, MenuRowDb[]>();
+  for (const slug of SLUGS) {
+    const rows = await menuAt(slug);
+    assertEquals(viewOf(rows), want, `${slug} menu after the first seed ≠ MENU_DEFAULT (kind, code, label, sortOrder, active)`);
+    first.set(slug, rows);
+  }
+  await seed();
+  for (const slug of SLUGS) {
+    const rows = await menuAt(slug);
+    assertEquals(viewOf(rows), want, `${slug} menu after the second seed ≠ MENU_DEFAULT`);
+    assertEquals(idsOf(rows), idsOf(first.get(slug)!), `${slug} menu ids changed on re-seed (rows recreated, not upserted)`);
+  }
+  const all = SLUGS.flatMap((s) => first.get(s)!.map((r) => r.id));
+  assertEquals(new Set(all).size, all.length, 'menu rows are per center (no shared ids)');
+});
+
+Deno.test('AC-20 0 credit_ledger/visits/orders/audit_events rows from the menu step', async () => {
+  const menu = await menuDefault();
+  await seed();
+  const target = menu[0];
+  // Drift one label, so the next seed's menu step must write (through ops_upsert_menu_item) rather than find it equal.
+  await upsertMenuItem('e2e-center', target, 'E2E Drift');
+  try {
+    const counts = async () => [
+      await tableCount('credit_ledger'), await tableCount('visits'), await tableCount('orders'), await auditCount(),
+    ];
+    const c0 = await counts();
+    await seed();
+    assertEquals(await counts(), c0, '[credit_ledger, visits, orders, audit_events] changed by a seed that rewrote the menu');
+    const row = (await menuAt('e2e-center')).find((r) => r.kind === target.kind && r.code === target.code);
+    assert(row, `menu item ${target.kind}/${target.code} missing at e2e-center`);
+    assertEquals(row.label, target.label, 'the seed did not restore the drifted label (menu step did not run)');
+  } finally {
+    await upsertMenuItem('e2e-center', target, target.label);
+  }
+});
+
+Deno.test('AC-20 fixture wallets still 10/5/3 (after the menu step; fixtures never checked in)', async () => {
+  const menu = await menuDefault();
+  await seed();
+  await seed();
+  for (const slug of SLUGS) {
+    assertEquals((await menuAt(slug)).length, menu.length, `${slug}: menu not seeded, so the menu step did not run`);
+  }
+  const wallets = await fixtureWallets();
+  const [a, b, s] = wallets;
+  assertEquals([sum(await ledgerOf(a.id)), sum(await ledgerOf(b.id)), sum(await ledgerOf(s.id))], [10, 5, 3], 'fixture balances');
+  for (const m of wallets) {
+    const types = (await ledgerOf(m.id)).map((r) => r.entry_type).filter((t) => t === 'debit' || t === 'refund');
+    assertEquals(types, [], `fixture membership ${m.id} has debit/refund entries`);
+    const v = await admin.from('visits').select('id', { count: 'exact', head: true }).eq('membership_id', m.id);
+    if (v.error) throw v.error;
+    assertEquals(v.count, 0, `fixture membership ${m.id} has visits`);
+  }
+});

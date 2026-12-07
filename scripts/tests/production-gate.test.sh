@@ -132,4 +132,68 @@ run 2 "SUPABASE_URL=$PROD_URL node ././/b*.ts $BA_ARGS"
 run 2 "SUPABASE_URL=$PROD_URL node ././/scripts/../b*.ts $BA_ARGS"
 run 0 "ls ./apps/* && pnpm test"
 run 0 "ls ././apps/* && pnpm test"
+# 04 step A12 (AC-20, spec l.291, plan I-1; owner OK 6 Dec to extend the hook): scripts/seed-center-menu.ts gets the same
+# gate as bootstrap-platform-admin.ts: blocked (exit 2) without an inline local/dev SUPABASE_URL, for every wrapper
+# form and look-alike URL (--confirm-env is the script's own guard, not the owner's OK); local / dev allowed; commands
+# that only read the file allowed. Red before the hook edit: the hook exits 0 for every seed-center-menu command.
+SM_ARGS="--slug e2e-center"
+run 2 "SUPABASE_URL=$PROD_URL node scripts/seed-center-menu.ts $SM_ARGS"
+run 2 "SUPABASE_URL=$PROD_URL SUPABASE_SERVICE_ROLE_KEY=x node scripts/seed-center-menu.ts $SM_ARGS --confirm-env=rryzbijeosprdxpscxsx"
+run 2 "SUPABASE_URL='$PROD_URL' node scripts/seed-center-menu.ts $SM_ARGS"
+run 2 "SUPABASE_URL=\"$PROD_URL\" node scripts/seed-center-menu.ts $SM_ARGS"
+# no inline SUPABASE_URL (the environment may hold any target): blocked
+run 2 "node scripts/seed-center-menu.ts $SM_ARGS"
+run 2 "SUPABASE_SERVICE_ROLE_KEY=x node scripts/seed-center-menu.ts $SM_ARGS"
+run 2 "npx tsx scripts/seed-center-menu.ts $SM_ARGS"
+run 2 "pnpm exec tsx scripts/seed-center-menu.ts $SM_ARGS"
+run 2 "cd scripts && node seed-center-menu.ts $SM_ARGS"
+# wrapper variants (as 02 step 33 F1)
+for U in "$PROD_URL"; do
+  run 2 "bash -c 'SUPABASE_URL=$U node scripts/seed-center-menu.ts $SM_ARGS'"
+  run 2 "SUPABASE_URL=$U bash -c 'node scripts/seed-center-menu.ts $SM_ARGS'"
+  run 2 "sh -c \"SUPABASE_URL=$U node scripts/seed-center-menu.ts $SM_ARGS\""
+  run 2 "SUPABASE_URL=$U sh -c \"node scripts/seed-center-menu.ts $SM_ARGS\""
+  run 2 "SUPABASE_URL=$U /usr/bin/node scripts/seed-center-menu.ts $SM_ARGS"
+  run 2 "SUPABASE_URL=$U \"\$(which node)\" scripts/seed-center-menu.ts $SM_ARGS"
+  run 2 "SUPABASE_URL=$U \$(which node) scripts/seed-center-menu.ts $SM_ARGS"
+  run 2 "SUPABASE_URL=$U env node scripts/seed-center-menu.ts $SM_ARGS"
+  run 2 "SUPABASE_URL=$U npx tsx ./scripts/seed-center-menu.ts $SM_ARGS"
+  run 2 "SUPABASE_URL=$U node /home/claude/wellnesspass/scripts/seed-center-menu.ts $SM_ARGS"
+  run 2 "SUPABASE_URL=$LOCAL_URL bash -c 'SUPABASE_URL=$U /usr/bin/node scripts/seed-center-menu.ts $SM_ARGS'"
+  run 2 "SUPABASE_URL=$LOCAL_URL node scripts/seed-fixtures.ts && SUPABASE_URL=$U node scripts/seed-center-menu.ts $SM_ARGS"
+  # globs that can expand to the script (F4b rule: directory part scripts/, ., $, ~, .. or an absolute glob)
+  run 2 "SUPABASE_URL=$U node scripts/seed-center-*.ts $SM_ARGS"
+  run 2 "SUPABASE_URL=$U node scripts/seed-c*.ts $SM_ARGS"
+  run 2 "SUPABASE_URL=$U node ./scripts/seed-center-menu.t? $SM_ARGS"
+  run 2 "cd scripts && SUPABASE_URL=$U node ./seed-c*.ts $SM_ARGS"
+  run 2 "SUPABASE_URL=$U node \$PWD/scripts/seed-c*.ts $SM_ARGS"
+  run 2 "SUPABASE_URL=$U node ~/wellnesspass/scripts/seed-c* $SM_ARGS"
+  run 2 "SUPABASE_URL=$U node apps/../scripts/seed-c*.ts $SM_ARGS"
+  run 2 "SUPABASE_URL=$U node /abs/path/*/seed-c*.ts $SM_ARGS"
+done
+# look-alike targets (verifier F3 list)
+run 2 "SUPABASE_URL=https://ywubiirafqprhipoihak.supabase.co.evil.com node scripts/seed-center-menu.ts $SM_ARGS"
+run 2 "SUPABASE_URL=https://ywubiirafqprhipoihak.supabase.com node scripts/seed-center-menu.ts $SM_ARGS"
+run 2 "SUPABASE_URL=https://ywubiirafqprhipoihak.supabase.co@rryzbijeosprdxpscxsx.supabase.co node scripts/seed-center-menu.ts $SM_ARGS"
+run 2 "SUPABASE_URL=http://127.0.0.1:1@x.supabase.co node scripts/seed-center-menu.ts $SM_ARGS"
+run 2 "SUPABASE_URL=http://localhost.evil.com:54321 node scripts/seed-center-menu.ts $SM_ARGS"
+run 2 "SUPABASE_URL=http://ywubiirafqprhipoihak.supabase.co node scripts/seed-center-menu.ts $SM_ARGS"
+# Guards: the same forms against local / dev stay allowed; commands that only read the file stay allowed.
+for U in "$LOCAL_URL" "$DEV_URL"; do
+  run 0 "SUPABASE_URL=$U node scripts/seed-center-menu.ts $SM_ARGS"
+  run 0 "bash -c 'SUPABASE_URL=$U node scripts/seed-center-menu.ts $SM_ARGS'"
+  run 0 "SUPABASE_URL=$U bash -c 'node scripts/seed-center-menu.ts $SM_ARGS'"
+  run 0 "sh -c \"SUPABASE_URL=$U node scripts/seed-center-menu.ts $SM_ARGS\""
+  run 0 "SUPABASE_URL=$U /usr/bin/node scripts/seed-center-menu.ts $SM_ARGS"
+  run 0 "SUPABASE_URL=$U \"\$(which node)\" scripts/seed-center-menu.ts $SM_ARGS"
+  run 0 "SUPABASE_URL=$U node scripts/seed-center-*.ts $SM_ARGS"
+  run 0 "SUPABASE_URL=$U npx tsx ./scripts/seed-center-menu.ts $SM_ARGS"
+done
+run 0 "cat scripts/seed-center-menu.ts"
+run 0 "git diff scripts/seed-center-menu.ts"
+run 0 "git add scripts/seed-center-menu.ts scripts/menu-default.ts"
+run 0 "grep -n slug scripts/seed-center-menu.ts"
+# the bootstrap rule is unchanged by the extension (spot checks; the full block is above)
+run 2 "SUPABASE_URL=$PROD_URL node scripts/bootstrap-platform-admin.ts $BA_ARGS"
+run 0 "SUPABASE_URL=$DEV_URL node scripts/bootstrap-platform-admin.ts $BA_ARGS"
 [ "$fail" = 0 ] && echo "production-gate: all cases pass" || { echo "production-gate: FAILURES"; exit 1; }

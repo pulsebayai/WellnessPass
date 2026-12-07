@@ -1,0 +1,2501 @@
+{
+ "source": "errorCopy.ts at 03 HEAD (recorded by errorCopy-unchanged.test.ts)",
+ "variants": {
+  "none": {},
+  "full_a": {
+   "center": "E2E Center",
+   "name": "E2E Tmp Member",
+   "currentRole": "staff",
+   "requestedRole": "staff",
+   "viewer": "center_admin",
+   "retryAfterMin": 15,
+   "direction": "deactivate",
+   "slug": "ab",
+   "quantityKind": "grant",
+   "orderId": "E2E-ORDER-0001"
+  },
+  "full_b": {
+   "center": "E2E Center B",
+   "name": "E2E Staff",
+   "currentRole": "center_admin",
+   "requestedRole": "staff",
+   "viewer": "platform_admin",
+   "retryAfterMin": 7,
+   "direction": "reactivate",
+   "slug": "demo",
+   "quantityKind": "opening_balance",
+   "orderId": "E2E-ORDER-0002"
+  },
+  "pause": {
+   "center": "E2E Center",
+   "name": "E2E Tmp Member",
+   "direction": "pause"
+  },
+  "resume": {
+   "center": "E2E Center B",
+   "name": "E2E Tmp Member",
+   "direction": "resume",
+   "currentRole": "platform_admin",
+   "requestedRole": "center_admin"
+  },
+  "role_only": {
+   "currentRole": "staff",
+   "requestedRole": "center_admin",
+   "viewer": "platform_admin"
+  }
+ },
+ "pairs": {
+  "invalid_request": {
+   "sign_in": {
+    "none": "Phone or PIN is incorrect.",
+    "full_a": "Phone or PIN is incorrect.",
+    "full_b": "Phone or PIN is incorrect.",
+    "pause": "Phone or PIN is incorrect.",
+    "resume": "Phone or PIN is incorrect.",
+    "role_only": "Phone or PIN is incorrect."
+   },
+   "set_pin": {
+    "none": "Something went wrong. Try again.",
+    "full_a": "Something went wrong. Try again.",
+    "full_b": "Something went wrong. Try again.",
+    "pause": "Something went wrong. Try again.",
+    "resume": "Something went wrong. Try again.",
+    "role_only": "Something went wrong. Try again."
+   },
+   "center": {
+    "none": "Something went wrong. Try again.",
+    "full_a": "Something went wrong. Try again.",
+    "full_b": "Something went wrong. Try again.",
+    "pause": "Something went wrong. Try again.",
+    "resume": "Something went wrong. Try again.",
+    "role_only": "Something went wrong. Try again."
+   },
+   "person": {
+    "none": "Something went wrong. Try again.",
+    "full_a": "Something went wrong. Try again.",
+    "full_b": "Something went wrong. Try again.",
+    "pause": "Something went wrong. Try again.",
+    "resume": "Something went wrong. Try again.",
+    "role_only": "Something went wrong. Try again."
+   },
+   "console": {
+    "none": "Something went wrong. Try again.",
+    "full_a": "Something went wrong. Try again.",
+    "full_b": "Something went wrong. Try again.",
+    "pause": "Something went wrong. Try again.",
+    "resume": "Something went wrong. Try again.",
+    "role_only": "Something went wrong. Try again."
+   },
+   "member": {
+    "none": "Something went wrong. Try again.",
+    "full_a": "Something went wrong. Try again.",
+    "full_b": "Something went wrong. Try again.",
+    "pause": "Something went wrong. Try again.",
+    "resume": "Something went wrong. Try again.",
+    "role_only": "Something went wrong. Try again."
+   },
+   "ledger": {
+    "none": "Something went wrong. Try again.",
+    "full_a": "Something went wrong. Try again.",
+    "full_b": "Something went wrong. Try again.",
+    "pause": "Something went wrong. Try again.",
+    "resume": "Something went wrong. Try again.",
+    "role_only": "Something went wrong. Try again."
+   }
+  },
+  "weak_pin": {
+   "sign_in": {
+    "none": "Choose a less obvious PIN.",
+    "full_a": "Choose a less obvious PIN.",
+    "full_b": "Choose a less obvious PIN.",
+    "pause": "Choose a less obvious PIN.",
+    "resume": "Choose a less obvious PIN.",
+    "role_only": "Choose a less obvious PIN."
+   },
+   "set_pin": {
+    "none": "Choose a less obvious PIN.",
+    "full_a": "Choose a less obvious PIN.",
+    "full_b": "Choose a less obvious PIN.",
+    "pause": "Choose a less obvious PIN.",
+    "resume": "Choose a less obvious PIN.",
+    "role_only": "Choose a less obvious PIN."
+   },
+   "center": {
+    "none": "Choose a less obvious PIN.",
+    "full_a": "Choose a less obvious PIN.",
+    "full_b": "Choose a less obvious PIN.",
+    "pause": "Choose a less obvious PIN.",
+    "resume": "Choose a less obvious PIN.",
+    "role_only": "Choose a less obvious PIN."
+   },
+   "person": {
+    "none": "Choose a less obvious PIN.",
+    "full_a": "Choose a less obvious PIN.",
+    "full_b": "Choose a less obvious PIN.",
+    "pause": "Choose a less obvious PIN.",
+    "resume": "Choose a less obvious PIN.",
+    "role_only": "Choose a less obvious PIN."
+   },
+   "console": {
+    "none": "Choose a less obvious PIN.",
+    "full_a": "Choose a less obvious PIN.",
+    "full_b": "Choose a less obvious PIN.",
+    "pause": "Choose a less obvious PIN.",
+    "resume": "Choose a less obvious PIN.",
+    "role_only": "Choose a less obvious PIN."
+   },
+   "member": {
+    "none": "Choose a less obvious PIN.",
+    "full_a": "Choose a less obvious PIN.",
+    "full_b": "Choose a less obvious PIN.",
+    "pause": "Choose a less obvious PIN.",
+    "resume": "Choose a less obvious PIN.",
+    "role_only": "Choose a less obvious PIN."
+   },
+   "ledger": {
+    "none": "Choose a less obvious PIN.",
+    "full_a": "Choose a less obvious PIN.",
+    "full_b": "Choose a less obvious PIN.",
+    "pause": "Choose a less obvious PIN.",
+    "resume": "Choose a less obvious PIN.",
+    "role_only": "Choose a less obvious PIN."
+   }
+  },
+  "same_as_temporary": {
+   "sign_in": {
+    "none": "Choose a PIN different from your temporary PIN.",
+    "full_a": "Choose a PIN different from your temporary PIN.",
+    "full_b": "Choose a PIN different from your temporary PIN.",
+    "pause": "Choose a PIN different from your temporary PIN.",
+    "resume": "Choose a PIN different from your temporary PIN.",
+    "role_only": "Choose a PIN different from your temporary PIN."
+   },
+   "set_pin": {
+    "none": "Choose a PIN different from your temporary PIN.",
+    "full_a": "Choose a PIN different from your temporary PIN.",
+    "full_b": "Choose a PIN different from your temporary PIN.",
+    "pause": "Choose a PIN different from your temporary PIN.",
+    "resume": "Choose a PIN different from your temporary PIN.",
+    "role_only": "Choose a PIN different from your temporary PIN."
+   },
+   "center": {
+    "none": "Choose a PIN different from your temporary PIN.",
+    "full_a": "Choose a PIN different from your temporary PIN.",
+    "full_b": "Choose a PIN different from your temporary PIN.",
+    "pause": "Choose a PIN different from your temporary PIN.",
+    "resume": "Choose a PIN different from your temporary PIN.",
+    "role_only": "Choose a PIN different from your temporary PIN."
+   },
+   "person": {
+    "none": "Choose a PIN different from your temporary PIN.",
+    "full_a": "Choose a PIN different from your temporary PIN.",
+    "full_b": "Choose a PIN different from your temporary PIN.",
+    "pause": "Choose a PIN different from your temporary PIN.",
+    "resume": "Choose a PIN different from your temporary PIN.",
+    "role_only": "Choose a PIN different from your temporary PIN."
+   },
+   "console": {
+    "none": "Choose a PIN different from your temporary PIN.",
+    "full_a": "Choose a PIN different from your temporary PIN.",
+    "full_b": "Choose a PIN different from your temporary PIN.",
+    "pause": "Choose a PIN different from your temporary PIN.",
+    "resume": "Choose a PIN different from your temporary PIN.",
+    "role_only": "Choose a PIN different from your temporary PIN."
+   },
+   "member": {
+    "none": "Choose a PIN different from your temporary PIN.",
+    "full_a": "Choose a PIN different from your temporary PIN.",
+    "full_b": "Choose a PIN different from your temporary PIN.",
+    "pause": "Choose a PIN different from your temporary PIN.",
+    "resume": "Choose a PIN different from your temporary PIN.",
+    "role_only": "Choose a PIN different from your temporary PIN."
+   },
+   "ledger": {
+    "none": "Choose a PIN different from your temporary PIN.",
+    "full_a": "Choose a PIN different from your temporary PIN.",
+    "full_b": "Choose a PIN different from your temporary PIN.",
+    "pause": "Choose a PIN different from your temporary PIN.",
+    "resume": "Choose a PIN different from your temporary PIN.",
+    "role_only": "Choose a PIN different from your temporary PIN."
+   }
+  },
+  "invalid_name": {
+   "sign_in": {
+    "none": "Enter a name of 2–80 characters.",
+    "full_a": "Enter a name of 2–80 characters.",
+    "full_b": "Enter a name of 2–80 characters.",
+    "pause": "Enter a name of 2–80 characters.",
+    "resume": "Enter a name of 2–80 characters.",
+    "role_only": "Enter a name of 2–80 characters."
+   },
+   "set_pin": {
+    "none": "Enter a name of 2–80 characters.",
+    "full_a": "Enter a name of 2–80 characters.",
+    "full_b": "Enter a name of 2–80 characters.",
+    "pause": "Enter a name of 2–80 characters.",
+    "resume": "Enter a name of 2–80 characters.",
+    "role_only": "Enter a name of 2–80 characters."
+   },
+   "center": {
+    "none": "Enter a name of 2–80 characters.",
+    "full_a": "Enter a name of 2–80 characters.",
+    "full_b": "Enter a name of 2–80 characters.",
+    "pause": "Enter a name of 2–80 characters.",
+    "resume": "Enter a name of 2–80 characters.",
+    "role_only": "Enter a name of 2–80 characters."
+   },
+   "person": {
+    "none": "Enter their full name (up to 80 characters).",
+    "full_a": "Enter their full name (up to 80 characters).",
+    "full_b": "Enter their full name (up to 80 characters).",
+    "pause": "Enter their full name (up to 80 characters).",
+    "resume": "Enter their full name (up to 80 characters).",
+    "role_only": "Enter their full name (up to 80 characters)."
+   },
+   "console": {
+    "none": "Enter a name of 2–80 characters.",
+    "full_a": "Enter a name of 2–80 characters.",
+    "full_b": "Enter a name of 2–80 characters.",
+    "pause": "Enter a name of 2–80 characters.",
+    "resume": "Enter a name of 2–80 characters.",
+    "role_only": "Enter a name of 2–80 characters."
+   },
+   "member": {
+    "none": "Enter their full name (up to 80 characters).",
+    "full_a": "Enter their full name (up to 80 characters).",
+    "full_b": "Enter their full name (up to 80 characters).",
+    "pause": "Enter their full name (up to 80 characters).",
+    "resume": "Enter their full name (up to 80 characters).",
+    "role_only": "Enter their full name (up to 80 characters)."
+   },
+   "ledger": {
+    "none": "Enter their full name (up to 80 characters).",
+    "full_a": "Enter their full name (up to 80 characters).",
+    "full_b": "Enter their full name (up to 80 characters).",
+    "pause": "Enter their full name (up to 80 characters).",
+    "resume": "Enter their full name (up to 80 characters).",
+    "role_only": "Enter their full name (up to 80 characters)."
+   }
+  },
+  "invalid_slug": {
+   "sign_in": {
+    "none": "Use 3–40 lowercase letters, numbers or hyphens.",
+    "full_a": "Use 3–40 lowercase letters, numbers or hyphens.",
+    "full_b": "This identifier is reserved. Try another.",
+    "pause": "Use 3–40 lowercase letters, numbers or hyphens.",
+    "resume": "Use 3–40 lowercase letters, numbers or hyphens.",
+    "role_only": "Use 3–40 lowercase letters, numbers or hyphens."
+   },
+   "set_pin": {
+    "none": "Use 3–40 lowercase letters, numbers or hyphens.",
+    "full_a": "Use 3–40 lowercase letters, numbers or hyphens.",
+    "full_b": "This identifier is reserved. Try another.",
+    "pause": "Use 3–40 lowercase letters, numbers or hyphens.",
+    "resume": "Use 3–40 lowercase letters, numbers or hyphens.",
+    "role_only": "Use 3–40 lowercase letters, numbers or hyphens."
+   },
+   "center": {
+    "none": "Use 3–40 lowercase letters, numbers or hyphens.",
+    "full_a": "Use 3–40 lowercase letters, numbers or hyphens.",
+    "full_b": "This identifier is reserved. Try another.",
+    "pause": "Use 3–40 lowercase letters, numbers or hyphens.",
+    "resume": "Use 3–40 lowercase letters, numbers or hyphens.",
+    "role_only": "Use 3–40 lowercase letters, numbers or hyphens."
+   },
+   "person": {
+    "none": "Use 3–40 lowercase letters, numbers or hyphens.",
+    "full_a": "Use 3–40 lowercase letters, numbers or hyphens.",
+    "full_b": "This identifier is reserved. Try another.",
+    "pause": "Use 3–40 lowercase letters, numbers or hyphens.",
+    "resume": "Use 3–40 lowercase letters, numbers or hyphens.",
+    "role_only": "Use 3–40 lowercase letters, numbers or hyphens."
+   },
+   "console": {
+    "none": "Use 3–40 lowercase letters, numbers or hyphens.",
+    "full_a": "Use 3–40 lowercase letters, numbers or hyphens.",
+    "full_b": "This identifier is reserved. Try another.",
+    "pause": "Use 3–40 lowercase letters, numbers or hyphens.",
+    "resume": "Use 3–40 lowercase letters, numbers or hyphens.",
+    "role_only": "Use 3–40 lowercase letters, numbers or hyphens."
+   },
+   "member": {
+    "none": "Use 3–40 lowercase letters, numbers or hyphens.",
+    "full_a": "Use 3–40 lowercase letters, numbers or hyphens.",
+    "full_b": "This identifier is reserved. Try another.",
+    "pause": "Use 3–40 lowercase letters, numbers or hyphens.",
+    "resume": "Use 3–40 lowercase letters, numbers or hyphens.",
+    "role_only": "Use 3–40 lowercase letters, numbers or hyphens."
+   },
+   "ledger": {
+    "none": "Use 3–40 lowercase letters, numbers or hyphens.",
+    "full_a": "Use 3–40 lowercase letters, numbers or hyphens.",
+    "full_b": "This identifier is reserved. Try another.",
+    "pause": "Use 3–40 lowercase letters, numbers or hyphens.",
+    "resume": "Use 3–40 lowercase letters, numbers or hyphens.",
+    "role_only": "Use 3–40 lowercase letters, numbers or hyphens."
+   }
+  },
+  "invalid_timezone": {
+   "sign_in": {
+    "none": "Choose a timezone from the list.",
+    "full_a": "Choose a timezone from the list.",
+    "full_b": "Choose a timezone from the list.",
+    "pause": "Choose a timezone from the list.",
+    "resume": "Choose a timezone from the list.",
+    "role_only": "Choose a timezone from the list."
+   },
+   "set_pin": {
+    "none": "Choose a timezone from the list.",
+    "full_a": "Choose a timezone from the list.",
+    "full_b": "Choose a timezone from the list.",
+    "pause": "Choose a timezone from the list.",
+    "resume": "Choose a timezone from the list.",
+    "role_only": "Choose a timezone from the list."
+   },
+   "center": {
+    "none": "Choose a timezone from the list.",
+    "full_a": "Choose a timezone from the list.",
+    "full_b": "Choose a timezone from the list.",
+    "pause": "Choose a timezone from the list.",
+    "resume": "Choose a timezone from the list.",
+    "role_only": "Choose a timezone from the list."
+   },
+   "person": {
+    "none": "Choose a timezone from the list.",
+    "full_a": "Choose a timezone from the list.",
+    "full_b": "Choose a timezone from the list.",
+    "pause": "Choose a timezone from the list.",
+    "resume": "Choose a timezone from the list.",
+    "role_only": "Choose a timezone from the list."
+   },
+   "console": {
+    "none": "Choose a timezone from the list.",
+    "full_a": "Choose a timezone from the list.",
+    "full_b": "Choose a timezone from the list.",
+    "pause": "Choose a timezone from the list.",
+    "resume": "Choose a timezone from the list.",
+    "role_only": "Choose a timezone from the list."
+   },
+   "member": {
+    "none": "Choose a timezone from the list.",
+    "full_a": "Choose a timezone from the list.",
+    "full_b": "Choose a timezone from the list.",
+    "pause": "Choose a timezone from the list.",
+    "resume": "Choose a timezone from the list.",
+    "role_only": "Choose a timezone from the list."
+   },
+   "ledger": {
+    "none": "Choose a timezone from the list.",
+    "full_a": "Choose a timezone from the list.",
+    "full_b": "Choose a timezone from the list.",
+    "pause": "Choose a timezone from the list.",
+    "resume": "Choose a timezone from the list.",
+    "role_only": "Choose a timezone from the list."
+   }
+  },
+  "invalid_phone": {
+   "sign_in": {
+    "none": "Enter a 10-digit Indian mobile number.",
+    "full_a": "Enter a 10-digit Indian mobile number.",
+    "full_b": "Enter a 10-digit Indian mobile number.",
+    "pause": "Enter a 10-digit Indian mobile number.",
+    "resume": "Enter a 10-digit Indian mobile number.",
+    "role_only": "Enter a 10-digit Indian mobile number."
+   },
+   "set_pin": {
+    "none": "Enter a 10-digit Indian mobile number.",
+    "full_a": "Enter a 10-digit Indian mobile number.",
+    "full_b": "Enter a 10-digit Indian mobile number.",
+    "pause": "Enter a 10-digit Indian mobile number.",
+    "resume": "Enter a 10-digit Indian mobile number.",
+    "role_only": "Enter a 10-digit Indian mobile number."
+   },
+   "center": {
+    "none": "Enter a 10-digit Indian mobile number.",
+    "full_a": "Enter a 10-digit Indian mobile number.",
+    "full_b": "Enter a 10-digit Indian mobile number.",
+    "pause": "Enter a 10-digit Indian mobile number.",
+    "resume": "Enter a 10-digit Indian mobile number.",
+    "role_only": "Enter a 10-digit Indian mobile number."
+   },
+   "person": {
+    "none": "Enter a 10-digit Indian mobile number.",
+    "full_a": "Enter a 10-digit Indian mobile number.",
+    "full_b": "Enter a 10-digit Indian mobile number.",
+    "pause": "Enter a 10-digit Indian mobile number.",
+    "resume": "Enter a 10-digit Indian mobile number.",
+    "role_only": "Enter a 10-digit Indian mobile number."
+   },
+   "console": {
+    "none": "Enter a 10-digit Indian mobile number.",
+    "full_a": "Enter a 10-digit Indian mobile number.",
+    "full_b": "Enter a 10-digit Indian mobile number.",
+    "pause": "Enter a 10-digit Indian mobile number.",
+    "resume": "Enter a 10-digit Indian mobile number.",
+    "role_only": "Enter a 10-digit Indian mobile number."
+   },
+   "member": {
+    "none": "Enter a 10-digit Indian mobile number.",
+    "full_a": "Enter a 10-digit Indian mobile number.",
+    "full_b": "Enter a 10-digit Indian mobile number.",
+    "pause": "Enter a 10-digit Indian mobile number.",
+    "resume": "Enter a 10-digit Indian mobile number.",
+    "role_only": "Enter a 10-digit Indian mobile number."
+   },
+   "ledger": {
+    "none": "Enter a 10-digit Indian mobile number.",
+    "full_a": "Enter a 10-digit Indian mobile number.",
+    "full_b": "Enter a 10-digit Indian mobile number.",
+    "pause": "Enter a 10-digit Indian mobile number.",
+    "resume": "Enter a 10-digit Indian mobile number.",
+    "role_only": "Enter a 10-digit Indian mobile number."
+   }
+  },
+  "invalid_role": {
+   "sign_in": {
+    "none": "This role can't be assigned here.",
+    "full_a": "This role can't be assigned here.",
+    "full_b": "This role can't be assigned here.",
+    "pause": "This role can't be assigned here.",
+    "resume": "This role can't be assigned here.",
+    "role_only": "This role can't be assigned here."
+   },
+   "set_pin": {
+    "none": "This role can't be assigned here.",
+    "full_a": "This role can't be assigned here.",
+    "full_b": "This role can't be assigned here.",
+    "pause": "This role can't be assigned here.",
+    "resume": "This role can't be assigned here.",
+    "role_only": "This role can't be assigned here."
+   },
+   "center": {
+    "none": "This role can't be assigned here.",
+    "full_a": "This role can't be assigned here.",
+    "full_b": "This role can't be assigned here.",
+    "pause": "This role can't be assigned here.",
+    "resume": "This role can't be assigned here.",
+    "role_only": "This role can't be assigned here."
+   },
+   "person": {
+    "none": "This role can't be assigned here.",
+    "full_a": "This role can't be assigned here.",
+    "full_b": "This role can't be assigned here.",
+    "pause": "This role can't be assigned here.",
+    "resume": "This role can't be assigned here.",
+    "role_only": "This role can't be assigned here."
+   },
+   "console": {
+    "none": "This role can't be assigned here.",
+    "full_a": "This role can't be assigned here.",
+    "full_b": "This role can't be assigned here.",
+    "pause": "This role can't be assigned here.",
+    "resume": "This role can't be assigned here.",
+    "role_only": "This role can't be assigned here."
+   },
+   "member": {
+    "none": "This role can't be assigned here.",
+    "full_a": "This role can't be assigned here.",
+    "full_b": "This role can't be assigned here.",
+    "pause": "This role can't be assigned here.",
+    "resume": "This role can't be assigned here.",
+    "role_only": "This role can't be assigned here."
+   },
+   "ledger": {
+    "none": "This role can't be assigned here.",
+    "full_a": "This role can't be assigned here.",
+    "full_b": "This role can't be assigned here.",
+    "pause": "This role can't be assigned here.",
+    "resume": "This role can't be assigned here.",
+    "role_only": "This role can't be assigned here."
+   }
+  },
+  "reason_required": {
+   "sign_in": {
+    "none": "Enter a reason (at least 3 characters).",
+    "full_a": "Enter a reason (at least 3 characters).",
+    "full_b": "Enter a reason (at least 3 characters).",
+    "pause": "Enter a reason (at least 3 characters).",
+    "resume": "Enter a reason (at least 3 characters).",
+    "role_only": "Enter a reason (at least 3 characters)."
+   },
+   "set_pin": {
+    "none": "Enter a reason (at least 3 characters).",
+    "full_a": "Enter a reason (at least 3 characters).",
+    "full_b": "Enter a reason (at least 3 characters).",
+    "pause": "Enter a reason (at least 3 characters).",
+    "resume": "Enter a reason (at least 3 characters).",
+    "role_only": "Enter a reason (at least 3 characters)."
+   },
+   "center": {
+    "none": "Enter a reason (at least 3 characters).",
+    "full_a": "Enter a reason (at least 3 characters).",
+    "full_b": "Enter a reason (at least 3 characters).",
+    "pause": "Enter a reason (at least 3 characters).",
+    "resume": "Enter a reason (at least 3 characters).",
+    "role_only": "Enter a reason (at least 3 characters)."
+   },
+   "person": {
+    "none": "Enter a reason (at least 3 characters).",
+    "full_a": "Enter a reason (at least 3 characters).",
+    "full_b": "Enter a reason (at least 3 characters).",
+    "pause": "Enter a reason (at least 3 characters).",
+    "resume": "Enter a reason (at least 3 characters).",
+    "role_only": "Enter a reason (at least 3 characters)."
+   },
+   "console": {
+    "none": "Enter a reason (at least 3 characters).",
+    "full_a": "Enter a reason (at least 3 characters).",
+    "full_b": "Enter a reason (at least 3 characters).",
+    "pause": "Enter a reason (at least 3 characters).",
+    "resume": "Enter a reason (at least 3 characters).",
+    "role_only": "Enter a reason (at least 3 characters)."
+   },
+   "member": {
+    "none": "Enter a reason (at least 3 characters).",
+    "full_a": "Enter a reason (at least 3 characters).",
+    "full_b": "Enter a reason (at least 3 characters).",
+    "pause": "Enter a reason (at least 3 characters).",
+    "resume": "Enter a reason (at least 3 characters).",
+    "role_only": "Enter a reason (at least 3 characters)."
+   },
+   "ledger": {
+    "none": "Enter a reason (at least 3 characters).",
+    "full_a": "Enter a reason (at least 3 characters).",
+    "full_b": "Enter a reason (at least 3 characters).",
+    "pause": "Enter a reason (at least 3 characters).",
+    "resume": "Enter a reason (at least 3 characters).",
+    "role_only": "Enter a reason (at least 3 characters)."
+   }
+  },
+  "invalid": {
+   "sign_in": {
+    "none": "Phone or PIN is incorrect.",
+    "full_a": "Phone or PIN is incorrect.",
+    "full_b": "Phone or PIN is incorrect.",
+    "pause": "Phone or PIN is incorrect.",
+    "resume": "Phone or PIN is incorrect.",
+    "role_only": "Phone or PIN is incorrect."
+   },
+   "set_pin": {
+    "none": "Phone or PIN is incorrect.",
+    "full_a": "Phone or PIN is incorrect.",
+    "full_b": "Phone or PIN is incorrect.",
+    "pause": "Phone or PIN is incorrect.",
+    "resume": "Phone or PIN is incorrect.",
+    "role_only": "Phone or PIN is incorrect."
+   },
+   "center": {
+    "none": "Phone or PIN is incorrect.",
+    "full_a": "Phone or PIN is incorrect.",
+    "full_b": "Phone or PIN is incorrect.",
+    "pause": "Phone or PIN is incorrect.",
+    "resume": "Phone or PIN is incorrect.",
+    "role_only": "Phone or PIN is incorrect."
+   },
+   "person": {
+    "none": "Phone or PIN is incorrect.",
+    "full_a": "Phone or PIN is incorrect.",
+    "full_b": "Phone or PIN is incorrect.",
+    "pause": "Phone or PIN is incorrect.",
+    "resume": "Phone or PIN is incorrect.",
+    "role_only": "Phone or PIN is incorrect."
+   },
+   "console": {
+    "none": "Phone or PIN is incorrect.",
+    "full_a": "Phone or PIN is incorrect.",
+    "full_b": "Phone or PIN is incorrect.",
+    "pause": "Phone or PIN is incorrect.",
+    "resume": "Phone or PIN is incorrect.",
+    "role_only": "Phone or PIN is incorrect."
+   },
+   "member": {
+    "none": "Phone or PIN is incorrect.",
+    "full_a": "Phone or PIN is incorrect.",
+    "full_b": "Phone or PIN is incorrect.",
+    "pause": "Phone or PIN is incorrect.",
+    "resume": "Phone or PIN is incorrect.",
+    "role_only": "Phone or PIN is incorrect."
+   },
+   "ledger": {
+    "none": "Phone or PIN is incorrect.",
+    "full_a": "Phone or PIN is incorrect.",
+    "full_b": "Phone or PIN is incorrect.",
+    "pause": "Phone or PIN is incorrect.",
+    "resume": "Phone or PIN is incorrect.",
+    "role_only": "Phone or PIN is incorrect."
+   }
+  },
+  "unauthorized": {
+   "sign_in": {
+    "none": "Your access changed. Please sign in again.",
+    "full_a": "Your access changed. Please sign in again.",
+    "full_b": "Your access changed. Please sign in again.",
+    "pause": "Your access changed. Please sign in again.",
+    "resume": "Your access changed. Please sign in again.",
+    "role_only": "Your access changed. Please sign in again."
+   },
+   "set_pin": {
+    "none": "Your access changed. Please sign in again.",
+    "full_a": "Your access changed. Please sign in again.",
+    "full_b": "Your access changed. Please sign in again.",
+    "pause": "Your access changed. Please sign in again.",
+    "resume": "Your access changed. Please sign in again.",
+    "role_only": "Your access changed. Please sign in again."
+   },
+   "center": {
+    "none": "Your access changed. Please sign in again.",
+    "full_a": "Your access changed. Please sign in again.",
+    "full_b": "Your access changed. Please sign in again.",
+    "pause": "Your access changed. Please sign in again.",
+    "resume": "Your access changed. Please sign in again.",
+    "role_only": "Your access changed. Please sign in again."
+   },
+   "person": {
+    "none": "Your access changed. Please sign in again.",
+    "full_a": "Your access changed. Please sign in again.",
+    "full_b": "Your access changed. Please sign in again.",
+    "pause": "Your access changed. Please sign in again.",
+    "resume": "Your access changed. Please sign in again.",
+    "role_only": "Your access changed. Please sign in again."
+   },
+   "console": {
+    "none": "Your access changed. Please sign in again.",
+    "full_a": "Your access changed. Please sign in again.",
+    "full_b": "Your access changed. Please sign in again.",
+    "pause": "Your access changed. Please sign in again.",
+    "resume": "Your access changed. Please sign in again.",
+    "role_only": "Your access changed. Please sign in again."
+   },
+   "member": {
+    "none": "Your access changed. Please sign in again.",
+    "full_a": "Your access changed. Please sign in again.",
+    "full_b": "Your access changed. Please sign in again.",
+    "pause": "Your access changed. Please sign in again.",
+    "resume": "Your access changed. Please sign in again.",
+    "role_only": "Your access changed. Please sign in again."
+   },
+   "ledger": {
+    "none": "Your access changed. Please sign in again.",
+    "full_a": "Your access changed. Please sign in again.",
+    "full_b": "Your access changed. Please sign in again.",
+    "pause": "Your access changed. Please sign in again.",
+    "resume": "Your access changed. Please sign in again.",
+    "role_only": "Your access changed. Please sign in again."
+   }
+  },
+  "pin_change_required": {
+   "sign_in": {
+    "none": "Your access changed. Please sign in again.",
+    "full_a": "Your access changed. Please sign in again.",
+    "full_b": "Your access changed. Please sign in again.",
+    "pause": "Your access changed. Please sign in again.",
+    "resume": "Your access changed. Please sign in again.",
+    "role_only": "Your access changed. Please sign in again."
+   },
+   "set_pin": {
+    "none": "Your access changed. Please sign in again.",
+    "full_a": "Your access changed. Please sign in again.",
+    "full_b": "Your access changed. Please sign in again.",
+    "pause": "Your access changed. Please sign in again.",
+    "resume": "Your access changed. Please sign in again.",
+    "role_only": "Your access changed. Please sign in again."
+   },
+   "center": {
+    "none": "Your access changed. Please sign in again.",
+    "full_a": "Your access changed. Please sign in again.",
+    "full_b": "Your access changed. Please sign in again.",
+    "pause": "Your access changed. Please sign in again.",
+    "resume": "Your access changed. Please sign in again.",
+    "role_only": "Your access changed. Please sign in again."
+   },
+   "person": {
+    "none": "Your access changed. Please sign in again.",
+    "full_a": "Your access changed. Please sign in again.",
+    "full_b": "Your access changed. Please sign in again.",
+    "pause": "Your access changed. Please sign in again.",
+    "resume": "Your access changed. Please sign in again.",
+    "role_only": "Your access changed. Please sign in again."
+   },
+   "console": {
+    "none": "Your access changed. Please sign in again.",
+    "full_a": "Your access changed. Please sign in again.",
+    "full_b": "Your access changed. Please sign in again.",
+    "pause": "Your access changed. Please sign in again.",
+    "resume": "Your access changed. Please sign in again.",
+    "role_only": "Your access changed. Please sign in again."
+   },
+   "member": {
+    "none": "Your access changed. Please sign in again.",
+    "full_a": "Your access changed. Please sign in again.",
+    "full_b": "Your access changed. Please sign in again.",
+    "pause": "Your access changed. Please sign in again.",
+    "resume": "Your access changed. Please sign in again.",
+    "role_only": "Your access changed. Please sign in again."
+   },
+   "ledger": {
+    "none": "Your access changed. Please sign in again.",
+    "full_a": "Your access changed. Please sign in again.",
+    "full_b": "Your access changed. Please sign in again.",
+    "pause": "Your access changed. Please sign in again.",
+    "resume": "Your access changed. Please sign in again.",
+    "role_only": "Your access changed. Please sign in again."
+   }
+  },
+  "forbidden": {
+   "sign_in": {
+    "none": "You don't have permission to do this. Reload the page to see your current access.",
+    "full_a": "You don't have permission to do this. Reload the page to see your current access.",
+    "full_b": "You don't have permission to do this. Reload the page to see your current access.",
+    "pause": "You don't have permission to do this. Reload the page to see your current access.",
+    "resume": "You don't have permission to do this. Reload the page to see your current access.",
+    "role_only": "You don't have permission to do this. Reload the page to see your current access."
+   },
+   "set_pin": {
+    "none": "You don't have permission to do this. Reload the page to see your current access.",
+    "full_a": "You don't have permission to do this. Reload the page to see your current access.",
+    "full_b": "You don't have permission to do this. Reload the page to see your current access.",
+    "pause": "You don't have permission to do this. Reload the page to see your current access.",
+    "resume": "You don't have permission to do this. Reload the page to see your current access.",
+    "role_only": "You don't have permission to do this. Reload the page to see your current access."
+   },
+   "center": {
+    "none": "You don't have permission to do this. Reload the page to see your current access.",
+    "full_a": "You don't have permission to do this. Reload the page to see your current access.",
+    "full_b": "You don't have permission to do this. Reload the page to see your current access.",
+    "pause": "You don't have permission to do this. Reload the page to see your current access.",
+    "resume": "You don't have permission to do this. Reload the page to see your current access.",
+    "role_only": "You don't have permission to do this. Reload the page to see your current access."
+   },
+   "person": {
+    "none": "You don't have permission to do this. Reload the page to see your current access.",
+    "full_a": "You don't have permission to do this. Reload the page to see your current access.",
+    "full_b": "You don't have permission to do this. Reload the page to see your current access.",
+    "pause": "You don't have permission to do this. Reload the page to see your current access.",
+    "resume": "You don't have permission to do this. Reload the page to see your current access.",
+    "role_only": "You don't have permission to do this. Reload the page to see your current access."
+   },
+   "console": {
+    "none": "You don't have permission to do this. Reload the page to see your current access.",
+    "full_a": "You don't have permission to do this. Reload the page to see your current access.",
+    "full_b": "You don't have permission to do this. Reload the page to see your current access.",
+    "pause": "You don't have permission to do this. Reload the page to see your current access.",
+    "resume": "You don't have permission to do this. Reload the page to see your current access.",
+    "role_only": "You don't have permission to do this. Reload the page to see your current access."
+   },
+   "member": {
+    "none": "You don't have permission to do this. Reload the page to see your current access.",
+    "full_a": "You don't have permission to do this. Reload the page to see your current access.",
+    "full_b": "You don't have permission to do this. Reload the page to see your current access.",
+    "pause": "You don't have permission to do this. Reload the page to see your current access.",
+    "resume": "You don't have permission to do this. Reload the page to see your current access.",
+    "role_only": "You don't have permission to do this. Reload the page to see your current access."
+   },
+   "ledger": {
+    "none": "You don't have permission to do this. Reload the page to see your current access.",
+    "full_a": "You don't have permission to do this. Reload the page to see your current access.",
+    "full_b": "You don't have permission to do this. Reload the page to see your current access.",
+    "pause": "You don't have permission to do this. Reload the page to see your current access.",
+    "resume": "You don't have permission to do this. Reload the page to see your current access.",
+    "role_only": "You don't have permission to do this. Reload the page to see your current access."
+   }
+  },
+  "cannot_remove_self": {
+   "sign_in": {
+    "none": "You can't remove your own access. Ask a platform admin.",
+    "full_a": "You can't remove your own access. Ask a platform admin.",
+    "full_b": "You can't remove your own access. Ask a platform admin.",
+    "pause": "You can't remove your own access. Ask a platform admin.",
+    "resume": "You can't remove your own access. Ask a platform admin.",
+    "role_only": "You can't remove your own access. Ask a platform admin."
+   },
+   "set_pin": {
+    "none": "You can't remove your own access. Ask a platform admin.",
+    "full_a": "You can't remove your own access. Ask a platform admin.",
+    "full_b": "You can't remove your own access. Ask a platform admin.",
+    "pause": "You can't remove your own access. Ask a platform admin.",
+    "resume": "You can't remove your own access. Ask a platform admin.",
+    "role_only": "You can't remove your own access. Ask a platform admin."
+   },
+   "center": {
+    "none": "You can't remove your own access. Ask a platform admin.",
+    "full_a": "You can't remove your own access. Ask a platform admin.",
+    "full_b": "You can't remove your own access. Ask a platform admin.",
+    "pause": "You can't remove your own access. Ask a platform admin.",
+    "resume": "You can't remove your own access. Ask a platform admin.",
+    "role_only": "You can't remove your own access. Ask a platform admin."
+   },
+   "person": {
+    "none": "You can't remove your own access. Ask a platform admin.",
+    "full_a": "You can't remove your own access. Ask a platform admin.",
+    "full_b": "You can't remove your own access. Ask a platform admin.",
+    "pause": "You can't remove your own access. Ask a platform admin.",
+    "resume": "You can't remove your own access. Ask a platform admin.",
+    "role_only": "You can't remove your own access. Ask a platform admin."
+   },
+   "console": {
+    "none": "You can't remove your own access. Ask a platform admin.",
+    "full_a": "You can't remove your own access. Ask a platform admin.",
+    "full_b": "You can't remove your own access. Ask a platform admin.",
+    "pause": "You can't remove your own access. Ask a platform admin.",
+    "resume": "You can't remove your own access. Ask a platform admin.",
+    "role_only": "You can't remove your own access. Ask a platform admin."
+   },
+   "member": {
+    "none": "You can't remove your own access. Ask a platform admin.",
+    "full_a": "You can't remove your own access. Ask a platform admin.",
+    "full_b": "You can't remove your own access. Ask a platform admin.",
+    "pause": "You can't remove your own access. Ask a platform admin.",
+    "resume": "You can't remove your own access. Ask a platform admin.",
+    "role_only": "You can't remove your own access. Ask a platform admin."
+   },
+   "ledger": {
+    "none": "You can't remove your own access. Ask a platform admin.",
+    "full_a": "You can't remove your own access. Ask a platform admin.",
+    "full_b": "You can't remove your own access. Ask a platform admin.",
+    "pause": "You can't remove your own access. Ask a platform admin.",
+    "resume": "You can't remove your own access. Ask a platform admin.",
+    "role_only": "You can't remove your own access. Ask a platform admin."
+   }
+  },
+  "not_found": {
+   "sign_in": {
+    "none": "Center not found.",
+    "full_a": "Center not found.",
+    "full_b": "Center not found.",
+    "pause": "Center not found.",
+    "resume": "Center not found.",
+    "role_only": "Center not found."
+   },
+   "set_pin": {
+    "none": "Center not found.",
+    "full_a": "Center not found.",
+    "full_b": "Center not found.",
+    "pause": "Center not found.",
+    "resume": "Center not found.",
+    "role_only": "Center not found."
+   },
+   "center": {
+    "none": "Center not found.",
+    "full_a": "Center not found.",
+    "full_b": "Center not found.",
+    "pause": "Center not found.",
+    "resume": "Center not found.",
+    "role_only": "Center not found."
+   },
+   "person": {
+    "none": {
+     "throws": "errorCopy(not_found) needs ctx.name"
+    },
+    "full_a": "E2E Tmp Member no longer has a role here. The list has been refreshed.",
+    "full_b": "E2E Staff no longer has a role here. The list has been refreshed.",
+    "pause": "E2E Tmp Member no longer has a role here. The list has been refreshed.",
+    "resume": "E2E Tmp Member no longer has a role here. The list has been refreshed.",
+    "role_only": {
+     "throws": "errorCopy(not_found) needs ctx.name"
+    }
+   },
+   "console": {
+    "none": "Center not found.",
+    "full_a": "Center not found.",
+    "full_b": "Center not found.",
+    "pause": "Center not found.",
+    "resume": "Center not found.",
+    "role_only": "Center not found."
+   },
+   "member": {
+    "none": {
+     "throws": "errorCopy(not_found) needs ctx.name"
+    },
+    "full_a": "E2E Tmp Member is no longer on your member list at E2E Center. The page has been refreshed.",
+    "full_b": "E2E Staff is no longer on your member list at E2E Center B. The page has been refreshed.",
+    "pause": "E2E Tmp Member is no longer on your member list at E2E Center. The page has been refreshed.",
+    "resume": "E2E Tmp Member is no longer on your member list at E2E Center B. The page has been refreshed.",
+    "role_only": {
+     "throws": "errorCopy(not_found) needs ctx.name"
+    }
+   },
+   "ledger": {
+    "none": {
+     "throws": "errorCopy(not_found) needs ctx.name"
+    },
+    "full_a": "E2E Tmp Member is no longer on your member list at E2E Center. The page has been refreshed.",
+    "full_b": "E2E Staff is no longer on your member list at E2E Center B. The page has been refreshed.",
+    "pause": "E2E Tmp Member is no longer on your member list at E2E Center. The page has been refreshed.",
+    "resume": "E2E Tmp Member is no longer on your member list at E2E Center B. The page has been refreshed.",
+    "role_only": {
+     "throws": "errorCopy(not_found) needs ctx.name"
+    }
+   }
+  },
+  "method_not_allowed": {
+   "sign_in": {
+    "none": "Something went wrong. Try again.",
+    "full_a": "Something went wrong. Try again.",
+    "full_b": "Something went wrong. Try again.",
+    "pause": "Something went wrong. Try again.",
+    "resume": "Something went wrong. Try again.",
+    "role_only": "Something went wrong. Try again."
+   },
+   "set_pin": {
+    "none": "Something went wrong. Try again.",
+    "full_a": "Something went wrong. Try again.",
+    "full_b": "Something went wrong. Try again.",
+    "pause": "Something went wrong. Try again.",
+    "resume": "Something went wrong. Try again.",
+    "role_only": "Something went wrong. Try again."
+   },
+   "center": {
+    "none": "Something went wrong. Try again.",
+    "full_a": "Something went wrong. Try again.",
+    "full_b": "Something went wrong. Try again.",
+    "pause": "Something went wrong. Try again.",
+    "resume": "Something went wrong. Try again.",
+    "role_only": "Something went wrong. Try again."
+   },
+   "person": {
+    "none": "Something went wrong. Try again.",
+    "full_a": "Something went wrong. Try again.",
+    "full_b": "Something went wrong. Try again.",
+    "pause": "Something went wrong. Try again.",
+    "resume": "Something went wrong. Try again.",
+    "role_only": "Something went wrong. Try again."
+   },
+   "console": {
+    "none": "Something went wrong. Try again.",
+    "full_a": "Something went wrong. Try again.",
+    "full_b": "Something went wrong. Try again.",
+    "pause": "Something went wrong. Try again.",
+    "resume": "Something went wrong. Try again.",
+    "role_only": "Something went wrong. Try again."
+   },
+   "member": {
+    "none": "Something went wrong. Try again.",
+    "full_a": "Something went wrong. Try again.",
+    "full_b": "Something went wrong. Try again.",
+    "pause": "Something went wrong. Try again.",
+    "resume": "Something went wrong. Try again.",
+    "role_only": "Something went wrong. Try again."
+   },
+   "ledger": {
+    "none": "Something went wrong. Try again.",
+    "full_a": "Something went wrong. Try again.",
+    "full_b": "Something went wrong. Try again.",
+    "pause": "Something went wrong. Try again.",
+    "resume": "Something went wrong. Try again.",
+    "role_only": "Something went wrong. Try again."
+   }
+  },
+  "not_required": {
+   "sign_in": {
+    "none": "Your PIN is already set. Sign in with it.",
+    "full_a": "Your PIN is already set. Sign in with it.",
+    "full_b": "Your PIN is already set. Sign in with it.",
+    "pause": "Your PIN is already set. Sign in with it.",
+    "resume": "Your PIN is already set. Sign in with it.",
+    "role_only": "Your PIN is already set. Sign in with it."
+   },
+   "set_pin": {
+    "none": "Your PIN is already set. Sign in with it.",
+    "full_a": "Your PIN is already set. Sign in with it.",
+    "full_b": "Your PIN is already set. Sign in with it.",
+    "pause": "Your PIN is already set. Sign in with it.",
+    "resume": "Your PIN is already set. Sign in with it.",
+    "role_only": "Your PIN is already set. Sign in with it."
+   },
+   "center": {
+    "none": "Your PIN is already set. Sign in with it.",
+    "full_a": "Your PIN is already set. Sign in with it.",
+    "full_b": "Your PIN is already set. Sign in with it.",
+    "pause": "Your PIN is already set. Sign in with it.",
+    "resume": "Your PIN is already set. Sign in with it.",
+    "role_only": "Your PIN is already set. Sign in with it."
+   },
+   "person": {
+    "none": "Your PIN is already set. Sign in with it.",
+    "full_a": "Your PIN is already set. Sign in with it.",
+    "full_b": "Your PIN is already set. Sign in with it.",
+    "pause": "Your PIN is already set. Sign in with it.",
+    "resume": "Your PIN is already set. Sign in with it.",
+    "role_only": "Your PIN is already set. Sign in with it."
+   },
+   "console": {
+    "none": "Your PIN is already set. Sign in with it.",
+    "full_a": "Your PIN is already set. Sign in with it.",
+    "full_b": "Your PIN is already set. Sign in with it.",
+    "pause": "Your PIN is already set. Sign in with it.",
+    "resume": "Your PIN is already set. Sign in with it.",
+    "role_only": "Your PIN is already set. Sign in with it."
+   },
+   "member": {
+    "none": "Your PIN is already set. Sign in with it.",
+    "full_a": "Your PIN is already set. Sign in with it.",
+    "full_b": "Your PIN is already set. Sign in with it.",
+    "pause": "Your PIN is already set. Sign in with it.",
+    "resume": "Your PIN is already set. Sign in with it.",
+    "role_only": "Your PIN is already set. Sign in with it."
+   },
+   "ledger": {
+    "none": "Your PIN is already set. Sign in with it.",
+    "full_a": "Your PIN is already set. Sign in with it.",
+    "full_b": "Your PIN is already set. Sign in with it.",
+    "pause": "Your PIN is already set. Sign in with it.",
+    "resume": "Your PIN is already set. Sign in with it.",
+    "role_only": "Your PIN is already set. Sign in with it."
+   }
+  },
+  "slug_taken": {
+   "sign_in": {
+    "none": "This identifier is already used. Try another.",
+    "full_a": "This identifier is already used. Try another.",
+    "full_b": "This identifier is already used. Try another.",
+    "pause": "This identifier is already used. Try another.",
+    "resume": "This identifier is already used. Try another.",
+    "role_only": "This identifier is already used. Try another."
+   },
+   "set_pin": {
+    "none": "This identifier is already used. Try another.",
+    "full_a": "This identifier is already used. Try another.",
+    "full_b": "This identifier is already used. Try another.",
+    "pause": "This identifier is already used. Try another.",
+    "resume": "This identifier is already used. Try another.",
+    "role_only": "This identifier is already used. Try another."
+   },
+   "center": {
+    "none": "This identifier is already used. Try another.",
+    "full_a": "This identifier is already used. Try another.",
+    "full_b": "This identifier is already used. Try another.",
+    "pause": "This identifier is already used. Try another.",
+    "resume": "This identifier is already used. Try another.",
+    "role_only": "This identifier is already used. Try another."
+   },
+   "person": {
+    "none": "This identifier is already used. Try another.",
+    "full_a": "This identifier is already used. Try another.",
+    "full_b": "This identifier is already used. Try another.",
+    "pause": "This identifier is already used. Try another.",
+    "resume": "This identifier is already used. Try another.",
+    "role_only": "This identifier is already used. Try another."
+   },
+   "console": {
+    "none": "This identifier is already used. Try another.",
+    "full_a": "This identifier is already used. Try another.",
+    "full_b": "This identifier is already used. Try another.",
+    "pause": "This identifier is already used. Try another.",
+    "resume": "This identifier is already used. Try another.",
+    "role_only": "This identifier is already used. Try another."
+   },
+   "member": {
+    "none": "This identifier is already used. Try another.",
+    "full_a": "This identifier is already used. Try another.",
+    "full_b": "This identifier is already used. Try another.",
+    "pause": "This identifier is already used. Try another.",
+    "resume": "This identifier is already used. Try another.",
+    "role_only": "This identifier is already used. Try another."
+   },
+   "ledger": {
+    "none": "This identifier is already used. Try another.",
+    "full_a": "This identifier is already used. Try another.",
+    "full_b": "This identifier is already used. Try another.",
+    "pause": "This identifier is already used. Try another.",
+    "resume": "This identifier is already used. Try another.",
+    "role_only": "This identifier is already used. Try another."
+   }
+  },
+  "name_taken": {
+   "sign_in": {
+    "none": "A center with this name already exists.",
+    "full_a": "A center with this name already exists.",
+    "full_b": "A center with this name already exists.",
+    "pause": "A center with this name already exists.",
+    "resume": "A center with this name already exists.",
+    "role_only": "A center with this name already exists."
+   },
+   "set_pin": {
+    "none": "A center with this name already exists.",
+    "full_a": "A center with this name already exists.",
+    "full_b": "A center with this name already exists.",
+    "pause": "A center with this name already exists.",
+    "resume": "A center with this name already exists.",
+    "role_only": "A center with this name already exists."
+   },
+   "center": {
+    "none": "A center with this name already exists.",
+    "full_a": "A center with this name already exists.",
+    "full_b": "A center with this name already exists.",
+    "pause": "A center with this name already exists.",
+    "resume": "A center with this name already exists.",
+    "role_only": "A center with this name already exists."
+   },
+   "person": {
+    "none": "A center with this name already exists.",
+    "full_a": "A center with this name already exists.",
+    "full_b": "A center with this name already exists.",
+    "pause": "A center with this name already exists.",
+    "resume": "A center with this name already exists.",
+    "role_only": "A center with this name already exists."
+   },
+   "console": {
+    "none": "A center with this name already exists.",
+    "full_a": "A center with this name already exists.",
+    "full_b": "A center with this name already exists.",
+    "pause": "A center with this name already exists.",
+    "resume": "A center with this name already exists.",
+    "role_only": "A center with this name already exists."
+   },
+   "member": {
+    "none": "A center with this name already exists.",
+    "full_a": "A center with this name already exists.",
+    "full_b": "A center with this name already exists.",
+    "pause": "A center with this name already exists.",
+    "resume": "A center with this name already exists.",
+    "role_only": "A center with this name already exists."
+   },
+   "ledger": {
+    "none": "A center with this name already exists.",
+    "full_a": "A center with this name already exists.",
+    "full_b": "A center with this name already exists.",
+    "pause": "A center with this name already exists.",
+    "resume": "A center with this name already exists.",
+    "role_only": "A center with this name already exists."
+   }
+  },
+  "already_assigned": {
+   "sign_in": {
+    "none": "Something went wrong. Try again.",
+    "full_a": "This person is already staff at E2E Center.",
+    "full_b": "This person is already a center admin at E2E Center B. Remove that role first to change it.",
+    "pause": "Something went wrong. Try again.",
+    "resume": "Something went wrong. Try again.",
+    "role_only": {
+     "throws": "errorCopy(already_assigned) needs ctx.center"
+    }
+   },
+   "set_pin": {
+    "none": "Something went wrong. Try again.",
+    "full_a": "This person is already staff at E2E Center.",
+    "full_b": "This person is already a center admin at E2E Center B. Remove that role first to change it.",
+    "pause": "Something went wrong. Try again.",
+    "resume": "Something went wrong. Try again.",
+    "role_only": {
+     "throws": "errorCopy(already_assigned) needs ctx.center"
+    }
+   },
+   "center": {
+    "none": "Something went wrong. Try again.",
+    "full_a": "This person is already staff at E2E Center.",
+    "full_b": "This person is already a center admin at E2E Center B. Remove that role first to change it.",
+    "pause": "Something went wrong. Try again.",
+    "resume": "Something went wrong. Try again.",
+    "role_only": {
+     "throws": "errorCopy(already_assigned) needs ctx.center"
+    }
+   },
+   "person": {
+    "none": "Something went wrong. Try again.",
+    "full_a": "This person is already staff at E2E Center.",
+    "full_b": "This person is already a center admin at E2E Center B. Remove that role first to change it.",
+    "pause": "Something went wrong. Try again.",
+    "resume": "Something went wrong. Try again.",
+    "role_only": {
+     "throws": "errorCopy(already_assigned) needs ctx.center"
+    }
+   },
+   "console": {
+    "none": "Something went wrong. Try again.",
+    "full_a": "This person is already staff at E2E Center.",
+    "full_b": "This person is already a center admin at E2E Center B. Remove that role first to change it.",
+    "pause": "Something went wrong. Try again.",
+    "resume": "Something went wrong. Try again.",
+    "role_only": {
+     "throws": "errorCopy(already_assigned) needs ctx.center"
+    }
+   },
+   "member": {
+    "none": "Something went wrong. Try again.",
+    "full_a": "This person is already staff at E2E Center.",
+    "full_b": "This person is already a center admin at E2E Center B. Remove that role first to change it.",
+    "pause": "Something went wrong. Try again.",
+    "resume": "Something went wrong. Try again.",
+    "role_only": {
+     "throws": "errorCopy(already_assigned) needs ctx.center"
+    }
+   },
+   "ledger": {
+    "none": "Something went wrong. Try again.",
+    "full_a": "This person is already staff at E2E Center.",
+    "full_b": "This person is already a center admin at E2E Center B. Remove that role first to change it.",
+    "pause": "Something went wrong. Try again.",
+    "resume": "Something went wrong. Try again.",
+    "role_only": {
+     "throws": "errorCopy(already_assigned) needs ctx.center"
+    }
+   }
+  },
+  "already_removed": {
+   "sign_in": {
+    "none": {
+     "throws": "errorCopy(already_removed) needs ctx.name"
+    },
+    "full_a": "E2E Tmp Member was already removed.",
+    "full_b": "E2E Staff was already removed.",
+    "pause": "E2E Tmp Member was already removed.",
+    "resume": "E2E Tmp Member was already removed.",
+    "role_only": {
+     "throws": "errorCopy(already_removed) needs ctx.name"
+    }
+   },
+   "set_pin": {
+    "none": {
+     "throws": "errorCopy(already_removed) needs ctx.name"
+    },
+    "full_a": "E2E Tmp Member was already removed.",
+    "full_b": "E2E Staff was already removed.",
+    "pause": "E2E Tmp Member was already removed.",
+    "resume": "E2E Tmp Member was already removed.",
+    "role_only": {
+     "throws": "errorCopy(already_removed) needs ctx.name"
+    }
+   },
+   "center": {
+    "none": {
+     "throws": "errorCopy(already_removed) needs ctx.name"
+    },
+    "full_a": "E2E Tmp Member was already removed.",
+    "full_b": "E2E Staff was already removed.",
+    "pause": "E2E Tmp Member was already removed.",
+    "resume": "E2E Tmp Member was already removed.",
+    "role_only": {
+     "throws": "errorCopy(already_removed) needs ctx.name"
+    }
+   },
+   "person": {
+    "none": {
+     "throws": "errorCopy(already_removed) needs ctx.name"
+    },
+    "full_a": "E2E Tmp Member was already removed.",
+    "full_b": "E2E Staff was already removed.",
+    "pause": "E2E Tmp Member was already removed.",
+    "resume": "E2E Tmp Member was already removed.",
+    "role_only": {
+     "throws": "errorCopy(already_removed) needs ctx.name"
+    }
+   },
+   "console": {
+    "none": {
+     "throws": "errorCopy(already_removed) needs ctx.name"
+    },
+    "full_a": "E2E Tmp Member was already removed.",
+    "full_b": "E2E Staff was already removed.",
+    "pause": "E2E Tmp Member was already removed.",
+    "resume": "E2E Tmp Member was already removed.",
+    "role_only": {
+     "throws": "errorCopy(already_removed) needs ctx.name"
+    }
+   },
+   "member": {
+    "none": {
+     "throws": "errorCopy(already_removed) needs ctx.name"
+    },
+    "full_a": "E2E Tmp Member was already removed.",
+    "full_b": "E2E Staff was already removed.",
+    "pause": "E2E Tmp Member was already removed.",
+    "resume": "E2E Tmp Member was already removed.",
+    "role_only": {
+     "throws": "errorCopy(already_removed) needs ctx.name"
+    }
+   },
+   "ledger": {
+    "none": {
+     "throws": "errorCopy(already_removed) needs ctx.name"
+    },
+    "full_a": "E2E Tmp Member was already removed.",
+    "full_b": "E2E Staff was already removed.",
+    "pause": "E2E Tmp Member was already removed.",
+    "resume": "E2E Tmp Member was already removed.",
+    "role_only": {
+     "throws": "errorCopy(already_removed) needs ctx.name"
+    }
+   }
+  },
+  "no_change": {
+   "sign_in": {
+    "none": {
+     "throws": "errorCopy(no_change) needs ctx.center"
+    },
+    "full_a": "E2E Center is already inactive.",
+    "full_b": "E2E Center B is already active.",
+    "pause": "E2E Tmp Member's membership is already paused.",
+    "resume": "E2E Tmp Member's membership is already active.",
+    "role_only": {
+     "throws": "errorCopy(no_change) needs ctx.center"
+    }
+   },
+   "set_pin": {
+    "none": {
+     "throws": "errorCopy(no_change) needs ctx.center"
+    },
+    "full_a": "E2E Center is already inactive.",
+    "full_b": "E2E Center B is already active.",
+    "pause": "E2E Tmp Member's membership is already paused.",
+    "resume": "E2E Tmp Member's membership is already active.",
+    "role_only": {
+     "throws": "errorCopy(no_change) needs ctx.center"
+    }
+   },
+   "center": {
+    "none": {
+     "throws": "errorCopy(no_change) needs ctx.center"
+    },
+    "full_a": "E2E Center is already inactive.",
+    "full_b": "E2E Center B is already active.",
+    "pause": "E2E Tmp Member's membership is already paused.",
+    "resume": "E2E Tmp Member's membership is already active.",
+    "role_only": {
+     "throws": "errorCopy(no_change) needs ctx.center"
+    }
+   },
+   "person": {
+    "none": {
+     "throws": "errorCopy(no_change) needs ctx.center"
+    },
+    "full_a": "E2E Center is already inactive.",
+    "full_b": "E2E Center B is already active.",
+    "pause": "E2E Tmp Member's membership is already paused.",
+    "resume": "E2E Tmp Member's membership is already active.",
+    "role_only": {
+     "throws": "errorCopy(no_change) needs ctx.center"
+    }
+   },
+   "console": {
+    "none": {
+     "throws": "errorCopy(no_change) needs ctx.center"
+    },
+    "full_a": "E2E Center is already inactive.",
+    "full_b": "E2E Center B is already active.",
+    "pause": "E2E Tmp Member's membership is already paused.",
+    "resume": "E2E Tmp Member's membership is already active.",
+    "role_only": {
+     "throws": "errorCopy(no_change) needs ctx.center"
+    }
+   },
+   "member": {
+    "none": {
+     "throws": "errorCopy(no_change) needs ctx.center"
+    },
+    "full_a": "E2E Center is already inactive.",
+    "full_b": "E2E Center B is already active.",
+    "pause": "E2E Tmp Member's membership is already paused.",
+    "resume": "E2E Tmp Member's membership is already active.",
+    "role_only": {
+     "throws": "errorCopy(no_change) needs ctx.center"
+    }
+   },
+   "ledger": {
+    "none": {
+     "throws": "errorCopy(no_change) needs ctx.center"
+    },
+    "full_a": "E2E Center is already inactive.",
+    "full_b": "E2E Center B is already active.",
+    "pause": "E2E Tmp Member's membership is already paused.",
+    "resume": "E2E Tmp Member's membership is already active.",
+    "role_only": {
+     "throws": "errorCopy(no_change) needs ctx.center"
+    }
+   }
+  },
+  "center_inactive": {
+   "sign_in": {
+    "none": {
+     "throws": "errorCopy(center_inactive) needs ctx.center"
+    },
+    "full_a": "E2E Center is inactive.",
+    "full_b": "E2E Center B is inactive. Reactivate it before adding people.",
+    "pause": "E2E Center is inactive.",
+    "resume": "E2E Center B is inactive.",
+    "role_only": {
+     "throws": "errorCopy(center_inactive) needs ctx.center"
+    }
+   },
+   "set_pin": {
+    "none": {
+     "throws": "errorCopy(center_inactive) needs ctx.center"
+    },
+    "full_a": "E2E Center is inactive.",
+    "full_b": "E2E Center B is inactive. Reactivate it before adding people.",
+    "pause": "E2E Center is inactive.",
+    "resume": "E2E Center B is inactive.",
+    "role_only": {
+     "throws": "errorCopy(center_inactive) needs ctx.center"
+    }
+   },
+   "center": {
+    "none": {
+     "throws": "errorCopy(center_inactive) needs ctx.center"
+    },
+    "full_a": "E2E Center is inactive.",
+    "full_b": "E2E Center B is inactive. Reactivate it before adding people.",
+    "pause": "E2E Center is inactive.",
+    "resume": "E2E Center B is inactive.",
+    "role_only": {
+     "throws": "errorCopy(center_inactive) needs ctx.center"
+    }
+   },
+   "person": {
+    "none": {
+     "throws": "errorCopy(center_inactive) needs ctx.center"
+    },
+    "full_a": "E2E Center is inactive.",
+    "full_b": "E2E Center B is inactive. Reactivate it before adding people.",
+    "pause": "E2E Center is inactive.",
+    "resume": "E2E Center B is inactive.",
+    "role_only": {
+     "throws": "errorCopy(center_inactive) needs ctx.center"
+    }
+   },
+   "console": {
+    "none": {
+     "throws": "errorCopy(center_inactive) needs ctx.center"
+    },
+    "full_a": "E2E Center is inactive.",
+    "full_b": "E2E Center B is inactive. Reactivate it before adding people.",
+    "pause": "E2E Center is inactive.",
+    "resume": "E2E Center B is inactive.",
+    "role_only": {
+     "throws": "errorCopy(center_inactive) needs ctx.center"
+    }
+   },
+   "member": {
+    "none": {
+     "throws": "errorCopy(center_inactive) needs ctx.center"
+    },
+    "full_a": "E2E Center is inactive.",
+    "full_b": "E2E Center B is inactive. Reactivate it before changing members.",
+    "pause": "E2E Center is inactive.",
+    "resume": "E2E Center B is inactive.",
+    "role_only": {
+     "throws": "errorCopy(center_inactive) needs ctx.center"
+    }
+   },
+   "ledger": {
+    "none": {
+     "throws": "errorCopy(center_inactive) needs ctx.center"
+    },
+    "full_a": "E2E Center is inactive.",
+    "full_b": "E2E Center B is inactive. Reactivate it before changing members.",
+    "pause": "E2E Center is inactive.",
+    "resume": "E2E Center B is inactive.",
+    "role_only": {
+     "throws": "errorCopy(center_inactive) needs ctx.center"
+    }
+   }
+  },
+  "idempotency_conflict": {
+   "sign_in": {
+    "none": "This form changed after it was sent. Close it and try again.",
+    "full_a": "This form changed after it was sent. Close it and try again.",
+    "full_b": "This form changed after it was sent. Close it and try again.",
+    "pause": "This form changed after it was sent. Close it and try again.",
+    "resume": "This form changed after it was sent. Close it and try again.",
+    "role_only": "This form changed after it was sent. Close it and try again."
+   },
+   "set_pin": {
+    "none": "This form changed after it was sent. Close it and try again.",
+    "full_a": "This form changed after it was sent. Close it and try again.",
+    "full_b": "This form changed after it was sent. Close it and try again.",
+    "pause": "This form changed after it was sent. Close it and try again.",
+    "resume": "This form changed after it was sent. Close it and try again.",
+    "role_only": "This form changed after it was sent. Close it and try again."
+   },
+   "center": {
+    "none": "This form changed after it was sent. Close it and try again.",
+    "full_a": "This form changed after it was sent. Close it and try again.",
+    "full_b": "This form changed after it was sent. Close it and try again.",
+    "pause": "This form changed after it was sent. Close it and try again.",
+    "resume": "This form changed after it was sent. Close it and try again.",
+    "role_only": "This form changed after it was sent. Close it and try again."
+   },
+   "person": {
+    "none": "This form changed after it was sent. Close it and try again.",
+    "full_a": "This form changed after it was sent. Close it and try again.",
+    "full_b": "This form changed after it was sent. Close it and try again.",
+    "pause": "This form changed after it was sent. Close it and try again.",
+    "resume": "This form changed after it was sent. Close it and try again.",
+    "role_only": "This form changed after it was sent. Close it and try again."
+   },
+   "console": {
+    "none": "This form changed after it was sent. Close it and try again.",
+    "full_a": "This form changed after it was sent. Close it and try again.",
+    "full_b": "This form changed after it was sent. Close it and try again.",
+    "pause": "This form changed after it was sent. Close it and try again.",
+    "resume": "This form changed after it was sent. Close it and try again.",
+    "role_only": "This form changed after it was sent. Close it and try again."
+   },
+   "member": {
+    "none": "This form changed after it was sent. Close it and try again.",
+    "full_a": "This form changed after it was sent. Close it and try again.",
+    "full_b": "This form changed after it was sent. Close it and try again.",
+    "pause": "This form changed after it was sent. Close it and try again.",
+    "resume": "This form changed after it was sent. Close it and try again.",
+    "role_only": "This form changed after it was sent. Close it and try again."
+   },
+   "ledger": {
+    "none": "This form changed after it was sent. Close it and try again.",
+    "full_a": "This form changed after it was sent. Close it and try again.",
+    "full_b": "This form changed after it was sent. Close it and try again.",
+    "pause": "This form changed after it was sent. Close it and try again.",
+    "resume": "This form changed after it was sent. Close it and try again.",
+    "role_only": "This form changed after it was sent. Close it and try again."
+   }
+  },
+  "account_conflict": {
+   "sign_in": {
+    "none": "We couldn't add this phone number because of an account problem. Ask support to check it (code: account conflict).",
+    "full_a": "We couldn't add this phone number because of an account problem. Ask support to check it (code: account conflict).",
+    "full_b": "We couldn't add this phone number because of an account problem. Ask support to check it (code: account conflict).",
+    "pause": "We couldn't add this phone number because of an account problem. Ask support to check it (code: account conflict).",
+    "resume": "We couldn't add this phone number because of an account problem. Ask support to check it (code: account conflict).",
+    "role_only": "We couldn't add this phone number because of an account problem. Ask support to check it (code: account conflict)."
+   },
+   "set_pin": {
+    "none": "We couldn't add this phone number because of an account problem. Ask support to check it (code: account conflict).",
+    "full_a": "We couldn't add this phone number because of an account problem. Ask support to check it (code: account conflict).",
+    "full_b": "We couldn't add this phone number because of an account problem. Ask support to check it (code: account conflict).",
+    "pause": "We couldn't add this phone number because of an account problem. Ask support to check it (code: account conflict).",
+    "resume": "We couldn't add this phone number because of an account problem. Ask support to check it (code: account conflict).",
+    "role_only": "We couldn't add this phone number because of an account problem. Ask support to check it (code: account conflict)."
+   },
+   "center": {
+    "none": "We couldn't add this phone number because of an account problem. Ask support to check it (code: account conflict).",
+    "full_a": "We couldn't add this phone number because of an account problem. Ask support to check it (code: account conflict).",
+    "full_b": "We couldn't add this phone number because of an account problem. Ask support to check it (code: account conflict).",
+    "pause": "We couldn't add this phone number because of an account problem. Ask support to check it (code: account conflict).",
+    "resume": "We couldn't add this phone number because of an account problem. Ask support to check it (code: account conflict).",
+    "role_only": "We couldn't add this phone number because of an account problem. Ask support to check it (code: account conflict)."
+   },
+   "person": {
+    "none": "We couldn't add this phone number because of an account problem. Ask support to check it (code: account conflict).",
+    "full_a": "We couldn't add this phone number because of an account problem. Ask support to check it (code: account conflict).",
+    "full_b": "We couldn't add this phone number because of an account problem. Ask support to check it (code: account conflict).",
+    "pause": "We couldn't add this phone number because of an account problem. Ask support to check it (code: account conflict).",
+    "resume": "We couldn't add this phone number because of an account problem. Ask support to check it (code: account conflict).",
+    "role_only": "We couldn't add this phone number because of an account problem. Ask support to check it (code: account conflict)."
+   },
+   "console": {
+    "none": "We couldn't add this phone number because of an account problem. Ask support to check it (code: account conflict).",
+    "full_a": "We couldn't add this phone number because of an account problem. Ask support to check it (code: account conflict).",
+    "full_b": "We couldn't add this phone number because of an account problem. Ask support to check it (code: account conflict).",
+    "pause": "We couldn't add this phone number because of an account problem. Ask support to check it (code: account conflict).",
+    "resume": "We couldn't add this phone number because of an account problem. Ask support to check it (code: account conflict).",
+    "role_only": "We couldn't add this phone number because of an account problem. Ask support to check it (code: account conflict)."
+   },
+   "member": {
+    "none": "We couldn't add this phone number because of an account problem. Ask support to check it (code: account conflict).",
+    "full_a": "We couldn't add this phone number because of an account problem. Ask support to check it (code: account conflict).",
+    "full_b": "We couldn't add this phone number because of an account problem. Ask support to check it (code: account conflict).",
+    "pause": "We couldn't add this phone number because of an account problem. Ask support to check it (code: account conflict).",
+    "resume": "We couldn't add this phone number because of an account problem. Ask support to check it (code: account conflict).",
+    "role_only": "We couldn't add this phone number because of an account problem. Ask support to check it (code: account conflict)."
+   },
+   "ledger": {
+    "none": "We couldn't add this phone number because of an account problem. Ask support to check it (code: account conflict).",
+    "full_a": "We couldn't add this phone number because of an account problem. Ask support to check it (code: account conflict).",
+    "full_b": "We couldn't add this phone number because of an account problem. Ask support to check it (code: account conflict).",
+    "pause": "We couldn't add this phone number because of an account problem. Ask support to check it (code: account conflict).",
+    "resume": "We couldn't add this phone number because of an account problem. Ask support to check it (code: account conflict).",
+    "role_only": "We couldn't add this phone number because of an account problem. Ask support to check it (code: account conflict)."
+   }
+  },
+  "locked": {
+   "sign_in": {
+    "none": "Too many attempts. Try again in 15 min or ask your center admin.",
+    "full_a": "Too many attempts. Try again in 15 min or ask your center admin.",
+    "full_b": "Too many attempts. Try again in 7 min or ask your center admin.",
+    "pause": "Too many attempts. Try again in 15 min or ask your center admin.",
+    "resume": "Too many attempts. Try again in 15 min or ask your center admin.",
+    "role_only": "Too many attempts. Try again in 15 min or ask your center admin."
+   },
+   "set_pin": {
+    "none": "Too many attempts. Try again in 15 min or ask your center admin.",
+    "full_a": "Too many attempts. Try again in 15 min or ask your center admin.",
+    "full_b": "Too many attempts. Try again in 7 min or ask your center admin.",
+    "pause": "Too many attempts. Try again in 15 min or ask your center admin.",
+    "resume": "Too many attempts. Try again in 15 min or ask your center admin.",
+    "role_only": "Too many attempts. Try again in 15 min or ask your center admin."
+   },
+   "center": {
+    "none": "Too many attempts. Try again in 15 min or ask your center admin.",
+    "full_a": "Too many attempts. Try again in 15 min or ask your center admin.",
+    "full_b": "Too many attempts. Try again in 7 min or ask your center admin.",
+    "pause": "Too many attempts. Try again in 15 min or ask your center admin.",
+    "resume": "Too many attempts. Try again in 15 min or ask your center admin.",
+    "role_only": "Too many attempts. Try again in 15 min or ask your center admin."
+   },
+   "person": {
+    "none": "Too many attempts. Try again in 15 min or ask your center admin.",
+    "full_a": "Too many attempts. Try again in 15 min or ask your center admin.",
+    "full_b": "Too many attempts. Try again in 7 min or ask your center admin.",
+    "pause": "Too many attempts. Try again in 15 min or ask your center admin.",
+    "resume": "Too many attempts. Try again in 15 min or ask your center admin.",
+    "role_only": "Too many attempts. Try again in 15 min or ask your center admin."
+   },
+   "console": {
+    "none": "Too many attempts. Try again in 15 min or ask your center admin.",
+    "full_a": "Too many attempts. Try again in 15 min or ask your center admin.",
+    "full_b": "Too many attempts. Try again in 7 min or ask your center admin.",
+    "pause": "Too many attempts. Try again in 15 min or ask your center admin.",
+    "resume": "Too many attempts. Try again in 15 min or ask your center admin.",
+    "role_only": "Too many attempts. Try again in 15 min or ask your center admin."
+   },
+   "member": {
+    "none": "Too many attempts. Try again in 15 min or ask your center admin.",
+    "full_a": "Too many attempts. Try again in 15 min or ask your center admin.",
+    "full_b": "Too many attempts. Try again in 7 min or ask your center admin.",
+    "pause": "Too many attempts. Try again in 15 min or ask your center admin.",
+    "resume": "Too many attempts. Try again in 15 min or ask your center admin.",
+    "role_only": "Too many attempts. Try again in 15 min or ask your center admin."
+   },
+   "ledger": {
+    "none": "Too many attempts. Try again in 15 min or ask your center admin.",
+    "full_a": "Too many attempts. Try again in 15 min or ask your center admin.",
+    "full_b": "Too many attempts. Try again in 7 min or ask your center admin.",
+    "pause": "Too many attempts. Try again in 15 min or ask your center admin.",
+    "resume": "Too many attempts. Try again in 15 min or ask your center admin.",
+    "role_only": "Too many attempts. Try again in 15 min or ask your center admin."
+   }
+  },
+  "rate_limited": {
+   "sign_in": {
+    "none": "Too many attempts. Please wait a minute and try again.",
+    "full_a": "Too many attempts. Please wait a minute and try again.",
+    "full_b": "Too many attempts. Please wait a minute and try again.",
+    "pause": "Too many attempts. Please wait a minute and try again.",
+    "resume": "Too many attempts. Please wait a minute and try again.",
+    "role_only": "Too many attempts. Please wait a minute and try again."
+   },
+   "set_pin": {
+    "none": "Too many attempts. Please wait a minute and try again.",
+    "full_a": "Too many attempts. Please wait a minute and try again.",
+    "full_b": "Too many attempts. Please wait a minute and try again.",
+    "pause": "Too many attempts. Please wait a minute and try again.",
+    "resume": "Too many attempts. Please wait a minute and try again.",
+    "role_only": "Too many attempts. Please wait a minute and try again."
+   },
+   "center": {
+    "none": "Too many changes in a short time. Wait a minute and try again.",
+    "full_a": "Too many changes in a short time. Wait a minute and try again.",
+    "full_b": "Too many changes in a short time. Wait a minute and try again.",
+    "pause": "Too many changes in a short time. Wait a minute and try again.",
+    "resume": "Too many changes in a short time. Wait a minute and try again.",
+    "role_only": "Too many changes in a short time. Wait a minute and try again."
+   },
+   "person": {
+    "none": "Too many changes in a short time. Wait a minute and try again.",
+    "full_a": "Too many changes in a short time. Wait a minute and try again.",
+    "full_b": "Too many changes in a short time. Wait a minute and try again.",
+    "pause": "Too many changes in a short time. Wait a minute and try again.",
+    "resume": "Too many changes in a short time. Wait a minute and try again.",
+    "role_only": "Too many changes in a short time. Wait a minute and try again."
+   },
+   "console": {
+    "none": "Too many changes in a short time. Wait a minute and try again.",
+    "full_a": "Too many changes in a short time. Wait a minute and try again.",
+    "full_b": "Too many changes in a short time. Wait a minute and try again.",
+    "pause": "Too many changes in a short time. Wait a minute and try again.",
+    "resume": "Too many changes in a short time. Wait a minute and try again.",
+    "role_only": "Too many changes in a short time. Wait a minute and try again."
+   },
+   "member": {
+    "none": "Too many changes in a short time. Wait a minute and try again.",
+    "full_a": "Too many changes in a short time. Wait a minute and try again.",
+    "full_b": "Too many changes in a short time. Wait a minute and try again.",
+    "pause": "Too many changes in a short time. Wait a minute and try again.",
+    "resume": "Too many changes in a short time. Wait a minute and try again.",
+    "role_only": "Too many changes in a short time. Wait a minute and try again."
+   },
+   "ledger": {
+    "none": "Too many changes in a short time. Wait a minute and try again.",
+    "full_a": "Too many changes in a short time. Wait a minute and try again.",
+    "full_b": "Too many changes in a short time. Wait a minute and try again.",
+    "pause": "Too many changes in a short time. Wait a minute and try again.",
+    "resume": "Too many changes in a short time. Wait a minute and try again.",
+    "role_only": "Too many changes in a short time. Wait a minute and try again."
+   }
+  },
+  "error": {
+   "sign_in": {
+    "none": "Something went wrong. Try again.",
+    "full_a": "Something went wrong. Try again.",
+    "full_b": "Something went wrong. Try again.",
+    "pause": "Something went wrong. Try again.",
+    "resume": "Something went wrong. Try again.",
+    "role_only": "Something went wrong. Try again."
+   },
+   "set_pin": {
+    "none": "Something went wrong. Try again.",
+    "full_a": "Something went wrong. Try again.",
+    "full_b": "Something went wrong. Try again.",
+    "pause": "Something went wrong. Try again.",
+    "resume": "Something went wrong. Try again.",
+    "role_only": "Something went wrong. Try again."
+   },
+   "center": {
+    "none": "Something went wrong. Try again.",
+    "full_a": "Something went wrong. Try again.",
+    "full_b": "Something went wrong. Try again.",
+    "pause": "Something went wrong. Try again.",
+    "resume": "Something went wrong. Try again.",
+    "role_only": "Something went wrong. Try again."
+   },
+   "person": {
+    "none": "Something went wrong. Try again.",
+    "full_a": "Something went wrong. Try again.",
+    "full_b": "Something went wrong. Try again.",
+    "pause": "Something went wrong. Try again.",
+    "resume": "Something went wrong. Try again.",
+    "role_only": "Something went wrong. Try again."
+   },
+   "console": {
+    "none": "Something went wrong. Try again.",
+    "full_a": "Something went wrong. Try again.",
+    "full_b": "Something went wrong. Try again.",
+    "pause": "Something went wrong. Try again.",
+    "resume": "Something went wrong. Try again.",
+    "role_only": "Something went wrong. Try again."
+   },
+   "member": {
+    "none": "Something went wrong. Try again.",
+    "full_a": "Something went wrong. Try again.",
+    "full_b": "Something went wrong. Try again.",
+    "pause": "Something went wrong. Try again.",
+    "resume": "Something went wrong. Try again.",
+    "role_only": "Something went wrong. Try again."
+   },
+   "ledger": {
+    "none": "Something went wrong. Try again.",
+    "full_a": "Something went wrong. Try again.",
+    "full_b": "Something went wrong. Try again.",
+    "pause": "Something went wrong. Try again.",
+    "resume": "Something went wrong. Try again.",
+    "role_only": "Something went wrong. Try again."
+   }
+  },
+  "consent_required": {
+   "sign_in": {
+    "none": "Confirm that you gave the privacy notice.",
+    "full_a": "Confirm that you gave the privacy notice.",
+    "full_b": "Confirm that you gave the privacy notice.",
+    "pause": "Confirm that you gave the privacy notice.",
+    "resume": "Confirm that you gave the privacy notice.",
+    "role_only": "Confirm that you gave the privacy notice."
+   },
+   "set_pin": {
+    "none": "Confirm that you gave the privacy notice.",
+    "full_a": "Confirm that you gave the privacy notice.",
+    "full_b": "Confirm that you gave the privacy notice.",
+    "pause": "Confirm that you gave the privacy notice.",
+    "resume": "Confirm that you gave the privacy notice.",
+    "role_only": "Confirm that you gave the privacy notice."
+   },
+   "center": {
+    "none": "Confirm that you gave the privacy notice.",
+    "full_a": "Confirm that you gave the privacy notice.",
+    "full_b": "Confirm that you gave the privacy notice.",
+    "pause": "Confirm that you gave the privacy notice.",
+    "resume": "Confirm that you gave the privacy notice.",
+    "role_only": "Confirm that you gave the privacy notice."
+   },
+   "person": {
+    "none": "Confirm that you gave the privacy notice.",
+    "full_a": "Confirm that you gave the privacy notice.",
+    "full_b": "Confirm that you gave the privacy notice.",
+    "pause": "Confirm that you gave the privacy notice.",
+    "resume": "Confirm that you gave the privacy notice.",
+    "role_only": "Confirm that you gave the privacy notice."
+   },
+   "console": {
+    "none": "Confirm that you gave the privacy notice.",
+    "full_a": "Confirm that you gave the privacy notice.",
+    "full_b": "Confirm that you gave the privacy notice.",
+    "pause": "Confirm that you gave the privacy notice.",
+    "resume": "Confirm that you gave the privacy notice.",
+    "role_only": "Confirm that you gave the privacy notice."
+   },
+   "member": {
+    "none": "Confirm that you gave the privacy notice.",
+    "full_a": "Confirm that you gave the privacy notice.",
+    "full_b": "Confirm that you gave the privacy notice.",
+    "pause": "Confirm that you gave the privacy notice.",
+    "resume": "Confirm that you gave the privacy notice.",
+    "role_only": "Confirm that you gave the privacy notice."
+   },
+   "ledger": {
+    "none": "Confirm that you gave the privacy notice.",
+    "full_a": "Confirm that you gave the privacy notice.",
+    "full_b": "Confirm that you gave the privacy notice.",
+    "pause": "Confirm that you gave the privacy notice.",
+    "resume": "Confirm that you gave the privacy notice.",
+    "role_only": "Confirm that you gave the privacy notice."
+   }
+  },
+  "already_member": {
+   "sign_in": {
+    "none": {
+     "throws": "errorCopy(already_member) needs ctx.center"
+    },
+    "full_a": "This phone already belongs to a member at E2E Center.",
+    "full_b": "This phone already belongs to a member at E2E Center B.",
+    "pause": "This phone already belongs to a member at E2E Center.",
+    "resume": "This phone already belongs to a member at E2E Center B.",
+    "role_only": {
+     "throws": "errorCopy(already_member) needs ctx.center"
+    }
+   },
+   "set_pin": {
+    "none": {
+     "throws": "errorCopy(already_member) needs ctx.center"
+    },
+    "full_a": "This phone already belongs to a member at E2E Center.",
+    "full_b": "This phone already belongs to a member at E2E Center B.",
+    "pause": "This phone already belongs to a member at E2E Center.",
+    "resume": "This phone already belongs to a member at E2E Center B.",
+    "role_only": {
+     "throws": "errorCopy(already_member) needs ctx.center"
+    }
+   },
+   "center": {
+    "none": {
+     "throws": "errorCopy(already_member) needs ctx.center"
+    },
+    "full_a": "This phone already belongs to a member at E2E Center.",
+    "full_b": "This phone already belongs to a member at E2E Center B.",
+    "pause": "This phone already belongs to a member at E2E Center.",
+    "resume": "This phone already belongs to a member at E2E Center B.",
+    "role_only": {
+     "throws": "errorCopy(already_member) needs ctx.center"
+    }
+   },
+   "person": {
+    "none": {
+     "throws": "errorCopy(already_member) needs ctx.center"
+    },
+    "full_a": "This phone already belongs to a member at E2E Center.",
+    "full_b": "This phone already belongs to a member at E2E Center B.",
+    "pause": "This phone already belongs to a member at E2E Center.",
+    "resume": "This phone already belongs to a member at E2E Center B.",
+    "role_only": {
+     "throws": "errorCopy(already_member) needs ctx.center"
+    }
+   },
+   "console": {
+    "none": {
+     "throws": "errorCopy(already_member) needs ctx.center"
+    },
+    "full_a": "This phone already belongs to a member at E2E Center.",
+    "full_b": "This phone already belongs to a member at E2E Center B.",
+    "pause": "This phone already belongs to a member at E2E Center.",
+    "resume": "This phone already belongs to a member at E2E Center B.",
+    "role_only": {
+     "throws": "errorCopy(already_member) needs ctx.center"
+    }
+   },
+   "member": {
+    "none": {
+     "throws": "errorCopy(already_member) needs ctx.center"
+    },
+    "full_a": "This phone already belongs to a member at E2E Center.",
+    "full_b": "This phone already belongs to a member at E2E Center B.",
+    "pause": "This phone already belongs to a member at E2E Center.",
+    "resume": "This phone already belongs to a member at E2E Center B.",
+    "role_only": {
+     "throws": "errorCopy(already_member) needs ctx.center"
+    }
+   },
+   "ledger": {
+    "none": {
+     "throws": "errorCopy(already_member) needs ctx.center"
+    },
+    "full_a": "This phone already belongs to a member at E2E Center.",
+    "full_b": "This phone already belongs to a member at E2E Center B.",
+    "pause": "This phone already belongs to a member at E2E Center.",
+    "resume": "This phone already belongs to a member at E2E Center B.",
+    "role_only": {
+     "throws": "errorCopy(already_member) needs ctx.center"
+    }
+   }
+  },
+  "invalid_quantity": {
+   "sign_in": {
+    "none": {
+     "throws": "errorCopy(invalid_quantity) needs ctx.quantityKind"
+    },
+    "full_a": "Enter a whole number from 1 to 100.",
+    "full_b": "Enter a whole number from 1 to 200.",
+    "pause": {
+     "throws": "errorCopy(invalid_quantity) needs ctx.quantityKind"
+    },
+    "resume": {
+     "throws": "errorCopy(invalid_quantity) needs ctx.quantityKind"
+    },
+    "role_only": {
+     "throws": "errorCopy(invalid_quantity) needs ctx.quantityKind"
+    }
+   },
+   "set_pin": {
+    "none": {
+     "throws": "errorCopy(invalid_quantity) needs ctx.quantityKind"
+    },
+    "full_a": "Enter a whole number from 1 to 100.",
+    "full_b": "Enter a whole number from 1 to 200.",
+    "pause": {
+     "throws": "errorCopy(invalid_quantity) needs ctx.quantityKind"
+    },
+    "resume": {
+     "throws": "errorCopy(invalid_quantity) needs ctx.quantityKind"
+    },
+    "role_only": {
+     "throws": "errorCopy(invalid_quantity) needs ctx.quantityKind"
+    }
+   },
+   "center": {
+    "none": {
+     "throws": "errorCopy(invalid_quantity) needs ctx.quantityKind"
+    },
+    "full_a": "Enter a whole number from 1 to 100.",
+    "full_b": "Enter a whole number from 1 to 200.",
+    "pause": {
+     "throws": "errorCopy(invalid_quantity) needs ctx.quantityKind"
+    },
+    "resume": {
+     "throws": "errorCopy(invalid_quantity) needs ctx.quantityKind"
+    },
+    "role_only": {
+     "throws": "errorCopy(invalid_quantity) needs ctx.quantityKind"
+    }
+   },
+   "person": {
+    "none": {
+     "throws": "errorCopy(invalid_quantity) needs ctx.quantityKind"
+    },
+    "full_a": "Enter a whole number from 1 to 100.",
+    "full_b": "Enter a whole number from 1 to 200.",
+    "pause": {
+     "throws": "errorCopy(invalid_quantity) needs ctx.quantityKind"
+    },
+    "resume": {
+     "throws": "errorCopy(invalid_quantity) needs ctx.quantityKind"
+    },
+    "role_only": {
+     "throws": "errorCopy(invalid_quantity) needs ctx.quantityKind"
+    }
+   },
+   "console": {
+    "none": {
+     "throws": "errorCopy(invalid_quantity) needs ctx.quantityKind"
+    },
+    "full_a": "Enter a whole number from 1 to 100.",
+    "full_b": "Enter a whole number from 1 to 200.",
+    "pause": {
+     "throws": "errorCopy(invalid_quantity) needs ctx.quantityKind"
+    },
+    "resume": {
+     "throws": "errorCopy(invalid_quantity) needs ctx.quantityKind"
+    },
+    "role_only": {
+     "throws": "errorCopy(invalid_quantity) needs ctx.quantityKind"
+    }
+   },
+   "member": {
+    "none": {
+     "throws": "errorCopy(invalid_quantity) needs ctx.quantityKind"
+    },
+    "full_a": "Enter a whole number from 1 to 100.",
+    "full_b": "Enter a whole number from 1 to 200.",
+    "pause": {
+     "throws": "errorCopy(invalid_quantity) needs ctx.quantityKind"
+    },
+    "resume": {
+     "throws": "errorCopy(invalid_quantity) needs ctx.quantityKind"
+    },
+    "role_only": {
+     "throws": "errorCopy(invalid_quantity) needs ctx.quantityKind"
+    }
+   },
+   "ledger": {
+    "none": {
+     "throws": "errorCopy(invalid_quantity) needs ctx.quantityKind"
+    },
+    "full_a": "Enter a whole number from 1 to 100.",
+    "full_b": "Enter a whole number from 1 to 200.",
+    "pause": {
+     "throws": "errorCopy(invalid_quantity) needs ctx.quantityKind"
+    },
+    "resume": {
+     "throws": "errorCopy(invalid_quantity) needs ctx.quantityKind"
+    },
+    "role_only": {
+     "throws": "errorCopy(invalid_quantity) needs ctx.quantityKind"
+    }
+   }
+  },
+  "invalid_order_id": {
+   "sign_in": {
+    "none": "Enter the order ID from the receipt (up to 64 characters).",
+    "full_a": "Enter the order ID from the receipt (up to 64 characters).",
+    "full_b": "Enter the order ID from the receipt (up to 64 characters).",
+    "pause": "Enter the order ID from the receipt (up to 64 characters).",
+    "resume": "Enter the order ID from the receipt (up to 64 characters).",
+    "role_only": "Enter the order ID from the receipt (up to 64 characters)."
+   },
+   "set_pin": {
+    "none": "Enter the order ID from the receipt (up to 64 characters).",
+    "full_a": "Enter the order ID from the receipt (up to 64 characters).",
+    "full_b": "Enter the order ID from the receipt (up to 64 characters).",
+    "pause": "Enter the order ID from the receipt (up to 64 characters).",
+    "resume": "Enter the order ID from the receipt (up to 64 characters).",
+    "role_only": "Enter the order ID from the receipt (up to 64 characters)."
+   },
+   "center": {
+    "none": "Enter the order ID from the receipt (up to 64 characters).",
+    "full_a": "Enter the order ID from the receipt (up to 64 characters).",
+    "full_b": "Enter the order ID from the receipt (up to 64 characters).",
+    "pause": "Enter the order ID from the receipt (up to 64 characters).",
+    "resume": "Enter the order ID from the receipt (up to 64 characters).",
+    "role_only": "Enter the order ID from the receipt (up to 64 characters)."
+   },
+   "person": {
+    "none": "Enter the order ID from the receipt (up to 64 characters).",
+    "full_a": "Enter the order ID from the receipt (up to 64 characters).",
+    "full_b": "Enter the order ID from the receipt (up to 64 characters).",
+    "pause": "Enter the order ID from the receipt (up to 64 characters).",
+    "resume": "Enter the order ID from the receipt (up to 64 characters).",
+    "role_only": "Enter the order ID from the receipt (up to 64 characters)."
+   },
+   "console": {
+    "none": "Enter the order ID from the receipt (up to 64 characters).",
+    "full_a": "Enter the order ID from the receipt (up to 64 characters).",
+    "full_b": "Enter the order ID from the receipt (up to 64 characters).",
+    "pause": "Enter the order ID from the receipt (up to 64 characters).",
+    "resume": "Enter the order ID from the receipt (up to 64 characters).",
+    "role_only": "Enter the order ID from the receipt (up to 64 characters)."
+   },
+   "member": {
+    "none": "Enter the order ID from the receipt (up to 64 characters).",
+    "full_a": "Enter the order ID from the receipt (up to 64 characters).",
+    "full_b": "Enter the order ID from the receipt (up to 64 characters).",
+    "pause": "Enter the order ID from the receipt (up to 64 characters).",
+    "resume": "Enter the order ID from the receipt (up to 64 characters).",
+    "role_only": "Enter the order ID from the receipt (up to 64 characters)."
+   },
+   "ledger": {
+    "none": "Enter the order ID from the receipt (up to 64 characters).",
+    "full_a": "Enter the order ID from the receipt (up to 64 characters).",
+    "full_b": "Enter the order ID from the receipt (up to 64 characters).",
+    "pause": "Enter the order ID from the receipt (up to 64 characters).",
+    "resume": "Enter the order ID from the receipt (up to 64 characters).",
+    "role_only": "Enter the order ID from the receipt (up to 64 characters)."
+   }
+  },
+  "order_id_taken": {
+   "sign_in": {
+    "none": {
+     "throws": "errorCopy(order_id_taken) needs ctx.orderId"
+    },
+    "full_a": "Order ID E2E-ORDER-0001 is already recorded at E2E Center. Check the receipt. If the earlier entry was wrong, void it first.",
+    "full_b": "Order ID E2E-ORDER-0002 is already recorded at E2E Center B. Check the receipt. If the earlier entry was wrong, void it first.",
+    "pause": {
+     "throws": "errorCopy(order_id_taken) needs ctx.orderId"
+    },
+    "resume": {
+     "throws": "errorCopy(order_id_taken) needs ctx.orderId"
+    },
+    "role_only": {
+     "throws": "errorCopy(order_id_taken) needs ctx.orderId"
+    }
+   },
+   "set_pin": {
+    "none": {
+     "throws": "errorCopy(order_id_taken) needs ctx.orderId"
+    },
+    "full_a": "Order ID E2E-ORDER-0001 is already recorded at E2E Center. Check the receipt. If the earlier entry was wrong, void it first.",
+    "full_b": "Order ID E2E-ORDER-0002 is already recorded at E2E Center B. Check the receipt. If the earlier entry was wrong, void it first.",
+    "pause": {
+     "throws": "errorCopy(order_id_taken) needs ctx.orderId"
+    },
+    "resume": {
+     "throws": "errorCopy(order_id_taken) needs ctx.orderId"
+    },
+    "role_only": {
+     "throws": "errorCopy(order_id_taken) needs ctx.orderId"
+    }
+   },
+   "center": {
+    "none": {
+     "throws": "errorCopy(order_id_taken) needs ctx.orderId"
+    },
+    "full_a": "Order ID E2E-ORDER-0001 is already recorded at E2E Center. Check the receipt. If the earlier entry was wrong, void it first.",
+    "full_b": "Order ID E2E-ORDER-0002 is already recorded at E2E Center B. Check the receipt. If the earlier entry was wrong, void it first.",
+    "pause": {
+     "throws": "errorCopy(order_id_taken) needs ctx.orderId"
+    },
+    "resume": {
+     "throws": "errorCopy(order_id_taken) needs ctx.orderId"
+    },
+    "role_only": {
+     "throws": "errorCopy(order_id_taken) needs ctx.orderId"
+    }
+   },
+   "person": {
+    "none": {
+     "throws": "errorCopy(order_id_taken) needs ctx.orderId"
+    },
+    "full_a": "Order ID E2E-ORDER-0001 is already recorded at E2E Center. Check the receipt. If the earlier entry was wrong, void it first.",
+    "full_b": "Order ID E2E-ORDER-0002 is already recorded at E2E Center B. Check the receipt. If the earlier entry was wrong, void it first.",
+    "pause": {
+     "throws": "errorCopy(order_id_taken) needs ctx.orderId"
+    },
+    "resume": {
+     "throws": "errorCopy(order_id_taken) needs ctx.orderId"
+    },
+    "role_only": {
+     "throws": "errorCopy(order_id_taken) needs ctx.orderId"
+    }
+   },
+   "console": {
+    "none": {
+     "throws": "errorCopy(order_id_taken) needs ctx.orderId"
+    },
+    "full_a": "Order ID E2E-ORDER-0001 is already recorded at E2E Center. Check the receipt. If the earlier entry was wrong, void it first.",
+    "full_b": "Order ID E2E-ORDER-0002 is already recorded at E2E Center B. Check the receipt. If the earlier entry was wrong, void it first.",
+    "pause": {
+     "throws": "errorCopy(order_id_taken) needs ctx.orderId"
+    },
+    "resume": {
+     "throws": "errorCopy(order_id_taken) needs ctx.orderId"
+    },
+    "role_only": {
+     "throws": "errorCopy(order_id_taken) needs ctx.orderId"
+    }
+   },
+   "member": {
+    "none": {
+     "throws": "errorCopy(order_id_taken) needs ctx.orderId"
+    },
+    "full_a": "Order ID E2E-ORDER-0001 is already recorded at E2E Center. Check the receipt. If the earlier entry was wrong, void it first.",
+    "full_b": "Order ID E2E-ORDER-0002 is already recorded at E2E Center B. Check the receipt. If the earlier entry was wrong, void it first.",
+    "pause": {
+     "throws": "errorCopy(order_id_taken) needs ctx.orderId"
+    },
+    "resume": {
+     "throws": "errorCopy(order_id_taken) needs ctx.orderId"
+    },
+    "role_only": {
+     "throws": "errorCopy(order_id_taken) needs ctx.orderId"
+    }
+   },
+   "ledger": {
+    "none": {
+     "throws": "errorCopy(order_id_taken) needs ctx.orderId"
+    },
+    "full_a": "Order ID E2E-ORDER-0001 is already recorded at E2E Center. Check the receipt. If the earlier entry was wrong, void it first.",
+    "full_b": "Order ID E2E-ORDER-0002 is already recorded at E2E Center B. Check the receipt. If the earlier entry was wrong, void it first.",
+    "pause": {
+     "throws": "errorCopy(order_id_taken) needs ctx.orderId"
+    },
+    "resume": {
+     "throws": "errorCopy(order_id_taken) needs ctx.orderId"
+    },
+    "role_only": {
+     "throws": "errorCopy(order_id_taken) needs ctx.orderId"
+    }
+   }
+  },
+  "opening_balance_exists": {
+   "sign_in": {
+    "none": {
+     "throws": "errorCopy(opening_balance_exists) needs ctx.name"
+    },
+    "full_a": "E2E Tmp Member already has an opening balance at E2E Center. Void it first to enter a different amount.",
+    "full_b": "E2E Staff already has an opening balance at E2E Center B. Void it first to enter a different amount.",
+    "pause": "E2E Tmp Member already has an opening balance at E2E Center. Void it first to enter a different amount.",
+    "resume": "E2E Tmp Member already has an opening balance at E2E Center B. Void it first to enter a different amount.",
+    "role_only": {
+     "throws": "errorCopy(opening_balance_exists) needs ctx.name"
+    }
+   },
+   "set_pin": {
+    "none": {
+     "throws": "errorCopy(opening_balance_exists) needs ctx.name"
+    },
+    "full_a": "E2E Tmp Member already has an opening balance at E2E Center. Void it first to enter a different amount.",
+    "full_b": "E2E Staff already has an opening balance at E2E Center B. Void it first to enter a different amount.",
+    "pause": "E2E Tmp Member already has an opening balance at E2E Center. Void it first to enter a different amount.",
+    "resume": "E2E Tmp Member already has an opening balance at E2E Center B. Void it first to enter a different amount.",
+    "role_only": {
+     "throws": "errorCopy(opening_balance_exists) needs ctx.name"
+    }
+   },
+   "center": {
+    "none": {
+     "throws": "errorCopy(opening_balance_exists) needs ctx.name"
+    },
+    "full_a": "E2E Tmp Member already has an opening balance at E2E Center. Void it first to enter a different amount.",
+    "full_b": "E2E Staff already has an opening balance at E2E Center B. Void it first to enter a different amount.",
+    "pause": "E2E Tmp Member already has an opening balance at E2E Center. Void it first to enter a different amount.",
+    "resume": "E2E Tmp Member already has an opening balance at E2E Center B. Void it first to enter a different amount.",
+    "role_only": {
+     "throws": "errorCopy(opening_balance_exists) needs ctx.name"
+    }
+   },
+   "person": {
+    "none": {
+     "throws": "errorCopy(opening_balance_exists) needs ctx.name"
+    },
+    "full_a": "E2E Tmp Member already has an opening balance at E2E Center. Void it first to enter a different amount.",
+    "full_b": "E2E Staff already has an opening balance at E2E Center B. Void it first to enter a different amount.",
+    "pause": "E2E Tmp Member already has an opening balance at E2E Center. Void it first to enter a different amount.",
+    "resume": "E2E Tmp Member already has an opening balance at E2E Center B. Void it first to enter a different amount.",
+    "role_only": {
+     "throws": "errorCopy(opening_balance_exists) needs ctx.name"
+    }
+   },
+   "console": {
+    "none": {
+     "throws": "errorCopy(opening_balance_exists) needs ctx.name"
+    },
+    "full_a": "E2E Tmp Member already has an opening balance at E2E Center. Void it first to enter a different amount.",
+    "full_b": "E2E Staff already has an opening balance at E2E Center B. Void it first to enter a different amount.",
+    "pause": "E2E Tmp Member already has an opening balance at E2E Center. Void it first to enter a different amount.",
+    "resume": "E2E Tmp Member already has an opening balance at E2E Center B. Void it first to enter a different amount.",
+    "role_only": {
+     "throws": "errorCopy(opening_balance_exists) needs ctx.name"
+    }
+   },
+   "member": {
+    "none": {
+     "throws": "errorCopy(opening_balance_exists) needs ctx.name"
+    },
+    "full_a": "E2E Tmp Member already has an opening balance at E2E Center. Void it first to enter a different amount.",
+    "full_b": "E2E Staff already has an opening balance at E2E Center B. Void it first to enter a different amount.",
+    "pause": "E2E Tmp Member already has an opening balance at E2E Center. Void it first to enter a different amount.",
+    "resume": "E2E Tmp Member already has an opening balance at E2E Center B. Void it first to enter a different amount.",
+    "role_only": {
+     "throws": "errorCopy(opening_balance_exists) needs ctx.name"
+    }
+   },
+   "ledger": {
+    "none": {
+     "throws": "errorCopy(opening_balance_exists) needs ctx.name"
+    },
+    "full_a": "E2E Tmp Member already has an opening balance at E2E Center. Void it first to enter a different amount.",
+    "full_b": "E2E Staff already has an opening balance at E2E Center B. Void it first to enter a different amount.",
+    "pause": "E2E Tmp Member already has an opening balance at E2E Center. Void it first to enter a different amount.",
+    "resume": "E2E Tmp Member already has an opening balance at E2E Center B. Void it first to enter a different amount.",
+    "role_only": {
+     "throws": "errorCopy(opening_balance_exists) needs ctx.name"
+    }
+   }
+  },
+  "would_go_negative": {
+   "sign_in": {
+    "none": {
+     "throws": "errorCopy(would_go_negative) needs ctx.name"
+    },
+    "full_a": "You can't void this entry: it would take E2E Tmp Member's balance at E2E Center below 0.",
+    "full_b": "You can't void this entry: it would take E2E Staff's balance at E2E Center B below 0.",
+    "pause": "You can't void this entry: it would take E2E Tmp Member's balance at E2E Center below 0.",
+    "resume": "You can't void this entry: it would take E2E Tmp Member's balance at E2E Center B below 0.",
+    "role_only": {
+     "throws": "errorCopy(would_go_negative) needs ctx.name"
+    }
+   },
+   "set_pin": {
+    "none": {
+     "throws": "errorCopy(would_go_negative) needs ctx.name"
+    },
+    "full_a": "You can't void this entry: it would take E2E Tmp Member's balance at E2E Center below 0.",
+    "full_b": "You can't void this entry: it would take E2E Staff's balance at E2E Center B below 0.",
+    "pause": "You can't void this entry: it would take E2E Tmp Member's balance at E2E Center below 0.",
+    "resume": "You can't void this entry: it would take E2E Tmp Member's balance at E2E Center B below 0.",
+    "role_only": {
+     "throws": "errorCopy(would_go_negative) needs ctx.name"
+    }
+   },
+   "center": {
+    "none": {
+     "throws": "errorCopy(would_go_negative) needs ctx.name"
+    },
+    "full_a": "You can't void this entry: it would take E2E Tmp Member's balance at E2E Center below 0.",
+    "full_b": "You can't void this entry: it would take E2E Staff's balance at E2E Center B below 0.",
+    "pause": "You can't void this entry: it would take E2E Tmp Member's balance at E2E Center below 0.",
+    "resume": "You can't void this entry: it would take E2E Tmp Member's balance at E2E Center B below 0.",
+    "role_only": {
+     "throws": "errorCopy(would_go_negative) needs ctx.name"
+    }
+   },
+   "person": {
+    "none": {
+     "throws": "errorCopy(would_go_negative) needs ctx.name"
+    },
+    "full_a": "You can't void this entry: it would take E2E Tmp Member's balance at E2E Center below 0.",
+    "full_b": "You can't void this entry: it would take E2E Staff's balance at E2E Center B below 0.",
+    "pause": "You can't void this entry: it would take E2E Tmp Member's balance at E2E Center below 0.",
+    "resume": "You can't void this entry: it would take E2E Tmp Member's balance at E2E Center B below 0.",
+    "role_only": {
+     "throws": "errorCopy(would_go_negative) needs ctx.name"
+    }
+   },
+   "console": {
+    "none": {
+     "throws": "errorCopy(would_go_negative) needs ctx.name"
+    },
+    "full_a": "You can't void this entry: it would take E2E Tmp Member's balance at E2E Center below 0.",
+    "full_b": "You can't void this entry: it would take E2E Staff's balance at E2E Center B below 0.",
+    "pause": "You can't void this entry: it would take E2E Tmp Member's balance at E2E Center below 0.",
+    "resume": "You can't void this entry: it would take E2E Tmp Member's balance at E2E Center B below 0.",
+    "role_only": {
+     "throws": "errorCopy(would_go_negative) needs ctx.name"
+    }
+   },
+   "member": {
+    "none": {
+     "throws": "errorCopy(would_go_negative) needs ctx.name"
+    },
+    "full_a": "You can't void this entry: it would take E2E Tmp Member's balance at E2E Center below 0.",
+    "full_b": "You can't void this entry: it would take E2E Staff's balance at E2E Center B below 0.",
+    "pause": "You can't void this entry: it would take E2E Tmp Member's balance at E2E Center below 0.",
+    "resume": "You can't void this entry: it would take E2E Tmp Member's balance at E2E Center B below 0.",
+    "role_only": {
+     "throws": "errorCopy(would_go_negative) needs ctx.name"
+    }
+   },
+   "ledger": {
+    "none": {
+     "throws": "errorCopy(would_go_negative) needs ctx.name"
+    },
+    "full_a": "You can't void this entry: it would take E2E Tmp Member's balance at E2E Center below 0.",
+    "full_b": "You can't void this entry: it would take E2E Staff's balance at E2E Center B below 0.",
+    "pause": "You can't void this entry: it would take E2E Tmp Member's balance at E2E Center below 0.",
+    "resume": "You can't void this entry: it would take E2E Tmp Member's balance at E2E Center B below 0.",
+    "role_only": {
+     "throws": "errorCopy(would_go_negative) needs ctx.name"
+    }
+   }
+  },
+  "already_voided": {
+   "sign_in": {
+    "none": "This entry was already voided.",
+    "full_a": "This entry was already voided.",
+    "full_b": "This entry was already voided.",
+    "pause": "This entry was already voided.",
+    "resume": "This entry was already voided.",
+    "role_only": "This entry was already voided."
+   },
+   "set_pin": {
+    "none": "This entry was already voided.",
+    "full_a": "This entry was already voided.",
+    "full_b": "This entry was already voided.",
+    "pause": "This entry was already voided.",
+    "resume": "This entry was already voided.",
+    "role_only": "This entry was already voided."
+   },
+   "center": {
+    "none": "This entry was already voided.",
+    "full_a": "This entry was already voided.",
+    "full_b": "This entry was already voided.",
+    "pause": "This entry was already voided.",
+    "resume": "This entry was already voided.",
+    "role_only": "This entry was already voided."
+   },
+   "person": {
+    "none": "This entry was already voided.",
+    "full_a": "This entry was already voided.",
+    "full_b": "This entry was already voided.",
+    "pause": "This entry was already voided.",
+    "resume": "This entry was already voided.",
+    "role_only": "This entry was already voided."
+   },
+   "console": {
+    "none": "This entry was already voided.",
+    "full_a": "This entry was already voided.",
+    "full_b": "This entry was already voided.",
+    "pause": "This entry was already voided.",
+    "resume": "This entry was already voided.",
+    "role_only": "This entry was already voided."
+   },
+   "member": {
+    "none": "This entry was already voided.",
+    "full_a": "This entry was already voided.",
+    "full_b": "This entry was already voided.",
+    "pause": "This entry was already voided.",
+    "resume": "This entry was already voided.",
+    "role_only": "This entry was already voided."
+   },
+   "ledger": {
+    "none": "This entry was already voided.",
+    "full_a": "This entry was already voided.",
+    "full_b": "This entry was already voided.",
+    "pause": "This entry was already voided.",
+    "resume": "This entry was already voided.",
+    "role_only": "This entry was already voided."
+   }
+  },
+  "not_voidable": {
+   "sign_in": {
+    "none": "This entry can't be voided.",
+    "full_a": "This entry can't be voided.",
+    "full_b": "This entry can't be voided.",
+    "pause": "This entry can't be voided.",
+    "resume": "This entry can't be voided.",
+    "role_only": "This entry can't be voided."
+   },
+   "set_pin": {
+    "none": "This entry can't be voided.",
+    "full_a": "This entry can't be voided.",
+    "full_b": "This entry can't be voided.",
+    "pause": "This entry can't be voided.",
+    "resume": "This entry can't be voided.",
+    "role_only": "This entry can't be voided."
+   },
+   "center": {
+    "none": "This entry can't be voided.",
+    "full_a": "This entry can't be voided.",
+    "full_b": "This entry can't be voided.",
+    "pause": "This entry can't be voided.",
+    "resume": "This entry can't be voided.",
+    "role_only": "This entry can't be voided."
+   },
+   "person": {
+    "none": "This entry can't be voided.",
+    "full_a": "This entry can't be voided.",
+    "full_b": "This entry can't be voided.",
+    "pause": "This entry can't be voided.",
+    "resume": "This entry can't be voided.",
+    "role_only": "This entry can't be voided."
+   },
+   "console": {
+    "none": "This entry can't be voided.",
+    "full_a": "This entry can't be voided.",
+    "full_b": "This entry can't be voided.",
+    "pause": "This entry can't be voided.",
+    "resume": "This entry can't be voided.",
+    "role_only": "This entry can't be voided."
+   },
+   "member": {
+    "none": "This entry can't be voided.",
+    "full_a": "This entry can't be voided.",
+    "full_b": "This entry can't be voided.",
+    "pause": "This entry can't be voided.",
+    "resume": "This entry can't be voided.",
+    "role_only": "This entry can't be voided."
+   },
+   "ledger": {
+    "none": "This entry can't be voided.",
+    "full_a": "This entry can't be voided.",
+    "full_b": "This entry can't be voided.",
+    "pause": "This entry can't be voided.",
+    "resume": "This entry can't be voided.",
+    "role_only": "This entry can't be voided."
+   }
+  }
+ }
+}

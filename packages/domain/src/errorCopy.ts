@@ -42,11 +42,23 @@ export const ERROR_CODES = [
   'would_go_negative',
   'already_voided',
   'not_voidable',
+  // 04 (UX §11; member check-in)
+  'center_not_found',
+  'not_member',
+  'membership_paused',
+  'no_credits',
+  'active_visit_exists',
+  'shake_required',
+  'invalid_order',
+  'menu_item_unavailable',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
-/** member = add, rename, pause, resume, reset from member detail; ledger = grant, opening balance, void (03 P-1). */
-export type ErrorCopySurface = 'sign_in' | 'set_pin' | 'center' | 'person' | 'console' | 'member' | 'ledger';
+/**
+ * member = add, rename, pause, resume, reset from member detail; ledger = grant, opening balance, void (03 P-1);
+ * checkin = the member's Android check-in flow (04).
+ */
+export type ErrorCopySurface = 'sign_in' | 'set_pin' | 'center' | 'person' | 'console' | 'member' | 'ledger' | 'checkin';
 
 export type ErrorCopyContext = {
   surface: ErrorCopySurface;
@@ -66,10 +78,15 @@ export type ErrorCopyContext = {
   quantityKind?: QuantityKind;
   /** order_id_taken: required (the trimmed order ID from the response). */
   orderId?: string;
+  /** active_visit_exists: required (formatToken(tokenNo), e.g. "012"). */
+  token?: string;
 };
 
 const GENERIC = 'Something went wrong. Try again.';
 const ACCESS_CHANGED = 'Your access changed. Please sign in again.';
+/** 04 UX §6: no answer / server error at Place order. */
+const CHECKIN_NETWORK =
+  "We couldn't confirm your order. Your credit is only used if the order went through. Try again to check.";
 
 function need(value: string | undefined, field: string, code: ErrorCode): string {
   if (value === undefined) throw new Error(`errorCopy(${code}) needs ctx.${field}`);
@@ -83,10 +100,14 @@ function roleWord(role: StaffRole | undefined): string | undefined {
   return undefined;
 }
 
-/** The only source of UX §10 (02) and §11 (03) copy (spec.md). Pure; web and mobile both import it. */
+/**
+ * The only source of UX §10 (02), §11 (03) and §11 (04) copy (spec.md). Pure; web and mobile both import it.
+ * 04 blocked codes return the §7 h1 (the line that names the center); §5/§6 lines come without the "!" glyph.
+ */
 export function errorCopy(code: ErrorCode, ctx: ErrorCopyContext): string {
   const pinSurface = ctx.surface === 'sign_in' || ctx.surface === 'set_pin';
   const memberSurface = ctx.surface === 'member' || ctx.surface === 'ledger';
+  const checkin = ctx.surface === 'checkin';
   switch (code) {
     case 'pin_change_required':
     case 'unauthorized':
@@ -107,11 +128,12 @@ export function errorCopy(code: ErrorCode, ctx: ErrorCopyContext): string {
     case 'not_required':
       return 'Your PIN is already set. Sign in with it.';
     case 'invalid_request':
+      if (checkin) return CHECKIN_NETWORK;
       // P-2 amendment: 01 sign-in copy unchanged.
       return ctx.surface === 'sign_in' ? 'Phone or PIN is incorrect.' : GENERIC;
     case 'method_not_allowed':
     case 'error':
-      return GENERIC;
+      return checkin ? CHECKIN_NETWORK : GENERIC;
     case 'forbidden':
       return "You don't have permission to do this. Reload the page to see your current access.";
     case 'cannot_remove_self':
@@ -153,6 +175,7 @@ export function errorCopy(code: ErrorCode, ctx: ErrorCopyContext): string {
         : 'Center not found.';
     case 'center_inactive': {
       const center = need(ctx.center, 'center', code);
+      if (checkin) return `${center} isn't taking check-ins`;
       if (ctx.viewer !== 'platform_admin') return `${center} is inactive.`;
       return memberSurface
         ? `${center} is inactive. Reactivate it before changing members.`
@@ -169,7 +192,9 @@ export function errorCopy(code: ErrorCode, ctx: ErrorCopyContext): string {
     case 'already_removed':
       return `${need(ctx.name, 'name', code)} was already removed.`;
     case 'idempotency_conflict':
-      return 'This form changed after it was sent. Close it and try again.';
+      return checkin
+        ? 'Your order changed after it was sent. Check your choices and place it again.'
+        : 'This form changed after it was sent. Close it and try again.';
     case 'account_conflict':
       return "We couldn't add this phone number because of an account problem. Ask support to check it (code: account conflict).";
     case 'consent_required':
@@ -191,5 +216,21 @@ export function errorCopy(code: ErrorCode, ctx: ErrorCopyContext): string {
       return 'This entry was already voided.';
     case 'not_voidable':
       return "This entry can't be voided.";
+    case 'center_not_found':
+      return "We don't recognise this center";
+    case 'not_member':
+      return `You're not a member at ${need(ctx.center, 'center', code)}`;
+    case 'membership_paused':
+      return `Paused at ${need(ctx.center, 'center', code)}`;
+    case 'no_credits':
+      return `No credits left at ${need(ctx.center, 'center', code)}`;
+    case 'active_visit_exists':
+      return `You're already checked in at ${need(ctx.center, 'center', code)}, token ${need(ctx.token, 'token', code)}.`;
+    case 'shake_required':
+      return 'Choose a shake.';
+    case 'invalid_order':
+      return 'Choose a tea and a shake.';
+    case 'menu_item_unavailable':
+      return "That choice isn't available now. Choose another.";
   }
 }

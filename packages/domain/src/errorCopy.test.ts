@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { ERROR_CODES, errorCopy, type ErrorCode } from './errorCopy';
 import { RESERVED_SLUGS } from './slug';
 
-type Surface = 'sign_in' | 'set_pin' | 'center' | 'person' | 'console' | 'member' | 'ledger';
+type Surface = 'sign_in' | 'set_pin' | 'center' | 'person' | 'console' | 'member' | 'ledger' | 'checkin';
 const ALL: Surface[] = ['sign_in', 'set_pin', 'center', 'person', 'console'];
 const CONSOLE: Surface[] = ['center', 'person', 'console'];
 
@@ -21,11 +21,14 @@ const API_CODES = [
   // 03 (spec API → Error codes, 03 additions; approved change #9)
   'consent_required', 'already_member', 'invalid_quantity', 'invalid_order_id', 'order_id_taken',
   'opening_balance_exists', 'would_go_negative', 'already_voided', 'not_voidable',
+  // 04 (spec API → Error codes, 04 additions; approved change #30, stricter)
+  'center_not_found', 'not_member', 'membership_paused', 'no_credits', 'active_visit_exists',
+  'shake_required', 'invalid_order', 'menu_item_unavailable',
 ] as const;
 
 /** Surfaces where §10 gives the code visible copy (pin_change_required on sign-in has none: it routes to Set new PIN). */
 const APPLICABLE: Record<(typeof API_CODES)[number], Surface[]> = {
-  invalid_request: ALL,
+  invalid_request: [...ALL, 'checkin'],
   weak_pin: ['set_pin', 'person'],
   same_as_temporary: ['set_pin'],
   invalid_name: ['center', 'person'],
@@ -35,24 +38,24 @@ const APPLICABLE: Record<(typeof API_CODES)[number], Surface[]> = {
   invalid_role: ['person'],
   reason_required: ['center', 'person'],
   invalid: ['sign_in', 'set_pin'],
-  unauthorized: CONSOLE,
-  pin_change_required: CONSOLE,
+  unauthorized: [...CONSOLE, 'checkin'],
+  pin_change_required: [...CONSOLE, 'checkin'],
   forbidden: CONSOLE,
   cannot_remove_self: ['person'],
   not_found: ['center', 'person'],
-  method_not_allowed: ALL,
+  method_not_allowed: [...ALL, 'checkin'],
   not_required: ['sign_in', 'set_pin'],
   slug_taken: ['center'],
   name_taken: ['center'],
   already_assigned: ['person'],
   already_removed: ['person'],
   no_change: ['center'],
-  center_inactive: ['person'],
-  idempotency_conflict: ['center', 'person'],
+  center_inactive: ['person', 'checkin'],
+  idempotency_conflict: ['center', 'person', 'checkin'],
   account_conflict: ['person'],
   locked: ['sign_in', 'set_pin'],
-  rate_limited: ALL,
-  error: ALL,
+  rate_limited: [...ALL, 'checkin'],
+  error: [...ALL, 'checkin'],
   // 03 (UX §11; P-1 surfaces: member = add/rename/pause/resume/reset, ledger = grant/opening balance/void)
   consent_required: ['member'],
   already_member: ['member'],
@@ -63,6 +66,15 @@ const APPLICABLE: Record<(typeof API_CODES)[number], Surface[]> = {
   would_go_negative: ['ledger'],
   already_voided: ['ledger'],
   not_voidable: ['ledger'],
+  // 04 (UX §11; member-facing Android surface 'checkin', approved change #30)
+  center_not_found: ['checkin'],
+  not_member: ['checkin'],
+  membership_paused: ['checkin'],
+  no_credits: ['checkin'],
+  active_visit_exists: ['checkin'],
+  shake_required: ['checkin'],
+  invalid_order: ['checkin'],
+  menu_item_unavailable: ['checkin'],
 };
 
 const FULL_CTX = {
@@ -76,6 +88,8 @@ const FULL_CTX = {
   // 03 (P-1): required by invalid_quantity / order_id_taken
   quantityKind: 'grant',
   orderId: 'E2E-ORDER-0001',
+  // 04: active_visit_exists names the formatted token
+  token: '012',
 } as const;
 
 describe('ERROR_CODES', () => {
@@ -363,5 +377,53 @@ describe('errorCopy: UX-AC-14 would_go_negative exact copy', () => {
     expect(errorCopy('would_go_negative', { surface: 'ledger', name: 'E2E Tmp Member', center: 'E2E Center' })).toBe(
       "You can't void this entry: it would take E2E Tmp Member's balance at E2E Center below 0.",
     );
+  });
+});
+
+// 04 step A2 (approved change #30, stricter; UX §11 + §7 + §6, UX-AC-17 copy side, AC-26).
+// Surface 'checkin' = the member's Android check-in flow; ctx center = centerName from the response or the
+// membership row, token = formatToken(tokenNo). Blocked codes (§7 a, b, c, e, f) return the blocked screen's h1
+// (the line that names the center; §11 gives center_inactive as exactly that h1). §5/§6 codes return the
+// inline line without the "!" glyph (the glyph is rendering, as in 02/03).
+const C = { center: 'E2E Center', token: '012' } as const;
+const NETWORK = "We couldn't confirm your order. Your credit is only used if the order went through. Try again to check.";
+
+describe('errorCopy: §11 copy per 04 code × checkin', () => {
+  it.each([
+    ['center_not_found', "We don't recognise this center"],
+    ['center_inactive', "E2E Center isn't taking check-ins"],
+    ['not_member', "You're not a member at E2E Center"],
+    ['membership_paused', 'Paused at E2E Center'],
+    ['no_credits', 'No credits left at E2E Center'],
+    ['active_visit_exists', "You're already checked in at E2E Center, token 012."],
+    ['shake_required', 'Choose a shake.'],
+    ['invalid_order', 'Choose a tea and a shake.'],
+    ['menu_item_unavailable', "That choice isn't available now. Choose another."],
+    // reused codes on the new surface
+    ['idempotency_conflict', 'Your order changed after it was sent. Check your choices and place it again.'],
+    ['rate_limited', 'Too many changes in a short time. Wait a minute and try again.'],
+    ['invalid_request', NETWORK],
+    ['error', NETWORK],
+    ['unauthorized', 'Your access changed. Please sign in again.'],
+    ['pin_change_required', 'Your access changed. Please sign in again.'],
+  ] as const)('%s on checkin', (code, copy) => {
+    expect(errorCopy(code, { surface: 'checkin', ...C })).toBe(copy);
+  });
+
+  it('center names come from ctx (E2E Center B), token as formatted (1000)', () => {
+    const b = { surface: 'checkin', center: 'E2E Center B', token: '1000' } as const;
+    expect(errorCopy('not_member', b)).toBe("You're not a member at E2E Center B");
+    expect(errorCopy('membership_paused', b)).toBe('Paused at E2E Center B');
+    expect(errorCopy('no_credits', b)).toBe('No credits left at E2E Center B');
+    expect(errorCopy('center_inactive', b)).toBe("E2E Center B isn't taking check-ins");
+    expect(errorCopy('active_visit_exists', b)).toBe("You're already checked in at E2E Center B, token 1000.");
+  });
+
+  it('center_inactive on checkin ignores viewer (member surface, no admin copy)', () => {
+    for (const viewer of ['platform_admin', 'center_admin'] as const) {
+      expect(errorCopy('center_inactive', { surface: 'checkin', center: 'E2E Center', viewer })).toBe(
+        "E2E Center isn't taking check-ins",
+      );
+    }
   });
 });

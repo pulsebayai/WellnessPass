@@ -60,7 +60,7 @@ jobs:
         if: env.TARGET != 'prod'
         env:
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-        run: deno test --allow-all --reporter=junit --junit-path=test-results/junit-functions.xml supabase/tests/functions/pin-login.test.ts supabase/tests/functions/auth-settings.test.ts supabase/tests/functions/pin-login-pending.test.ts supabase/tests/functions/console-admin.test.ts supabase/tests/functions/console-admin-members.test.ts supabase/tests/functions/pin-change.test.ts
+        run: deno test --allow-all --reporter=junit --junit-path=test-results/junit-functions.xml supabase/tests/functions/pin-login.test.ts supabase/tests/functions/auth-settings.test.ts supabase/tests/functions/pin-login-pending.test.ts supabase/tests/functions/console-admin.test.ts supabase/tests/functions/console-admin-members.test.ts supabase/tests/functions/pin-change.test.ts supabase/tests/functions/member-checkin.test.ts
       - name: Rate-limit bucket diagnostics (issue #5; IPs masked)
         if: always() && env.TARGET != 'prod'
         env:
