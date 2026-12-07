@@ -1528,7 +1528,7 @@ describe('OrderScreen — accessibility (B9)', () => {
     expect(await b9HardwareBack()).toBe(true);
     expect(props.onBack).not.toHaveBeenCalled();
     // A definite refusal keeps Order: hardware back → Confirm.
-    answer.resolve(refuse(409, { code: 'menu_item_unavailable' }));
+    answer.resolve(refuse(409, { ok: false, code: 'menu_item_unavailable' }));
     expect(await screen.findByText(UNAVAILABLE)).toBeOnTheScreen();
     expect(await b9HardwareBack()).toBe(true);
     expect(props.onBack).toHaveBeenCalledTimes(1);
