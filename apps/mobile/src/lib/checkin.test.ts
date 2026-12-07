@@ -311,3 +311,161 @@ it('region ap-south-1', async () => {
     expect((options?.method ?? 'POST').toUpperCase()).toBe('POST');
   }
 });
+
+// --- 04 B5 F1 (B4 verifier): scan dispatcher gate + sink stack ------------------------------------------------
+// `onScanned(text)` with no scanner registered: only E2E-variant bundles (`EXPO_PUBLIC_WP_SCAN_HOOK === '1'`, D-50)
+// hold the text for the next scanner and replace the route with `/scan`; every other bundle does nothing (nothing
+// held, no navigation). `registerScanner(sink)` keeps a stack: the newest sink receives scans; its unregister removes
+// only that sink, so the previous scanner receives scans again. Under jest-expo the transform references
+// `process.env.EXPO_PUBLIC_*` (not inlined; `expo/virtual/env` = `process.env`), so each case sets the variable and
+// loads a fresh copy of the module (module state such as a held text never leaks between cases).
+const mockNav = { replace: jest.fn(), push: jest.fn(), navigate: jest.fn(), back: jest.fn() };
+jest.mock('expo-router', () => ({ router: mockNav, useRouter: () => mockNav }));
+
+type CheckinModule = typeof import('./checkin');
+const HOOK = 'EXPO_PUBLIC_WP_SCAN_HOOK';
+const savedHook = process.env[HOOK];
+const SCAN_A = 'https://wellnesspass-dev.vercel.app/c/e2e-center';
+const SCAN_B = 'https://wellnesspass-dev.vercel.app/c/e2e-center-b';
+
+async function freshCheckin(hook: '1' | undefined): Promise<CheckinModule> {
+  if (hook === undefined) delete process.env[HOOK];
+  else process.env[HOOK] = hook;
+  let mod: CheckinModule | undefined;
+  // `import()` is not transformed under jest-expo (no --experimental-vm-modules), so the fresh copy is required.
+  jest.isolateModules(() => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    mod = require('./checkin') as CheckinModule;
+  });
+  return mod!;
+}
+/** Lets microtasks, a lazily loaded module and any rejection event settle (real timers in this describe). */
+const settle = async () => {
+  await flush();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  await flush();
+};
+// A rejection nobody handles (e.g. a lazy `import()` that cannot load) is recorded and fails the case, instead of
+// crashing the test process: under jest-expo `import()` is not transformed and throws
+// ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING_FLAG, so the router must be reachable without a dynamic import.
+const unhandled: string[] = [];
+const recordUnhandled = (reason: unknown) => {
+  unhandled.push(reason instanceof Error ? `${reason.name}: ${reason.message}` : String(reason));
+};
+const navCalls = () => mockNav.replace.mock.calls.length + mockNav.push.mock.calls.length + mockNav.navigate.mock.calls.length;
+
+describe('onScanned dispatcher (B5 F1)', () => {
+  beforeAll(() => {
+    process.on('unhandledRejection', recordUnhandled);
+  });
+  afterAll(() => {
+    process.off('unhandledRejection', recordUnhandled);
+  });
+  beforeEach(() => {
+    jest.useRealTimers();
+    unhandled.length = 0;
+    mockNav.replace.mockClear();
+    mockNav.push.mockClear();
+    mockNav.navigate.mockClear();
+  });
+  afterEach(async () => {
+    await settle();
+    if (savedHook === undefined) delete process.env[HOOK];
+    else process.env[HOOK] = savedHook;
+    expect(unhandled).toEqual([]);
+  });
+
+  it('onScanned with no scanner, EXPO_PUBLIC_WP_SCAN_HOOK unset → no navigation, nothing held', async () => {
+    const { onScanned, registerScanner } = await freshCheckin(undefined);
+    onScanned(SCAN_A);
+    await settle();
+    expect(navCalls()).toBe(0);
+
+    // Nothing was held: a scanner opened afterwards receives nothing.
+    const sink = jest.fn();
+    const unregister = registerScanner(sink);
+    await settle();
+    expect(sink).not.toHaveBeenCalled();
+
+    // With a scanner open, scans still reach it (the gate only concerns the no-scanner path).
+    onScanned(SCAN_B);
+    expect(sink).toHaveBeenCalledTimes(1);
+    expect(sink).toHaveBeenCalledWith(SCAN_B);
+    unregister();
+    await settle();
+    expect(navCalls()).toBe(0);
+  });
+
+  it('onScanned with no scanner, EXPO_PUBLIC_WP_SCAN_HOOK=1 → text held for the next scanner + one replace to /scan', async () => {
+    const { onScanned, registerScanner } = await freshCheckin('1');
+    onScanned(SCAN_A);
+    await settle();
+    expect(mockNav.replace).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(mockNav.replace.mock.calls[0])).toContain('/scan');
+    expect(mockNav.push).not.toHaveBeenCalled();
+    expect(mockNav.navigate).not.toHaveBeenCalled();
+
+    // The next scanner gets the held text once, unchanged; a later scanner gets nothing.
+    const first = jest.fn();
+    const unregisterFirst = registerScanner(first);
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(first).toHaveBeenCalledWith(SCAN_A);
+    unregisterFirst();
+    const later = jest.fn();
+    const unregisterLater = registerScanner(later);
+    expect(later).not.toHaveBeenCalled();
+    unregisterLater();
+    await settle();
+    expect(mockNav.replace).toHaveBeenCalledTimes(1);
+  });
+
+  it('two scanners: newest receives the scan; its unregister restores the previous sink', async () => {
+    for (const hook of [undefined, '1'] as const) {
+      mockNav.replace.mockClear();
+      mockNav.push.mockClear();
+      mockNav.navigate.mockClear();
+      const { onScanned, registerScanner } = await freshCheckin(hook);
+      const first = jest.fn();
+      const second = jest.fn();
+      const unregisterFirst = registerScanner(first);
+      const unregisterSecond = registerScanner(second);
+
+      onScanned(SCAN_A);
+      expect(second).toHaveBeenCalledTimes(1);
+      expect(second).toHaveBeenCalledWith(SCAN_A);
+      expect(first).not.toHaveBeenCalled();
+
+      // "Not this center? Scan again" scanner closes → the first scanner hears scans again.
+      unregisterSecond();
+      onScanned(SCAN_B);
+      expect(first).toHaveBeenCalledTimes(1);
+      expect(first).toHaveBeenCalledWith(SCAN_B);
+      expect(second).toHaveBeenCalledTimes(1);
+
+      // A repeated unregister removes nothing else.
+      unregisterSecond();
+      onScanned(SCAN_A);
+      expect(first).toHaveBeenCalledTimes(2);
+
+      // Unregistering an older sink leaves the newest one in charge.
+      const third = jest.fn();
+      const unregisterThird = registerScanner(third);
+      unregisterFirst();
+      onScanned(SCAN_B);
+      expect(third).toHaveBeenCalledTimes(1);
+      expect(third).toHaveBeenCalledWith(SCAN_B);
+      expect(first).toHaveBeenCalledTimes(2);
+      await settle();
+      // While any scanner was registered, nothing navigated.
+      expect(navCalls()).toBe(0);
+
+      // Stack empty again: the no-scanner rule applies (member bundle: nothing; E2E bundle: hold + /scan).
+      unregisterThird();
+      onScanned(SCAN_A);
+      await settle();
+      expect(navCalls()).toBe(hook === '1' ? 1 : 0);
+      expect(first).toHaveBeenCalledTimes(2);
+      expect(third).toHaveBeenCalledTimes(1);
+    }
+  });
+});
