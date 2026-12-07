@@ -23,9 +23,48 @@ jest.mock('expo-router', () => {
     Stack,
   };
 });
-jest.mock('./lib/checkin', () => ({ onScanned: jest.fn() }));
+// B4: the rest of lib/checkin stays real (the scanner may use other exports of it); only `onScanned` is a spy, so
+// the B3a case is unchanged and the B4 case below can prove both entries call this one export.
+jest.mock('./lib/checkin', () => ({ ...jest.requireActual('./lib/checkin'), onScanned: jest.fn() }));
+jest.mock('./lib/supabase', () => ({
+  supabase: {
+    from: jest.fn(() => {
+      throw new Error('no reads in this test');
+    }),
+    functions: { invoke: jest.fn() },
+  },
+  SUPABASE_URL: 'http://fake.test',
+  SUPABASE_ANON_KEY: 'anon',
+}));
+// B4: expo-camera as in components/checkin/ScannerScreen.test.tsx (CameraView = View that reports ready and records
+// its props; permission granted).
+const mockCamera: { props: Array<Record<string, unknown>> } = { props: [] };
+jest.mock('expo-camera', () => {
+  const React = jest.requireActual('react');
+  const { View } = jest.requireActual('react-native');
+  const { createPermissionHook } = jest.requireActual('expo');
+  const granted = { status: 'granted', granted: true, canAskAgain: true, expires: 'never' };
+  function CameraView(props: Record<string, unknown>) {
+    mockCamera.props.push(props);
+    React.useEffect(() => {
+      (props.onCameraReady as (() => void) | undefined)?.();
+    }, []);
+    const { children, onBarcodeScanned, barcodeScannerSettings, onCameraReady, onMountError, ...rest } = props;
+    void onBarcodeScanned;
+    void barcodeScannerSettings;
+    void onCameraReady;
+    void onMountError;
+    return React.createElement(View, { ...rest, testID: 'mock-camera-view' }, children);
+  }
+  return {
+    CameraView,
+    useCameraPermissions: createPermissionHook({ getMethod: async () => granted, requestMethod: async () => granted }),
+  };
+});
 
 import E2eScan from './app/e2e-scan';
+import { ScannerScreen } from './components/checkin/ScannerScreen';
+import { act, waitFor } from '@testing-library/react-native';
 
 const { onScanned } = jest.requireMock('./lib/checkin') as { onScanned: jest.Mock };
 
@@ -55,5 +94,29 @@ describe('app/e2e-scan (E2E bundles only)', () => {
       expect(onScanned).toHaveBeenCalledWith(text);
       await view.unmount();
     }
+  });
+
+  // 04 B4 (spec §8: "jx proves both call one function"): the camera's onBarcodeScanned and the E2E route hand the
+  // text to the same `lib/checkin` export, unchanged, one call each.
+  it('e2e entry and `CameraView.onBarcodeScanned` call the same `onScanned`', async () => {
+    mockCamera.props = [];
+    const scanner = await render(<ScannerScreen onClose={jest.fn()} />);
+    const handler = () =>
+      mockCamera.props[mockCamera.props.length - 1]?.onBarcodeScanned as ((r: unknown) => void) | undefined;
+    await waitFor(() => expect(typeof handler()).toBe('function'));
+    onScanned.mockClear();
+    await act(async () => {
+      handler()!({ type: 'qr', data: CENTER_QR, raw: CENTER_QR, cornerPoints: [], bounds: { origin: { x: 0, y: 0 }, size: { width: 1, height: 1 } } });
+    });
+    expect(onScanned).toHaveBeenCalledTimes(1);
+    expect(onScanned).toHaveBeenNthCalledWith(1, CENTER_QR);
+    await scanner.unmount();
+
+    mockParams.current = { url: FOREIGN_TEXT };
+    const route = await render(<E2eScan />);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(onScanned).toHaveBeenCalledTimes(2);
+    expect(onScanned).toHaveBeenNthCalledWith(2, FOREIGN_TEXT);
+    await route.unmount();
   });
 });
