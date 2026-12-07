@@ -1,5 +1,5 @@
 # Architecture: Wellness Pass
-Status: approved · Updated: 2026-12-08 (04: check-in, visits, orders, menu, first debit; D-45..D-51; A17 center lock in check-in; D-48 key source; D-51 deep-link params)
+Status: approved · Updated: 2026-12-08 (04: check-in, visits, orders, menu, first debit; D-45..D-51; A17 center lock in check-in; D-48 key source; D-51 deep-link params; D-52 Maestro cold-start guard)
 
 ## Stack
 - **Monorepo** (pnpm workspaces): `apps/mobile`, `apps/web`, `packages/domain`, `supabase/`. One repo, so business rules are shared.
