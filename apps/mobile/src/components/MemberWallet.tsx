@@ -263,7 +263,7 @@ export function MemberWallet({
               onPress={() => router.push('/scan')}
               style={[s.checkInButton, !online ? s.checkInDisabled : null]}
             >
-              <Text style={s.checkInText}>Check in</Text>
+              <Text style={[s.checkInText, !online ? s.checkInTextDisabled : null]}>Check in</Text>
             </Pressable>
             <Text style={online ? s.checkInSub : s.checkInReason}>
               {online ? "Scan the QR code at your center's counter." : 'Connect to the internet to check in.'}
@@ -403,10 +403,12 @@ const s = StyleSheet.create({
     minHeight: 52, borderRadius: radius.input, backgroundColor: colors.green, alignItems: 'center', justifyContent: 'center',
     paddingHorizontal: 24, paddingVertical: 12,
   },
-  checkInDisabled: { backgroundColor: colors.muted },
+  // Disabled (04 UX §0 item 9.6, ui-reference "Disabled"): line fill + ink text (9.87:1), no opacity fade.
+  checkInDisabled: { backgroundColor: colors.line },
   checkInText: { color: colors.paper, fontWeight: '700', fontSize: 16 },
+  checkInTextDisabled: { color: colors.ink },
   checkInSub: { color: colors.muted, fontSize: 14 },
-  checkInReason: { color: colors.ink, fontSize: 14, fontWeight: '600' },
+  checkInReason: { color: colors.muted, fontSize: 14, fontWeight: '600' },
   pageError: { gap: 12, marginTop: 8 },
   debug: { marginTop: 32, minHeight: 48, justifyContent: 'center' },
   debugText: { color: colors.muted, textDecorationLine: 'underline' },

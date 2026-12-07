@@ -74,7 +74,7 @@ export function CheckInBlocked({ reason, centerName, onScanAgain, onClose }: Pro
   const { h1, body } = copyFor(reason, reason === 'not_your_center' ? undefined : centerName);
   const scanAgain = SCAN_AGAIN.has(reason);
 
-  // Focus to the h1 (announced by the live region and the focus move).
+  // Focus to the h1, once; nothing is announced (UX §0 item 9.4: focus or announce, never both).
   useEffect(() => {
     const t = setTimeout(() => {
       const node = h1Ref.current;
@@ -90,7 +90,7 @@ export function CheckInBlocked({ reason, centerName, onScanAgain, onClose }: Pro
           <Text style={s.headerText}>Close</Text>
         </Pressable>
       </View>
-      <View style={s.card} accessibilityLiveRegion="polite">
+      <View style={s.card}>
         <View style={s.iconChip}>
           <Text style={s.icon} importantForAccessibility="no" accessibilityElementsHidden>i</Text>
         </View>

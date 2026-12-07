@@ -7,6 +7,7 @@ import {
   ActivityIndicator,
   AppState,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   Vibration,
@@ -41,6 +42,10 @@ export function ScannerScreen({ onClose }: Props) {
   const stopped = useRef(false);
   const lastInvalid = useRef<{ text: string; at: number } | null>(null);
   const titleRef = useRef<ComponentRef<typeof Text> | null>(null);
+  const errorRef = useRef<ComponentRef<typeof Text> | null>(null);
+  // Every bump moves accessibility focus to the title: on open, and after "Try again" removes the focused card
+  // (UX §0 item 9.5: when the focused element disappears, focus returns to the screen's target).
+  const [titleFocus, setTitleFocus] = useState(0);
   const online = useOnline();
   // UX §3 States (B4b): the camera starts, may fail to mount, and is released while the app is in the background.
   // `cameraKey` gives every (re)start a fresh CameraView. The app is assumed in the foreground at mount (the scanner
@@ -98,14 +103,30 @@ export function ScannerScreen({ onClose }: Props) {
     return () => sub.remove();
   }, []);
 
-  // On open, focus goes to the title; the instruction follows in reading order.
+  // On open (and after camera-card "Try again"), focus goes to the title; the instruction follows in reading order.
   useEffect(() => {
     const t = setTimeout(() => {
       const node = titleRef.current;
       if (node) AccessibilityInfo.sendAccessibilityEvent(node, 'focus');
     }, FOCUS_DELAY_MS);
     return () => clearTimeout(t);
-  }, []);
+  }, [titleFocus]);
+
+  // The camera-error card replaces the preview: focus moves to its message once, nothing is announced (§0 item 9.4).
+  const cameraError = camera === 'error';
+  useEffect(() => {
+    if (!cameraError) return;
+    const t = setTimeout(() => {
+      const node = errorRef.current;
+      if (node) AccessibilityInfo.sendAccessibilityEvent(node, 'focus');
+    }, FOCUS_DELAY_MS);
+    return () => clearTimeout(t);
+  }, [cameraError]);
+
+  const tryAgain = () => {
+    restartCamera();
+    setTitleFocus((n) => n + 1);
+  };
 
   const showCamera = foreground && camera !== 'error';
 
@@ -150,23 +171,29 @@ export function ScannerScreen({ onClose }: Props) {
         </View>
         <View style={[s.middle, camera !== 'ready' && s.middleBlack]} pointerEvents="box-none">
           {camera === 'error' ? (
-            <View style={s.errorCard}>
-              <View style={s.errorRow}>
-                <Text style={s.invalidIcon} importantForAccessibility="no">
-                  !
-                </Text>
-                <Text style={s.errorText}>{CAMERA_ERROR}</Text>
+            // The card scrolls under the top bar at large font sizes; the camera preview is never in a ScrollView.
+            <ScrollView style={s.errorScroll} contentContainerStyle={s.errorScrollContent}>
+              <View style={s.errorCard}>
+                <View style={s.errorRow}>
+                  <Text style={s.invalidIcon} importantForAccessibility="no">
+                    !
+                  </Text>
+                  <Text ref={errorRef} style={s.errorText}>
+                    {CAMERA_ERROR}
+                  </Text>
+                </View>
+                <Pressable accessibilityRole="button" onPress={tryAgain} style={s.primary}>
+                  <Text style={s.primaryText}>{TRY_AGAIN}</Text>
+                </Pressable>
+                <Pressable accessibilityRole="button" onPress={onClose} style={s.secondary}>
+                  <Text style={s.secondaryText}>{BACK_HOME}</Text>
+                </Pressable>
               </View>
-              <Pressable accessibilityRole="button" onPress={restartCamera} style={s.primary}>
-                <Text style={s.primaryText}>{TRY_AGAIN}</Text>
-              </Pressable>
-              <Pressable accessibilityRole="button" onPress={onClose} style={s.secondary}>
-                <Text style={s.secondaryText}>{BACK_HOME}</Text>
-              </Pressable>
-            </View>
+            </ScrollView>
           ) : camera === 'starting' || !foreground ? (
-            <View style={s.starting} pointerEvents="none">
-              <ActivityIndicator color={colors.paper} accessibilityLabel={STARTING} />
+            // One accessible element read once; the spinner itself is hidden from TalkBack (§0 item 9.3).
+            <View style={s.starting} pointerEvents="none" accessible accessibilityLabel={STARTING}>
+              <ActivityIndicator color={colors.paper} importantForAccessibility="no" accessibilityElementsHidden />
               <Text style={s.startingText}>{STARTING}</Text>
             </View>
           ) : (
@@ -214,6 +241,8 @@ const s = StyleSheet.create({
   middleBlack: { backgroundColor: '#000' },
   starting: { alignItems: 'center', gap: 12 },
   startingText: { color: colors.paper, fontSize: 16 },
+  errorScroll: { flex: 1, alignSelf: 'stretch' },
+  errorScrollContent: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 16 },
   errorCard: {
     width: '85%',
     maxWidth: 360,
@@ -225,7 +254,7 @@ const s = StyleSheet.create({
   errorRow: { flexDirection: 'row', gap: 10, alignItems: 'flex-start' },
   errorText: { color: colors.danger, fontSize: 16, lineHeight: 24, flexShrink: 1 },
   primary: {
-    minHeight: 48,
+    minHeight: 52,
     borderRadius: radius.input,
     backgroundColor: colors.ink,
     alignItems: 'center',

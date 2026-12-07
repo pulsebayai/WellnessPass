@@ -109,6 +109,7 @@ export function OrderScreen({ userId, membership, memberships, menu: initialMenu
   const tempRef = useRef<ComponentRef<typeof View> | null>(null);
   const shakeRef = useRef<ComponentRef<typeof View> | null>(null);
   const alertRef = useRef<ComponentRef<typeof View> | null>(null);
+  const h1Ref = useRef<ComponentRef<typeof Text> | null>(null);
 
   useEffect(() => {
     mounted.current = true;
@@ -145,6 +146,15 @@ export function OrderScreen({ userId, membership, memberships, menu: initialMenu
     }, FOCUS_DELAY_MS);
     return () => clearTimeout(t);
   }, [focusTarget]);
+
+  // On open, focus goes to the h1, once (UX §0 item 9.5).
+  useEffect(() => {
+    const t = setTimeout(() => {
+      const node = h1Ref.current;
+      if (node) AccessibilityInfo.sendAccessibilityEvent(node, 'focus');
+    }, FOCUS_DELAY_MS);
+    return () => clearTimeout(t);
+  }, []);
 
   // Hardware back: ignored while submitting (the request cannot be cancelled), else back to Confirm.
   const busyRef = useRef(busy);
@@ -401,7 +411,8 @@ export function OrderScreen({ userId, membership, memberships, menu: initialMenu
         </View>
         {noAnswer ? (
           <View ref={alertRef} style={s.alert}>
-            <ErrorLine text={NETWORK} />
+            {/* Focused when it appears, so not a live region too (§0 item 9.4). */}
+            <ErrorLine text={NETWORK} live={false} />
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Try again"
@@ -410,7 +421,7 @@ export function OrderScreen({ userId, membership, memberships, menu: initialMenu
               onPress={() => void tryAgain()}
               style={[s.primary, !online ? s.primaryDisabled : null]}
             >
-              <Text style={s.primaryText}>Try again</Text>
+              <Text style={[s.primaryText, !online ? s.primaryTextDisabled : null]}>Try again</Text>
             </Pressable>
             {!online ? <Text style={s.reason}>Connect to the internet to place your order.</Text> : null}
             <Pressable accessibilityRole="button" accessibilityLabel="Change order" onPress={changeOrder} style={s.secondary}>
@@ -434,11 +445,11 @@ export function OrderScreen({ userId, membership, memberships, menu: initialMenu
             >
               {busy ? (
                 <View style={s.busyRow}>
-                  <Spinner color={colors.paper} />
-                  <Text style={s.primaryText}>Placing order…</Text>
+                  <Spinner color={colors.ink} importantForAccessibility="no" accessibilityElementsHidden />
+                  <Text style={[s.primaryText, s.primaryTextDisabled]}>Placing order…</Text>
                 </View>
               ) : (
-                <Text style={s.primaryText}>Place order</Text>
+                <Text style={[s.primaryText, !online ? s.primaryTextDisabled : null]}>Place order</Text>
               )}
             </Pressable>
             {!online && !busy ? <Text style={s.reason}>Connect to the internet to place your order.</Text> : null}
@@ -466,7 +477,7 @@ export function OrderScreen({ userId, membership, memberships, menu: initialMenu
         </Pressable>
       </View>
       <Text style={s.eyebrow}>{`YOUR ORDER AT ${center.toUpperCase()}`}</Text>
-      <Text style={s.h1} accessibilityRole="header">
+      <Text ref={h1Ref} style={s.h1} accessibilityRole="header">
         Choose your tea and shake
       </Text>
       {body}
@@ -512,7 +523,7 @@ const s = StyleSheet.create({
   divider: { height: 1, backgroundColor: colors.line },
   cardText: { color: colors.ink, fontSize: 16 },
   alert: { backgroundColor: colors.paper, borderRadius: radius.card, borderWidth: 1, borderColor: colors.line, padding: 16, gap: 12 },
-  reason: { color: colors.ink, fontSize: 14 },
+  reason: { color: colors.muted, fontSize: 14 },
   primary: {
     minHeight: 52,
     borderRadius: radius.input,
@@ -522,7 +533,9 @@ const s = StyleSheet.create({
     paddingHorizontal: 24,
     paddingVertical: 12,
   },
-  primaryDisabled: { opacity: 0.6 },
+  // Disabled (§0 item 9.6, ui-reference "Disabled"): line fill + ink text (9.87:1), never an opacity fade.
+  primaryDisabled: { backgroundColor: colors.line },
+  primaryTextDisabled: { color: colors.ink },
   primaryText: { color: colors.paper, fontWeight: '700', fontSize: 16, textAlign: 'center' },
   busyRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   secondary: { minHeight: 48, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16, alignSelf: 'stretch' },

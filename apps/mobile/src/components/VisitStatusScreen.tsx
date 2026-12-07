@@ -38,7 +38,9 @@ function clock(d: Date): string {
 function teaItem(v: MyVisit, spoken: boolean): string {
   const temp = spoken ? v.temperature_label.toLowerCase() : v.temperature_label;
   const sep = spoken ? ', ' : ' · ';
-  return `${v.surprise ? 'Surprise me: ' : ''}${v.tea_label}${sep}${temp}`;
+  // Spoken (card label, §12 status.card): "surprise me: Mint, warm"; shown: "Surprise me: Mint · Warm".
+  const surprise = v.surprise ? (spoken ? 'surprise me: ' : 'Surprise me: ') : '';
+  return `${surprise}${v.tea_label}${sep}${temp}`;
 }
 
 type CardProps = { visit: MyVisit; kind: 'tea' | 'shake'; stale: boolean; lastUpdated: string | null };
@@ -87,6 +89,46 @@ export function VisitStatusScreen({ centerId, notice, placed: placedProp, onClos
     }, FOCUS_DELAY_MS);
     return () => clearTimeout(t);
   }, [placed]);
+  // §7d notice: focus once, never announced (no live region; §0 item 9.4).
+  const noticeRef = useRef<ComponentRef<typeof Text> | null>(null);
+  const hasNotice = Boolean(notice);
+  useEffect(() => {
+    if (!hasNotice) return;
+    const t = setTimeout(() => {
+      const node = noticeRef.current;
+      if (node) AccessibilityInfo.sendAccessibilityEvent(node, 'focus');
+    }, FOCUS_DELAY_MS);
+    return () => clearTimeout(t);
+  }, [hasNotice]);
+
+  // Focus target without a notice (§0 item 9.5): the loading text, the first-load error, then the token block once
+  // after the first successful read. Refreshes never move focus; a placed or §7d notice keeps it.
+  const loadingRef = useRef<ComponentRef<typeof Text> | null>(null);
+  const loadErrorRef = useRef<ComponentRef<typeof Text> | null>(null);
+  const tokenRef = useRef<ComponentRef<typeof View> | null>(null);
+  const tokenFocused = useRef(false);
+  const target: 'loading' | 'error' | 'token' | null =
+    placed !== undefined || hasNotice
+      ? null
+      : visit === undefined
+        ? failed && online
+          ? 'error'
+          : 'loading'
+        : visit !== null
+          ? 'token'
+          : null;
+  useEffect(() => {
+    if (target === null || (target === 'token' && tokenFocused.current)) return;
+    const t = setTimeout(() => {
+      const ref = { loading: loadingRef, error: loadErrorRef, token: tokenRef }[target];
+      const node = ref.current;
+      if (!node) return;
+      if (target === 'token') tokenFocused.current = true;
+      AccessibilityInfo.sendAccessibilityEvent(node, 'focus');
+    }, FOCUS_DELAY_MS);
+    return () => clearTimeout(t);
+  }, [target]);
+
   const time = updatedAt ? clock(updatedAt) : null;
   const stale = !online;
 
@@ -94,11 +136,13 @@ export function VisitStatusScreen({ centerId, notice, placed: placedProp, onClos
   if (visit === undefined) {
     body = failed && online ? (
       <View style={s.block}>
-        <ErrorLine text="We couldn't load your order." />
+        <ErrorLine text="We couldn't load your order." live={false} textRef={loadErrorRef} />
         <TryAgain onPress={() => void refresh()} />
       </View>
     ) : (
-      <Text style={s.loading}>Loading your order…</Text>
+      <Text ref={loadingRef} style={s.loading}>
+        Loading your order…
+      </Text>
     );
   } else if (visit === null) {
     body = (
@@ -114,8 +158,10 @@ export function VisitStatusScreen({ centerId, notice, placed: placedProp, onClos
       <>
         <Text style={s.eyebrow}>{`YOUR VISIT AT ${center.toUpperCase()}`}</Text>
         <View
+          ref={tokenRef}
           style={[s.token, ended ? s.tokenEnded : null]}
           accessible
+          accessibilityRole="header"
           accessibilityLabel={`Your token is ${spokenToken(visit.token_no)} at ${center}`}
         >
           <Text style={[s.tokenEyebrow, ended ? s.inkText : null]}>YOUR TOKEN</Text>
@@ -182,9 +228,11 @@ export function VisitStatusScreen({ centerId, notice, placed: placedProp, onClos
         </View>
       ) : null}
       {notice ? (
-        <View style={s.notice} accessibilityLiveRegion="polite">
+        <View style={s.notice}>
           <Text style={s.noticeIcon} importantForAccessibility="no" accessibilityElementsHidden>i</Text>
-          <Text style={s.noticeText}>{notice}</Text>
+          <Text ref={noticeRef} style={s.noticeText}>
+            {notice}
+          </Text>
         </View>
       ) : null}
       {body}

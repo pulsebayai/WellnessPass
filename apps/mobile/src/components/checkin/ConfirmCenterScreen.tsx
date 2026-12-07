@@ -64,6 +64,9 @@ export function ConfirmCenterScreen({ slug, userId, onClose, onScanAgain, onCont
   const mounted = useRef(true);
   const visitSent = useRef(false);
   const nameRef = useRef<ComponentRef<typeof Text> | null>(null);
+  const loadingRef = useRef<ComponentRef<typeof View> | null>(null);
+  const errorRef = useRef<ComponentRef<typeof Text> | null>(null);
+  const offlineRef = useRef<ComponentRef<typeof Text> | null>(null);
 
   useEffect(() => {
     mounted.current = true;
@@ -131,15 +134,25 @@ export function ConfirmCenterScreen({ slug, userId, onClose, onScanAgain, onCont
     }
   }, [online]);
 
-  const ready = state.kind === 'ready';
+  // Focus target (UX §0 items 9.4, 9.5): the center name on success, else the loading, error or offline text that
+  // replaced the content; once per change of what is shown, nothing announced.
+  const shown: 'ready' | 'offline' | 'error' | 'loading' | null =
+    state.kind === 'ready'
+      ? 'ready'
+      : state.kind === 'loading' || state.kind === 'error'
+        ? !online
+          ? 'offline'
+          : state.kind
+        : null;
   useEffect(() => {
-    if (!ready) return;
+    if (shown === null) return;
     const t = setTimeout(() => {
-      const node = nameRef.current;
+      const ref = { ready: nameRef, offline: offlineRef, error: errorRef, loading: loadingRef }[shown];
+      const node = ref.current;
       if (node) AccessibilityInfo.sendAccessibilityEvent(node, 'focus');
     }, FOCUS_DELAY_MS);
     return () => clearTimeout(t);
-  }, [ready]);
+  }, [shown]);
 
   if (state.kind === 'not_yours') {
     return <CheckInBlocked reason="not_your_center" onScanAgain={onScanAgain} onClose={onClose} />;
@@ -204,14 +217,16 @@ export function ConfirmCenterScreen({ slug, userId, onClose, onScanAgain, onCont
   } else if (!online) {
     body = (
       <View style={s.card}>
-        <Text style={s.cardText}>{"You're offline. Connect to the internet to check in at this center."}</Text>
+        <Text ref={offlineRef} style={s.cardText}>
+          {"You're offline. Connect to the internet to check in at this center."}
+        </Text>
         <TryAgain onPress={retry} />
       </View>
     );
   } else if (state.kind === 'error') {
     body = (
       <View style={s.card}>
-        <ErrorLine text="We couldn't load this center." />
+        <ErrorLine text="We couldn't load this center." live={false} textRef={errorRef} />
         <TryAgain onPress={retry} />
         <Pressable accessibilityRole="button" accessibilityLabel="Back to home" onPress={onClose} style={s.secondary}>
           <Text style={s.secondaryText}>Back to home</Text>
@@ -220,8 +235,8 @@ export function ConfirmCenterScreen({ slug, userId, onClose, onScanAgain, onCont
     );
   } else {
     body = (
-      <View style={s.loading} accessible accessibilityLabel={FINDING}>
-        <Spinner color={colors.green} />
+      <View ref={loadingRef} style={s.loading} accessible accessibilityLabel={FINDING}>
+        <Spinner color={colors.green} importantForAccessibility="no" accessibilityElementsHidden />
         <Text style={s.loadingText}>{FINDING}</Text>
       </View>
     );

@@ -30,6 +30,7 @@ const COPY = {
 type SubState = keyof typeof COPY;
 
 const FOCUS_DELAY_MS = 300;
+const CHECKING = 'Checking camera access';
 
 export function CameraPermissionScreen({ onGranted, onClose }: Props) {
   const [permission, requestPermission] = useCameraPermissions();
@@ -64,8 +65,17 @@ export function CameraPermissionScreen({ onGranted, onClose }: Props) {
 
   if (sub === null) {
     return (
+      // One accessible element read once; the spinner itself is hidden from TalkBack (UX §0 item 9.3).
       <View style={s.loading}>
-        <ActivityIndicator accessibilityLabel="Checking camera access" color={colors.green} size="large" />
+        <View style={s.loadingGroup} accessible accessibilityLabel={CHECKING}>
+          <ActivityIndicator
+            color={colors.green}
+            size="large"
+            importantForAccessibility="no"
+            accessibilityElementsHidden
+          />
+          <Text style={s.loadingText}>{CHECKING}</Text>
+        </View>
       </View>
     );
   }
@@ -117,6 +127,8 @@ export function CameraPermissionScreen({ onGranted, onClose }: Props) {
 
 const s = StyleSheet.create({
   loading: { flex: 1, backgroundColor: colors.cream, alignItems: 'center', justifyContent: 'center' },
+  loadingGroup: { alignItems: 'center', gap: 12 },
+  loadingText: { color: colors.muted, fontSize: 16 },
   screen: { flex: 1, backgroundColor: colors.cream },
   content: { padding: 24, paddingTop: 48, gap: 16 },
   header: { flexDirection: 'row' },
