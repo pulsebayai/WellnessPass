@@ -2,8 +2,19 @@ import { parseCenterQr } from '@wp/domain';
 import { CameraView, type BarcodeScanningResult } from 'expo-camera';
 import { useRouter } from 'expo-router';
 import { useEffect, useRef, useState, type ComponentRef } from 'react';
-import { AccessibilityInfo, Pressable, StyleSheet, Text, Vibration, View } from 'react-native';
+import {
+  AccessibilityInfo,
+  ActivityIndicator,
+  AppState,
+  Pressable,
+  StyleSheet,
+  Text,
+  Vibration,
+  View,
+} from 'react-native';
 import { onScanned, registerScanner } from '../../lib/checkin';
+import { useOnline } from '../../lib/useOnline';
+import { OfflineBanner } from '../OfflineBanner';
 import { colors, radius } from '../../lib/theme';
 
 type Props = { onClose: () => void };
@@ -15,6 +26,10 @@ const TITLE = 'Scan the center QR';
 const INSTRUCTION = "Point your camera at the Wellness Pass QR code at your center's counter.";
 const SCANNED = 'Code scanned.';
 const INVALID = "This isn't a Wellness Pass center code. Scan the QR code shown at your center's counter.";
+const STARTING = 'Starting camera';
+const CAMERA_ERROR = "We couldn't start the camera.";
+const TRY_AGAIN = 'Try again';
+const BACK_HOME = 'Back to home';
 const SAME_CODE_IGNORE_MS = 3_000;
 const VIBRATE_MS = 60;
 const FOCUS_DELAY_MS = 300;
@@ -26,10 +41,25 @@ export function ScannerScreen({ onClose }: Props) {
   const stopped = useRef(false);
   const lastInvalid = useRef<{ text: string; at: number } | null>(null);
   const titleRef = useRef<ComponentRef<typeof Text> | null>(null);
+  const online = useOnline();
+  // UX §3 States (B4b): the camera starts, may fail to mount, and is released while the app is in the background.
+  // `cameraKey` gives every (re)start a fresh CameraView. The app is assumed in the foreground at mount (the scanner
+  // opens from a tap); only AppState change events move it.
+  const [camera, setCamera] = useState<'starting' | 'ready' | 'error'>('starting');
+  const [cameraKey, setCameraKey] = useState(0);
+  const [foreground, setForeground] = useState(true);
+  const cameraFailed = useRef(false);
+
+  const restartCamera = () => {
+    cameraFailed.current = false;
+    setCamera('starting');
+    setCameraKey((k) => k + 1);
+  };
 
   const decide = useRef<(text: string) => void>(() => undefined);
   decide.current = (text: string) => {
     if (stopped.current) return; // one decode per burst
+    if (cameraFailed.current) return; // no decode while the camera-error card shows
     const slug = parseCenterQr(text);
     if (slug === null) {
       const now = Date.now();
@@ -50,6 +80,19 @@ export function ScannerScreen({ onClose }: Props) {
 
   useEffect(() => registerScanner((text) => decide.current(text)), []);
 
+  // Release the camera when the app leaves the foreground; restart it (Starting again) when it returns.
+  useEffect(() => {
+    let wasActive = true;
+    const sub = AppState.addEventListener('change', (next) => {
+      const active = next === 'active';
+      if (active === wasActive) return;
+      wasActive = active;
+      setForeground(active);
+      if (active) restartCamera();
+    });
+    return () => sub.remove();
+  }, []);
+
   // On open, focus goes to the title; the instruction follows in reading order.
   useEffect(() => {
     const t = setTimeout(() => {
@@ -59,37 +102,76 @@ export function ScannerScreen({ onClose }: Props) {
     return () => clearTimeout(t);
   }, []);
 
+  const showCamera = foreground && camera !== 'error';
+
   return (
     <View style={s.screen}>
-      <CameraView
-        style={StyleSheet.absoluteFill}
-        facing="back"
-        barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
-        onBarcodeScanned={scanning ? (r: BarcodeScanningResult) => onScanned(r.data) : undefined}
-        accessible={false}
-        importantForAccessibility="no"
-      />
+      {showCamera && (
+        <CameraView
+          key={cameraKey}
+          style={StyleSheet.absoluteFill}
+          facing="back"
+          barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
+          onBarcodeScanned={scanning ? (r: BarcodeScanningResult) => onScanned(r.data) : undefined}
+          onCameraReady={() => setCamera((c) => (c === 'starting' ? 'ready' : c))}
+          onMountError={() => {
+            cameraFailed.current = true;
+            setCamera('error');
+          }}
+          accessible={false}
+          importantForAccessibility="no"
+        />
+      )}
       <View style={s.overlay} pointerEvents="box-none">
         <View style={s.topBar}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Close scanner"
-            onPress={onClose}
-            style={s.close}
-          >
-            <Text style={s.closeText}>Close</Text>
-          </Pressable>
-          <Text ref={titleRef} style={s.title} accessibilityRole="header">
-            {TITLE}
-          </Text>
-        </View>
-        <View style={s.middle} pointerEvents="none" importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
-          <View style={s.frame}>
-            <View style={[s.corner, s.tl]} />
-            <View style={[s.corner, s.tr]} />
-            <View style={[s.corner, s.bl]} />
-            <View style={[s.corner, s.br]} />
+          {!online && (
+            <View style={s.banner}>
+              <OfflineBanner />
+            </View>
+          )}
+          <View style={s.topRow}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Close scanner"
+              onPress={onClose}
+              style={s.close}
+            >
+              <Text style={s.closeText}>Close</Text>
+            </Pressable>
+            <Text ref={titleRef} style={s.title} accessibilityRole="header">
+              {TITLE}
+            </Text>
           </View>
+        </View>
+        <View style={[s.middle, camera !== 'ready' && s.middleBlack]} pointerEvents="box-none">
+          {camera === 'error' ? (
+            <View style={s.errorCard}>
+              <View style={s.errorRow}>
+                <Text style={s.invalidIcon} importantForAccessibility="no">
+                  !
+                </Text>
+                <Text style={s.errorText}>{CAMERA_ERROR}</Text>
+              </View>
+              <Pressable accessibilityRole="button" onPress={restartCamera} style={s.primary}>
+                <Text style={s.primaryText}>{TRY_AGAIN}</Text>
+              </Pressable>
+              <Pressable accessibilityRole="button" onPress={onClose} style={s.secondary}>
+                <Text style={s.secondaryText}>{BACK_HOME}</Text>
+              </Pressable>
+            </View>
+          ) : camera === 'starting' || !foreground ? (
+            <View style={s.starting} pointerEvents="none">
+              <ActivityIndicator color={colors.paper} accessibilityLabel={STARTING} />
+              <Text style={s.startingText}>{STARTING}</Text>
+            </View>
+          ) : (
+            <View style={s.frame} pointerEvents="none" importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
+              <View style={[s.corner, s.tl]} />
+              <View style={[s.corner, s.tr]} />
+              <View style={[s.corner, s.bl]} />
+              <View style={[s.corner, s.br]} />
+            </View>
+          )}
         </View>
         <View style={s.bottomPanel}>
           <Text style={s.instruction}>{INSTRUCTION}</Text>
@@ -117,14 +199,37 @@ const s = StyleSheet.create({
     paddingTop: 40,
     paddingHorizontal: 8,
     paddingBottom: 8,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
   },
+  banner: { paddingHorizontal: 8, paddingTop: 4 },
+  topRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   close: { minHeight: 48, minWidth: 48, justifyContent: 'center', paddingHorizontal: 8 },
   closeText: { color: colors.paper, fontWeight: '600', fontSize: 16 },
   title: { color: colors.paper, fontWeight: '600', fontSize: 18, flexShrink: 1 },
   middle: { flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.35)' },
+  middleBlack: { backgroundColor: '#000' },
+  starting: { alignItems: 'center', gap: 12 },
+  startingText: { color: colors.paper, fontSize: 16 },
+  errorCard: {
+    width: '85%',
+    maxWidth: 360,
+    backgroundColor: colors.paper,
+    borderRadius: radius.card,
+    padding: 20,
+    gap: 12,
+  },
+  errorRow: { flexDirection: 'row', gap: 10, alignItems: 'flex-start' },
+  errorText: { color: colors.danger, fontSize: 16, lineHeight: 24, flexShrink: 1 },
+  primary: {
+    minHeight: 48,
+    borderRadius: radius.input,
+    backgroundColor: colors.ink,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 16,
+  },
+  primaryText: { color: colors.paper, fontWeight: '600', fontSize: 16 },
+  secondary: { minHeight: 48, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16 },
+  secondaryText: { color: colors.ink, fontWeight: '600', fontSize: 16 },
   frame: { width: '70%', maxWidth: 280, aspectRatio: 1 },
   corner: { position: 'absolute', width: CORNER, height: CORNER, borderColor: colors.paper },
   tl: { top: 0, left: 0, borderTopWidth: 4, borderLeftWidth: 4 },
