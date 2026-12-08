@@ -1,12 +1,14 @@
 // 04 step B10c (issue #44; plan A-47 as amended, D-52): job-log diagnostics for the Maestro Android run.
 //   node scripts/ci/android-e2e-diag.ts --console <file> --logcat <file> --focus <file> --debug <dir> --shots <dir>
-//        --package <id>
+//        --package <id> [--guard <file>]
 // Called by scripts/ci/android-e2e-run.sh after Maestro. Observes and reports only: the job's result stays Maestro's.
 // Node built-ins only, no network; the only env read is GITHUB_STEP_SUMMARY.
 // Output: per failed flow a `::group::#44 diag — failed — <flow>` block (message, #44 signature flag, hierarchy of
 // the failed command, focus samples and filtered logcat lines in the window start − 10 s … end + 5 s, screenshot
 // names); whole-stream crash/ANR blocks + one `::warning title=App crash/ANR::` per block (report-only); always one
-// `#44 summary: flows=<n> failed=<f> phone_input=<p> crash_anr=<c>` line. Every printed line has digit runs ≥ 6
+// `#44 summary: flows=<n> failed=<f> phone_input=<p> crash_anr=<c>` line. With --guard (issue #44 fix: the
+// scripts/ci/android-e2e-guard.ts log) the summary gains ` relaunch=<r> settle_timeout=<s>` and each failed flow's group
+// lists the guard lines in its window; a missing guard file → `guard log not captured` and zero counts. Every printed line has digit runs ≥ 6
 // replaced by `<N digits>`, so fixture phones and the fixture PIN never reach the log.
 // Exit codes: 0 on every finding (missing logcat/focus/debug/shots → `<input>: not captured`) · 1 unreadable
 // --console · 2 usage error.
@@ -46,7 +48,7 @@ const err = (s: string): void => {
 
 // ---- arguments ---------------------------------------------------------------------------------------------
 type Args = Record<
-  'console' | 'logcat' | 'focus' | 'debug' | 'shots' | 'package',
+  'console' | 'logcat' | 'focus' | 'debug' | 'shots' | 'package' | 'guard',
   string | undefined
 >;
 function parseArgs(argv: string[]): Args | null {
@@ -57,6 +59,7 @@ function parseArgs(argv: string[]): Args | null {
     debug: undefined,
     shots: undefined,
     package: undefined,
+    guard: undefined,
   };
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
@@ -74,7 +77,7 @@ function main(): number {
   const args = parseArgs(process.argv.slice(2));
   if (!args || !args.console || !args.package) {
     err(
-      'usage: node scripts/ci/android-e2e-diag.ts --console <file> --logcat <file> --focus <file> --debug <dir> --shots <dir> --package <id>',
+      'usage: node scripts/ci/android-e2e-diag.ts --console <file> --logcat <file> --focus <file> --debug <dir> --shots <dir> --package <id> [--guard <file>]',
     );
     return 2;
   }
@@ -159,6 +162,31 @@ function main(): number {
   const focusText = readOptional('focus', args.focus);
   const debugDir = dirOptional('debug', args.debug);
   const shotsDir = dirOptional('shots', args.shots);
+  const guardGiven = args.guard !== undefined;
+  let guardText: string | null = null;
+  if (guardGiven) {
+    try {
+      guardText = fs.readFileSync(args.guard as string, 'utf8');
+    } catch {
+      out('guard log not captured');
+    }
+  }
+
+  // ---- guard log (issue #44 fix) ---------------------------------------------------------------------------------
+  type GuardLine = { raw: string; t: number; kind: 'relaunch' | 'settle_timeout' };
+  const GUARD_RE =
+    /^#44 (relaunch|settle timeout) \d{4}-\d{2}-\d{2}T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?Z(?:\s|$)/;
+  const guardLines: GuardLine[] = [];
+  for (const raw of (guardText ?? '').split('\n')) {
+    const mt = GUARD_RE.exec(raw.trimEnd());
+    if (!mt) continue;
+    if (mt[1] === 'relaunch' && !/ pid=\d+$/.test(raw.trimEnd())) continue;
+    guardLines.push({
+      raw: raw.trimEnd(),
+      t: tod(mt[2], mt[3], mt[4]),
+      kind: mt[1] === 'relaunch' ? 'relaunch' : 'settle_timeout',
+    });
+  }
 
   type LogLine = { raw: string; t: number | null; pid: string | null; tag: string | null };
   const LOG_RE =
@@ -409,6 +437,15 @@ function main(): number {
       );
     }
 
+    if (guardGiven) {
+      out('-- guard lines in the window');
+      if (guardText === null) out('guard log not captured');
+      else {
+        const g = guardLines.filter((x) => inWindow(x.t, start, end));
+        out(g.length > 0 ? g.map((x) => x.raw).join('\n') : 'no guard line in the window');
+      }
+    }
+
     out('-- screenshots');
     if (!shotsDir) out('shots: not captured');
     else {
@@ -454,7 +491,11 @@ function main(): number {
 
   // ---- summary -------------------------------------------------------------------------------------------------
   const failed = flows.filter((f) => f.result === 'failed');
-  const summary = `#44 summary: flows=${flows.length} failed=${failed.length} phone_input=${failed.filter(isSignature).length} crash_anr=${crashAnr}`;
+  const summary = `#44 summary: flows=${flows.length} failed=${failed.length} phone_input=${failed.filter(isSignature).length} crash_anr=${crashAnr}${
+    guardGiven
+      ? ` relaunch=${guardLines.filter((g) => g.kind === 'relaunch').length} settle_timeout=${guardLines.filter((g) => g.kind === 'settle_timeout').length}`
+      : ''
+  }`;
   out(summary);
 
   const stepSummary = process.env.GITHUB_STEP_SUMMARY;
