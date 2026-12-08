@@ -31,3 +31,25 @@ Branch `maint/44-cold-start` · design: `issue-44-fix-design.md` (owner approved
 - [Uncertain] G10's "127.0.0.1 only" probe uses the runner's first non-internal IPv4; with none it checks only the printed address.
 
 **Next:** builder — `scripts/ci/android-e2e-guard.ts` (new), `scripts/ci/android-e2e-run.sh`, `scripts/ci/android-e2e-diag.ts` per the design; then verifier on a full green run, then the ≥ 5 android-e2e runs (acceptance 2).
+
+#### builder · 2026-12-08
+**Read:** CLAUDE.md, architecture.md (D-52, Test paths), `issue-44-fix-design.md` incl. Owner rulings, tester handoff above, `scripts/tests/android-e2e-{guard.test.ts,diag.test.ts,wiring.test.sh}` + `__fixtures__/android-e2e-guard/`, `apps/mobile/.maestro/scripts/settle.js`, `scripts/ci/android-e2e-{run.sh,diag.ts}`.
+
+**Produced:** commit `8f9de45` (`build:`), source only:
+- `scripts/ci/android-e2e-guard.ts` (new): binds 127.0.0.1 only, prints `#44 guard: listening on 127.0.0.1:<port>`; GET `/settle` polls `dumpsys activity recents` (`A=<uid>:<package>`) + `pidof` every 250 ms, 2 consecutive clear polls → 200 `{"settled":true,"ms"}`, 8 s bound → 200 `{"settled":false}` + `#44 settle timeout <ISO> ms=<n>` in `--log` + `::warning title=#44 settle timeout::`; any other path/method → 404. Tails `--logcat` from its size at start; signature = `Start proc`/`am_proc_start` of P → `am_kill`/`Killing` of P with reason exactly `remove task` within 5 s (logcat time) → after `--confirm-ms` (default 1500) `pidof` empty (exit 1) and `mCurrentFocus` not the package (an adb error or a missing focus line = no relaunch). Pids with `Process: <pkg>, PID: P` (FATAL) or `am_crash`/`am_anr` never match; each pid's kill is handled once; signatures run through one serial queue; 30 s cooldown on logcat time from the last relaunched kill; cap 3 → `::warning title=#44 relaunch cap::`. Only adb calls: `shell pidof`, `shell dumpsys window`, `shell dumpsys activity recents`, one `shell am start -W -a MAIN -c LAUNCHER -n <pkg>/.MainActivity`. Bind failure → `::warning title=#44 guard::…`, exit 1. Creates `--log` empty at start (so diag sees "captured, 0").
+- `scripts/ci/android-e2e-run.sh`: guard backgrounded after the focus sampler (`guard_pid=$!`), `-e SETTLE_URL="http://127.0.0.1:54390"` after the SERVICE_ROLE_KEY line, `$guard_pid` added to the existing kill/wait, diag gets `--guard "$out/guard.txt"`; header comment updated. Exit stays `exit "$rc"`.
+- `scripts/ci/android-e2e-diag.ts`: optional `--guard <file>`; with it the summary gains ` relaunch=<r> settle_timeout=<s>` (relaunch counts only `#44 relaunch <ISO> pid=<n>`), each failed group gets `-- guard lines in the window`; missing file → `guard log not captured`, counts 0. Without `--guard` output unchanged.
+
+**Local:** `pnpm lint` 0, `pnpm typecheck` 0, `pnpm test` (node 66/66, mobile jest 314/314, all `*.test.sh` ok), `pnpm build` 0, `bash -n` run script ok, wiring 14/14 ok.
+
+**CI:** `ci` run **48101601104** (dispatch at 8f9de45) = success, all jobs (unit, lint, typecheck, build, db, functions, web e2e).
+**Android:** `android-e2e` run **48101606334** (dispatch at 8f9de45) = success, Maestro 16/16 passed; `#44 summary: flows=16 failed=0 phone_input=0 crash_anr=0 relaunch=0 settle_timeout=0`. 16 `/settle` calls, each `settled in 294–373 ms (2 polls)`; 0 `#44 relaunch`, 0 `settle timeout`, no guard bind warning. The 5 permission flows (checkin, checkin-permission, checkin-recovery, checkin-refusals, staff-checkin-member-view) all passed, so standalone `clearState` + `launchApp { permissions }` behaves as before (design R4). This is run 1 of the ≥ 5 for acceptance 2.
+
+**Deviations from plan:** none in scope. Formatting choice: `LAUNCHER_START = ['am', 'start', '-W']` constant so Prettier keeps `'am', 'start'` on one line (wiring case 13 counts it per line).
+
+**Assumptions:**
+- [Likely] Every settle took exactly the minimum 2 polls, i.e. recents and pidof were already clear on the first poll after `clearState`. That matches design R3 (recents can be clear before the posted removal's kill runs), so settle alone may not close the race; the relaunch count over the ≥ 5 runs is what measures it.
+- [Likely] An adb failure during confirm is treated as "unknown" and never relaunches (fail closed toward Maestro's own result).
+- [Certain] Nothing secret is printed by the guard: it logs fixed text, pids, ms and ISO times only.
+
+**Next:** verifier (red run 48097504632 vs green 48101601104 + android 48101606334; diff scope = the three source files; no test path touched), then the remaining ≥ 4 android-e2e runs on the last commit.
