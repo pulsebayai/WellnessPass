@@ -30,3 +30,10 @@ After merge, repeat both M-1 links on the same phone once the post-merge dev EAS
 
 ## Noted, not blocking
 "Updated <time>" at the bottom of the status screen sits under the Android navigation bar in the screenshot [Uncertain whether it scrolls into view]; filed as issue #68.
+
+## B11(i) post-merge repeat (2026-12-08 20:52 IST)
+PR #53 merged as 52889ea; deploy 48091107539 published dev EAS Update group be9bcc92-4ded-4dbb-b530-b912f589c826 (runtime 1.1.0). Owner restarted the app twice, then tapped both links on the same phone:
+- `wellnesspass://e2e-scan?url=…` → Expo Router "Unmatched Route" / "Page could not be found", no scanner, no Confirm: **PASS** (`b11i-post-merge-e2e-scan-unmatched.jpg`).
+- `wellnesspass://checkin/e2e-center` → app opens on the existing order ("already checked in", token 001): **PASS** (`b11i-post-merge-checkin-link.jpg`).
+- [Likely] the post-merge update was loaded (two restarts as specified); the screens do not show the update id.
+- Follow-up: the default Unmatched Route screen echoes the link URL and offers a Sitemap → issue #69 (before the first staging APK).
