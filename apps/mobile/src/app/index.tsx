@@ -177,8 +177,14 @@ export default function Index() {
     setAccount((prev) => (v === null && prev ? { ...next, visits: prev.visits } : next));
   }, [userId, signOut]);
 
-  // Load on sign-in, and again when the connection comes back.
-  useEffect(() => { void load(); }, [load, online]);
+  // Load on start / sign-in / user change (also offline: 03 B6 cold start), and on reconnect (false → true) only (A-48).
+  const lastOnline = useRef(online);
+  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    const was = lastOnline.current;
+    lastOnline.current = online;
+    if (online && !was) void load();
+  }, [online, load]);
 
   // Re-read whenever the app returns to the foreground.
   useEffect(() => {
