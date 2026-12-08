@@ -78,6 +78,7 @@ Reads of the visit family are member-only in 04 (D-49 reworded); staff/admin rea
 - **Privacy.** No new personal data. Orders hold menu labels; audit holds menu codes (regex-limited) and ids. No staff/admin read of visits or orders in 04 (→ 05); members read only their own. 06 must read only token, kind (counter), state (TV rule) through its own view.
 - **Accessibility.** API returns raw codes/states; domain gives `formatToken` and labels; text + icon for states (designer, UX-AC).
 - **Reliability.** No offline queue (out of scope). Key rule AC-24. A lost response is recovered by replay (same key) or by reading `my_visits` on resume.
+- **Mobile network time limits (A-48, D-53; owner "Fix now in 04", 8 Dec).** Every request the mobile Supabase client makes settles: PostgREST reads ≤ 10 s, Auth ≤ 15 s per attempt, Edge Functions ≤ 20 s backstop (the check-in's own 15 s abort decides first, D-48 unchanged). The wallet does not start a re-read when the connection drops. Contract: API → Mobile network timeouts.
 
 ## Data model changes
 Postgres 17 [Certain]. Two migrations, Milestone A; names fixed (builder may only bump the date so they sort after `20261205000001`): **M1 `20261206000001_visits_orders.sql`** (types, tables, ledger changes, triggers, RLS, policies, views, grants) and **M2 `20261206000002_checkin_functions.sql`** (`private.service_day`, `public.member_check_in`, `public.ops_upsert_menu_item`), each with `supabase/migrations/down/<name>.down.sql`. **No sequences** (uuid keys; tokens are computed, not a sequence), so A-37 has nothing to revoke; 0013 still runs. `centers.timezone` exists, NOT NULL, default `Asia/Kolkata`, validated against `pg_timezone_names` by `centers_before_write` [Certain] (Q3).
@@ -244,6 +245,7 @@ Ok response: `{ok:true, visitId, centerId, centerName, tokenNo, serviceDay, acce
 | `apps/mobile/src/components/MemberWallet.tsx`, `LedgerList.tsx` | Check in action; debit token line | `MemberWallet.test.tsx`, `LedgerList.test.tsx` | B |
 | `apps/mobile/src/lib/supabase.ts`, `wallet.ts`, new `checkin.ts`, `visits.ts`, `menu.ts` | types, `visit_token_no`, invoke with region, reads | `wallet.test.ts` | B |
 | `docs/test-data.md` | fixture menus; check-in tests use pool members with own grants; O-5 one visit per pool member until 05 | — | A |
+| `apps/mobile/src/lib/timedFetch.ts` (new), `apps/mobile/src/lib/supabase.ts` (`global: { fetch: timedFetch }`), `apps/mobile/src/app/index.tsx` (online effect split) | A-48 / D-53: per-request time limits; no re-read on `true → false` (API → Mobile network timeouts). JS only: no dependency, no native change, `app.json` unchanged | new `lib/timedFetch.test.ts`, `lib/supabaseTimeout.test.ts`; `routing.test.tsx` append; `mobile-native-unchanged.test.sh` unchanged | B |
 
 **Existing tests whose expectations change (tester edits, owner approval; none weakened):**
 | # | Test | Change | Why |
@@ -332,6 +334,63 @@ Expo Router makes every file under `apps/mobile/src/app/` an intent target of th
 | DL-10 | `placed: '12'` + first successful read null, then a later read VISIT_A → no notice, no vibration (decision made once) | notice on mount |
 | DL-11 | `centerId` of another center (read null) + `notice` + `placed` → "This visit has ended…" only | notices shown |
 Existing cases contradicted by this contract (they assert the vulnerable behaviour): Test strategy §5 **#36**, owner ruling required before the tester edits them.
+
+### Mobile network timeouts (architect, 8 Dec, A-48; D-53)
+**Why.** React Native 0.88.1 builds its Android OkHttp client with `connectTimeout(0)` and `readTimeout(0)` (`OkHttpClientProvider.kt` l.52–53 [Certain]), and OkHttp's dispatcher runs at most 5 requests per host (default [Certain]). supabase-js 2.119.2 sets no time limit (`db.timeout` unset) [Certain]. On a black-holed link (weak signal, captive Wi-Fi, the emulator after airplane mode) a request never settles. Hung wallet reads fill the host's 5 slots. A later `member-checkin` then waits in OkHttp's queue while its own 15 s timer runs, so the member sees UX §6 "We couldn't confirm your order" again and again (tester triage of android-e2e 47939326046 / 47945668535 / 47963573750: no new sockets for ≈ 40 s after the toggle, then a burst).
+
+**Module `apps/mobile/src/lib/timedFetch.ts` (new; builder).** Exports, exactly:
+- `READ_TIMEOUT_MS = 10_000`: a URL containing `/rest/v1/`.
+- `AUTH_TIMEOUT_MS = 15_000`: a URL containing `/auth/v1/`.
+- `FUNCTION_TIMEOUT_MS = CHECKIN_TIMEOUT_MS + 5_000` (= 20 000; `CHECKIN_TIMEOUT_MS` imported from `@wp/domain`): a URL containing `/functions/v1/`.
+- `DEFAULT_TIMEOUT_MS = 15_000`: any other URL (Storage, Realtime HTTP; neither is used in 04).
+- `timeoutFor(url: string): number`: substring tests in the order functions → auth → rest → default, on the URL string. No `URL` parsing, because Hermes' `URL` getters are incomplete.
+- `createTimedFetch(getBase: () => typeof fetch = () => globalThis.fetch): typeof fetch`: `getBase()` is resolved **on every call**, not at import, so tests can replace `globalThis.fetch`.
+- `timedFetch = createTimedFetch()`.
+
+**Behaviour of one call `(input, init)`:**
+1. `url` = `input` if it is a string, `input.href` for a `URL`, `input.url` otherwise; `ms = timeoutFor(url)`.
+2. `caller = init?.signal`. If it is already aborted, reject at once with `abortError('Request aborted')` and do not call the base.
+3. `controller = new AbortController()`; call `getBase()(input, { ...init, signal: controller.signal })`. Every other `init` field is passed unchanged.
+4. Timer `setTimeout(ms)`: **first** reject with `abortError('Request timed out')`, **then** `controller.abort()`. The order matters: our error wins over the base's own `AbortError: Aborted`.
+5. Caller abort (listener with `{ once: true }`): reject with `abortError('Request aborted')`, then `controller.abort()`.
+6. Base settles first: resolve with **the same** `Response` object, or reject with the base's error unchanged.
+7. Settle once. On any settle, clear the timer and remove the caller listener (no timer and no listener left behind).
+
+`abortError(message)` = `Object.assign(new Error(message), { name: 'AbortError' })`. It is a plain `Error`, because every consumer reads only `.name`.
+- **It must reject, never resolve with a synthetic `Response`.** auth-js turns a fetch **rejection** into `AuthRetryableFetchError` (status 0), which never removes a session. A synthetic non-OK `Response` would become `AuthUnknownError` (not retryable), and `_callRefreshToken` would remove an expired session (`GoTrueClient.js` l.4359–4376 [Certain]).
+- **`AbortError`, not `TimeoutError`.** postgrest-js 2.119.2 `fetchWithRetry` retries a rejected GET up to 3 times (waits of 1, 2 and 4 s). It skips the retry only for `name === 'AbortError'`, or for `TimeoutError` when the **caller's** signal is aborted (`index.mjs` l.212 [Certain]). A `TimeoutError` from our timer would therefore be retried, giving up to 4 × 10 s + 7 s per read.
+- **Not `AbortSignal.timeout` / `AbortSignal.any`.** Both exist on RN 0.88.1 (`src/private/webapis/dom/abort-api/AbortSignal.js` [Certain]). They are not used because (a) under jest, Node's `AbortSignal.timeout` runs on Node-internal timers that jest fake timers do not advance [Likely], so the tests could not drive it; and (b) `AbortSignal.any` keeps a listener on the caller's signal until garbage collection, while the manual combiner removes it on settle. No polyfill, no new dependency, no native change.
+- **Coverage.** RN `fetch` (whatwg-fetch 3.6.20 over XHR) resolves on `onload`, so the timer also bounds the body [Likely]. An abort calls `xhr.abort()`, which cancels the OkHttp `Call` and frees its dispatcher slot [Likely].
+
+**Wiring.** In `apps/mobile/src/lib/supabase.ts`, add `global: { fetch: timedFetch }` to the `createClient` options. Nothing else in `supabase.ts` changes. supabase-js 2.119.2 hands `global.fetch` to four places [Certain: `dist/index.mjs` l.706–730]:
+- Auth: the raw fetch.
+- PostgREST: inside `fetchWithAuth`, so the read timer starts after the access token is resolved. A token wait is itself bounded by the Auth limit.
+- Functions.
+- Storage.
+
+`db.timeout` is **not** set: the rule lives in one place. **Unchanged:** `lib/auth.ts` (`pin-login`/`pin-change` call `fetch` directly with their own 15 s abort) and `lib/checkin.ts` (its 15 s `controller.signal` arrives as the caller signal, step 5).
+
+**What callers see on a timeout** (no new copy, no new UI state):
+| Request | Result | Existing handling (unchanged) |
+|---|---|---|
+| PostgREST reads: `index.tsx` profiles / role assignments, `wallet.ts` `loadMemberships`/`loadHistory`, `visits.ts`, `menu.ts`, `useVisitStatus` | `{ data: null, count: null, status: 0, statusText: '', error: { message: 'AbortError: Request timed out', hint: 'Request was aborted (timeout or manual cancellation)', code: '', details } }`; **one** fetch call, no postgrest retry | `p.error`/`r.error` → `loadError` (first load: account error online, offline card offline; later loads keep the account) · `loadMemberships` throws → credits error card (online) / offline card · `fetchActiveVisits` throws → last list kept · history → history error card · `useVisitStatus` → `failed` · menu → its error state |
+| Auth `/token` refresh (auto-refresh, or `getSession` with an expired access token) | `AuthRetryableFetchError` (status 0); retried inside the 30 s tick: ≤ 2 timed attempts ≈ 30.2 s; then the 30 s ticker retries | Session stays in storage; no `_removeSession`, no `SIGNED_OUT`, so no "Your access changed" |
+| `member-checkin` | `checkin.ts` aborts at 15 s → `{ kind: 'no_answer' }`, same key on Try again (D-48). The 20 s backstop never fires first | UX §6 no-answer, unchanged |
+
+**Known pre-existing limit (not changed here; Risks 20).** On a cold start with an **expired** access token and a failed refresh, `getSession` and `INITIAL_SESSION` report `null` (auth-js `__loadSession` l.2544–2569), so `index.tsx` shows Sign in while the session is still stored. The ticker's next successful refresh fires `TOKEN_REFRESHED`, and `onAuthStateChange` restores it. This already happens today with plain offline (fast "Network request failed"). Today a black-holed link instead gives an endless spinner. With A-48 it behaves like plain offline after ≈ 30 s.
+
+**Wallet re-read on connectivity (`apps/mobile/src/app/index.tsx`).** Replace `useEffect(() => { void load(); }, [load, online]);` with exactly:
+```ts
+// Load on start / sign-in / user change (also offline: 03 B6 cold start), and on reconnect (false → true) only (A-48).
+const lastOnline = useRef(online);
+useEffect(() => { void load(); }, [load]);
+useEffect(() => {
+  const was = lastOnline.current;
+  lastOnline.current = online;
+  if (online && !was) void load();
+}, [online, load]);
+```
+Rule: **no load on `true → false`**. Loads stay on mount, on a `userId` change (`load` identity), on `false → true`, on foreground, on wallet re-focus, on Try again and on pull-to-refresh, all as today. Each of these is now bounded by the timeouts above. The 03 B6 cold-start-offline tests still see reads, because `useOnline` is `false` at mount and the mount load is kept. Not adopted: coalescing overlapping `load()` calls (option for later if a run still shows a queued check-in).
 
 ### Scripts
 `scripts/center-qr.ts --slug <slug> --name <center name> [--out <dir>]` (AC-18; writes `<slug>.png` + `<slug>.html` only; base URL only from `@wp/domain` `QR_BASE_URL`, never an argument, so a wrong domain cannot be printed by typo).
@@ -755,6 +814,8 @@ Edits to `sdlc/product/architecture.md`:
 
 **Applied in A16 (architect, 6 Dec; header `Updated: 2026-12-06`)** — items 1–8 above plus the plan review additions (plan A16 list): member-checkin rate limit 30/60 s; check-in acceptance selects that center (`wp_member_center`); D-29 note "04/05" → "05"; lock order with the token advisory lock and the advisory-lock key spaces (02 one-bigint `hashtext(phone)`; 04 two-int class 4); `visits`, `orders`, `menu_items` in the SELECT-only/definer-writes list as well as the D-38 list; `private.service_day` service_role only (D-24 set unchanged); nightly (b) read-only AC-2 reconciliation; policy 1 Maestro on the E2E-variant APK (`EXPO_PUBLIC_WP_SCAN_HOOK=1`, plan D-1/P-1); policy 3(c) staging test-center menu + 1.1.0 over 1.0.x; Environments: `seed-center-menu.ts`, `center-qr.ts` (Node ≥ 22.15), deploy order; D-34 note (getUser refuses signed-out tokens, run 47566913235; no D-51); request hash over the body as sent; `visits_one_active` fallback defensive. Row 04 "Arch change? → yes" was already set by the owner's `roadmap/start-04` commit.
 
+**Applied 8 Dec (architect, A-48, owner "Fix now in 04"):** Stack → apps/mobile line on per-request time limits; **D-53** row; header.
+
 **Applied 8 Dec (architect, B11 reviewer I-1):** D-51 row; Stack → apps/mobile deep-link rule; header `Updated: 2026-12-08`; D-34 note drops "(no D-51)".
 
 ## Risks & areas of concern (ranked)
@@ -778,6 +839,12 @@ Edits to `sdlc/product/architecture.md`:
 16. **Deep links into trusted UI (B11 reviewer I-1, fixed by D-51).** `wellnesspass://visit?notice=<text>&placed=<n>` rendered link text as an app notice (focused by TalkBack) and a fake "Order placed" + vibration. Fix: params are flags/numbers checked against the screen's own read (API → Mobile deep-link routes). No credit impact before or after. Residual: a link can re-show true facts about the member's own active visit. [Certain]
 17. **Cloud EAS env could re-enable `e2e-scan` (B11 reviewer M-1).** Not visible to repo tests; impact equals the accepted `checkin/<slug>` link. Mitigation: B11(h) adb check on the dev build and after the first EAS Update; repo guard (eas.json pin) before the first staging APK. [Likely]
 18. **`useOnline` null reachability = online (B11 reviewer N-3).** Accepted for R1 (UI only; D-48 retries follow outcomes). [Certain]
+19. **Hung mobile requests block check-in (A-48, owner "Fix now in 04", 8 Dec).** OkHttp has no connect/read timeout and allows 5 requests per host. Fixed by D-53: reads 10 s, Auth 15 s, Functions 20 s backstop, no wallet re-read on going offline. Residual risks:
+    - A check-in queued behind 5 hung reads keeps ≥ 5 s of its 15 s.
+    - A read can still wait up to ≈ 30 s for an Auth refresh before its own 10 s starts.
+    - A healthy but slow read over 10 s now fails and shows the existing error card (a Mumbai PostgREST read is ≈ 0.1–0.5 s, so 10 s is about 20× headroom) [Likely].
+    - Not re-measured on a device; the next `Check-in recovery` Maestro run is the proof.
+20. **Expired-token cold start on a bad link shows Sign in (pre-existing, not changed).** A failed refresh makes `getSession`/`INITIAL_SESSION` report `null` while the session stays stored; the auto-refresh ticker restores it on reconnect. Before A-48 a black-holed link showed an endless spinner. Candidate for the #44 product-hang classification (A-47); a fix would be an `index.tsx` change (keep `session` unknown on `AuthRetryableFetchError`), decided with the owner. [Likely]
 
 ## Out of scope
 Per intent: staff queues, state transitions, Done with tea, shake unlock, visit completion, cancel, no-show, refund (05) · TV board/Realtime and its TV-safe view (06) · guest/single visit, override, audit view (07) · menu/counter/plan editing UI, queue monitor (08) · iOS, member web, Play Store, App Links opening the app · offline ordering · queue priority/reorder · push notifications · historic visits in the volume seed · **moved to 05 (R-4):** staff/admin reads of `visits`, `orders`, `menu_items` (D-49 as first proposed), their isolation-matrix cells and policies, and the console member-detail token column · dropped (R-4): T9 read timing, SVG poster output (one HTML poster + PNG only), any landing beyond one static `/c/<slug>` page · Pondicherry's menu content (seeded by `seed-center-menu.ts` when the owner supplies it, Q11).

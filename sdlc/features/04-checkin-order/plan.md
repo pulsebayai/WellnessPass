@@ -196,6 +196,58 @@ Every B step: no file under `supabase/migrations/`; after B3a `mobile-native-unc
   - **Acceptance.** (1) Both new tests green; red run id + failing names + one-line reasons in the tester handoff. (2) **Forced probe** on throw-away branch `ci/issue44-probe` from the builder commit (**never merged**, deleted after; run id in the verifier handoff), android-e2e via `workflow_dispatch`: one flow temporarily asserts `"issue44-probe-never"` after sign-in → the job log shows its `#44 diag — failed` group with the home screen's hierarchy (plus focus and logcat lines, digits masked), the summary line, and the job's result equals Maestro's (that flow failed). (3) The **next real #44 hit** (any `mobile-e2e` run on this branch or later) prints a diagnostics block from which the architect classifies the cause by the rule above (recorded in #44 and a handoff); then a follow-up fix with the owner. **#44 stays open until that fix lands**; it stays on the roadmap's R1 must-fix list.
   - **B11(b) consequence.** #44 is not fixed by B10c, so a #44 hit in the B10b or B11 `mobile-e2e` run is handled per plan: per-flow evidence only with owner OK (every flow passed in some attempt, as for 03-B/04-A), or a re-run (`rerun-failed-jobs`). Either way the hit's diagnostics block is recorded in #44 and the handoff (it may satisfy acceptance (3)); `crash_anr` > 0 in any cited run → verifier FAIL.
   - **Accepted (owner ruling 8 Dec, D-52):** #44 keeps failing about 1 run in 4 until classified; crash/ANR is reported, not gated (pending the owner's answer on the recommendation). Cost: ≈ +5 s per run (readiness poll, log copy, diag), logcat stream and 5 s focus sampler add minor emulator load.
+- **A-48 (architect, 8 Dec; owner ruling "Fix now in 04") — mobile Supabase requests get time limits (D-53).** The full contract is in spec API → **Mobile network timeouts**; on any difference, the spec wins.
+  - **Problem.** RN 0.88.1 OkHttp has `connectTimeout(0)`/`readTimeout(0)` and 5 requests per host. A black-holed link hangs the wallet reads (4 per `load`, plus one on every `online` change, offline too). The hung reads fill the slots, so `member-checkin` queues while its 15 s timer runs, and the member gets the §6 no-answer again and again. Safe, because the key stays the same (D-48), but the member cannot order. Evidence: tester triage of android-e2e 47939326046 / 47945668535 / 47963573750.
+  - **Options.**
+    - (A) **Chosen:** a fetch wrapper per URL class. Reads 10 s, Auth 15 s, Functions 20 s backstop, other 15 s. Every request is bounded, and reads end before a queued check-in's timer runs out.
+    - (B) One 15 s limit for everything (the tester's proposal). Simpler, but a check-in queued behind 15 s reads can expire before it is even sent, which is the very symptom.
+    - (C) supabase-js `db.timeout` only. Built in, but leaves Auth and Functions unbounded.
+  - **Decisions.**
+    - **Values:**
+      - `READ_TIMEOUT_MS` 10 000 (`/rest/v1/`). Below `CHECKIN_TIMEOUT_MS`, so a queued check-in keeps ≥ 5 s.
+      - `AUTH_TIMEOUT_MS` 15 000 (`/auth/v1/`). Matches `lib/auth.ts`; a refresh makes ≤ 2 attempts ≈ 30.2 s in the 30 s tick.
+      - `FUNCTION_TIMEOUT_MS` = `CHECKIN_TIMEOUT_MS + 5 000` (`/functions/v1/`). A backstop only: `checkin.ts`' own 15 s abort fires first. D-48 is unchanged (timeout = no answer → same key).
+      - `DEFAULT_TIMEOUT_MS` 15 000.
+      - `pin-login`/`pin-change` stay on their own 15 s in `lib/auth.ts` (they call `fetch` directly).
+    - **Signals:** a manual combiner (`AbortController` + `setTimeout` + a `{ once: true }` caller listener, cleared on settle), not `AbortSignal.timeout`/`any`. Both exist on RN 0.88.1, but jest fake timers cannot drive Node's `AbortSignal.timeout` [Likely], and `any` keeps listeners until garbage collection.
+    - **Error:** the wrapper **rejects** with `Error` `name: 'AbortError'`, message `Request timed out` (caller abort: `Request aborted`). It never resolves with a synthetic Response, because auth-js would then remove an expired session. It is not `TimeoutError`, because postgrest-js would retry the GET 3 more times.
+      - A read returns `{ data: null, status: 0, error.message 'AbortError: Request timed out' }`, with one fetch call. Existing error UIs handle it (spec table).
+    - **Auth:** supabase-js passes `global.fetch` to Auth too. An abort becomes `AuthRetryableFetchError`, so the session stays stored, with no `SIGNED_OUT` and no "Your access changed".
+      - Pre-existing and unchanged: an expired-token cold start with a failed refresh shows Sign in until the ticker refreshes (spec Risks 20, #44 candidate).
+    - **Offline skip:** no `load` on `online` `true → false`. Load on mount / user change (also offline, as the 03 B6 tests require) and on `false → true`. Foreground, focus, Try again and pull-to-refresh are unchanged (exact code in spec).
+  - **For the planner: one new step (suggested B10d).**
+    - **Lane:** never batched (auth/session behaviour, all mobile network I/O). Runs before B11. No file overlap with B10b/B10c, except that `index.tsx` and `routing.test.tsx` are also touched by B10b, so it runs after B10b's builder commit.
+    - **Builder files only:** `apps/mobile/src/lib/timedFetch.ts` (new), `apps/mobile/src/lib/supabase.ts` (one option), `apps/mobile/src/app/index.tsx` (effect split). No dependency, no `app.json`/native change (AC-28).
+    - **Proof:**
+      - Local `pnpm lint && pnpm typecheck && pnpm test && pnpm build`.
+      - Red = CI `unit` on the `test:` commit.
+      - Green = a full green `ci` run on the builder commit, plus the next `mobile-e2e` run at or after it, with `Check-in recovery` passed and `mobile-native-unchanged` green.
+    - **Verifier:** mobile checklist; diff ⊆ the 3 files; no test edited.
+  - **Tests first (tester; jx, CI `unit`; jest fake timers; expected RED unless marked guard).**
+    - `apps/mobile/src/lib/timedFetch.test.ts` (new; red reason for the whole file: `Cannot find module './timedFetch'`):
+      - T1 'timeoutFor: …/functions/v1/x → 20000, …/auth/v1/token → 15000, …/rest/v1/my_memberships → 10000, other → 15000; FUNCTION_TIMEOUT_MS === CHECKIN_TIMEOUT_MS + 5000; READ_TIMEOUT_MS < CHECKIN_TIMEOUT_MS'
+      - T2 'hanging read whose base ignores its signal: pending at 9 999 ms, rejects at 10 000 ms with name AbortError + message "Request timed out"; base signal aborted'
+      - T3 'hanging auth / functions URL rejects at 15 000 / 20 000, not before'
+      - T4 'caller signal aborted at 3 000 ms → rejects AbortError "Request aborted" at once; base signal aborted; jest.getTimerCount() === 0'
+      - T5 'already-aborted caller signal → rejects, base never called'
+      - T6 'response before the limit → resolves with the same Response object; no timer left; caller listener removed (removeEventListener called with the added handler)'
+      - T7 'base rejection (TypeError "Network request failed") passes through unchanged (same error object)'
+      - T8 'method, headers, body forwarded unchanged; base gets a signal that is not the caller's'
+      - T9 'URL object and Request-like { url } inputs select the right limit'
+      - T10 'getBase resolved per call: replacing globalThis.fetch after createTimedFetch() is honoured'
+    - `apps/mobile/src/lib/supabaseTimeout.test.ts` (new; the **real** `./supabase`, `./secureStorage` mocked in-memory, `globalThis.fetch` = jest.fn, `supabase.auth.stopAutoRefresh()` in `beforeAll`; assert with settled flags after `jest.advanceTimersByTimeAsync`, so a red is an assertion failure, not a jest timeout):
+      - S1 'supabase.from("my_memberships").select("*") with a hanging fetch settles at 10 000 ms with data null, status 0, error.message "AbortError: Request timed out"; fetch called exactly once after 20 s more (no retry)'. Red today: never settles.
+      - S2 'loadMemberships() rejects after READ_TIMEOUT_MS'. Red today: never settles.
+      - S3 'expired stored session + hanging /auth/v1/token: getSession() settles by 31 s with an error for which isAuthRetryableFetchError is true; the stored session item is still in storage; no SIGNED_OUT event; ≤ 2 /token calls'. Red today: never settles.
+      - S4 guard (green on arrival, characterization) 'createCheckInAttempt().submit(payload) with a hanging member-checkin fetch → pending at 14 999, { kind: "no_answer" } at 15 000; the fetch signal is aborted at 15 000; retry() sends a body with the same idempotencyKey'.
+    - `apps/mobile/src/routing.test.tsx` (append a new `describe` only; no existing case edited):
+      - R1 'wallet loaded; online true → false (rerender, no foreground, timers flushed) → no new profiles / my_role_assignments / my_memberships / my_visits read; "No connection" shown'. Red today: a load on every `online` change.
+      - R2 guard 'then false → true → exactly one new profiles read'.
+      - The existing 03 B6 cold-start-offline cases stay unchanged and green (they need the mount load while offline). If any existing case needs a load on `true → false`, stop: `Blocked - needs architect`.
+  - **Accepted:**
+    - A slow (> 10 s) but healthy read now fails into the existing error card.
+    - A read may wait ≈ 30 s for an Auth refresh before its own limit starts.
+    - Overlapping `load()` calls are not coalesced (option for later).
 
 ## Risks
 | Risk | Impact | Mitigation / rollback |
@@ -1393,3 +1445,29 @@ Pre-declared at the plan gate (architect-accepted 6 Dec; the spec's "Existing co
 - Deviations from plan: D-12 (diag reads Maestro 2.13 per-flow debug folders; see Deviations).
 - Assumptions: [Certain] job exits with Maestro's code in every run (rc 1 = 1). [Certain] the job log echoes `FIXTURE_PIN: <value>` in GitHub's per-step `env:` blocks — set in `android-e2e.yml` (unchanged, pre-existing), not printed by the run or diag script; the verifier's "no FIXTURE_PIN in the log" check will see it — needs an architect/owner call (e.g. move it to a secret), out of B10c's files. [Likely] Maestro 2.13 always writes `screen-hierarchy/` for the failed step; `commands.json` carries no `metadata.hierarchy` (fallback used in both groups). [Uncertain] the cause of the two check-in flow failures (hierarchies suggest a tea-selection tap not registering and a no-answer path ending in the error state).
 - Next: orchestrator → probe `ci/issue44-probe` from e9608da (create, dispatch, delete) → verifier B10c (red 47905564646 job 146929150140; green ci 47963573717; android-e2e 47963573750) → triage of `Check-in, order and status` / `Check-in recovery` with B10b/B11 → decision on the `FIXTURE_PIN` env echo.
+
+#### architect · A-48 / D-53 mobile request time limits (owner "Fix now in 04") · 2026-12-08
+- **Read:**
+  - CLAUDE.md; architecture.md (Stack → apps/mobile, D-48, D-51, D-52); plan.md A-47, B10b/B10c/B11 and the B10c builder handoff.
+  - `apps/mobile/src/lib/{supabase,checkin,auth,useOnline}.ts`, `src/app/index.tsx`, `routing.test.tsx` (03 B6 offline cases).
+  - Installed sources: supabase-js 2.119.2 `dist/index.mjs` (fetch wiring l.706–730); postgrest-js 2.119.2 (`fetchWithRetry` l.197–233, error shape l.419–458, `withTimeout`); auth-js 2.119.2 (`_handleRequest`, `_callRefreshToken`, `__loadSession`); RN 0.88.1 `OkHttpClientProvider.kt` and `abort-api/AbortSignal.js`; whatwg-fetch 3.6.20.
+- **Produced:**
+  - spec.md: NFR bullet, **API → Mobile network timeouts** (module contract, error table, auth note, exact `index.tsx` effect), Existing code row, Risks 19–20, Proposed architecture changes note.
+  - plan.md **A-48** (options, decisions, step proposal B10d, test list T1–T10 / S1–S4 / R1–R2).
+  - architecture.md: Stack → apps/mobile D-53 sentence, **D-53** row, header.
+  - No code or test changed.
+- **State:** design decided; step B10d to be added by the planner; tester next.
+- **Assumptions:**
+  - [Certain] OkHttp `connectTimeout(0)`/`readTimeout(0)` on RN 0.88.1.
+  - [Certain] supabase-js hands `global.fetch` to Auth, PostgREST (inside `fetchWithAuth`) and Functions.
+  - [Certain] postgrest-js does not retry `AbortError` but does retry a `TimeoutError` while the caller's signal is not aborted.
+  - [Certain] auth-js maps any fetch rejection to `AuthRetryableFetchError` and removes a session only on non-retryable errors.
+  - [Certain] `AbortSignal.timeout`/`any` exist on RN 0.88.1.
+  - [Likely] jest fake timers do not drive Node's `AbortSignal.timeout`.
+  - [Likely] whatwg-fetch resolves after the body (XHR `onload`), and an abort cancels the OkHttp call and frees its slot.
+  - [Likely] auth-js's auto-refresh ticker runs in RN without the AppState hook.
+  - [Uncertain] whether the bounded reads alone make `Check-in recovery` pass on the emulator; the next `mobile-e2e` run decides. Coalescing `load()` is the held-back option.
+- **Next:**
+  - Planner: add B10d (never batched; files and proof per A-48), and add "B10d ticked" to the B11 entry.
+  - Tester: red per A-48. Then builder → verifier (mobile checklist + `Check-in recovery` passed in `mobile-e2e`).
+  - Owner: informed of D-53 (architecture.md edited under the 04 lock).
