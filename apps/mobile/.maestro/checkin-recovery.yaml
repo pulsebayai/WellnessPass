@@ -127,14 +127,26 @@ onFlowComplete:
       - assertNotVisible: "Connect to the internet to place your order\\."
 # §6 no answer (the request left before the emulator's network carried traffic, or got no reply): the member taps
 # Try again, which resends the same idempotency key (D-48), so a request that did reach the server is not doubled.
-- runFlow:
-    when: { visible: "We couldn't confirm your order\\. .*" }
+# B10d (owner 8 Dec): a bounded loop, at most 3 Try again taps, each counted in the log; after each tap it waits for
+# any outcome (same pattern as above). A 4th no-answer still fails the flow at the "Order placed" wait below, and
+# `expect_visits COUNT 1` stays the double-send check.
+- repeat:
+    times: 3
+    while:
+      visible: "We couldn't confirm your order\\. .*"
     commands:
+      - scrollUntilVisible: { element: "Try again", direction: DOWN, centerElement: true, timeout: 10000 }
       - extendedWaitUntil:
           visible: { text: "Try again", enabled: true }
           timeout: 15000
+      - evalScript: "${output.tryAgain = (output.tryAgain || 0) + 1}"
+      - evalScript: "${console.log('check-in recovery: Try again #' + output.tryAgain)}"
       - takeScreenshot: checkin-recovery-no-answer
       - tapOn: "Try again"
+      - extendedWaitUntil:
+          visible: "(Order placed\\.( Your token is \\d \\d \\d\\.)?|We couldn't confirm your order\\. .*|Connect to the internet to place your order\\.|Choose a tea flavor\\.|Choose a tea temperature\\.|Choose a shake\\.)"
+          timeout: 30000
+- evalScript: "${console.log('check-in recovery: Try again taps = ' + (output.tryAgain || 0))}"
 - extendedWaitUntil:
     visible: "Order placed\\.( Your token is \\d \\d \\d\\.)?"
     timeout: 30000

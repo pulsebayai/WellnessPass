@@ -91,20 +91,26 @@ onFlowComplete:
 - runScript: { file: scripts/checkin.js, env: { ACTION: expect_visits, PHONE: "${output.mPhone}", CENTER: e2e-center, COUNT: "0" } }
 
 # UX-AC-7: tea, temperature, shake → summary with the cost and the balance after; then Surprise me.
-- scrollUntilVisible: { element: "Ginger", direction: UP, timeout: 10000 }
+# B10d (owner 8 Dec): `centerElement` puts each tile mid-screen (not under the header or at the list edge) before the
+# tap, and `checked: true` (ChoiceTile `accessibilityState.checked`) confirms the tap registered.
+- scrollUntilVisible: { element: "Ginger", direction: UP, centerElement: true, timeout: 10000 }
 - tapOn: "Ginger"
-- scrollUntilVisible: { element: "Hot", direction: DOWN, timeout: 10000 }
+- assertVisible: { text: "Ginger", checked: true }
+- scrollUntilVisible: { element: "Hot", direction: DOWN, centerElement: true, timeout: 10000 }
 - tapOn: "Hot"
-- scrollUntilVisible: { element: "Vanilla", direction: DOWN, timeout: 10000 }
+- assertVisible: { text: "Hot", checked: true }
+- scrollUntilVisible: { element: "Vanilla", direction: DOWN, centerElement: true, timeout: 10000 }
 - tapOn: "Vanilla"
+- assertVisible: { text: "Vanilla", checked: true }
 - scrollUntilVisible: { element: "Ginger · Hot — free", direction: DOWN, timeout: 10000 }
 - scrollUntilVisible: { element: "Vanilla — 1 shake credit", direction: DOWN, timeout: 10000 }
 - scrollUntilVisible: { element: "1 shake credit will be used at E2E Center.", direction: DOWN, timeout: 10000 }
 - scrollUntilVisible: { element: "Shakes left after: 2", direction: DOWN, timeout: 10000 }
 - assertNotVisible: "Choose a tea flavor."
 - assertNotVisible: "Choose a shake."
-- scrollUntilVisible: { element: "Surprise me, we pick a tea flavor for you", direction: UP, timeout: 10000 }
+- scrollUntilVisible: { element: "Surprise me, we pick a tea flavor for you", direction: UP, centerElement: true, timeout: 10000 }
 - tapOn: "Surprise me, we pick a tea flavor for you"
+- assertVisible: { text: "Surprise me, we pick a tea flavor for you", checked: true }
 - scrollUntilVisible: { element: "Surprise me · Hot — free", direction: DOWN, timeout: 10000 }
 - scrollUntilVisible: { element: "Vanilla — 1 shake credit", direction: DOWN, timeout: 10000 }
 
@@ -136,7 +142,7 @@ onFlowComplete:
 - assertNotVisible: "Choose your tea and shake"
 
 # Back → the wallet (never the order): the row with the same token, balance 1 lower, history "Shake · Token" −1.
-- scrollUntilVisible: { element: "Back to home", direction: UP, timeout: 10000 }
+- scrollUntilVisible: { element: "Back to home", direction: UP, centerElement: true, timeout: 10000 }
 - tapOn: "Back to home"
 - extendedWaitUntil:
     visible: "Check in, scan the QR code at your center"

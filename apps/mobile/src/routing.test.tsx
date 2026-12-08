@@ -1966,3 +1966,108 @@ describe('routing — 04 B10b single navigation guard (I-2, M-2)', () => {
     expect(b8Nav.replace).not.toHaveBeenCalled();
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// 04 B10d (A-48, D-53; spec API → Mobile network timeouts, "Wallet re-read on connectivity"). Additions only; every
+// case above is unchanged (the 03 B6 cold-start-offline cases still see their mount reads). Rule: the wallet loads on
+// start, on a user change and on reconnect (`online` false → true); going offline (true → false) starts NO load, so
+// a black-holed link does not queue more hung reads in front of a check-in. Foreground, focus, Try again and
+// pull-to-refresh are unchanged (not exercised here: no AppState change, focus stays true).
+// ---------------------------------------------------------------------------------------------
+describe('routing — 04 B10d no wallet re-read on going offline (A-48)', () => {
+  let currentStateDesc: PropertyDescriptor | undefined;
+  const WALLET_READS = ['profiles', 'my_role_assignments', 'my_memberships', 'my_visits'] as const;
+  const readCounts = () => Object.fromEntries(WALLET_READS.map((t) => [t, callsTo(t)]));
+  /** Lets every pending read and effect run (timers flushed), with no foreground and no focus change. */
+  const settle = async () => {
+    for (let i = 0; i < 5; i++) await b8Settle();
+  };
+  const setOnline = async (view: { rerender: (el: React.ReactElement) => unknown }, value: boolean) => {
+    useOnline.mockReturnValue(value);
+    await act(async () => {
+      await view.rerender(<Index />);
+    });
+    await settle();
+  };
+
+  beforeEach(() => {
+    eqCalls = [];
+    authCallback = null;
+    appStateHandlers = [];
+    mockB8Params.current = {};
+    jest.mocked(b9bUseIsFocused).mockImplementation(() => true);
+    mockDb.session = SESSION;
+    useOnline.mockReturnValue(true);
+    supabase.from.mockImplementation(richFrom);
+    auth.onAuthStateChange!.mockImplementation((cb: (event: string, session: unknown) => void) => {
+      authCallback = cb;
+      return { data: { subscription: { unsubscribe: jest.fn() } } };
+    });
+    auth.signOut!.mockImplementation(async () => {
+      mockDb.session = null;
+      authCallback?.('SIGNED_OUT', null);
+      return { error: null };
+    });
+    jest.spyOn(AppState, 'addEventListener').mockImplementation((type: string, handler: (s: AppStateStatus) => void) => {
+      if (type === 'change') appStateHandlers.push(handler);
+      return {
+        remove: () => {
+          appStateHandlers = appStateHandlers.filter((h) => h !== handler);
+        },
+      } as ReturnType<typeof AppState.addEventListener>;
+    });
+    currentStateDesc = Object.getOwnPropertyDescriptor(AppState, 'currentState');
+    Object.defineProperty(AppState, 'currentState', { value: 'active', configurable: true, writable: true });
+    jest.spyOn(secureStorage, 'setItem').mockResolvedValue(undefined);
+    jest.spyOn(secureStorage, 'getItem').mockResolvedValue(null);
+    mockDb.tables = {
+      profiles: { rows: [{ id: USER_ID, display_name: 'E2E Member' }] },
+      my_role_assignments: { rows: [] },
+      my_memberships: { rows: [membershipRow(10)] },
+      ledger_history: { rows: [openingRow(10)] },
+      my_visits: { rows: [] },
+    };
+  });
+
+  afterEach(() => {
+    if (currentStateDesc) Object.defineProperty(AppState, 'currentState', currentStateDesc);
+    jest.mocked(b9bUseIsFocused).mockImplementation(() => true);
+    supabase.from.mockImplementation(originalFrom);
+    auth.onAuthStateChange!.mockImplementation(originalOnAuth);
+    auth.signOut!.mockImplementation(originalSignOut);
+    useOnline.mockReturnValue(true);
+    jest.restoreAllMocks();
+  });
+
+  it('R1 wallet loaded; online true → false (rerender, no foreground, timers flushed) → no new profiles / my_role_assignments / my_memberships / my_visits read; "No connection" shown', async () => {
+    const view = await render(<Index />);
+    expect(await screen.findByLabelText('10 shakes left at E2E Center')).toBeOnTheScreen();
+    await settle();
+    expect(callsTo('profiles')).toBeGreaterThan(0);
+    expect(screen.queryByText('No connection')).toBeNull();
+    const before = readCounts();
+
+    await setOnline(view, false);
+
+    expect(await screen.findByText('No connection')).toBeOnTheScreen();
+    expect(readCounts()).toEqual(before);
+    expect(auth.signOut).not.toHaveBeenCalled();
+  });
+
+  it('R2 guard then false → true → exactly one new profiles read', async () => {
+    const view = await render(<Index />);
+    expect(await screen.findByLabelText('10 shakes left at E2E Center')).toBeOnTheScreen();
+    await settle();
+    await setOnline(view, false);
+    expect(await screen.findByText('No connection')).toBeOnTheScreen();
+    const before = callsTo('profiles');
+
+    await setOnline(view, true);
+
+    await waitFor(() => expect(callsTo('profiles')).toBe(before + 1));
+    await settle();
+    expect(callsTo('profiles')).toBe(before + 1);
+    expect(screen.queryByText('No connection')).toBeNull();
+    expect(screen.getByLabelText('10 shakes left at E2E Center')).toBeOnTheScreen();
+  });
+});
