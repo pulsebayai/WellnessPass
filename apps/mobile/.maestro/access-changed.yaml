@@ -11,8 +11,9 @@ onFlowComplete:
   # 02 step 30 (appended): …0002 back to the fixture PIN, no pending change, even when the reset branch fails.
   - runScript: { file: scripts/fixture-pin.js, env: { ACTION: restore, PHONE: "+919000000002" } }
 ---
-- launchApp:
-    clearState: true
+- clearState
+- runScript: scripts/settle.js
+- launchApp
 # Cold start (#28, #33): 60 s, raised from 30 s (owner, 4 Dec) because slow CI emulator cold starts overran it.
 - extendedWaitUntil:
     visible: { id: "phone-input" }

@@ -12,8 +12,9 @@ onFlowComplete:
   - runScript: { file: scripts/fixture-role.js, env: { ACTION: revoke, PHONE: "+919000000005", CENTER: e2e-center } }
   - runScript: { file: scripts/fixture-role.js, env: { ACTION: ensure, PHONE: "+919000000005", CENTER: e2e-center-b } }
 ---
-- launchApp:
-    clearState: true
+- clearState
+- runScript: scripts/settle.js
+- launchApp
 # Cold start (#28, #33): 60 s, raised from 30 s (owner, 4 Dec) because slow CI emulator cold starts overran it.
 - extendedWaitUntil:
     visible: { id: "phone-input" }

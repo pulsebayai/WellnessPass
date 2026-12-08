@@ -182,6 +182,68 @@ test('summary line + step-summary table', () => {
   }
 });
 
+// ---- Issue #44 fix (issue-44-fix-design.md, owner approved 8 Dec): --guard <file> -------------------------------
+// guard.txt fixture: `#44 settle timeout 2026-12-08T10:00:05.000Z ms=8000` (before the member-wallet window) and
+// `#44 relaunch 2026-12-08T10:00:40.300Z pid=4321` (inside the window 10:00:28 … 10:01:45). With --guard the summary
+// gains ` relaunch=<r> settle_timeout=<s>`; without it the format is unchanged (the SUMMARY cases above).
+// Red at the test commit: the diag script rejects the unknown --guard (usage error), so the first assertion of each
+// case fails with "no relaunch= field".
+function runWithGuard(guard: string) {
+  const args = [
+    script,
+    '--console', path.join(fx, 'maestro-console.txt'),
+    '--logcat', path.join(fx, 'logcat-stream.txt'),
+    '--focus', path.join(fx, 'focus.txt'),
+    '--debug', path.join(fx, 'maestro'),
+    '--shots', path.join(fx, 'shots'),
+    '--package', PKG,
+    '--guard', guard,
+  ];
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  delete env.GITHUB_STEP_SUMMARY;
+  const r = spawnSync(process.execPath, args, { cwd: root, env, encoding: 'utf8' });
+  return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+}
+
+function assertGuardSummary(r: { status: number | null; stdout: string; stderr: string }) {
+  const line = r.stdout.split('\n').find((l) => l.startsWith('#44 summary:')) ?? '';
+  assert.match(line, / relaunch=\d+/, `no relaunch= field in the summary (diag exited ${r.status}; summary: "${line}")`);
+  assertRan(r);
+}
+
+test('D1: --guard → summary ends with relaunch=1 settle_timeout=1', () => {
+  const r = runWithGuard(path.join(fx, 'guard.txt'));
+  assertGuardSummary(r);
+  const summaries = r.stdout.split('\n').filter((l) => l.startsWith('#44 summary:'));
+  assert.equal(summaries.length, 1, 'exactly one #44 summary line');
+  assert.match(
+    r.stdout,
+    /^#44 summary: flows=2 failed=1 phone_input=1 crash_anr=1 relaunch=1 settle_timeout=1$/m,
+    'summary with relaunch/settle_timeout counts',
+  );
+});
+
+test('D2: relaunch line inside a failed flow window appears in its group', () => {
+  const r = runWithGuard(path.join(fx, 'guard.txt'));
+  assertGuardSummary(r);
+  const g = groups(r.stdout, `${FAILED_HDR}member-wallet`);
+  assert.equal(g.length, 1, 'exactly one failed group for member-wallet');
+  assert.ok(g[0]!.includes('#44 relaunch 2026-12-08T10:00:40.300Z pid=4321'), 'in-window relaunch line in the group');
+  assert.ok(!g[0]!.includes('#44 settle timeout'), 'guard line before the window not in the group');
+});
+
+test('D3: --guard file missing → relaunch=0 settle_timeout=0, "guard log not captured", exit 0', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'wp-diag-noguard-'));
+  try {
+    const r = runWithGuard(path.join(tmp, 'no-guard.txt'));
+    assertGuardSummary(r);
+    assert.ok(r.stdout.split('\n').some((l) => /guard log not captured/.test(l)), 'guard log not captured');
+    assert.match(r.stdout, /^#44 summary: flows=2 failed=1 phone_input=1 crash_anr=1 relaunch=0 settle_timeout=0$/m);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test('unreadable --console → non-zero exit', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'wp-diag-noconsole-'));
   try {

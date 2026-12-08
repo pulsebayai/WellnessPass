@@ -1,0 +1,30 @@
+2026-12-08 10:01:00.180  1234  1290 I am_proc_start: [0,4301,10190,com.pulsebay.wellnesspass,next-top-activity,{com.pulsebay.wellnesspass/com.pulsebay.wellnesspass.MainActivity}]
+2026-12-08 10:01:00.200  1234  1260 I ActivityManager: Start proc 4301:com.pulsebay.wellnesspass/u0a190 for next-top-activity {com.pulsebay.wellnesspass/com.pulsebay.wellnesspass.MainActivity}
+2026-12-08 10:01:00.230  1234  1290 I am_kill : [0,4301,com.pulsebay.wellnesspass,-10000,crash]
+2026-12-08 10:01:00.230  1234  1260 I ActivityManager: Killing 4301:com.pulsebay.wellnesspass/u0a190 (adj -10000): crash
+
+2026-12-08 10:01:40.180  1234  1290 I am_proc_start: [0,4302,10190,com.pulsebay.wellnesspass,next-top-activity,{com.pulsebay.wellnesspass/com.pulsebay.wellnesspass.MainActivity}]
+2026-12-08 10:01:40.200  1234  1260 I ActivityManager: Start proc 4302:com.pulsebay.wellnesspass/u0a190 for next-top-activity {com.pulsebay.wellnesspass/com.pulsebay.wellnesspass.MainActivity}
+2026-12-08 10:01:40.230  1234  1290 I am_kill : [0,4302,com.pulsebay.wellnesspass,-10000,anr]
+2026-12-08 10:01:40.230  1234  1260 I ActivityManager: Killing 4302:com.pulsebay.wellnesspass/u0a190 (adj -10000): anr
+
+2026-12-08 10:02:20.180  1234  1290 I am_proc_start: [0,4303,10190,com.pulsebay.wellnesspass,next-top-activity,{com.pulsebay.wellnesspass/com.pulsebay.wellnesspass.MainActivity}]
+2026-12-08 10:02:20.200  1234  1260 I ActivityManager: Start proc 4303:com.pulsebay.wellnesspass/u0a190 for next-top-activity {com.pulsebay.wellnesspass/com.pulsebay.wellnesspass.MainActivity}
+2026-12-08 10:02:20.230  1234  1290 I am_kill : [0,4303,com.pulsebay.wellnesspass,-10000,stop com.pulsebay.wellnesspass]
+2026-12-08 10:02:20.230  1234  1260 I ActivityManager: Killing 4303:com.pulsebay.wellnesspass/u0a190 (adj -10000): stop com.pulsebay.wellnesspass
+
+2026-12-08 10:03:00.180  1234  1290 I am_proc_start: [0,4304,10190,com.pulsebay.wellnesspass,next-top-activity,{com.pulsebay.wellnesspass/com.pulsebay.wellnesspass.MainActivity}]
+2026-12-08 10:03:00.200  1234  1260 I ActivityManager: Start proc 4304:com.pulsebay.wellnesspass/u0a190 for next-top-activity {com.pulsebay.wellnesspass/com.pulsebay.wellnesspass.MainActivity}
+2026-12-08 10:03:00.230  1234  1290 I am_kill : [0,4304,com.pulsebay.wellnesspass,-10000,clear data]
+2026-12-08 10:03:00.230  1234  1260 I ActivityManager: Killing 4304:com.pulsebay.wellnesspass/u0a190 (adj -10000): clear data
+
+2026-12-08 10:03:40.200  1234  1260 I ActivityManager: Start proc 4305:com.pulsebay.wellnesspass/u0a190 for next-top-activity {com.pulsebay.wellnesspass/com.pulsebay.wellnesspass.MainActivity}
+2026-12-08 10:03:40.900  4305  4305 E AndroidRuntime: FATAL EXCEPTION: main
+2026-12-08 10:03:40.900  4305  4305 E AndroidRuntime: Process: com.pulsebay.wellnesspass, PID: 4305
+2026-12-08 10:03:40.900  4305  4305 E AndroidRuntime: java.lang.RuntimeException: GUARD_CRASH_MARKER
+2026-12-08 10:03:41.100  1234  1290 I am_kill : [0,4305,com.pulsebay.wellnesspass,-10000,remove task]
+
+2026-12-08 10:04:20.180  1234  1290 I am_proc_start: [0,4400,10190,com.pulsebay.wellnesspass,next-top-activity,{com.pulsebay.wellnesspass/com.pulsebay.wellnesspass.MainActivity}]
+2026-12-08 10:04:20.200  1234  1260 I ActivityManager: Start proc 4400:com.pulsebay.wellnesspass/u0a190 for next-top-activity {com.pulsebay.wellnesspass/com.pulsebay.wellnesspass.MainActivity}
+2026-12-08 10:04:20.230  1234  1290 I am_kill : [0,4400,com.pulsebay.wellnesspass,-10000,remove task]
+2026-12-08 10:04:20.230  1234  1260 I ActivityManager: Killing 4400:com.pulsebay.wellnesspass/u0a190 (adj -10000): remove task

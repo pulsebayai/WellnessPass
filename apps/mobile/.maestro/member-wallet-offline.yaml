@@ -10,8 +10,9 @@ onFlowStart:
 onFlowComplete:
   - setAirplaneMode: disabled
 ---
-- launchApp:
-    clearState: true
+- clearState
+- runScript: scripts/settle.js
+- launchApp
 - extendedWaitUntil:
     visible: { id: "phone-input" }
     timeout: 60000

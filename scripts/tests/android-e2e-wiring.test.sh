@@ -26,8 +26,23 @@
 #   7. (guard) no am start / am force-stop / am crash / pm clear / runFlow in the run script (comment lines ignored).
 #   8. (guard) android-e2e.yml emulator step has no ram-size.
 #   9. (guard) no apps/mobile/.maestro/subflows/.
-#  10. (guard) maestro test arguments unchanged — the five argument lines of the pre-B10c call, verbatim.
+#  10. (guard) maestro test arguments unchanged — the five argument lines of the pre-B10c call, verbatim, plus (issue
+#      #44 fix, owner approved 8 Dec) the sixth line `  -e SETTLE_URL="http://127.0.0.1:54390" \` right after the
+#      SERVICE_ROLE_KEY line.
 # Cases 1-6 are red on the test commit (no diagnostics yet); 7-10 are green on arrival.
+# Issue #44 fix (sdlc/product/references/issue-44-fix-design.md, owner approved 8 Dec):
+#  11. guard backgrounded after the logcat stream, before maestro, killed + waited — exactly one
+#      `node scripts/ci/android-e2e-guard.ts --logcat $out/logcat-stream.txt --port 54390 --log $out/guard.txt
+#      --package com.pulsebay.wellnesspass`, ending in `&`, its pid taken with `<var>=$!` on the next line; after the
+#      maestro rc and before the diag call, a `kill` and a `wait` line both naming that variable.
+#  12. diag call adds `--guard $out/guard.txt`.
+#  13. scripts/ci/android-e2e-guard.ts (comment lines ignored) has exactly one `am start` and no `pm clear`,
+#      `force-stop` or `am crash` (also matched when written as separate string arguments, e.g. 'am', 'start').
+#  14. (guard) flows settle before launch — no flow under apps/mobile/.maestro has `clearState: true`; each of the 16
+#      flows has, after its `---`, `- clearState`, then `- runScript: scripts/settle.js`, then `- launchApp`, in that
+#      order, before the first `extendedWaitUntil`; apps/mobile/.maestro/scripts/settle.js exists.
+# Cases 10-13 are red on the #44 test commit (no guard, no SETTLE_URL yet); 14 is green on arrival (settle.js is a
+# no-op until the run script passes SETTLE_URL).
 # Parsing: comment lines (first non-blank char `#`) are ignored; backslash continuations and trailing `|` are joined
 # into logical lines (the first physical line number is kept). No secret is read or printed.
 set -uo pipefail
@@ -199,28 +214,123 @@ c10() {
   n=1
   while IFS= read -r want; do
     got="$(sed -n "$((start + n))p" "$RUN")"
-    [ "$got" = "$want" ] || { echo "argument line $n changed"; return 1; }
+    [ "$got" = "$want" ] || {
+      case "$want" in *SETTLE_URL*) echo "SETTLE_URL missing or changed (argument line $n)" ;; *) echo "argument line $n changed" ;; esac
+      return 1
+    }
     n=$((n + 1))
   done <<'EOF'
   -e FIXTURE_PIN="${FIXTURE_PIN}" \
   -e SUPABASE_URL="${SUPABASE_URL:-}" \
   -e SERVICE_ROLE_KEY="${SUPABASE_SERVICE_ROLE_KEY:-}" \
+  -e SETTLE_URL="http://127.0.0.1:54390" \
   --format junit --output "$out/junit-android-e2e.xml" \
 EOF
-  got="$(sed -n "$((start + 5))p" "$RUN")"
+  got="$(sed -n "$((start + 6))p" "$RUN")"
   case "$got" in
     '  --debug-output "$out/maestro"'*) ;;
-    *) echo "argument line 5 changed"; return 1 ;;
+    *) echo "argument line 6 changed"; return 1 ;;
   esac
   rest="${got#  --debug-output \"\$out/maestro\"}"
-  printf '%s' "$rest" | grep -Eq -- '(^|[[:space:]])-' && { echo "new argument on line 5"; return 1; }
+  printf '%s' "$rest" | grep -Eq -- '(^|[[:space:]])-' && { echo "new argument on line 6"; return 1; }
   if printf '%s' "$rest" | grep -Eq '\\[[:space:]]*$'; then
-    nxt="$(sed -n "$((start + 6))p" "$RUN" | sed 's/^[[:space:]]*//')"
+    nxt="$(sed -n "$((start + 7))p" "$RUN" | sed 's/^[[:space:]]*//')"
     case "$nxt" in '|'*|'2>&1'*) ;; *) echo "line after the arguments is not a pipe"; return 1 ;; esac
   fi
 }
 if r="$(c10)"; then ok 'maestro test arguments unchanged'
 else bad 'maestro test arguments unchanged' "$r"; fi
+
+# ---- Issue #44 fix --------------------------------------------------------------------------------------------
+GUARD="$ROOT/scripts/ci/android-e2e-guard.ts"
+GUARD_LN="$(first_ln 'node[[:space:]]+scripts/ci/android-e2e-guard\.ts')"
+# Normalised logical line $1: quotes dropped, ${out} → $out.
+norm_line() { range "$1" "$(($1 + 1))" | cut -f2- | tr -d "\"'" | sed 's/\${out}/$out/g'; }
+has_arg() { printf ' %s \n' "$1" | grep -Fq -- " $2 " || printf ' %s \n' "$1" | grep -Fq -- " $2;"; }
+
+# ---- 11. guard backgrounded after the logcat stream, before maestro; killed + waited ---------------------------
+c11() {
+  local n line logcat_ln nxt var why=""
+  n="$(printf '%s\n' "$LOGICAL" | cut -f2- | grep -Ec 'node[[:space:]]+scripts/ci/android-e2e-guard\.ts')"
+  [ "$n" = 1 ] || { echo "guard not started (node scripts/ci/android-e2e-guard.ts call count = $n, want 1)"; return 1; }
+  logcat_ln="$(first_ln 'adb logcat .*-v threadtime')"
+  lt "${logcat_ln:-}" "$GUARD_LN" || why="$why [guard not after the logcat stream]"
+  lt "$GUARD_LN" "${MAESTRO_LN:-}" || why="$why [guard not before maestro test]"
+  line="$(norm_line "$GUARD_LN")"
+  for a in '--logcat $out/logcat-stream.txt' '--port 54390' '--log $out/guard.txt' '--package com.pulsebay.wellnesspass'; do
+    has_arg "${line%&*}" "$a" || why="$why [missing: $a]"
+  done
+  printf '%s\n' "$line" | grep -Eq '[^&]&[[:space:]]*$' || why="$why [guard not backgrounded]"
+  nxt="$(printf '%s\n' "$LOGICAL" | awk -F'\t' -v g="$GUARD_LN" '$1 + 0 > g + 0 { print $2; exit }')"
+  var="$(printf '%s\n' "$nxt" | sed -nE 's/^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)=\$!.*$/\1/p')"
+  if [ -z "$var" ]; then
+    why="$why [no <var>=\$! right after the guard]"
+  elif [ -z "${RC_LN:-}" ] || [ -z "$DIAG_LN" ]; then
+    why="$why [no maestro rc or no diag call]"
+  else
+    range "$((RC_LN + 1))" "$DIAG_LN" | cut -f2- | grep -E '(^|[[:space:];&|])kill[[:space:]]' \
+      | grep -Eq "\\\$\\{?$var\\}?([^A-Za-z0-9_]|\$)" || why="$why [guard (\$$var) not killed between the maestro rc and the diag call]"
+    range "$((RC_LN + 1))" "$DIAG_LN" | cut -f2- | grep -E '(^|[[:space:];&|])wait[[:space:]]' \
+      | grep -Eq "\\\$\\{?$var\\}?([^A-Za-z0-9_]|\$)" || why="$why [guard (\$$var) not waited between the maestro rc and the diag call]"
+  fi
+  [ -z "$why" ] || { echo "$why"; return 1; }
+}
+if r="$(c11)"; then ok 'guard backgrounded after the logcat stream, before maestro; killed and waited'
+else bad 'guard backgrounded after the logcat stream, before maestro; killed and waited' "$r"; fi
+
+# ---- 12. diag call adds --guard ---------------------------------------------------------------------------------
+c12() {
+  [ -n "$DIAG_LN" ] || { echo "no diag call"; return 1; }
+  has_arg "$(norm_line "$DIAG_LN")" '--guard $out/guard.txt' || { echo "diag call has no --guard \$out/guard.txt"; return 1; }
+}
+if r="$(c12)"; then ok 'diag call adds --guard $out/guard.txt'
+else bad 'diag call adds --guard $out/guard.txt' "$r"; fi
+
+# ---- 13. guard script: exactly one am start; no pm clear / force-stop / am crash --------------------------------
+c13() {
+  local code n q why=""
+  [ -f "$GUARD" ] || { echo "guard not found (scripts/ci/android-e2e-guard.ts)"; return 1; }
+  code="$(grep -Ev '^[[:space:]]*(//|/\*|\*)' "$GUARD")"
+  q="[\"'\`]?"
+  n="$(printf '%s\n' "$code" | grep -Eo "(^|[^[:alnum:]_])am$q[[:space:],]+${q}start([^[:alnum:]_-]|\$)" | grep -c .)"
+  [ "$n" = 1 ] || why="$why [am start count = $n (want 1)]"
+  printf '%s\n' "$code" | grep -Eq "(^|[^[:alnum:]_])pm$q[[:space:],]+${q}clear" && why="$why [pm clear]"
+  printf '%s\n' "$code" | grep -Eq 'force-stop' && why="$why [force-stop]"
+  printf '%s\n' "$code" | grep -Eq "(^|[^[:alnum:]_])am$q[[:space:],]+${q}crash" && why="$why [am crash]"
+  [ -z "$why" ] || { echo "$why"; return 1; }
+}
+if r="$(c13)"; then ok 'guard script has exactly one am start and no pm clear / force-stop / am crash'
+else bad 'guard script has exactly one am start and no pm clear / force-stop / am crash' "$r"; fi
+
+# ---- 14. guard: flows settle before launch ----------------------------------------------------------------------
+FLOWS="access-changed checkin-permission checkin-recovery checkin-refusals checkin member-wallet-offline
+member-wallet-states member-wallet offline pin-change session-restore signin-member signin-staff
+staff-checkin-member-view staff-member-view staff-multi-center"
+# First line number > $2 in file $1 matching ERE $3.
+ln_after() { awk -v s="$2" -v re="$3" 'NR > s + 0 && $0 ~ re { print NR; exit }' "$1"; }
+c14() {
+  local f file sep cs rs la ew hits count=0 why=""
+  [ -f "$MAESTRO_DIR/scripts/settle.js" ] || why="$why [apps/mobile/.maestro/scripts/settle.js missing]"
+  hits="$(grep -El 'clearState:[[:space:]]*true' "$MAESTRO_DIR"/*.yaml 2>/dev/null | xargs -r -n1 basename | tr '\n' ' ')"
+  [ -z "$hits" ] || why="$why [clearState: true in: $hits]"
+  for f in $FLOWS; do
+    count=$((count + 1))
+    file="$MAESTRO_DIR/$f.yaml"
+    [ -f "$file" ] || { why="$why [$f.yaml missing]"; continue; }
+    sep="$(grep -n '^---[[:space:]]*$' "$file" | head -1 | cut -d: -f1)"
+    [ -n "$sep" ] || { why="$why [$f: no ---]"; continue; }
+    cs="$(ln_after "$file" "$sep" '^- clearState[[:space:]]*$')"
+    rs="$(ln_after "$file" "$sep" '^- runScript:[[:space:]]*(\{[[:space:]]*file:[[:space:]]*)?scripts/settle\.js')"
+    la="$(ln_after "$file" "$sep" '^- launchApp')"
+    ew="$(ln_after "$file" "$sep" '^- extendedWaitUntil')"
+    lt "$cs" "$rs" && lt "$rs" "$la" && lt "$la" "$ew" \
+      || why="$why [$f: clearState=${cs:-none} settle=${rs:-none} launchApp=${la:-none} extendedWaitUntil=${ew:-none}]"
+  done
+  [ "$count" = 16 ] || why="$why [flow list has $count entries, want 16]"
+  [ -z "$why" ] || { echo "$why"; return 1; }
+}
+if r="$(c14)"; then ok 'flows: clearState → runScript settle.js → launchApp before the first extendedWaitUntil'
+else bad 'flows: clearState → runScript settle.js → launchApp before the first extendedWaitUntil' "$r"; fi
 
 if [ "$fail" -ne 0 ]; then echo "android-e2e-wiring: FAILURES"; exit 1; fi
 echo "android-e2e-wiring: all ok"

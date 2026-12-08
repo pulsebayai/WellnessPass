@@ -8,8 +8,9 @@ name: Check-in camera permission
 onFlowStart:
   - setAirplaneMode: disabled
 ---
+- clearState
+- runScript: scripts/settle.js
 - launchApp:
-    clearState: true
     permissions:
       camera: deny
 # Cold start (#28, #33): 60 s, as the other flows.

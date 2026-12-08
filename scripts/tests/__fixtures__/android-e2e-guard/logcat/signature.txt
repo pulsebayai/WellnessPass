@@ -1,0 +1,4 @@
+2026-12-08 10:00:40.180  1234  1290 I am_proc_start: [0,4321,10190,com.pulsebay.wellnesspass,next-top-activity,{com.pulsebay.wellnesspass/com.pulsebay.wellnesspass.MainActivity}]
+2026-12-08 10:00:40.200  1234  1260 I ActivityManager: Start proc 4321:com.pulsebay.wellnesspass/u0a190 for next-top-activity {com.pulsebay.wellnesspass/com.pulsebay.wellnesspass.MainActivity}
+2026-12-08 10:00:40.230  1234  1290 I am_kill : [0,4321,com.pulsebay.wellnesspass,-10000,remove task]
+2026-12-08 10:00:40.230  1234  1260 I ActivityManager: Killing 4321:com.pulsebay.wellnesspass/u0a190 (adj -10000): remove task
