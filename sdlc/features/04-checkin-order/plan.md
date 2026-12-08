@@ -1543,3 +1543,11 @@ Pre-declared at the plan gate (architect-accepted 6 Dec; the spec's "Existing co
 - **Assumptions:** [Certain] the failure is the `centerElement` scroll on a top-of-content element (hierarchy shows it visible). [Likely] option (a) passes (same line passed in earlier runs before ddd379e). [Certain] `checked: true` works on `ChoiceTile` (four assertions passed before step 93).
 - **→ issue:** none new.
 - **Next:** tester fixes `checkin.yaml` l.145 and the Try-again log mechanism (`test:` commit) → android-e2e on that commit is the B10d/B10b exit run (no builder change expected) → verifier B10d + B10b.
+
+#### tester · B10d unblock (checkin.yaml l.145) · 2026-12-08
+- **Read:** CLAUDE.md, architecture.md (Test paths), plan.md builder B10d handoff (Blocked - needs tester).
+- **Produced:** **03a5ebc** `test:` — `apps/mobile/.maestro/checkin.yaml` l.145 `scrollUntilVisible "Back to home"`: `centerElement: true` removed (identical to the pre-ddd379e line). Nothing else changed; YAML parses. evalScript count lines left as is (Maestro 2.13 does not print them; orchestrator files the issue).
+- **CI:** `ci` **47979822934** on 03a5ebc: success, all jobs green. `android-e2e` **47979823129** on 03a5ebc, attempt 1: success, all 16 flows passed (incl. Check-in, order and status 1m 18s, Check-in recovery 1m 10s); `#44 summary: flows=16 failed=0 phone_input=0 crash_anr=0`.
+- **State:** B10b + B10d exit run met (one attempt, crash_anr=0). Boxes not ticked by tester.
+- **Assumptions:** [Certain] the failure was the centring of a top-of-content element; fix proven by the green run.
+- **Next:** verifier B10d + B10b (red run per tester B10d handoff; green ci 47979822934 + android-e2e 47979823129) → tick → B11.
