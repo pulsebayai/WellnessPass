@@ -44,11 +44,11 @@ const CENTER_A = 'aaaaaaaa-0000-4000-8000-00000000000a';
 const ENTRY_ID = 'eeeeeeee-0000-4000-8000-000000000014';
 const T = '2026-12-03T04:45:00.123456+00:00';
 
-const MEMBERSHIP_COLUMNS = ['membership_id', 'center_id', 'center_name', 'center_location', 'status', 'balance'];
+const MEMBERSHIP_COLUMNS = ['membership_id', 'center_id', 'center_name', 'center_location', 'status', 'balance', 'center_slug'];
 // `ledger_history` columns minus `user_id` (plan B2: LedgerRow).
 const LEDGER_COLUMNS = [
   'id', 'membership_id', 'center_id', 'entry_type', 'quantity', 'order_ref',
-  'voids_entry_id', 'voided_by_entry_id', 'voided_at', 'created_at',
+  'voids_entry_id', 'voided_by_entry_id', 'voided_at', 'created_at', 'visit_token_no',
 ];
 
 const columns = (arg: unknown) => String(arg).split(',').map((c) => c.trim()).filter(Boolean).sort();

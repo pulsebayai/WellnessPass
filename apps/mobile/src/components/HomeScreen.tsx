@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
-import type { MyMembership } from '../lib/supabase';
+import type { MyMembership, MyVisit } from '../lib/supabase';
 import { colors, radius } from '../lib/theme';
 import { memberViewAvailable } from '../lib/useMemberCenter';
 import { MemberWallet } from './MemberWallet';
@@ -30,9 +30,12 @@ type Props = {
   membershipsError?: boolean;
   /** Changes with every account read; the wallet then re-reads its first history page. */
   refreshKey?: number;
+  /** 04: the member's active visits (any center), read with every account read; shown by the wallet (UX §1). */
+  activeVisits?: readonly MyVisit[];
 };
 
 const NO_MEMBERSHIPS: readonly MyMembership[] = [];
+const NO_VISITS: readonly MyVisit[] = [];
 const noRefresh = () => {};
 
 export function HomeScreen({
@@ -49,6 +52,7 @@ export function HomeScreen({
   onRefresh = noRefresh,
   membershipsError = false,
   refreshKey,
+  activeVisits = NO_VISITS,
 }: Props) {
   const staff = mode === 'staff';
   const hasWallet = !!userId && memberViewAvailable(memberships.length);
@@ -78,6 +82,7 @@ export function HomeScreen({
         memberships={membershipsError ? NO_MEMBERSHIPS : memberships}
         membershipsError={membershipsError}
         refreshKey={refreshKey}
+        activeVisits={activeVisits}
         online={online}
         onRefresh={onRefresh}
         onSignOut={onSignOut}

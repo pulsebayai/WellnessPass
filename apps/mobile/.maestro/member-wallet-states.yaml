@@ -45,7 +45,10 @@ onFlowComplete:
     timeout: 20000
 # UX-AC-27 (first half): zero balance, ask line, empty history card.
 - assertNotVisible: "No center yet"
+# 04 B9b (owner, 7 Dec): the 04 Check in block sits above the hero, so this is below the fold on the CI emulator.
+- scrollUntilVisible: { element: "Ask E2E Center to add credits when you buy your next plan.", direction: DOWN, timeout: 10000 }
 - assertVisible: "Ask E2E Center to add credits when you buy your next plan."
+- scrollUntilVisible: { element: "Active", direction: DOWN, timeout: 10000 }
 - assertVisible: "Active"
 # #22: the empty card is below the fold on the default AVD (UiAutomator reports on-screen views only).
 - scrollUntilVisible: { element: "No credit history at E2E Center yet. It appears here when your center records your plan.", direction: DOWN, timeout: 10000 }
@@ -78,11 +81,17 @@ onFlowComplete:
     start: "50%, 25%"
     end: "50%, 85%"
     duration: 800
+# 04 B9b (owner, 7 Dec): the status sits under the hero, below the fold since the 04 Check in block.
+- scrollUntilVisible: { element: "Paused at E2E Center", direction: DOWN, timeout: 20000 }
 - extendedWaitUntil:
     visible: "Paused at E2E Center"
     timeout: 20000
+- scrollUntilVisible: { element: "You can't order here until your center resumes your membership. Your credits are kept.", direction: DOWN, timeout: 10000 }
 - assertVisible: "You can't order here until your center resumes your membership. Your credits are kept."
+- scrollUntilVisible: { element: "7 shakes left at E2E Center", direction: UP, timeout: 10000 }
 - assertVisible: "7 shakes left at E2E Center"
+# 04 B10 (B9b verifier): back down to the status line, where "Active" would show.
+- scrollUntilVisible: { element: "Paused at E2E Center", direction: DOWN, timeout: 10000 }
 - assertNotVisible: "Active"
 - assertNotVisible: ".*Maestro pause reason.*"
 - assertNotVisible: ".*E2E Admin.*"

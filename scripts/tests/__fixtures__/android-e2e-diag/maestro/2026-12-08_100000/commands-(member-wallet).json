@@ -1,0 +1,33 @@
+[
+  {
+    "command": { "launchAppCommand": { "appId": "com.pulsebay.wellnesspass", "clearState": true } },
+    "metadata": { "status": "COMPLETED", "timestamp": 1796724038000, "duration": 1200 }
+  },
+  {
+    "command": { "assertConditionCommand": { "condition": { "visible": { "idRegex": "phone-input" } } } },
+    "metadata": {
+      "status": "FAILED",
+      "timestamp": 1796724040000,
+      "duration": 60000,
+      "error": { "message": "Assertion is false: id: phone-input is visible" },
+      "hierarchy": {
+        "attributes": { "bounds": "[0,0][1080,2400]" },
+        "children": [
+          {
+            "attributes": { "class": "android.widget.FrameLayout", "bounds": "[7,7][77,77]" },
+            "children": [
+              {
+                "attributes": { "resource-id": "loading-screen", "bounds": "[0,63][1080,2337]" },
+                "children": [
+                  { "attributes": { "text": "HIERARCHY_TEXT_MARKER", "bounds": "[400,1100][680,1180]" }, "children": [] },
+                  { "attributes": { "accessibilityText": "HIERARCHY_A11Y_MARKER", "bounds": "[500,1200][580,1280]" }, "children": [] },
+                  { "attributes": { "hintText": "HIERARCHY_HINT_MARKER", "bounds": "[100,1300][980,1380]" }, "children": [] }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+]

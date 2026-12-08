@@ -8,6 +8,12 @@ import type { MyMembership } from './supabase';
 
 const keyFor = (userId: string) => `wp_member_center:${userId}`;
 
+// Mounted instances (wallet, Confirm, Order) each hold their own state; a `select()` in one (04: Order after an
+// accepted check-in) is passed to every mounted instance of the same user, so the wallet already on the stack shows
+// the new center without a restart. Only mounted instances listen; nothing is kept here after they unmount.
+type PickListener = (userId: string, centerId: string) => void;
+const pickListeners = new Set<PickListener>();
+
 /** Member view is offered only to someone with at least one readable membership (UX §9c). */
 export function memberViewAvailable(count: number): boolean {
   return count > 0;
@@ -27,6 +33,16 @@ export function useMemberCenter(
   const [stored, setStored] = useState<{ userId: string; id: string | null } | undefined>(undefined);
   // Choice made in this run (wins over the stored one).
   const [picked, setPicked] = useState<{ userId: string; id: string } | undefined>(undefined);
+
+  useEffect(() => {
+    const listener: PickListener = (u, id) => {
+      if (u === userId) setPicked({ userId: u, id });
+    };
+    pickListeners.add(listener);
+    return () => {
+      pickListeners.delete(listener);
+    };
+  }, [userId]);
 
   useEffect(() => {
     if (!multi) return;
@@ -59,6 +75,7 @@ export function useMemberCenter(
       if (!memberships.some((m) => m.center_id === centerId)) return;
       if (memberships.length < 2) return;
       setPicked({ userId, id: centerId });
+      for (const listener of [...pickListeners]) listener(userId, centerId);
       try {
         await secureStorage.setItem(keyFor(userId), centerId);
       } catch {

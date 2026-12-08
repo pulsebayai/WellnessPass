@@ -98,4 +98,21 @@ describe('LedgerList', () => {
     const tree = JSON.stringify(screen.toJSON());
     expect(tree).not.toMatch(/Token|Order /);
   });
+
+  // 04 B8 (AC-30, UX §1 History, §12 `ledger.debit.secondary`; plan B8 copy fix [Certain]: the TalkBack change stays
+  // the 03 wording "1 credit removed"). A debit with `visit_token_no` shows the secondary line "Token 012" (formatToken)
+  // and reads the token digit by digit. The A1 case above (no token) stays green.
+  it('debit with token → "Token 012", label "Shake, token 0 1 2, <date>, 1 credit removed"', async () => {
+    const DEBIT = entry({ id: 'eeeeeeee-0000-4000-8000-000000000006', entry_type: 'debit', quantity: -1, visit_token_no: 12 });
+    await render(<LedgerList rows={[DEBIT, GRANT]} hasMore={false} onShowMore={jest.fn()} />);
+    const row = screen.getByLabelText('Shake, token 0 1 2, 3 December 2026, 1 credit removed');
+    expect(row.props.accessible).toBe(true);
+    expect(screen.getByText('Shake')).toBeOnTheScreen();
+    expect(screen.getByText('Token 012')).toBeOnTheScreen();
+    expect(screen.getByText('−1')).toBeOnTheScreen();
+    // Only the debit gets a token line; the plan row keeps its order line.
+    expect(screen.getAllByText(/^Token /)).toHaveLength(1);
+    expect(screen.getByLabelText('Plan added, order E2E-FIX-B-0001, 3 December 2026, 5 credits added')).toBeOnTheScreen();
+    expect(screen.queryByText(/credit used/)).toBeNull();
+  });
 });

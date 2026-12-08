@@ -1,0 +1,5 @@
+10:00:01 Running on emulator-5554
+10:00:01 Waiting for flows to complete...
+10:00:36 [Passed] signin-member (31s)
+10:01:40 [Failed] member-wallet (1m 2s) (Assertion is false: id: phone-input is visible)
+10:01:41 1/2 Flow Failed

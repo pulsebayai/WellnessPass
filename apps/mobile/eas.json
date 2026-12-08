@@ -25,6 +25,10 @@
       "environment": "production",
       "autoIncrement": true,
       "env": { "EXPO_PUBLIC_WP_ENV": "prod" }
+    },
+    "e2e": {
+      "extends": "base",
+      "env": { "EXPO_PUBLIC_WP_SCAN_HOOK": "1" }
     }
   }
 }

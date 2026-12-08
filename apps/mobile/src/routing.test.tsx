@@ -1174,3 +1174,900 @@ describe('routing — 03 B6 offline cold start shows the offline card while read
     expect(screen.getByRole('button', { name: 'Try again' })).toBeOnTheScreen();
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// 04 B8 — routing with an active visit (UX §9, §6 "Lost response, app killed or reopened"; AC-25 part, UX-AC-11,
+// UX-AC-18 guard; owner-approved #28: additions only, every case above is unchanged).
+// Contract (tester, B8): with every account read (start, foreground, reconnect, pull-to-refresh, Try again)
+// `index.tsx` also reads the member's active visits from `my_visits` (status = active; through lib/visits, i.e. this
+// fake; a member may hold one active visit per center, so the read must not use a single-row read across centers)
+// and hands them to `HomeScreen` as `activeVisits`. In MEMBER MODE only, when one of them is at the wallet's selected
+// center, the app opens the status screen for it ONCE per start/foreground:
+// `router.push({ pathname: '/visit', params: { centerId } })` (push or navigate; never replace, Back → wallet).
+// Other re-reads in the same foreground (pull-to-refresh) do not reopen it; the next foreground does. Staff mode (and
+// Member view): never. The status route then reads `my_visits` for that center and shows the same token.
+// expo-router is mocked for the whole file (jest.mock is hoisted; the cases above never navigate).
+// ---------------------------------------------------------------------------------------------
+const mockB8Params: { current: Record<string, string> } = { current: {} };
+jest.mock('expo-router', () => {
+  const nav = {
+    push: jest.fn(),
+    replace: jest.fn(),
+    navigate: jest.fn(),
+    back: jest.fn(),
+    dismiss: jest.fn(),
+    dismissAll: jest.fn(),
+    canGoBack: jest.fn(() => true),
+  };
+  return {
+    useLocalSearchParams: jest.fn(() => mockB8Params.current),
+    useRouter: jest.fn(() => nav),
+    useIsFocused: jest.fn(() => true),
+    useFocusEffect: jest.fn(),
+    useNavigation: jest.fn(() => ({ addListener: jest.fn(() => jest.fn()), setOptions: jest.fn() })),
+    router: nav,
+  };
+});
+import { router as b8Router } from 'expo-router';
+import type { ComponentType } from 'react';
+
+const b8Nav = b8Router as unknown as { push: jest.Mock; replace: jest.Mock; navigate: jest.Mock };
+const B8_CENTER_B = 'bbbbbbbb-0000-4000-8000-00000000000b';
+const b8MembershipB = (balance: number): Row => ({
+  membership_id: 'bbbbbbbb-0000-4000-8000-0000000000b1',
+  center_id: B8_CENTER_B,
+  center_name: 'E2E Center B',
+  center_location: null,
+  status: 'active',
+  balance,
+});
+const b8Visit = (centerId: string, centerName: string, token: number): Row => ({
+  visit_id: `22222222-0000-4000-8000-${String(token).padStart(12, '0')}`,
+  center_id: centerId,
+  center_name: centerName,
+  token_no: token,
+  service_day: '2026-12-07',
+  status: 'active',
+  accepted_at: '2026-12-07T05:10:00.000+00:00',
+  tea_state: 'queued',
+  tea_label: 'Ginger',
+  temperature_label: 'Hot',
+  surprise: false,
+  shake_state: 'locked',
+  shake_label: 'Vanilla',
+});
+/** Status-screen openings on top of the wallet, as [centerId, …]. */
+const b8Opened = (): string[] =>
+  [...b8Nav.push.mock.calls, ...b8Nav.navigate.mock.calls]
+    .map(([to]) => to as { pathname?: string; params?: { centerId?: string } })
+    .filter((t) => t?.pathname === '/visit')
+    .map((t) => String(t.params?.centerId));
+const b8Settle = async () => {
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 0));
+  });
+};
+
+describe('routing — 04 B8 active visit → status screen', () => {
+  let currentStateDesc: PropertyDescriptor | undefined;
+
+  beforeEach(() => {
+    eqCalls = [];
+    authCallback = null;
+    appStateHandlers = [];
+    mockB8Params.current = {};
+    mockDb.session = SESSION;
+    useOnline.mockReturnValue(true);
+    supabase.from.mockImplementation(richFrom);
+    auth.onAuthStateChange!.mockImplementation((cb: (event: string, session: unknown) => void) => {
+      authCallback = cb;
+      return { data: { subscription: { unsubscribe: jest.fn() } } };
+    });
+    auth.signOut!.mockImplementation(async () => {
+      mockDb.session = null;
+      authCallback?.('SIGNED_OUT', null);
+      return { error: null };
+    });
+    jest.spyOn(AppState, 'addEventListener').mockImplementation((type: string, handler: (s: AppStateStatus) => void) => {
+      if (type === 'change') appStateHandlers.push(handler);
+      return {
+        remove: () => {
+          appStateHandlers = appStateHandlers.filter((h) => h !== handler);
+        },
+      } as ReturnType<typeof AppState.addEventListener>;
+    });
+    // The jest-expo AppState mock has no string `currentState`; the app starts in the foreground.
+    currentStateDesc = Object.getOwnPropertyDescriptor(AppState, 'currentState');
+    Object.defineProperty(AppState, 'currentState', { value: 'active', configurable: true, writable: true });
+    jest.spyOn(secureStorage, 'setItem').mockResolvedValue(undefined);
+    jest.spyOn(secureStorage, 'getItem').mockResolvedValue(null);
+    mockDb.tables = {
+      profiles: { rows: [{ id: USER_ID, display_name: 'E2E Member' }] },
+      my_role_assignments: { rows: [] },
+      my_memberships: { rows: [membershipRow(9)] },
+      ledger_history: { rows: [openingRow(10)] },
+      my_visits: { rows: [b8Visit(B5_CENTER_A, 'E2E Center', 12)] },
+    };
+  });
+
+  afterEach(() => {
+    if (currentStateDesc) Object.defineProperty(AppState, 'currentState', currentStateDesc);
+    supabase.from.mockImplementation(originalFrom);
+    auth.onAuthStateChange!.mockImplementation(originalOnAuth);
+    auth.signOut!.mockImplementation(originalSignOut);
+    useOnline.mockReturnValue(true);
+    jest.restoreAllMocks();
+  });
+
+  it('active visit at selected center → status once per foreground', async () => {
+    await render(<Index />);
+    const hero = await screen.findByLabelText('9 shakes left at E2E Center');
+    await waitFor(() => expect(b8Opened()).toEqual([B5_CENTER_A]));
+    expect(callsTo('my_visits')).toBeGreaterThan(0);
+    expect(eqCalls).toContainEqual(['my_visits', 'status', 'active']);
+    // The wallet under it shows the row for the same visit.
+    expect(screen.getByRole('button', { name: 'View your order, token 0 1 2' })).toBeOnTheScreen();
+    expect(b8Nav.replace).not.toHaveBeenCalled();
+
+    // Another account read in the same foreground (pull-to-refresh) re-reads the visit but does not reopen it.
+    const visitsBefore = callsTo('my_visits');
+    const rc = b7RefreshControlAbove(hero);
+    expect(rc).toBeDefined();
+    await act(async () => {
+      await rc!.props.onRefresh!();
+    });
+    await waitFor(() => expect(callsTo('my_visits')).toBeGreaterThan(visitsBefore));
+    await b8Settle();
+    expect(b8Opened()).toEqual([B5_CENTER_A]);
+
+    // T-2 (owner 8 Dec, B10b M-2): the member came back from /visit (blur → focus of the wallet) before the next
+    // foreground; a second foreground with the wallet still focused is the M-2 double open (B10b block below).
+    const t2Focused = jest.mocked(b9bUseIsFocused);
+    try {
+      t2Focused.mockImplementation(() => false);
+      await act(async () => {
+        await screen.rerender(<Index />);
+      });
+      await b8Settle();
+      t2Focused.mockImplementation(() => true);
+      await act(async () => {
+        await screen.rerender(<Index />);
+      });
+      await b8Settle();
+
+      // Next foreground: opened once more.
+      await foreground();
+      await waitFor(() => expect(b8Opened()).toEqual([B5_CENTER_A, B5_CENTER_A]));
+      await b8Settle();
+      expect(b8Opened()).toHaveLength(2);
+    } finally {
+      t2Focused.mockImplementation(() => true);
+    }
+  });
+
+  it('active visits at both centers, E2E Center selected → status for E2E Center only (extra)', async () => {
+    mockDb.tables.my_memberships = { rows: [membershipRow(9), b8MembershipB(5)] };
+    mockDb.tables.my_visits = { rows: [b8Visit(B8_CENTER_B, 'E2E Center B', 7), b8Visit(B5_CENTER_A, 'E2E Center', 12)] };
+    await render(<Index />);
+    await screen.findByLabelText('9 shakes left at E2E Center');
+    await waitFor(() => expect(b8Opened()).toEqual([B5_CENTER_A]));
+    expect(screen.getByRole('button', { name: 'View your order, token 0 1 2' })).toBeOnTheScreen();
+    expect(screen.queryByText('View your order · Token 007')).toBeNull();
+  });
+
+  it('only at other center → none', async () => {
+    mockDb.tables.my_memberships = { rows: [membershipRow(9), b8MembershipB(5)] };
+    mockDb.tables.my_visits = { rows: [b8Visit(B8_CENTER_B, 'E2E Center B', 7)] };
+    await render(<Index />);
+    await screen.findByLabelText('9 shakes left at E2E Center');
+    // Non-vacuous: the visits were read.
+    await waitFor(() => expect(callsTo('my_visits')).toBeGreaterThan(0));
+    await b8Settle();
+    await foreground();
+    await waitFor(() => expect(callsTo('my_visits')).toBeGreaterThan(1));
+    await b8Settle();
+    expect(b8Opened()).toEqual([]);
+    expect(screen.queryByText(/View your order/)).toBeNull();
+    expect(screen.getByLabelText('9 shakes left at E2E Center')).toBeOnTheScreen();
+  });
+
+  it('staff mode: no auto-open (UX-AC-18 guard)', async () => {
+    mockDb.tables.profiles = { rows: [{ id: USER_ID, display_name: 'E2E Staff' }] };
+    mockDb.tables.my_role_assignments = { rows: [B5_STAFF_AT_A] };
+    await render(<Index />);
+    expect(await screen.findByText('Your centers')).toBeOnTheScreen();
+    await screen.findByRole('button', { name: MEMBER_VIEW_CARD });
+    await b8Settle();
+    await foreground();
+    await b8Settle();
+    expect(b8Opened()).toEqual([]);
+    expect(screen.queryByRole('button', { name: 'Check in, scan the QR code at your center' })).toBeNull();
+  });
+
+  it('UX-AC-11 fresh render + my_visits double → same token', async () => {
+    // The accepted response never reached the app; the app restarts with no stored order. Nothing about the order
+    // was kept on the device: the only source is the my_visits read.
+    const first = await render(<Index />);
+    await screen.findByLabelText('9 shakes left at E2E Center');
+    await waitFor(() => expect(b8Opened()).toEqual([B5_CENTER_A]));
+    const opened = [...b8Nav.push.mock.calls, ...b8Nav.navigate.mock.calls]
+      .map(([to]) => to as { pathname?: string; params?: Record<string, string> })
+      .find((t) => t?.pathname === '/visit')!;
+    expect(jest.mocked(secureStorage.setItem).mock.calls.filter(([k]) => !String(k).startsWith('wp_member_center:'))).toEqual([]);
+    await first.unmount();
+
+    // The status route opened with those params shows the same token, read from my_visits for that center.
+    mockB8Params.current = { ...opened.params };
+    const visitsBefore = callsTo('my_visits');
+    // Required here (not imported at the top) so the 01–03 cases above keep running while the route does not exist.
+    const VisitRoute = jest.requireActual<{ default: ComponentType }>('./app/visit').default;
+    await render(<VisitRoute />);
+    expect(await screen.findByLabelText('Your token is 0 1 2 at E2E Center')).toBeOnTheScreen();
+    expect(callsTo('my_visits')).toBeGreaterThan(visitsBefore);
+    expect(eqCalls).toContainEqual(['my_visits', 'center_id', B5_CENTER_A]);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// 04 B8b — failed visit read (W2 verifier Low 2; UX §9, AC-25, UX-AC-11; P-8; owner approval 7 Dec: additions only,
+// every case above is unchanged). Same fake, router double and setup as the B8 block above.
+// Contract (tester, B8b): when the `my_visits` read fails on an otherwise successful account read, `index.tsx` keeps
+// the previous `visits` list (never `[]` over a good list) and does NOT consume the pending start/foreground open; the
+// open is delivered by the next account read whose visit read succeeds (reconnect, Try again, pull-to-refresh), once.
+// Successful reads behave as in B8.
+// ---------------------------------------------------------------------------------------------
+describe('routing — 04 B8b failed visit read (W2 verifier Low 2)', () => {
+  let currentStateDesc: PropertyDescriptor | undefined;
+  const VISITS_DOWN = { error: { message: 'Network request failed' } };
+  const ROW = 'View your order, token 0 1 2';
+
+  beforeEach(() => {
+    eqCalls = [];
+    authCallback = null;
+    appStateHandlers = [];
+    mockB8Params.current = {};
+    mockDb.session = SESSION;
+    useOnline.mockReturnValue(true);
+    supabase.from.mockImplementation(richFrom);
+    auth.onAuthStateChange!.mockImplementation((cb: (event: string, session: unknown) => void) => {
+      authCallback = cb;
+      return { data: { subscription: { unsubscribe: jest.fn() } } };
+    });
+    auth.signOut!.mockImplementation(async () => {
+      mockDb.session = null;
+      authCallback?.('SIGNED_OUT', null);
+      return { error: null };
+    });
+    jest.spyOn(AppState, 'addEventListener').mockImplementation((type: string, handler: (s: AppStateStatus) => void) => {
+      if (type === 'change') appStateHandlers.push(handler);
+      return {
+        remove: () => {
+          appStateHandlers = appStateHandlers.filter((h) => h !== handler);
+        },
+      } as ReturnType<typeof AppState.addEventListener>;
+    });
+    currentStateDesc = Object.getOwnPropertyDescriptor(AppState, 'currentState');
+    Object.defineProperty(AppState, 'currentState', { value: 'active', configurable: true, writable: true });
+    jest.spyOn(secureStorage, 'setItem').mockResolvedValue(undefined);
+    jest.spyOn(secureStorage, 'getItem').mockResolvedValue(null);
+    mockDb.tables = {
+      profiles: { rows: [{ id: USER_ID, display_name: 'E2E Member' }] },
+      my_role_assignments: { rows: [] },
+      my_memberships: { rows: [membershipRow(9)] },
+      ledger_history: { rows: [openingRow(10)] },
+      my_visits: { rows: [b8Visit(B5_CENTER_A, 'E2E Center', 12)] },
+    };
+  });
+
+  afterEach(() => {
+    if (currentStateDesc) Object.defineProperty(AppState, 'currentState', currentStateDesc);
+    supabase.from.mockImplementation(originalFrom);
+    auth.onAuthStateChange!.mockImplementation(originalOnAuth);
+    auth.signOut!.mockImplementation(originalSignOut);
+    useOnline.mockReturnValue(true);
+    jest.restoreAllMocks();
+  });
+
+  it('wallet with the active-visit row; foreground my_visits read fails → row "View your order, token 0 1 2" still shown, no second /visit open', async () => {
+    await render(<Index />);
+    await screen.findByLabelText('9 shakes left at E2E Center');
+    await waitFor(() => expect(b8Opened()).toEqual([B5_CENTER_A]));
+    expect(screen.getByRole('button', { name: ROW })).toBeOnTheScreen();
+
+    // Foreground: profile, roles and memberships read fine; the visit read fails.
+    mockDb.tables.my_visits = VISITS_DOWN;
+    const visitsBefore = callsTo('my_visits');
+    const membershipsBefore = callsTo('my_memberships');
+    await foreground();
+    await waitFor(() => expect(callsTo('my_visits')).toBeGreaterThan(visitsBefore));
+    await waitFor(() => expect(callsTo('my_memberships')).toBeGreaterThan(membershipsBefore));
+    await b8Settle();
+    await b8Settle();
+
+    // The last good list is kept: the row stays; nothing opens a second time.
+    expect(screen.getByLabelText('9 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: ROW })).toBeOnTheScreen();
+    expect(b8Opened()).toEqual([B5_CENTER_A]);
+    expect(b8Nav.replace).not.toHaveBeenCalled();
+  });
+
+  it('cold start my_visits read fails with an active visit at the selected center → no open; next successful read (reconnect) → /visit opened once; a further reconnect → no new open', async () => {
+    mockDb.tables.my_visits = VISITS_DOWN;
+    const view = await render(<Index />);
+    await screen.findByLabelText('9 shakes left at E2E Center');
+    await waitFor(() => expect(callsTo('my_visits')).toBeGreaterThan(0));
+    await b8Settle();
+    await b8Settle();
+    expect(b8Opened()).toEqual([]);
+    expect(screen.queryByRole('button', { name: ROW })).toBeNull();
+
+    // Connection drops (the read on the way down still fails), then comes back with the visit readable.
+    useOnline.mockReturnValue(false);
+    await view.rerender(<Index />);
+    await b8Settle();
+    await b8Settle();
+    expect(b8Opened()).toEqual([]);
+    mockDb.tables.my_visits = { rows: [b8Visit(B5_CENTER_A, 'E2E Center', 12)] };
+    const visitsBefore = callsTo('my_visits');
+    useOnline.mockReturnValue(true);
+    await view.rerender(<Index />);
+    await waitFor(() => expect(callsTo('my_visits')).toBeGreaterThan(visitsBefore));
+    // The start's open is delivered now, once.
+    await waitFor(() => expect(b8Opened()).toEqual([B5_CENTER_A]));
+    expect(await screen.findByRole('button', { name: ROW })).toBeOnTheScreen();
+    await b8Settle();
+    expect(b8Opened()).toEqual([B5_CENTER_A]);
+
+    // A further reconnect (no foreground in between): the open was used; nothing new opens.
+    useOnline.mockReturnValue(false);
+    await view.rerender(<Index />);
+    await b8Settle();
+    const visitsAgain = callsTo('my_visits');
+    useOnline.mockReturnValue(true);
+    await view.rerender(<Index />);
+    await waitFor(() => expect(callsTo('my_visits')).toBeGreaterThan(visitsAgain));
+    await b8Settle();
+    await b8Settle();
+    expect(b8Opened()).toEqual([B5_CENTER_A]);
+    expect(b8Nav.replace).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// 04 B9b — wallet re-read on return from the check-in flow (UX-AC-8, AC-30; tester B10 handoff: `checkin.yaml` Back
+// from status showed the old wallet; P-9). Owner approval 7 Dec: additions only, every case above is unchanged.
+// Same fake, router double and setup as the B8 block above.
+// Contract (tester, B9b): `index.tsx` does exactly ONE account read (profiles, my_role_assignments, my_memberships,
+// my_visits; the wallet then re-reads its first ledger_history page) per blur → focus of the index route
+// (`useIsFocused()` false → true: the member comes back from /scan, /checkin/[slug] or /visit). No read on mount
+// beyond the start read, on a re-render while focused, or while blurred. The re-read never opens /visit and clears a
+// pending start/foreground open. Mode and the staff Member view are unchanged by it.
+// Focus is driven through the file's `useIsFocused` jest.fn.
+// ---------------------------------------------------------------------------------------------
+import { useIsFocused as b9bUseIsFocused } from 'expo-router';
+
+describe('routing — 04 B9b wallet re-read on return from the check-in flow', () => {
+  let currentStateDesc: PropertyDescriptor | undefined;
+  const focus = { current: true };
+  const ROW = 'View your order, token 0 1 2';
+  const OPENING = 'Carried over from your old card, 3 December 2026, 10 credits added';
+  const DEBIT = 'Shake, token 0 1 2, 7 December 2026, 1 credit removed';
+  const TABLES = ['profiles', 'my_role_assignments', 'my_memberships', 'my_visits', 'ledger_history'] as const;
+  const debitRow = (token: number): Row => ({
+    id: 'eeeeeeee-0000-4000-8000-000000000009',
+    membership_id: 'aaaaaaaa-0000-4000-8000-0000000000a1',
+    center_id: B5_CENTER_A,
+    entry_type: 'debit',
+    quantity: -1,
+    order_ref: null,
+    voids_entry_id: null,
+    voided_by_entry_id: null,
+    voided_at: null,
+    created_at: '2026-12-07T05:10:00.000Z',
+    visit_token_no: token,
+  });
+  const counts = () => Object.fromEntries(TABLES.map((t) => [t, callsTo(t)])) as Record<(typeof TABLES)[number], number>;
+  const settle = async () => {
+    await b8Settle();
+    await b8Settle();
+    await b8Settle();
+  };
+  const setFocused = async (view: { rerender: (el: React.ReactElement) => unknown }, value: boolean) => {
+    focus.current = value;
+    await act(async () => {
+      await view.rerender(<Index />);
+    });
+    await settle();
+  };
+  /** The check-in happened while the wallet was blurred: balance −1, the debit with token 012, the active visit. */
+  const checkedInMeanwhile = () => {
+    mockDb.tables.my_memberships = { rows: [membershipRow(9)] };
+    mockDb.tables.ledger_history = { rows: [debitRow(12), openingRow(10)] };
+    mockDb.tables.my_visits = { rows: [b8Visit(B5_CENTER_A, 'E2E Center', 12)] };
+  };
+  const expectOneMoreRead = async (before: ReturnType<typeof counts>) => {
+    await waitFor(() => {
+      for (const t of TABLES) expect(callsTo(t)).toBeGreaterThan(before[t]);
+    });
+    await settle();
+    for (const t of TABLES) expect([t, callsTo(t)]).toEqual([t, before[t] + 1]);
+  };
+
+  beforeEach(() => {
+    eqCalls = [];
+    authCallback = null;
+    appStateHandlers = [];
+    mockB8Params.current = {};
+    focus.current = true;
+    jest.mocked(b9bUseIsFocused).mockImplementation(() => focus.current);
+    mockDb.session = SESSION;
+    useOnline.mockReturnValue(true);
+    supabase.from.mockImplementation(richFrom);
+    auth.onAuthStateChange!.mockImplementation((cb: (event: string, session: unknown) => void) => {
+      authCallback = cb;
+      return { data: { subscription: { unsubscribe: jest.fn() } } };
+    });
+    auth.signOut!.mockImplementation(async () => {
+      mockDb.session = null;
+      authCallback?.('SIGNED_OUT', null);
+      return { error: null };
+    });
+    jest.spyOn(AppState, 'addEventListener').mockImplementation((type: string, handler: (s: AppStateStatus) => void) => {
+      if (type === 'change') appStateHandlers.push(handler);
+      return {
+        remove: () => {
+          appStateHandlers = appStateHandlers.filter((h) => h !== handler);
+        },
+      } as ReturnType<typeof AppState.addEventListener>;
+    });
+    currentStateDesc = Object.getOwnPropertyDescriptor(AppState, 'currentState');
+    Object.defineProperty(AppState, 'currentState', { value: 'active', configurable: true, writable: true });
+    jest.spyOn(secureStorage, 'setItem').mockResolvedValue(undefined);
+    jest.spyOn(secureStorage, 'getItem').mockResolvedValue(null);
+    mockDb.tables = {
+      profiles: { rows: [{ id: USER_ID, display_name: 'E2E Member' }] },
+      my_role_assignments: { rows: [] },
+      my_memberships: { rows: [membershipRow(10)] },
+      ledger_history: { rows: [openingRow(10)] },
+      my_visits: { rows: [] },
+    };
+  });
+
+  afterEach(() => {
+    if (currentStateDesc) Object.defineProperty(AppState, 'currentState', currentStateDesc);
+    jest.mocked(b9bUseIsFocused).mockImplementation(() => true);
+    supabase.from.mockImplementation(originalFrom);
+    auth.onAuthStateChange!.mockImplementation(originalOnAuth);
+    auth.signOut!.mockImplementation(originalSignOut);
+    useOnline.mockReturnValue(true);
+    jest.restoreAllMocks();
+  });
+
+  it('return to the wallet → exactly one more read of profiles, my_role_assignments, my_memberships, my_visits (and the first ledger_history page); "View your order, token 0 1 2" row shown, hero balance one lower than before the blur, history first line the new debit with token 012 (LedgerList copy as in `LedgerList.test.tsx`)', async () => {
+    const view = await render(<Index />);
+    expect(await screen.findByLabelText('10 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(await screen.findByLabelText(OPENING)).toBeOnTheScreen();
+    await settle();
+    expect(screen.queryByRole('button', { name: ROW })).toBeNull();
+
+    // The member opens the check-in flow (the wallet loses focus) and places an order.
+    await setFocused(view, false);
+    checkedInMeanwhile();
+    const before = counts();
+
+    // Back to the wallet.
+    await setFocused(view, true);
+    await expectOneMoreRead(before);
+    expect(await screen.findByLabelText('9 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(screen.queryByLabelText('10 shakes left at E2E Center')).toBeNull();
+    expect(screen.getByRole('button', { name: ROW })).toBeOnTheScreen();
+    expect(await screen.findByLabelText(DEBIT)).toBeOnTheScreen();
+    expect(screen.getByText('Token 012')).toBeOnTheScreen();
+    // History: the new debit is the first line, above the opening balance.
+    const lines = screen.getAllByLabelText(new RegExp(`^(${DEBIT}|${OPENING})$`));
+    expect(lines.map((l) => l.props.accessibilityLabel)).toEqual([DEBIT, OPENING]);
+    // The re-read never opens /visit.
+    expect(b8Opened()).toEqual([]);
+    expect(b8Nav.replace).not.toHaveBeenCalled();
+  });
+
+  it('return after an auto-opened /visit (foreground open) → one re-read, /visit pushed only once in total', async () => {
+    // Start: no active visit, so the start open is used without opening anything.
+    const view = await render(<Index />);
+    await screen.findByLabelText('10 shakes left at E2E Center');
+    await settle();
+    expect(b8Opened()).toEqual([]);
+    // The visit exists by the next foreground, which opens the status screen on top of the wallet.
+    checkedInMeanwhile();
+    await foreground();
+    await waitFor(() => expect(b8Opened()).toEqual([B5_CENTER_A]));
+    await settle();
+    // /visit is on top: the wallet is blurred.
+    await setFocused(view, false);
+    const before = counts();
+
+    // Back from /visit.
+    await setFocused(view, true);
+    await expectOneMoreRead(before);
+    await settle();
+    expect(b8Opened()).toEqual([B5_CENTER_A]);
+    expect(screen.getByLabelText('9 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: ROW })).toBeOnTheScreen();
+    expect(b8Nav.replace).not.toHaveBeenCalled();
+  });
+
+  it('foreground while /visit is on top with a failed my_visits read, then return → one re-read, no /visit push', async () => {
+    mockDb.tables.my_memberships = { rows: [membershipRow(9)] };
+    mockDb.tables.my_visits = { rows: [b8Visit(B5_CENTER_A, 'E2E Center', 12)] };
+    const view = await render(<Index />);
+    await screen.findByLabelText('9 shakes left at E2E Center');
+    // The start opens /visit once; it is now on top of the wallet.
+    await waitFor(() => expect(b8Opened()).toEqual([B5_CENTER_A]));
+    await setFocused(view, false);
+
+    // The app goes to the background and back while /visit is on top; that visit read fails.
+    mockDb.tables.my_visits = { error: { message: 'Network request failed' } };
+    const fgBefore = callsTo('my_visits');
+    await foreground();
+    await waitFor(() => expect(callsTo('my_visits')).toBeGreaterThan(fgBefore));
+    await settle();
+    expect(b8Opened()).toEqual([B5_CENTER_A]);
+
+    // The visit is readable again; the member goes Back to the wallet.
+    mockDb.tables.my_visits = { rows: [b8Visit(B5_CENTER_A, 'E2E Center', 12)] };
+    const before = counts();
+    await setFocused(view, true);
+    await expectOneMoreRead(before);
+    await settle();
+    // The return read never re-opens /visit (the member was just there).
+    expect(b8Opened()).toEqual([B5_CENTER_A]);
+    expect(screen.getByRole('button', { name: ROW })).toBeOnTheScreen();
+    expect(b8Nav.replace).not.toHaveBeenCalled();
+  });
+
+  it('staff in Member view: return → one re-read, still the Member view with the new row (no switch to Staff home)', async () => {
+    mockDb.tables.profiles = { rows: [{ id: USER_ID, display_name: 'E2E Staff' }] };
+    mockDb.tables.my_role_assignments = { rows: [B5_STAFF_AT_A] };
+    const view = await render(<Index />);
+    expect(await screen.findByText('Your centers')).toBeOnTheScreen();
+    await fireEvent.press(await screen.findByRole('button', { name: MEMBER_VIEW_CARD }));
+    expect(await screen.findByLabelText('10 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(screen.getByText('Member view')).toBeOnTheScreen();
+    await settle();
+
+    await setFocused(view, false);
+    checkedInMeanwhile();
+    const before = counts();
+    await setFocused(view, true);
+    await expectOneMoreRead(before);
+    expect(await screen.findByLabelText('9 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: ROW })).toBeOnTheScreen();
+    expect(screen.getByText('Member view')).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'Staff view' })).toBeOnTheScreen();
+    expect(screen.queryByText('Your centers')).toBeNull();
+    // Staff (and Member view) never auto-open /visit.
+    expect(b8Opened()).toEqual([]);
+  });
+
+  it('guard: no extra read on mount, on a re-render while focused, or on blur alone', async () => {
+    const view = await render(<Index />);
+    await screen.findByLabelText('10 shakes left at E2E Center');
+    await screen.findByLabelText(OPENING);
+    await settle();
+    // Mount: the start read only.
+    for (const t of ['profiles', 'my_role_assignments', 'my_memberships', 'my_visits'] as const) {
+      expect([t, callsTo(t)]).toEqual([t, 1]);
+    }
+    const mounted = counts();
+
+    // Re-render while focused: nothing read.
+    await setFocused(view, true);
+    await setFocused(view, true);
+    expect(counts()).toEqual(mounted);
+
+    // Blur alone (and a re-render while blurred): nothing read.
+    await setFocused(view, false);
+    await setFocused(view, false);
+    expect(counts()).toEqual(mounted);
+    expect(b8Opened()).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// 04 B10b — single navigation guard (B11 reviewer I-2 double tap, M-2 double auto-open; plan B10b, P-10; owner T-2,
+// 8 Dec). Additions only (apart from the T-2 blur → focus in the B8 case above). Same fake, router double and setup
+// as the B9b block; focus is driven through the file's `useIsFocused` jest.fn.
+// Contract (plan B10b): `index.tsx` owns one guard (`createNavGuard`, lib/navGuard) and provides it through
+// `NavGuardContext`; the wallet's Check in (`/scan`), the "View your order" row (`/visit`) and the §9 auto-open
+// (`/visit`) all push through it. From a press or an auto-open until the wallet regains focus (blur → focus, the B9b
+// effect) or the user changes, none of them pushes anything more. No timer releases it.
+// ---------------------------------------------------------------------------------------------
+describe('routing — 04 B10b single navigation guard (I-2, M-2)', () => {
+  let currentStateDesc: PropertyDescriptor | undefined;
+  const focus = { current: true };
+  const ROW = 'View your order, token 0 1 2';
+  const CHECK_IN = 'Check in, scan the QR code at your center';
+  const settle = async () => {
+    await b8Settle();
+    await b8Settle();
+    await b8Settle();
+  };
+  const setFocused = async (view: { rerender: (el: React.ReactElement) => unknown }, value: boolean) => {
+    focus.current = value;
+    await act(async () => {
+      await view.rerender(<Index />);
+    });
+    await settle();
+  };
+  /** The member checked in on another path meanwhile: balance −1 and an active visit at E2E Center. */
+  const checkedInMeanwhile = () => {
+    mockDb.tables.my_memberships = { rows: [membershipRow(9)] };
+    mockDb.tables.my_visits = { rows: [b8Visit(B5_CENTER_A, 'E2E Center', 12)] };
+  };
+  /** Every push/navigate target, in order: '/scan' or '/visit:<centerId>'. */
+  const pushes = (): string[] =>
+    [...b8Nav.push.mock.calls, ...b8Nav.navigate.mock.calls]
+      .map(([to]) => to as string | { pathname?: string; params?: { centerId?: string } })
+      .map((t) =>
+        typeof t === 'string'
+          ? t
+          : t?.pathname === '/visit'
+            ? `/visit:${String(t.params?.centerId)}`
+            : String(t?.pathname),
+      );
+  const pullToRefresh = async () => {
+    const rc = b7RefreshControlAbove(screen.getByLabelText('9 shakes left at E2E Center'));
+    expect(rc).toBeDefined();
+    await act(async () => {
+      await rc!.props.onRefresh!();
+    });
+    await settle();
+  };
+
+  beforeEach(() => {
+    eqCalls = [];
+    authCallback = null;
+    appStateHandlers = [];
+    mockB8Params.current = {};
+    focus.current = true;
+    jest.mocked(b9bUseIsFocused).mockImplementation(() => focus.current);
+    mockDb.session = SESSION;
+    useOnline.mockReturnValue(true);
+    supabase.from.mockImplementation(richFrom);
+    auth.onAuthStateChange!.mockImplementation((cb: (event: string, session: unknown) => void) => {
+      authCallback = cb;
+      return { data: { subscription: { unsubscribe: jest.fn() } } };
+    });
+    auth.signOut!.mockImplementation(async () => {
+      mockDb.session = null;
+      authCallback?.('SIGNED_OUT', null);
+      return { error: null };
+    });
+    jest.spyOn(AppState, 'addEventListener').mockImplementation((type: string, handler: (s: AppStateStatus) => void) => {
+      if (type === 'change') appStateHandlers.push(handler);
+      return {
+        remove: () => {
+          appStateHandlers = appStateHandlers.filter((h) => h !== handler);
+        },
+      } as ReturnType<typeof AppState.addEventListener>;
+    });
+    currentStateDesc = Object.getOwnPropertyDescriptor(AppState, 'currentState');
+    Object.defineProperty(AppState, 'currentState', { value: 'active', configurable: true, writable: true });
+    jest.spyOn(secureStorage, 'setItem').mockResolvedValue(undefined);
+    jest.spyOn(secureStorage, 'getItem').mockResolvedValue(null);
+    mockDb.tables = {
+      profiles: { rows: [{ id: USER_ID, display_name: 'E2E Member' }] },
+      my_role_assignments: { rows: [] },
+      my_memberships: { rows: [membershipRow(10)] },
+      ledger_history: { rows: [openingRow(10)] },
+      my_visits: { rows: [] },
+    };
+  });
+
+  afterEach(() => {
+    if (currentStateDesc) Object.defineProperty(AppState, 'currentState', currentStateDesc);
+    jest.mocked(b9bUseIsFocused).mockImplementation(() => true);
+    supabase.from.mockImplementation(originalFrom);
+    auth.onAuthStateChange!.mockImplementation(originalOnAuth);
+    auth.signOut!.mockImplementation(originalSignOut);
+    useOnline.mockReturnValue(true);
+    jest.restoreAllMocks();
+  });
+
+  it('row tap + auto-open → one /visit', async () => {
+    // Start without a visit: the start open is used, nothing opens.
+    await render(<Index />);
+    await screen.findByLabelText('10 shakes left at E2E Center');
+    await settle();
+    expect(pushes()).toEqual([]);
+    // Checked in meanwhile; pull-to-refresh (no open of its own) shows the row.
+    checkedInMeanwhile();
+    const rc = b7RefreshControlAbove(screen.getByLabelText('10 shakes left at E2E Center'));
+    await act(async () => {
+      await rc!.props.onRefresh!();
+    });
+    await settle();
+    expect(await screen.findByRole('button', { name: ROW })).toBeOnTheScreen();
+    expect(pushes()).toEqual([]);
+
+    // The member taps the row; before the wallet blurs, the app comes back to the foreground (auto-open).
+    await fireEvent.press(screen.getByRole('button', { name: ROW }));
+    const visitsBefore = callsTo('my_visits');
+    await foreground();
+    await waitFor(() => expect(callsTo('my_visits')).toBeGreaterThan(visitsBefore));
+    await settle();
+    expect(pushes()).toEqual([`/visit:${B5_CENTER_A}`]);
+    expect(b8Nav.replace).not.toHaveBeenCalled();
+  });
+
+  it('foreground second read before blur → one /visit', async () => {
+    await render(<Index />);
+    await screen.findByLabelText('10 shakes left at E2E Center');
+    await settle();
+    checkedInMeanwhile();
+    // First foreground: the auto-open pushes /visit.
+    await foreground();
+    await waitFor(() => expect(pushes()).toEqual([`/visit:${B5_CENTER_A}`]));
+    await settle();
+    // A second foreground before the wallet ever blurred (the push has not landed yet): nothing more.
+    const visitsBefore = callsTo('my_visits');
+    await foreground();
+    await waitFor(() => expect(callsTo('my_visits')).toBeGreaterThan(visitsBefore));
+    await settle();
+    expect(pushes()).toEqual([`/visit:${B5_CENTER_A}`]);
+    expect(b8Nav.replace).not.toHaveBeenCalled();
+  });
+
+  it('Check in then auto-open before blur → only /scan', async () => {
+    await render(<Index />);
+    await screen.findByLabelText('10 shakes left at E2E Center');
+    await settle();
+    checkedInMeanwhile();
+    // The member taps Check in; before the wallet blurs, a foreground read finds an active visit.
+    await fireEvent.press(screen.getByRole('button', { name: CHECK_IN }));
+    expect(pushes()).toEqual(['/scan']);
+    const visitsBefore = callsTo('my_visits');
+    await foreground();
+    await waitFor(() => expect(callsTo('my_visits')).toBeGreaterThan(visitsBefore));
+    await settle();
+    expect(await screen.findByRole('button', { name: ROW })).toBeOnTheScreen();
+    expect(pushes()).toEqual(['/scan']);
+    expect(b8Nav.replace).not.toHaveBeenCalled();
+  });
+
+  it('after blur → focus, Check in and the row push again', async () => {
+    const view = await render(<Index />);
+    await screen.findByLabelText('10 shakes left at E2E Center');
+    await settle();
+
+    // Check in → /scan; the scanner covers the wallet (blur); the member checks in and comes back (focus).
+    await fireEvent.press(screen.getByRole('button', { name: CHECK_IN }));
+    expect(pushes()).toEqual(['/scan']);
+    await setFocused(view, false);
+    checkedInMeanwhile();
+    await setFocused(view, true);
+    expect(await screen.findByRole('button', { name: ROW })).toBeOnTheScreen();
+    await screen.findByLabelText('9 shakes left at E2E Center');
+
+    // Released: Check in pushes again.
+    await fireEvent.press(screen.getByRole('button', { name: CHECK_IN }));
+    expect(pushes()).toEqual(['/scan', '/scan']);
+    await setFocused(view, false);
+    await setFocused(view, true);
+
+    // Released: the row pushes /visit; back from it, the row pushes again.
+    await fireEvent.press(screen.getByRole('button', { name: ROW }));
+    expect(pushes()).toEqual(['/scan', '/scan', `/visit:${B5_CENTER_A}`]);
+    await setFocused(view, false);
+    await setFocused(view, true);
+    await pullToRefresh();
+    await fireEvent.press(screen.getByRole('button', { name: ROW }));
+    expect(pushes()).toEqual(['/scan', '/scan', `/visit:${B5_CENTER_A}`, `/visit:${B5_CENTER_A}`]);
+    expect(b8Nav.replace).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// 04 B10d (A-48, D-53; spec API → Mobile network timeouts, "Wallet re-read on connectivity"). Additions only; every
+// case above is unchanged (the 03 B6 cold-start-offline cases still see their mount reads). Rule: the wallet loads on
+// start, on a user change and on reconnect (`online` false → true); going offline (true → false) starts NO load, so
+// a black-holed link does not queue more hung reads in front of a check-in. Foreground, focus, Try again and
+// pull-to-refresh are unchanged (not exercised here: no AppState change, focus stays true).
+// ---------------------------------------------------------------------------------------------
+describe('routing — 04 B10d no wallet re-read on going offline (A-48)', () => {
+  let currentStateDesc: PropertyDescriptor | undefined;
+  const WALLET_READS = ['profiles', 'my_role_assignments', 'my_memberships', 'my_visits'] as const;
+  const readCounts = () => Object.fromEntries(WALLET_READS.map((t) => [t, callsTo(t)]));
+  /** Lets every pending read and effect run (timers flushed), with no foreground and no focus change. */
+  const settle = async () => {
+    for (let i = 0; i < 5; i++) await b8Settle();
+  };
+  const setOnline = async (view: { rerender: (el: React.ReactElement) => unknown }, value: boolean) => {
+    useOnline.mockReturnValue(value);
+    await act(async () => {
+      await view.rerender(<Index />);
+    });
+    await settle();
+  };
+
+  beforeEach(() => {
+    eqCalls = [];
+    authCallback = null;
+    appStateHandlers = [];
+    mockB8Params.current = {};
+    jest.mocked(b9bUseIsFocused).mockImplementation(() => true);
+    mockDb.session = SESSION;
+    useOnline.mockReturnValue(true);
+    supabase.from.mockImplementation(richFrom);
+    auth.onAuthStateChange!.mockImplementation((cb: (event: string, session: unknown) => void) => {
+      authCallback = cb;
+      return { data: { subscription: { unsubscribe: jest.fn() } } };
+    });
+    auth.signOut!.mockImplementation(async () => {
+      mockDb.session = null;
+      authCallback?.('SIGNED_OUT', null);
+      return { error: null };
+    });
+    jest.spyOn(AppState, 'addEventListener').mockImplementation((type: string, handler: (s: AppStateStatus) => void) => {
+      if (type === 'change') appStateHandlers.push(handler);
+      return {
+        remove: () => {
+          appStateHandlers = appStateHandlers.filter((h) => h !== handler);
+        },
+      } as ReturnType<typeof AppState.addEventListener>;
+    });
+    currentStateDesc = Object.getOwnPropertyDescriptor(AppState, 'currentState');
+    Object.defineProperty(AppState, 'currentState', { value: 'active', configurable: true, writable: true });
+    jest.spyOn(secureStorage, 'setItem').mockResolvedValue(undefined);
+    jest.spyOn(secureStorage, 'getItem').mockResolvedValue(null);
+    mockDb.tables = {
+      profiles: { rows: [{ id: USER_ID, display_name: 'E2E Member' }] },
+      my_role_assignments: { rows: [] },
+      my_memberships: { rows: [membershipRow(10)] },
+      ledger_history: { rows: [openingRow(10)] },
+      my_visits: { rows: [] },
+    };
+  });
+
+  afterEach(() => {
+    if (currentStateDesc) Object.defineProperty(AppState, 'currentState', currentStateDesc);
+    jest.mocked(b9bUseIsFocused).mockImplementation(() => true);
+    supabase.from.mockImplementation(originalFrom);
+    auth.onAuthStateChange!.mockImplementation(originalOnAuth);
+    auth.signOut!.mockImplementation(originalSignOut);
+    useOnline.mockReturnValue(true);
+    jest.restoreAllMocks();
+  });
+
+  it('R1 wallet loaded; online true → false (rerender, no foreground, timers flushed) → no new profiles / my_role_assignments / my_memberships / my_visits read; "No connection" shown', async () => {
+    const view = await render(<Index />);
+    expect(await screen.findByLabelText('10 shakes left at E2E Center')).toBeOnTheScreen();
+    await settle();
+    expect(callsTo('profiles')).toBeGreaterThan(0);
+    expect(screen.queryByText('No connection')).toBeNull();
+    const before = readCounts();
+
+    await setOnline(view, false);
+
+    expect(await screen.findByText('No connection')).toBeOnTheScreen();
+    expect(readCounts()).toEqual(before);
+    expect(auth.signOut).not.toHaveBeenCalled();
+  });
+
+  it('R2 guard then false → true → exactly one new profiles read', async () => {
+    const view = await render(<Index />);
+    expect(await screen.findByLabelText('10 shakes left at E2E Center')).toBeOnTheScreen();
+    await settle();
+    await setOnline(view, false);
+    expect(await screen.findByText('No connection')).toBeOnTheScreen();
+    const before = callsTo('profiles');
+
+    await setOnline(view, true);
+
+    await waitFor(() => expect(callsTo('profiles')).toBe(before + 1));
+    await settle();
+    expect(callsTo('profiles')).toBe(before + 1);
+    expect(screen.queryByText('No connection')).toBeNull();
+    expect(screen.getByLabelText('10 shakes left at E2E Center')).toBeOnTheScreen();
+  });
+});

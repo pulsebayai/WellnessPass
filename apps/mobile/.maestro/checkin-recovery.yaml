@@ -1,0 +1,182 @@
+# 04 B10 — check-in recovery on the E2E-variant APK (UX-AC-1 offline, spec §4 offline + reconnect, §5 offline,
+# AC-25 / UX-AC-11 resume after the app is killed, W2 verifier (3) cold-start double open).
+# Ephemeral CI stack only (scripts/checkin.js refuses anything but localhost). A NEW never-deleted pool member
+# (+91 90000 6xxxx–9xxxx, fixture PIN) with 3 credits at E2E Center. No fixture wallet is touched.
+# The "no answer → Try again with the same key" path (UX-AC-10) needs a request that fails while the app still thinks it
+# is online; that cannot be made deterministic on the emulator, so it stays proven by jest-expo with a test double
+# (spec UX-AC-10 is a jest-expo criterion). Here airplane mode is switched while the app is idle on a screen, and the
+# result must be exactly 1 visit, 1 debit and 1 token.
+# Scanner entry (plan B10 F3): the link is opened from the running wallet only, never on cold start.
+appId: com.pulsebay.wellnesspass
+name: Check-in recovery
+onFlowStart:
+  - setAirplaneMode: disabled
+  - runScript: { file: scripts/checkin.js, env: { ACTION: create_pool, AS: m } }
+  - runScript: { file: scripts/checkin.js, env: { ACTION: attach, PHONE: "${output.mPhone}", CENTER: e2e-center } }
+  - runScript: { file: scripts/checkin.js, env: { ACTION: grant, PHONE: "${output.mPhone}", CENTER: e2e-center, CREDITS: "3" } }
+onFlowComplete:
+  - setAirplaneMode: disabled
+---
+- launchApp:
+    clearState: true
+    permissions:
+      camera: allow
+# Cold start (#28, #33): 60 s, as the other flows.
+- extendedWaitUntil:
+    visible: { id: "phone-input" }
+    timeout: 60000
+- tapOn: { id: "phone-input" }
+- inputText: ${output.mLocal}
+- tapOn: { id: "pin-input" }
+- inputText: ${FIXTURE_PIN}
+- hideKeyboard
+- tapOn: { id: "signin-button" }
+- extendedWaitUntil:
+    visible: "Hello, ${output.mName}"
+    timeout: 20000
+- extendedWaitUntil:
+    visible: "3 shakes left at E2E Center"
+    timeout: 20000
+
+# UX-AC-1 offline: Check in disabled, the reason visible under it.
+- setAirplaneMode: enabled
+- extendedWaitUntil:
+    visible: "No connection"
+    timeout: 15000
+- extendedWaitUntil:
+    visible: "Connect to the internet to check in."
+    timeout: 10000
+- assertVisible:
+    text: "Check in, scan the QR code at your center"
+    enabled: false
+
+# Network lost while scanning (spec §3 "scanning still works"): Confirm shows its offline card, keeps the slug, and
+# reads again by itself when the connection returns (spec §4 Offline), with no rescan.
+- runScript: { file: scripts/checkin.js, env: { ACTION: assert_no_active, PHONE: "${output.mPhone}" } }
+- openLink: "wellnesspass://e2e-scan?url=https%3A%2F%2Fwellnesspass-dev.vercel.app%2Fc%2Fe2e-center"
+- extendedWaitUntil:
+    visible: "You're offline. Connect to the internet to check in at this center."
+    timeout: 20000
+- assertNotVisible: "Continue"
+- setAirplaneMode: disabled
+- extendedWaitUntil:
+    visible: "Tea is free. Your shake uses 1 credit from E2E Center."
+    timeout: 30000
+- assertVisible: "3 shakes left at E2E Center"
+- assertNotVisible: "You're offline. Connect to the internet to check in at this center."
+- tapOn: "Continue"
+- extendedWaitUntil:
+    visible: "Choose your tea and shake"
+    timeout: 10000
+- tapOn: "Ginger"
+- scrollUntilVisible: { element: "Hot", direction: DOWN, timeout: 10000 }
+- tapOn: "Hot"
+- scrollUntilVisible: { element: "Vanilla", direction: DOWN, timeout: 10000 }
+- tapOn: "Vanilla"
+- scrollUntilVisible: { element: "Place order", direction: DOWN, timeout: 10000 }
+
+# Order offline (spec §5 States): Place order disabled with the visible reason, choices kept; nothing is sent.
+- setAirplaneMode: enabled
+# The reason sits under Place order (below the fold on the CI emulator).
+- scrollUntilVisible: { element: "Connect to the internet to place your order.", direction: DOWN, timeout: 20000 }
+- assertVisible:
+    text: "Place order"
+    enabled: false
+- scrollUntilVisible: { element: "Vanilla — 1 shake credit", direction: UP, timeout: 10000 }
+- scrollUntilVisible: { element: "Ginger · Hot — free", direction: UP, timeout: 10000 }
+- runScript: { file: scripts/checkin.js, env: { ACTION: expect_visits, PHONE: "${output.mPhone}", CENTER: e2e-center, COUNT: "0" } }
+# Scroll back to the reason (directly under Place order) so the wait below watches it on screen.
+- scrollUntilVisible: { element: "Connect to the internet to place your order.", direction: DOWN, timeout: 10000 }
+- setAirplaneMode: disabled
+# Back online: the reason goes and Place order is enabled again.
+- extendedWaitUntil:
+    notVisible: "Connect to the internet to place your order."
+    timeout: 30000
+# As a member would (B10 re-run, run 47868470493): look up, see the "No connection" banner gone, then come back down
+# to an enabled Place order before tapping it.
+- scrollUntilVisible: { element: "Choose your tea and shake", direction: UP, timeout: 10000 }
+- extendedWaitUntil:
+    notVisible: "No connection"
+    timeout: 15000
+- scrollUntilVisible: { element: "Place order", direction: DOWN, timeout: 10000 }
+- extendedWaitUntil:
+    visible: { text: "Place order", enabled: true }
+    timeout: 15000
+- runScript: { file: scripts/checkin.js, env: { ACTION: assert_no_active, PHONE: "${output.mPhone}" } }
+- takeScreenshot: checkin-recovery-before-place-order
+- tapOn: "Place order"
+# Wait for any state the tap can lead to (the client gives up after CHECKIN_TIMEOUT_MS = 15 s): placed, the §6
+# no-answer alert, the offline reason (app went offline again), or a choice error (choices lost). A timeout HERE
+# (failure message = this whole pattern) means nothing changed after a tap on an enabled Place order.
+- extendedWaitUntil:
+    visible: "(Order placed\\.( Your token is \\d \\d \\d\\.)?|We couldn't confirm your order\\. .*|Connect to the internet to place your order\\.|Choose a tea flavor\\.|Choose a tea temperature\\.|Choose a shake\\.)"
+    timeout: 30000
+- takeScreenshot: checkin-recovery-after-place-order
+# Diagnosis: each wrong state fails with its own message (these assertions fail by design when their branch runs).
+- runFlow:
+    when: { visible: "Choose a (tea flavor|tea temperature|shake)\\." }
+    commands:
+      # Choices lost after reconnect (summary was complete before the tap).
+      - assertNotVisible: "Choose a (tea flavor|tea temperature|shake)\\."
+- runFlow:
+    when:
+      visible: "Connect to the internet to place your order\\."
+      notVisible: "We couldn't confirm your order\\. .*"
+    commands:
+      # The app thinks it is offline again after the tap: nothing was sent.
+      - assertNotVisible: "Connect to the internet to place your order\\."
+# §6 no answer (the request left before the emulator's network carried traffic, or got no reply): the member taps
+# Try again, which resends the same idempotency key (D-48), so a request that did reach the server is not doubled.
+# B10d (owner 8 Dec): a bounded loop, at most 3 Try again taps, each counted in the log; after each tap it waits for
+# any outcome (same pattern as above). A 4th no-answer still fails the flow at the "Order placed" wait below, and
+# `expect_visits COUNT 1` stays the double-send check.
+- repeat:
+    times: 3
+    while:
+      visible: "We couldn't confirm your order\\. .*"
+    commands:
+      - scrollUntilVisible: { element: "Try again", direction: DOWN, centerElement: true, timeout: 10000 }
+      - extendedWaitUntil:
+          visible: { text: "Try again", enabled: true }
+          timeout: 15000
+      - evalScript: "${output.tryAgain = (output.tryAgain || 0) + 1}"
+      - evalScript: "${console.log('check-in recovery: Try again #' + output.tryAgain)}"
+      - takeScreenshot: checkin-recovery-no-answer
+      - tapOn: "Try again"
+      - extendedWaitUntil:
+          visible: "(Order placed\\.( Your token is \\d \\d \\d\\.)?|We couldn't confirm your order\\. .*|Connect to the internet to place your order\\.|Choose a tea flavor\\.|Choose a tea temperature\\.|Choose a shake\\.)"
+          timeout: 30000
+- evalScript: "${console.log('check-in recovery: Try again taps = ' + (output.tryAgain || 0))}"
+- extendedWaitUntil:
+    visible: "Order placed\\.( Your token is \\d \\d \\d\\.)?"
+    timeout: 30000
+# Exactly one visit, one −1 debit, one token.
+- runScript: { file: scripts/checkin.js, env: { ACTION: expect_visits, PHONE: "${output.mPhone}", CENTER: e2e-center, COUNT: "1" } }
+- assertVisible: "Your token is ${output.tokenSpoken} at E2E Center"
+- assertVisible: "${output.token}"
+- scrollUntilVisible: { element: "Tea, Ginger, hot, in queue\\. Wait for token ${output.tokenSpoken} at the tea counter\\.", direction: DOWN, timeout: 10000 }
+- assertVisible: "(In queue|Tea, Ginger, hot, in queue\\. Wait for token ${output.tokenSpoken} at the tea counter\\.)"
+- scrollUntilVisible: { element: "Shake, Vanilla, waiting for tea\\..*", direction: DOWN, timeout: 10000 }
+- assertVisible: "(Waiting for tea|Shake, Vanilla, waiting for tea\\..*)"
+
+# AC-25 / UX-AC-11: the app is killed and started again → the status screen of the same visit opens by itself
+# (spec §9), without the placed notice (taken once, §8).
+- killApp
+- launchApp
+- extendedWaitUntil:
+    visible: "Your token is ${output.tokenSpoken} at E2E Center"
+    timeout: 60000
+- assertVisible: "${output.token}"
+- assertNotVisible: "Order placed.*"
+- scrollUntilVisible: { element: "Back to home", direction: UP, timeout: 10000 }
+- assertNotVisible: { id: "phone-input" }
+# W2 verifier (3): exactly one status screen was opened at cold start, so one Back lands on the wallet.
+- tapOn: "Back to home"
+- extendedWaitUntil:
+    visible: "Check in, scan the QR code at your center"
+    timeout: 10000
+- assertNotVisible: "Your token is .*"
+- assertVisible: "(View your order, token ${output.tokenSpoken}|View your order · Token ${output.token})"
+- assertVisible: "2 shakes left at E2E Center"
+- scrollUntilVisible: { element: "(Shake, token ${output.tokenSpoken}, .+, 1 credit removed|Token ${output.token})", direction: DOWN, timeout: 10000 }
+- runScript: { file: scripts/checkin.js, env: { ACTION: expect_visits, PHONE: "${output.mPhone}", CENTER: e2e-center, COUNT: "1" } }

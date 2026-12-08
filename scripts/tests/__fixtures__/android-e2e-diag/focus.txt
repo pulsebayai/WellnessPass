@@ -1,0 +1,9 @@
+== 2026-12-08T09:58:00Z
+  mCurrentFocus=Window{1a2b u0 com.google.android.apps.nexuslauncher/com.google.android.apps.nexuslauncher.NexusLauncherActivity}
+  mFocusedApp=ActivityRecord{3c4d u0 com.google.android.apps.nexuslauncher/.NexusLauncherActivity t2}
+== 2026-12-08T10:01:00Z
+  mCurrentFocus=Window{5e6f u0 com.pulsebay.wellnesspass/com.pulsebay.wellnesspass.MainActivity}
+  mFocusedApp=ActivityRecord{7a8b u0 com.pulsebay.wellnesspass/.MainActivity t9}
+4321
+== 2026-12-08T10:03:00Z
+  mCurrentFocus=Window{9c0d u0 com.android.systemui/OutOfWindowFocusMarker}

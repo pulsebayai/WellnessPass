@@ -1,0 +1,157 @@
+# 04 B10 — member check-in happy path on the E2E-variant APK (UX-AC-1, UX-AC-5, UX-AC-6, UX-AC-7, UX-AC-8, AC-30).
+# Ephemeral CI stack only (scripts/checkin.js refuses anything but localhost). A NEW never-deleted pool member
+# "E2E Tmp Maestro Member <n>" (+91 90000 6xxxx–9xxxx, fixture PIN) with 3 credits at E2E Center and 2 at E2E Center B
+# (wallet selects E2E Center: first by name). No fixture wallet is touched.
+# Scanner entry (O-8, D-50, plan B10 F3): `wellnesspass://e2e-scan?url=<urlencoded>` is opened only from the running
+# wallet (camera allowed at launch), never over an open scanner and never on cold start.
+# Text matching: Maestro matches the whole string (regex), so "(", ")", "?" are escaped. Accessible groups (token block,
+# order cards, history rows, the placed notice) are matched by their accessibility label; where a child Text may also
+# be reported, the pattern accepts either.
+appId: com.pulsebay.wellnesspass
+name: Check-in, order and status
+onFlowStart:
+  - setAirplaneMode: disabled
+  - runScript: { file: scripts/checkin.js, env: { ACTION: create_pool, AS: m } }
+  - runScript: { file: scripts/checkin.js, env: { ACTION: attach, PHONE: "${output.mPhone}", CENTER: e2e-center } }
+  - runScript: { file: scripts/checkin.js, env: { ACTION: grant, PHONE: "${output.mPhone}", CENTER: e2e-center, CREDITS: "3" } }
+  - runScript: { file: scripts/checkin.js, env: { ACTION: attach, PHONE: "${output.mPhone}", CENTER: e2e-center-b } }
+  - runScript: { file: scripts/checkin.js, env: { ACTION: grant, PHONE: "${output.mPhone}", CENTER: e2e-center-b, CREDITS: "2" } }
+onFlowComplete:
+  - setAirplaneMode: disabled
+---
+- launchApp:
+    clearState: true
+    permissions:
+      camera: allow
+# Cold start (#28, #33): 60 s, as the other flows.
+- extendedWaitUntil:
+    visible: { id: "phone-input" }
+    timeout: 60000
+- tapOn: { id: "phone-input" }
+- inputText: ${output.mLocal}
+- tapOn: { id: "pin-input" }
+- inputText: ${FIXTURE_PIN}
+- hideKeyboard
+- tapOn: { id: "signin-button" }
+- extendedWaitUntil:
+    visible: "Hello, ${output.mName}"
+    timeout: 20000
+- extendedWaitUntil:
+    visible: "3 shakes left at E2E Center"
+    timeout: 20000
+# UX-AC-1: Check in with its sub-text; no active-visit row yet.
+- assertVisible: "Check in, scan the QR code at your center"
+- assertVisible: "Scan the QR code at your center's counter."
+- assertNotVisible: "View your order.*"
+
+# UX-AC-5: E2E Center B's link while E2E Center is selected → Confirm B, the "different center" line, B's balance only.
+- openLink: "wellnesspass://e2e-scan?url=https%3A%2F%2Fwellnesspass-dev.vercel.app%2Fc%2Fe2e-center-b"
+- extendedWaitUntil:
+    visible: "Tea is free. Your shake uses 1 credit from E2E Center B."
+    timeout: 20000
+- assertVisible: "CHECK IN AT"
+- assertVisible: "E2E Center B"
+- assertVisible: "This is a different center from the one you were viewing \\(E2E Center\\)\\."
+- assertVisible: "2 shakes left at E2E Center B"
+- assertVisible: "Continue"
+- assertVisible: "Not this center\\? Scan again"
+- assertNotVisible: "3 shakes left at E2E Center"
+- tapOn: "Back"
+- extendedWaitUntil:
+    visible: "3 shakes left at E2E Center"
+    timeout: 20000
+- assertVisible: "Change center, current E2E Center"
+- runScript: { file: scripts/checkin.js, env: { ACTION: expect_visits, PHONE: "${output.mPhone}", CENTER: e2e-center-b, COUNT: "0" } }
+
+# Check in at E2E Center (the selected center): no "different center" line.
+- runScript: { file: scripts/checkin.js, env: { ACTION: assert_no_active, PHONE: "${output.mPhone}" } }
+- openLink: "wellnesspass://e2e-scan?url=https%3A%2F%2Fwellnesspass-dev.vercel.app%2Fc%2Fe2e-center"
+- extendedWaitUntil:
+    visible: "Tea is free. Your shake uses 1 credit from E2E Center."
+    timeout: 20000
+- assertVisible: "CHECK IN AT"
+- assertVisible: "3 shakes left at E2E Center"
+- assertNotVisible: "This is a different center.*"
+- tapOn: "Continue"
+- extendedWaitUntil:
+    visible: "Choose your tea and shake"
+    timeout: 10000
+- assertVisible: "YOUR ORDER AT E2E CENTER"
+
+# UX-AC-6: nothing chosen → Place order sends nothing and names the empty groups.
+# The summary card sits below the groups (below the fold on the CI emulator).
+- scrollUntilVisible: { element: "Choose a tea and a shake to see the total.", direction: DOWN, timeout: 10000 }
+- assertVisible: "Choose a tea and a shake to see the total."
+- scrollUntilVisible: { element: "Place order", direction: DOWN, timeout: 10000 }
+- tapOn: "Place order"
+- scrollUntilVisible: { element: "Choose a tea flavor.", direction: UP, timeout: 10000 }
+- assertVisible: "Choose a tea flavor."
+- scrollUntilVisible: { element: "Choose a shake.", direction: DOWN, timeout: 10000 }
+- assertVisible: "Choose a shake."
+- runScript: { file: scripts/checkin.js, env: { ACTION: expect_visits, PHONE: "${output.mPhone}", CENTER: e2e-center, COUNT: "0" } }
+
+# UX-AC-7: tea, temperature, shake → summary with the cost and the balance after; then Surprise me.
+# B10d (owner 8 Dec): `centerElement` puts each tile mid-screen (not under the header or at the list edge) before the
+# tap, and `checked: true` (ChoiceTile `accessibilityState.checked`) confirms the tap registered.
+- scrollUntilVisible: { element: "Ginger", direction: UP, centerElement: true, timeout: 10000 }
+- tapOn: "Ginger"
+- assertVisible: { text: "Ginger", checked: true }
+- scrollUntilVisible: { element: "Hot", direction: DOWN, centerElement: true, timeout: 10000 }
+- tapOn: "Hot"
+- assertVisible: { text: "Hot", checked: true }
+- scrollUntilVisible: { element: "Vanilla", direction: DOWN, centerElement: true, timeout: 10000 }
+- tapOn: "Vanilla"
+- assertVisible: { text: "Vanilla", checked: true }
+- scrollUntilVisible: { element: "Ginger · Hot — free", direction: DOWN, timeout: 10000 }
+- scrollUntilVisible: { element: "Vanilla — 1 shake credit", direction: DOWN, timeout: 10000 }
+- scrollUntilVisible: { element: "1 shake credit will be used at E2E Center.", direction: DOWN, timeout: 10000 }
+- scrollUntilVisible: { element: "Shakes left after: 2", direction: DOWN, timeout: 10000 }
+- assertNotVisible: "Choose a tea flavor."
+- assertNotVisible: "Choose a shake."
+- scrollUntilVisible: { element: "Surprise me, we pick a tea flavor for you", direction: UP, centerElement: true, timeout: 10000 }
+- tapOn: "Surprise me, we pick a tea flavor for you"
+- assertVisible: { text: "Surprise me, we pick a tea flavor for you", checked: true }
+- scrollUntilVisible: { element: "Surprise me · Hot — free", direction: DOWN, timeout: 10000 }
+- scrollUntilVisible: { element: "Vanilla — 1 shake credit", direction: DOWN, timeout: 10000 }
+
+# UX-AC-8: place the order → status screen with the server's token.
+- runScript: { file: scripts/checkin.js, env: { ACTION: assert_no_active, PHONE: "${output.mPhone}" } }
+- scrollUntilVisible: { element: "Place order", direction: DOWN, timeout: 10000 }
+- tapOn: "Place order"
+- extendedWaitUntil:
+    visible: "Order placed\\.( Your token is \\d \\d \\d\\.)?"
+    timeout: 20000
+- runScript: { file: scripts/checkin.js, env: { ACTION: expect_visits, PHONE: "${output.mPhone}", CENTER: e2e-center, COUNT: "1" } }
+- assertVisible: "Order placed. Your token is ${output.tokenSpoken}."
+- assertVisible: "YOUR VISIT AT E2E CENTER"
+- assertVisible: "Your token is ${output.tokenSpoken} at E2E Center"
+# A 3-digit token, the server's.
+- assertVisible: "\\d{3}"
+- assertVisible: "${output.token}"
+# The order cards sit below the token block (below the fold on the CI emulator).
+- scrollUntilVisible: { element: "Tea, surprise me: (Ginger|Lemon|Peach), hot, in queue\\. Wait for token ${output.tokenSpoken} at the tea counter\\.", direction: DOWN, timeout: 10000 }
+- assertVisible: "(In queue|Tea, surprise me: (Ginger|Lemon|Peach), hot, in queue\\. Wait for token ${output.tokenSpoken} at the tea counter\\.)"
+- scrollUntilVisible: { element: "Shake, Vanilla, waiting for tea\\. Your shake is ordered\\. It joins the shake queue when your tea is done\\.", direction: DOWN, timeout: 10000 }
+- assertVisible: "(Waiting for tea|Shake, Vanilla, waiting for tea\\. Your shake is ordered\\. It joins the shake queue when your tea is done\\.)"
+# Surprise me: the flavor the server chose (R-6 Q7).
+- assertVisible: "(Surprise me: (Ginger|Lemon|Peach) · Hot|Tea, surprise me: (Ginger|Lemon|Peach), hot, in queue\\..*)"
+- assertVisible: "Shake, Vanilla, waiting for tea\\..*"
+- scrollUntilVisible: { element: "1 shake credit used at E2E Center\\.", direction: DOWN, timeout: 10000 }
+- scrollUntilVisible: { element: "Updated \\d{1,2}:\\d{2} (am|pm)", direction: DOWN, timeout: 10000 }
+- assertVisible: "Updated \\d{1,2}:\\d{2} (am|pm)"
+- assertNotVisible: "Choose your tea and shake"
+
+# Back → the wallet (never the order): the row with the same token, balance 1 lower, history "Shake · Token" −1.
+- scrollUntilVisible: { element: "Back to home", direction: UP, timeout: 10000 }
+- tapOn: "Back to home"
+- extendedWaitUntil:
+    visible: "Check in, scan the QR code at your center"
+    timeout: 10000
+- assertNotVisible: "Your token is .*"
+- assertNotVisible: "Choose your tea and shake"
+- assertVisible: "(View your order, token ${output.tokenSpoken}|View your order · Token ${output.token})"
+- assertVisible: "2 shakes left at E2E Center"
+- assertVisible: "Change center, current E2E Center"
+- scrollUntilVisible: { element: "(Shake, token ${output.tokenSpoken}, .+, 1 credit removed|Token ${output.token})", direction: DOWN, timeout: 10000 }
+- assertVisible: "(Token ${output.token}|Shake, token ${output.tokenSpoken}, .+, 1 credit removed)"
+- assertVisible: "(−1|Shake, token ${output.tokenSpoken}, .+, 1 credit removed)"

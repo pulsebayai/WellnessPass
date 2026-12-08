@@ -33,15 +33,22 @@ onFlowStart:
     timeout: 20000
 - assertVisible: "E2E Center"
 - assertVisible: "Credits are kept separately at each center."
+# 04 B9b (owner, 7 Dec): the 04 Check in block sits above the hero, so this is below the fold on the CI emulator.
+- scrollUntilVisible: { element: "Active", direction: DOWN, timeout: 10000 }
 - assertVisible: "Active"
+- scrollUntilVisible: { element: "History at E2E Center", direction: DOWN, timeout: 10000 }
 - assertVisible: "History at E2E Center"
+- scrollUntilVisible: { element: "Carried over from your old card(, .+, 10 credits added)?", direction: DOWN, timeout: 10000 }
 - assertVisible: "Carried over from your old card(, .+, 10 credits added)?"
+- scrollUntilVisible: { element: '(\+10|Carried over from your old card, .+, 10 credits added)', direction: DOWN, timeout: 10000 }
 - assertVisible: '(\+10|Carried over from your old card, .+, 10 credits added)'
 # No reason or actor anywhere (D-36): the seed's opening-balance reason and the actor …0003 "E2E Admin".
 - assertNotVisible: ".*E2E fixture opening balance.*"
 - assertNotVisible: ".*E2E Admin.*"
 - assertNotVisible: ".*E2E Platform Admin.*"
 # UX-AC-24: switch to E2E Center B.
+# 04 B9b: back up to the center row.
+- scrollUntilVisible: { element: "Change center, current E2E Center", direction: UP, timeout: 10000 }
 - tapOn: "Change center, current E2E Center"
 - extendedWaitUntil:
     visible: "Choose a center"
@@ -58,11 +65,20 @@ onFlowStart:
     visible: "5 shakes left at E2E Center B"
     timeout: 20000
 - assertNotVisible: "Choose a center"
+# 04 B9b (owner, 7 Dec): the 04 Check in block sits above the hero, so this is below the fold on the CI emulator.
+- scrollUntilVisible: { element: "History at E2E Center B", direction: DOWN, timeout: 10000 }
 - assertVisible: "History at E2E Center B"
+- scrollUntilVisible: { element: "Plan added(, order E2E-FIX-B-0001, .+, 5 credits added)?", direction: DOWN, timeout: 10000 }
 - assertVisible: "Plan added(, order E2E-FIX-B-0001, .+, 5 credits added)?"
+- scrollUntilVisible: { element: "(Order E2E-FIX-B-0001|Plan added, order E2E-FIX-B-0001, .+, 5 credits added)", direction: DOWN, timeout: 10000 }
 - assertVisible: "(Order E2E-FIX-B-0001|Plan added, order E2E-FIX-B-0001, .+, 5 credits added)"
+- scrollUntilVisible: { element: '(\+5|Plan added, order E2E-FIX-B-0001, .+, 5 credits added)', direction: DOWN, timeout: 10000 }
 - assertVisible: '(\+5|Plan added, order E2E-FIX-B-0001, .+, 5 credits added)'
+# 04 B10 (B9b verifier): back to the hero, so the negative below looks where a stale balance would show.
+- scrollUntilVisible: { element: "5 shakes left at E2E Center B", direction: UP, timeout: 10000 }
 - assertNotVisible: "10 shakes left at E2E Center"
+# 04 B10: and back down to the history rows for the history negatives.
+- scrollUntilVisible: { element: '(\+5|Plan added, order E2E-FIX-B-0001, .+, 5 credits added)', direction: DOWN, timeout: 10000 }
 - assertNotVisible: "Carried over from your old card.*"
 - assertNotVisible: ".*E2E Platform Admin.*"
 # Restart: the device preference keeps E2E Center B (session restored, no new sign-in).
@@ -72,5 +88,9 @@ onFlowStart:
     visible: "5 shakes left at E2E Center B"
     timeout: 60000
 - assertVisible: "Change center, current E2E Center B"
+# 04 B9b (owner, 7 Dec): the 04 Check in block sits above the hero, so this is below the fold on the CI emulator.
+- scrollUntilVisible: { element: "History at E2E Center B", direction: DOWN, timeout: 10000 }
 - assertVisible: "History at E2E Center B"
+# 04 B10 (B9b verifier): back to the hero for the stale-balance negative.
+- scrollUntilVisible: { element: "5 shakes left at E2E Center B", direction: UP, timeout: 10000 }
 - assertNotVisible: "10 shakes left at E2E Center"

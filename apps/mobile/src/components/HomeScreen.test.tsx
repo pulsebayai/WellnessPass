@@ -285,3 +285,92 @@ describe('HomeScreen — 03 B6 pull-to-refresh on "No center yet"', () => {
     expect(screen.queryByLabelText('Refresh credits')).toBeNull();
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// 04 B8 — Check in in Member view, none in staff mode (UX §1 "Staff Member view", §9 Staff; UX-AC-18; owner-approved
+// #28: additions only, every case above is unchanged and no render call above changes).
+// Contract (tester, B8): `HomeScreen` gains the OPTIONAL prop `activeVisits?: readonly MyVisit[]` (default []), handed
+// to `MemberWallet` unchanged. Member mode and staff Member view show the wallet's "Check in" (label "Check in, scan
+// the QR code at your center"); Staff home itself has no check-in entry; HomeScreen never opens the status screen by
+// itself (staff: no auto-open, the wallet row leads to it in Member view).
+// expo-router is mocked for the whole file (jest.mock is hoisted; the cases above never navigate).
+// ---------------------------------------------------------------------------------------------
+jest.mock('expo-router', () => {
+  const nav = { push: jest.fn(), replace: jest.fn(), navigate: jest.fn(), back: jest.fn(), canGoBack: jest.fn(() => true) };
+  return { useRouter: jest.fn(() => nav), useLocalSearchParams: jest.fn(() => ({})), router: nav };
+});
+import { router as b8Router } from 'expo-router';
+import type { MyVisit } from '../lib/supabase';
+
+const b8Nav = b8Router as unknown as { push: jest.Mock; replace: jest.Mock; navigate: jest.Mock };
+const B8_CHECKIN = 'Check in, scan the QR code at your center';
+const B8_VISIT_A: MyVisit = {
+  visit_id: '22222222-0000-4000-8000-000000000001',
+  center_id: B5_CENTER_A,
+  center_name: 'E2E Center',
+  token_no: 12,
+  service_day: '2026-12-07',
+  status: 'active',
+  accepted_at: '2026-12-07T05:10:00.000+00:00',
+  tea_state: 'queued',
+  tea_label: 'Ginger',
+  temperature_label: 'Hot',
+  surprise: false,
+  shake_state: 'locked',
+  shake_label: 'Vanilla',
+};
+const b8Navigations = () => [...b8Nav.push.mock.calls, ...b8Nav.navigate.mock.calls, ...b8Nav.replace.mock.calls];
+
+describe('HomeScreen — 04 B8 Check in entry', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    jest.mocked(loadHistory).mockResolvedValue([]);
+  });
+
+  it('Member view: Check in', async () => {
+    // Member mode: the wallet carries the Check in button.
+    const member = await render(
+      <HomeScreen displayName="E2E Member" mode="member" centers={[]} userId={B5_USER} memberships={[MEMBERSHIP_A]}
+        onRefresh={jest.fn()} onSignOut={jest.fn()} />,
+    );
+    await screen.findByLabelText('3 shakes left at E2E Center');
+    expect(screen.getByRole('button', { name: B8_CHECKIN })).toBeOnTheScreen();
+    await member.unmount();
+
+    // Staff in Member view (O-9): the same button.
+    await render(
+      <HomeScreen displayName="E2E Staff" mode="staff" centers={[STAFF_AT_A]} userId={B5_USER} memberships={[MEMBERSHIP_A]}
+        onRefresh={jest.fn()} onSignOut={jest.fn()} />,
+    );
+    await fireEvent.press(screen.getByRole('button', { name: MEMBER_VIEW_CARD }));
+    await screen.findByLabelText('3 shakes left at E2E Center');
+    const checkIn = screen.getByRole('button', { name: B8_CHECKIN });
+    expect((checkIn.props.accessibilityState as { disabled?: boolean } | undefined)?.disabled).not.toBe(true);
+    await fireEvent.press(checkIn);
+    expect(
+      [...b8Nav.push.mock.calls, ...b8Nav.navigate.mock.calls].filter(
+        ([to]) => to === '/scan' || (to as { pathname?: string })?.pathname === '/scan',
+      ),
+    ).toHaveLength(1);
+  });
+
+  it('staff mode: no Check in, no auto-open', async () => {
+    await render(
+      <HomeScreen displayName="E2E Staff" mode="staff" centers={[STAFF_AT_A]} userId={B5_USER} memberships={[MEMBERSHIP_A]}
+        activeVisits={[B8_VISIT_A]} onRefresh={jest.fn()} onSignOut={jest.fn()} />,
+    );
+    expect(screen.getByText('Your centers')).toBeOnTheScreen();
+    expect(screen.queryByRole('button', { name: B8_CHECKIN })).toBeNull();
+    expect(screen.queryByText('Check in')).toBeNull();
+    expect(screen.queryByText(/View your order/)).toBeNull();
+    await act(async () => undefined);
+    expect(b8Navigations()).toHaveLength(0);
+
+    // Member view: the row leads to the visit, but nothing opens by itself.
+    await fireEvent.press(screen.getByRole('button', { name: MEMBER_VIEW_CARD }));
+    await screen.findByLabelText('3 shakes left at E2E Center');
+    expect(screen.getByRole('button', { name: 'View your order, token 0 1 2' })).toBeOnTheScreen();
+    await act(async () => undefined);
+    expect(b8Navigations()).toHaveLength(0);
+  });
+});
