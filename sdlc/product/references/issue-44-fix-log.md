@@ -68,3 +68,7 @@ Branch `maint/44-cold-start` · design: `issue-44-fix-design.md` (owner approved
 
 - Totals: relaunch 0; settle_timeout 4 (2 runs), always "Member wallet states" and "Staff access ended", the two flows after "Check-in recovery" (killApp + airplane toggle). Both flows passed. [Uncertain] cause: a leftover recents entry or a failing `dumpsys` call; ≈ 16 s per affected run. Not blocking; follow-up issue.
 - Next: orchestrator applies the D-52 amendment (done in this PR: architecture.md, lock free) → reviewer → PR → owner merge OK → owner decides on the crash gate.
+
+#### reviewer · 2026-12-09 (recorded by orchestrator)
+- Findings: 1 Important, 6 Minor, 6 Nit. **I-1** (architecture.md said "no relaunch" and the D-52 amendment ran into the withdrawn list) **fixed** in this PR by the orchestrator, together with M-2's record (settle_timeout runs; relaunch never fired in CI; #44 stays open) and N-6. M-1, M-3..M-6 and N-1..N-5 → issue #71 (not blocking: M-4 needs an install failure, which already fails the job; M-5 needs a file read error; M-6 is a rare, loud failure).
+- Next: PR → owner merge OK.
