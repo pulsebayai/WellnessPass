@@ -208,9 +208,30 @@ function main(): number {
     }
     return acc;
   }
-  const debugFiles = debugDir
-    ? walkFiles(debugDir).filter((f) => /^commands-.*\.json$/.test(path.basename(f)))
-    : [];
+  const allDebugFiles = debugDir ? walkFiles(debugDir) : [];
+  // Maestro 2.x writes one folder per flow: <debug>/.maestro/tests/<run>/<flow name>/commands.json, with the failed
+  // step's tree in screen-hierarchy/step-NNN-*.json and its screenshots next to it; older layouts use
+  // commands-(<flow name>).json. Both are read.
+  const debugFiles = allDebugFiles.filter((f) => /^commands(-.*)?\.json$/.test(path.basename(f)));
+  const normName = (x: string): string => x.toLowerCase().replace(/[^a-z0-9]/g, '');
+  // Files inside the per-flow folder of `flow` (a path segment equal to the flow name, or equal after normalising).
+  function flowFolderFiles(flow: string): { file: string; rel: string }[] {
+    if (!debugDir) return [];
+    const res: { file: string; rel: string }[] = [];
+    for (const exactOnly of [true, false]) {
+      for (const file of allDebugFiles) {
+        const segs = path.relative(debugDir, file).split(path.sep);
+        const i = segs
+          .slice(0, -1)
+          .findIndex((d) =>
+            exactOnly ? d === flow : normName(d) !== '' && normName(d) === normName(flow),
+          );
+        if (i >= 0) res.push({ file, rel: segs.slice(i + 1).join('/') });
+      }
+      if (res.length > 0) break;
+    }
+    return res;
+  }
 
   type Node = { attributes?: Record<string, unknown>; children?: Node[] };
   const LABELS = ['resource-id', 'text', 'accessibilityText', 'hintText'];
@@ -229,20 +250,77 @@ function main(): number {
     for (const c of node.children ?? []) flatten(c, depth + 1, acc);
   }
 
+  const capped = (acc: string[]): string[] =>
+    acc.length > MAX_HIERARCHY_LINES
+      ? [...acc.slice(0, MAX_HIERARCHY_LINES), `… ${acc.length - MAX_HIERARCHY_LINES} more nodes`]
+      : acc;
+
   function hierarchyFor(flow: string): string[] {
-    const exact = debugFiles.filter((f) => path.basename(f) === `commands-(${flow}).json`);
+    const folder = flowFolderFiles(flow);
+    const fromCommands = hierarchyFromCommands(flow, folder);
+    if (fromCommands.length > 0) return fromCommands;
+    // Per-flow layout: the last screen-hierarchy file (highest step number) is the failed step's tree.
+    const trees = folder
+      .filter((x) => x.rel.startsWith('screen-hierarchy/') && x.rel.endsWith('.json'))
+      .sort((a, b) => a.rel.localeCompare(b.rel, 'en', { numeric: true }));
+    for (const t of trees.reverse()) {
+      let doc: unknown;
+      try {
+        doc = JSON.parse(fs.readFileSync(t.file, 'utf8'));
+      } catch {
+        continue;
+      }
+      const root = (
+        Array.isArray(doc)
+          ? { children: doc }
+          : doc && typeof doc === 'object' && 'hierarchy' in doc
+            ? (doc as { hierarchy: Node }).hierarchy
+            : doc
+      ) as Node;
+      const acc: string[] = [];
+      flatten(root, 0, acc);
+      if (acc.length > 0) return [`(from ${t.rel})`, ...capped(acc)];
+    }
+    if (trees.length > 0) {
+      let keys = 'unreadable';
+      try {
+        const doc: unknown = JSON.parse(fs.readFileSync(trees[0].file, 'utf8'));
+        keys =
+          doc && typeof doc === 'object' ? Object.keys(doc).slice(0, 20).join(',') : typeof doc;
+      } catch {
+        /* keep "unreadable" */
+      }
+      return [
+        'no hierarchy recorded',
+        `(${trees[0].rel} has no labelled node; top-level keys: ${keys})`,
+      ];
+    }
+    return [];
+  }
+
+  function hierarchyFromCommands(flow: string, folder: { file: string; rel: string }[]): string[] {
+    const inFolder = folder.filter((x) => x.rel === 'commands.json').map((x) => x.file);
+    const exact = [
+      ...inFolder,
+      ...debugFiles.filter((f) => path.basename(f) === `commands-(${flow}).json`),
+    ];
     // Fallbacks: name contained as is, then contained after dropping case and non-alphanumerics (Maestro may
     // sanitise the flow name in file names).
-    const norm = (x: string): string => x.toLowerCase().replace(/[^a-z0-9]/g, '');
-    const contained = debugFiles.filter((f) => path.basename(f).includes(flow));
+    const contained = debugFiles.filter(
+      (f) => /^commands-/.test(path.basename(f)) && path.basename(f).includes(flow),
+    );
     const files =
       exact.length > 0
         ? exact
         : contained.length > 0
           ? contained
-          : norm(flow) === ''
+          : normName(flow) === ''
             ? []
-            : debugFiles.filter((f) => norm(path.basename(f)).includes(norm(flow)));
+            : debugFiles.filter(
+                (f) =>
+                  /^commands-/.test(path.basename(f)) &&
+                  normName(path.basename(f)).includes(normName(flow)),
+              );
     for (const f of files) {
       let cmds: unknown;
       try {
@@ -258,9 +336,7 @@ function main(): number {
       const acc: string[] = [];
       flatten(pick.metadata?.hierarchy, 0, acc);
       if (acc.length === 0) continue;
-      return acc.length > MAX_HIERARCHY_LINES
-        ? [...acc.slice(0, MAX_HIERARCHY_LINES), `… ${acc.length - MAX_HIERARCHY_LINES} more nodes`]
-        : acc;
+      return capped(acc);
     }
     return [];
   }
@@ -268,11 +344,9 @@ function main(): number {
   // ---- per failed flow -----------------------------------------------------------------------------------------
   const shotNames = shotsDir ? walkFiles(shotsDir).map((f) => path.basename(f)) : [];
   // Maestro also keeps its failure screenshots in its debug output (under --debug, not copied to --shots).
-  const debugShotNames = debugDir
-    ? walkFiles(debugDir)
-        .filter((f) => f.endsWith('.png'))
-        .map((f) => path.basename(f))
-    : [];
+  const debugShotNames = allDebugFiles
+    .filter((f) => f.endsWith('.png'))
+    .map((f) => path.basename(f));
 
   for (const f of flows.filter((x) => x.result === 'failed')) {
     const start = mod(f.end - f.seconds - WINDOW_BEFORE_S);
@@ -338,7 +412,12 @@ function main(): number {
     out('-- screenshots');
     if (!shotsDir) out('shots: not captured');
     else {
-      const names = [...shotNames, ...debugShotNames].filter((n) => n.includes(f.name));
+      const names = [
+        ...[...shotNames, ...debugShotNames].filter((n) => n.includes(f.name)),
+        ...flowFolderFiles(f.name)
+          .filter((x) => x.rel.endsWith('.png'))
+          .map((x) => `${f.name}/${x.rel}`),
+      ];
       out(names.length > 0 ? names.join('\n') : 'no screenshot for this flow');
     }
     out('::endgroup::');
