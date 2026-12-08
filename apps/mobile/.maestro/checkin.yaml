@@ -142,7 +142,7 @@ onFlowComplete:
 - assertNotVisible: "Choose your tea and shake"
 
 # Back → the wallet (never the order): the row with the same token, balance 1 lower, history "Shake · Token" −1.
-- scrollUntilVisible: { element: "Back to home", direction: UP, centerElement: true, timeout: 10000 }
+- scrollUntilVisible: { element: "Back to home", direction: UP, timeout: 10000 }
 - tapOn: "Back to home"
 - extendedWaitUntil:
     visible: "Check in, scan the QR code at your center"
