@@ -53,3 +53,18 @@ Branch `maint/44-cold-start` · design: `issue-44-fix-design.md` (owner approved
 - [Certain] Nothing secret is printed by the guard: it logs fixed text, pids, ms and ISO times only.
 
 **Next:** verifier (red run 48097504632 vs green 48101601104 + android 48101606334; diff scope = the three source files; no test path touched), then the remaining ≥ 4 android-e2e runs on the last commit.
+
+#### verifier · 2026-12-09
+- State: **PASS** (read-only; orchestrator records). (1) red ci 48097504632 / unit 147587681935: 13 node + wiring 10–13 failed for the stated reasons; (2) green ci 48101601104 + android-e2e 48101606334 at 8f9de45; (3) diff scope: `test:` only test paths, `build:` only the three scripts/ci files + this log; wiring case 10 only gained the SETTLE_URL line; diag tests only added; 16 flows changed only their first launch, permissions maps unchanged; (4) guard 127.0.0.1 only, no pm clear/force-stop/kill, `exit "$rc"` kept, no new secret output, relaunch cannot match crash/ANR/live pid.
+- Acceptance (≥ 5 consecutive, all Maestro 16/16):
+
+| Run | Commit | `#44 summary:` |
+|---|---|---|
+| 48101606334 | 8f9de45 | flows=16 failed=0 phone_input=0 crash_anr=0 relaunch=0 settle_timeout=0 |
+| 48111073597 | 424f3e6 | flows=16 failed=0 phone_input=0 crash_anr=0 relaunch=0 settle_timeout=0 |
+| 48120644547 | 424f3e6 | flows=16 failed=0 phone_input=0 crash_anr=0 relaunch=0 settle_timeout=2 |
+| 48130196268 | 424f3e6 | flows=16 failed=0 phone_input=0 crash_anr=0 relaunch=0 settle_timeout=2 |
+| 48137041335 | 424f3e6 | flows=16 failed=0 phone_input=0 crash_anr=0 relaunch=0 settle_timeout=0 |
+
+- Totals: relaunch 0; settle_timeout 4 (2 runs), always "Member wallet states" and "Staff access ended", the two flows after "Check-in recovery" (killApp + airplane toggle). Both flows passed. [Uncertain] cause: a leftover recents entry or a failing `dumpsys` call; ≈ 16 s per affected run. Not blocking; follow-up issue.
+- Next: orchestrator applies the D-52 amendment (done in this PR: architecture.md, lock free) → reviewer → PR → owner merge OK → owner decides on the crash gate.
