@@ -196,7 +196,12 @@ check 'that step has no || true, || :, || exit 0, set +e or continue-on-error: t
 #     - holds no ${{ }} expression, no secrets., no env: block, no other URL/host, no if:, swallows no failure.
 #     regression.yml's hosted `suite` job has no such step (hosted jobs stay active); its `android` job reuses
 #     android-e2e.yml and so inherits the step (N-7).
-echo "# 12. 05 A12: every ephemeral stack switches off the wp-* cron jobs right after supabase start"
+#     Contract change #22 (05 A21b, owner 10 Dec; spec M3 "CI determinism" amendment, reviewer N-5): ci.yml job `db`
+#     only: the first switch-off step is still the step right after `supabase start`, every step that runs
+#     `supabase/tests/migrations/*.test.sh` is immediately followed by a switch-off step, and there is no other one
+#     (count = 1 + migration-test steps = 5, the 4 being 02_app_role, 03_down, 04_down, 05_down); every switch-off
+#     step passes all per-step checks above. Every other job keeps exactly one.
+echo "# 12. 05 A12: every ephemeral stack switches off the wp-* cron jobs right after supabase start (A21b #22: db again after each migration test)"
 AE="$(cd "$(dirname "$0")/../.." && pwd)/.github/workflows/android-e2e.yml"
 CRON_URL='postgresql://postgres:postgres@127.0.0.1:54322/postgres'
 CRON_STEP_RE='cron\.(alter_job|unschedule|job)|jobname[[:space:]]+like'
@@ -222,36 +227,72 @@ all_steps() {
     END { flush() }
   '
 }
+MIGTEST_RE='supabase/tests/migrations/[^[:space:]]*\.test\.sh'
+# Prints the `name:` of a step block ($1), or "(unnamed)".
+step_name() {
+  local n
+  n="$(grep -Em1 '^ *(- )?name:' <<<"$1" | sed -E 's/^ *(- )? *name:[[:space:]]*//')"
+  echo "${n:-(unnamed)}"
+}
 cron_job_check() { # file label, file, job
-  local fl="$1" f="$2" j="$3" jt steps=() i start_i=-1 n_start=0 n_cron=0 cron_i=-1 s
+  local fl="$1" f="$2" j="$3" jt steps=() i k start_i=-1 n_start=0 n_cron=0 first_cron=-1 s cron_is=() mig_is=() lbl
   jt="$(job_of "$f" "$j")"
   mapfile -d $'\036' -t steps < <(all_steps <<<"$jt")
   for i in "${!steps[@]}"; do
     if grep -Eq 'supabase[[:space:]]+start' <<<"${steps[$i]}"; then n_start=$((n_start + 1)); start_i=$i; fi
-    if grep -Eq "$CRON_STEP_RE" <<<"${steps[$i]}"; then n_cron=$((n_cron + 1)); cron_i=$i; fi
+    if grep -Eq "$CRON_STEP_RE" <<<"${steps[$i]}"; then
+      n_cron=$((n_cron + 1)); cron_is+=("$i"); [ "$first_cron" = -1 ] && first_cron=$i
+    fi
+    if grep -Eq "$MIGTEST_RE" <<<"${steps[$i]}"; then mig_is+=("$i"); fi
   done
   if [ "$n_cron" = 0 ]; then bad "regression-wiring: $fl job $j has no cron switch-off step"; return; fi
-  check "$fl job $j: exactly one step starts the stack and exactly one switches off cron jobs" \
-    test "$n_start" = 1 -a "$n_cron" = 1
-  check "$fl job $j: the cron switch-off step is the step right after supabase start (before any test step)" \
-    test "$start_i" -ge 0 -a "$cron_i" = "$((start_i + 1))"
-  s="${steps[$cron_i]}"
-  check "$fl job $j: cron step runs one psql against $CRON_URL with -v ON_ERROR_STOP=1" bash -c '
+  if [ "$fl" = ci.yml ] && [ "$j" = db ]; then
+    # Contract change #22 (05 A21b): db re-disables wp-* cron after each migration-test step.
+    check "$fl job $j: has the 4 migration-test steps 02_app_role, 03_down, 04_down, 05_down (the #22 check is not vacuous)" \
+      bash -c 'for m in 02_app_role 03_down 04_down 05_down; do grep -Eq "supabase/tests/migrations/${m}\.test\.sh" <<<"$1" || exit 1; done
+        test "$2" = 4' _ "$jt" "${#mig_is[@]}"
+    check "$fl job $j: exactly one step starts the stack and 1 + migration-test steps (= 5) switch off cron jobs (#22)" \
+      test "$n_start" = 1 -a "$n_cron" = "$((1 + ${#mig_is[@]}))" -a "$n_cron" = 5
+    check "$fl job $j: the first cron switch-off step is the step right after supabase start (before any test step)" \
+      test "$start_i" -ge 0 -a "$first_cron" = "$((start_i + 1))"
+    for i in "${mig_is[@]}"; do
+      k=$((i + 1))
+      if [ "$k" -lt "${#steps[@]}" ] && grep -Eq "$CRON_STEP_RE" <<<"${steps[$k]}"; then
+        ok "$fl job $j: migration-test step $(step_name "${steps[$i]}") is followed by a cron switch-off step"
+      else
+        bad "regression-wiring: $fl job $j: migration-test step $(step_name "${steps[$i]}") not followed by a cron switch-off step"
+      fi
+    done
+  else
+    check "$fl job $j: exactly one step starts the stack and exactly one switches off cron jobs" \
+      test "$n_start" = 1 -a "$n_cron" = 1
+    check "$fl job $j: the cron switch-off step is the step right after supabase start (before any test step)" \
+      test "$start_i" -ge 0 -a "$first_cron" = "$((start_i + 1))"
+  fi
+  for i in "${cron_is[@]}"; do
+    s="${steps[$i]}"
+    if [ "${#cron_is[@]}" = 1 ]; then lbl="$fl job $j: cron step"; else lbl="$fl job $j: cron step $(step_name "$s") (step $i)"; fi
+    cron_step_checks "$lbl" "$s"
+  done
+}
+cron_step_checks() { # label prefix, step text
+  local lbl="$1" s="$2"
+  check "$lbl runs one psql against $CRON_URL with -v ON_ERROR_STOP=1" bash -c '
     s="$1"; url="$2"
     [ "$(grep -o "psql" <<<"$s" | wc -l)" = 1 ] || exit 1
     grep -Fq "psql \"$url\" -v ON_ERROR_STOP=1 " <<<"$s"' _ "$s" "$CRON_URL"
-  check "$fl job $j: cron step targets 127.0.0.1:54322 only (no other URL or host, no -h/--host, no localhost)" bash -c '
+  check "$lbl targets 127.0.0.1:54322 only (no other URL or host, no -h/--host, no localhost)" bash -c '
     s="$1"; url="$2"
     others="$(grep -Eo "[A-Za-z][A-Za-z0-9+.-]*://[^\" ]*" <<<"$s" | grep -Fvx "$url" || true)"
     [ -z "$others" ] || exit 1
     ! grep -Eq "(^|[[:space:]])(-h|--host)([[:space:]=]|$)|localhost|supabase\.co|pooler|host=" <<<"$s"' _ "$s" "$CRON_URL"
-  check "$fl job $j: cron step holds no secret (no \${{ }}, secrets., env: block, PGPASSWORD, DB_URL variable)" bash -c '
+  check "$lbl holds no secret (no \${{ }}, secrets., env: block, PGPASSWORD, DB_URL variable)" bash -c '
     ! grep -Eq "\\\$\\{\\{|secrets\.|^[[:space:]]+env:|PGPASSWORD|DB_URL|SERVICE_ROLE" <<<"$1"' _ "$s"
-  check "$fl job $j: cron step is guarded by to_regclass('cron.job') and disables jobname like 'wp-%' via cron.alter_job" bash -c '
+  check "$lbl is guarded by to_regclass('cron.job') and disables jobname like 'wp-%' via cron.alter_job" bash -c '
     s="$1"
     grep -Fq "if to_regclass('"'"'cron.job'"'"') is not null then" <<<"$s" &&
     grep -Fq "perform cron.alter_job(jobid, active := false) from cron.job where jobname like '"'"'wp-%'"'"'" <<<"$s"' _ "$s"
-  check "$fl job $j: cron step has no if:, || true, || :, || exit 0, set +e or continue-on-error: true" bash -c '
+  check "$lbl has no if:, || true, || :, || exit 0, set +e or continue-on-error: true" bash -c '
     ! grep -Eq "^ +(- )?if:" <<<"$2" && ! grep -Eq "$1" <<<"$2"' _ "$LOOSE_RE" "$s"
 }
 for pair in "ci.yml:$CI" "android-e2e.yml:$AE"; do
