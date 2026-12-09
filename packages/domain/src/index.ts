@@ -7,6 +7,7 @@ export * from './orderLabels';
 export * from './phone';
 export * from './pin';
 export * from './qr';
+export * from './queue';
 export * from './roles';
 export * from './scrub';
 export * from './slug';

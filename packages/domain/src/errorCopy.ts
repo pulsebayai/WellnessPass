@@ -2,7 +2,7 @@ import { GRANT_MAX, OPENING_BALANCE_MAX, type QuantityKind } from './credits';
 import type { StaffRole } from './roles';
 import { RESERVED_SLUGS } from './slug';
 
-/** API → Error codes (spec.md). Every code returned by pin-login, pin-change and console-admin. */
+/** API → Error codes (spec.md). Every code returned by pin-login, pin-change, console-admin, member-checkin and queue-action. */
 export const ERROR_CODES = [
   'invalid_request',
   'weak_pin',
@@ -51,14 +51,31 @@ export const ERROR_CODES = [
   'shake_required',
   'invalid_order',
   'menu_item_unavailable',
+  // 05 (UX §7; queue-action, console-admin platform.settings)
+  'state_changed',
+  'visit_not_active',
+  'invalid_transition',
+  'not_refundable',
+  'already_refunded',
+  'invalid_value',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
 /**
  * member = add, rename, pause, resume, reset from member detail; ledger = grant, opening balance, void (03 P-1);
- * checkin = the member's Android check-in flow (04).
+ * checkin = the member's Android check-in flow (04); queue = the staff Android queue (card, cancel/refund sheet,
+ * Not served; 05).
  */
-export type ErrorCopySurface = 'sign_in' | 'set_pin' | 'center' | 'person' | 'console' | 'member' | 'ledger' | 'checkin';
+export type ErrorCopySurface =
+  | 'sign_in'
+  | 'set_pin'
+  | 'center'
+  | 'person'
+  | 'console'
+  | 'member'
+  | 'ledger'
+  | 'checkin'
+  | 'queue';
 
 export type ErrorCopyContext = {
   surface: ErrorCopySurface;
@@ -78,13 +95,17 @@ export type ErrorCopyContext = {
   quantityKind?: QuantityKind;
   /** order_id_taken: required (the trimmed order ID from the response). */
   orderId?: string;
-  /** active_visit_exists: required (formatToken(tokenNo), e.g. "012"). */
+  /** active_visit_exists, not_found on queue: required (formatToken(tokenNo), e.g. "012"). */
   token?: string;
+  /** state_changed on queue: staffOrderStateLabel(kind, currentState).label; missing → "Already done…". */
+  state?: string;
 };
 
 const GENERIC = 'Something went wrong. Try again.';
 const ACCESS_CHANGED = 'Your access changed. Please sign in again.';
 /** 04 UX §6: no answer / server error at Place order. */
+/** 05 UX §7: no answer, server error or any other code on a staff queue action. */
+const QUEUE_RETRY = "We couldn't confirm this change. Try again to check.";
 const CHECKIN_NETWORK =
   "We couldn't confirm your order. Your credit is only used if the order went through. Try again to check.";
 
@@ -108,6 +129,7 @@ export function errorCopy(code: ErrorCode, ctx: ErrorCopyContext): string {
   const pinSurface = ctx.surface === 'sign_in' || ctx.surface === 'set_pin';
   const memberSurface = ctx.surface === 'member' || ctx.surface === 'ledger';
   const checkin = ctx.surface === 'checkin';
+  const queue = ctx.surface === 'queue';
   switch (code) {
     case 'pin_change_required':
     case 'unauthorized':
@@ -129,10 +151,12 @@ export function errorCopy(code: ErrorCode, ctx: ErrorCopyContext): string {
       return 'Your PIN is already set. Sign in with it.';
     case 'invalid_request':
       if (checkin) return CHECKIN_NETWORK;
+      if (queue) return QUEUE_RETRY;
       // P-2 amendment: 01 sign-in copy unchanged.
       return ctx.surface === 'sign_in' ? 'Phone or PIN is incorrect.' : GENERIC;
     case 'method_not_allowed':
     case 'error':
+      if (queue) return QUEUE_RETRY;
       return checkin ? CHECKIN_NETWORK : GENERIC;
     case 'forbidden':
       return "You don't have permission to do this. Reload the page to see your current access.";
@@ -157,7 +181,7 @@ export function errorCopy(code: ErrorCode, ctx: ErrorCopyContext): string {
     case 'name_taken':
       return 'A center with this name already exists.';
     case 'reason_required':
-      return 'Enter a reason (at least 3 characters).';
+      return queue ? 'Choose a reason.' : 'Enter a reason (at least 3 characters).';
     case 'no_change': {
       if (ctx.direction === 'pause') return `${need(ctx.name, 'name', code)}'s membership is already paused.`;
       if (ctx.direction === 'resume') return `${need(ctx.name, 'name', code)}'s membership is already active.`;
@@ -167,6 +191,7 @@ export function errorCopy(code: ErrorCode, ctx: ErrorCopyContext): string {
       throw new Error('errorCopy(no_change) needs ctx.direction');
     }
     case 'not_found':
+      if (queue) return `Token ${need(ctx.token, 'token', code)} isn't in the queue any more.`;
       if (memberSurface) {
         return `${need(ctx.name, 'name', code)} is no longer on your member list at ${need(ctx.center, 'center', code)}. The page has been refreshed.`;
       }
@@ -176,6 +201,7 @@ export function errorCopy(code: ErrorCode, ctx: ErrorCopyContext): string {
     case 'center_inactive': {
       const center = need(ctx.center, 'center', code);
       if (checkin) return `${center} isn't taking check-ins`;
+      if (queue) return `${center} is turned off`;
       if (ctx.viewer !== 'platform_admin') return `${center} is inactive.`;
       return memberSurface
         ? `${center} is inactive. Reactivate it before changing members.`
@@ -192,6 +218,7 @@ export function errorCopy(code: ErrorCode, ctx: ErrorCopyContext): string {
     case 'already_removed':
       return `${need(ctx.name, 'name', code)} was already removed.`;
     case 'idempotency_conflict':
+      if (queue) return QUEUE_RETRY;
       return checkin
         ? 'Your order changed after it was sent. Check your choices and place it again.'
         : 'This form changed after it was sent. Close it and try again.';
@@ -232,5 +259,20 @@ export function errorCopy(code: ErrorCode, ctx: ErrorCopyContext): string {
       return 'Choose a tea and a shake.';
     case 'menu_item_unavailable':
       return "That choice isn't available now. Choose another.";
+    // 05: queue-action codes have copy on the staff queue only; elsewhere (checkin re-reads silently, D-7) → generic.
+    case 'state_changed':
+      if (!queue) return GENERIC;
+      return ctx.state === undefined ? 'Already done on another phone.' : `Already updated on another phone. Now: ${ctx.state}.`;
+    case 'visit_not_active':
+      return queue ? 'This visit has already ended. Nothing was changed.' : GENERIC;
+    case 'already_refunded':
+      return queue ? "This visit's credit was already refunded." : GENERIC;
+    case 'not_refundable':
+      return queue ? "The shake was served, so this visit can't be refunded here." : GENERIC;
+    case 'invalid_transition':
+      return queue ? QUEUE_RETRY : GENERIC;
+    // console-admin platform.settings; no 05 client copy (P-4, 08 edit form adds it).
+    case 'invalid_value':
+      return GENERIC;
   }
 }

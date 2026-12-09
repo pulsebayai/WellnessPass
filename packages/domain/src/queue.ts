@@ -1,0 +1,154 @@
+// 05 staff queue rules (spec FR-9; plan A3, P-3, P-5 as amended by architect I-1).
+// Import-free on purpose: scripts/sync-domain.sh copies this file verbatim to supabase/functions/_shared/queue.ts
+// (queue-action imports validateQueueRequest from there), and domain-sync.test.sh checks both copies match.
+
+/** Order kind; structurally equal to checkin.ts `OrderKind`. */
+export type QueueOrderKind = 'tea' | 'shake';
+/** Order state; structurally equal to checkin.ts `OrderState`. */
+export type QueueOrderState = 'locked' | 'queued' | 'preparing' | 'served' | 'completed' | 'cancelled';
+
+const ORDER_STATE_VALUES: readonly QueueOrderState[] = ['locked', 'queued', 'preparing', 'served', 'completed', 'cancelled'];
+
+/** FR-9: the next state for the staff primary action per kind and state (no entry = no staff action). */
+export const STAFF_NEXT_STATE = {
+  tea: { queued: 'preparing', preparing: 'served', served: 'completed' },
+  shake: { queued: 'preparing', preparing: 'served' },
+} as const;
+
+const hasOwn = (o: object, k: string): boolean => Object.prototype.hasOwnProperty.call(o, k);
+
+/** The state the staff primary action moves an order to, or null (no staff edge, unknown kind or state). */
+export function nextStaffState(kind: QueueOrderKind, state: QueueOrderState): QueueOrderState | null {
+  if (typeof kind !== 'string' || typeof state !== 'string' || !hasOwn(STAFF_NEXT_STATE, kind)) return null;
+  const edges: Record<string, QueueOrderState> = STAFF_NEXT_STATE[kind];
+  return hasOwn(edges, state) ? (edges[state] ?? null) : null;
+}
+
+export const VISIT_END_REASONS = ['served', 'staff_cancelled', 'day_closed'] as const;
+export type VisitEndReason = (typeof VISIT_END_REASONS)[number];
+
+export const QUEUE_ACTIONS = ['advance', 'tea_done', 'cancel', 'refund'] as const;
+export type QueueAction = (typeof QUEUE_ACTIONS)[number];
+
+/** Client time limit for one queue-action call. */
+export const QUEUE_ACTION_TIMEOUT_MS = 10_000;
+
+/** Polling intervals (D-57, D-59). */
+export const DEFAULT_POLL_INTERVAL_MS = 2_000;
+export const POLL_INTERVAL_MIN_MS = 1_000;
+export const POLL_INTERVAL_MAX_MS = 30_000;
+
+/** An integer interval within 1000–30000 ms is kept; anything else falls back to the default (not the nearest bound). */
+export function normalizePollInterval(n: unknown): number {
+  if (typeof n !== 'number' || !Number.isInteger(n)) return DEFAULT_POLL_INTERVAL_MS;
+  if (n < POLL_INTERVAL_MIN_MS || n > POLL_INTERVAL_MAX_MS) return DEFAULT_POLL_INTERVAL_MS;
+  return n;
+}
+
+/** A client whose last good read is older than 2 × interval shows it is stale (D-57). */
+export function pollIsStale(lastOkAtMs: number, nowMs: number, intervalMs: number): boolean {
+  return nowMs - lastOkAtMs > 2 * intervalMs;
+}
+
+/** Clients re-read platform_settings every 10 min (D-59). */
+export const SETTINGS_REFRESH_MS = 600_000;
+/** TV: how long a served token stays on the board by default (D-59). */
+export const SERVED_LINGER_DEFAULT_S = 60;
+
+/** Cancel / refund reason bounds (trimmed length). */
+export const REASON_MIN = 3;
+export const REASON_MAX = 200;
+/** A reason longer than this before trimming is a malformed request, not a missing reason. */
+const REASON_RAW_MAX = 400;
+
+export function isValidReason(s: unknown): boolean {
+  if (typeof s !== 'string') return false;
+  const n = s.trim().length;
+  return n >= REASON_MIN && n <= REASON_MAX;
+}
+
+/** The app's Not served list covers this many service days (D-55). */
+export const NOT_SERVED_WINDOW_DAYS = 7;
+
+/** P-3: the `staff_queue` view columns, in order. */
+export const STAFF_QUEUE_COLUMNS = [
+  'visit_id',
+  'center_id',
+  'service_day',
+  'token_no',
+  'visit_status',
+  'member_name',
+  'is_own',
+  'tea_order_id',
+  'tea_state',
+  'tea_label',
+  'temperature_label',
+  'surprise',
+  'tea_queued_at',
+  'tea_state_changed_at',
+  'shake_order_id',
+  'shake_state',
+  'shake_label',
+  'shake_queued_at',
+  'shake_state_changed_at',
+  'refunded',
+] as const;
+export type StaffQueueColumn = (typeof STAFF_QUEUE_COLUMNS)[number];
+
+/** queue-action request bodies (spec API, queue-action step 5). */
+export type QueueRequest =
+  | { action: 'advance'; idempotencyKey: string; orderId: string; expectedState: QueueOrderState }
+  | { action: 'tea_done'; idempotencyKey: string; visitId: string }
+  | { action: 'cancel'; idempotencyKey: string; visitId: string; reason: string; refund: boolean }
+  | { action: 'refund'; idempotencyKey: string; visitId: string; reason: string };
+
+export type QueueRequestError = 'invalid_request' | 'invalid_transition' | 'reason_required';
+
+/** Same check as member-checkin's idempotencyKey (hex 8-4-4-4-12, any version). */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const isUuid = (v: unknown): boolean => typeof v === 'string' && UUID_RE.test(v);
+
+const KEYS: Record<QueueAction, readonly string[]> = {
+  advance: ['action', 'idempotencyKey', 'orderId', 'expectedState'],
+  tea_done: ['action', 'idempotencyKey', 'visitId'],
+  cancel: ['action', 'idempotencyKey', 'visitId', 'reason', 'refund'],
+  refund: ['action', 'idempotencyKey', 'visitId', 'reason'],
+};
+
+/**
+ * Checks a queue-action body. Order (P-5 / I-1): (1) invalid_request for any shape fault; (2) invalid_transition
+ * for an expectedState with no staff edge for any kind (locked, completed, cancelled; the body has no kind, so
+ * shake `served` is left to SQL); (3) reason_required when reason is null or trimmed outside 3–200.
+ */
+export function validateQueueRequest(
+  body: unknown,
+): { ok: true; value: QueueRequest } | { ok: false; code: QueueRequestError } {
+  const bad = { ok: false, code: 'invalid_request' } as const;
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) return bad;
+  const b = body as Record<string, unknown>;
+  if (!hasOwn(b, 'action')) return bad;
+  const action = b.action;
+  if (typeof action !== 'string' || !(QUEUE_ACTIONS as readonly string[]).includes(action)) return bad;
+  const expected = KEYS[action as QueueAction];
+  const keys = Object.keys(b);
+  if (keys.length !== expected.length || !expected.every((k) => hasOwn(b, k))) return bad;
+  if (!isUuid(b.idempotencyKey)) return bad;
+
+  if (action === 'advance') {
+    if (!isUuid(b.orderId)) return bad;
+    const s = b.expectedState;
+    if (typeof s !== 'string' || !(ORDER_STATE_VALUES as readonly string[]).includes(s)) return bad;
+    if (s !== 'queued' && s !== 'preparing' && s !== 'served') return { ok: false, code: 'invalid_transition' };
+    return { ok: true, value: b as QueueRequest };
+  }
+
+  if (!isUuid(b.visitId)) return bad;
+  if (action === 'tea_done') return { ok: true, value: b as QueueRequest };
+
+  const reason = b.reason;
+  if (reason !== null && typeof reason !== 'string') return bad;
+  if (typeof reason === 'string' && reason.length > REASON_RAW_MAX) return bad;
+  if (action === 'cancel' && typeof b.refund !== 'boolean') return bad;
+  if (!isValidReason(reason)) return { ok: false, code: 'reason_required' };
+  return { ok: true, value: b as QueueRequest };
+}
