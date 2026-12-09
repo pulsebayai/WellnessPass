@@ -1311,7 +1311,9 @@ select is(
                  string_agg(distinct a.actor_role, ',' order by a.actor_role),
                  bool_and(a.reason is not null)::text, bool_and(a.request_id is not null)::text,
                  bool_and(a.center_id = vv.center_id)::text,
-                 count(*) filter (where (coalesce(a.before::text, '') || coalesce(a.after::text, ''))
+                 -- UUIDs (object/visit/debit ids) are stripped first: `e2e` is valid hex, so a random id could match.
+                 count(*) filter (where regexp_replace(coalesce(a.before::text, '') || coalesce(a.after::text, ''),
+                                                       '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', '', 'gi')
                                         ~* '(e2e|iso4|iso5|ginger|lemon|warm|vanilla|desk|q35|\+91)'))
      from public.audit_events a
      join public.visits vv on vv.id = case when a.action = 'visit.cancelled' then a.object_id
