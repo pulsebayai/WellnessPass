@@ -14,7 +14,13 @@
 --     pinned exactly by 0037 part 4); `select id` / `updated_by` / `updated_at` → 42501 for the 12 client personas
 --     (no column grant); INSERT/UPDATE/DELETE/TRUNCATE → 42501 for the 12 + service_role; 2 extra cells (dead
 --     session of S and of PA → 0 rows, D-34); platform_settings joins the required list (guards (a)–(c), (e)).
---   later parts (A8–A11 EXECUTE cells of the queue functions and tv_board) are appended.
+--   part 3 (A8; spec §Isolation matrix "EXECUTE queue_*, member_complete_tea …: no for every client persona"):
+--     EXECUTE public.queue_advance_order(uuid, uuid, text, uuid, public.order_state) and
+--     public.member_complete_tea(uuid, uuid, text, uuid) → 42501 for each of the 12 client personas (24 cells, a
+--     call with null arguments, so a granted call would write nothing either), + 1 guard: both functions exist
+--     (to_regprocedure; a missing function is one not-ok line, never an abort). Kept out of iso5_matrix so guards
+--     (c)/(e) keep their part 1–2 meaning.
+--   later parts (A9–A11 EXECUTE cells of the queue functions and tv_board) are appended.
 -- Table writes (INSERT/UPDATE/DELETE/TRUNCATE on visits, orders, menu_items) stay in 0023 (unchanged cells).
 -- View writes: a write to a view that is not auto-updatable fails in the rewriter before any privilege check
 -- (55000 "cannot insert into view"; TRUNCATE of a view: 42809 "is not a table"; checked on PG 16), so a view write cell is ok on
@@ -39,6 +45,10 @@
 -- Red before A7 (part 2; A6 built; CI db): guard (b) `{platform_settings}` missing; all 12 + 36 + 52 platform_settings
 --   matrix cells and the 2 dead-session cells: 42P01 `relation "public.platform_settings" does not exist` (the
 --   0-row cells too: check_rows05 / q05 report the error, never an empty set). Part 1 lines stay green.
+-- Red before A8 (part 3; A7 built; CI db): the existence guard (to_regprocedure null) and the 24 EXECUTE cells:
+--   42883 `function public.queue_advance_order(uuid, uuid, text, uuid, order_state) does not exist` /
+--   `function public.member_complete_tea(uuid, uuid, text, uuid) does not exist` (check_refused05 wants 42501 and
+--   names the SQLSTATE seen). Parts 1–2 stay green.
 begin;
 create extension if not exists pgtap with schema extensions;
 
@@ -299,8 +309,8 @@ begin
 end $$;
 
 -- plan: every matrix row + 5 guards + 1 seed guard + 4 member_name cells + 17 extra cells + 2 platform_settings
--- dead-session cells (part 2)
-select plan((select count(*)::int from pg_temp.iso5_matrix) + 29);
+-- dead-session cells (part 2) + 1 guard and 24 EXECUTE cells (part 3)
+select plan((select count(*)::int from pg_temp.iso5_matrix) + 29 + 25);
 
 -- data (as owner; H-4: seed05 forces every deferred check once and defers again)
 select pg_temp.seed05();
@@ -508,6 +518,41 @@ reset role;
 select pg_temp.as05('dead:PA');
 select is(pg_temp.q05($q$ select count(staff_poll_interval_ms)::text from public.platform_settings $q$), '0',
   'platform_settings: PA with a dead session → 0 rows');
+reset role;
+
+-- part 3 (A8): EXECUTE on the A8 queue functions → 42501 for every client persona -------------------------------
+create temp table iso5_exec (ord int primary key, fn text not null, sql text not null);
+grant select on pg_temp.iso5_exec to public;
+insert into pg_temp.iso5_exec (ord, fn, sql) values
+  (1, 'public.queue_advance_order(uuid, uuid, text, uuid, public.order_state)',
+   $q$ select public.queue_advance_order(null::uuid, null::uuid, null::text, null::uuid, null::public.order_state) $q$),
+  (2, 'public.member_complete_tea(uuid, uuid, text, uuid)',
+   $q$ select public.member_complete_tea(null::uuid, null::uuid, null::text, null::uuid) $q$);
+
+-- guard (1): both exist, so the 42501 cells below are not vacuous
+select is(
+  array(select e.fn from pg_temp.iso5_exec e where to_regprocedure(e.fn) is null order by e.ord),
+  '{}'::text[],
+  'part 3 guard: public.queue_advance_order and public.member_complete_tea exist; missing listed');
+
+-- 24 cells: 2 functions × the 12 client personas (anon … SC), each a call as that persona
+create function pg_temp.run_exec05() returns setof text language plpgsql as $$
+declare r record;
+begin
+  for r in
+    select e.ord, e.fn, e.sql, p.ord as pord, p.persona
+      from pg_temp.iso5_exec e
+     cross join pg_temp.iso_personas_05 p
+     where p.persona <> 'service_role'
+     order by e.ord, p.ord
+  loop
+    perform pg_temp.as05(r.persona);
+    return next pg_temp.check_refused05(r.sql, array['42501'], format('%s EXECUTE %s → 42501', r.persona, r.fn));
+    perform set_config('role', 'none', true);
+    perform set_config('request.jwt.claims', '', true);
+  end loop;
+end $$;
+select * from pg_temp.run_exec05();
 reset role;
 
 select * from finish();

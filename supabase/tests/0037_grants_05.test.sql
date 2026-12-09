@@ -22,7 +22,10 @@
 --     else; public.admin_set_platform_settings(uuid, uuid, text, integer, integer, integer): EXECUTE service_role only
 --     (none for PUBLIC, anon, authenticated) and its attributes (returns jsonb, plpgsql, SECURITY DEFINER,
 --     search_path ''); private.platform_settings_guard(): no EXECUTE for PUBLIC, anon, authenticated, service_role.
---   later parts (A8–A13 functions) are appended at the end, each with its own cases.
+--   part 5 (A8; spec M1–M3 grants summary; D-22): public.queue_advance_order(uuid, uuid, text, uuid,
+--     public.order_state) and public.member_complete_tea(uuid, uuid, text, uuid): EXECUTE service_role only (none for
+--     PUBLIC, anon, authenticated) and their attributes (returns jsonb, plpgsql, SECURITY DEFINER, search_path '').
+--   later parts (A9–A13 functions) are appended at the end, each with its own cases.
 -- Runs as the migration owner (postgres). No fixture rows needed.
 -- No case aborts the file (tester A-5): every new object is resolved with to_regtype / to_regprocedure, so a
 -- missing object is one not-ok line.
@@ -40,9 +43,10 @@
 -- Red before A7 (part 4; CI db): table_privs_are on platform_settings not ok ×3 ("Table public.platform_settings
 -- does not exist"); column privileges not ok ×3 (exists=f); admin_set_platform_settings EXECUTE ×2 and attributes not
 -- ok (to_regprocedure is null); platform_settings_guard not ok (to_regprocedure is null). No guard in part 4.
+-- Red before A8 (part 5; CI db): all 6 lines not ok (to_regprocedure is null for both functions). No guard in part 5.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(44);
+select plan(50);
 
 create function pg_temp.public_execute(p_fn oid) returns boolean language sql stable as $$
   select exists (select 1 from aclexplode(coalesce((select proacl from pg_proc where oid = p_fn),
@@ -251,6 +255,33 @@ select ok(
   and not has_function_privilege('authenticated', to_regprocedure('private.platform_settings_guard()'), 'EXECUTE')
   and not has_function_privilege('service_role', to_regprocedure('private.platform_settings_guard()'), 'EXECUTE'),
   'private.platform_settings_guard() exists; no EXECUTE for PUBLIC, anon, authenticated, service_role (I-6)');
+
+-- part 5 (A8) ------------------------------------------------------------------------------------------------------
+
+-- queue_advance_order, member_complete_tea (6): EXECUTE service_role only; attributes (02-pattern definer)
+select ok(to_regprocedure(f) is not null and has_function_privilege('service_role', to_regprocedure(f), 'EXECUTE'),
+  format('%s exists; service_role has EXECUTE', f))
+  from unnest(array['public.queue_advance_order(uuid, uuid, text, uuid, public.order_state)',
+                    'public.member_complete_tea(uuid, uuid, text, uuid)']) with ordinality as x(f, i)
+ order by i;
+select ok(to_regprocedure(f) is not null
+          and not pg_temp.public_execute(to_regprocedure(f))
+          and not has_function_privilege('anon', to_regprocedure(f), 'EXECUTE')
+          and not has_function_privilege('authenticated', to_regprocedure(f), 'EXECUTE'),
+  format('%s exists; no EXECUTE for PUBLIC, anon, authenticated', f))
+  from unnest(array['public.queue_advance_order(uuid, uuid, text, uuid, public.order_state)',
+                    'public.member_complete_tea(uuid, uuid, text, uuid)']) with ordinality as x(f, i)
+ order by i;
+select is(
+  (select format('returns=%s lang=%s secdef=%s search_path_empty=%s', p.prorettype::regtype, l.lanname, p.prosecdef,
+                 coalesce(p.proconfig @> array['search_path=""'], false))
+     from pg_proc p join pg_language l on l.oid = p.prolang
+    where p.oid = to_regprocedure(f)),
+  'returns=jsonb lang=plpgsql secdef=t search_path_empty=t',
+  format('%s returns jsonb, plpgsql, SECURITY DEFINER, search_path ''''', f))
+  from unnest(array['public.queue_advance_order(uuid, uuid, text, uuid, public.order_state)',
+                    'public.member_complete_tea(uuid, uuid, text, uuid)']) with ordinality as x(f, i)
+ order by i;
 
 select * from finish();
 rollback;
