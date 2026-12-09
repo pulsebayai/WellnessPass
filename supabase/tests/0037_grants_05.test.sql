@@ -38,7 +38,9 @@
 --   part 8 (A11; spec M1–M3 grants summary; AC-19): public.tv_board(text): EXECUTE service_role only (none for
 --     PUBLIC, anon, authenticated; 06 picks its own access path) and its attributes (returns SETOF record (TABLE),
 --     language sql, STABLE, SECURITY DEFINER, search_path '').
---   later parts (A12–A13 functions) are appended at the end, each with its own cases.
+--   part 9 (A13; spec M1–M3 grants summary; I-6): private.close_stale_visits(): NO EXECUTE for PUBLIC, anon,
+--     authenticated AND service_role (pg_cron runs it as the owner) and its attributes (returns integer, not setof,
+--     plpgsql, SECURITY DEFINER, search_path '').
 -- Runs as the migration owner (postgres). No fixture rows needed.
 -- No case aborts the file (tester A-5): every new object is resolved with to_regtype / to_regprocedure, so a
 -- missing object is one not-ok line.
@@ -63,9 +65,11 @@
 -- A10): the 2 member_check_in lines.
 -- Red before A11 (part 8; CI db): both tv_board lines not ok (to_regprocedure('public.tv_board(text)') is null). No
 -- guard in part 8.
+-- Red before A13 (part 9; CI db): both close_stale_visits lines not ok (to_regprocedure('private.close_stale_visits()')
+-- is null; the attribute line gets null). No guard in part 9.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(65);
+select plan(67);
 
 create function pg_temp.public_execute(p_fn oid) returns boolean language sql stable as $$
   select exists (select 1 from aclexplode(coalesce((select proacl from pg_proc where oid = p_fn),
@@ -407,6 +411,26 @@ select is(
     where p.oid = to_regprocedure('public.tv_board(text)')),
   'returns=record setof=true lang=sql volatility=s secdef=true search_path_empty=true',
   'public.tv_board(text) returns SETOF record (TABLE), language sql, STABLE, SECURITY DEFINER, search_path ''''');
+
+-- part 9 (A13) -----------------------------------------------------------------------------------------------------
+
+-- private.close_stale_visits (2): no EXECUTE for the four (I-6: pg_cron runs it as the owner); attributes (spec M3:
+-- returns integer, plpgsql, SECURITY DEFINER, search_path '')
+select ok(
+  to_regprocedure('private.close_stale_visits()') is not null
+  and not pg_temp.public_execute(to_regprocedure('private.close_stale_visits()'))
+  and not has_function_privilege('anon', to_regprocedure('private.close_stale_visits()'), 'EXECUTE')
+  and not has_function_privilege('authenticated', to_regprocedure('private.close_stale_visits()'), 'EXECUTE')
+  and not has_function_privilege('service_role', to_regprocedure('private.close_stale_visits()'), 'EXECUTE'),
+  'private.close_stale_visits() exists; no EXECUTE for PUBLIC, anon, authenticated, service_role (I-6)');
+select is(
+  (select format('returns=%s setof=%s lang=%s secdef=%s search_path_empty=%s', p.prorettype::regtype,
+                 p.proretset::text, l.lanname, p.prosecdef::text,
+                 coalesce(p.proconfig @> array['search_path=""'], false)::text)
+     from pg_proc p join pg_language l on l.oid = p.prolang
+    where p.oid = to_regprocedure('private.close_stale_visits()')),
+  'returns=integer setof=false lang=plpgsql secdef=true search_path_empty=true',
+  'private.close_stale_visits() returns integer, plpgsql, SECURITY DEFINER, search_path ''''');
 
 select * from finish();
 rollback;
