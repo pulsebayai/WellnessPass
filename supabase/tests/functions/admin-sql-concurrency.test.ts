@@ -1032,3 +1032,1120 @@ Deno.test({
     }
   },
 });
+
+// ===============================================================================================================
+// 05 step A16 (appended): races on the 05 queue writers (spec Test strategy §3; AC-5, AC-6, AC-11 concurrency,
+// AC-14/AC-15 visit end incl. SKIP LOCKED; lock order). Written after the A8–A13 code: GREEN ON ARRIVAL under the
+// owner's conditions (plan Owner decision 4): every forced case asserts that the waiter is in pg_blocking_pids of T1
+// before T1 is released (waitBlocked05); every case asserts exact outcome sets and row deltas (never "no error"); the
+// 05 reconciliation (AC-2 + refunds + order-state consistency, reconcile05 = spec NFR (1)–(4)) runs after every
+// iteration; forced cases run 5 iterations and every AC-5/AC-11 bullet also keeps a sampled run of ≥ 20 iterations;
+// each case prints "A16 iterations: <case>: sampled=<n> forced=<n> outcomes=…" for the verifier.
+// Before A8 every case fails on the missing functions (PGRST202 / 42883 through setup), and the exact outcome sets and
+// row deltas mean none can pass on a missing or no-op function.
+// Harness: as A10 (each RPC on its own PostgREST connection; T1 = a transaction held open on a direct local Postgres
+// connection; waiters matched by their own statement text). The A10 end case has closed A10's connections, so A16
+// uses its own poller and connection set. Data (H-1, H-2, D-38): own Personas run (throwaway centers
+// e2e-tmp-<runId>-<n> with the test menu; deactivated by the A16 end case); every member AND every staff / center
+// admin / extra platform admin is a member-pool user (+91 90000 6xxxx–9xxxx, never deleted: they write audit rows);
+// grants and attaches through the 03 SQL functions by the platform admin of withPlatformAdmin(); fixture wallets
+// never touched (checked unchanged at the end). Stale visits: the timezone trick (§8, throwaway centers only); before
+// each stale setup every other stale visit is closed by one direct private.close_stale_visits() call (flush), so the
+// counts the job returns in a case are exact. platform_settings: restored to the defaults in finally.
+import {
+  advanceBody, cancelBody, queueRequestHash, reconcile05, refundBody, rpcAdvance, teaDoneBody, visitState,
+} from './test-utils/queue.ts';
+
+const p05 = new Personas(client());
+const a16 = p05.admin;
+const REASON16 = 'E2E A16 race';
+let seq16 = 0;
+const all16: QC[] = [];
+
+// --- direct Postgres (own set; local only) ----------------------------------------------------------------------
+const opened05 = new Set<Client>();
+async function conn05(): Promise<Client> {
+  const c = await connect04();
+  opened04.delete(c); // owned by A16 (A10's end case has already run)
+  opened05.add(c);
+  return c;
+}
+async function disconnect05(c: Client): Promise<void> {
+  opened05.delete(c);
+  await c.end().catch(() => {});
+}
+let poll05: Promise<Client> | null = null;
+const poller05 = () => (poll05 ??= conn05());
+
+/** As waitBlockedOn04, on the A16 poller: the pending call's own session (statement text contains `fn`) is in a
+ * heavyweight-lock wait and T1's pid is in its pg_blocking_pids. Logs the matched pid. Fails if `pending` settles
+ * first or nothing is seen within 5 s. */
+async function waitBlocked05(pid: number, pending: Promise<unknown>, label: string, fn: string): Promise<void> {
+  if (!/^[a-z_][a-z0-9_]*$/.test(fn)) throw new Error(`harness: bad function name for waitBlocked05 (${label})`);
+  const settled: { done: boolean; v?: unknown } = { done: false };
+  pending.then((v) => { settled.done = true; settled.v = v; }, (e) => { settled.done = true; settled.v = e; });
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
+    if (settled.done) throw new Error(`harness: call never blocked on T1 (${label} finished first: ${JSON.stringify(settled.v)?.slice(0, 200)})`);
+    const rows = await q04<{ pid: number; wait_event: string | null }>(
+      await poller05(),
+      `select a.pid, a.wait_event
+         from pg_stat_activity a
+        where $1::int = any (pg_blocking_pids(a.pid))
+          and a.wait_event_type = 'Lock'
+          and a.pid not in ($1::int, pg_backend_pid())
+          and strpos(a.query, $2::text) > 0
+        order by a.pid`,
+      pid, fn,
+    );
+    if (rows.length > 0) {
+      console.log(`waitBlocked05 ${label} (${fn}): pid ${rows[0].pid} in pg_blocking_pids of T1 ${pid}, wait_event ${rows[0].wait_event}`);
+      return;
+    }
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  throw new Error(`harness: call never blocked on T1 (${label}: no ${fn} session in a Lock wait on T1 within 5 s)`);
+}
+
+/** Forced order: T1 runs `first` (uncommitted); `second` (PostgREST) must be seen in T1's pg_blocking_pids before T1
+ * commits. `between` runs on T1 after the waiter is seen and before the commit. */
+async function forced16<T>(
+  label: string,
+  first: (t1: Client) => Promise<T>,
+  second: () => Promise<Rpc>,
+  fn: string,
+  between?: (t1: Client) => Promise<void>,
+): Promise<{ t1: T; r: Rpc }> {
+  const t1 = await openT1();
+  try {
+    const b1 = await first(t1.conn);
+    const pending = second();
+    await waitBlocked05(t1.pid, pending, label, fn);
+    if (between) await between(t1.conn);
+    await t1.commit();
+    return { t1: b1, r: await pending };
+  } finally {
+    await t1.close();
+  }
+}
+
+// --- queue calls (request hash as the Edge Function computes it: spec API step 6) ---------------------------------
+type QCall = { fn: string; key: string; rpc: Record<string, unknown>; sql: string; params: unknown[] };
+async function adv16(actor: string, orderId: string, expected: string, key: string = crypto.randomUUID()): Promise<QCall> {
+  const h = await queueRequestHash(advanceBody(orderId, expected, key));
+  return {
+    fn: 'queue_advance_order', key,
+    rpc: { p_actor: actor, p_request_id: key, p_request_hash: h, p_order_id: orderId, p_expected_state: expected },
+    sql: 'select public.queue_advance_order($1::uuid, $2::uuid, $3::text, $4::uuid, $5::public.order_state) as r',
+    params: [actor, key, h, orderId, expected],
+  };
+}
+async function teaDone16(actor: string, visitId: string, key: string = crypto.randomUUID()): Promise<QCall> {
+  const h = await queueRequestHash(teaDoneBody(visitId, key));
+  return {
+    fn: 'member_complete_tea', key,
+    rpc: { p_actor: actor, p_request_id: key, p_request_hash: h, p_visit_id: visitId },
+    sql: 'select public.member_complete_tea($1::uuid, $2::uuid, $3::text, $4::uuid) as r',
+    params: [actor, key, h, visitId],
+  };
+}
+async function cancel16(actor: string, visitId: string, refund: boolean, key: string = crypto.randomUUID()): Promise<QCall> {
+  const h = await queueRequestHash(cancelBody(visitId, REASON16, refund, key));
+  return {
+    fn: 'queue_cancel_visit', key,
+    rpc: { p_actor: actor, p_request_id: key, p_request_hash: h, p_visit_id: visitId, p_reason: REASON16, p_refund: refund },
+    sql: 'select public.queue_cancel_visit($1::uuid, $2::uuid, $3::text, $4::uuid, $5::text, $6::boolean) as r',
+    params: [actor, key, h, visitId, REASON16, refund],
+  };
+}
+async function refund16(actor: string, visitId: string, key: string = crypto.randomUUID()): Promise<QCall> {
+  const h = await queueRequestHash(refundBody(visitId, REASON16, key));
+  return {
+    fn: 'queue_refund_visit', key,
+    rpc: { p_actor: actor, p_request_id: key, p_request_hash: h, p_visit_id: visitId, p_reason: REASON16 },
+    sql: 'select public.queue_refund_visit($1::uuid, $2::uuid, $3::text, $4::uuid, $5::text) as r',
+    params: [actor, key, h, visitId, REASON16],
+  };
+}
+const viaRpc = (c: QCall): Promise<Rpc> => a16.rpc(c.fn, c.rpc) as unknown as Promise<Rpc>;
+// deno-lint-ignore no-explicit-any
+const viaConn = (conn: Client, c: QCall): Promise<any> => rpcOn(conn, c.sql, ...c.params);
+const CLOSE_STALE_SQL = 'select private.close_stale_visits() as r';
+async function closeStale(conn: Client): Promise<number> {
+  const [{ r }] = await q04<{ r: number }>(conn, CLOSE_STALE_SQL);
+  return Number(r);
+}
+
+// --- expected bodies --------------------------------------------------------------------------------------------
+type QV = { visitId: string; teaId: string; shakeId: string; tokenNo: number; userId: string; membershipId: string };
+const advOk = (v: QV, kind: 'tea' | 'shake', state: string, noop: boolean, visitStatus: string, teaState: string, shakeState: string) =>
+  ({ ok: true, noop, orderId: kind === 'tea' ? v.teaId : v.shakeId, kind, state, visitId: v.visitId, visitStatus, tokenNo: v.tokenNo, teaState, shakeState });
+const cancelOk = (v: QV, teaState: string, shakeState: string, refundEntryId: string | null) =>
+  ({ ok: true, visitId: v.visitId, tokenNo: v.tokenNo, visitStatus: 'cancelled', endReason: 'staff_cancelled', teaState, shakeState, refundEntryId });
+const notActive = (visitStatus: string, endReason: string) => ({ ok: false, code: 'visit_not_active', visitStatus, endReason });
+const stateChanged = (v: QV, currentState: string, visitStatus = 'active') =>
+  ({ ok: false, code: 'state_changed', currentState, tokenNo: v.tokenNo, visitStatus });
+const CENTER_INACTIVE = { ok: false, code: 'center_inactive' };
+const noErr = (rs: Rpc[], label: string) =>
+  assertEquals(rs.map((r) => r.error), rs.map(() => null), `${label}: no RPC error (no 40P01, no trigger error) ${JSON.stringify(rs.map((r) => r.error))}`);
+
+// --- data -------------------------------------------------------------------------------------------------------
+type QC = { c: CheckinCenter; s1: string; s2: string; ca: string | null; visits: string[]; refunds: number };
+
+async function setTz(centerId: string, tz: string): Promise<void> {
+  const u = await a16.from('centers').update({ timezone: tz }).eq('id', centerId);
+  assertEquals(u.error, null, `setup: timezone ${tz}`);
+}
+
+/** Throwaway center with the test menu and two pool staff (and a pool center admin when asked). */
+async function qCenter(opts: { tz?: string; ca?: boolean } = {}): Promise<QC> {
+  const c = await checkinCenter(p05);
+  if (opts.tz) await setTz(c.id, opts.tz);
+  const s1 = (await p05.poolMember({ role: 'staff', centerId: c.id })).id;
+  const s2 = (await p05.poolMember({ role: 'staff', centerId: c.id })).id;
+  const ca = opts.ca ? (await p05.poolMember({ role: 'center_admin', centerId: c.id })).id : null;
+  const q: QC = { c, s1, s2, ca, visits: [], refunds: 0 };
+  all16.push(q);
+  return q;
+}
+
+/** Fresh pool member with a membership + own grant at q, without a visit. */
+async function qMember(pa: string, q: QC, credits: number): Promise<{ userId: string; membershipId: string }> {
+  const u = await p05.poolMember();
+  const r = await rpc03(a16, 'admin_create_or_attach_member', pa, {
+    p_center_id: q.c.id, p_phone_e164: u.phone, p_display_name: u.displayName, p_consent: true,
+    p_notice_version: PRIVACY_NOTICE_VERSION, p_new_user_id: null, p_temp_pin_hash: null,
+  });
+  assertEquals([r.error, r.data?.ok], [null, true], 'setup: pool member attached');
+  const ms = r.data.membershipId as string;
+  const g = await grant03(a16, pa, ms, credits, `E2E-A16-${p05.runId}-${++seq16}`);
+  assertEquals([g.error, g.data?.ok], [null, true], 'setup: own grant');
+  await assertNoActiveVisit(a16, u.id, q.c.id); // H-2 / O-5
+  return { userId: u.id, membershipId: ms };
+}
+
+/** Fresh pool member checked in at q (real member_check_in): tea queued, shake locked. */
+async function qVisit(pa: string, q: QC, credits = 1): Promise<QV> {
+  const m = await qMember(pa, q, credits);
+  const b = okBody(await checkIn(await ciArgs(m.userId, q.c)), 'setup check-in');
+  q.visits.push(b.visitId);
+  return { visitId: b.visitId, teaId: b.tea.orderId, shakeId: b.shake.orderId, tokenNo: b.tokenNo, ...m };
+}
+
+const TEA_PATH = ['queued', 'preparing', 'served', 'completed'];
+/** Setup walk through the real writer (not under test): tea up to `tea`; then the shake up to `shake`. */
+async function walk(staff: string, v: QV, tea: string, shake?: 'queued' | 'preparing'): Promise<void> {
+  for (let i = 0; i < TEA_PATH.indexOf(tea); i++) await rpcAdvance(a16, staff, v.teaId, TEA_PATH[i]);
+  if (shake === 'preparing') await rpcAdvance(a16, staff, v.shakeId, 'queued');
+}
+async function setupCancel(staff: string, v: QV): Promise<void> {
+  const r = await viaRpc(await cancel16(staff, v.visitId, false));
+  assertEquals([r.error, r.data?.ok], [null, true], 'setup: cancel (no refund)');
+}
+
+type Snap = { adv: number; cancelled: number; refunded: number; dayClosed: number; refunds: number; notes: number; visits: number; idem: number };
+const ZERO16: Snap = { adv: 0, cancelled: 0, refunded: 0, dayClosed: 0, refunds: 0, notes: 0, visits: 0, idem: 0 };
+async function snap(centerId: string, actors: string[]): Promise<Snap> {
+  // deno-lint-ignore no-explicit-any
+  const n = async (q: PromiseLike<{ count: number | null; error: any }>) => {
+    const { count, error } = await q;
+    if (error) throw new Error(`A16 count failed: ${error.message}`);
+    return count ?? -1;
+  };
+  const audit = (action: string) =>
+    n(a16.from('audit_events').select('id', { count: 'exact', head: true }).eq('center_id', centerId).eq('action', action));
+  return {
+    adv: await audit('order.advanced'),
+    cancelled: await audit('visit.cancelled'),
+    refunded: await audit('credit.refunded'),
+    dayClosed: await audit('visit.day_closed'),
+    refunds: await n(a16.from('credit_ledger').select('id', { count: 'exact', head: true }).eq('center_id', centerId).eq('entry_type', 'refund')),
+    notes: await n(a16.from('credit_ledger_notes').select('entry_id', { count: 'exact', head: true }).eq('center_id', centerId)),
+    visits: await n(a16.from('visits').select('id', { count: 'exact', head: true }).eq('center_id', centerId)),
+    idem: await n(a16.from('idempotency_keys').select('key', { count: 'exact', head: true }).in('actor_id', actors)),
+  };
+}
+async function expectDelta(before: Snap, centerId: string, actors: string[], exp: Partial<Snap>, label: string): Promise<void> {
+  const after = await snap(centerId, actors);
+  const d = Object.fromEntries(Object.keys(ZERO16).map((k) => [k, after[k as keyof Snap] - before[k as keyof Snap]]));
+  assertEquals(d, { ...ZERO16, ...exp }, `${label}: row deltas`);
+}
+
+/** order.advanced audit rows of one order as "before>after", sorted by the state path (never a skipped edge). */
+async function chain(orderId: string): Promise<string[]> {
+  const r = await a16.from('audit_events').select('before, after').eq('action', 'order.advanced').eq('object_id', orderId);
+  assertEquals(r.error, null);
+  const order = ['locked', 'queued', 'preparing', 'served', 'completed'];
+  return (r.data as { before: { state: string }; after: { state: string } }[])
+    .sort((x, y) => order.indexOf(x.before.state) - order.indexOf(y.before.state))
+    .map((x) => `${x.before.state}>${x.after.state}`);
+}
+
+async function idemRow(actor: string, key: string): Promise<number> {
+  return await idemRows(actor, key);
+}
+
+/** 05 reconciliation (spec NFR (1)–(4)) over the case's center: visits = exactly the accepted check-ins; per center
+ * count(debit) = count(visits); one −1 debit per visit; refunds = expected and each valid (+1, cancelled visit with a
+ * cancelled shake and its debit, notes row, audit row, ≤ 1 per visit); every visit's order states consistent;
+ * SUM = member_roster.balance; none < 0. */
+async function reconciled05(label: string, q: QC): Promise<void> {
+  const r = await reconcile05(a16, [q.c.id]);
+  assertEquals(r.visitIds, [...q.visits].sort(), `${label}: visits = the accepted check-ins`);
+  assertEquals(r.refunds, q.refunds, `${label}: refund rows = the accepted refunds`);
+  assertEquals({
+    perCenterDebitMismatch: r.perCenterDebitMismatch, visitsWithoutOneDebit: r.visitsWithoutOneDebit, badRefunds: r.badRefunds,
+    visitsWithTwoRefunds: r.visitsWithTwoRefunds, refundsWithoutNotes: r.refundsWithoutNotes, refundsWithoutAudit: r.refundsWithoutAudit,
+    centersMoreRefundsThanCancelled: r.centersMoreRefundsThanCancelled, inconsistentVisits: r.inconsistentVisits,
+    rosterMismatch: r.rosterMismatch, negative: r.negative,
+  }, {
+    perCenterDebitMismatch: [], visitsWithoutOneDebit: [], badRefunds: [], visitsWithTwoRefunds: [], refundsWithoutNotes: [],
+    refundsWithoutAudit: [], centersMoreRefundsThanCancelled: [], inconsistentVisits: [], rosterMismatch: [], negative: [],
+  }, `${label}: 05 reconciliation 0 mismatches`);
+}
+
+// --- iteration counts for the verifier ---------------------------------------------------------------------------
+const runs16 = new Map<string, { sampled: number; forced: number; outcomes: Record<string, number> }>();
+function it16(race: string, mode: 'sampled' | 'forced', outcome: string): void {
+  const r = runs16.get(race) ?? { sampled: 0, forced: 0, outcomes: {} };
+  r[mode]++;
+  r.outcomes[`${mode}: ${outcome}`] = (r.outcomes[`${mode}: ${outcome}`] ?? 0) + 1;
+  runs16.set(race, r);
+}
+function report16(race: string, want: { sampled?: number; forced?: number }): void {
+  const r = runs16.get(race) ?? { sampled: 0, forced: 0, outcomes: {} };
+  console.log(`A16 iterations: ${race}: sampled=${r.sampled} forced=${r.forced} outcomes=${JSON.stringify(r.outcomes)}`);
+  assertEquals({ sampled: r.sampled, forced: r.forced }, { sampled: want.sampled ?? 0, forced: want.forced ?? 0 }, `${race}: iteration counts`);
+}
+
+/** Stale visit (timezone trick, §8): check-in at Pacific/Pago_Pago, flush every other stale visit, then the center
+ * moves to Pacific/Kiritimati, so the visit's service_day is before the center's current day. */
+async function staleVisit(pa: string, credits: number): Promise<{ q: QC; v: QV }> {
+  const q = await qCenter({ tz: 'Pacific/Pago_Pago' });
+  const v = await qVisit(pa, q, credits);
+  const flushed = await closeStale(await poller05());
+  if (flushed > 0) console.log(`A16 flush: close_stale_visits closed ${flushed} stale visit(s) of earlier cases/files before the stale setup`);
+  await setTz(q.c.id, 'Pacific/Kiritimati');
+  const [{ stale }] = await q04<{ stale: boolean }>(await poller05(),
+    `select v.service_day < private.service_day(c.timezone, pg_catalog.now()) as stale
+       from public.visits v join public.centers c on c.id = v.center_id where v.id = $1::uuid`, v.visitId);
+  assertEquals(stale, true, 'setup: the visit is stale');
+  return { q, v };
+}
+
+/** SKIP LOCKED proof: private.close_stale_visits() on a second session (lock_timeout 3 s) while T1 holds the
+ * membership; its pid is sampled in pg_blocking_pids until it returns and T1 must never appear there. */
+async function closeStaleNotBlocked(t1pid: number, label: string): Promise<number> {
+  const s2 = await conn05();
+  try {
+    await s2.queryArray("set lock_timeout = '3s'");
+    const [{ pid }] = await q04<{ pid: number }>(s2, 'select pg_backend_pid() as pid');
+    const t0 = Date.now();
+    let settled = false;
+    let blocked = false;
+    let samples = 0;
+    const p = closeStale(s2).finally(() => { settled = true; });
+    while (!settled) {
+      const [row] = await q04<{ b: boolean }>(await poller05(), 'select $1::int = any (pg_blocking_pids($2::int)) as b', t1pid, pid);
+      samples++;
+      if (row?.b) blocked = true;
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    const n = await p;
+    console.log(`closeStaleNotBlocked ${label}: pid ${pid} returned ${n} in ${Date.now() - t0} ms; ${samples} pg_blocking_pids samples, T1 ${t1pid} seen: ${blocked}`);
+    assertEquals(blocked, false, `${label}: close_stale_visits never in a lock wait on T1 (SKIP LOCKED)`);
+    return n;
+  } finally {
+    await disconnect05(s2);
+  }
+}
+
+async function dayClosedSources(visitId: string): Promise<string[]> {
+  const r = await a16.from('audit_events').select('after').eq('action', 'visit.day_closed').eq('object_id', visitId);
+  assertEquals(r.error, null);
+  return (r.data as { after: { source: string } }[]).map((x) => x.after.source);
+}
+
+// --- cases: AC-5 ------------------------------------------------------------------------------------------------
+
+Deno.test({
+  ...T04,
+  name: 'A16 AC-5 same edge, different keys — two staff send advance(tea, queued) at once → exactly one {noop:false} and one {noop:true} (both state preparing), 1 transition, 1 audit, 2 idempotency rows; forced: T1 = staff 1 advance uncommitted, staff 2 blocks, commit → staff 2 noop:true; reconciled (sampled 20 + forced 5)',
+  fn: () => withPlatformAdmin(a16, async (pa) => {
+    const race = 'AC-5 same edge';
+    const q = await qCenter();
+    for (let i = 0; i < L + FORCED; i++) {
+      const mode = i < L ? 'sampled' : 'forced';
+      const label = `${race} ${mode} iteration ${i}`;
+      const v = await qVisit(pa, q);
+      const before = await snap(q.c.id, [q.s1, q.s2]);
+      const [c1, c2] = [await adv16(q.s1, v.teaId, 'queued'), await adv16(q.s2, v.teaId, 'queued')];
+      let bodies: unknown[];
+      if (mode === 'sampled') {
+        const rs = await Promise.all([viaRpc(c1), viaRpc(c2)]);
+        noErr(rs, label);
+        bodies = rs.map((r) => r.data);
+      } else {
+        const { t1, r } = await forced16(label, (t) => viaConn(t, c1), () => viaRpc(c2), 'queue_advance_order');
+        noErr([r], label);
+        assertEquals(t1, advOk(v, 'tea', 'preparing', false, 'active', 'preparing', 'locked'), `${label}: T1 transition`);
+        assertEquals(r.data, advOk(v, 'tea', 'preparing', true, 'active', 'preparing', 'locked'), `${label}: the waiter is a noop`);
+        bodies = [t1, r.data];
+      }
+      // deno-lint-ignore no-explicit-any
+      const sorted = [...bodies].sort((x: any, y: any) => Number(x.noop) - Number(y.noop));
+      assertEquals(sorted, [
+        advOk(v, 'tea', 'preparing', false, 'active', 'preparing', 'locked'),
+        advOk(v, 'tea', 'preparing', true, 'active', 'preparing', 'locked'),
+      ], `${label}: one transition, one noop`);
+      await expectDelta(before, q.c.id, [q.s1, q.s2], { adv: 1, idem: 2 }, label);
+      assertEquals(await chain(v.teaId), ['queued>preparing'], `${label}: audit rows = transitions`);
+      // deno-lint-ignore no-explicit-any
+      it16(race, mode, (bodies[0] as any).noop ? 'staff 2 wrote' : 'staff 1 wrote');
+      await reconciled05(label, q);
+    }
+    report16(race, { sampled: L, forced: FORCED });
+  }),
+});
+
+Deno.test({
+  ...T04,
+  name: 'A16 AC-5 stale vs current expected — (i) tea served: staff A advance(served) ∥ staff B advance(queued) (stale: neither current nor the target\'s predecessor) → A ok completed (shake unlocked), B state_changed {currentState served|completed} in every order, nothing written for B but its stored refusal; (ii) spec §3 example, tea preparing: A advance(preparing) ∥ B advance(queued) → A ok served; B noop:true (B first, target reached, AC-4) or state_changed {served}; 1 transition per visit; reconciled (sampled 20)',
+  fn: () => withPlatformAdmin(a16, async (pa) => {
+    const race = 'AC-5 stale vs current';
+    const q = await qCenter();
+    for (let i = 0; i < L; i++) {
+      const label = `${race} sampled iteration ${i}`;
+      // (i) strictly stale
+      const v = await qVisit(pa, q);
+      await walk(q.s1, v, 'served');
+      let before = await snap(q.c.id, [q.s1, q.s2]);
+      const [ra, rb] = await Promise.all([viaRpc(await adv16(q.s1, v.teaId, 'served')), viaRpc(await adv16(q.s2, v.teaId, 'queued'))]);
+      noErr([ra, rb], `${label} (i)`);
+      assertEquals(ra.data, advOk(v, 'tea', 'completed', false, 'active', 'completed', 'queued'), `${label} (i): A ok`);
+      assert([JSON.stringify(stateChanged(v, 'served')), JSON.stringify(stateChanged(v, 'completed'))].includes(JSON.stringify(rb.data)),
+        `${label} (i): B state_changed (${JSON.stringify(rb.data)})`);
+      await expectDelta(before, q.c.id, [q.s1, q.s2], { adv: 1, idem: 2 }, `${label} (i)`);
+      assertEquals(await chain(v.teaId), ['queued>preparing', 'preparing>served', 'served>completed'], `${label} (i): never a skipped edge`);
+      it16(race, 'sampled', `(i) B state_changed ${rb.data.currentState}`);
+      // (ii) the spec §3 example
+      const w = await qVisit(pa, q);
+      await walk(q.s1, w, 'preparing');
+      before = await snap(q.c.id, [q.s1, q.s2]);
+      const [rc, rd] = await Promise.all([viaRpc(await adv16(q.s1, w.teaId, 'preparing')), viaRpc(await adv16(q.s2, w.teaId, 'queued'))]);
+      noErr([rc, rd], `${label} (ii)`);
+      assertEquals(rc.data, advOk(w, 'tea', 'served', false, 'active', 'served', 'locked'), `${label} (ii): A ok`);
+      const bNoop = advOk(w, 'tea', 'preparing', true, 'active', 'preparing', 'locked');
+      assert([JSON.stringify(bNoop), JSON.stringify(stateChanged(w, 'served'))].includes(JSON.stringify(rd.data)),
+        `${label} (ii): B noop (first) or state_changed {served} (after A) (${JSON.stringify(rd.data)})`);
+      await expectDelta(before, q.c.id, [q.s1, q.s2], { adv: 1, idem: 2 }, `${label} (ii)`);
+      assertEquals(await chain(w.teaId), ['queued>preparing', 'preparing>served'], `${label} (ii): audit rows = transitions`);
+      it16(race, 'sampled', `(ii) B ${rd.data.ok ? 'noop' : 'state_changed'}`);
+      await reconciled05(label, q);
+    }
+    report16(race, { sampled: L });
+  }),
+});
+
+Deno.test({
+  ...T04,
+  name: 'A16 AC-5 consecutive edges — tea queued; A advance(queued) and B advance(preparing): forced A first (T1 = A, B blocks) → both ok, 2 transitions, chain queued>preparing>served; forced B first (T1 = B → state_changed {queued}, A blocks) → A ok, 1 transition; sampled: one of those two outcomes, never a skipped edge, audit rows = transitions; reconciled (forced 5 + 5, sampled 20)',
+  fn: () => withPlatformAdmin(a16, async (pa) => {
+    const race = 'AC-5 consecutive edges';
+    const q = await qCenter();
+    for (let i = 0; i < L + 2 * FORCED; i++) {
+      const mode = i < L ? 'sampled' : 'forced';
+      const way = i < L ? null : i < L + FORCED ? 'A first' : 'B first';
+      const label = `${race} ${mode}${way ? ` (${way})` : ''} iteration ${i}`;
+      const v = await qVisit(pa, q);
+      const before = await snap(q.c.id, [q.s1, q.s2]);
+      const [ca, cb] = [await adv16(q.s1, v.teaId, 'queued'), await adv16(q.s2, v.teaId, 'preparing')];
+      // deno-lint-ignore no-explicit-any
+      let a: any, b: any;
+      if (way === 'A first') {
+        const f = await forced16(label, (t) => viaConn(t, ca), () => viaRpc(cb), 'queue_advance_order');
+        noErr([f.r], label);
+        [a, b] = [f.t1, f.r.data];
+      } else if (way === 'B first') {
+        const f = await forced16(label, (t) => viaConn(t, cb), () => viaRpc(ca), 'queue_advance_order');
+        noErr([f.r], label);
+        [a, b] = [f.r.data, f.t1];
+      } else {
+        const rs = await Promise.all([viaRpc(ca), viaRpc(cb)]);
+        noErr(rs, label);
+        [a, b] = [rs[0].data, rs[1].data];
+      }
+      assertEquals(a, advOk(v, 'tea', 'preparing', false, 'active', 'preparing', 'locked'), `${label}: A ok`);
+      if (b.ok === true) {
+        assert(way !== 'B first', `${label}: B cannot succeed when it ran first`);
+        assertEquals(b, advOk(v, 'tea', 'served', false, 'active', 'served', 'locked'), `${label}: B ok after A`);
+        await expectDelta(before, q.c.id, [q.s1, q.s2], { adv: 2, idem: 2 }, label);
+        assertEquals(await chain(v.teaId), ['queued>preparing', 'preparing>served'], `${label}: 2 transitions, no skipped edge`);
+        it16(race, mode, 'A then B: both ok');
+      } else {
+        assert(way !== 'A first', `${label}: B must succeed after A`);
+        assertEquals(b, stateChanged(v, 'queued'), `${label}: B state_changed`);
+        await expectDelta(before, q.c.id, [q.s1, q.s2], { adv: 1, idem: 2 }, label);
+        assertEquals(await chain(v.teaId), ['queued>preparing'], `${label}: 1 transition`);
+        it16(race, mode, 'B first: state_changed, A ok');
+      }
+      await reconciled05(label, q);
+    }
+    report16(race, { sampled: L, forced: 2 * FORCED });
+  }),
+});
+
+Deno.test({
+  ...T04,
+  name: 'A16 AC-6 same key ×5 concurrent — staff sends one advance(tea, queued) 5× at once with one key + body → five identical {noop:false} bodies, 1 transition, 1 audit, 1 idempotency row; reconciled (sampled 20)',
+  fn: () => withPlatformAdmin(a16, async (pa) => {
+    const race = 'AC-6 same key x5';
+    const q = await qCenter();
+    for (let i = 0; i < L; i++) {
+      const label = `${race} sampled iteration ${i}`;
+      const v = await qVisit(pa, q);
+      const before = await snap(q.c.id, [q.s1, q.s2]);
+      const c = await adv16(q.s1, v.teaId, 'queued');
+      const rs = await Promise.all(Array.from({ length: 5 }, () => viaRpc(c)));
+      noErr(rs, label);
+      for (const r of rs) assertEquals(r.data, advOk(v, 'tea', 'preparing', false, 'active', 'preparing', 'locked'), `${label}: identical bodies`);
+      await expectDelta(before, q.c.id, [q.s1, q.s2], { adv: 1, idem: 1 }, label);
+      assertEquals(await chain(v.teaId), ['queued>preparing'], `${label}: 1 transition`);
+      it16(race, 'sampled', 'identical x5');
+      await reconciled05(label, q);
+    }
+    report16(race, { sampled: L });
+  }),
+});
+
+Deno.test({
+  ...T04,
+  name: 'A16 AC-5 member tea_done ∥ staff served→completed — tea served; both at once → both ok with the same state, exactly one noop:false, 1 transition (1 audit, shake_unlocked true once), shake queued once with queued_at = tea completed_at; forced both ways (T1 = member / T1 = staff, the other blocks → noop:true); reconciled (sampled 20 + forced 5 + 5)',
+  fn: () => withPlatformAdmin(a16, async (pa) => {
+    const race = 'AC-5 tea_done vs staff';
+    const q = await qCenter();
+    for (let i = 0; i < L + 2 * FORCED; i++) {
+      const mode = i < L ? 'sampled' : 'forced';
+      const way = i < L ? null : i < L + FORCED ? 'member first' : 'staff first';
+      const label = `${race} ${mode}${way ? ` (${way})` : ''} iteration ${i}`;
+      const v = await qVisit(pa, q);
+      await walk(q.s1, v, 'served');
+      const before = await snap(q.c.id, [q.s1, v.userId]);
+      const [cm, cs] = [await teaDone16(v.userId, v.visitId), await adv16(q.s1, v.teaId, 'served')];
+      // deno-lint-ignore no-explicit-any
+      let m: any, s: any;
+      if (way === 'member first') {
+        const f = await forced16(label, (t) => viaConn(t, cm), () => viaRpc(cs), 'queue_advance_order');
+        noErr([f.r], label);
+        [m, s] = [f.t1, f.r.data];
+        assertEquals(s.noop, true, `${label}: staff waiter is the noop`);
+      } else if (way === 'staff first') {
+        const f = await forced16(label, (t) => viaConn(t, cs), () => viaRpc(cm), 'member_complete_tea');
+        noErr([f.r], label);
+        [m, s] = [f.r.data, f.t1];
+        assertEquals(m.noop, true, `${label}: member waiter is the noop`);
+      } else {
+        const rs = await Promise.all([viaRpc(cm), viaRpc(cs)]);
+        noErr(rs, label);
+        [m, s] = [rs[0].data, rs[1].data];
+      }
+      assertEquals([m.noop, s.noop].sort(), [false, true], `${label}: exactly one write`);
+      assertEquals(m, advOk(v, 'tea', 'completed', m.noop, 'active', 'completed', 'queued'), `${label}: member body`);
+      assertEquals(s, advOk(v, 'tea', 'completed', s.noop, 'active', 'completed', 'queued'), `${label}: staff body`);
+      await expectDelta(before, q.c.id, [q.s1, v.userId], { adv: 1, idem: 2 }, label);
+      const au = await a16.from('audit_events').select('actor_id, actor_role, after').eq('action', 'order.advanced').eq('object_id', v.teaId).eq('before->>state', 'served');
+      assertEquals(au.error, null);
+      assertEquals(au.data!.length, 1, `${label}: 1 audit row for served>completed`);
+      assertEquals([au.data![0].actor_id, au.data![0].actor_role, au.data![0].after.shake_unlocked],
+        m.noop ? [q.s1, 'staff', true] : [v.userId, 'self', true], `${label}: the writer's audit row unlocks the shake`);
+      const os = await a16.from('orders').select('kind, state, queued_at, completed_at').eq('visit_id', v.visitId);
+      assertEquals(os.error, null);
+      const by = Object.fromEntries(os.data!.map((o) => [o.kind, o]));
+      assertEquals([by.tea.state, by.shake.state], ['completed', 'queued'], `${label}: shake unlocked once`);
+      assertEquals(new Date(by.shake.queued_at).getTime(), new Date(by.tea.completed_at).getTime(), `${label}: one queued_at = the tea completion`);
+      it16(race, mode, m.noop ? 'staff wrote' : 'member wrote');
+      await reconciled05(label, q);
+    }
+    report16(race, { sampled: L, forced: 2 * FORCED });
+  }),
+});
+
+Deno.test({
+  ...T04,
+  name: 'A16 AC-5 advance ∥ cancel — forced: T1 = advance(tea queued) → cancel blocks → cancel ok, tea preparing→cancelled; T1 = cancel → advance blocks → visit_not_active {cancelled, staff_cancelled}; sampled (tea queued edge and shake preparing→served edge alternately): advance first → cancel cancels the rest (or visit_not_active {completed, served} after a served shake), cancel first → advance visit_not_active; never a cancelled visit with an open order or a completed visit with an unserved shake; reconciled (forced 5 + 5, sampled 20)',
+  fn: () => withPlatformAdmin(a16, async (pa) => {
+    const race = 'AC-5 advance vs cancel';
+    const q = await qCenter();
+    for (let i = 0; i < L + 2 * FORCED; i++) {
+      const mode = i < L ? 'sampled' : 'forced';
+      const way = i < L ? null : i < L + FORCED ? 'advance first' : 'cancel first';
+      const shakeEdge = mode === 'sampled' && i % 2 === 1;
+      const label = `${race} ${mode}${way ? ` (${way})` : ''}${shakeEdge ? ' shake edge' : ''} iteration ${i}`;
+      const v = await qVisit(pa, q);
+      if (shakeEdge) await walk(q.s1, v, 'completed', 'preparing');
+      const before = await snap(q.c.id, [q.s1, q.s2]);
+      const ca = shakeEdge ? await adv16(q.s1, v.shakeId, 'preparing') : await adv16(q.s1, v.teaId, 'queued');
+      const cc = await cancel16(q.s2, v.visitId, false);
+      // deno-lint-ignore no-explicit-any
+      let a: any, c: any;
+      if (way === 'advance first') {
+        const f = await forced16(label, (t) => viaConn(t, ca), () => viaRpc(cc), 'queue_cancel_visit');
+        noErr([f.r], label);
+        [a, c] = [f.t1, f.r.data];
+      } else if (way === 'cancel first') {
+        const f = await forced16(label, (t) => viaConn(t, cc), () => viaRpc(ca), 'queue_advance_order');
+        noErr([f.r], label);
+        [a, c] = [f.r.data, f.t1];
+      } else {
+        const rs = await Promise.all([viaRpc(ca), viaRpc(cc)]);
+        noErr(rs, label);
+        [a, c] = [rs[0].data, rs[1].data];
+      }
+      const st = await visitState(a16, v.visitId);
+      if (a.ok === true) {
+        assert(way !== 'cancel first', `${label}: advance cannot win after the cancel`);
+        if (shakeEdge) {
+          assertEquals(a, advOk(v, 'shake', 'served', false, 'completed', 'completed', 'served'), `${label}: shake served`);
+          assertEquals(c, notActive('completed', 'served'), `${label}: cancel after a completed visit`);
+          assertEquals(st, { status: 'completed', endReason: 'served', tea: 'completed', shake: 'served' }, `${label}: completed visit`);
+          await expectDelta(before, q.c.id, [q.s1, q.s2], { adv: 1, idem: 2 }, label);
+        } else {
+          assertEquals(a, advOk(v, 'tea', 'preparing', false, 'active', 'preparing', 'locked'), `${label}: advance ok`);
+          assertEquals(c, cancelOk(v, 'cancelled', 'cancelled', null), `${label}: cancel cancels the remaining open orders`);
+          assertEquals(st, { status: 'cancelled', endReason: 'staff_cancelled', tea: 'cancelled', shake: 'cancelled' }, `${label}: cancelled visit`);
+          const au = await a16.from('audit_events').select('before').eq('action', 'visit.cancelled').eq('object_id', v.visitId);
+          assertEquals(au.data?.map((x) => x.before.tea_state), ['preparing'], `${label}: cancel saw the advanced tea`);
+          await expectDelta(before, q.c.id, [q.s1, q.s2], { adv: 1, cancelled: 1, idem: 2 }, label);
+        }
+        it16(race, mode, `advance first${shakeEdge ? ' (shake)' : ''}`);
+      } else {
+        assert(way !== 'advance first', `${label}: advance must win when it ran first`);
+        assertEquals(a, notActive('cancelled', 'staff_cancelled'), `${label}: advance after the cancel`);
+        assertEquals(c, shakeEdge ? cancelOk(v, 'completed', 'cancelled', null) : cancelOk(v, 'cancelled', 'cancelled', null), `${label}: cancel ok`);
+        assertEquals(st, { status: 'cancelled', endReason: 'staff_cancelled', tea: shakeEdge ? 'completed' : 'cancelled', shake: 'cancelled' }, `${label}: cancelled visit`);
+        await expectDelta(before, q.c.id, [q.s1, q.s2], { cancelled: 1, idem: 2 }, label);
+        it16(race, mode, `cancel first${shakeEdge ? ' (shake)' : ''}`);
+      }
+      await reconciled05(label, q);
+    }
+    report16(race, { sampled: L, forced: 2 * FORCED });
+  }),
+});
+
+// --- cases: AC-11 refunds ---------------------------------------------------------------------------------------
+
+Deno.test({
+  ...T04,
+  name: 'A16 AC-11 refund same key ×5 — visit staff-cancelled; staff 2 sends one refund 5× at once (same key + body) → five identical {ok, entryId, visitId, tokenNo}, 1 refund +1, 1 notes row, 1 credit.refunded audit, 1 idempotency row, balance +1 exactly; reconciled (sampled 20)',
+  fn: () => withPlatformAdmin(a16, async (pa) => {
+    const race = 'AC-11 refund same key x5';
+    const q = await qCenter();
+    for (let i = 0; i < L; i++) {
+      const label = `${race} sampled iteration ${i}`;
+      const v = await qVisit(pa, q);
+      await setupCancel(q.s1, v);
+      const bal = await balanceOf(a16, v.membershipId);
+      const before = await snap(q.c.id, [q.s1, q.s2]);
+      const c = await refund16(q.s2, v.visitId);
+      const rs = await Promise.all(Array.from({ length: 5 }, () => viaRpc(c)));
+      noErr(rs, label);
+      const b = rs[0].data;
+      assertEquals(b, { ok: true, entryId: b.entryId, visitId: v.visitId, tokenNo: v.tokenNo }, `${label}: ok`);
+      for (const r of rs) assertEquals(r.data, b, `${label}: identical bodies`);
+      await expectDelta(before, q.c.id, [q.s1, q.s2], { refunded: 1, refunds: 1, notes: 1, idem: 1 }, label);
+      assertEquals(await balanceOf(a16, v.membershipId), bal + 1, `${label}: balance +1 exactly`);
+      q.refunds++;
+      it16(race, 'sampled', 'identical x5');
+      await reconciled05(label, q);
+    }
+    report16(race, { sampled: L });
+  }),
+});
+
+Deno.test({
+  ...T04,
+  name: 'A16 AC-11 refunds, different keys and actors — visit staff-cancelled; staff 1 (2 keys), staff 2 and the center admin refund at once → exactly one ok, three {already_refunded, entryId = the winner\'s}, 1 refund, 1 notes row, 1 audit, 4 idempotency rows, balance +1 exactly; reconciled (sampled 20)',
+  fn: () => withPlatformAdmin(a16, async (pa) => {
+    const race = 'AC-11 refunds different keys and actors';
+    const q = await qCenter({ ca: true });
+    const actors = [q.s1, q.s2, q.ca!];
+    for (let i = 0; i < L; i++) {
+      const label = `${race} sampled iteration ${i}`;
+      const v = await qVisit(pa, q);
+      await setupCancel(q.s1, v);
+      const bal = await balanceOf(a16, v.membershipId);
+      const before = await snap(q.c.id, actors);
+      const calls = [await refund16(q.s1, v.visitId), await refund16(q.s1, v.visitId), await refund16(q.s2, v.visitId), await refund16(q.ca!, v.visitId)];
+      const rs = await Promise.all(calls.map(viaRpc));
+      noErr(rs, label);
+      const wins = rs.filter((r) => r.data?.ok === true);
+      assertEquals(wins.length, 1, `${label}: exactly one refund (${JSON.stringify(rs.map((r) => r.data))})`);
+      const w = wins[0].data;
+      assertEquals(w, { ok: true, entryId: w.entryId, visitId: v.visitId, tokenNo: v.tokenNo }, `${label}: winner`);
+      for (const r of rs.filter((x) => x.data?.ok !== true)) {
+        assertEquals(r.data, { ok: false, code: 'already_refunded', entryId: w.entryId }, `${label}: the others already_refunded`);
+      }
+      await expectDelta(before, q.c.id, actors, { refunded: 1, refunds: 1, notes: 1, idem: 4 }, label);
+      assertEquals(await balanceOf(a16, v.membershipId), bal + 1, `${label}: balance +1 exactly`);
+      q.refunds++;
+      it16(race, 'sampled', `winner call ${rs.findIndex((r) => r.data?.ok === true)}`);
+      await reconciled05(label, q);
+    }
+    report16(race, { sampled: L });
+  }),
+});
+
+Deno.test({
+  ...T04,
+  name: 'A16 AC-11 cancel(refund:true) ∥ refund — forced: T1 = cancel+refund → refund blocks → {already_refunded, entryId = the cancel\'s refundEntryId}; T1 = refund (visit active → stored not_refundable {active}) → cancel+refund blocks → ok with a refund; sampled: one of those; always exactly 1 refund, 1 visit.cancelled audit (with refund_entry_id), 0 credit.refunded; reconciled (forced 5 + 5, sampled 20)',
+  fn: () => withPlatformAdmin(a16, async (pa) => {
+    const race = 'AC-11 cancel+refund vs refund';
+    const q = await qCenter();
+    for (let i = 0; i < L + 2 * FORCED; i++) {
+      const mode = i < L ? 'sampled' : 'forced';
+      const way = i < L ? null : i < L + FORCED ? 'cancel first' : 'refund first';
+      const label = `${race} ${mode}${way ? ` (${way})` : ''} iteration ${i}`;
+      const v = await qVisit(pa, q);
+      const bal = await balanceOf(a16, v.membershipId);
+      const before = await snap(q.c.id, [q.s1, q.s2]);
+      const [cc, cr] = [await cancel16(q.s1, v.visitId, true), await refund16(q.s2, v.visitId)];
+      // deno-lint-ignore no-explicit-any
+      let c: any, r: any;
+      if (way === 'cancel first') {
+        const f = await forced16(label, (t) => viaConn(t, cc), () => viaRpc(cr), 'queue_refund_visit');
+        noErr([f.r], label);
+        [c, r] = [f.t1, f.r.data];
+      } else if (way === 'refund first') {
+        const f = await forced16(label, (t) => viaConn(t, cr), () => viaRpc(cc), 'queue_cancel_visit');
+        noErr([f.r], label);
+        [c, r] = [f.r.data, f.t1];
+      } else {
+        const rs = await Promise.all([viaRpc(cc), viaRpc(cr)]);
+        noErr(rs, label);
+        [c, r] = [rs[0].data, rs[1].data];
+      }
+      assertEquals(c, cancelOk(v, 'cancelled', 'cancelled', c.refundEntryId), `${label}: cancel ok`);
+      assert(typeof c.refundEntryId === 'string', `${label}: the cancel refunded`);
+      if (r.code === 'already_refunded') {
+        assert(way !== 'refund first', `${label}: refund ran first`);
+        assertEquals(r, { ok: false, code: 'already_refunded', entryId: c.refundEntryId }, `${label}: refund after the cancel`);
+        it16(race, mode, 'cancel first: already_refunded');
+      } else {
+        assert(way !== 'cancel first', `${label}: cancel ran first`);
+        assertEquals(r, { ok: false, code: 'not_refundable', visitStatus: 'active' }, `${label}: refund before the cancel`);
+        it16(race, mode, 'refund first: not_refundable');
+      }
+      await expectDelta(before, q.c.id, [q.s1, q.s2], { cancelled: 1, refunds: 1, notes: 1, idem: 2 }, label);
+      assertEquals(await balanceOf(a16, v.membershipId), bal + 1, `${label}: balance +1 exactly`);
+      q.refunds++;
+      await reconciled05(label, q);
+    }
+    report16(race, { sampled: L, forced: 2 * FORCED });
+  }),
+});
+
+Deno.test({
+  ...T04,
+  name: 'A16 two staff cancel one visit — both at once (refund:false) → exactly one ok, one stored {visit_not_active, cancelled, staff_cancelled}; 1 visit.cancelled audit, 2 idempotency rows, 0 refunds; reconciled (sampled 20)',
+  fn: () => withPlatformAdmin(a16, async (pa) => {
+    const race = 'two staff cancel';
+    const q = await qCenter();
+    for (let i = 0; i < L; i++) {
+      const label = `${race} sampled iteration ${i}`;
+      const v = await qVisit(pa, q);
+      const before = await snap(q.c.id, [q.s1, q.s2]);
+      const rs = await Promise.all([viaRpc(await cancel16(q.s1, v.visitId, false)), viaRpc(await cancel16(q.s2, v.visitId, false))]);
+      noErr(rs, label);
+      const win = rs.findIndex((r) => r.data?.ok === true);
+      assert(win >= 0 && rs[1 - win].data?.ok === false, `${label}: exactly one cancel (${JSON.stringify(rs.map((r) => r.data))})`);
+      assertEquals(rs[win].data, cancelOk(v, 'cancelled', 'cancelled', null), `${label}: winner`);
+      assertEquals(rs[1 - win].data, notActive('cancelled', 'staff_cancelled'), `${label}: loser`);
+      await expectDelta(before, q.c.id, [q.s1, q.s2], { cancelled: 1, idem: 2 }, label);
+      it16(race, 'sampled', `staff ${win + 1} won`);
+      await reconciled05(label, q);
+    }
+    report16(race, { sampled: L });
+  }),
+});
+
+// --- cases: center deactivation (claim-to-lock center_inactive; tester A-8, A8 verifier) -------------------------
+
+async function deactivateRace(pa: string, kind: 'advance' | 'cancel' | 'refund', way: 'a' | 'b', i: number): Promise<void> {
+  const label = `${kind} ∥ center deactivate forced (${way === 'a' ? 'T1 = uncommitted deactivation' : 'T1 holds the membership, deactivates after the claim'}) iteration ${i}`;
+  const q = await qCenter();
+  const v = await qVisit(pa, q);
+  if (kind === 'refund') await setupCancel(q.s1, v);
+  const call = kind === 'advance' ? await adv16(q.s1, v.teaId, 'queued') : kind === 'cancel' ? await cancel16(q.s2, v.visitId, true) : await refund16(q.s2, v.visitId);
+  const actor = kind === 'advance' ? q.s1 : q.s2;
+  const stBefore = await visitState(a16, v.visitId);
+  const bal = await balanceOf(a16, v.membershipId);
+  const before = await snap(q.c.id, [q.s1, q.s2]);
+  const [k, h] = await keyHash('deactivate');
+  const deactivate = async (t: Client) =>
+    assertEquals(await rpcOn(t, SET_ACTIVE_SQL, pa, k, h, q.c.id), { ok: true, centerId: q.c.id, isActive: false }, `${label}: T1 deactivates`);
+  const f = way === 'a'
+    ? await forced16(label, deactivate, () => viaRpc(call), call.fn)
+    : await forced16(label, (t) => q04(t, 'select 1 from public.center_memberships where id = $1::uuid for update', v.membershipId), () => viaRpc(call), call.fn, deactivate);
+  assertEquals([f.r.error, f.r.data], [null, CENTER_INACTIVE], `${label}: stored center_inactive`);
+  assertEquals(await idemRow(actor, call.key), 1, `${label}: the refusal is stored`);
+  await expectDelta(before, q.c.id, [q.s1, q.s2], { idem: 1 }, `${label}: 0 writes`);
+  const replay = await viaRpc(call);
+  assertEquals([replay.error, replay.data], [null, CENTER_INACTIVE], `${label}: same key replays`);
+  await expectDelta(before, q.c.id, [q.s1, q.s2], { idem: 1 }, `${label}: replay wrote nothing`);
+  assertEquals(await visitState(a16, v.visitId), stBefore, `${label}: visit and orders untouched`);
+  assertEquals(await balanceOf(a16, v.membershipId), bal, `${label}: balance unchanged (0 refund rows)`);
+  assertEquals(await isActive(a16, q.c.id), false, `${label}: center inactive`);
+  it16(`${kind} vs center deactivate`, 'forced', `(${way}) center_inactive stored`);
+  await reconciled05(label, q);
+}
+
+Deno.test({
+  ...T04,
+  name: 'A16 advance ∥ center deactivate (forced, 5 + 5) — (a) T1 = admin_set_center_active(false) uncommitted, advance passes authZ, claims and blocks at the center FOR SHARE; (b) A8 verifier: T1 holds the membership, advance claims and blocks, T1 deactivates and commits → stored {center_inactive}, replays, 0 transitions/audit, order untouched; reconciled',
+  fn: () => withPlatformAdmin(a16, async (pa) => {
+    for (let i = 0; i < FORCED; i++) await deactivateRace(pa, 'advance', 'a', i);
+    for (let i = 0; i < FORCED; i++) await deactivateRace(pa, 'advance', 'b', i);
+    report16('advance vs center deactivate', { forced: 2 * FORCED });
+  }),
+});
+
+Deno.test({
+  ...T04,
+  name: 'A16 cancel ∥ center deactivate (forced, 5 + 5; 04 D5 analogue) — cancel with refund:true; (a) T1 = uncommitted deactivation; (b) T1 holds the membership, deactivates after the claim → stored {center_inactive}, replays, 0 writes (visit still active, no refund, no audit); reconciled',
+  fn: () => withPlatformAdmin(a16, async (pa) => {
+    for (let i = 0; i < FORCED; i++) await deactivateRace(pa, 'cancel', 'a', i);
+    for (let i = 0; i < FORCED; i++) await deactivateRace(pa, 'cancel', 'b', i);
+    report16('cancel vs center deactivate', { forced: 2 * FORCED });
+  }),
+});
+
+Deno.test({
+  ...T04,
+  name: 'A16 AC-11 refund ∥ center deactivate — forced (5 + 5): (a) T1 = uncommitted deactivation; (b) T1 holds the membership, deactivates after the claim → stored {center_inactive}, 0 refund rows; sampled (20): refund ∥ admin_set_center_active(false) → deactivation always ok; refund ok (1 refund) or forbidden before the claim (not stored) or stored center_inactive (0 refund rows); reconciled',
+  fn: () => withPlatformAdmin(a16, async (pa) => {
+    for (let i = 0; i < FORCED; i++) await deactivateRace(pa, 'refund', 'a', i);
+    for (let i = 0; i < FORCED; i++) await deactivateRace(pa, 'refund', 'b', i);
+    const race = 'refund vs center deactivate';
+    for (let i = 0; i < L; i++) {
+      const label = `${race} sampled iteration ${i}`;
+      const q = await qCenter();
+      const v = await qVisit(pa, q);
+      await setupCancel(q.s1, v);
+      const bal = await balanceOf(a16, v.membershipId);
+      const before = await snap(q.c.id, [q.s1, q.s2]);
+      const call = await refund16(q.s2, v.visitId);
+      const [r, d] = await Promise.all([viaRpc(call), deactivate03(pa, q.c.id)]);
+      noErr([r, d], label);
+      assertEquals(d.data, { ok: true, centerId: q.c.id, isActive: false }, `${label}: deactivated`);
+      if (r.data?.ok === true) {
+        assertEquals(r.data, { ok: true, entryId: r.data.entryId, visitId: v.visitId, tokenNo: v.tokenNo }, `${label}: refund ok`);
+        await expectDelta(before, q.c.id, [q.s1, q.s2], { refunded: 1, refunds: 1, notes: 1, idem: 1 }, label);
+        assertEquals(await balanceOf(a16, v.membershipId), bal + 1, `${label}: +1`);
+        q.refunds++;
+        it16(race, 'sampled', 'refund first: ok');
+      } else if (r.data?.code === 'forbidden') {
+        assertEquals(r.data, { ok: false, code: 'forbidden' }, `${label}: forbidden before the claim`);
+        await expectDelta(before, q.c.id, [q.s1, q.s2], {}, `${label}: not stored, 0 writes`);
+        assertEquals(await balanceOf(a16, v.membershipId), bal, `${label}: unchanged`);
+        it16(race, 'sampled', 'deactivate first: forbidden (step 3)');
+      } else {
+        assertEquals(r.data, CENTER_INACTIVE, `${label}: center_inactive after the claim`);
+        await expectDelta(before, q.c.id, [q.s1, q.s2], { idem: 1 }, `${label}: stored, 0 refund rows`);
+        assertEquals(await balanceOf(a16, v.membershipId), bal, `${label}: unchanged`);
+        it16(race, 'sampled', 'deactivate between claim and lock: center_inactive (step 5)');
+      }
+      await reconciled05(label, q);
+    }
+    report16(race, { sampled: L, forced: 2 * FORCED });
+  }),
+});
+
+// --- cases: visit end (AC-14 lazy close, AC-15 close_stale_visits incl. SKIP LOCKED) -----------------------------
+
+Deno.test({
+  ...T04,
+  name: 'A16 AC-14 lazy close (check-in) ∥ staff cancel of the stale visit, forced both ways (5 + 5) — check-in first (T1 = check-in that closed V1, cancel blocks) → cancel stored {visit_not_active, cancelled, day_closed}, 1 day_closed row (source check_in), 0 visit.cancelled, V2 accepted; cancel first (T1 = cancel, check-in blocks) → check-in accepts, 0 day_closed rows, 1 visit.cancelled; reconciled',
+  fn: () => withPlatformAdmin(a16, async (pa) => {
+    const race = 'lazy close vs staff cancel';
+    for (let i = 0; i < 2 * FORCED; i++) {
+      const way = i < FORCED ? 'check-in first' : 'cancel first';
+      const label = `${race} forced (${way}) iteration ${i}`;
+      const { q, v } = await staleVisit(pa, 2);
+      const before = await snap(q.c.id, [q.s1, v.userId]);
+      const ci = await ciArgs(v.userId, q.c);
+      const cc = await cancel16(q.s1, v.visitId, false);
+      // deno-lint-ignore no-explicit-any
+      let checkin: any, cancel: any;
+      if (way === 'check-in first') {
+        const f = await forced16(label, (t) => checkInOn(t, ci), () => viaRpc(cc), 'queue_cancel_visit');
+        noErr([f.r], label);
+        [checkin, cancel] = [f.t1, f.r.data];
+        assertEquals(cancel, notActive('cancelled', 'day_closed'), `${label}: cancel after the lazy close`);
+        assertEquals(await dayClosedSources(v.visitId), ['check_in'], `${label}: 1 day_closed row`);
+        await expectDelta(before, q.c.id, [q.s1, v.userId], { dayClosed: 1, visits: 1, idem: 2 }, label);
+      } else {
+        const f = await forced16(label, (t) => viaConn(t, cc), () => checkIn(ci), 'member_check_in');
+        noErr([f.r], label);
+        [checkin, cancel] = [f.r.data, f.t1];
+        assertEquals(cancel, cancelOk(v, 'cancelled', 'cancelled', null), `${label}: cancel ok`);
+        assertEquals(await dayClosedSources(v.visitId), [], `${label}: 0 day_closed rows`);
+        await expectDelta(before, q.c.id, [q.s1, v.userId], { cancelled: 1, visits: 1, idem: 2 }, label);
+      }
+      assertEquals([checkin.ok, checkin.balance], [true, 0], `${label}: V2 accepted (2 credits − 2 debits)`);
+      assert(checkin.visitId !== v.visitId, `${label}: a new visit`);
+      q.visits.push(checkin.visitId);
+      assertEquals(await visitState(a16, v.visitId), {
+        status: 'cancelled', endReason: way === 'check-in first' ? 'day_closed' : 'staff_cancelled', tea: 'cancelled', shake: 'cancelled',
+      }, `${label}: V1 ended once`);
+      it16(race, 'forced', way);
+      await reconciled05(label, q);
+    }
+    report16(race, { forced: 2 * FORCED });
+  }),
+});
+
+Deno.test({
+  ...T04,
+  name: 'A16 AC-15 close_stale_visits ∥ staff action, SKIP LOCKED with two sessions (forced 5 + 5) — T1 = staff advance of the stale visit uncommitted: close_stale_visits() on a second session returns 0 and is never in T1\'s pg_blocking_pids (lock_timeout 3 s), visit untouched; after commit the next call returns 1 (day_closed, source schedule). Reverse: T1 = close_stale_visits() uncommitted (returns 1), advance blocks → stored {visit_not_active, cancelled, day_closed}; reconciled',
+  fn: () => withPlatformAdmin(a16, async (pa) => {
+    const race = 'close_stale_visits vs staff action';
+    for (let i = 0; i < 2 * FORCED; i++) {
+      const way = i < FORCED ? 'advance holds the membership' : 'close_stale_visits holds it';
+      const label = `${race} forced (${way}) iteration ${i}`;
+      const { q, v } = await staleVisit(pa, 1);
+      const before = await snap(q.c.id, [q.s1]);
+      const ca = await adv16(q.s1, v.teaId, 'queued');
+      if (i < FORCED) {
+        const t1 = await openT1();
+        try {
+          assertEquals(await viaConn(t1.conn, ca), advOk(v, 'tea', 'preparing', false, 'active', 'preparing', 'locked'), `${label}: T1 advance (uncommitted)`);
+          assertEquals(await closeStaleNotBlocked(t1.pid, label), 0, `${label}: SKIP LOCKED → 0`);
+          assertEquals(await visitState(a16, v.visitId), { status: 'active', endReason: null, tea: 'queued', shake: 'locked' }, `${label}: visit untouched`);
+          await t1.commit();
+        } finally {
+          await t1.close();
+        }
+        assertEquals(await closeStale(await poller05()), 1, `${label}: after commit the next call closes it`);
+        assertEquals(await visitState(a16, v.visitId), { status: 'cancelled', endReason: 'day_closed', tea: 'cancelled', shake: 'cancelled' }, `${label}: day_closed`);
+        await expectDelta(before, q.c.id, [q.s1], { adv: 1, dayClosed: 1, idem: 1 }, label);
+      } else {
+        const f = await forced16(label, async (t) => assertEquals(await closeStale(t), 1, `${label}: T1 closes the stale visit`), () => viaRpc(ca), 'queue_advance_order');
+        assertEquals([f.r.error, f.r.data], [null, notActive('cancelled', 'day_closed')], `${label}: advance after the close`);
+        assertEquals(await idemRow(q.s1, ca.key), 1, `${label}: stored`);
+        assertEquals((await viaRpc(ca)).data, notActive('cancelled', 'day_closed'), `${label}: replays`);
+        assertEquals(await visitState(a16, v.visitId), { status: 'cancelled', endReason: 'day_closed', tea: 'cancelled', shake: 'cancelled' }, `${label}: day_closed`);
+        await expectDelta(before, q.c.id, [q.s1], { dayClosed: 1, idem: 1 }, label);
+      }
+      assertEquals(await dayClosedSources(v.visitId), ['schedule'], `${label}: exactly 1 day_closed row (schedule)`);
+      it16(race, 'forced', way);
+      await reconciled05(label, q);
+    }
+    report16(race, { forced: 2 * FORCED });
+  }),
+});
+
+Deno.test({
+  ...T04,
+  name: 'A16 AC-15 close_stale_visits ∥ lazy close (forced 5 + 5) — T1 = close_stale_visits() (returns 1), check-in blocks → check-in accepts, 1 day_closed row (schedule); T1 = check-in (lazy close), close_stale_visits() on a second session returns 0 without waiting (SKIP LOCKED), after commit again 0 → 1 day_closed row (check_in); exactly one visit.day_closed row either way; reconciled',
+  fn: () => withPlatformAdmin(a16, async (pa) => {
+    const race = 'close_stale_visits vs lazy close';
+    for (let i = 0; i < 2 * FORCED; i++) {
+      const way = i < FORCED ? 'job first' : 'check-in first';
+      const label = `${race} forced (${way}) iteration ${i}`;
+      const { q, v } = await staleVisit(pa, 2);
+      const before = await snap(q.c.id, [v.userId]);
+      const ci = await ciArgs(v.userId, q.c);
+      // deno-lint-ignore no-explicit-any
+      let checkin: any;
+      if (i < FORCED) {
+        const f = await forced16(label, async (t) => assertEquals(await closeStale(t), 1, `${label}: T1 job closes it`), () => checkIn(ci), 'member_check_in');
+        noErr([f.r], label);
+        checkin = f.r.data;
+        assertEquals(await dayClosedSources(v.visitId), ['schedule'], `${label}: exactly 1 day_closed row`);
+      } else {
+        const t1 = await openT1();
+        try {
+          checkin = await checkInOn(t1.conn, ci);
+          assertEquals(checkin.ok, true, `${label}: T1 check-in (lazy close)`);
+          assertEquals(await closeStaleNotBlocked(t1.pid, label), 0, `${label}: SKIP LOCKED → 0`);
+          await t1.commit();
+        } finally {
+          await t1.close();
+        }
+        assertEquals(await closeStale(await poller05()), 0, `${label}: after commit nothing left`);
+        assertEquals(await dayClosedSources(v.visitId), ['check_in'], `${label}: exactly 1 day_closed row`);
+      }
+      assertEquals([checkin.ok, checkin.balance], [true, 0], `${label}: V2 accepted`);
+      q.visits.push(checkin.visitId);
+      await expectDelta(before, q.c.id, [v.userId], { dayClosed: 1, visits: 1, idem: 1 }, label);
+      assertEquals(await visitState(a16, v.visitId), { status: 'cancelled', endReason: 'day_closed', tea: 'cancelled', shake: 'cancelled' }, `${label}: V1 day_closed once`);
+      it16(race, 'forced', way);
+      await reconciled05(label, q);
+    }
+    report16(race, { forced: 2 * FORCED });
+  }),
+});
+
+// --- cases: platform settings, lock order ----------------------------------------------------------------------
+
+Deno.test({
+  ...T04,
+  name: 'A16 AC-19b two platform admins platform.settings at once — even iterations different values: both {ok, noop:false}, 2 platform.settings_changed rows, the first before = the row before the race, the second before = the first after, final row = the second after; odd iterations identical values: one noop:false + one noop:true, 1 audit row (before = the row before); audit rows = non-noop calls; defaults (2000, 2000, 60) restored in finally (sampled 20)',
+  fn: () => withPlatformAdmin(a16, async (pa) => {
+    const race = 'platform.settings two PAs';
+    const ids: string[] = [];
+    const assignments: string[] = [];
+    const read = async () => {
+      const r = await a16.from('platform_settings').select('staff_poll_interval_ms, tv_poll_interval_ms, tv_served_linger_s').single();
+      assertEquals(r.error, null);
+      return r.data as { staff_poll_interval_ms: number; tv_poll_interval_ms: number; tv_served_linger_s: number };
+    };
+    const set = async (actor: string, v: [number, number, number], k = crypto.randomUUID()) =>
+      await a16.rpc('admin_set_platform_settings', {
+        p_actor: actor, p_request_id: k, p_request_hash: await sha256Hex(`${k}-settings-${v.join('-')}`),
+        p_staff_poll_interval_ms: v[0], p_tv_poll_interval_ms: v[1], p_tv_served_linger_s: v[2],
+      }) as unknown as Rpc;
+    const row = (v: [number, number, number]) => ({ staff_poll_interval_ms: v[0], tv_poll_interval_ms: v[1], tv_served_linger_s: v[2] });
+    try {
+      for (let n = 0; n < 2; n++) {
+        const u = await p05.poolMember();
+        const ra = await a16.from('role_assignments').insert({ user_id: u.id, role: 'platform_admin', center_id: null }).select('id').single();
+        assertEquals(ra.error, null, 'setup: extra platform admin');
+        ids.push(u.id);
+        assignments.push(ra.data!.id as string);
+      }
+      for (let i = 0; i < L; i++) {
+        const label = `${race} sampled iteration ${i}`;
+        const prev = await read();
+        const x: [number, number, number] = [3000 + i * 10, 4000 + i * 10, 100 + i];
+        const same = i % 2 === 1;
+        const y: [number, number, number] = same ? x : [5000 + i * 10, 6000 + i * 10, 300 + i];
+        const [k1, k2] = [crypto.randomUUID(), crypto.randomUUID()];
+        const rs = await Promise.all([set(ids[0], x, k1), set(ids[1], y, k2)]);
+        noErr(rs, label);
+        const body = (v: [number, number, number], noop: boolean) => ({ ok: true, noop, staffPollIntervalMs: v[0], tvPollIntervalMs: v[1], tvServedLingerS: v[2] });
+        const au = await a16.from('audit_events').select('actor_id, request_id, before, after')
+          .eq('action', 'platform.settings_changed').in('request_id', [k1, k2]);
+        assertEquals(au.error, null);
+        const rows = au.data as { actor_id: string; request_id: string; before: unknown; after: unknown }[];
+        const nonNoop = rs.filter((r) => r.data?.noop === false).length;
+        assertEquals(rows.length, nonNoop, `${label}: audit rows = non-noop calls`);
+        for (const a of rows) assertEquals(a.actor_id, a.request_id === k1 ? ids[0] : ids[1], `${label}: audit actor`);
+        if (!same) {
+          assertEquals([rs[0].data, rs[1].data], [body(x, false), body(y, false)], `${label}: both write`);
+          // jsonb orders keys differently from the select list: compare the three values, not JSON text
+          // deno-lint-ignore no-explicit-any
+          const key3 = (o: any) => `${o?.staff_poll_interval_ms}/${o?.tv_poll_interval_ms}/${o?.tv_served_linger_s}`;
+          const first = rows.find((a) => key3(a.before) === key3(prev));
+          assert(first, `${label}: one audit before = the row before the race (${JSON.stringify(rows)})`);
+          const second = rows.find((a) => a !== first)!;
+          assertEquals(second.before, first.after, `${label}: the later call's before = the row it locked (no lost before)`);
+          assertEquals(first.after, row(first.request_id === k1 ? x : y), `${label}: first after`);
+          assertEquals(second.after, row(second.request_id === k1 ? x : y), `${label}: second after`);
+          assertEquals(await read(), second.after, `${label}: final row = the later commit`);
+          it16(race, 'sampled', `different values: ${first.request_id === k1 ? 'PA1' : 'PA2'} first`);
+        } else {
+          const noops = rs.map((r) => r.data?.noop);
+          assertEquals([...noops].sort(), [false, true], `${label}: one write, one noop`);
+          for (const r of rs) assertEquals(r.data, body(x, r.data.noop), `${label}: body`);
+          assertEquals(rows.length, 1, `${label}: 1 audit row`);
+          assertEquals([rows[0].before, rows[0].after], [prev, row(x)], `${label}: before = the row before, after = the values`);
+          assertEquals(rows[0].request_id, noops[0] === false ? k1 : k2, `${label}: the audit row is the writer's`);
+          assertEquals(await read(), row(x), `${label}: final row`);
+          it16(race, 'sampled', `identical values: ${noops[0] === false ? 'PA1' : 'PA2'} wrote`);
+        }
+      }
+    } finally {
+      const cur = await read();
+      if (cur.staff_poll_interval_ms !== 2000 || cur.tv_poll_interval_ms !== 2000 || cur.tv_served_linger_s !== 60) {
+        const r = await set(ids[0] ?? pa, [2000, 2000, 60]);
+        assertEquals([r.error, r.data?.ok], [null, true], 'restore defaults');
+      }
+      assertEquals(await read(), row([2000, 2000, 60]), 'defaults restored');
+      for (const id of assignments) {
+        const r = await a16.from('role_assignments').update({ revoked_at: new Date().toISOString() }).eq('id', id);
+        assertEquals(r.error, null, 'cleanup: revoke the extra platform admin');
+      }
+    }
+    report16(race, { sampled: L });
+  }),
+});
+
+Deno.test({
+  ...T04,
+  name: 'A16 lock order — advance, tea_done, cancel, refund, a check-in and admin_set_center_active(false) at one center at once → no RPC error in any iteration (no 40P01); deactivation ok; each writer ok, forbidden (before the claim, not stored) or stored center_inactive (tea_done ok|center_inactive; check-in ok|center_inactive); row deltas = the accepted calls; reconciled (sampled 20)',
+  fn: () => withPlatformAdmin(a16, async (pa) => {
+    const race = 'lock order (any 05 writer vs deactivate and check-in)';
+    for (let i = 0; i < L; i++) {
+      const label = `${race} sampled iteration ${i}`;
+      const q = await qCenter();
+      const v1 = await qVisit(pa, q); // advance tea queued
+      const v2 = await qVisit(pa, q); // refund (staff-cancelled)
+      await setupCancel(q.s1, v2);
+      const v3 = await qVisit(pa, q); // tea_done (tea served)
+      await walk(q.s1, v3, 'served');
+      const v5 = await qVisit(pa, q); // cancel
+      const m4 = await qMember(pa, q, 1); // check-in
+      const actors = [q.s1, q.s2, v3.userId];
+      const before = await snap(q.c.id, actors);
+      const [ca, ct, cc, cr] = [await adv16(q.s1, v1.teaId, 'queued'), await teaDone16(v3.userId, v3.visitId), await cancel16(q.s2, v5.visitId, false), await refund16(q.s1, v2.visitId)];
+      const rs = await Promise.all([viaRpc(ca), viaRpc(ct), viaRpc(cc), viaRpc(cr), checkIn(await ciArgs(m4.userId, q.c)), deactivate03(pa, q.c.id)]);
+      noErr(rs, label);
+      const [a, t, c, r, ci, d] = rs.map((x) => x.data);
+      assertEquals(d, { ok: true, centerId: q.c.id, isActive: false }, `${label}: deactivated`);
+      const outcome = (x: { ok: boolean; code?: string }) => (x.ok ? 'ok' : x.code!);
+      assert(['ok', 'forbidden', 'center_inactive'].includes(outcome(a)), `${label}: advance ${JSON.stringify(a)}`);
+      assert(['ok', 'center_inactive'].includes(outcome(t)), `${label}: tea_done ${JSON.stringify(t)}`);
+      assert(['ok', 'forbidden', 'center_inactive'].includes(outcome(c)), `${label}: cancel ${JSON.stringify(c)}`);
+      assert(['ok', 'forbidden', 'center_inactive'].includes(outcome(r)), `${label}: refund ${JSON.stringify(r)}`);
+      assert(['ok', 'center_inactive'].includes(outcome(ci)), `${label}: check-in ${JSON.stringify(ci)}`);
+      if (a.ok) assertEquals(a, advOk(v1, 'tea', 'preparing', false, 'active', 'preparing', 'locked'), `${label}: advance body`);
+      else assertEquals(a, { ok: false, code: a.code }, `${label}: advance refusal`);
+      if (t.ok) assertEquals(t, advOk(v3, 'tea', 'completed', false, 'active', 'completed', 'queued'), `${label}: tea_done body`);
+      else assertEquals(t, CENTER_INACTIVE, `${label}: tea_done refusal`);
+      if (c.ok) assertEquals(c, cancelOk(v5, 'cancelled', 'cancelled', null), `${label}: cancel body`);
+      else assertEquals(c, { ok: false, code: c.code }, `${label}: cancel refusal`);
+      if (r.ok) assertEquals(r, { ok: true, entryId: r.entryId, visitId: v2.visitId, tokenNo: v2.tokenNo }, `${label}: refund body`);
+      else assertEquals(r, { ok: false, code: r.code }, `${label}: refund refusal`);
+      if (ci.ok) q.visits.push(ci.visitId);
+      else assertEquals(ci, CENTER_INACTIVE, `${label}: check-in refusal`);
+      if (r.ok) q.refunds++;
+      const stored = [a, t, c, r].filter((x) => x.ok || x.code === 'center_inactive').length;
+      await expectDelta(before, q.c.id, actors, {
+        adv: Number(a.ok) + Number(t.ok), cancelled: Number(c.ok), refunded: Number(r.ok), refunds: Number(r.ok), notes: Number(r.ok),
+        visits: Number(ci.ok), idem: stored,
+      }, label);
+      it16(race, 'sampled', `advance ${outcome(a)} / tea_done ${outcome(t)} / cancel ${outcome(c)} / refund ${outcome(r)} / check-in ${outcome(ci)}`);
+      await reconciled05(label, q);
+    }
+    report16(race, { sampled: L });
+  }),
+});
+
+Deno.test({
+  ...T04,
+  name: 'A16 end: fixture wallets unchanged since the A10 start; every A16 center reconciled (05 parts); this run\'s A16 centers deactivated; iteration counts printed (pool members never deleted, D-38)',
+  fn: async () => {
+    try {
+      assert(fixtureAtStart04, 'start snapshot missing');
+      assertEquals(await fixtureWallets(a16), fixtureAtStart04, 'fixture wallets unchanged');
+      assert(all16.length > 0, 'A16 created centers');
+      for (let k = 0; k < all16.length; k += 5) {
+        const chunk = all16.slice(k, k + 5);
+        const r = await reconcile05(a16, chunk.map((q) => q.c.id));
+        assertEquals(r.visitIds, chunk.flatMap((q) => q.visits).sort(), `A16 centers ${k}..${k + 4}: visits`);
+        assertEquals(r.refunds, chunk.reduce((s, q) => s + q.refunds, 0), `A16 centers ${k}..${k + 4}: refunds`);
+        assertEquals([r.perCenterDebitMismatch, r.visitsWithoutOneDebit, r.badRefunds, r.visitsWithTwoRefunds, r.refundsWithoutNotes,
+          r.refundsWithoutAudit, r.centersMoreRefundsThanCancelled, r.inconsistentVisits, r.rosterMismatch, r.negative],
+          [[], [], [], [], [], [], [], [], [], []], `A16 centers ${k}..${k + 4}: 05 reconciliation`);
+      }
+      for (const [race, r] of runs16) console.log(`A16 iterations (summary): ${race}: sampled=${r.sampled} forced=${r.forced}`);
+    } finally {
+      for (const c of [...opened05]) await disconnect05(c);
+      const live = await a16.from('centers').select('id').like('slug', `e2e-tmp-${p05.runId}-%`).eq('is_active', true);
+      assertEquals(live.error, null);
+      for (const c of live.data ?? []) await deactivateCenter(a16, c.id as string);
+      assertEquals(await p05.cleanup(), []);
+    }
+  },
+});
