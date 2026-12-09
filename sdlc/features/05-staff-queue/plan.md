@@ -1237,3 +1237,16 @@ Pre-declared at the plan gate (the spec's "Existing code affected" omits these).
 
 #### owner · contract change #22 · 2026-12-10
 - Owner approved contract change #22 (regression-wiring case 12: `db` job has 5 checked switch-off steps, every other job exactly one; stricter). A21b may proceed.
+
+#### tester · step A21b · 2026-12-10
+- Read: CLAUDE.md, architecture.md, plan.md A21b + D-13 + Risks row, architect handoff A21a/A21b (d171a76), owner contract change #22 (f8a5c6e), spec M3 "CI determinism" amendment + §9 row 22, ci.yml `db` job.
+- Produced: 497f89e `test:` — `scripts/tests/regression-wiring.test.sh` case 12 only (contract change #22): for ci.yml job `db`, a non-vacuous check that the 4 migration-test steps (02_app_role, 03_down, 04_down, 05_down) exist; switch-off count = 1 + migration-test steps = 5 with exactly one `supabase start`; first switch-off is the step right after `supabase start`; each step running `supabase/tests/migrations/*.test.sh` is immediately followed by a switch-off step; every switch-off step (all 5) passes the existing per-step checks (one psql, 127.0.0.1:54322 only, no secret, guard + `alter_job` text, no `if:`/loose exit). Other jobs (ci.yml `functions`, `web-e2e`; android-e2e.yml `maestro`) keep "exactly one" with unchanged labels. Per-step checks moved into `cron_step_checks` (same assertions). No other case changed; ci.yml and source untouched.
+- State: **RED confirmed** — CI run 48376941478 (workflow_dispatch, head 497f89e), job `unit` (148564304152) failed; the only failing file is `regression-wiring.test.sh`, and in it only these 5 (all for the stated reason: ci.yml `db` has one switch-off step and none after the migration tests):
+  - `ci.yml job db: exactly one step starts the stack and 1 + migration-test steps (= 5) switch off cron jobs (#22)` — n_cron = 1, expected 5.
+  - `regression-wiring: ci.yml job db: migration-test step Migration test AC-30 (02_app_role) not followed by a cron switch-off step`
+  - `regression-wiring: ci.yml job db: migration-test step Migration test 03 downs not followed by a cron switch-off step`
+  - `regression-wiring: ci.yml job db: migration-test step Migration test 04 downs not followed by a cron switch-off step`
+  - `regression-wiring: ci.yml job db: migration-test step Migration test 05 downs not followed by a cron switch-off step`
+  All other case 12 checks (db non-vacuous, first switch-off after start, db per-step checks, functions/web-e2e/maestro, regression.yml) pass; every other unit test passes. Same result locally.
+- Assumptions: [Certain] a migration-test step = a step whose text matches `supabase/tests/migrations/*.test.sh`; the new steps' names ("Re-disable … after Migration test …") do not contain that path, so they are not counted as migration-test steps. [Likely] the builder's 4 steps (A21b text: `name:` + the A12 `run:` line, no `if:`/env) turn all 5 green without changing any other case (cases 9/13 locate the downs steps by their commands, not by position). [Certain] the A21a tester's f35dcbc landed on top of 497f89e; it does not touch this file.
+- Next: builder A21b (ci.yml `db` job only, 4 steps per plan A21b) → full green run → verifier once.
