@@ -3,7 +3,8 @@
 # .github/workflows/ci.yml (04 A8: the 04 downs migration test in the db job, cases 9-10); case 11 (04 A9) is
 # regression.yml again (member-checkin in the hosted Deno list); case 12 (05 A12) is ci.yml + android-e2e.yml + regression.yml
 # (wp-* cron switch-off right after every `supabase start`, none on the hosted suite); cases 13-14 (05 A14) are ci.yml
-# again (the 05 downs migration test in the db job, as cases 9-10 for 04).
+# again (the 05 downs migration test in the db job, as cases 9-10 for 04); cases 15-16 (05 A15) are regression.yml
+# (queue-action.test.ts in the hosted Deno list) and deploy.yml (queue-action deployed with --no-verify-jwt).
 # Plain grep/awk (no YAML library in the repo). A "step" is the block from a `      - ` line (6-space step item) to the
 # next one, or to the first less-indented non-blank line. A "job" (ci.yml) is the block from a `  <name>:` line
 # (2-space job key) to the next one. regression.yml (03 A17; AC-30, D-43, P-9 as ruled) asserts:
@@ -318,6 +319,41 @@ else
     bash -c '[ -n "$2" ] && grep -Eq "$1" <<<"$2"' _ "$JUNIT05_RE" "$junit5_step"
   check 'ci.yml the TAP to JUnit step with the 05 line runs if: always()' \
     bash -c '[ -n "$2" ] && grep -Eq "$1" <<<"$2" && grep -Eq "^ +(- )?if: always\(\)" <<<"$2"' _ "$JUNIT05_RE" "$junit5_step"
+fi
+
+# regression.yml + deploy.yml (05 A15; plan A15, #16 regression-wiring; spec "Existing code affected") ---------------
+# 15. the hosted Deno functions step (the one running console-admin.test.ts) also runs
+#     supabase/tests/functions/queue-action.test.ts (as case 11 for member-checkin): not skipped on dev, gets the
+#     service key, swallows nothing.
+# 16. deploy.yml deploys queue-action with --no-verify-jwt (verify_jwt:false; the function verifies the JWT itself),
+#     with --remote="$PROJECT_REF" --yes like the other functions, in the same step as member-checkin and after it;
+#     exactly one queue-action deploy line in the workflow; that step swallows no failure.
+echo "# 15. 05 A15: queue-action.test.ts joins the hosted Deno list"
+deno_step15="$(steps_matching 'deno[[:space:]]+test.*supabase/tests/functions/console-admin\.test\.ts')"
+check 'the hosted Deno functions step (the one running console-admin.test.ts) lists supabase/tests/functions/queue-action.test.ts' \
+  bash -c '[ -n "$1" ] && grep -Eq "deno[[:space:]]+test[^#]*[[:space:]]supabase/tests/functions/queue-action\.test\.ts([[:space:]]|$)" <<<"$1"' _ "$deno_step15"
+check 'that step is not skipped on dev, gets the service key and has no || true, || :, || exit 0, set +e or continue-on-error: true' \
+  bash -c '[ -n "$2" ] && ! grep -Eq "^ +if:.*TARGET *(!= *.dev.|== *.(staging|prod).)" <<<"$2" && grep -Eq "^[[:space:]]+SUPABASE_SERVICE_ROLE_KEY:" <<<"$2" && ! grep -Eq "$1" <<<"$2"' _ "$LOOSE_RE" "$deno_step15"
+
+echo "# 16. 05 A15: deploy.yml deploys queue-action with --no-verify-jwt"
+DEPLOY="$(cd "$(dirname "$0")/../.." && pwd)/.github/workflows/deploy.yml"
+if [ ! -f "$DEPLOY" ]; then
+  bad 'deploy.yml found'
+else
+  QA_DEPLOY_RE='supabase[[:space:]]+functions[[:space:]]+deploy[[:space:]]+queue-action([[:space:]]|$)'
+  QA_LINE_RE='^[[:space:]]*supabase[[:space:]]+functions[[:space:]]+deploy[[:space:]]+queue-action[[:space:]]+--remote="\$PROJECT_REF"[[:space:]]+--no-verify-jwt[[:space:]]+--yes[[:space:]]*$'
+  qa_n="$(grep -Ec "$QA_DEPLOY_RE" "$DEPLOY" || true)"
+  check 'deploy.yml has exactly one line deploying queue-action' test "$qa_n" = 1
+  check 'that line is: supabase functions deploy queue-action --remote="$PROJECT_REF" --no-verify-jwt --yes' \
+    grep -Eq "$QA_LINE_RE" "$DEPLOY"
+  qa_step="$(steps_matching "$QA_DEPLOY_RE" "$DEPLOY")"
+  check 'queue-action is deployed in the same step as member-checkin, after it' bash -c '
+    s="$1"; [ -n "$s" ] || exit 1
+    m="$(grep -En "functions[[:space:]]+deploy[[:space:]]+member-checkin([[:space:]]|$)" <<<"$s" | head -n 1 | cut -d: -f1)"
+    q="$(grep -En "functions[[:space:]]+deploy[[:space:]]+queue-action([[:space:]]|$)" <<<"$s" | head -n 1 | cut -d: -f1)"
+    [ -n "$m" ] && [ -n "$q" ] && [ "$q" -gt "$m" ]' _ "$qa_step"
+  check 'that deploy step has no || true, || :, || exit 0, set +e or continue-on-error: true' \
+    bash -c '[ -n "$2" ] && ! grep -Eq "$1" <<<"$2"' _ "$LOOSE_RE" "$qa_step"
 fi
 
 if [ "$fail" = 0 ]; then echo "regression-wiring: all cases pass"; else echo "regression-wiring: FAILURES"; fi
