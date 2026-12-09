@@ -1151,7 +1151,7 @@ Stale visits in fn: the timezone trick (§8). **pg_cron:** per the architect's M
 - **T11:** `queue_advance_order` DB p95 ≤ 50 ms, members **0182–0211** (as the spec now names them).
 - **T12:** `queue-action` HTTP p95 ≤ 1.5 s, all 404 and `x-sb-edge-region` = ap-south-1; median printed.
 - **T14:** 20 × `GET staff_queue?select=<the app's explicit column list>&center_id=eq.<vol-a>&visit_status=eq.active` as the probe admin; every reply 200 and a JSON array; **p95 ≤ 1 s**, median printed. The column list is read from one shared place the app also uses, so the nightly cannot drift from the app (else `--self-test` fails).
-- **Catalog:** both `wp-*` jobs exist with `active = true` on hosted dev (read-only).
+- **Catalog:** the `wp-*` job (`wp-close-stale-visits`) exists with `active = true` on hosted dev (read-only).
 - `--self-test` gains the 50.0/50.1, 1500/1501 and 1000/1001 verdicts.
 - **Reconciliation extension** (read-only, all of dev):
   - per center count(debit) = count(visits);
