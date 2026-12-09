@@ -23,7 +23,7 @@ Milestones: **05-A** = migrations M1–M3, Edge Function `queue-action`, the dom
   All three responses are stored and replayed for their key.
 - **AC-5 Races [A].** 20 iterations each (pg via `admin-sql-concurrency`), and 3 over HTTP:
   - Two sessions with different keys send the same `(orderId, expectedState)` concurrently. Result: exactly 1 transition and 1 audit row; the other gets `noop:true`.
-  - Two phones acting on one order: **never a skipped edge**, **audit rows = transitions**, and a call whose expected state is stale (neither the current state nor its predecessor of the requested target) always gets `state_changed` with nothing written. Consecutive edges from two phones (phone 1 `queued→preparing`, then phone 2 `preparing→served`) are legitimate, and both succeed.
+  - Two phones acting on one order: **never a skipped edge**, **audit rows = transitions**, and a call whose expected state is stale (the current state at the lock is neither its `expectedState` nor its target, AC-4) always gets `state_changed` with nothing written; a call whose target is already the current state gets `noop:true` (AC-4). Consecutive edges from two phones (phone 1 `queued→preparing`, then phone 2 `preparing→served`) are legitimate, and both succeed.
   - Member `tea_done` concurrent with staff advance `served→completed` gives 1 write, and the shake is unlocked once.
   - Advance concurrent with cancel: either the advance wins and the cancel then cancels the remaining open orders, or the cancel wins and the advance gets `visit_not_active`. There is never a cancelled visit with an open order, and never a completed visit with an unserved shake.
 - **AC-6 Idempotent [A].** The same key and the same body sent 5×, sequentially and concurrently, give 1 transition, 1 audit row and identical responses. The same key with a different body gives 409 `idempotency_conflict` and nothing written. Keys are per actor (D-48).
@@ -1103,7 +1103,7 @@ How it runs: fn `admin-sql-concurrency.test.ts` append, ephemeral stack only (`S
 | Race | Determinism | Expected |
 |---|---|---|
 | Two staff, different keys, same `(orderId, expectedState)` | sampled 20 + forced (T1 holds the advance) | 1 transition, 1 audit; the other `noop:true` |
-| Two staff, stale vs current expected (`preparing` current; A sends `preparing`, B sends `queued`) | sampled 20 | A ok, B `state_changed` in every order, nothing written for B |
+| Two staff, stale vs current expected: (i) strictly stale (tea `served`; A sends `served`, B sends `queued`) · (ii) B's target reached (tea `preparing`; A sends `preparing`, B sends `queued`) | sampled 20 each | (i) A ok, B `state_changed` in every order, nothing written for B. (ii) A ok; B `noop:true` if B locks first (its target `preparing` is current, AC-4), else `state_changed` (`served`); outcome set {noop, state_changed}; 1 transition per visit, nothing written for B |
 | Two staff, consecutive edges (`queued` and `preparing` on a queued order) | forced both orders | A first → both ok (2 transitions, 2 audits); B first → B `state_changed`, A ok. **Never** a skipped edge; audit rows = transitions (AC-5 as revised) |
 | Same key, same body × 5 concurrent | sampled | identical bodies, 1 transition |
 | Member `tea_done` ∥ staff `served→completed` | sampled 20 + forced both ways | 1 write, the other `noop:true`; shake `queued` once with one `queued_at`; 1 audit |

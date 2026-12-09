@@ -1030,3 +1030,10 @@ Pre-declared at the plan gate (the spec's "Existing code affected" omits these).
 - Evidence: 70fa891/372ef89/f9b4c22 all `test:`, test path only, append-only (one hunk, 1164+/0−; A10 incl. #76 D1/D5 untouched). Waiter in `pg_blocking_pids` asserted per forced case; SKIP LOCKED asserted (lock_timeout 3 s, T1 never a blocker, 5/5 per visit-end race); exact bodies + 8-field deltas; `reconciled05` every iteration; L=20 / FORCED=5 asserted by `report16`; counts visible as `A16 iterations: …` testcase names. Both earlier red runs = test-code faults (JSON key order; double count), fixes did not loosen anything. Green run all 9 jobs, functions 333 tests / 0 failures.
 - Assumptions / open issues: [Certain] spec §3 row "Two staff, stale vs current expected" (current=preparing, B=queued → "state_changed in every order") contradicts AC-4/AC-5: B is not stale; correct set is {noop, state_changed}. Tester covers both that set and a strictly stale variant (served vs queued → state_changed 20/20). [Likely] sampled advance ∥ cancel never produced cancel-first (forced covers it).
 - Next: architect — spec §3 wording fix for that row; orchestrator ticks A16.
+
+#### architect · A16 wording · 2026-12-09
+- Read: CLAUDE.md, architecture.md, spec AC-4/AC-5 + §3 race table, plan A16 + tester/verifier A16 handoffs, `admin-sql-concurrency.test.ts` A16 stale-vs-current case.
+- Produced: spec.md wording only (no behaviour, no test change): §3 row "Two staff, stale vs current expected" split into (i) strictly stale (tea `served`, B sends `queued` → `state_changed` every order) and (ii) the original example (tea `preparing`, B sends `queued` → {noop, state_changed}); AC-5 "stale" definition reworded to AC-4's (current is neither `expectedState` nor its target; target already current → noop). Plan A16 bullet did not repeat the wrong claim; unchanged.
+- State: done; matches what A16 asserts (run 48333848355).
+- Assumptions: [Certain] no other spec line restates the old example.
+- Next: orchestrator — continue with the next step.
