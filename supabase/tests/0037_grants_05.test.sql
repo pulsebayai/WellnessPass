@@ -35,7 +35,10 @@
 --     authenticated AND service_role (definer callers and pg_cron run as owner) and its attributes (returns void,
 --     plpgsql, SECURITY DEFINER, search_path ''); public.member_check_in (create-or-replaced in A10, "same signature
 --     and grants"): EXECUTE service_role only (none for PUBLIC, anon, authenticated) and its 04 attributes (guards).
---   later parts (A11–A13 functions) are appended at the end, each with its own cases.
+--   part 8 (A11; spec M1–M3 grants summary; AC-19): public.tv_board(text): EXECUTE service_role only (none for
+--     PUBLIC, anon, authenticated; 06 picks its own access path) and its attributes (returns SETOF record (TABLE),
+--     language sql, STABLE, SECURITY DEFINER, search_path '').
+--   later parts (A12–A13 functions) are appended at the end, each with its own cases.
 -- Runs as the migration owner (postgres). No fixture rows needed.
 -- No case aborts the file (tester A-5): every new object is resolved with to_regtype / to_regprocedure, so a
 -- missing object is one not-ok line.
@@ -58,9 +61,11 @@
 -- Guard (ok before A9): credit_ledger_refund_complete has no EXECUTE for the four.
 -- Red before A10 (part 7; CI db): the 2 day_close_visit lines not ok (to_regprocedure is null). Guards (ok before
 -- A10): the 2 member_check_in lines.
+-- Red before A11 (part 8; CI db): both tv_board lines not ok (to_regprocedure('public.tv_board(text)') is null). No
+-- guard in part 8.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(63);
+select plan(65);
 
 create function pg_temp.public_execute(p_fn oid) returns boolean language sql stable as $$
   select exists (select 1 from aclexplode(coalesce((select proacl from pg_proc where oid = p_fn),
@@ -382,6 +387,26 @@ select is(
     where p.oid = to_regprocedure('public.member_check_in(uuid, uuid, text, text, uuid, boolean, uuid, uuid, integer)')),
   'returns=jsonb lang=plpgsql secdef=t search_path_empty=t',
   'guard: public.member_check_in returns jsonb, plpgsql, SECURITY DEFINER, search_path ''''');
+
+-- part 8 (A11) -----------------------------------------------------------------------------------------------------
+
+-- public.tv_board (2): EXECUTE service_role only (AC-19: service_role only in 05); attributes (spec M2: language sql
+-- stable security definer; every M2 definer has search_path '')
+select ok(
+  to_regprocedure('public.tv_board(text)') is not null
+  and has_function_privilege('service_role', to_regprocedure('public.tv_board(text)'), 'EXECUTE')
+  and not pg_temp.public_execute(to_regprocedure('public.tv_board(text)'))
+  and not has_function_privilege('anon', to_regprocedure('public.tv_board(text)'), 'EXECUTE')
+  and not has_function_privilege('authenticated', to_regprocedure('public.tv_board(text)'), 'EXECUTE'),
+  'public.tv_board(text) exists; EXECUTE for service_role only (none for PUBLIC, anon, authenticated)');
+select is(
+  (select format('returns=%s setof=%s lang=%s volatility=%s secdef=%s search_path_empty=%s', p.prorettype::regtype,
+                 p.proretset::text, l.lanname, p.provolatile::text, p.prosecdef::text,
+                 coalesce(p.proconfig @> array['search_path=""'], false)::text)
+     from pg_proc p join pg_language l on l.oid = p.prolang
+    where p.oid = to_regprocedure('public.tv_board(text)')),
+  'returns=record setof=true lang=sql volatility=s secdef=true search_path_empty=true',
+  'public.tv_board(text) returns SETOF record (TABLE), language sql, STABLE, SECURITY DEFINER, search_path ''''');
 
 select * from finish();
 rollback;

@@ -25,11 +25,37 @@
 -- Part 2 (A9; AC-10, AC-18; D-36): a refund written by public.queue_cancel_visit (CB cancels XB's visit at B with
 -- refund:true, reason marker QWV9, as service_role) is read by the member XB in ledger_history with visit_token_no
 -- (token 1) and without reason or actor (no such column; the marker never appears in the row).
+-- Part 3 (A11; AC-19, D-57; spec M2 tv_board, Test strategy §1 row 19): public.tv_board(p_center_slug text), the TV's
+-- poll source (service_role only in 05; grants in 0037 part 8, persona cells in 0030 part 6):
+--   * result signature: pg_get_function_result = TABLE(token_no integer, kind order_kind, state order_state,
+--     queued_at timestamp with time zone, state_changed_at timestamp with time zone) (string equality: any added id,
+--     label, name, phone or balance column fails it); identity arguments 'p_center_slug text' (06 calls
+--     rpc('tv_board', {p_center_slug})); no output column named like an id, label, name, phone or balance;
+--   * which orders, at A (exact kind:token:state list in result order): queued / preparing / served on visits of the
+--     current service day that are not cancelled; locked, completed and cancelled orders out; a cancelled visit's
+--     served tea out; the stale active visit of yesterday (v5:XA@A:y) and the seed04 visits of 2026-12-01 out;
+--     a completed visit's served shake in (06 lingers it); times = the order's queued_at / state_changed_at;
+--   * B: only B's rows; inactive C (which has an open order today) → 0 rows; unknown slug, malformed 'BAD_', a
+--     10 KB string and a LIKE pattern 'e2e-iso3-%' → 0 rows (no oracle, equality only);
+--   * limit and order: 201 extra tea orders at A → exactly 200 rows, all tea (kind before token: A's queued shake,
+--     token 2, is cut), tokens 1, 1001 … 1199. queued_at is now() for every order written in this transaction, so
+--     the queued_at key ties and the token decides (the queued_at key is not separable in pgTAP);
+--   * timezone technique (H-7 idea, in-transaction): as owner, B's timezone is switched to one whose local date
+--     differs from B's current service day (Pacific/Kiritimati, or Pacific/Pago_Pago when Kiritimati's date is the
+--     same); B's two active visits of "today" leave the board, and a visit dated the new local day appears: the
+--     filter is v.service_day = private.service_day(c.timezone, now()).
+--   Every data-building case runs in a plpgsql block rolled back at its end (pg_temp.tv05_case, H-4: the 201-row and
+--   timezone visits are inserted as owner without debits, some with a deliberately broken shape, and never reach a
+--   deferred check); calls run as service_role through pg_temp.q05 (null-safe).
+-- Red before A11 (part 3; A10 built; CI db): (41)–(43) not ok (pg_get_function_result / identity arguments of a null
+-- regprocedure are null; the output-name line needs the function); every board line ((45)–(47), (49)–(54), (56))
+-- answers `42883 function public.tv_board(unknown) does not exist` via q05. Guards (ok before A11): the owner-side
+-- controls (44), (48), (55).
 -- Red before A9 (part 2; A8 built; CI db): (38) the call answers {"raised":"42883", … queue_cancel_visit … does
 -- not exist}; (39) XB reads 0 refund rows; (40) holds before A9 as well (guard: no marker, no reason/actor keys).
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(40);
+select plan(56);
 
 \ir test-utils/isolation_prelude_05.psql
 select pg_temp.seed05();
@@ -351,6 +377,220 @@ select is(pg_temp.q05($q$ select format('marker=%s reason_or_actor_keys=%s',
   'marker=0 reason_or_actor_keys=0',
   'AC-10/D-36 ledger_history as XB: no row carries the reason text or a reason / actor / request column');
 reset role;
+
+-- (41)–(56) part 3 (A11): public.tv_board(slug), the TV-safe read (AC-19) ----------------------------------------
+-- (41)–(43) signature
+select is(
+  replace(pg_get_function_result(to_regprocedure('public.tv_board(text)')), 'public.', ''),
+  'TABLE(token_no integer, kind order_kind, state order_state, queued_at timestamp with time zone, state_changed_at timestamp with time zone)',
+  'tv_board: result columns exactly token_no, kind, state, queued_at, state_changed_at (names, types, order)');
+select is(
+  pg_get_function_identity_arguments(to_regprocedure('public.tv_board(text)')),
+  'p_center_slug text',
+  'tv_board: one argument p_center_slug text (06 calls rpc(''tv_board'', {p_center_slug}))');
+select ok(
+  to_regprocedure('public.tv_board(text)') is not null
+  and not exists (select 1
+                    from pg_proc p, unnest(p.proargnames, p.proargmodes) as a(n, m)
+                   where p.oid = to_regprocedure('public.tv_board(text)') and a.m::text = 't'
+                     and a.n ~ '(^id$|_id$|label|name|phone|balance|member|user|profile|code|reason|actor|surprise)'),
+  'tv_board privacy: no output column named like an id, label, name, phone, balance, member, code or reason');
+
+-- one case = setup (as owner) + one read (as service_role or owner), rolled back at its end (H-4)
+create function pg_temp.tv05_case(p_setup text, p_sql text, p_as text default 'service_role') returns text
+language plpgsql as $$
+declare v text;
+begin
+  begin
+    perform set_config('role', 'none', true);
+    perform set_config('request.jwt.claims', '', true);
+    if p_setup is not null then
+      execute p_setup;
+    end if;
+    if p_as = 'service_role' then
+      perform pg_temp.as04('service_role');
+    end if;
+    v := pg_temp.q05(p_sql);
+    raise exception 'tv05 case rollback' using errcode = 'WP011';
+  exception
+    when sqlstate 'WP011' then null;
+    when others then v := 'setup failed: ' || sqlstate || ' ' || sqlerrm;
+  end;
+  perform set_config('role', 'none', true);
+  perform set_config('request.jwt.claims', '', true);
+  return v;
+end $$;
+
+-- owner: a visit of membership p_m ('XA@A') on day p_day with token p_tok, inserted in its final status; orders
+-- start as the insert trigger requires (tea queued, shake locked) and walk allowed edges to the shape. No debit
+-- (the case is rolled back before any deferred check).
+--   completed_served   : visit completed/served, tea completed, shake served   (consistent)
+--   cancelled_tea_served: visit cancelled/staff_cancelled, tea served, shake cancelled (consistent)
+--   completed_tea_queued: visit completed/served, tea queued, shake locked     (broken shape, bulk rows only)
+create function pg_temp.tv05_visit(p_m text, p_day date, p_tok int, p_shape text) returns void language plpgsql as $$
+declare
+  v_ctr text := split_part(p_m, '@', 2);
+  v_m uuid := pg_temp.fx('m:' || p_m);
+  v_u uuid := pg_temp.fx(split_part(p_m, '@', 1));
+  v_c uuid := pg_temp.fx(split_part(p_m, '@', 2));
+  v_v uuid := gen_random_uuid(); v_ot uuid := gen_random_uuid(); v_os uuid := gen_random_uuid();
+begin
+  insert into public.visits (id, membership_id, user_id, center_id, service_day, token_no, status, end_reason,
+                             ended_at, request_id)
+  values (v_v, v_m, v_u, v_c, p_day, p_tok,
+          case when p_shape = 'cancelled_tea_served' then 'cancelled' else 'completed' end::public.visit_status,
+          case when p_shape = 'cancelled_tea_served' then 'staff_cancelled' else 'served' end::public.visit_end_reason,
+          now(), gen_random_uuid());
+  insert into public.orders (id, visit_id, user_id, center_id, kind, state, item_id, item_code, item_label,
+                             temperature_id, temperature_code, temperature_label)
+  select v_ot, v_v, v_u, v_c, 'tea', 'queued', f.id, f.code, f.label, t.id, t.code, t.label
+    from public.menu_items f, public.menu_items t
+   where f.id = pg_temp.fx('mi4:' || v_ctr || ':tea') and t.id = pg_temp.fx('mi4:' || v_ctr || ':hot');
+  insert into public.orders (id, visit_id, user_id, center_id, kind, state, item_id, item_code, item_label)
+  select v_os, v_v, v_u, v_c, 'shake', 'locked', s.id, s.code, s.label
+    from public.menu_items s
+   where s.id = pg_temp.fx('mi4:' || v_ctr || ':shake');
+  if p_shape in ('completed_served', 'cancelled_tea_served') then
+    update public.orders set state = 'preparing' where id = v_ot;
+    update public.orders set state = 'served'    where id = v_ot;
+  end if;
+  if p_shape = 'completed_served' then
+    update public.orders set state = 'completed' where id = v_ot;
+    update public.orders set state = 'queued'    where id = v_os;
+    update public.orders set state = 'preparing' where id = v_os;
+    update public.orders set state = 'served'    where id = v_os;
+  elsif p_shape = 'cancelled_tea_served' then
+    update public.orders set state = 'cancelled' where id = v_os;
+  end if;
+end $$;
+
+-- the board of a slug as 'kind:token:state;…' in result order ('<empty>' for 0 rows)
+create function pg_temp.tv05_board_sql(p_slug text) returns text language sql immutable as $$
+  select format($q$ select coalesce(string_agg(t.kind::text || ':' || t.token_no::text || ':' || t.state::text, ';'
+                                               order by t.ordinality), '<empty>')
+                      from public.tv_board(%L::text) with ordinality as t $q$, p_slug)
+$$;
+create function pg_temp.tv05_count_sql(p_slug text) returns text language sql immutable as $$
+  select format($q$ select format('rows=%%s', count(*)) from public.tv_board(%L::text) $q$, p_slug)
+$$;
+
+-- A's extra shapes for today: v101 completed (shake served → on the board), v102 cancelled with its tea served (off)
+create temp table tv05_setup (k text primary key, sql text not null);
+insert into pg_temp.tv05_setup (k, sql) values
+  ('A', format($s$ select pg_temp.tv05_visit('XA@A', %L::date, 101, 'completed_served'),
+                          pg_temp.tv05_visit('XA@A', %L::date, 102, 'cancelled_tea_served') $s$,
+               pg_temp.d05('A'), pg_temp.d05('A')));
+
+-- (44) control (owner): A holds what the board lines rely on — today: XA2's tea preparing + shake locked, SM's tea
+-- completed + shake queued, the cancelled refunded visit, v101's served shake, v102's served tea on a cancelled
+-- visit; other days: yesterday's stale active visit with its tea queued, the 2026-12-01 seed04 visits with tea queued
+select is(
+  pg_temp.tv05_case((select sql from pg_temp.tv05_setup where k = 'A'),
+    format($q$ select format('today=%%s cancelled_visit_open=%%s other_day_open=%%s',
+                             string_agg(o.kind::text || ':' || v.token_no::text || ':' || o.state::text || ':' || v.status::text,
+                                        ',' order by o.kind, v.token_no) filter (where v.service_day = %L::date),
+                             count(*) filter (where v.service_day = %L::date and v.status = 'cancelled'
+                                                and o.state in ('queued', 'preparing', 'served')),
+                             count(*) filter (where v.service_day <> %L::date and v.status <> 'cancelled'
+                                                and o.state in ('queued', 'preparing', 'served')))
+                 from public.orders o join public.visits v on v.id = o.visit_id
+                where v.center_id = %L $q$,
+           pg_temp.d05('A'), pg_temp.d05('A'), pg_temp.d05('A'), pg_temp.fx('A')),
+    'owner'),
+  'today=tea:1:preparing:active,tea:2:completed:active,tea:3:cancelled:cancelled,tea:101:completed:completed,'
+  'tea:102:served:cancelled,shake:1:locked:active,shake:2:queued:active,shake:3:cancelled:cancelled,'
+  'shake:101:served:completed,shake:102:cancelled:cancelled cancelled_visit_open=1 other_day_open=5',
+  'tv_board control (owner): A''s orders today by kind/token/state/visit status; 1 open order on a cancelled visit; '
+  '5 open orders on other days (stale y + the 4 active seed04 visits of 2026-12-01)');
+
+-- (45)–(46) A's board
+select is(
+  pg_temp.tv05_case((select sql from pg_temp.tv05_setup where k = 'A'), pg_temp.tv05_board_sql('e2e-iso3-a')),
+  'tea:1:preparing;shake:2:queued;shake:101:served',
+  'tv_board(A): today''s queued/preparing/served orders of non-cancelled visits, ordered kind, queued_at, token '
+  '(locked, completed, cancelled orders, the cancelled visit''s served tea and other days out)');
+select is(
+  pg_temp.tv05_case((select sql from pg_temp.tv05_setup where k = 'A'),
+    $q$ select format('rows=%s times_now=%s', count(*),
+                      count(*) filter (where queued_at = now() and state_changed_at = now()))
+          from public.tv_board('e2e-iso3-a'::text) $q$),
+  'rows=3 times_now=3',
+  'tv_board(A): queued_at and state_changed_at are the orders'' own times (all written in this transaction)');
+
+-- (47) B's board: B's two active visits of today, no A row
+select is(
+  pg_temp.tv05_case(null, pg_temp.tv05_board_sql('e2e-iso3-b')),
+  'tea:1:queued;tea:2:queued',
+  'tv_board(B): B''s rows only (XB token 1, SM token 2); B''s completed 2026-12-01 visit out');
+
+-- (48)–(49) inactive C, which has an open order today
+select is(
+  (select format('active=%s today_open=%s', c.is_active::text,
+                 (select count(*) from public.orders o join public.visits v on v.id = o.visit_id
+                   where v.center_id = c.id and v.service_day = pg_temp.d05('C') and v.status <> 'cancelled'
+                     and o.state in ('queued', 'preparing', 'served')))
+     from public.centers c where c.id = pg_temp.fx('C')),
+  'active=false today_open=1',
+  'tv_board control (owner): C is inactive and has 1 open order today (MC''s tea queued)');
+select is(pg_temp.tv05_case(null, pg_temp.tv05_count_sql('e2e-iso3-c')), 'rows=0',
+  'tv_board(inactive C) → 0 rows');
+
+-- (50)–(53) unknown and malformed slugs → 0 rows, no error
+select is(pg_temp.tv05_case(null, pg_temp.tv05_count_sql('e2e-no-such-center')), 'rows=0',
+  'tv_board(unknown slug) → 0 rows');
+select is(pg_temp.tv05_case(null, pg_temp.tv05_count_sql('BAD_')), 'rows=0',
+  'tv_board(''BAD_'') → 0 rows');
+select is(pg_temp.tv05_case(null, pg_temp.tv05_count_sql(repeat('x', 10240))), 'rows=0',
+  'tv_board(10 KB string) → 0 rows');
+select is(pg_temp.tv05_case(null, pg_temp.tv05_count_sql('e2e-iso3-%')), 'rows=0',
+  'tv_board(''e2e-iso3-%'') → 0 rows (slug equality, not a pattern)');
+
+-- (54) at most 200 rows, kind before token: 201 extra tea orders at A (tokens 1001–1201, queued)
+select is(
+  pg_temp.tv05_case(
+    format($s$ select pg_temp.tv05_visit('XA@A', %L::date, t, 'completed_tea_queued') from generate_series(1001, 1201) as g(t) $s$,
+           pg_temp.d05('A')),
+    $q$ select format('rows=%s tea=%s first=%s second=%s last=%s',
+                      count(*), count(*) filter (where t.kind::text = 'tea'),
+                      max(t.kind::text || ':' || t.token_no::text) filter (where t.ordinality = 1),
+                      max(t.kind::text || ':' || t.token_no::text) filter (where t.ordinality = 2),
+                      max(t.kind::text || ':' || t.token_no::text) filter (where t.ordinality = 200))
+          from public.tv_board('e2e-iso3-a'::text) with ordinality as t $q$),
+  'rows=200 tea=200 first=tea:1 second=tea:1001 last=tea:1199',
+  'tv_board(A) with 203 qualifying orders → 200 rows: all tea first (the queued shake, token 2, is cut), then token');
+
+-- (55)–(56) timezone technique: B's current service day moves with centers.timezone
+create temp table tv05_tz (tz text not null, d date not null, d_old date not null);
+insert into pg_temp.tv05_tz (tz, d, d_old)
+select x.tz, private.service_day(x.tz, now()), pg_temp.d05('B')
+  from (select case when private.service_day('Pacific/Kiritimati', now()) <> pg_temp.d05('B')
+                    then 'Pacific/Kiritimati' else 'Pacific/Pago_Pago' end as tz) x;
+grant select on pg_temp.tv05_tz to public;
+create function pg_temp.tv05_tz_setup() returns void language plpgsql as $$
+declare v_tz text; v_d date;
+begin
+  select tz, d into v_tz, v_d from pg_temp.tv05_tz;
+  update public.centers set timezone = v_tz where id = pg_temp.fx('B');
+  perform pg_temp.tv05_visit('XB@B', v_d, 77, 'completed_served');
+end $$;
+insert into pg_temp.tv05_setup (k, sql) values
+  ('tz', $s$ select pg_temp.tv05_tz_setup() $s$);
+select is(
+  pg_temp.tv05_case((select sql from pg_temp.tv05_setup where k = 'tz'),
+    format($q$ select format('new_day_differs=%%s service_day_now=%%s old_day_active=%%s',
+                             ((select d from pg_temp.tv05_tz) <> (select d_old from pg_temp.tv05_tz))::text,
+                             (private.service_day(c.timezone, now()) = (select d from pg_temp.tv05_tz))::text,
+                             (select count(*) from public.visits v
+                               where v.center_id = c.id and v.status = 'active'
+                                 and v.service_day = (select d_old from pg_temp.tv05_tz)))
+                 from public.centers c where c.id = %L $q$, pg_temp.fx('B')),
+    'owner'),
+  'new_day_differs=true service_day_now=true old_day_active=2',
+  'tv_board control (owner): B''s timezone moved to a zone whose local date differs; B''s 2 visits of the old day stay active');
+select is(
+  pg_temp.tv05_case((select sql from pg_temp.tv05_setup where k = 'tz'), pg_temp.tv05_board_sql('e2e-iso3-b')),
+  'shake:77:served',
+  'tv_board(B) after the timezone change: the old day''s visits are off, the visit of the new local day is on');
 
 select * from finish();
 rollback;
