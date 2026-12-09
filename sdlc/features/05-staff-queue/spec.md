@@ -82,7 +82,7 @@ Milestones: **05-A** = migrations M1–M3, Edge Function `queue-action`, the dom
   - The 03 rules (membership lock, non-negative balance, voids) and the 04 debit rule still apply unchanged. 0017 l.162 and 0025 l.198/201 stay green, because those refunds are still refused with 22023.
 - **AC-13 State backstop [A] (intent metric 4).** As owner, raw UPDATEs:
   - Any order transition outside the edge table (M1) gets 23514 `orders: invalid transition`. That includes a same-state update, `served→preparing`, tea `queued→served` and shake `locked→preparing`.
-  - A visit status change other than `active→completed` or `active→cancelled` gets 23514 `visits: invalid status change`. A mismatched `end_reason` gets 23514 (check constraint).
+  - A visit status change other than `active→completed` or `active→cancelled` gets 23514 `visits: invalid status change`. A mismatched `end_reason` gets 23514 (check constraint), including a null `end_reason` on a completed or cancelled visit (A4 amendment).
   - At commit (deferred triggers), these fail with 23514 `visits: state mismatch`:
     - an `active` visit with a shake out of `locked` while its tea is not `completed`, or with any cancelled order;
     - a `completed` visit whose tea is not `completed` or whose shake is not `served`;
@@ -264,10 +264,10 @@ create type public.visit_end_reason as enum ('served', 'staff_cancelled', 'day_c
 grant usage on type public.visit_end_reason to authenticated, service_role;
 
 alter table public.visits add column end_reason public.visit_end_reason;
-alter table public.visits add constraint visits_end_reason check (case status
+alter table public.visits add constraint visits_end_reason check (coalesce(case status   -- A4 amendment: NULL fails
   when 'active' then end_reason is null
   when 'completed' then end_reason = 'served'
-  when 'cancelled' then end_reason in ('staff_cancelled', 'day_closed') end);
+  when 'cancelled' then end_reason in ('staff_cancelled', 'day_closed') end, false));
 create index visits_center_cancelled on public.visits (center_id, service_day desc) where status = 'cancelled';
 
 alter table public.orders add column preparing_at timestamptz, add column served_at timestamptz,
@@ -281,13 +281,13 @@ alter table public.orders drop constraint orders_queued_time,
   add constraint orders_cancelled_time check ((state = 'cancelled') = (cancelled_at is not null));
 
 create unique index credit_ledger_one_refund_per_visit on public.credit_ledger (visit_id) where entry_type = 'refund';
-alter table public.credit_ledger drop constraint credit_ledger_shape, add constraint credit_ledger_shape check (case entry_type
+alter table public.credit_ledger drop constraint credit_ledger_shape, add constraint credit_ledger_shape check (coalesce(case entry_type  -- A4 amendment: fail closed
   when 'grant' then quantity between 1 and 100 and subscription_id is not null and voids_entry_id is null and order_ref is not null and visit_id is null
   when 'grant_void' then quantity between -100 and -1 and subscription_id is not null and voids_entry_id is not null and order_ref is null and visit_id is null
   when 'opening_balance' then quantity between 1 and 200 and subscription_id is null and voids_entry_id is null and order_ref is null and visit_id is null
   when 'opening_balance_void' then quantity between -200 and -1 and subscription_id is null and voids_entry_id is not null and order_ref is null and visit_id is null
   when 'debit' then quantity < 0
-  when 'refund' then quantity = 1 and visit_id is not null and subscription_id is null and voids_entry_id is null and order_ref is null end);
+  when 'refund' then quantity = 1 and visit_id is not null and subscription_id is null and voids_entry_id is null and order_ref is null end, false));
 
 alter table public.audit_events drop constraint audit_reason_required, add constraint audit_reason_required check (
   action not in ('center.deactivated','center.reactivated','role.removed','account.pin_reset',
@@ -295,6 +295,23 @@ alter table public.audit_events drop constraint audit_reason_required, add const
                  'visit.cancelled','credit.refunded') or reason is not null);
 ```
 Existing rows satisfy every new constraint [Certain]: 04 writes only active visits, tea `queued` with `queued_at`, and shake `locked` with null `queued_at`; no refund row exists (the trigger refused them); no `visit.cancelled` or `credit.refunded` audit row exists.
+
+**NULL-safe CHECKs (A4 amendment, 9 Dec, architect; builder A4 blocker 3).** A CHECK passes when its expression is NULL. The first text of `visits_end_reason` gave NULL for a `completed` or `cancelled` visit with `end_reason` null (`null = 'served'`, `null in (…)`), so such a visit was accepted; AC-13 and 0033 (the "… without end_reason → 23514" cases) require 23514. Ruling: option (a), `check (coalesce(case … end, false))`, as in the block above; the constraint name and SQLSTATE stay, so the tests are unchanged. Option (b) (null-safe branches) works too but must be repeated in every branch; option (c) (change the tests) would weaken AC-13 and is rejected. Scan of every other CHECK and trigger condition in M1–M3:
+
+| Object | NULL can make it pass? | Action |
+|---|---|---|
+| `visits_end_reason` | **yes** (completed/cancelled with null `end_reason`) | `coalesce(…, false)` (above) |
+| `credit_ledger_shape` (A5 part) | not today (`entry_type`, `quantity` NOT NULL; all six enum values have a branch; every other term is `is [not] null` or on a NOT NULL column), but a CASE without ELSE passes any **future** `ledger_entry_type` value | `coalesce(…, false)` (above), so a type added later (e.g. 07) is refused until it gets its own branch. No outcome changes today: 0017 l.212 and the 0034 shape cases stay 23514 |
+| `orders_queued_time`, `orders_locked_unqueued`, `orders_preparing_time`, `orders_served_time`, `orders_completed_time`, `orders_cancelled_time` | no: `state` is NOT NULL and the other terms are `is [not] null` | none |
+| `audit_reason_required` | no: `action` is NOT NULL, `reason is not null` is never NULL | none |
+| `platform_settings` checks (`id`, three bounds) | no: all NOT NULL (`id` is the PK) | none |
+| `orders_before_update` edge test (trigger) | an `IF NOT (x IN (…))` with a NULL `x` skips the raise | written null-safe: `if not coalesce((old.kind::text, old.state::text, new.state::text) in (…11 edges…), false) then raise …` (builder text, accepted) |
+| `visit_state_check` shape test (trigger) | a missing visit or order row reads NULL and would skip the raise | `if not coalesce(case v_status when 'active' then … when 'completed' then … when 'cancelled' then … end, false) then raise …`: a missing row is a mismatch (builder text, accepted) |
+| `visits_before_update`, refund branch of `credit_ledger_reserved_types`, `credit_ledger_refund_complete` | no: `is distinct from`, `status` NOT NULL, `exists (…)` | none |
+
+**Step placement of `audit_reason_required` (A4 amendment, 9 Dec, architect).** It ships in **A5** (with the refund rules), not A4: no A4 test asserts it, and no planned test refuses a reasonless `visit.cancelled`/`credit.refunded` row (the M2 writers always pass a reason), so in A4 it would land without ever going red. A5's `0034` gains two cases first (owner insert of a `visit.cancelled` and of a `credit.refunded` audit row with `reason` null → 23514 `audit_reason_required`; red before A5 because the 03 form accepts them). The SQL text is unchanged; the `…01.down` restore of the 03 form moves with it. Planner updates the plan Migrations table and A5.
+
+Not changed by 05 and recorded only: the 04 CHECK `orders_shape` (`case kind … end`, no ELSE) is safe while `order_kind` has its two values; whoever adds an `order_kind` value must wrap it the same way.
 
 **Refund rule placement (decision).**
 - **Option A (chosen):** the refund shape goes in the CHECK (`quantity = 1`, `visit_id` not null) **and** the state rule goes in the trigger. Refund rows did not exist before, and no 03/04 test inserts a raw refund that must succeed: 0017 l.212 (−1 with the trigger disabled) is still 23514, and 0017 l.162 and 0025 l.198/201 are still 22023 from the trigger, which fires before the CHECK. So the stronger form costs no test edit.
@@ -304,9 +321,9 @@ Existing rows satisfy every new constraint [Certain]: 04 writes only active visi
 | Function | Trigger | Rule |
 |---|---|---|
 | `private.orders_before_insert()` (**create or replace**) | unchanged | 04 body verbatim + `new.preparing_at := null; new.served_at := null; new.completed_at := null; new.cancelled_at := null;` before `return new` |
-| `private.orders_before_update()` (**create or replace**) | unchanged | (1) 04 identity check verbatim, same message (state, `state_changed_at`, `queued_at` and the four new timestamps are the only free columns). (2) `(old.kind, old.state, new.state)` must be one of: tea `queued→preparing`, `preparing→served`, `served→completed`, `queued→cancelled`, `preparing→cancelled`; shake `locked→queued`, `queued→preparing`, `preparing→served`, `locked→cancelled`, `queued→cancelled`, `preparing→cancelled`. Anything else, including the same state, raises 23514 `'orders: invalid transition'`. (3) Server timestamps: `new.queued_at := old.queued_at; new.preparing_at := old.preparing_at; new.served_at := old.served_at; new.completed_at := old.completed_at; new.cancelled_at := old.cancelled_at;`, then set the column of `new.state` to `pg_catalog.now()` (`queued` → `queued_at`, only for the shake unlock; `preparing` → `preparing_at`; `served` → `served_at`; `completed` → `completed_at`; `cancelled` → `cancelled_at`), and `new.state_changed_at := pg_catalog.now()` |
+| `private.orders_before_update()` (**create or replace**) | unchanged | (1) 04 identity check verbatim, same message (state, `state_changed_at`, `queued_at` and the four new timestamps are the only free columns). (2) `(old.kind, old.state, new.state)` must be one of: tea `queued→preparing`, `preparing→served`, `served→completed`, `queued→cancelled`, `preparing→cancelled`; shake `locked→queued`, `queued→preparing`, `preparing→served`, `locked→cancelled`, `queued→cancelled`, `preparing→cancelled`. Anything else, including the same state, raises 23514 `'orders: invalid transition'`; the test is null-safe: `not coalesce((old.kind::text, old.state::text, new.state::text) in (…), false)` (A4 amendment). (3) Server timestamps: `new.queued_at := old.queued_at; new.preparing_at := old.preparing_at; new.served_at := old.served_at; new.completed_at := old.completed_at; new.cancelled_at := old.cancelled_at;`, then set the column of `new.state` to `pg_catalog.now()` (`queued` → `queued_at`, only for the shake unlock; `preparing` → `preparing_at`; `served` → `served_at`; `completed` → `completed_at`; `cancelled` → `cancelled_at`), and `new.state_changed_at := pg_catalog.now()` |
 | `private.visits_before_update()` (**create or replace**) | unchanged | (1) 04 identity check verbatim; the message becomes `'visits: only status, ended_at and end_reason may change'`. (2) If `new.status is distinct from old.status`: allowed only for `old.status = 'active'` and `new.status in ('completed','cancelled')`, else 23514 `'visits: invalid status change'`; then `new.ended_at := pg_catalog.now()`. If status is unchanged: `new.ended_at := old.ended_at`, and `new.end_reason is distinct from old.end_reason` raises 23514 `'visits: invalid status change'`. |
-| `private.visit_state_check()` **new** | **constraint triggers** `orders_state_consistent` AFTER UPDATE ON `orders` and `visits_state_consistent` AFTER UPDATE ON `visits`, both `deferrable initially deferred for each row` | `v_id := case tg_table_name when 'orders' then new.visit_id else new.id end`. Read the visit status and the tea and shake states. Raise 23514 `'visits: state mismatch'` unless one holds: **active**: tea ∈ {queued, preparing, served, completed}, and (tea = completed ⇒ shake ∈ {queued, preparing}), and (tea ≠ completed ⇒ shake = locked); **completed**: tea = completed and shake = served; **cancelled**: tea ∈ {served, completed, cancelled} and shake = cancelled. `return null`. |
+| `private.visit_state_check()` **new** | **constraint triggers** `orders_state_consistent` AFTER UPDATE ON `orders` and `visits_state_consistent` AFTER UPDATE ON `visits`, both `deferrable initially deferred for each row` | `v_id` from `if tg_table_name = 'orders' then v_id := new.visit_id; else v_id := new.id; end if;` (A4 amendment: not a CASE expression, because PL/pgSQL resolves `new.visit_id` inside a CASE even on a `visits` row and fails with "record new has no field visit_id"). Read the visit status and the tea and shake states. Raise 23514 `'visits: state mismatch'` unless one holds, tested as `not coalesce(case v_status … end, false)` so a missing visit or order row is a mismatch (A4 amendment): **active**: tea ∈ {queued, preparing, served, completed}, and (tea = completed ⇒ shake ∈ {queued, preparing}), and (tea ≠ completed ⇒ shake = locked); **completed**: tea = completed and shake = served; **cancelled**: tea ∈ {served, completed, cancelled} and shake = cancelled. `return null`. |
 | `private.credit_ledger_reserved_types()` (**create or replace**; trigger unchanged, still after `credit_ledger_before_insert` by name, N1) | unchanged | The debit branch is 04 verbatim. The refund branch replaces `raise` with: allowed only if `new.visit_id is not null and new.quantity = 1` and exists a visit `v` with `v.id = new.visit_id`, `v.membership_id = new.membership_id`, `v.status = 'cancelled'`, its shake order `state = 'cancelled'`, a ledger row `entry_type = 'debit' and quantity = -1 and visit_id = v.id and membership_id = new.membership_id`, and its center `is_active`. Otherwise 22023 `'credit_ledger: entry type reserved'`. The membership status is not checked (paused allowed, O-2). |
 | `private.credit_ledger_refund_complete()` **new** | **constraint trigger** `credit_ledger_refund_complete` AFTER INSERT ON `credit_ledger` `deferrable initially deferred for each row when (new.entry_type = 'refund')` | At commit, require a `credit_ledger_notes` row for `new.id` with `reason is not null` and `actor_role in ('staff','center_admin')`, **and** an `audit_events` row with (`action = 'credit.refunded' and object_id = new.id`) or (`action = 'visit.cancelled' and after->>'refund_entry_id' = new.id::text`). Else 23514 `'credit_ledger: refund needs a reason, an actor and an audit row'`. `return null`. |
 
