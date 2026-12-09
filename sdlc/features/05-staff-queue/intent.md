@@ -27,6 +27,8 @@ After 04 a member can check in and pay 1 credit, but nothing moves the order aft
 Counter staff and center admins (Android staff mode) · members (status screen) · center admins (console token column) · 06 tv-display (consumes the TV-safe read) · Supabase schema/RLS (order/visit transitions, refund enablement, visit end, staff read policies, TV read), new Edge Function(s) + SQL functions, `@wp/domain` (transition table, error codes, labels), mobile (staff queue, active center, member action), web console (token column), pgTAP/Deno/Playwright/Maestro, fixtures, architecture.md (05 holds the schema and architecture locks per PR #74).
 
 ## Success metrics
+_Amended at the spec gate (9 Dec): metric 3 — a loser asking for the state already reached gets success with no write; only a stale expected state gets `state_changed` (spec AC-5). Metric 6 relies on the scheduled close (R-1). Cancel + refund writes one audit row (R-6). Live updates: polling only, interval + 1 s (owner 08:33)._
+
 1. **Taps:** every state change takes ≤ 2 taps from the queue screen. This is counted per transition in a Maestro flow and once by stopwatch on staging on a real phone. Also reported: total staff taps per visit (expected 5: tea ×3, shake ×2) [Certain this is the honest number; see O-7].
 2. **Server-confirmed speed:** staff action HTTP p95 ≤ 1.5 s pinned to ap-south-1 and DB p95 ≤ 50 ms on the volume seed (D-43 pattern) [Likely; architect confirms a tighter counter target, e.g. median ≤ 700 ms].
 3. **No double-advance:** N concurrent actions on one order from two staff sessions (same and different keys) → exactly one transition, one audit row, and every loser gets `state_changed` (Deno + pgTAP, 0 violations). Member "Done with tea" racing staff completion → 1 write.
