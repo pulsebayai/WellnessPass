@@ -933,3 +933,11 @@ Pre-declared at the plan gate (the spec's "Existing code affected" omits these).
 - Deviations from plan: none.
 - Assumptions: [Likely] the gateway, not the function, adds `*` (function code sets only content-type; fn tests already document the local exception). [Certain] every other A15 assertion is green in 48319602415.
 - Next: tester fixes the smoke CORS assertion for the local stack (`test:` commit) → builder re-dispatches ci.yml for a full green run → verifier once.
+
+#### tester · step A15 fix · 2026-12-09
+- Read: builder A15 handoff (Blocked - needs tester), `apps/web/e2e/smoke.spec.ts`, the LOCAL rules in `apps/web/e2e/*.spec.ts` (WP_BASE_URL regex) and `supabase/tests/functions/*.test.ts` (SUPABASE_URL regex).
+- Produced: `75b47ae` `test: 05 A15 smoke CORS-header check on hosted only (local gateway adds *)`. In '@smoke POST queue-action without bearer → 401', the "no access-control-allow-origin" assertion now runs only when `SUPABASE_URL` is not the local stack (`/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/`, the regex the fn suites use). Status 401 and the `{ ok:false, code:'unauthorized' }` body stay unconditional. Nothing else changed.
+- CI: ci.yml dispatch run **48321320877** on 75b47ae, conclusion success: what changed ✓, lint ✓, typecheck ✓, unit ✓, build ✓, db (pgTAP) ✓, functions ✓, web e2e (Playwright) ✓, evidence summary ✓. No #76 re-run needed.
+- State: A15 is green on its last commit; ready for the verifier.
+- Assumptions: [Certain] the header is added by the gateway: the function's `json()` sets only content-type, and the fn suites already assert it only `if (!LOCAL)`. [Likely] keying on SUPABASE_URL (where the gateway sits) instead of WP_BASE_URL is the right reading of "the existing convention": both URLs are local on the ephemeral CI stack and hosted on the nightly/release/prod smoke. The service-key half of the fn LOCAL rule is left out because the smoke never holds a service key.
+- Next: verifier once for A15 (red run from tester A15 handoff, green 48321320877).
