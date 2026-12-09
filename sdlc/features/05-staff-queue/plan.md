@@ -1064,3 +1064,6 @@ Pre-declared at the plan gate (the spec's "Existing code affected" omits these).
   - Every breach = one gate in `RESULT: FAIL (<n> gate(s) breached)`; nothing printed holds a URL, password, PIN, key or token; still exactly 2 pin-login calls (T12/T14 reuse the probe admin token).
 - Assumptions: [Certain] red reasons above from job 148439814624; only the 8 new cases fail. [Certain] only one `wp-*` job exists (M3); spec §7 "both wp-* jobs" read as "every wp-* job active, wp-close-stale-visits present". [Likely] node 22 on the regression runner strips types, so `node -e` import of queue.ts works (no regression.yml change → no N-5 block). [Likely] unit job grows ~2–3 min once `--full` exists (each case runs the script 5–15 times). [Uncertain] hosted `cron.job` read as `postgres` through the pooler (A21(g) live run with owner OK). Not run against hosted dev.
 - Next: separate tester session (04 D-6) writes the `--full` 05 part of `volume-timing.test.sh` to the contract above; then verifier once (red 48342268922).
+
+#### owner · AC-5 wording · 2026-12-09 21:52 IST
+- Owner accepted the AC-5 stale-call wording in 4688a10 (stale = current state is neither `expectedState` nor its target, per AC-4; target already current → `noop:true`). No behaviour or test change.
