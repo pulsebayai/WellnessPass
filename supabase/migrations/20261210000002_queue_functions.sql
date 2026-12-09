@@ -2,7 +2,8 @@
 -- Grown in place across A7–A11 (plan Migrations table; architect N-6: never `db push`ed to a persistent DB before A21).
 -- Part 1 (step A7): public.admin_set_platform_settings (AC-19b, AC-21; D-59), called by console-admin action
 -- `platform.settings`.
--- Later parts (A8 queue_advance_order / member_complete_tea, A9 close_visit / queue_cancel_visit / queue_refund_visit,
+-- Part 2 (step A8): queue_advance_order, member_complete_tea (below).
+-- Later parts (A9 close_visit / queue_cancel_visit / queue_refund_visit,
 -- A10 day_close_visit / member_check_in lazy close, A11 tv_board) are added at their place in the spec order.
 -- Every function: plpgsql, SECURITY DEFINER (owner postgres), search_path '', qualified names. Public: EXECUTE
 -- revoked from public, anon, authenticated and granted to service_role only; private: no grant.
@@ -99,3 +100,232 @@ revoke execute on function public.admin_set_platform_settings(uuid, uuid, text, 
   from public, anon, authenticated;
 grant execute on function public.admin_set_platform_settings(uuid, uuid, text, integer, integer, integer)
   to service_role;
+
+-- Part 2 (step A8): public.queue_advance_order (staff edge) and public.member_complete_tea (member "Done with tea").
+-- Spec: M2 functions; AC-1–AC-4, AC-6–AC-8, AC-21. Lock order (NFR, architecture.md 05): idempotency key →
+-- membership FOR UPDATE → center FOR SHARE → visit FOR UPDATE → orders FOR UPDATE (tea, then shake). Timestamps
+-- (preparing_at, served_at, completed_at, shake queued_at, state_changed_at, visit ended_at) are set by the M1
+-- triggers only (D-58). Responses: ok / noop {ok, noop, orderId, kind, state, visitId, visitStatus, tokenNo, teaState,
+-- shakeState} (a noop carries the current values); state_changed {currentState, tokenNo, visitStatus};
+-- visit_not_active {visitStatus, endReason}. Not stored: invalid_request, pin_change_required, not_found, forbidden,
+-- invalid_transition. Stored after the claim: noop, state_changed, visit_not_active, center_inactive, ok.
+-- One order.advanced audit row per transition (none for noops and refusals); after carries ids, kind and the token
+-- only (no label, name or phone; D-23).
+
+-- order.advance (staff / center_admin of the order's center; STAFF_NEXT_STATE edges only).
+create function public.queue_advance_order(p_actor uuid, p_request_id uuid, p_request_hash text, p_order_id uuid,
+                                           p_expected_state public.order_state)
+returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_resp jsonb;
+  v_order public.orders%rowtype;
+  v_membership uuid;
+  v_to public.order_state;
+  v_active boolean;
+  v_visit public.visits%rowtype;
+  v_state public.order_state;
+  v_tea public.order_state;
+  v_shake public.order_state;
+  v_unlocked boolean := false;
+  v_completed boolean := false;
+  v_role text;
+begin
+  -- (0) request shape (not stored)
+  if p_actor is null or p_request_id is null or p_request_hash is null or p_request_hash !~ '^[0-9a-f]{64}$'
+     or p_order_id is null or p_expected_state is null then
+    return jsonb_build_object('ok', false, 'code', 'invalid_request');
+  end if;
+
+  -- (1) replay
+  v_resp := public.idempotent_response(p_actor, p_request_id, p_request_hash);
+  if v_resp is not null then
+    return v_resp;
+  end if;
+
+  -- (2) PIN change pending (not stored)
+  if private.user_pin_pending(p_actor) then
+    return jsonb_build_object('ok', false, 'code', 'pin_change_required');
+  end if;
+
+  -- (3) order (no lock), authZ, edge (not stored)
+  select * into v_order from public.orders o where o.id = p_order_id;
+  if not found then
+    return jsonb_build_object('ok', false, 'code', 'not_found');
+  end if;
+  if v_order.center_id not in (select private.user_center_ids(p_actor, '{staff,center_admin}')) then
+    return jsonb_build_object('ok', false, 'code', 'forbidden');
+  end if;
+  v_to := case
+            when v_order.kind = 'tea' and p_expected_state = 'queued' then 'preparing'
+            when v_order.kind = 'tea' and p_expected_state = 'preparing' then 'served'
+            when v_order.kind = 'tea' and p_expected_state = 'served' then 'completed'
+            when v_order.kind = 'shake' and p_expected_state = 'queued' then 'preparing'
+            when v_order.kind = 'shake' and p_expected_state = 'preparing' then 'served'
+          end::public.order_state;
+  if v_to is null then
+    return jsonb_build_object('ok', false, 'code', 'invalid_transition');
+  end if;
+
+  -- (4) claim
+  v_resp := private.idem_claim(p_actor, p_request_id, 'order.advance', p_request_hash);
+  if v_resp is not null then
+    return v_resp;
+  end if;
+
+  -- (5) locks (membership → center → visit → orders), state-dependent codes (stored), mutation
+  select v.membership_id into v_membership from public.visits v where v.id = v_order.visit_id;  -- immutable
+  perform 1 from public.center_memberships m where m.id = v_membership for update;
+  select c.is_active into v_active from public.centers c where c.id = v_order.center_id for share;
+  select * into v_visit from public.visits v where v.id = v_order.visit_id for update;
+  perform 1 from public.orders o where o.visit_id = v_order.visit_id order by o.kind for update;
+  select o.state into v_state from public.orders o where o.id = p_order_id;
+
+  if not coalesce(v_active, false) then
+    v_resp := jsonb_build_object('ok', false, 'code', 'center_inactive');
+  elsif v_visit.status <> 'active' then
+    v_resp := jsonb_build_object('ok', false, 'code', 'visit_not_active', 'visitStatus', v_visit.status,
+                                 'endReason', v_visit.end_reason);
+  elsif v_state <> v_to and v_state <> p_expected_state then
+    v_resp := jsonb_build_object('ok', false, 'code', 'state_changed', 'currentState', v_state,
+                                 'tokenNo', v_visit.token_no, 'visitStatus', v_visit.status);
+  end if;
+  if v_resp is not null then
+    perform private.idem_complete(p_actor, p_request_id, v_resp);
+    return v_resp;
+  end if;
+
+  if v_state <> v_to then
+    update public.orders set state = v_to where id = p_order_id;
+    if v_order.kind = 'tea' and v_to = 'completed' then
+      update public.orders set state = 'queued' where visit_id = v_order.visit_id and kind = 'shake' and state = 'locked';
+      v_unlocked := found;
+    elsif v_order.kind = 'shake' and v_to = 'served' then
+      update public.visits set status = 'completed', end_reason = 'served' where id = v_order.visit_id;
+      v_completed := true;
+    end if;
+
+    -- (6) audit: the actor's one active role at this center
+    select ra.role::text into v_role from public.role_assignments ra
+     where ra.user_id = p_actor and ra.center_id = v_order.center_id and ra.revoked_at is null
+       and ra.role in ('staff', 'center_admin');
+    insert into public.audit_events (actor_id, actor_role, action, object_type, object_id, center_id, reason,
+                                     before, after, request_id)
+    values (p_actor, v_role, 'order.advanced', 'order', p_order_id, v_order.center_id, null,
+            jsonb_build_object('state', v_state),
+            jsonb_build_object('state', v_to, 'kind', v_order.kind, 'visit_id', v_order.visit_id,
+                               'token_no', v_visit.token_no, 'shake_unlocked', v_unlocked,
+                               'visit_completed', v_completed),
+            p_request_id);
+  end if;
+
+  -- (7) complete (current values after the write; a noop reports them unchanged)
+  select o.state into v_tea from public.orders o where o.visit_id = v_order.visit_id and o.kind = 'tea';
+  select o.state into v_shake from public.orders o where o.visit_id = v_order.visit_id and o.kind = 'shake';
+  select v.status into v_visit.status from public.visits v where v.id = v_order.visit_id;
+  v_resp := jsonb_build_object('ok', true, 'noop', v_state = v_to, 'orderId', p_order_id, 'kind', v_order.kind,
+                               'state', v_to, 'visitId', v_order.visit_id, 'visitStatus', v_visit.status,
+                               'tokenNo', v_visit.token_no, 'teaState', v_tea, 'shakeState', v_shake);
+  perform private.idem_complete(p_actor, p_request_id, v_resp);
+  return v_resp;
+end;
+$$;
+revoke execute on function public.queue_advance_order(uuid, uuid, text, uuid, public.order_state)
+  from public, anon, authenticated;
+grant execute on function public.queue_advance_order(uuid, uuid, text, uuid, public.order_state)
+  to service_role;
+
+-- order.tea_done (the visit's own member; tea served → completed, shake unlocked; audit actor_role self).
+-- A paused membership is allowed (AC-8). Step (5) order as the spec text: visit_not_active, center_inactive, noop,
+-- state_changed.
+create function public.member_complete_tea(p_actor uuid, p_request_id uuid, p_request_hash text, p_visit_id uuid)
+returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_resp jsonb;
+  v_visit public.visits%rowtype;
+  v_active boolean;
+  v_tea_id uuid;
+  v_state public.order_state;
+  v_shake public.order_state;
+  v_unlocked boolean := false;
+  v_noop boolean;
+begin
+  -- (0) request shape (not stored)
+  if p_actor is null or p_request_id is null or p_request_hash is null or p_request_hash !~ '^[0-9a-f]{64}$'
+     or p_visit_id is null then
+    return jsonb_build_object('ok', false, 'code', 'invalid_request');
+  end if;
+
+  -- (1) replay
+  v_resp := public.idempotent_response(p_actor, p_request_id, p_request_hash);
+  if v_resp is not null then
+    return v_resp;
+  end if;
+
+  -- (2) PIN change pending (not stored)
+  if private.user_pin_pending(p_actor) then
+    return jsonb_build_object('ok', false, 'code', 'pin_change_required');
+  end if;
+
+  -- (3) own visit (no lock; not stored)
+  select * into v_visit from public.visits v where v.id = p_visit_id and v.user_id = p_actor;
+  if not found then
+    return jsonb_build_object('ok', false, 'code', 'not_found');
+  end if;
+
+  -- (4) claim
+  v_resp := private.idem_claim(p_actor, p_request_id, 'order.tea_done', p_request_hash);
+  if v_resp is not null then
+    return v_resp;
+  end if;
+
+  -- (5) locks (membership → center → visit → orders), state-dependent codes (stored), mutation
+  perform 1 from public.center_memberships m where m.id = v_visit.membership_id for update;
+  select c.is_active into v_active from public.centers c where c.id = v_visit.center_id for share;
+  select * into v_visit from public.visits v where v.id = p_visit_id for update;
+  perform 1 from public.orders o where o.visit_id = p_visit_id order by o.kind for update;
+  select o.id, o.state into v_tea_id, v_state from public.orders o where o.visit_id = p_visit_id and o.kind = 'tea';
+
+  if v_visit.status <> 'active' then
+    v_resp := jsonb_build_object('ok', false, 'code', 'visit_not_active', 'visitStatus', v_visit.status,
+                                 'endReason', v_visit.end_reason);
+  elsif not coalesce(v_active, false) then
+    v_resp := jsonb_build_object('ok', false, 'code', 'center_inactive');
+  elsif v_state not in ('completed', 'served') then
+    v_resp := jsonb_build_object('ok', false, 'code', 'state_changed', 'currentState', v_state,
+                                 'tokenNo', v_visit.token_no, 'visitStatus', v_visit.status);
+  end if;
+  if v_resp is not null then
+    perform private.idem_complete(p_actor, p_request_id, v_resp);
+    return v_resp;
+  end if;
+
+  v_noop := v_state = 'completed';
+  if not v_noop then
+    update public.orders set state = 'completed' where id = v_tea_id;
+    update public.orders set state = 'queued' where visit_id = p_visit_id and kind = 'shake' and state = 'locked';
+    v_unlocked := found;
+
+    -- (6) audit
+    insert into public.audit_events (actor_id, actor_role, action, object_type, object_id, center_id, reason,
+                                     before, after, request_id)
+    values (p_actor, 'self', 'order.advanced', 'order', v_tea_id, v_visit.center_id, null,
+            jsonb_build_object('state', v_state),
+            jsonb_build_object('state', 'completed', 'kind', 'tea', 'visit_id', p_visit_id,
+                               'token_no', v_visit.token_no, 'shake_unlocked', v_unlocked,
+                               'visit_completed', false),
+            p_request_id);
+  end if;
+
+  -- (7) complete (the advance shape, for the tea order)
+  select o.state into v_shake from public.orders o where o.visit_id = p_visit_id and o.kind = 'shake';
+  v_resp := jsonb_build_object('ok', true, 'noop', v_noop, 'orderId', v_tea_id, 'kind', 'tea',
+                               'state', 'completed', 'visitId', p_visit_id, 'visitStatus', v_visit.status,
+                               'tokenNo', v_visit.token_no, 'teaState', 'completed', 'shakeState', v_shake);
+  perform private.idem_complete(p_actor, p_request_id, v_resp);
+  return v_resp;
+end;
+$$;
+revoke execute on function public.member_complete_tea(uuid, uuid, text, uuid) from public, anon, authenticated;
+grant execute on function public.member_complete_tea(uuid, uuid, text, uuid) to service_role;
