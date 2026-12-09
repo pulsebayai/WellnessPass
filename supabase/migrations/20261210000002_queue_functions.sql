@@ -5,10 +5,10 @@
 -- Part 2 (step A8): queue_advance_order, member_complete_tea (below).
 -- Part 3 (step A9): close_visit, queue_cancel_visit, queue_refund_visit; credit_ledger_refund_complete replaced
 -- (plan Deviation D-11).
--- Later parts (A10 day_close_visit / member_check_in lazy close, A11 tv_board) are added at their place in the spec
--- order.
--- Every function: plpgsql, SECURITY DEFINER (owner postgres), search_path '', qualified names. Public: EXECUTE
--- revoked from public, anon, authenticated and granted to service_role only; private: no grant.
+-- Part 4 (step A10): day_close_visit, member_check_in lazy close. Part 5 (step A11): tv_board (spec order: after
+-- queue_refund_visit, before member_check_in).
+-- Every function: plpgsql (tv_board: sql), SECURITY DEFINER (owner postgres), search_path '', qualified names.
+-- Public: EXECUTE revoked from public, anon, authenticated and granted to service_role only; private: no grant.
 -- The actor is always p_actor, never auth.uid(). Business errors RETURN {"ok":false,"code":…}; unexpected errors
 -- raise (rollback, Edge Function 500). Step order (A-11, 02 pattern): (0) invalid_request (not stored) → (1) replay →
 -- (2) actor_gate → (3) authZ + input validation (not stored) → (4) idem_claim → (5) lock, state-dependent codes
@@ -649,6 +649,30 @@ begin
 end;
 $$;
 revoke execute on function private.credit_ledger_refund_complete() from public, anon, authenticated, service_role;
+
+-- ===== A11 part: public.tv_board, the TV-safe read and 06's poll source (spec AC-19, AC-19a; D-57). Orders of the
+-- current center-local service day in queued/preparing/served on visits that are not cancelled, at an active center;
+-- token, counter (order kind), state and times only: no id, label, name, phone or balance. An unknown, malformed or
+-- inactive slug gives 0 rows (slug equality, no oracle). At most 200 rows. EXECUTE service_role only in 05; 06 picks
+-- its access path.
+create function public.tv_board(p_center_slug text)
+returns table (token_no integer, kind public.order_kind, state public.order_state, queued_at timestamptz,
+               state_changed_at timestamptz)
+language sql stable security definer set search_path = '' as $$
+  select v.token_no, o.kind, o.state, o.queued_at, o.state_changed_at
+    from public.centers c
+    join public.visits v on v.center_id = c.id
+    join public.orders o on o.visit_id = v.id
+   where c.slug = p_center_slug
+     and c.is_active
+     and v.service_day = private.service_day(c.timezone, pg_catalog.now())
+     and v.status <> 'cancelled'
+     and o.state in ('queued', 'preparing', 'served')
+   order by o.kind, o.queued_at, v.token_no
+   limit 200
+$$;
+revoke execute on function public.tv_board(text) from public, anon, authenticated;
+grant execute on function public.tv_board(text) to service_role;
 
 -- ===== A10 part: private.day_close_visit + the lazy close in public.member_check_in (spec AC-14, AC-16, AC-21;
 -- D-54, O-1 (c), R-8; I-6). member_check_in is the only debit writer (D-45): its body below is the 04 body

@@ -4,6 +4,8 @@
 -- for objects that do not exist yet removed.
 -- A7 part: admin_set_platform_settings dropped. platform.settings_changed audit rows stay (append-only).
 drop function public.admin_set_platform_settings(uuid, uuid, text, integer, integer, integer);
+-- A11 part: tv_board dropped (read only; no data).
+drop function public.tv_board(text);
 -- A8 part: the two order actions dropped. order.advanced audit rows and moved order/visit states stay (append-only).
 drop function public.member_complete_tea(uuid, uuid, text, uuid);
 drop function public.queue_advance_order(uuid, uuid, text, uuid, public.order_state);
