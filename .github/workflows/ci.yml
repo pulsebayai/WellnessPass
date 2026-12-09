@@ -65,10 +65,30 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: pnpm }
       - run: pnpm install --frozen-lockfile
-      - run: mkdir -p test-results && pnpm test
+      - run: mkdir -p test-results && pnpm test:unit
       - if: always()
         uses: actions/upload-artifact@v4
         with: { name: results-unit, path: test-results/, retention-days: '${{ env.RETENTION_DAYS }}' }
+
+  scripts-volume:
+    name: scripts volume (${{ matrix.shard }}/2)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: mkdir -p test-results && bash scripts/tests/run.sh volume ${{ matrix.shard }}
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: 'results-scripts-volume-${{ matrix.shard }}', path: test-results/, retention-days: '${{ env.RETENTION_DAYS }}' }
 
   build:
     needs: changes
@@ -219,7 +239,7 @@ jobs:
 
   summary:
     name: evidence summary
-    needs: [changes, lint, typecheck, unit, build, db, functions, web-e2e]
+    needs: [changes, lint, typecheck, unit, scripts-volume, build, db, functions, web-e2e]
     if: always() && needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
