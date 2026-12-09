@@ -327,8 +327,8 @@ run_visit "visit C: check-in, advanced to served (one transaction)" "
 pass "visit C: check-in, advanced to served (one transaction)"
 
 got="$(q "select (select string_agg(v.status || '/' || v.end_reason || '/' || (v.ended_at is not null)::text
-                                    || '/' || (v.service_day = current_date)::text, ',' order by v.token_no)
-                    from public.visits v where v.center_id = '$CEN')
+                                    || '/' || (v.service_day = private.service_day(c.timezone, now()))::text, ',' order by v.token_no)
+                    from public.visits v join public.centers c on c.id = v.center_id where v.center_id = '$CEN')
               || ' ' || (select count(*) from public.credit_ledger where center_id = '$CEN' and entry_type = 'refund')
               || ' ' || (select count(*) from public.credit_ledger where center_id = '$CEN' and entry_type = 'debit')
               || ' ' || (select sum(quantity) from public.credit_ledger where membership_id = '$MSHIP')
