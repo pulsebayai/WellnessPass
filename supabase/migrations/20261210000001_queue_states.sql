@@ -1,0 +1,184 @@
+-- M1 queue states (feature 05-staff-queue, schema lock held by 05). Spec: Data model → M1.
+-- Grown in place across A4–A7 (plan Migrations table; architect N-6: never `db push`ed to a persistent DB before A21).
+-- Part 1 (step A4): enum visit_end_reason + USAGE; visits.end_reason + visits_end_reason + visits_center_cancelled;
+-- order timestamps preparing_at/served_at/completed_at/cancelled_at + the six order constraints (D-58);
+-- the order/visit state machine: orders_before_insert,
+-- orders_before_update, visits_before_update create-or-replaced, new private.visit_state_check behind the deferred
+-- constraint triggers orders_state_consistent / visits_state_consistent (AC-13, AC-2 backstop).
+-- Later parts (A5 refund ledger rules + audit_reason_required (plan D-9), A6 policies/helpers/views, A7 platform_settings) are added at their place in
+-- the spec order.
+-- No data is rewritten: 04 wrote only active visits, tea queued with queued_at and shake locked with null queued_at,
+-- so every existing row satisfies the new constraints.
+-- No sequences (A-37: nothing to revoke).
+
+create type public.visit_end_reason as enum ('served', 'staff_cancelled', 'day_closed');
+grant usage on type public.visit_end_reason to authenticated, service_role;
+
+alter table public.visits add column end_reason public.visit_end_reason;
+alter table public.visits add constraint visits_end_reason check (coalesce(case status   -- A4 amendment: NULL fails
+  when 'active' then end_reason is null
+  when 'completed' then end_reason = 'served'
+  when 'cancelled' then end_reason in ('staff_cancelled', 'day_closed') end, false));
+create index visits_center_cancelled on public.visits (center_id, service_day desc) where status = 'cancelled';
+
+alter table public.orders add column preparing_at timestamptz, add column served_at timestamptz,
+  add column completed_at timestamptz, add column cancelled_at timestamptz;
+alter table public.orders drop constraint orders_queued_time,
+  add constraint orders_queued_time check (state in ('locked', 'cancelled') or queued_at is not null),
+  add constraint orders_locked_unqueued check (state <> 'locked' or queued_at is null),
+  add constraint orders_preparing_time check (state not in ('preparing', 'served', 'completed') or preparing_at is not null),
+  add constraint orders_served_time check (state not in ('served', 'completed') or served_at is not null),
+  add constraint orders_completed_time check ((state = 'completed') = (completed_at is not null)),
+  add constraint orders_cancelled_time check ((state = 'cancelled') = (cancelled_at is not null));
+
+-- Trigger functions (spec M1 trigger functions): plpgsql, security invoker, empty search_path. EXECUTE revoked from
+-- public, anon, authenticated and service_role (architect I-6: definer callers and triggers run as owner).
+-- create or replace keeps the triggers (unchanged) and the ACL; the revokes are restated.
+
+-- 04 body verbatim + the four 05 timestamps nulled (D-58: set by the update trigger only).
+create or replace function private.orders_before_insert() returns trigger
+language plpgsql security invoker set search_path = '' as $$
+declare
+  v_item_kind public.menu_item_kind;
+  v_temp_kind public.menu_item_kind;
+begin
+  select mi.kind into v_item_kind from public.menu_items mi where mi.id = new.item_id and mi.center_id = new.center_id;
+  if new.temperature_id is not null then
+    select mi.kind into v_temp_kind from public.menu_items mi
+     where mi.id = new.temperature_id and mi.center_id = new.center_id;
+  end if;
+  if (new.kind = 'tea' and (v_item_kind is distinct from 'tea_flavor'
+                            or (new.temperature_id is not null and v_temp_kind is distinct from 'tea_temperature')))
+     or (new.kind = 'shake' and v_item_kind is distinct from 'shake') then
+    raise exception 'orders: item kind' using errcode = '23514';
+  end if;
+  if (new.kind = 'tea' and new.state <> 'queued') or (new.kind = 'shake' and new.state <> 'locked') then
+    raise exception 'orders: initial state' using errcode = '23514';
+  end if;
+  new.created_at := pg_catalog.now();
+  new.state_changed_at := pg_catalog.now();
+  if new.kind = 'tea' then
+    new.queued_at := pg_catalog.now();
+  else
+    new.queued_at := null;
+  end if;
+  new.preparing_at := null;
+  new.served_at := null;
+  new.completed_at := null;
+  new.cancelled_at := null;
+  return new;
+end;
+$$;
+revoke execute on function private.orders_before_insert() from public, anon, authenticated, service_role;
+
+-- (1) 04 identity check verbatim (state, state_changed_at, queued_at and the four timestamps are the free columns);
+-- (2) the edge table (AC-13), anything else incl. the same state → 23514; (3) server timestamps: every stored
+-- timestamp is kept, the column of the new state is set to now() (queued only for the shake unlock).
+create or replace function private.orders_before_update() returns trigger
+language plpgsql security invoker set search_path = '' as $$
+begin
+  if (new.id, new.visit_id, new.user_id, new.center_id, new.kind, new.item_id, new.item_code, new.item_label,
+      new.temperature_id, new.temperature_code, new.temperature_label, new.surprise, new.created_at)
+     is distinct from
+     (old.id, old.visit_id, old.user_id, old.center_id, old.kind, old.item_id, old.item_code, old.item_label,
+      old.temperature_id, old.temperature_code, old.temperature_label, old.surprise, old.created_at) then
+    raise exception 'orders: only state, state_changed_at and queued_at may change' using errcode = '42501';
+  end if;
+  if not coalesce((old.kind::text, old.state::text, new.state::text) in (
+       ('tea', 'queued', 'preparing'), ('tea', 'preparing', 'served'), ('tea', 'served', 'completed'),
+       ('tea', 'queued', 'cancelled'), ('tea', 'preparing', 'cancelled'),
+       ('shake', 'locked', 'queued'), ('shake', 'queued', 'preparing'), ('shake', 'preparing', 'served'),
+       ('shake', 'locked', 'cancelled'), ('shake', 'queued', 'cancelled'), ('shake', 'preparing', 'cancelled')),
+     false) then
+    raise exception 'orders: invalid transition' using errcode = '23514';
+  end if;
+  new.queued_at := old.queued_at;
+  new.preparing_at := old.preparing_at;
+  new.served_at := old.served_at;
+  new.completed_at := old.completed_at;
+  new.cancelled_at := old.cancelled_at;
+  case new.state
+    when 'queued' then new.queued_at := pg_catalog.now();
+    when 'preparing' then new.preparing_at := pg_catalog.now();
+    when 'served' then new.served_at := pg_catalog.now();
+    when 'completed' then new.completed_at := pg_catalog.now();
+    when 'cancelled' then new.cancelled_at := pg_catalog.now();
+    else null;
+  end case;
+  new.state_changed_at := pg_catalog.now();
+  return new;
+end;
+$$;
+revoke execute on function private.orders_before_update() from public, anon, authenticated, service_role;
+
+-- (1) 04 identity check verbatim, 05 message; (2) status only active → completed | cancelled, ended_at = now();
+-- status unchanged → ended_at kept and end_reason must not change. The end_reason value is checked by the
+-- visits_end_reason CHECK (after this trigger).
+create or replace function private.visits_before_update() returns trigger
+language plpgsql security invoker set search_path = '' as $$
+begin
+  if (new.id, new.membership_id, new.user_id, new.center_id, new.service_day, new.token_no, new.accepted_at,
+      new.scan_to_submit_ms, new.request_id)
+     is distinct from
+     (old.id, old.membership_id, old.user_id, old.center_id, old.service_day, old.token_no, old.accepted_at,
+      old.scan_to_submit_ms, old.request_id) then
+    raise exception 'visits: only status, ended_at and end_reason may change' using errcode = '42501';
+  end if;
+  if new.status is distinct from old.status then
+    if not (old.status = 'active' and new.status in ('completed', 'cancelled')) then
+      raise exception 'visits: invalid status change' using errcode = '23514';
+    end if;
+    new.ended_at := pg_catalog.now();
+  else
+    new.ended_at := old.ended_at;
+    if new.end_reason is distinct from old.end_reason then
+      raise exception 'visits: invalid status change' using errcode = '23514';
+    end if;
+  end if;
+  return new;
+end;
+$$;
+revoke execute on function private.visits_before_update() from public, anon, authenticated, service_role;
+
+-- AC-13 / AC-2 backstop, checked at commit for every updated order or visit: the visit status and its tea and shake
+-- states must form one of the consistent shapes (active: tea open or completed, shake locked until the tea is
+-- completed and then queued/preparing; completed: tea completed, shake served; cancelled: tea served/completed/
+-- cancelled, shake cancelled). A missing order fails the check (no state = no shape).
+create function private.visit_state_check() returns trigger
+language plpgsql security invoker set search_path = '' as $$
+declare
+  v_id uuid;
+  v_status public.visit_status;
+  v_tea public.order_state;
+  v_shake public.order_state;
+begin
+  -- spec: v_id := case tg_table_name when 'orders' then new.visit_id else new.id end (as IF: a CASE expression
+  -- would resolve new.visit_id on a visits row too)
+  if tg_table_name = 'orders' then
+    v_id := new.visit_id;
+  else
+    v_id := new.id;
+  end if;
+  select v.status into v_status from public.visits v where v.id = v_id;
+  select o.state into v_tea from public.orders o where o.visit_id = v_id and o.kind = 'tea';
+  select o.state into v_shake from public.orders o where o.visit_id = v_id and o.kind = 'shake';
+  if not coalesce(case v_status
+       when 'active' then v_tea in ('queued', 'preparing', 'served', 'completed')
+                          and (v_tea <> 'completed' or v_shake in ('queued', 'preparing'))
+                          and (v_tea = 'completed' or v_shake = 'locked')
+       when 'completed' then v_tea = 'completed' and v_shake = 'served'
+       when 'cancelled' then v_tea in ('served', 'completed', 'cancelled') and v_shake = 'cancelled'
+     end, false) then
+    raise exception 'visits: state mismatch' using errcode = '23514';
+  end if;
+  return null;
+end;
+$$;
+revoke execute on function private.visit_state_check() from public, anon, authenticated, service_role;
+
+create constraint trigger orders_state_consistent after update on public.orders
+  deferrable initially deferred
+  for each row execute function private.visit_state_check();
+create constraint trigger visits_state_consistent after update on public.visits
+  deferrable initially deferred
+  for each row execute function private.visit_state_check();
