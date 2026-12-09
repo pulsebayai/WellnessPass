@@ -999,3 +999,26 @@ Pre-declared at the plan gate (the spec's "Existing code affected" omits these).
 - Doc fix (orchestrator): "after Type" → "after Entry" in spec l.880 and plan l.65/l.115.
 - State: PASS → A18 ticked (orchestrator).
 - Next: A16 verifier when the tester finishes; tester — A19 (nightly T10/T11/T12/T14 + reconciliation).
+
+#### tester · step A16 · 2026-12-09
+- Read: CLAUDE.md, architecture.md, plan A16 + Owner decision 4, spec §3/AC-5/AC-6/AC-11/AC-14/AC-15/AC-19b, M2/M3 SQL, `admin-sql-concurrency.test.ts` (A10 cases), test-utils `queue.ts`/`checkin.ts`/`personas.ts`.
+- Produced: `supabase/tests/functions/admin-sql-concurrency.test.ts` append only (existing 02/03/04 cases incl. #76 D1/D5 untouched): 18 A16 cases + end case. Own Personas run, own poller and connections (A10's end case closes A10's); every staff/CA/extra PA and member is a pool user (D-38); stale visits by the §8 timezone trick, with one `close_stale_visits()` flush before each stale setup so counts are exact; `platform_settings` restored to 2000/2000/60 in finally. Commits 70fa891, 372ef89, f9b4c22 (`test:`).
+- Owner conditions: forced16 asserts the waiter (matched by its own statement text) in T1's `pg_blocking_pids` before T1 commits and counts it; SKIP LOCKED proof = `close_stale_visits()` on a second session with `lock_timeout 3s`, its pid sampled in `pg_blocking_pids` until it returns, T1 never seen; exact outcome sets + row deltas (audit by action, refunds, notes, visits, idempotency rows) per iteration; `reconcile05` (spec NFR (1)–(4)) after every iteration and over all A16 centers at the end; forced 5 per way, sampled 20 per AC-5/AC-11 bullet. Counts are emitted as `t.step` names (junit drops console.log; orchestrator note) and asserted by `report16`.
+- Green on arrival (no red push, Owner decision 4): CI ci.yml **48333848355** (head 3bf7993, contains f9b4c22), all jobs success; `functions` job 148410034972: 333 tests, 0 failures. Iteration counts / waiter evidence (from the job log step names):
+  - AC-5 same edge: sampled 20 + forced 5; waiter 5/5; 1 transition + 1 noop every iteration.
+  - AC-5 stale vs current (i) strictly stale: sampled 20; B state_changed always (served 6, completed 14). (ii) spec §3 example: sampled 20; B noop 8 (ran first: target reached, AC-4), state_changed 12.
+  - AC-5 consecutive edges: sampled 20 (both ok 14, B-first 6) + forced 5+5; waiter 10/10.
+  - AC-6 same key ×5: sampled 20, identical bodies 20/20.
+  - AC-5 tea_done ∥ staff: sampled 20 (member wrote 15, staff 5) + forced 5+5; waiter 10/10; shake queued_at = tea completed_at.
+  - AC-5 advance ∥ cancel: sampled 20 (tea edge 10, shake edge 10; all advance-first) + forced 5+5 (both ways); waiter 10/10.
+  - AC-11 refund same key ×5: sampled 20. Different keys/actors (4 calls): sampled 20, one refund each. cancel(refund) ∥ refund: sampled 20 (not_refundable 11, already_refunded 9) + forced 5+5; waiter 10/10.
+  - Two staff cancel: sampled 20.
+  - advance ∥ deactivate: forced 5 (a: uncommitted deactivation) + 5 (b: A8 verifier, deactivation commits while advance holds the claim); waiter 10/10; stored center_inactive, 0 writes. cancel ∥ deactivate: same, 10/10. refund ∥ deactivate: forced 10 (waiter 10/10, 0 refund rows) + sampled 20 (ok 15, center_inactive at step 5: 5).
+  - Lazy close ∥ staff cancel: forced 5+5; waiter 10/10.
+  - close_stale_visits ∥ staff action: forced 5+5; waiter 5/5 (reverse), SKIP LOCKED never in pg_blocking_pids 5/5. close_stale_visits ∥ lazy close: forced 5+5; waiter 5/5, SKIP LOCKED 5/5; exactly 1 day_closed row each.
+  - Two PAs platform.settings: sampled 20 (different values 10, identical 10); audit rows = non-noop calls, each before = the row it locked; defaults restored.
+  - Lock order (advance, tea_done, cancel, refund, check-in ∥ admin_set_center_active): sampled 20, 0 RPC errors (no 40P01).
+- Harness fixes during the step (my own test code, no product bug found): 48326769234 failed only on A16 stale-vs-current comparing jsonb bodies as JSON text (key order) → canonical(); 48329636331 failed only on that case's iteration counter (two sub-cases under one key: 40 vs 20) → split per sub-case. Neither touched an existing test.
+- #76 (A10 D1/D5): passed in all three runs (48326769234, 48329636331, 48333848355); no re-run needed.
+- Assumptions: [Certain] spec §3 row "stale vs current" example (current preparing, B sends queued) gives B `noop` when B runs first (AC-4: target reached), not `state_changed`; the case asserts that outcome set for the example and adds a strictly stale variant (current served, B sends queued) that is `state_changed` in every order — matches AC-5's wording; architect may want to correct the §3 example text. [Likely] sampled advance ∥ cancel never produced "cancel first" in this run (both orders proved by the forced runs). [Certain] typed locally with signature-only stubs for jsr imports (jsr.io unreachable), deleted straight after.
+- Next: verifier — A16 once (green-on-arrival; read the `A16 iterations:` step names in functions job 148410034972 of run 48333848355).
