@@ -203,7 +203,7 @@ Level = suite · where (PR = CI ephemeral; N = hosted-dev too; L = ephemeral onl
 | AC-13 state backstop | pg · PR | `0033_queue_states` | A4 | |
 | AC-14 lazy end | pg · PR; fn · L | `0036` part 1; `queue-action.test.ts` (timezone trick), `admin-sql-concurrency.test.ts` | A10, A15, A16 | |
 | AC-15 scheduled end | pg · PR; fn · L; sh · N dev | `0036` part 2, `0031` part 2; `admin-sql-concurrency.test.ts` (SKIP LOCKED); `volume-timing.test.sh` catalog (if A1 is red: "removed by architect ruling <date>", I-2) | A13, A16, A19 → A21(g) | |
-| AC-16 04 unchanged | all · PR | 0023–0029 (only #4–#7, #11, #13, #18), `0032`, `member-checkin.test.ts`, 04 races; `0036` catalog | A2, A4, A10, A21(b) | |
+| AC-16 04 unchanged | all · PR | 0023–0029 (only #4–#7, #11, #13, #18, #19), `0032`, `member-checkin.test.ts`, 04 races; `0036` catalog | A2, A4, A10, A21(b) | |
 | AC-17 staff reads | pg · PR | `0038`, `0030` part 1 | A6 | |
 | AC-18 member reads | pg · PR | `0038`, `0030` part 1, `0029` (#5) | A6, A9 | |
 | AC-19 TV-safe read | pg · PR | `0038` (tv_board), `0037`, `0030` | A11 | |
@@ -224,7 +224,7 @@ Level = suite · where (PR = CI ephemeral; N = hosted-dev too; L = ephemeral onl
 | AC-32 member status + Done with tea | jx · PR; mo · L | `visits.test.ts` (#10), `VisitStatusScreen.test.tsx`, `MemberWallet.test.tsx`, `ActiveVisitRow.test.tsx`; `member-done-tea.yaml` | B6, B8 | |
 | AC-33 taps + counter switch | mo · L; sh · PR | `staff-queue.yaml`, `staff-counter-switch.yaml`, `member-done-tea.yaml`; `maestro-taps.test.sh` | B8 | |
 | AC-34 no native change | sh · PR | `mobile-native-unchanged.test.sh` (04 fixtures) | B1–B9 | |
-| AC-35 no regression [B] | jx, sh · PR; mo · L | full 01–04 mobile suite (only #9, #10, #14, #15, #17) | B9(b) | |
+| AC-35 no regression [B] | jx, sh · PR; mo · L | full 01–04 mobile suite (only #9, #10, #14, #15, #17, #19) | B9(b) | |
 | UX-AC-1 active center | jx · PR; mo · L | `StaffCenterChooser.test.tsx`, `QueueMoreSheet.test.tsx`, `HomeScreen.test.tsx` (#9), `routing.test.tsx`; `staff-center-chooser.yaml` | B5, B8 | |
 | UX-AC-2 tea cards | jx · PR; mo · L | `QueueScreen.test.tsx`; `staff-queue.yaml` | B4b, B8 | |
 | UX-AC-3 tap count | mo · L; sh · PR; M | `staff-queue.yaml`, `maestro-taps.test.sh`; stopwatch | B8, B9(g) | |
@@ -258,7 +258,7 @@ Pre-declared at the plan gate (the spec's "Existing code affected" omits these).
 - **D-2** `STAFF_QUEUE_COLUMNS` added to `@wp/domain` `queue.ts` beyond FR-9 (P-3).
 - **D-3** `invalid_value` added to `ERROR_CODES` (P-4).
 - **D-4** `apps/mobile/src/lib/supabase.ts`, `apps/mobile/src/lib/theme.ts` and `apps/mobile/src/components/HomeScreen.tsx` change (types; new colour token; staff branch props), not named in the spec table (architect N-3).
-- **D-5** Proposed contract changes **#17** (`routing.test.tsx`, B5) and **#18** (`0025_debit_backstop.test.sql` v25 helper, A4), beyond spec §9 #1–#16; pending the owner (Owner decisions 2, 3).
+- **D-5** Proposed contract changes **#17** (`routing.test.tsx`, B5) and **#18** (`0025_debit_backstop.test.sql` v25 helper, A4), beyond spec §9 #1–#16; pending the owner (Owner decisions 2, 3). **#19** (`apps/mobile/src/components/VisitStatusScreen.test.tsx` l.476–489, A3): the 04 case 'unknown state → "Ask at the counter"' used `tea_state: 'cancelled'` as its unknown example, which #15 (P-12) now labels; only the example value changes to `'e2e_unknown'` (and its comment), every expectation kept. **Approved owner 9 Dec 10:36**; contract change, not weakening (the unknown-state property is still asserted on both cards).
 - **D-6** Spec API "Reads" `staff_queue?select=*` is superseded by AC-28: the staff queue selects the explicit `STAFF_QUEUE_COLUMNS` (architect N-2, P-3).
 - **D-7** Spec Test strategy §1 row 19 said "× queue/checkin exact copy". The `checkin` surface gets no visible copy for `state_changed`/`visit_not_active` (silent re-read); only `queue` copy is asserted (architect P-5 ruling).
 - **D-8** Spec amended at the plan gate (architect ruling on tester F2, option (a), 9 Dec; **already applied in spec.md by the orchestrator**: API "Mobile routes", UX §0 item 10, AC-27, Existing code affected). The Queue has no screen route: the staff branch of the home route renders the chooser or the Queue in place; `/queue` is a guard route only (no params, renders nothing, `back()` else `replace('/')`); `app/index.tsx` unchanged. Plan effect: B4 split into B4a/B4b with `QueueScreen` as a component; B5 wires it in place; #17 translated (no `/queue` navigation expected); new B5 tests for the in-place Index duties.
@@ -381,3 +381,12 @@ Pre-declared at the plan gate (the spec's "Existing code affected" omits these).
 - State: **Blocked - needs tester.** `apps/mobile/src/components/VisitStatusScreen.test.tsx` l.476–489 'unknown state → "Ask at the counter"' (04) uses `tea_state: 'cancelled'` as its unknown-state example (comment "e.g. 05 cancel") and expects "Ask at the counter" on both cards. #15 (P-12) makes `orderStateLabel(tea, 'cancelled')` → "Cancelled" ✕, which the component renders through `orderStateLabel` (VisitStatusScreen.tsx l.79–80), so the tea card fails. Not seen at red: CI `unit` stops at the first failing package (domain). The test (not the code) contradicts the approved #15; a builder workaround in the component would be out of A3 scope and against P-12. Suggested test change (tester/owner): use an unknown value (e.g. `'e2e_unknown'`) for `tea_state` there; the `cancelled` pill itself is asserted in B6 (#10).
 - Assumptions: [Certain] all other A3 tests pass with this code. [Likely] once the tester changes that one case, 0b98cea needs no further builder change. [Certain] `invalid_transition` / `state_changed` / `visit_not_active` / `already_refunded` / `not_refundable` give generic copy off the `queue` surface; `method_not_allowed` on queue → the retry line (UX §7 "others"; not asserted).
 - Next: tester — fix VisitStatusScreen.test.tsx l.476–489 (owner ruling if required); then push 0b98cea (cherry-pick from `wip/05-a3-build`) + test fix, full green run, verifier once.
+
+#### tester · step A3 #19 · 2026-12-09
+- Read: CLAUDE.md; architecture.md (Test paths); plan.md A3, D-5, Proof of done, builder A3 handoff; `apps/mobile/src/components/VisitStatusScreen.test.tsx` l.476–489; grep of the mobile, web and domain test trees for 05 states used as "unknown" examples.
+- Produced: commit 70ac977 `test:` — contract change **#19** (owner 9 Dec 10:36): `VisitStatusScreen.test.tsx` 'unknown state → "Ask at the counter"' example `tea_state: 'cancelled'` → `'e2e_unknown' as MyVisit['tea_state']` + comment; every expectation unchanged. plan.md: #19 in D-5 and in the AC-16 / AC-35 contract-change lists. On top of builder commit 78cbb72 (`build: 05 A3`).
+- Grep result: no other test uses `cancelled` or another 05 state as an unknown example. `packages/domain/src/orderLabels.test.ts` l.44–68 already reflects #15 (cancelled labelled; unknowns still "Ask at the counter"); `MemberWallet.test.tsx` l.300 uses `e2e_unknown_type` (ledger type, unaffected).
+- Local: `pnpm test` exit 0 (domain 2242 passed / 1 skipped; web 357; mobile 315/315); lint 0; typecheck 0; `domain-sync` in sync; `mobile-native-unchanged` ok.
+- State: A3 builder + #19 pushed; CI run below.
+- Assumptions: [Certain] #19 changes only the example value and comment. [Likely] A3 needs no further builder change.
+- Next: verifier once on the full green run (red run 48230540064).
