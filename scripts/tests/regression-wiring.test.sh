@@ -356,5 +356,144 @@ else
     bash -c '[ -n "$2" ] && ! grep -Eq "$1" <<<"$2"' _ "$LOOSE_RE" "$qa_step"
 fi
 
+# ci.yml + package.json + scripts/tests/run.sh (05 A19b; Owner decision 10, plan Deviation D-12; architecture.md
+# release policy 1: seed-volume-guard.test.ts leaves the unit job for a 2-shard matrix job, every test still runs):
+# 17. ci.yml unit job: exactly one step runs `pnpm test:unit`; no unit step runs bare `pnpm test` (followed by end,
+#     space, `&` or `;`) or `run.sh volume`.
+# 18. ci.yml job `scripts-volume`: `needs: changes`, `if: needs.changes.outputs.code == 'true'`, matrix
+#     `shard: [1, 2]`, `fail-fast: false`, `pnpm install --frozen-lockfile` before exactly one step running
+#     `bash scripts/tests/run.sh volume ${{ matrix.shard }}` (after `mkdir -p test-results`), an `if: always()`
+#     upload of test-results/ named `results-scripts-volume-${{ matrix.shard }}`; no continue-on-error, `|| true`
+#     or `secrets.` in the job.
+# 19. summary `needs` contains scripts-volume and unit; summary `if` unchanged
+#     (`always() && needs.changes.outputs.code == 'true'`).
+# 20. package.json: scripts.test = `pnpm -r --if-present test && bash scripts/tests/run.sh` exactly;
+#     scripts["test:unit"] = `pnpm -r --if-present test && bash scripts/tests/run.sh fast` exactly.
+# 21. run.sh (guard, green on arrival): VOLUME_SHARD_RE assigned once; shard 1 passes it to --test-name-pattern and
+#     shard 2 to --test-skip-pattern (same variable); fast mode excludes exactly seed-volume-guard.test.ts; JUnit
+#     destinations junit-scripts.xml and junit-scripts-volume-$shard; a 0-test shard fails; a bad mode or shard exits
+#     2; each shard is non-empty on the current file (>= 1 top-level test name matches VOLUME_SHARD_RE, >= 1 does not).
+echo "# 17. 05 A19b: ci.yml unit job runs pnpm test:unit"
+if [ ! -f "$CI" ]; then
+  bad 'ci.yml found'
+else
+  unit_job="$(job_of "$CI" unit)"
+  UNIT_RE='pnpm[[:space:]]+test:unit([[:space:];&]|$)'
+  BARE_RE='pnpm[[:space:]]+test([[:space:];&]|$)'
+  VOLRUN_RE='run\.sh[[:space:]]+volume'
+  mapfile -d $'\036' -t unit_steps < <(all_steps <<<"$unit_job")
+  n_unit=0; n_bare=0; n_vol=0
+  for s in "${unit_steps[@]}"; do
+    grep -Eq "$UNIT_RE" <<<"$s" && n_unit=$((n_unit + 1))
+    grep -Eq "$BARE_RE" <<<"$s" && n_bare=$((n_bare + 1))
+    grep -Eq "$VOLRUN_RE" <<<"$s" && n_vol=$((n_vol + 1))
+  done
+  if [ -z "$unit_job" ]; then
+    bad 'ci.yml has a unit job'
+  elif [ "$n_unit" = 0 ]; then
+    bad 'regression-wiring: ci.yml unit job: no step runs pnpm test:unit'
+  else
+    check 'ci.yml unit job: exactly one step runs pnpm test:unit' test "$n_unit" = 1
+    check 'ci.yml unit job: no step runs bare pnpm test (the whole suite incl. the volume file)' test "$n_bare" = 0
+    check 'ci.yml unit job: no step runs run.sh volume' test "$n_vol" = 0
+  fi
+
+  echo "# 18. 05 A19b: ci.yml job scripts-volume (2 shards)"
+  sv_job="$(job_of "$CI" scripts-volume)"
+  if [ -z "$sv_job" ]; then
+    bad 'regression-wiring: ci.yml has no scripts-volume job'
+  else
+    VRUN_RE='bash[[:space:]]+scripts/tests/run\.sh[[:space:]]+volume[[:space:]]+\$\{\{[[:space:]]*matrix\.shard[[:space:]]*\}\}'
+    INSTALL_RE='pnpm[[:space:]]+install[[:space:]]+--frozen-lockfile'
+    check 'scripts-volume: needs: changes' grep -Eq '^    needs:[[:space:]]*changes[[:space:]]*$' <<<"$sv_job"
+    check "scripts-volume: if: needs.changes.outputs.code == 'true'" \
+      grep -Eq "^    if:[[:space:]]*needs\.changes\.outputs\.code[[:space:]]*==[[:space:]]*'true'[[:space:]]*$" <<<"$sv_job"
+    check 'scripts-volume: matrix shard: [1, 2]' grep -Eq '^ +shard:[[:space:]]*\[[[:space:]]*1[[:space:]]*,[[:space:]]*2[[:space:]]*\][[:space:]]*$' <<<"$sv_job"
+    check 'scripts-volume: fail-fast: false' grep -Eq '^ +fail-fast:[[:space:]]*false[[:space:]]*$' <<<"$sv_job"
+    mapfile -d $'\036' -t sv_steps < <(all_steps <<<"$sv_job")
+    n_vrun=0; vrun_i=-1; inst_i=-1; up_ok=0
+    for i in "${!sv_steps[@]}"; do
+      s="${sv_steps[$i]}"
+      if grep -Eq "$VRUN_RE" <<<"$s"; then n_vrun=$((n_vrun + 1)); vrun_i=$i; fi
+      if [ "$inst_i" -lt 0 ] && grep -Eq "$INSTALL_RE" <<<"$s"; then inst_i=$i; fi
+      if grep -Eq 'uses: actions/upload-artifact' <<<"$s" && grep -Eq '^ +(- )?if: always\(\)' <<<"$s" &&
+         grep -Eq 'path: test-results/?[ ,}]' <<<"$s" &&
+         grep -Eq "name: '?results-scripts-volume-\\\$\\{\\{[[:space:]]*matrix\\.shard[[:space:]]*\\}\\}'?[ ,}]" <<<"$s"; then up_ok=1; fi
+    done
+    check 'scripts-volume: exactly one step runs bash scripts/tests/run.sh volume ${{ matrix.shard }}' test "$n_vrun" = 1
+    check 'scripts-volume: pnpm install --frozen-lockfile comes in an earlier step' \
+      test "$inst_i" -ge 0 -a "$vrun_i" -gt "$inst_i"
+    check 'scripts-volume: mkdir -p test-results runs before run.sh volume' bash -c '
+      s="$1"; [ -n "$s" ] || exit 1
+      pre="${s%%bash scripts/tests/run.sh volume*}"
+      [ "$pre" != "$s" ] && grep -Eq "mkdir[[:space:]]+-p[[:space:]]+test-results" <<<"$pre"' _ "$(printf '%s' "$sv_job")"
+    check 'scripts-volume: an if: always() upload of test-results/ named results-scripts-volume-${{ matrix.shard }}' test "$up_ok" = 1
+    check 'scripts-volume: no continue-on-error, || true, || :, || exit 0, set +e or secrets.' bash -c '
+      ! grep -Eq "$1|continue-on-error|secrets\." <<<"$2"' _ "$LOOSE_RE" "$sv_job"
+  fi
+
+  echo "# 19. 05 A19b: evidence summary needs scripts-volume"
+  sum_job="$(job_of "$CI" summary)"
+  sum_needs="$(grep -E '^    needs:[[:space:]]*\[' <<<"$sum_job" | head -n 1 | sed -E 's/^[^[]*\[//; s/\].*$//; s/[[:space:]]//g')"
+  if ! tr ',' '\n' <<<"$sum_needs" | grep -qx 'scripts-volume'; then
+    bad 'regression-wiring: ci.yml summary needs lacks scripts-volume'
+  else
+    ok 'ci.yml summary needs contains scripts-volume'
+  fi
+  check 'ci.yml summary needs contains unit' bash -c 'tr "," "\n" <<<"$1" | grep -qx unit' _ "$sum_needs"
+  check "ci.yml summary if unchanged: always() && needs.changes.outputs.code == 'true'" \
+    grep -Eq "^    if:[[:space:]]*always\(\)[[:space:]]*&&[[:space:]]*needs\.changes\.outputs\.code[[:space:]]*==[[:space:]]*'true'[[:space:]]*$" <<<"$sum_job"
+fi
+
+echo "# 20. 05 A19b: package.json test and test:unit scripts"
+PKG="$(cd "$(dirname "$0")/../.." && pwd)/package.json"
+pkg_test="$(node -e 'const p=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String((p.scripts||{}).test??"<missing>"))' "$PKG" 2>/dev/null || echo '<unreadable>')"
+pkg_unit="$(node -e 'const p=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const s=(p.scripts||{})["test:unit"];process.stdout.write(s===undefined?"<missing>":String(s))' "$PKG" 2>/dev/null || echo '<unreadable>')"
+check 'package.json scripts.test is exactly: pnpm -r --if-present test && bash scripts/tests/run.sh' \
+  test "$pkg_test" = 'pnpm -r --if-present test && bash scripts/tests/run.sh'
+if [ "$pkg_unit" = '<missing>' ]; then
+  bad 'regression-wiring: package.json scripts.test:unit missing'
+else
+  check 'package.json scripts["test:unit"] is exactly: pnpm -r --if-present test && bash scripts/tests/run.sh fast' \
+    test "$pkg_unit" = 'pnpm -r --if-present test && bash scripts/tests/run.sh fast'
+fi
+
+echo "# 21. 05 A19b: run.sh modes (fast / volume shards split by one regex)"
+RUNSH="$(cd "$(dirname "$0")" && pwd)/run.sh"
+VGUARD="$(cd "$(dirname "$0")" && pwd)/seed-volume-guard.test.ts"
+check 'run.sh assigns VOLUME_SHARD_RE exactly once' test "$(grep -Ec '(^|[^A-Za-z0-9_])VOLUME_SHARD_RE=' "$RUNSH" || true)" = 1
+check 'run.sh: shard 1 uses --test-name-pattern="$VOLUME_SHARD_RE", shard 2 --test-skip-pattern="$VOLUME_SHARD_RE" (one each)' bash -c '
+  code="$(grep -Ev "^[[:space:]]*#" "$1")"
+  [ "$(grep -Fo -- "--test-name-pattern=\"\$VOLUME_SHARD_RE\"" <<<"$code" | wc -l)" = 1 ] || exit 1
+  [ "$(grep -Fo -- "--test-skip-pattern=\"\$VOLUME_SHARD_RE\"" <<<"$code" | wc -l)" = 1 ] || exit 1
+  [ "$(grep -Eo -- "--test-(name|skip)-pattern" <<<"$code" | wc -l)" = 2 ] || exit 1
+  l="$(grep -F -- "--test-name-pattern=" <<<"$code")"
+  c="[ \"\$shard\" = 1 ]"; n="--test-name-pattern=\"\$VOLUME_SHARD_RE\""; k="--test-skip-pattern=\"\$VOLUME_SHARD_RE\""
+  a="${l%%"$c"*}"; b="${l%%"$n"*}"; e="${l%%else*}"; d="${l%%"$k"*}"
+  [ "$a" != "$l" ] && [ "$b" != "$l" ] && [ "$e" != "$l" ] && [ "$d" != "$l" ] &&
+  [ "${#a}" -lt "${#b}" ] && [ "${#b}" -lt "${#e}" ] && [ "${#e}" -lt "${#d}" ]' _ "$RUNSH"
+check 'run.sh: fast mode excludes exactly ./seed-volume-guard.test.ts from ./*.test.ts' bash -c '
+  f="$1"
+  grep -Eq "^VOLUME_FILE=\./seed-volume-guard\.test\.ts$" "$f" &&
+  grep -Fq "if [ \"\$mode\" = fast ] && [ \"\$f\" = \"\$VOLUME_FILE\" ]; then continue; fi" "$f" &&
+  [ "$(grep -c "continue" "$f")" = 1 ] && grep -Fq "for f in ./*.test.ts; do" "$f"' _ "$RUNSH"
+check 'run.sh: JUnit destinations junit-scripts.xml and junit-scripts-volume-$shard.xml' bash -c '
+  grep -Fq "../../test-results/junit-scripts.xml" "$1" && grep -Fq "../../test-results/junit-scripts-volume-\$shard.xml" "$1"' _ "$RUNSH"
+check 'run.sh: a volume shard with 0 <testcase fails ("volume shard <n> ran 0 tests"); missing volume file exits 1' bash -c '
+  grep -Fq "<testcase" "$1" && grep -Fq "scripts/tests: volume shard \$shard ran 0 tests" "$1" &&
+  grep -Fq "scripts/tests: seed-volume-guard.test.ts missing\"; exit 1" "$1"' _ "$RUNSH"
+check 'run.sh: a bad mode or shard exits 2 (bogus, volume, volume 3, fast x, all)' bash -c '
+  for a in "bogus" "volume" "volume 3" "fast x" "all"; do bash "$1" $a >/dev/null 2>&1; [ "$?" = 2 ] || exit 1; done' _ "$RUNSH"
+check 'run.sh: each shard is non-empty on seed-volume-guard.test.ts (>= 1 top-level test name matches VOLUME_SHARD_RE, >= 1 does not)' bash -c '
+  re="$(sed -nE "s/^VOLUME_SHARD_RE='"'"'([^'"'"']*)'"'"'$/\1/p" "$1")"
+  [ -n "$re" ] || exit 1
+  node -e "
+    const src = require(\"fs\").readFileSync(process.argv[1], \"utf8\");
+    const re = new RegExp(process.argv[2]);
+    const names = [...src.matchAll(/^test\(\x27((?:[^\x27\\\\]|\\\\.)*)\x27/gm)].map((m) => m[1]);
+    const hit = names.filter((n) => re.test(n)).length;
+    process.exit(names.length > 0 && hit >= 1 && names.length - hit >= 1 ? 0 : 1);
+  " "$2" "$re"' _ "$RUNSH" "$VGUARD"
+
 if [ "$fail" = 0 ]; then echo "regression-wiring: all cases pass"; else echo "regression-wiring: FAILURES"; fi
 exit "$fail"
