@@ -90,7 +90,7 @@ grant select on pg_temp.iso04_tokens to public;
 create function pg_temp.seed04() returns void language plpgsql as $$
 declare
   r record;
-  v_m uuid; v_u uuid; v_c uuid; v_v uuid; v_tea uuid; v_hot uuid; v_shake uuid;
+  v_m uuid; v_u uuid; v_c uuid; v_v uuid; v_tea uuid; v_hot uuid; v_shake uuid; v_ot uuid; v_os uuid;
 begin
   perform set_config('role', 'none', true);
   perform set_config('request.jwt.claims', '', true);
@@ -179,12 +179,15 @@ begin
       -- served → completed, shake unlocked (locked → queued) → preparing → served, then the visit completed with
       -- end_reason 'served'. queued_at is given on the unlock only so the 04 orders_queued_time CHECK holds on a
       -- 04 database; the 05 orders_before_update trigger sets it to now() itself.
-      update public.orders set state = 'preparing' where id = pg_temp.fx('o4:' || r.m || ':tea');
-      update public.orders set state = 'served'    where id = pg_temp.fx('o4:' || r.m || ':tea');
-      update public.orders set state = 'completed' where id = pg_temp.fx('o4:' || r.m || ':tea');
-      update public.orders set state = 'queued', queued_at = now() where id = pg_temp.fx('o4:' || r.m || ':shake');
-      update public.orders set state = 'preparing' where id = pg_temp.fx('o4:' || r.m || ':shake');
-      update public.orders set state = 'served'    where id = pg_temp.fx('o4:' || r.m || ':shake');
+      -- (order ids read into variables first: pg_temp.fx inside an UPDATE's WHERE does not see this seed's labels)
+      v_ot := pg_temp.fx('o4:' || r.m || ':tea');
+      v_os := pg_temp.fx('o4:' || r.m || ':shake');
+      update public.orders set state = 'preparing' where id = v_ot;
+      update public.orders set state = 'served'    where id = v_ot;
+      update public.orders set state = 'completed' where id = v_ot;
+      update public.orders set state = 'queued', queued_at = now() where id = v_os;
+      update public.orders set state = 'preparing' where id = v_os;
+      update public.orders set state = 'served'    where id = v_os;
       update public.visits set status = 'completed', ended_at = now(), end_reason = 'served' where id = v_v;
     end if;
     insert into pg_temp.iso04_tokens (entry_id, token_no, null_id)
