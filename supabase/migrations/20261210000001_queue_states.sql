@@ -5,8 +5,11 @@
 -- the order/visit state machine: orders_before_insert,
 -- orders_before_update, visits_before_update create-or-replaced, new private.visit_state_check behind the deferred
 -- constraint triggers orders_state_consistent / visits_state_consistent (AC-13, AC-2 backstop).
--- Later parts (A5 refund ledger rules + audit_reason_required (plan D-9), A6 policies/helpers/views, A7 platform_settings) are added at their place in
--- the spec order.
+-- Part 2 (step A5): credit_ledger_one_refund_per_visit; credit_ledger_shape (refund form, coalesce fail closed);
+-- audit_reason_required + visit.cancelled / credit.refunded (plan D-9); credit_ledger_reserved_types refund branch
+-- (create or replace); new private.credit_ledger_refund_complete behind the deferred constraint trigger
+-- credit_ledger_refund_complete (AC-12, D-55).
+-- Later parts (A6 policies/helpers/views, A7 platform_settings) are added at their place in the spec order.
 -- No data is rewritten: 04 wrote only active visits, tea queued with queued_at and shake locked with null queued_at,
 -- so every existing row satisfies the new constraints.
 -- No sequences (A-37: nothing to revoke).
@@ -30,6 +33,23 @@ alter table public.orders drop constraint orders_queued_time,
   add constraint orders_served_time check (state not in ('served', 'completed') or served_at is not null),
   add constraint orders_completed_time check ((state = 'completed') = (completed_at is not null)),
   add constraint orders_cancelled_time check ((state = 'cancelled') = (cancelled_at is not null));
+
+-- Part 2 (step A5): refund ledger rules (D-55, Option A: shape in the CHECK, state rule in the trigger) and
+-- audit_reason_required (plan D-9). No refund row and no visit.cancelled / credit.refunded audit row exists yet
+-- (04 refused every refund), so every existing row satisfies the new constraints.
+create unique index credit_ledger_one_refund_per_visit on public.credit_ledger (visit_id) where entry_type = 'refund';
+alter table public.credit_ledger drop constraint credit_ledger_shape, add constraint credit_ledger_shape check (coalesce(case entry_type  -- A4 amendment: fail closed
+  when 'grant' then quantity between 1 and 100 and subscription_id is not null and voids_entry_id is null and order_ref is not null and visit_id is null
+  when 'grant_void' then quantity between -100 and -1 and subscription_id is not null and voids_entry_id is not null and order_ref is null and visit_id is null
+  when 'opening_balance' then quantity between 1 and 200 and subscription_id is null and voids_entry_id is null and order_ref is null and visit_id is null
+  when 'opening_balance_void' then quantity between -200 and -1 and subscription_id is null and voids_entry_id is not null and order_ref is null and visit_id is null
+  when 'debit' then quantity < 0
+  when 'refund' then quantity = 1 and visit_id is not null and subscription_id is null and voids_entry_id is null and order_ref is null end, false));
+
+alter table public.audit_events drop constraint audit_reason_required, add constraint audit_reason_required check (
+  action not in ('center.deactivated','center.reactivated','role.removed','account.pin_reset',
+                 'member.paused','member.resumed','credit.opening_balance','credit.voided',
+                 'visit.cancelled','credit.refunded') or reason is not null);
 
 -- Trigger functions (spec M1 trigger functions): plpgsql, security invoker, empty search_path. EXECUTE revoked from
 -- public, anon, authenticated and service_role (architect I-6: definer callers and triggers run as owner).
@@ -182,3 +202,75 @@ create constraint trigger orders_state_consistent after update on public.orders
 create constraint trigger visits_state_consistent after update on public.visits
   deferrable initially deferred
   for each row execute function private.visit_state_check();
+
+-- create or replace: the trigger credit_ledger_reserved_types is unchanged and still fires after
+-- credit_ledger_before_insert by name (N1), so the 03 lock / void / non-negative rules run first.
+-- Refund (D-55): allowed only as +1 naming a cancelled visit of the same membership whose shake is cancelled, which
+-- has its own −1 debit, at an active center; the membership status is not checked (paused allowed, O-2).
+-- The debit branch is 04 verbatim. Anything else keeps the 03/04 error text.
+create or replace function private.credit_ledger_reserved_types() returns trigger
+language plpgsql security invoker set search_path = '' as $$
+begin
+  if new.entry_type = 'refund' then
+    if new.visit_id is null
+       or new.quantity <> 1
+       or not exists (
+         select 1
+           from public.visits v
+           join public.centers c on c.id = v.center_id
+          where v.id = new.visit_id
+            and v.membership_id = new.membership_id
+            and v.status = 'cancelled'
+            and exists (select 1 from public.orders o
+                         where o.visit_id = v.id and o.kind = 'shake' and o.state = 'cancelled')
+            and exists (select 1 from public.credit_ledger d
+                         where d.entry_type = 'debit' and d.quantity = -1 and d.visit_id = v.id
+                           and d.membership_id = new.membership_id)
+            and c.is_active) then
+      raise exception 'credit_ledger: entry type reserved' using errcode = '22023';
+    end if;
+  end if;
+  if new.entry_type = 'debit' then
+    if new.visit_id is null
+       or new.quantity <> -1
+       or not exists (
+         select 1
+           from public.visits v
+           join public.center_memberships m on m.id = v.membership_id
+           join public.centers c on c.id = v.center_id
+          where v.id = new.visit_id
+            and v.membership_id = new.membership_id
+            and v.status = 'active'
+            and v.accepted_at = pg_catalog.now()
+            and m.status = 'active'
+            and c.is_active) then
+      raise exception 'credit_ledger: entry type reserved' using errcode = '22023';
+    end if;
+  end if;
+  return new;
+end;
+$$;
+revoke execute on function private.credit_ledger_reserved_types() from public, anon, authenticated, service_role;
+
+-- AC-12 / AC-21, checked at commit for every refund: a credit_ledger_notes row with a reason by staff or a center
+-- admin, and an audit row (credit.refunded naming the entry, or visit.cancelled whose after.refund_entry_id names it).
+create function private.credit_ledger_refund_complete() returns trigger
+language plpgsql security invoker set search_path = '' as $$
+begin
+  if not (exists (select 1 from public.credit_ledger_notes n
+                   where n.entry_id = new.id
+                     and n.reason is not null
+                     and n.actor_role in ('staff', 'center_admin'))
+          and exists (select 1 from public.audit_events a
+                       where (a.action = 'credit.refunded' and a.object_id = new.id)
+                          or (a.action = 'visit.cancelled' and a.after->>'refund_entry_id' = new.id::text))) then
+    raise exception 'credit_ledger: refund needs a reason, an actor and an audit row' using errcode = '23514';
+  end if;
+  return null;
+end;
+$$;
+revoke execute on function private.credit_ledger_refund_complete() from public, anon, authenticated, service_role;
+
+create constraint trigger credit_ledger_refund_complete after insert on public.credit_ledger
+  deferrable initially deferred
+  for each row when (new.entry_type = 'refund') execute function private.credit_ledger_refund_complete();
