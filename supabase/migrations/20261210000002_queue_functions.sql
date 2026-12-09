@@ -3,8 +3,10 @@
 -- Part 1 (step A7): public.admin_set_platform_settings (AC-19b, AC-21; D-59), called by console-admin action
 -- `platform.settings`.
 -- Part 2 (step A8): queue_advance_order, member_complete_tea (below).
--- Later parts (A9 close_visit / queue_cancel_visit / queue_refund_visit,
--- A10 day_close_visit / member_check_in lazy close, A11 tv_board) are added at their place in the spec order.
+-- Part 3 (step A9): close_visit, queue_cancel_visit, queue_refund_visit; credit_ledger_refund_complete replaced
+-- (plan Deviation D-11).
+-- Later parts (A10 day_close_visit / member_check_in lazy close, A11 tv_board) are added at their place in the spec
+-- order.
 -- Every function: plpgsql, SECURITY DEFINER (owner postgres), search_path '', qualified names. Public: EXECUTE
 -- revoked from public, anon, authenticated and granted to service_role only; private: no grant.
 -- The actor is always p_actor, never auth.uid(). Business errors RETURN {"ok":false,"code":…}; unexpected errors
@@ -329,3 +331,321 @@ end;
 $$;
 revoke execute on function public.member_complete_tea(uuid, uuid, text, uuid) from public, anon, authenticated;
 grant execute on function public.member_complete_tea(uuid, uuid, text, uuid) to service_role;
+
+-- Part 3 (step A9): private.close_visit, public.queue_cancel_visit (with optional refund), public.queue_refund_visit
+-- (the first refund writers; D-55, R-6 one call, R-7 served tea kept, D-41), and the D-11 replacement of
+-- private.credit_ledger_refund_complete (index-keyed audit lookup; architect 8769cb2). Spec: M2 functions; AC-9–AC-11,
+-- AC-21. Lock order (architecture.md, 05 queue actions): idempotency key → membership FOR UPDATE → center FOR SHARE →
+-- visit FOR UPDATE → orders FOR UPDATE (tea, then shake). Not stored: invalid_request, pin_change_required, not_found,
+-- forbidden, reason_required. Stored after the claim ('visit.cancel' / 'ledger.refund'): ok, center_inactive,
+-- visit_not_active {visitStatus, endReason}, not_refundable {visitStatus}, already_refunded {entryId}. Responses carry
+-- no balance (O-5). Cancel + refund writes exactly one audit row (visit.cancelled with after.refund_entry_id and
+-- balance_after); a refund of an ended visit writes one credit.refunded row (object_type ledger_entry).
+
+-- Ends an active visit (staff_cancelled | day_closed): open orders (locked/queued/preparing) → cancelled, a served or
+-- completed tea is kept; visit → cancelled with p_reason. Timestamps come from the M1 triggers (D-58). The caller
+-- already holds the membership lock. Anything unexpected is a bug: P0001.
+create function private.close_visit(p_visit_id uuid, p_reason public.visit_end_reason) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_visit public.visits%rowtype;
+  v_tea_before public.order_state;
+  v_shake_before public.order_state;
+  v_tea_after public.order_state;
+  v_shake_after public.order_state;
+begin
+  select * into v_visit from public.visits v where v.id = p_visit_id for update;
+  if not found or v_visit.status <> 'active' then
+    raise exception 'close_visit: visit not active';
+  end if;
+  if p_reason is null or p_reason not in ('staff_cancelled', 'day_closed') then
+    raise exception 'close_visit: visit not active';
+  end if;
+  perform 1 from public.orders o where o.visit_id = p_visit_id order by o.kind for update;
+  select o.state into v_tea_before from public.orders o where o.visit_id = p_visit_id and o.kind = 'tea';
+  select o.state into v_shake_before from public.orders o where o.visit_id = p_visit_id and o.kind = 'shake';
+
+  update public.orders set state = 'cancelled'
+   where visit_id = p_visit_id and state in ('locked', 'queued', 'preparing');
+  update public.visits set status = 'cancelled', end_reason = p_reason where id = p_visit_id;
+
+  select o.state into v_tea_after from public.orders o where o.visit_id = p_visit_id and o.kind = 'tea';
+  select o.state into v_shake_after from public.orders o where o.visit_id = p_visit_id and o.kind = 'shake';
+  return jsonb_build_object('tea_before', v_tea_before, 'shake_before', v_shake_before,
+                            'tea_after', v_tea_after, 'shake_after', v_shake_after,
+                            'token_no', v_visit.token_no, 'service_day', v_visit.service_day,
+                            'center_id', v_visit.center_id);
+end;
+$$;
+revoke execute on function private.close_visit(uuid, public.visit_end_reason)
+  from public, anon, authenticated, service_role;
+
+-- visit.cancel (staff / center_admin of the visit's center; optional refund in the same call, R-6).
+create function public.queue_cancel_visit(p_actor uuid, p_request_id uuid, p_request_hash text, p_visit_id uuid,
+                                          p_reason text, p_refund boolean)
+returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_resp jsonb;
+  v_visit public.visits%rowtype;
+  v_active boolean;
+  v_close jsonb;
+  v_reason text;
+  v_role text;
+  v_entry uuid;
+  v_existing uuid;
+  v_balance integer;
+  v_after jsonb;
+begin
+  -- (0) request shape (not stored)
+  if p_actor is null or p_request_id is null or p_request_hash is null or p_request_hash !~ '^[0-9a-f]{64}$'
+     or p_visit_id is null or p_refund is null then
+    return jsonb_build_object('ok', false, 'code', 'invalid_request');
+  end if;
+
+  -- (1) replay
+  v_resp := public.idempotent_response(p_actor, p_request_id, p_request_hash);
+  if v_resp is not null then
+    return v_resp;
+  end if;
+
+  -- (2) PIN change pending (not stored)
+  if private.user_pin_pending(p_actor) then
+    return jsonb_build_object('ok', false, 'code', 'pin_change_required');
+  end if;
+
+  -- (3) visit (no lock), authZ, D-41, reason (not stored)
+  select * into v_visit from public.visits v where v.id = p_visit_id;
+  if not found then
+    return jsonb_build_object('ok', false, 'code', 'not_found');
+  end if;
+  if v_visit.center_id not in (select private.user_center_ids(p_actor, '{staff,center_admin}')) then
+    return jsonb_build_object('ok', false, 'code', 'forbidden');
+  end if;
+  if p_refund and v_visit.user_id = p_actor then
+    return jsonb_build_object('ok', false, 'code', 'forbidden');
+  end if;
+  v_reason := pg_catalog.btrim(p_reason);
+  if v_reason is null or pg_catalog.char_length(v_reason) not between 3 and 200 then
+    return jsonb_build_object('ok', false, 'code', 'reason_required');
+  end if;
+
+  -- (4) claim
+  v_resp := private.idem_claim(p_actor, p_request_id, 'visit.cancel', p_request_hash);
+  if v_resp is not null then
+    return v_resp;
+  end if;
+
+  -- (5) locks (membership → center → visit → orders), state-dependent codes (stored), mutation
+  perform 1 from public.center_memberships m where m.id = v_visit.membership_id for update;
+  select c.is_active into v_active from public.centers c where c.id = v_visit.center_id for share;
+  select * into v_visit from public.visits v where v.id = p_visit_id for update;
+  perform 1 from public.orders o where o.visit_id = p_visit_id order by o.kind for update;
+
+  if not coalesce(v_active, false) then
+    v_resp := jsonb_build_object('ok', false, 'code', 'center_inactive');
+  elsif v_visit.status <> 'active' then
+    v_resp := jsonb_build_object('ok', false, 'code', 'visit_not_active', 'visitStatus', v_visit.status,
+                                 'endReason', v_visit.end_reason);
+  end if;
+  if v_resp is not null then
+    perform private.idem_complete(p_actor, p_request_id, v_resp);
+    return v_resp;
+  end if;
+
+  select ra.role::text into v_role from public.role_assignments ra
+   where ra.user_id = p_actor and ra.center_id = v_visit.center_id and ra.revoked_at is null
+     and ra.role in ('staff', 'center_admin');
+
+  begin
+    v_close := private.close_visit(p_visit_id, 'staff_cancelled');
+    if p_refund then
+      insert into public.credit_ledger (membership_id, user_id, center_id, entry_type, quantity, visit_id)
+      values (v_visit.membership_id, v_visit.user_id, v_visit.center_id, 'refund', 1, p_visit_id)
+      returning id into v_entry;
+      insert into public.credit_ledger_notes (entry_id, user_id, center_id, reason, actor_id, actor_role, request_id)
+      values (v_entry, v_visit.user_id, v_visit.center_id, v_reason, p_actor, v_role, p_request_id);
+      select coalesce(sum(e.quantity), 0)::integer into v_balance
+        from public.credit_ledger e where e.membership_id = v_visit.membership_id;
+    end if;
+  exception when unique_violation then
+    -- defensive (unreachable under the membership lock: a refund needs a cancelled visit); the close is undone too
+    if v_entry is not null or not p_refund then
+      raise;
+    end if;
+    select e.id into v_existing from public.credit_ledger e where e.visit_id = p_visit_id and e.entry_type = 'refund';
+    if v_existing is null then
+      raise;
+    end if;
+    v_resp := jsonb_build_object('ok', false, 'code', 'already_refunded', 'entryId', v_existing);
+    perform private.idem_complete(p_actor, p_request_id, v_resp);
+    return v_resp;
+  end;
+
+  -- (6) audit: exactly one visit.cancelled row (incl. with a refund; object_id = the visit, D-11)
+  v_after := jsonb_build_object('status', 'cancelled', 'end_reason', 'staff_cancelled',
+                                'tea_state', v_close->'tea_after', 'shake_state', v_close->'shake_after',
+                                'token_no', v_visit.token_no, 'service_day', v_visit.service_day,
+                                'refund_entry_id', v_entry);
+  if p_refund then
+    v_after := v_after || jsonb_build_object('balance_after', v_balance);
+  end if;
+  insert into public.audit_events (actor_id, actor_role, action, object_type, object_id, center_id, reason,
+                                   before, after, request_id)
+  values (p_actor, v_role, 'visit.cancelled', 'visit', p_visit_id, v_visit.center_id, v_reason,
+          jsonb_build_object('status', 'active', 'tea_state', v_close->'tea_before',
+                             'shake_state', v_close->'shake_before'),
+          v_after, p_request_id);
+
+  -- (7) complete
+  v_resp := jsonb_build_object('ok', true, 'visitId', p_visit_id, 'tokenNo', v_visit.token_no,
+                               'visitStatus', 'cancelled', 'endReason', 'staff_cancelled',
+                               'teaState', v_close->'tea_after', 'shakeState', v_close->'shake_after',
+                               'refundEntryId', v_entry);
+  perform private.idem_complete(p_actor, p_request_id, v_resp);
+  return v_resp;
+end;
+$$;
+revoke execute on function public.queue_cancel_visit(uuid, uuid, text, uuid, text, boolean)
+  from public, anon, authenticated;
+grant execute on function public.queue_cancel_visit(uuid, uuid, text, uuid, text, boolean) to service_role;
+
+-- ledger.refund (staff / center_admin of the visit's center; a cancelled visit with a cancelled shake and its debit:
+-- staff_cancelled or day_closed; no SQL time limit; one per visit; never one's own membership, D-41).
+create function public.queue_refund_visit(p_actor uuid, p_request_id uuid, p_request_hash text, p_visit_id uuid,
+                                          p_reason text)
+returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_resp jsonb;
+  v_visit public.visits%rowtype;
+  v_active boolean;
+  v_reason text;
+  v_role text;
+  v_entry uuid;
+  v_existing uuid;
+  v_debit uuid;
+  v_balance integer;
+begin
+  -- (0) request shape (not stored)
+  if p_actor is null or p_request_id is null or p_request_hash is null or p_request_hash !~ '^[0-9a-f]{64}$'
+     or p_visit_id is null then
+    return jsonb_build_object('ok', false, 'code', 'invalid_request');
+  end if;
+
+  -- (1) replay
+  v_resp := public.idempotent_response(p_actor, p_request_id, p_request_hash);
+  if v_resp is not null then
+    return v_resp;
+  end if;
+
+  -- (2) PIN change pending (not stored)
+  if private.user_pin_pending(p_actor) then
+    return jsonb_build_object('ok', false, 'code', 'pin_change_required');
+  end if;
+
+  -- (3) visit (no lock), authZ, D-41, reason (not stored)
+  select * into v_visit from public.visits v where v.id = p_visit_id;
+  if not found then
+    return jsonb_build_object('ok', false, 'code', 'not_found');
+  end if;
+  if v_visit.center_id not in (select private.user_center_ids(p_actor, '{staff,center_admin}')) then
+    return jsonb_build_object('ok', false, 'code', 'forbidden');
+  end if;
+  if v_visit.user_id = p_actor then
+    return jsonb_build_object('ok', false, 'code', 'forbidden');
+  end if;
+  v_reason := pg_catalog.btrim(p_reason);
+  if v_reason is null or pg_catalog.char_length(v_reason) not between 3 and 200 then
+    return jsonb_build_object('ok', false, 'code', 'reason_required');
+  end if;
+
+  -- (4) claim
+  v_resp := private.idem_claim(p_actor, p_request_id, 'ledger.refund', p_request_hash);
+  if v_resp is not null then
+    return v_resp;
+  end if;
+
+  -- (5) locks (membership → center → visit), state-dependent codes (stored), mutation
+  perform 1 from public.center_memberships m where m.id = v_visit.membership_id for update;
+  select c.is_active into v_active from public.centers c where c.id = v_visit.center_id for share;
+  select * into v_visit from public.visits v where v.id = p_visit_id for update;
+  select e.id into v_existing from public.credit_ledger e where e.visit_id = p_visit_id and e.entry_type = 'refund';
+
+  if not coalesce(v_active, false) then
+    v_resp := jsonb_build_object('ok', false, 'code', 'center_inactive');
+  elsif v_visit.status <> 'cancelled' then
+    v_resp := jsonb_build_object('ok', false, 'code', 'not_refundable', 'visitStatus', v_visit.status);
+  elsif v_existing is not null then
+    v_resp := jsonb_build_object('ok', false, 'code', 'already_refunded', 'entryId', v_existing);
+  end if;
+  if v_resp is not null then
+    perform private.idem_complete(p_actor, p_request_id, v_resp);
+    return v_resp;
+  end if;
+
+  select ra.role::text into v_role from public.role_assignments ra
+   where ra.user_id = p_actor and ra.center_id = v_visit.center_id and ra.revoked_at is null
+     and ra.role in ('staff', 'center_admin');
+
+  begin
+    insert into public.credit_ledger (membership_id, user_id, center_id, entry_type, quantity, visit_id)
+    values (v_visit.membership_id, v_visit.user_id, v_visit.center_id, 'refund', 1, p_visit_id)
+    returning id into v_entry;
+  exception when unique_violation then
+    -- defensive (unreachable under the membership lock)
+    select e.id into v_existing from public.credit_ledger e where e.visit_id = p_visit_id and e.entry_type = 'refund';
+    if v_existing is null then
+      raise;
+    end if;
+    v_resp := jsonb_build_object('ok', false, 'code', 'already_refunded', 'entryId', v_existing);
+    perform private.idem_complete(p_actor, p_request_id, v_resp);
+    return v_resp;
+  end;
+  insert into public.credit_ledger_notes (entry_id, user_id, center_id, reason, actor_id, actor_role, request_id)
+  values (v_entry, v_visit.user_id, v_visit.center_id, v_reason, p_actor, v_role, p_request_id);
+  select coalesce(sum(e.quantity), 0)::integer into v_balance
+    from public.credit_ledger e where e.membership_id = v_visit.membership_id;
+  select e.id into v_debit from public.credit_ledger e where e.visit_id = p_visit_id and e.entry_type = 'debit';
+
+  -- (6) audit: one credit.refunded row naming the refund entry (D-11)
+  insert into public.audit_events (actor_id, actor_role, action, object_type, object_id, center_id, reason,
+                                   before, after, request_id)
+  values (p_actor, v_role, 'credit.refunded', 'ledger_entry', v_entry, v_visit.center_id, v_reason,
+          null,
+          jsonb_build_object('membership_id', v_visit.membership_id, 'visit_id', p_visit_id,
+                             'debit_entry_id', v_debit, 'token_no', v_visit.token_no, 'quantity', 1,
+                             'balance_after', v_balance),
+          p_request_id);
+
+  -- (7) complete
+  v_resp := jsonb_build_object('ok', true, 'entryId', v_entry, 'visitId', p_visit_id, 'tokenNo', v_visit.token_no);
+  perform private.idem_complete(p_actor, p_request_id, v_resp);
+  return v_resp;
+end;
+$$;
+revoke execute on function public.queue_refund_visit(uuid, uuid, text, uuid, text) from public, anon, authenticated;
+grant execute on function public.queue_refund_visit(uuid, uuid, text, uuid, text) to service_role;
+
+-- D-11 (architect 8769cb2, A5 follow-up): the refund audit lookup keyed on audit_events_object (object_type,
+-- object_id), an index probe instead of a scan per refund at commit. Same name, signature, trigger, error text and
+-- grants as the A5 body (M1); …02.down restores the A5 body. new.visit_id is NOT NULL for every refund (CHECK).
+create or replace function private.credit_ledger_refund_complete() returns trigger
+language plpgsql security invoker set search_path = '' as $$
+begin
+  if not (exists (select 1 from public.credit_ledger_notes n
+                   where n.entry_id = new.id
+                     and n.reason is not null
+                     and n.actor_role in ('staff', 'center_admin'))
+          and exists (select 1 from public.audit_events a
+                       where (a.object_type = 'ledger_entry' and a.object_id = new.id
+                              and a.action = 'credit.refunded')
+                          or (a.object_type = 'visit' and a.object_id = new.visit_id
+                              and a.action = 'visit.cancelled'
+                              and a.after->>'refund_entry_id' = new.id::text))) then
+    raise exception 'credit_ledger: refund needs a reason, an actor and an audit row' using errcode = '23514';
+  end if;
+  return null;
+end;
+$$;
+revoke execute on function private.credit_ledger_refund_complete() from public, anon, authenticated, service_role;
