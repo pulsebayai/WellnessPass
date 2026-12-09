@@ -20,7 +20,13 @@
 --     call with null arguments, so a granted call would write nothing either), + 1 guard: both functions exist
 --     (to_regprocedure; a missing function is one not-ok line, never an abort). Kept out of iso5_matrix so guards
 --     (c)/(e) keep their part 1–2 meaning.
---   later parts (A9–A11 EXECUTE cells of the queue functions and tv_board) are appended.
+--   part 4 (A9; same spec row, "EXECUTE queue_*, … private.close_*: no for every client persona"): EXECUTE
+--     public.queue_cancel_visit(uuid, uuid, text, uuid, text, boolean), public.queue_refund_visit(uuid, uuid, text,
+--     uuid, text) and private.close_visit(uuid, public.visit_end_reason) → 42501 for each of the 12 client personas
+--     (36 cells, null arguments, so a granted call would write nothing either; private: anon and authenticated also
+--     lack USAGE on the schema, 42501 either way), + 1 guard: the three exist (to_regprocedure). Kept out of
+--     iso5_matrix (guards (c)/(e) unchanged).
+--   later parts (A10–A11 EXECUTE cells of day_close_visit and tv_board) are appended.
 -- Table writes (INSERT/UPDATE/DELETE/TRUNCATE on visits, orders, menu_items) stay in 0023 (unchanged cells).
 -- View writes: a write to a view that is not auto-updatable fails in the rewriter before any privilege check
 -- (55000 "cannot insert into view"; TRUNCATE of a view: 42809 "is not a table"; checked on PG 16), so a view write cell is ok on
@@ -49,6 +55,9 @@
 --   42883 `function public.queue_advance_order(uuid, uuid, text, uuid, order_state) does not exist` /
 --   `function public.member_complete_tea(uuid, uuid, text, uuid) does not exist` (check_refused05 wants 42501 and
 --   names the SQLSTATE seen). Parts 1–2 stay green.
+-- Red before A9 (part 4; A8 built; CI db): the part 4 guard (the three functions missing) and its 36 EXECUTE cells:
+--   42883 `function public.queue_cancel_visit(…) does not exist` / `… queue_refund_visit(…) …` / `function
+--   private.close_visit(uuid, visit_end_reason) does not exist` (check_refused05 wants 42501). Parts 1–3 stay green.
 begin;
 create extension if not exists pgtap with schema extensions;
 
@@ -309,8 +318,8 @@ begin
 end $$;
 
 -- plan: every matrix row + 5 guards + 1 seed guard + 4 member_name cells + 17 extra cells + 2 platform_settings
--- dead-session cells (part 2) + 1 guard and 24 EXECUTE cells (part 3)
-select plan((select count(*)::int from pg_temp.iso5_matrix) + 29 + 25);
+-- dead-session cells (part 2) + 1 guard and 24 EXECUTE cells (part 3) + 1 guard and 36 EXECUTE cells (part 4)
+select plan((select count(*)::int from pg_temp.iso5_matrix) + 29 + 25 + 37);
 
 -- data (as owner; H-4: seed05 forces every deferred check once and defers again)
 select pg_temp.seed05();
@@ -553,6 +562,42 @@ begin
   end loop;
 end $$;
 select * from pg_temp.run_exec05();
+reset role;
+
+-- part 4 (A9): EXECUTE on the A9 cancel / refund functions and private.close_visit → 42501 for every client persona -
+insert into pg_temp.iso5_exec (ord, fn, sql) values
+  (3, 'public.queue_cancel_visit(uuid, uuid, text, uuid, text, boolean)',
+   $q$ select public.queue_cancel_visit(null::uuid, null::uuid, null::text, null::uuid, null::text, null::boolean) $q$),
+  (4, 'public.queue_refund_visit(uuid, uuid, text, uuid, text)',
+   $q$ select public.queue_refund_visit(null::uuid, null::uuid, null::text, null::uuid, null::text) $q$),
+  (5, 'private.close_visit(uuid, public.visit_end_reason)',
+   $q$ select private.close_visit(null::uuid, null::public.visit_end_reason) $q$);
+
+-- guard (1): the three exist, so the 42501 cells below are not vacuous
+select is(
+  array(select e.fn from pg_temp.iso5_exec e where e.ord between 3 and 5 and to_regprocedure(e.fn) is null
+         order by e.ord),
+  '{}'::text[],
+  'part 4 guard: public.queue_cancel_visit, public.queue_refund_visit and private.close_visit exist; missing listed');
+
+-- 36 cells: 3 functions × the 12 client personas (anon … SC), each a call as that persona
+create function pg_temp.run_exec05_a9() returns setof text language plpgsql as $$
+declare r record;
+begin
+  for r in
+    select e.ord, e.fn, e.sql, p.ord as pord, p.persona
+      from pg_temp.iso5_exec e
+     cross join pg_temp.iso_personas_05 p
+     where p.persona <> 'service_role' and e.ord between 3 and 5
+     order by e.ord, p.ord
+  loop
+    perform pg_temp.as05(r.persona);
+    return next pg_temp.check_refused05(r.sql, array['42501'], format('%s EXECUTE %s → 42501', r.persona, r.fn));
+    perform set_config('role', 'none', true);
+    perform set_config('request.jwt.claims', '', true);
+  end loop;
+end $$;
+select * from pg_temp.run_exec05_a9();
 reset role;
 
 select * from finish();

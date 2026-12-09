@@ -25,7 +25,13 @@
 --   part 5 (A8; spec M1–M3 grants summary; D-22): public.queue_advance_order(uuid, uuid, text, uuid,
 --     public.order_state) and public.member_complete_tea(uuid, uuid, text, uuid): EXECUTE service_role only (none for
 --     PUBLIC, anon, authenticated) and their attributes (returns jsonb, plpgsql, SECURITY DEFINER, search_path '').
---   later parts (A9–A13 functions) are appended at the end, each with its own cases.
+--   part 6 (A9; spec M1–M3 grants summary; I-6): public.queue_cancel_visit(uuid, uuid, text, uuid, text, boolean)
+--     and public.queue_refund_visit(uuid, uuid, text, uuid, text): EXECUTE service_role only (none for PUBLIC, anon,
+--     authenticated) and their attributes (returns jsonb, plpgsql, SECURITY DEFINER, search_path ''); private.close_visit
+--     (uuid, public.visit_end_reason): NO EXECUTE for PUBLIC, anon, authenticated AND service_role (definer callers
+--     run as owner) and its attributes (returns jsonb, plpgsql, SECURITY DEFINER, search_path ''); the D-11 replacement
+--     of private.credit_ledger_refund_complete() keeps no EXECUTE for the four (guard; part 2 also pins it).
+--   later parts (A10–A13 functions) are appended at the end, each with its own cases.
 -- Runs as the migration owner (postgres). No fixture rows needed.
 -- No case aborts the file (tester A-5): every new object is resolved with to_regtype / to_regprocedure, so a
 -- missing object is one not-ok line.
@@ -44,9 +50,11 @@
 -- does not exist"); column privileges not ok ×3 (exists=f); admin_set_platform_settings EXECUTE ×2 and attributes not
 -- ok (to_regprocedure is null); platform_settings_guard not ok (to_regprocedure is null). No guard in part 4.
 -- Red before A8 (part 5; CI db): all 6 lines not ok (to_regprocedure is null for both functions). No guard in part 5.
+-- Red before A9 (part 6; CI db): the 8 function lines not ok (to_regprocedure is null for the three functions).
+-- Guard (ok before A9): credit_ledger_refund_complete has no EXECUTE for the four.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(50);
+select plan(59);
 
 create function pg_temp.public_execute(p_fn oid) returns boolean language sql stable as $$
   select exists (select 1 from aclexplode(coalesce((select proacl from pg_proc where oid = p_fn),
@@ -282,6 +290,58 @@ select is(
   from unnest(array['public.queue_advance_order(uuid, uuid, text, uuid, public.order_state)',
                     'public.member_complete_tea(uuid, uuid, text, uuid)']) with ordinality as x(f, i)
  order by i;
+
+-- part 6 (A9) ------------------------------------------------------------------------------------------------------
+
+-- queue_cancel_visit, queue_refund_visit (6): EXECUTE service_role only; attributes (02-pattern definer)
+select ok(to_regprocedure(f) is not null and has_function_privilege('service_role', to_regprocedure(f), 'EXECUTE'),
+  format('%s exists; service_role has EXECUTE', f))
+  from unnest(array['public.queue_cancel_visit(uuid, uuid, text, uuid, text, boolean)',
+                    'public.queue_refund_visit(uuid, uuid, text, uuid, text)']) with ordinality as x(f, i)
+ order by i;
+select ok(to_regprocedure(f) is not null
+          and not pg_temp.public_execute(to_regprocedure(f))
+          and not has_function_privilege('anon', to_regprocedure(f), 'EXECUTE')
+          and not has_function_privilege('authenticated', to_regprocedure(f), 'EXECUTE'),
+  format('%s exists; no EXECUTE for PUBLIC, anon, authenticated', f))
+  from unnest(array['public.queue_cancel_visit(uuid, uuid, text, uuid, text, boolean)',
+                    'public.queue_refund_visit(uuid, uuid, text, uuid, text)']) with ordinality as x(f, i)
+ order by i;
+select is(
+  (select format('returns=%s lang=%s secdef=%s search_path_empty=%s', p.prorettype::regtype, l.lanname, p.prosecdef,
+                 coalesce(p.proconfig @> array['search_path=""'], false))
+     from pg_proc p join pg_language l on l.oid = p.prolang
+    where p.oid = to_regprocedure(f)),
+  'returns=jsonb lang=plpgsql secdef=t search_path_empty=t',
+  format('%s returns jsonb, plpgsql, SECURITY DEFINER, search_path ''''', f))
+  from unnest(array['public.queue_cancel_visit(uuid, uuid, text, uuid, text, boolean)',
+                    'public.queue_refund_visit(uuid, uuid, text, uuid, text)']) with ordinality as x(f, i)
+ order by i;
+
+-- private.close_visit (2): no EXECUTE for the four (I-6); attributes
+select ok(
+  to_regprocedure('private.close_visit(uuid, public.visit_end_reason)') is not null
+  and not pg_temp.public_execute(to_regprocedure('private.close_visit(uuid, public.visit_end_reason)'))
+  and not has_function_privilege('anon', to_regprocedure('private.close_visit(uuid, public.visit_end_reason)'), 'EXECUTE')
+  and not has_function_privilege('authenticated', to_regprocedure('private.close_visit(uuid, public.visit_end_reason)'), 'EXECUTE')
+  and not has_function_privilege('service_role', to_regprocedure('private.close_visit(uuid, public.visit_end_reason)'), 'EXECUTE'),
+  'private.close_visit(uuid, public.visit_end_reason) exists; no EXECUTE for PUBLIC, anon, authenticated, service_role (I-6)');
+select is(
+  (select format('returns=%s lang=%s secdef=%s search_path_empty=%s', p.prorettype::regtype, l.lanname, p.prosecdef,
+                 coalesce(p.proconfig @> array['search_path=""'], false))
+     from pg_proc p join pg_language l on l.oid = p.prolang
+    where p.oid = to_regprocedure('private.close_visit(uuid, public.visit_end_reason)')),
+  'returns=jsonb lang=plpgsql secdef=t search_path_empty=t',
+  'private.close_visit(uuid, public.visit_end_reason) returns jsonb, plpgsql, SECURITY DEFINER, search_path ''''');
+
+-- D-11 guard (1): the replaced credit_ledger_refund_complete() keeps no EXECUTE for the four
+select ok(
+  to_regprocedure('private.credit_ledger_refund_complete()') is not null
+  and not pg_temp.public_execute(to_regprocedure('private.credit_ledger_refund_complete()'))
+  and not has_function_privilege('anon', to_regprocedure('private.credit_ledger_refund_complete()'), 'EXECUTE')
+  and not has_function_privilege('authenticated', to_regprocedure('private.credit_ledger_refund_complete()'), 'EXECUTE')
+  and not has_function_privilege('service_role', to_regprocedure('private.credit_ledger_refund_complete()'), 'EXECUTE'),
+  'guard (D-11): private.credit_ledger_refund_complete() still has no EXECUTE for PUBLIC, anon, authenticated, service_role');
 
 select * from finish();
 rollback;

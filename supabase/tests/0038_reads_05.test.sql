@@ -22,9 +22,14 @@
 -- my_visits value lines (42703 `column "end_reason" does not exist`); the CA/CB/PA ledger_history lines (tokens null);
 -- the reason lines (they read staff_queue). Guards (ok before A6 too): my_visits reloptions, reads by visit_id
 -- (04 my_visits already reads every status), the member and S ledger_history lines, the owner-side controls.
+-- Part 2 (A9; AC-10, AC-18; D-36): a refund written by public.queue_cancel_visit (CB cancels XB's visit at B with
+-- refund:true, reason marker QWV9, as service_role) is read by the member XB in ledger_history with visit_token_no
+-- (token 1) and without reason or actor (no such column; the marker never appears in the row).
+-- Red before A9 (part 2; A8 built; CI db): (38) the call answers {"raised":"42883", … queue_cancel_visit … does
+-- not exist}; (39) XB reads 0 refund rows; (40) holds before A9 as well (guard: no marker, no reason/actor keys).
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(37);
+select plan(40);
 
 \ir test-utils/isolation_prelude_05.psql
 select pg_temp.seed05();
@@ -305,6 +310,46 @@ begin
   end loop;
 end $$;
 select * from pg_temp.reason_all05();
+reset role;
+
+-- (38)–(40) part 2 (A9): the member reads a function-written refund with its token, without reason or actor -------
+create function pg_temp.cancel38() returns text language plpgsql as $$
+declare r jsonb;
+begin
+  perform set_config('role', 'none', true);
+  perform set_config('request.jwt.claims', '{"role":"service_role"}', true);
+  perform set_config('role', 'service_role', true);
+  begin
+    r := public.queue_cancel_visit(pg_temp.fx('CB'), '00000000-0000-4000-9000-000000003801'::uuid,
+                                   encode(sha256(convert_to('e2e-t38-request-1', 'UTF8')), 'hex'),
+                                   pg_temp.fx('v5:XB@B:now'), 'E2E t38 member left QWV9'::text, true);
+    perform set_config('role', 'none', true);
+    set constraints all immediate;
+    set constraints all deferred;
+  exception when others then
+    r := jsonb_build_object('raised', sqlstate, 'message', sqlerrm);
+  end;
+  perform set_config('role', 'none', true);
+  perform set_config('request.jwt.claims', '', true);
+  return format('ok=%s refund_set=%s notes_marker=%s', coalesce(r ->> 'ok', r::text),
+                (r ->> 'refundEntryId' is not null)::text,
+                (select count(*) from public.credit_ledger_notes n where n.reason like '%QWV9%'));
+end $$;
+select is(pg_temp.cancel38(), 'ok=true refund_set=true notes_marker=1',
+  'AC-10 setup: CB cancels XB''s visit at B with refund:true through queue_cancel_visit (service_role) → ok, a refund, its notes row holds the reason');
+select pg_temp.as05('XB');
+select is(pg_temp.q05(format($q$ select format('refunds=%%s qty=%%s token=%%s', count(*), max(h.quantity),
+                                               coalesce(max(h.visit_token_no)::text, '<null>'))
+                                   from public.ledger_history h
+                                  where h.visit_id = %L and h.entry_type = 'refund' $q$, pg_temp.fx('v5:XB@B:now'))),
+  'refunds=1 qty=1 token=1',
+  'AC-10/AC-18 ledger_history as XB (member): the refund row (+1) carries visit_token_no 1');
+select is(pg_temp.q05($q$ select format('marker=%s reason_or_actor_keys=%s',
+                                        count(*) filter (where row_to_json(h)::text like '%QWV9%'),
+                                        count(*) filter (where (to_jsonb(h) ?| array['reason', 'actor_id', 'actor_role', 'request_id'])))
+                            from public.ledger_history h $q$),
+  'marker=0 reason_or_actor_keys=0',
+  'AC-10/D-36 ledger_history as XB: no row carries the reason text or a reason / actor / request column');
 reset role;
 
 select * from finish();

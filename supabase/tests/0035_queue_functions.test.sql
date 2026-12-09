@@ -1,5 +1,5 @@
 -- 05 step A8 (M2): public.queue_advance_order and public.member_complete_tea (part 1 of 0035; part 2 = A9 cancel /
--- refund, appended later). Spec: Data model → "M2 functions" (signatures, steps (0)–(7), lock order), API → "Error
+-- refund + D-11 + the tea_done order case, at the end of the file with its own header). Spec: Data model → "M2 functions" (signatures, steps (0)–(7), lock order), API → "Error
 -- codes" (codes, extras, stored column), AC-1, AC-2, AC-3, AC-4, AC-5 (the sequential, deterministic halves of the
 -- revised race bullets: "never a skipped edge", "audit rows = transitions", a stale expected state → state_changed,
 -- consecutive edges from two phones both succeed; the concurrent halves are A16), AC-6, AC-7, AC-8, AC-21; D-22,
@@ -41,7 +41,7 @@
 -- check-ins accepted) and the "nothing written" lines after refusals.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(95);
+select plan(95 + 108);
 
 \ir test-utils/isolation_prelude_05.psql
 
@@ -655,6 +655,695 @@ select is(
     where a.action = 'order.advanced'),
   'roles=center_admin,self,staff types=order reasons_null=true requests_set=true centers_match=true objects_are_orders=true',
   'AC-21 every order.advanced row: actor_role staff | center_admin | self, object_type order (an order id), center_id = the order''s center, reason null, request_id set');
+
+
+-- #################################################################################################################
+-- PART 2 (A9): private.close_visit, public.queue_cancel_visit, public.queue_refund_visit (+ D-11, + tea_done order)
+-- #################################################################################################################
+-- Signatures (spec M2):
+--   private.close_visit(p_visit_id uuid, p_reason public.visit_end_reason) returns jsonb (no EXECUTE for anyone)
+--   public.queue_cancel_visit(p_actor uuid, p_request_id uuid, p_request_hash text, p_visit_id uuid, p_reason text,
+--       p_refund boolean) returns jsonb
+--   public.queue_refund_visit(p_actor uuid, p_request_id uuid, p_request_hash text, p_visit_id uuid, p_reason text)
+--       returns jsonb
+-- Responses (exact jsonb):
+--   cancel ok   {ok:true, visitId, tokenNo, visitStatus:'cancelled', endReason:'staff_cancelled', teaState,
+--               shakeState, refundEntryId (uuid | null)}  — no balance (O-5)
+--   refund ok   {ok:true, entryId, visitId, tokenNo}      — no balance
+--   refusals    {ok:false, code} + not_refundable {visitStatus}; already_refunded {entryId};
+--               visit_not_active {visitStatus, endReason}
+--   not stored: invalid_request, pin_change_required, not_found, forbidden, reason_required
+--   stored after the claim ('visit.cancel' / 'ledger.refund'): ok, visit_not_active, not_refundable,
+--               already_refunded, center_inactive
+-- Step order (3): visit read → not_found; role at the visit's center (user_center_ids staff|center_admin) →
+--   forbidden; own visit (v.user_id = p_actor) with a refund → forbidden (D-41); reason null or trimmed length
+--   outside 3–200 → reason_required.
+-- Audit (AC-21, R-6): cancel = exactly one `visit.cancelled` row (object_type visit, object_id = the visit (D-11),
+--   center = the visit's center, reason = btrim(reason), request_id = key, actor_role staff | center_admin; before
+--   {status, tea_state, shake_state}; after {status, end_reason, tea_state, shake_state, token_no, service_day,
+--   refund_entry_id} + balance_after only with a refund). refund = exactly one `credit.refunded` row (object_type
+--   ledger_entry, object_id = the refund entry; after {membership_id, visit_id, debit_entry_id, token_no, quantity,
+--   balance_after}; its `before` is not asserted: the spec does not list it).
+-- Fixtures (new here): members P1–P6 at A (+91 90000 03506–03511, opening balance 5 each), checked in at A, their
+--   teas walked by S through queue_advance_order (A8) to queued / preparing / served / completed. Seeded visits used:
+--   v5:XA@A:d6 (day_closed), v5:XA@A:d7 (staff_cancelled, d−7), v5:XA2@A:r (already refunded), v5:SM@A:now (SM's own
+--   visit), v4:M2@A (paused membership), v5:MC@C:* (inactive C), v5:XB@B:c (D-11 cases, rolled back).
+-- Red before A9 (A8 built; CI db): the D-11 cases (the A5 body ignores object_type / object_id: 'ok', want 23514);
+--   the 3 catalog lines; every call of the two new functions ({"raised":"42883", … does not exist}); the state,
+--   ledger, notes and audit lines after an accept (nothing moved); the tea_done order case (the visit is still
+--   active, so tea_done answers center_inactive); the AC-21 aggregates (0 rows). Green before A9 (guards): the two
+--   valid D-11 forms, the setup line, the "nothing written" lines after refusals.
+
+-- P2.0 D-11 (5): the refund audit lookup is keyed on (object_type, object_id) --------------------------------------
+-- as the owner, in a subtransaction that is always rolled back: a refund of v5:XB@B:c (cancelled, shake cancelled,
+-- its debit, active B), its notes row (CB, center_admin) and one audit row of the given form; then the deferred
+-- credit_ledger_refund_complete forced. Returns 'ok' or '<sqlstate> <message>'; the mode is deferred again after.
+create function pg_temp.d11(p_mode text) returns text language plpgsql as $$
+declare
+  v text; v_e uuid := gen_random_uuid(); v_v uuid := pg_temp.fx('v5:XB@B:c'); v_u uuid := pg_temp.fx('XB');
+  v_c uuid := pg_temp.fx('B'); v_m uuid := pg_temp.fx('m:XB@B'); v_action text; v_type text; v_obj uuid;
+  v_after jsonb;
+begin
+  perform set_config('role', 'none', true);
+  perform set_config('request.jwt.claims', '', true);
+  v_action := case when p_mode like 'refunded%' then 'credit.refunded' else 'visit.cancelled' end;
+  v_type := case p_mode when 'cancelled_ok' then 'visit' when 'cancelled_other_visit' then 'visit'
+                        when 'cancelled_other_type' then 'order' when 'refunded_ok' then 'ledger_entry'
+                        when 'refunded_other_type' then 'visit' end;
+  v_obj := case p_mode when 'cancelled_other_visit' then pg_temp.fx('v5:XB@B:now')
+                       when 'refunded_ok' then v_e when 'refunded_other_type' then v_e else v_v end;
+  if v_action = 'visit.cancelled' then
+    v_after := jsonb_build_object('status', 'cancelled', 'end_reason', 'staff_cancelled', 'refund_entry_id', v_e);
+  end if;
+  begin
+    insert into public.credit_ledger (id, membership_id, user_id, center_id, entry_type, quantity, visit_id)
+    values (v_e, v_m, v_u, v_c, 'refund', 1, v_v);
+    insert into public.credit_ledger_notes (entry_id, user_id, center_id, reason, actor_id, actor_role)
+    values (v_e, v_u, v_c, 'E2E t35 d11 member left', pg_temp.fx('CB'), 'center_admin');
+    insert into public.audit_events (actor_id, actor_role, action, object_type, object_id, center_id, reason, after)
+    values (pg_temp.fx('CB'), 'center_admin', v_action, v_type, v_obj, v_c, 'E2E t35 d11 member left', v_after);
+    begin
+      set constraints public.credit_ledger_refund_complete immediate;
+      v := 'ok';
+    exception when others then
+      v := sqlstate || ' ' || sqlerrm;
+    end;
+    raise exception 'd11 rollback' using errcode = 'WP035';
+  exception
+    when sqlstate 'WP035' then null;
+    when others then v := 'setup failed: ' || sqlstate || ' ' || sqlerrm;
+  end;
+  set constraints public.credit_ledger_refund_complete deferred;
+  return v;
+end $$;
+select is(pg_temp.d11('cancelled_other_visit'),
+  '23514 credit_ledger: refund needs a reason, an actor and an audit row',
+  'D-11: refund + notes + visit.cancelled audit whose after.refund_entry_id names the refund but whose object_id is ANOTHER visit → 23514 at commit');
+select is(pg_temp.d11('cancelled_other_type'),
+  '23514 credit_ledger: refund needs a reason, an actor and an audit row',
+  'D-11: refund + notes + visit.cancelled audit (object_id = the visit, after.refund_entry_id = the refund) with object_type ''order'' (≠ visit) → 23514 at commit');
+select is(pg_temp.d11('refunded_other_type'),
+  '23514 credit_ledger: refund needs a reason, an actor and an audit row',
+  'D-11: refund + notes + credit.refunded audit naming the refund with object_type ''visit'' (≠ ledger_entry) → 23514 at commit');
+select is(pg_temp.d11('cancelled_ok'), 'ok',
+  'D-11 guard: the visit.cancelled form with object_type visit, object_id = the refund''s visit → passes at commit');
+select is(pg_temp.d11('refunded_ok'), 'ok',
+  'D-11 guard: the credit.refunded form with object_type ledger_entry, object_id = the refund → passes at commit');
+
+-- P2.1 catalog (3) ---------------------------------------------------------------------------------------------------
+select ok(to_regprocedure('public.queue_cancel_visit(uuid, uuid, text, uuid, text, boolean)') is not null,
+  'public.queue_cancel_visit(uuid, uuid, text, uuid, text, boolean) exists');
+select ok(to_regprocedure('public.queue_refund_visit(uuid, uuid, text, uuid, text)') is not null,
+  'public.queue_refund_visit(uuid, uuid, text, uuid, text) exists');
+select ok(to_regprocedure('private.close_visit(uuid, public.visit_end_reason)') is not null,
+  'private.close_visit(uuid, public.visit_end_reason) exists');
+
+-- P2.2 personas P1–P6 (+91 90000 03506–03511, H-1) ------------------------------------------------------------------
+insert into auth.users (id, instance_id, aud, role, email, phone)
+select format('00000000-0000-4000-8000-0000000350%s', lpad(n::text, 2, '0'))::uuid,
+       '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated',
+       format('u-35%s@users.wellnesspass.invalid', lpad(n::text, 2, '0')), format('9190000035%s', lpad(n::text, 2, '0'))
+  from generate_series(6, 11) as g(n);
+insert into public.profiles (id, display_name, phone_e164)
+select format('00000000-0000-4000-8000-0000000350%s', lpad(n::text, 2, '0'))::uuid,
+       format('E2E Q35 Member %s', n - 1), format('+9190000035%s', lpad(n::text, 2, '0'))
+  from generate_series(6, 11) as g(n);
+insert into public.auth_pins (user_id, pin_hash, must_change_pin)
+select format('00000000-0000-4000-8000-0000000350%s', lpad(n::text, 2, '0'))::uuid, 'x', false
+  from generate_series(6, 11) as g(n);
+insert into public.center_memberships
+  (id, user_id, center_id, phone_e164, display_name, status, status_changed_at,
+   consent_confirmed_at, consent_confirmed_by, consent_actor_role, consent_notice_version, created_by)
+select format('00000000-0000-4000-8000-0000000351%s', lpad(n::text, 2, '0'))::uuid,
+       format('00000000-0000-4000-8000-0000000350%s', lpad(n::text, 2, '0'))::uuid,
+       '00000000-0000-4000-8000-0000000c3001', format('+9190000035%s', lpad(n::text, 2, '0')),
+       format('E2E Q35 Desk P%s', n - 5), 'active', null, now(), '00000000-0000-4000-8000-000000003006',
+       'center_admin', 'r1-draft', '00000000-0000-4000-8000-000000003006'
+  from generate_series(6, 11) as g(n);
+-- opening balance 5 each (one statement per row, as above)
+create function pg_temp.ob35() returns void language plpgsql as $$
+begin
+  for n in 6 .. 11 loop
+    insert into public.credit_ledger (id, membership_id, user_id, center_id, entry_type, quantity) values
+      (format('00000000-0000-4000-8000-0000000352%s', lpad(n::text, 2, '0'))::uuid,
+       format('00000000-0000-4000-8000-0000000351%s', lpad(n::text, 2, '0'))::uuid,
+       format('00000000-0000-4000-8000-0000000350%s', lpad(n::text, 2, '0'))::uuid,
+       '00000000-0000-4000-8000-0000000c3001', 'opening_balance', 5);
+  end loop;
+end $$;
+select pg_temp.ob35();
+insert into pg_temp.iso_fx (label, id)
+select x.p || (n - 5), format('00000000-0000-4000-8000-00000003%s%s', x.h, lpad(n::text, 2, '0'))::uuid
+  from generate_series(6, 11) as g(n)
+ cross join (values ('P', '50'), ('m:P', '51')) as x(p, h);
+update pg_temp.iso_fx set label = label || '@A' where label ~ '^m:P[0-9]+$';
+
+-- helpers (part 2) ---------------------------------------------------------------------------------------------------
+create function pg_temp.cv(p_actor uuid, p_key uuid, p_hash text, p_visit uuid, p_reason text, p_refund boolean)
+returns jsonb language sql as $$
+  select pg_temp.call35(format(
+    'select public.queue_cancel_visit(%L::uuid, %L::uuid, %L::text, %L::uuid, %L::text, %L::boolean)',
+    p_actor, p_key, p_hash, p_visit, p_reason, p_refund)) $$;
+create function pg_temp.rv(p_actor uuid, p_key uuid, p_hash text, p_visit uuid, p_reason text) returns jsonb
+language sql as $$
+  select pg_temp.call35(format('select public.queue_refund_visit(%L::uuid, %L::uuid, %L::text, %L::uuid, %L::text)',
+                               p_actor, p_key, p_hash, p_visit, p_reason)) $$;
+-- by label: actor, key/hash number, visit label, reason, refund
+create function pg_temp.c35(p_actor text, p_n int, p_visit text, p_reason text, p_refund boolean) returns jsonb
+language sql as $$
+  select pg_temp.cv(pg_temp.fx(p_actor), pg_temp.k35(p_n), pg_temp.h35(p_n), pg_temp.fx(p_visit), p_reason, p_refund) $$;
+create function pg_temp.r35(p_actor text, p_n int, p_visit text, p_reason text) returns jsonb language sql as $$
+  select pg_temp.rv(pg_temp.fx(p_actor), pg_temp.k35(p_n), pg_temp.h35(p_n), pg_temp.fx(p_visit), p_reason) $$;
+
+-- the refund entry of a visit (as the owner; null when none)
+create function pg_temp.rid35(p_visit text) returns uuid language plpgsql as $$
+declare v uuid;
+begin
+  perform set_config('role', 'none', true);
+  select e.id into v from public.credit_ledger e where e.visit_id = pg_temp.fx(p_visit) and e.entry_type = 'refund'
+   order by e.created_at limit 1;
+  return v;
+end $$;
+-- expected responses
+create function pg_temp.xc35(p_visit text, p_tea text, p_shake text, p_refund boolean) returns jsonb
+language plpgsql as $$
+declare v_id uuid := pg_temp.fx(p_visit); v_token int; v_r uuid;
+begin
+  perform set_config('role', 'none', true);
+  select vv.token_no into v_token from public.visits vv where vv.id = v_id;
+  v_r := pg_temp.rid35(p_visit);
+  return jsonb_build_object('ok', true, 'visitId', v_id, 'tokenNo', v_token, 'visitStatus', 'cancelled',
+                            'endReason', 'staff_cancelled', 'teaState', p_tea, 'shakeState', p_shake,
+                            'refundEntryId', case when p_refund then coalesce(to_jsonb(v_r), '"<no refund row>"'::jsonb)
+                                                  else 'null'::jsonb end);
+end $$;
+create function pg_temp.xr35(p_visit text) returns jsonb language plpgsql as $$
+declare v_id uuid := pg_temp.fx(p_visit); v_token int;
+begin
+  perform set_config('role', 'none', true);
+  select vv.token_no into v_token from public.visits vv where vv.id = v_id;
+  return jsonb_build_object('ok', true, 'entryId', coalesce(to_jsonb(pg_temp.rid35(p_visit)), '"<no refund row>"'::jsonb),
+                            'visitId', v_id, 'tokenNo', v_token);
+end $$;
+create function pg_temp.nr35(p_status text) returns jsonb language sql immutable as $$
+  select jsonb_build_object('ok', false, 'code', 'not_refundable', 'visitStatus', p_status) $$;
+create function pg_temp.ar35(p_entry uuid) returns jsonb language sql immutable as $$
+  select jsonb_build_object('ok', false, 'code', 'already_refunded', 'entryId', p_entry) $$;
+
+-- a visit's refund rows, their notes and its membership's balance (SUM) (as the owner)
+create function pg_temp.lg35(p_visit text, p_n int) returns text language plpgsql as $$
+declare v_id uuid := pg_temp.fx(p_visit); v text;
+begin
+  perform set_config('role', 'none', true);
+  select format('refunds=%s rows=[%s] notes=[%s] balance=%s',
+           (select count(*) from public.credit_ledger e where e.visit_id = v_id and e.entry_type = 'refund'),
+           (select string_agg(format('qty=%s m=%s u=%s c=%s sub=%s void=%s ref=%s', e.quantity,
+                                     pg_temp.lbl(e.membership_id), pg_temp.lbl(e.user_id), pg_temp.lbl(e.center_id),
+                                     coalesce(e.subscription_id::text, 'null'), coalesce(e.voids_entry_id::text, 'null'),
+                                     coalesce(e.order_ref, 'null')), ';')
+              from public.credit_ledger e where e.visit_id = v_id and e.entry_type = 'refund'),
+           (select string_agg(format('reason=%s actor=%s role=%s u=%s c=%s request=%s', n.reason, pg_temp.lbl(n.actor_id),
+                                     n.actor_role, pg_temp.lbl(n.user_id), pg_temp.lbl(n.center_id),
+                                     case when n.request_id = pg_temp.k35(p_n) then 'key'
+                                          else coalesce(n.request_id::text, 'null') end), ';')
+              from public.credit_ledger_notes n join public.credit_ledger e on e.id = n.entry_id
+             where e.visit_id = v_id and e.entry_type = 'refund'),
+           (select sum(e.quantity) from public.credit_ledger e where e.membership_id = vv.membership_id))
+    into v from public.visits vv where vv.id = v_id;
+  return coalesce(v, '<no visit>');
+end $$;
+
+-- the visit.cancelled audit row(s) of one visit + key (as the owner) and the expected text
+create function pg_temp.vc35(p_visit text, p_n int) returns text language plpgsql as $$
+declare v_id uuid := pg_temp.fx(p_visit); v text;
+begin
+  perform set_config('role', 'none', true);
+  select format('n=%s actor=%s role=%s type=%s center=%s reason=%s before=%s after=%s',
+                count(*), string_agg(pg_temp.lbl(a.actor_id), ','), string_agg(a.actor_role, ','),
+                string_agg(a.object_type, ','), string_agg(pg_temp.lbl(a.center_id), ','),
+                coalesce(string_agg(a.reason, ','), 'null'), string_agg(a.before::text, ','),
+                string_agg(a.after::text, ','))
+    into v
+    from public.audit_events a
+   where a.action = 'visit.cancelled' and a.object_id = v_id and a.request_id = pg_temp.k35(p_n);
+  return v;
+end $$;
+create function pg_temp.vcx35(p_actor text, p_role text, p_visit text, p_reason text, p_tea_before text,
+                              p_shake_before text, p_tea_after text, p_shake_after text, p_refund boolean)
+returns text language plpgsql as $$
+declare v_id uuid := pg_temp.fx(p_visit); r record; v_after jsonb;
+begin
+  perform set_config('role', 'none', true);
+  select vv.token_no, vv.service_day, vv.membership_id, pg_temp.lbl(vv.center_id) as center
+    into r from public.visits vv where vv.id = v_id;
+  v_after := jsonb_build_object('status', 'cancelled', 'end_reason', 'staff_cancelled', 'tea_state', p_tea_after,
+                                'shake_state', p_shake_after, 'token_no', r.token_no, 'service_day', r.service_day,
+                                'refund_entry_id', case when p_refund
+                                                        then coalesce(to_jsonb(pg_temp.rid35(p_visit)), '"<no refund row>"'::jsonb)
+                                                        else 'null'::jsonb end);
+  if p_refund then
+    v_after := v_after || jsonb_build_object('balance_after',
+                 (select sum(e.quantity) from public.credit_ledger e where e.membership_id = r.membership_id));
+  end if;
+  return format('n=1 actor=%s role=%s type=visit center=%s reason=%s before=%s after=%s', p_actor, p_role, r.center,
+                p_reason,
+                jsonb_build_object('status', 'active', 'tea_state', p_tea_before, 'shake_state', p_shake_before)::text,
+                v_after::text);
+end $$;
+
+-- the credit.refunded audit row(s) of one key (as the owner) and the expected text
+create function pg_temp.cr35(p_visit text, p_n int) returns text language plpgsql as $$
+declare v text; v_r uuid := pg_temp.rid35(p_visit);
+begin
+  perform set_config('role', 'none', true);
+  select format('n=%s actor=%s role=%s type=%s object_is_refund=%s center=%s reason=%s after=%s',
+                count(*), string_agg(pg_temp.lbl(a.actor_id), ','), string_agg(a.actor_role, ','),
+                string_agg(a.object_type, ','), coalesce(bool_and(a.object_id = v_r)::text, 'null'),
+                string_agg(pg_temp.lbl(a.center_id), ','), coalesce(string_agg(a.reason, ','), 'null'),
+                string_agg(a.after::text, ','))
+    into v
+    from public.audit_events a
+   where a.action = 'credit.refunded' and a.request_id = pg_temp.k35(p_n);
+  return v;
+end $$;
+create function pg_temp.crx35(p_actor text, p_role text, p_visit text, p_reason text) returns text
+language plpgsql as $$
+declare v_id uuid := pg_temp.fx(p_visit); r record;
+begin
+  perform set_config('role', 'none', true);
+  select vv.token_no, vv.membership_id, pg_temp.lbl(vv.center_id) as center,
+         (select e.id from public.credit_ledger e where e.visit_id = vv.id and e.entry_type = 'debit') as debit,
+         (select sum(e.quantity) from public.credit_ledger e where e.membership_id = vv.membership_id) as balance
+    into r from public.visits vv where vv.id = v_id;
+  return format('n=1 actor=%s role=%s type=ledger_entry object_is_refund=true center=%s reason=%s after=%s', p_actor,
+                p_role, r.center, p_reason,
+                jsonb_build_object('membership_id', r.membership_id, 'visit_id', v_id, 'debit_entry_id', r.debit,
+                                   'token_no', r.token_no, 'quantity', 1, 'balance_after', r.balance)::text);
+end $$;
+
+-- global write counters for cancel / refund (as the owner)
+create function pg_temp.gw9() returns text language plpgsql as $$
+declare v text;
+begin
+  perform set_config('role', 'none', true);
+  select format('cancel_audit=%s refund_audit=%s refunds=%s refund_notes=%s idem=%s',
+                (select count(*) from public.audit_events where action = 'visit.cancelled'),
+                (select count(*) from public.audit_events where action = 'credit.refunded'),
+                (select count(*) from public.credit_ledger where entry_type = 'refund'),
+                (select count(*) from public.credit_ledger_notes n join public.credit_ledger e on e.id = n.entry_id
+                  where e.entry_type = 'refund'),
+                (select count(*) from public.idempotency_keys where action in ('visit.cancel', 'ledger.refund')))
+    into v;
+  return v;
+end $$;
+
+-- P2.3 setup guard (1): P1–P6 check in at A; S walks the teas (A8): P2 preparing, P3 served, P4 completed --------
+create temp table ci35b (n text primary key, r jsonb);
+insert into pg_temp.ci35b (n, r) select 'P' || i, pg_temp.ci35('P' || i, 600 + i, 'P' || i) from generate_series(1, 6) i;
+create function pg_temp.walk35() returns text language plpgsql as $$
+declare v text := '';
+begin
+  v := v || coalesce(pg_temp.a35('S', 611, 'o35:P2:tea', 'queued') ->> 'state', '?') || ' ';
+  v := v || coalesce(pg_temp.a35('S', 612, 'o35:P3:tea', 'queued') ->> 'state', '?') || ' ';
+  v := v || coalesce(pg_temp.a35('S', 613, 'o35:P3:tea', 'preparing') ->> 'state', '?') || ' ';
+  v := v || coalesce(pg_temp.a35('S', 614, 'o35:P4:tea', 'queued') ->> 'state', '?') || ' ';
+  v := v || coalesce(pg_temp.a35('S', 615, 'o35:P4:tea', 'preparing') ->> 'state', '?') || ' ';
+  v := v || coalesce(pg_temp.a35('S', 616, 'o35:P4:tea', 'served') ->> 'state', '?');
+  return v;
+end $$;
+select is(
+  pg_temp.walk35() || ' | ' ||
+  (select string_agg(c.n || '=' || coalesce(c.r ->> 'ok', c.r::text) || ':' ||
+                     coalesce(pg_temp.row35('v35:' || c.n), '?'), '; ' order by c.n) from pg_temp.ci35b c),
+  'preparing preparing served preparing served completed | '
+  'P1=true:tea=queued shake=locked visit=active/null ended=null audit=0; '
+  'P2=true:tea=preparing shake=locked visit=active/null ended=null audit=1; '
+  'P3=true:tea=served shake=locked visit=active/null ended=null audit=2; '
+  'P4=true:tea=completed shake=queued visit=active/null ended=null audit=3; '
+  'P5=true:tea=queued shake=locked visit=active/null ended=null audit=0; '
+  'P6=true:tea=queued shake=locked visit=active/null ended=null audit=0',
+  'part 2 setup (guard): P1–P6 checked in at A; teas walked by S: P2 preparing, P3 served, P4 completed (shake queued)');
+select is(pg_temp.gw9(), 'cancel_audit=0 refund_audit=1 refunds=1 refund_notes=1 idem=0',
+  'part 2 baseline (guard): only the seeded refund of v5:XA2@A:r (1 refund, 1 notes row, 1 credit.refunded row), no cancel');
+
+-- P2.4 (0) invalid_request (12) ------------------------------------------------------------------------------------
+select is(pg_temp.cv(null, pg_temp.k35(620), pg_temp.h35(620), pg_temp.fx('v35:P6'), 'E2E member left', false),
+  pg_temp.err35('invalid_request'), 'cancel (0): null actor → invalid_request');
+select is(pg_temp.cv(pg_temp.fx('S'), null, pg_temp.h35(620), pg_temp.fx('v35:P6'), 'E2E member left', false),
+  pg_temp.err35('invalid_request'), 'cancel (0): null key → invalid_request');
+select is(pg_temp.cv(pg_temp.fx('S'), pg_temp.k35(620), null, pg_temp.fx('v35:P6'), 'E2E member left', false),
+  pg_temp.err35('invalid_request'), 'cancel (0): null hash → invalid_request');
+select is(pg_temp.cv(pg_temp.fx('S'), pg_temp.k35(620), upper(pg_temp.h35(620)), pg_temp.fx('v35:P6'), 'E2E member left', false),
+  pg_temp.err35('invalid_request'), 'cancel (0): malformed hash (upper-case hex) → invalid_request');
+select is(pg_temp.cv(pg_temp.fx('S'), pg_temp.k35(620), pg_temp.h35(620), null, 'E2E member left', false),
+  pg_temp.err35('invalid_request'), 'cancel (0): null visit → invalid_request');
+select is(pg_temp.cv(pg_temp.fx('S'), pg_temp.k35(620), pg_temp.h35(620), pg_temp.fx('v35:P6'), 'E2E member left', null),
+  pg_temp.err35('invalid_request'), 'cancel (0): null refund (not a boolean) → invalid_request');
+select is(pg_temp.rv(null, pg_temp.k35(621), pg_temp.h35(621), pg_temp.fx('v5:XA@A:d6'), 'E2E member left'),
+  pg_temp.err35('invalid_request'), 'refund (0): null actor → invalid_request');
+select is(pg_temp.rv(pg_temp.fx('S'), null, pg_temp.h35(621), pg_temp.fx('v5:XA@A:d6'), 'E2E member left'),
+  pg_temp.err35('invalid_request'), 'refund (0): null key → invalid_request');
+select is(pg_temp.rv(pg_temp.fx('S'), pg_temp.k35(621), null, pg_temp.fx('v5:XA@A:d6'), 'E2E member left'),
+  pg_temp.err35('invalid_request'), 'refund (0): null hash → invalid_request');
+select is(pg_temp.rv(pg_temp.fx('S'), pg_temp.k35(621), 'abc', pg_temp.fx('v5:XA@A:d6'), 'E2E member left'),
+  pg_temp.err35('invalid_request'), 'refund (0): malformed hash → invalid_request');
+select is(pg_temp.rv(pg_temp.fx('S'), pg_temp.k35(621), pg_temp.h35(621), null, 'E2E member left'),
+  pg_temp.err35('invalid_request'), 'refund (0): null visit → invalid_request');
+select is(pg_temp.gw9() || ' ' || pg_temp.row35('v35:P6') || ' | ' || pg_temp.lg35('v5:XA@A:d6', 621),
+  'cancel_audit=0 refund_audit=1 refunds=1 refund_notes=1 idem=0 '
+  'tea=queued shake=locked visit=active/null ended=null audit=0 | refunds=0 rows=[] notes=[] balance=7',
+  'invalid_request (guard): nothing written, nothing stored');
+
+-- P2.5 (2) gate, (3) visit / authZ / D-41 / reason (24): before the claim, not stored -----------------------------
+select is(pg_temp.c35('T', 630, 'v35:P6', 'E2E member left', false), pg_temp.err35('pin_change_required'),
+  'cancel (2): T (PIN change pending) → pin_change_required');
+select is(pg_temp.r35('T', 631, 'v5:XA@A:d6', 'E2E member left'), pg_temp.err35('pin_change_required'),
+  'refund (2): T (PIN change pending) → pin_change_required');
+select is(pg_temp.c35('S', 632, 'x:unknown', 'E2E member left', false), pg_temp.err35('not_found'),
+  'cancel (3): unknown visit → not_found');
+select is(pg_temp.r35('S', 633, 'x:unknown', 'E2E member left'), pg_temp.err35('not_found'),
+  'refund (3): unknown visit → not_found');
+select is(pg_temp.c35(p, 633 + i, 'v35:P6', 'E2E member left', false), pg_temp.err35('forbidden'),
+          format('AC-7 cancel (3): %s on a visit at A → forbidden', d))
+  from (values (1, 'SB', 'SB (staff of B)'), (2, 'M', 'M (member at A, no staff role)'),
+               (3, 'CB', 'CB (center admin of B)'),
+               (4, 'PA', 'PA (platform admin, no center role at A; D-56)')) as x(i, p, d)
+ order by i;
+select is(pg_temp.c35('SC', 638, 'v5:MC@C:now', 'E2E member left', false), pg_temp.err35('forbidden'),
+  'AC-11 cancel (3): SC (staff only at inactive C) → forbidden before the claim (inactive centers grant nothing)');
+select is(pg_temp.r35('SC', 639, 'v5:MC@C:c', 'E2E member left'), pg_temp.err35('forbidden'),
+  'AC-11 refund (3): SC on a cancelled visit at inactive C → forbidden before the claim');
+select is(pg_temp.r35('CA', 640, 'v5:MC@C:c', 'E2E member left'), pg_temp.err35('forbidden'),
+  'refund (3): CA (center admin of A) on a visit at C → forbidden');
+select is(pg_temp.r35('CB', 641, 'v5:XA@A:d6', 'E2E member left'), pg_temp.err35('forbidden'),
+  'refund (3): CB (center admin of B) on a visit at A → forbidden');
+select is(pg_temp.r35('PA', 642, 'v5:XA@A:d6', 'E2E member left'), pg_temp.err35('forbidden'),
+  'refund (3): PA without a center role → forbidden (D-56)');
+select is(pg_temp.c35('SM', 643, 'v5:SM@A:now', 'E2E my own visit', true), pg_temp.err35('forbidden'),
+  'AC-11/D-41 cancel with refund:true of one''s OWN visit (SM, staff@A + member@A) → forbidden');
+select is(pg_temp.r35('SM', 644, 'v5:SM@A:now', 'E2E my own visit'), pg_temp.err35('forbidden'),
+  'AC-11/D-41 refund of one''s own visit → forbidden (step (3), before the visit-state check)');
+select is(pg_temp.c35('S', 645, 'v35:P6', null, false), pg_temp.err35('reason_required'),
+  'AC-9 cancel: reason null → reason_required');
+select is(pg_temp.c35('S', 646, 'v35:P6', '  ab  ', false), pg_temp.err35('reason_required'),
+  'AC-9 cancel: reason of 2 trimmed characters → reason_required');
+select is(pg_temp.c35('S', 647, 'v35:P6', '  ' || rpad('E2E long reason ', 201, 'y') || '  ', false),
+  pg_temp.err35('reason_required'), 'AC-9 cancel: reason of 201 trimmed characters → reason_required');
+select is(pg_temp.c35('S', 648, 'v35:P6', '      ', true), pg_temp.err35('reason_required'),
+  'AC-10 cancel with refund: blank reason → reason_required');
+select is(pg_temp.r35('CA', 649, 'v5:XA@A:d6', null), pg_temp.err35('reason_required'),
+  'AC-11 refund: reason null → reason_required');
+select is(pg_temp.r35('CA', 650, 'v5:XA@A:d6', ' ab '), pg_temp.err35('reason_required'),
+  'AC-11 refund: reason of 2 trimmed characters → reason_required');
+select is(pg_temp.r35('CA', 651, 'v5:XA@A:d6', rpad('E2E long reason ', 201, 'y')), pg_temp.err35('reason_required'),
+  'AC-11 refund: reason of 201 characters → reason_required');
+-- precedence inside (3): not_found, forbidden (role, then D-41), then reason_required; (2) before (3)
+select is(pg_temp.c35('SB', 652, 'v35:P6', null, false), pg_temp.err35('forbidden'),
+  '(3) precedence: SB with a null reason → forbidden (authZ before the reason rule)');
+select is(pg_temp.c35('S', 653, 'x:unknown', null, true), pg_temp.err35('not_found'),
+  '(3) precedence: unknown visit with a null reason → not_found');
+select is(pg_temp.c35('SM', 654, 'v5:SM@A:now', 'x', true), pg_temp.err35('forbidden'),
+  '(3) precedence: own visit + refund with a bad reason → forbidden (D-41 before the reason rule)');
+select is(pg_temp.c35('T', 655, 'x:unknown', null, false), pg_temp.err35('pin_change_required'),
+  '(2) before (3): T on an unknown visit with a null reason → pin_change_required');
+select is(pg_temp.gw9() || ' ' || pg_temp.row35('v35:P6') || ' | ' || pg_temp.row35('v5:SM@A:now') || ' | '
+          || pg_temp.row35('v5:MC@C:now') || ' | ' || pg_temp.lg35('v5:XA@A:d6', 0) || ' | '
+          || pg_temp.lg35('v5:MC@C:c', 0),
+  'cancel_audit=0 refund_audit=1 refunds=1 refund_notes=1 idem=0 '
+  'tea=queued shake=locked visit=active/null ended=null audit=0 | '
+  'tea=completed shake=preparing visit=active/null ended=null audit=1 | '
+  'tea=queued shake=locked visit=active/null ended=null audit=0 | '
+  'refunds=0 rows=[] notes=[] balance=7 | refunds=0 rows=[] notes=[] balance=8',
+  '(2)/(3) refusals (guard): nothing written, nothing stored (no idempotency row for any of them)');
+
+-- P2.6 AC-9 cancel without refund from tea queued (P1), preparing (P2), served (P3) (19) ---------------------------
+select is(pg_temp.c35('S', 701, 'v35:P1', '  E2E member left early  ', false),
+  pg_temp.xc35('v35:P1', 'cancelled', 'cancelled', false),
+  'AC-9 S cancels P1 (tea queued) → {ok, visitId, tokenNo, visitStatus cancelled, endReason staff_cancelled, teaState cancelled, shakeState cancelled, refundEntryId null}');
+select is(pg_temp.ts35('o35:P1:tea') || ' | ' || pg_temp.ts35('o35:P1:shake') || ' | ' || pg_temp.row35('v35:P1'),
+  'state=cancelled queued_at=now preparing_at=null served_at=null completed_at=null cancelled_at=now changed=now queued_eq_changed=true | '
+  'state=cancelled queued_at=null preparing_at=null served_at=null completed_at=null cancelled_at=now changed=now queued_eq_changed=false | '
+  'tea=cancelled shake=cancelled visit=cancelled/staff_cancelled ended=now audit=0',
+  'AC-9 P1: tea queued → cancelled and shake locked → cancelled (cancelled_at = now()); visit cancelled/staff_cancelled, ended_at = now()');
+select is(pg_temp.vc35('v35:P1', 701),
+  pg_temp.vcx35('S', 'staff', 'v35:P1', 'E2E member left early', 'queued', 'locked', 'cancelled', 'cancelled', false),
+  'AC-9/AC-21 P1: one visit.cancelled row (actor S, staff, object the visit, center A, reason trimmed, before {status, tea_state, shake_state}, after {…, refund_entry_id null}, no balance_after)');
+select is(pg_temp.lg35('v35:P1', 701), 'refunds=0 rows=[] notes=[] balance=4',
+  'AC-9 P1: no refund, the debit stays (balance = SUM = 5 − 1 = 4)');
+select is(pg_temp.c35('CA', 702, 'v35:P2', 'abc', false),
+  pg_temp.xc35('v35:P2', 'cancelled', 'cancelled', false),
+  'AC-9 CA cancels P2 (tea preparing) with a 3-character reason → ok, teaState cancelled, shakeState cancelled');
+select is(pg_temp.ts35('o35:P2:tea') || ' | ' || pg_temp.row35('v35:P2'),
+  'state=cancelled queued_at=now preparing_at=now served_at=null completed_at=null cancelled_at=now changed=now queued_eq_changed=true | '
+  'tea=cancelled shake=cancelled visit=cancelled/staff_cancelled ended=now audit=1',
+  'AC-9 P2: tea preparing → cancelled (cancelled_at = now(), preparing_at kept); visit cancelled/staff_cancelled');
+select is(pg_temp.vc35('v35:P2', 702),
+  pg_temp.vcx35('CA', 'center_admin', 'v35:P2', 'abc', 'preparing', 'locked', 'cancelled', 'cancelled', false),
+  'AC-9/AC-21 P2: one visit.cancelled row, actor CA with actor_role center_admin');
+select is(pg_temp.lg35('v35:P2', 702), 'refunds=0 rows=[] notes=[] balance=4',
+  'AC-9 P2: no refund, balance 4');
+select is(pg_temp.c35('S', 703, 'v35:P3', '  ' || rpad('E2E long reason ', 200, 'z') || '  ', false),
+  pg_temp.xc35('v35:P3', 'served', 'cancelled', false),
+  'AC-9/R-7 S cancels P3 (tea served) with a 200-character trimmed reason → ok, teaState served (kept), shakeState cancelled');
+select is(pg_temp.ts35('o35:P3:tea') || ' | ' || pg_temp.ts35('o35:P3:shake') || ' | ' || pg_temp.row35('v35:P3'),
+  'state=served queued_at=now preparing_at=now served_at=now completed_at=null cancelled_at=null changed=now queued_eq_changed=true | '
+  'state=cancelled queued_at=null preparing_at=null served_at=null completed_at=null cancelled_at=now changed=now queued_eq_changed=false | '
+  'tea=served shake=cancelled visit=cancelled/staff_cancelled ended=now audit=2',
+  'AC-9/R-7 P3: the served tea keeps its state (no cancelled_at); the locked shake → cancelled; visit cancelled/staff_cancelled');
+select is(pg_temp.vc35('v35:P3', 703),
+  pg_temp.vcx35('S', 'staff', 'v35:P3', rpad('E2E long reason ', 200, 'z'), 'served', 'locked', 'served', 'cancelled', false),
+  'AC-9/AC-21 P3: one visit.cancelled row with the 200-character reason, after.tea_state served');
+select is(pg_temp.lg35('v35:P3', 703), 'refunds=0 rows=[] notes=[] balance=4',
+  'AC-9 P3: no refund, balance 4');
+select is(pg_temp.idem35('S', array[701, 703]) || ' ' || pg_temp.idem35('CA', array[702]) || ' '
+          || coalesce((pg_temp.stored35('S', 701) = pg_temp.xc35('v35:P1', 'cancelled', 'cancelled', false))::text, 'null'),
+  'rows=2 actions=visit.cancel rows=1 actions=visit.cancel true',
+  'AC-6 each cancel stored under action visit.cancel with its hash; the stored response = the returned one');
+select is(pg_temp.c35('S', 701, 'v35:P1', '  E2E member left early  ', false),
+  pg_temp.xc35('v35:P1', 'cancelled', 'cancelled', false),
+  'AC-6 cancel replay (same key, same hash) → the identical response, though the visit is no longer active');
+select is(pg_temp.cv(pg_temp.fx('S'), pg_temp.k35(701), pg_temp.h35(799), pg_temp.fx('v35:P1'), 'E2E member left', true),
+  pg_temp.err35('idempotency_conflict'), 'AC-6 cancel same key + other body → idempotency_conflict');
+select is(pg_temp.c35('CA', 704, 'v35:P1', 'E2E cancel again', false), pg_temp.vna35('cancelled', 'staff_cancelled'),
+  'AC-9 cancel of a staff-cancelled visit (new key) → visit_not_active {visitStatus cancelled, endReason staff_cancelled}');
+select is(pg_temp.c35('S', 705, 'v35:N1', 'E2E cancel served', true), pg_temp.vna35('completed', 'served'),
+  'AC-9 cancel (with refund) of a completed visit → visit_not_active {completed, served}');
+select is(pg_temp.c35('S', 706, 'v5:XA@A:d6', 'E2E cancel closed', false), pg_temp.vna35('cancelled', 'day_closed'),
+  'AC-9 cancel of a day-closed visit → visit_not_active {cancelled, day_closed}');
+select is(pg_temp.gw9() || ' ' || pg_temp.row35('v35:P1') || ' ' || pg_temp.idem35('CA', array[704]) || ' '
+          || pg_temp.idem35('S', array[705, 706]) || ' '
+          || coalesce((pg_temp.stored35('S', 705) = pg_temp.vna35('completed', 'served'))::text, 'null'),
+  'cancel_audit=3 refund_audit=1 refunds=1 refund_notes=1 idem=6 '
+  'tea=cancelled shake=cancelled visit=cancelled/staff_cancelled ended=now audit=0 '
+  'rows=1 actions=visit.cancel rows=2 actions=visit.cancel true',
+  'AC-6/AC-9 replay, conflict and visit_not_active wrote nothing (3 visit.cancelled rows for 3 cancels); visit_not_active stored');
+
+-- P2.7 AC-10 cancel with refund (R-6: one call, one audit row) (11) --------------------------------------------------
+select is(pg_temp.c35('S', 711, 'v35:P4', '  E2E shake not made  ', true),
+  pg_temp.xc35('v35:P4', 'completed', 'cancelled', true),
+  'AC-10 S cancels P4 (tea completed, shake queued) with refund:true → ok, teaState completed (kept), shakeState cancelled, refundEntryId = the refund (no balance in the response)');
+select is(pg_temp.ts35('o35:P4:tea') || ' | ' || pg_temp.ts35('o35:P4:shake') || ' | ' || pg_temp.row35('v35:P4'),
+  'state=completed queued_at=now preparing_at=now served_at=now completed_at=now cancelled_at=null changed=now queued_eq_changed=true | '
+  'state=cancelled queued_at=now preparing_at=null served_at=null completed_at=null cancelled_at=now changed=now queued_eq_changed=true | '
+  'tea=completed shake=cancelled visit=cancelled/staff_cancelled ended=now audit=3',
+  'AC-10/R-7 P4: completed tea kept; queued shake → cancelled; visit cancelled/staff_cancelled');
+select is(pg_temp.lg35('v35:P4', 711),
+  'refunds=1 rows=[qty=1 m=m:P4@A u=P4 c=A sub=null void=null ref=null] '
+  'notes=[reason=E2E shake not made actor=S role=staff u=P4 c=A request=key] balance=5',
+  'AC-10 P4: one refund +1 (visit_id = P4''s visit, same membership), one notes row (trimmed reason, actor S, staff, request_id = key); balance = SUM = 5 − 1 + 1');
+select is(pg_temp.vc35('v35:P4', 711),
+  pg_temp.vcx35('S', 'staff', 'v35:P4', 'E2E shake not made', 'completed', 'queued', 'completed', 'cancelled', true),
+  'AC-10/AC-21 P4: one visit.cancelled row with after.refund_entry_id = the refund and after.balance_after = 5');
+select is(
+  (select format('visit_cancelled=%s credit_refunded=%s',
+                 (select count(*) from public.audit_events a where a.action = 'visit.cancelled' and a.object_id = pg_temp.fx('v35:P4')),
+                 (select count(*) from public.audit_events a where a.action = 'credit.refunded'
+                     and a.object_id is not distinct from pg_temp.rid35('v35:P4')))),
+  'visit_cancelled=1 credit_refunded=0',
+  'R-6 cancel + refund = exactly one audit row (no separate credit.refunded row)');
+select is(pg_temp.c35('S', 711, 'v35:P4', '  E2E shake not made  ', true),
+  pg_temp.xc35('v35:P4', 'completed', 'cancelled', true),
+  'AC-6 cancel+refund replay → the identical response');
+select is(pg_temp.lg35('v35:P4', 711) || ' ' || pg_temp.idem35('S', array[711]),
+  'refunds=1 rows=[qty=1 m=m:P4@A u=P4 c=A sub=null void=null ref=null] '
+  'notes=[reason=E2E shake not made actor=S role=staff u=P4 c=A request=key] balance=5 rows=1 actions=visit.cancel',
+  'AC-6 replay: still one refund, balance 5, one idempotency row');
+select is(pg_temp.c35('CA', 712, 'v35:P5', 'E2E member unwell', true),
+  pg_temp.xc35('v35:P5', 'cancelled', 'cancelled', true),
+  'AC-10 CA cancels P5 (tea queued) with refund:true → ok, refundEntryId set');
+select is(pg_temp.lg35('v35:P5', 712) || ' | ' || pg_temp.row35('v35:P5'),
+  'refunds=1 rows=[qty=1 m=m:P5@A u=P5 c=A sub=null void=null ref=null] '
+  'notes=[reason=E2E member unwell actor=CA role=center_admin u=P5 c=A request=key] balance=5 | '
+  'tea=cancelled shake=cancelled visit=cancelled/staff_cancelled ended=now audit=0',
+  'AC-10 P5: refund + notes with actor_role center_admin; balance 5; orders cancelled');
+select is(pg_temp.vc35('v35:P5', 712),
+  pg_temp.vcx35('CA', 'center_admin', 'v35:P5', 'E2E member unwell', 'queued', 'locked', 'cancelled', 'cancelled', true),
+  'AC-10/AC-21 P5: one visit.cancelled row by CA (center_admin) with refund_entry_id and balance_after');
+select is(pg_temp.c35('S', 713, 'v4:M2@A', 'E2E paused member left', true),
+  pg_temp.xc35('v4:M2@A', 'completed', 'cancelled', true),
+  'AC-11/O-2 S cancels with refund the visit of M2 (membership paused) → ok');
+select is(pg_temp.lg35('v4:M2@A', 713) || ' '
+          || (select status::text from public.center_memberships where id = pg_temp.fx('m:M2@A')),
+  'refunds=1 rows=[qty=1 m=m:M2@A u=M2 c=A sub=null void=null ref=null] '
+  'notes=[reason=E2E paused member left actor=S role=staff u=M2 c=A request=key] balance=3 paused',
+  'AC-11 paused: refund +1 written (balance 3 − 1 + 1 = 3); the membership stays paused');
+
+-- P2.8 AC-10/AC-11 refund of a cancelled visit, refusals after the claim (21) ---------------------------------------
+select is(pg_temp.r35('CA', 721, 'v35:P6', 'E2E refund too early'), pg_temp.nr35('active'),
+  'AC-11 refund of an ACTIVE visit → not_refundable {visitStatus active}');
+select is(pg_temp.c35('S', 722, 'v35:P6', 'E2E member left', false),
+  pg_temp.xc35('v35:P6', 'cancelled', 'cancelled', false),
+  'AC-9 S cancels P6 without refund → ok, refundEntryId null');
+select is(pg_temp.r35('CA', 723, 'v35:P6', '  E2E refund after cancel  '), pg_temp.xr35('v35:P6'),
+  'AC-10 CA refunds the staff-cancelled P6 → {ok, entryId, visitId, tokenNo} (no balance)');
+select is(pg_temp.lg35('v35:P6', 723),
+  'refunds=1 rows=[qty=1 m=m:P6@A u=P6 c=A sub=null void=null ref=null] '
+  'notes=[reason=E2E refund after cancel actor=CA role=center_admin u=P6 c=A request=key] balance=5',
+  'AC-10 P6: one refund +1, one notes row (trimmed reason, CA, center_admin, request_id = key); balance 5');
+select is(pg_temp.cr35('v35:P6', 723),
+  pg_temp.crx35('CA', 'center_admin', 'v35:P6', 'E2E refund after cancel'),
+  'AC-10/AC-21 P6: one credit.refunded row (object_type ledger_entry, object_id = the refund, center A, reason, after {membership_id, visit_id, debit_entry_id, token_no, quantity 1, balance_after 5})');
+select is(pg_temp.r35('S', 724, 'v35:P6', 'E2E second refund'), pg_temp.ar35(pg_temp.rid35('v35:P6')),
+  'AC-11 second refund of P6 (other key, other actor) → already_refunded {entryId = the first refund}');
+select is(pg_temp.r35('CA', 723, 'v35:P6', '  E2E refund after cancel  '), pg_temp.xr35('v35:P6'),
+  'AC-6 refund replay → the identical response');
+select is(pg_temp.rv(pg_temp.fx('CA'), pg_temp.k35(723), pg_temp.h35(798), pg_temp.fx('v35:P6'), 'E2E other'),
+  pg_temp.err35('idempotency_conflict'), 'AC-6 refund same key + other body → idempotency_conflict');
+select is(pg_temp.lg35('v35:P6', 723) || ' ' || pg_temp.idem35('CA', array[721, 723]) || ' '
+          || pg_temp.idem35('S', array[724]) || ' '
+          || coalesce((pg_temp.stored35('CA', 721) = pg_temp.nr35('active'))::text, 'null') || ' '
+          || coalesce((pg_temp.stored35('S', 724) = pg_temp.ar35(pg_temp.rid35('v35:P6')))::text, 'null'),
+  'refunds=1 rows=[qty=1 m=m:P6@A u=P6 c=A sub=null void=null ref=null] '
+  'notes=[reason=E2E refund after cancel actor=CA role=center_admin u=P6 c=A request=key] balance=5 '
+  'rows=2 actions=ledger.refund rows=1 actions=ledger.refund true true',
+  'AC-11 not_refundable / already_refunded / replay / conflict: still one refund; refusals stored under ledger.refund');
+select is(pg_temp.r35('S', 725, 'v5:XA@A:d6', 'E2E no show yesterday'), pg_temp.xr35('v5:XA@A:d6'),
+  'AC-10 S refunds a DAY-CLOSED visit (XA, d−6) → ok');
+select is(pg_temp.cr35('v5:XA@A:d6', 725) || ' | ' || pg_temp.lg35('v5:XA@A:d6', 725),
+  pg_temp.crx35('S', 'staff', 'v5:XA@A:d6', 'E2E no show yesterday') || ' | '
+  || 'refunds=1 rows=[qty=1 m=m:XA@A u=XA c=A sub=null void=null ref=null] '
+  'notes=[reason=E2E no show yesterday actor=S role=staff u=XA c=A request=key] balance=8',
+  'AC-10 day-closed refund: one credit.refunded row (balance_after 8) and one notes row; balance 7 + 1 = 8');
+select is(pg_temp.r35('CA', 726, 'v5:XA@A:d7', 'E2E refund last week'), pg_temp.xr35('v5:XA@A:d7'),
+  'AC-11 no time limit in SQL: CA refunds a staff-cancelled visit of d−7 (served tea, cancelled shake) → ok');
+select is(pg_temp.lg35('v5:XA@A:d7', 726),
+  'refunds=1 rows=[qty=1 m=m:XA@A u=XA c=A sub=null void=null ref=null] '
+  'notes=[reason=E2E refund last week actor=CA role=center_admin u=XA c=A request=key] balance=9',
+  'AC-11 d−7 refund written; balance 9');
+select is(pg_temp.r35('S', 727, 'v5:XA2@A:r', 'E2E refund again'), pg_temp.ar35(pg_temp.fx('e5:XA2@A:r:refund')),
+  'AC-11 refund of the seeded refunded visit → already_refunded {entryId = e5:XA2@A:r:refund}');
+select is(pg_temp.r35('S', 728, 'v35:N1', 'E2E refund served'), pg_temp.nr35('completed'),
+  'AC-11 refund of a COMPLETED visit (shake served; 07 override) → not_refundable {visitStatus completed}');
+select is(pg_temp.c35('SM', 729, 'v5:SM@A:now', 'E2E my own visit', false),
+  pg_temp.xc35('v5:SM@A:now', 'completed', 'cancelled', false),
+  'AC-7/AC-11 SM cancels their OWN visit without refund → ok (only the refund is refused)');
+select is(pg_temp.r35('SM', 730, 'v5:SM@A:now', 'E2E my own visit'), pg_temp.err35('forbidden'),
+  'AC-11/D-41 SM refunds their own (now cancelled) visit → forbidden');
+select is(pg_temp.lg35('v5:SM@A:now', 0) || ' ' || pg_temp.row35('v5:SM@A:now') || ' '
+          || pg_temp.idem35('SM', array[730]),
+  'refunds=0 rows=[] notes=[] balance=0 tea=completed shake=cancelled visit=cancelled/staff_cancelled ended=now audit=1 '
+  'rows=0 actions=none',
+  'AC-11 own refund refused: nothing written, nothing stored; the own cancel kept the completed tea');
+select is(pg_temp.r35('CA', 731, 'v5:SM@A:now', 'E2E staff member left'), pg_temp.xr35('v5:SM@A:now'),
+  'AC-11 another staff member (CA) refunds SM''s cancelled visit → ok');
+select is(pg_temp.lg35('v5:SM@A:now', 731),
+  'refunds=1 rows=[qty=1 m=m:SM@A u=SM c=A sub=null void=null ref=null] '
+  'notes=[reason=E2E staff member left actor=CA role=center_admin u=SM c=A request=key] balance=1',
+  'AC-11 SM''s visit refunded by CA: balance 0 + 1 = 1');
+
+-- P2.9 tea_done order (verifier A8): visit ended by staff cancel, center then deactivated → visit_not_active (2) ----
+create function pg_temp.done_inactive35(p_member text, p_n int, p_visit text) returns jsonb language plpgsql as $$
+declare r jsonb;
+begin
+  perform set_config('role', 'none', true);
+  update public.centers set is_active = false where id = pg_temp.fx('A');
+  r := pg_temp.d35(p_member, p_n, p_visit);
+  perform set_config('role', 'none', true);
+  update public.centers set is_active = true where id = pg_temp.fx('A');
+  return r;
+end $$;
+select is(pg_temp.done_inactive35('P1', 732, 'v35:P1'), pg_temp.vna35('cancelled', 'staff_cancelled'),
+  'AC-8 order (spec l.444): P1''s visit was cancelled by staff, then A is deactivated; tea_done → visit_not_active {cancelled, staff_cancelled} (checked before center_inactive)');
+select is(pg_temp.row35('v35:P1') || ' ' || pg_temp.idem35('P1', array[732]) || ' '
+          || coalesce((pg_temp.stored35('P1', 732) = pg_temp.vna35('cancelled', 'staff_cancelled'))::text, 'null') || ' '
+          || (select is_active::text from public.centers where id = pg_temp.fx('A')),
+  'tea=cancelled shake=cancelled visit=cancelled/staff_cancelled ended=now audit=0 rows=1 actions=order.tea_done true true',
+  'AC-8 order case: nothing written, visit_not_active stored; A active again');
+
+-- P2.10 AC-21 + reconciliation over every cancel / refund of this file (6) -----------------------------------------
+select is(
+  (select format('rows=%s before_keys=%s after_keys=%s', count(*),
+                 (select string_agg(k.ks, ';' order by k.ks collate "C") from (select distinct (
+                    select string_agg(x, ',' order by x collate "C") from jsonb_object_keys(a2.before) x) as ks
+                    from public.audit_events a2 where a2.action = 'visit.cancelled') k),
+                 (select string_agg(k.ks, ';' order by k.ks collate "C") from (select distinct (
+                    select string_agg(x, ',' order by x collate "C") from jsonb_object_keys(a2.after) x) as ks
+                    from public.audit_events a2 where a2.action = 'visit.cancelled') k))
+     from public.audit_events a where a.action = 'visit.cancelled'),
+  'rows=8 before_keys=shake_state,status,tea_state '
+  'after_keys=balance_after,end_reason,refund_entry_id,service_day,shake_state,status,tea_state,token_no;'
+  'end_reason,refund_entry_id,service_day,shake_state,status,tea_state,token_no',
+  'AC-21 8 visit.cancelled rows: before keys exactly {shake_state, status, tea_state}; after keys exactly the 7 (no refund) or the 7 + balance_after (refund)');
+select is(
+  (select format('with_refund=%s without=%s balance_after_iff_refund=%s refund_ids_match=%s',
+                 count(*) filter (where a.after ->> 'refund_entry_id' is not null),
+                 count(*) filter (where a.after ->> 'refund_entry_id' is null),
+                 bool_and((a.after ? 'balance_after') = (a.after ->> 'refund_entry_id' is not null))::text,
+                 bool_and(a.after ->> 'refund_entry_id' is null
+                          or exists (select 1 from public.credit_ledger e
+                                      where e.id::text = a.after ->> 'refund_entry_id' and e.entry_type = 'refund'
+                                        and e.visit_id = a.object_id))::text)
+     from public.audit_events a where a.action = 'visit.cancelled'),
+  'with_refund=3 without=5 balance_after_iff_refund=true refund_ids_match=true',
+  'AC-21 balance_after only on visit.cancelled rows with a refund (P4, P5, M2); every refund_entry_id names a refund of that visit (object_id)');
+select is(
+  (select format('rows=%s after_keys=%s types=%s objects_are_refunds=%s',
+                 count(*), string_agg(distinct (select string_agg(x, ',' order by x collate "C")
+                                                  from jsonb_object_keys(a.after) x), ';'),
+                 string_agg(distinct a.object_type, ','),
+                 bool_and(exists (select 1 from public.credit_ledger e where e.id = a.object_id
+                                     and e.entry_type = 'refund' and e.visit_id::text = a.after ->> 'visit_id'))::text)
+     from public.audit_events a where a.action = 'credit.refunded' and a.request_id is not null),
+  'rows=4 after_keys=balance_after,debit_entry_id,membership_id,quantity,token_no,visit_id types=ledger_entry objects_are_refunds=true',
+  'AC-21 4 credit.refunded rows written by queue_refund_visit: after keys exactly the 6; object_type ledger_entry, object_id = a refund of after.visit_id');
+select is(
+  (select format('roles=%s reasons_set=%s requests_set=%s centers_match=%s pii=%s',
+                 string_agg(distinct a.actor_role, ',' order by a.actor_role),
+                 bool_and(a.reason is not null)::text, bool_and(a.request_id is not null)::text,
+                 bool_and(a.center_id = vv.center_id)::text,
+                 count(*) filter (where (coalesce(a.before::text, '') || coalesce(a.after::text, ''))
+                                        ~* '(e2e|iso4|iso5|ginger|lemon|warm|vanilla|desk|q35|\+91)'))
+     from public.audit_events a
+     join public.visits vv on vv.id = case when a.action = 'visit.cancelled' then a.object_id
+                                           else (a.after ->> 'visit_id')::uuid end
+    where a.action in ('visit.cancelled', 'credit.refunded') and a.request_id is not null),
+  'roles=center_admin,staff reasons_set=true requests_set=true centers_match=true pii=0',
+  'AC-21/D-23 every cancel/refund audit row: actor_role staff | center_admin, reason set, request_id set, center = the visit''s center; no reason, label, name or phone text in before/after');
+select is(
+  (select format('visit_cancelled=%s cancel_accepts=%s credit_refunded=%s refund_accepts=%s',
+                 (select count(*) from public.audit_events where action = 'visit.cancelled'),
+                 (select count(*) from public.idempotency_keys where action = 'visit.cancel' and response ->> 'ok' = 'true'),
+                 (select count(*) from public.audit_events where action = 'credit.refunded' and request_id is not null),
+                 (select count(*) from public.idempotency_keys where action = 'ledger.refund' and response ->> 'ok' = 'true'))),
+  'visit_cancelled=8 cancel_accepts=8 credit_refunded=4 refund_accepts=4',
+  'AC-21 audit rows = stored accepts (refusals write none): 8 cancels, 4 refunds');
+select is(
+  (select format('refunds=%s max_per_visit=%s on_cancelled_with_cancelled_shake=%s with_debit=%s notes_ok=%s',
+                 count(*), max(c.n),
+                 bool_and(vv.status = 'cancelled' and o.state = 'cancelled')::text,
+                 bool_and(exists (select 1 from public.credit_ledger d where d.visit_id = e.visit_id
+                                     and d.entry_type = 'debit' and d.quantity = -1
+                                     and d.membership_id = e.membership_id))::text,
+                 bool_and(exists (select 1 from public.credit_ledger_notes n where n.entry_id = e.id
+                                     and n.reason is not null and n.actor_role in ('staff', 'center_admin')))::text)
+     from public.credit_ledger e
+     join public.visits vv on vv.id = e.visit_id and vv.membership_id = e.membership_id
+     join public.orders o on o.visit_id = e.visit_id and o.kind = 'shake'
+     join (select visit_id, count(*) as n from public.credit_ledger where entry_type = 'refund' group by visit_id) c
+       on c.visit_id = e.visit_id
+    where e.entry_type = 'refund'),
+  'refunds=8 max_per_visit=1 on_cancelled_with_cancelled_shake=true with_debit=true notes_ok=true',
+  'AC-10/AC-12 reconciliation: 8 refunds (seed + P4, P5, M2, P6, XA d6, XA d7, SM), at most 1 per visit, each on a cancelled visit with a cancelled shake and its −1 debit, each with a notes row; P1–P3 got none (no automatic refund)');
 
 select * from finish();
 rollback;
