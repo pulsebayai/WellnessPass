@@ -251,7 +251,7 @@ select is(
 select is(
   pg_temp.q39($q$ select format('rls=%s policies=%s',
                                 (select c.relrowsecurity from pg_class c where c.oid = 'public.platform_settings'::regclass),
-                                (select string_agg(p.polname || ':' || p.polcmd || ':' ||
+                                (select string_agg(p.polname || ':' || p.polcmd::text || ':' ||
                                                    array_to_string(array(select r::regrole::text from unnest(p.polroles) r), '+'),
                                                    ',' order by p.polname)
                                    from pg_policy p where p.polrelid = 'public.platform_settings'::regclass)) $q$),
