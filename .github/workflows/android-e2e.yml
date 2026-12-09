@@ -25,6 +25,8 @@ jobs:
       # are pulled can hold e.g. 54324 (mail) when its container binds.
       - name: Start local Supabase (ephemeral ports below 54000, #24; retries once if runner ports collide)
         run: sudo sysctl -qw net.ipv4.ip_local_port_range="32768 54000" && supabase start -x studio,imgproxy,vector,logflare,supavisor,postgres-meta,storage-api,realtime || { supabase stop --no-backup || true; sleep 10; supabase start -x studio,imgproxy,vector,logflare,supavisor,postgres-meta,storage-api,realtime; }
+      - name: Disable wp-* cron jobs (local stack only; 05 M3)
+        run: psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -v ON_ERROR_STOP=1 -c "do \$\$ begin if to_regclass('cron.job') is not null then perform cron.alter_job(jobid, active := false) from cron.job where jobname like 'wp-%'; end if; end \$\$;"
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: pnpm }
