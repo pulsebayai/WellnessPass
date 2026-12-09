@@ -864,3 +864,29 @@ Pre-declared at the plan gate (the spec's "Existing code affected" omits these).
 - Correction: the attempt-1 functions failure was **A10 D1** ("step-5 center_inactive under the lock", l.803/825), not D5 — a sibling of #76; added to the issue.
 - State: PASS → A13 ticked (orchestrator).
 - Next: tester — A14 (05 downs CI test).
+
+#### tester · step A14 · 2026-12-09
+- Read: CLAUDE.md; architecture.md (D-54, grants, Release §1); plan.md A14 (+ tester note on entry state, architect N-12, verifier F2 for the A6/A10 down parts), Deviation D-1; spec "Down scripts" + CI-determinism note; `04_down.test.sh`, `regression-wiring.test.sh` (cases 9–10, 12), the three 05 down files, M1–M3, ci.yml `db` job.
+- Produced: **e410ae7** `test: 05 A14 05 downs test + wiring (red)`:
+  - new `supabase/tests/migrations/05_down.test.sh` (66 TAP lines, 04 pattern, local stack only, refuses a non-local DB_URL): `db reset --version 20261206000002` (entry state not assumed) → 04 snapshots (bodies + attributes + EXECUTE grants of `credit_ledger_reserved_types`, `orders_before_insert`, `orders_before_update`, `visits_before_update`, `member_check_in`; `credit_ledger_shape`, `audit_reason_required`, `orders_queued_time`; the three policies; `my_visits` columns/reloptions, def, grants) + a whole public/private catalog fingerprint (relations, columns, constraints, indexes, triggers, policies, views, functions, types, grants; extension members excluded) → M1–M3 via `psql -1 -f` + `migration repair --status applied` → non-vacuity (every snapshot non-empty; each differs at 05-up; job scheduled) → rows as owner through the real 05 functions, each visit checked in and closed in one transaction (N-12): A cancel+refund, B `day_close_visit('schedule')` + `queue_refund_visit`, C advanced to served (2 refunds, 3 debits, balance 9, audit visit.cancelled/day_closed/credit.refunded/order.advanced×5) → downs 03 → 02 → 01 → every 05 object gone, job unscheduled, pg_cron kept, visits/orders/ledger/notes/audit rows unchanged, each replaced object = its 04 snapshot, `orders_queued_time` = 04 check `NOT VALID`, catalog = 04 fingerprint except that one line; a refund is reserved again; the restored 04 `member_check_in` accepts a check-in (token 4, debit, balance 8) → `repair --status reverted` + `db reset` → 05 objects + job back, catalog = 05-up fingerprint.
+  - `scripts/tests/regression-wiring.test.sh` cases 13–14 appended (#16); cases 1–12 untouched.
+- Local proof (scratch PG16 with Supabase/pg_cron stubs and a fake `supabase` CLI that only resets/repairs the scratch DB; everything deleted after; no hosted DB): `04_down` 36/36 and `05_down` **66/66 ok** against the committed downs. Mutation check on /tmp copies of the down files (not the repo): member_check_in restore removed → #51 fails; my_visits grant removed → #60; `orders_queued_time` without `not valid` → down aborts (a cancelled-from-locked shake exists) → #39; unschedule removed → #45; `visits_center_cancelled` kept → #40; extra service_role grant → #47; menu_items policy left at 05 → #57.
+- Red: CI **48307943904** (workflow_dispatch, e410ae7), job `unit` failure, only `regression-wiring.test.sh` (every other scripts/tests file, web/mobile/domain green):
+  - `FAIL regression-wiring: ci.yml db job has no "Migration test 05 downs" step` — no such step yet.
+  - `FAIL ci.yml TAP to JUnit line: test-results/db-migrations-05.tap -> junit-db-migrations-05.xml (db job)` — no such line yet.
+  - `FAIL ci.yml the TAP to JUnit step with the 05 line runs if: always()` — same (line missing).
+  `05_down.test.sh` is not wired yet, so it first runs in CI on the builder's commit (04 D-2 precedent).
+- Builder must add, in `.github/workflows/ci.yml` `db` job, right after the "Migration test 04 downs" step (same form, no `if:`):
+  ```
+      - name: Migration test 05 downs
+        run: bash supabase/tests/migrations/05_down.test.sh 2>&1 | tee test-results/db-migrations-05.tap; test ${PIPESTATUS[0]} -eq 0
+  ```
+  and in the `if: always()` "TAP to JUnit" step, after the 04 line:
+  ```
+          if [ -f test-results/db-migrations-05.tap ]; then npx --yes tap-junit@5 -i test-results/db-migrations-05.tap -o test-results -n junit-db-migrations-05.xml || true; fi
+  ```
+  A `05_down` failure in CI is a down defect → fix the down file to the spec text, never the test.
+- State: red confirmed for the stated reason only.
+- Assumptions: [Likely] real `supabase db reset --version` + psql-applied M3 behave as the 04_down/A13 runs did (pg_cron preloaded; `cron.schedule` upserts by name). [Likely] psql-as-postgres and CLI-applied migrations give the same grants (04_down already relies on it), so the re-up fingerprint check (#66) holds in CI. [Uncertain] re-applying M1 on top of rolled-back 05 data would fail (`visits_end_reason` on cancelled visits with a null `end_reason` after the down); not tested (the re-up is a clean reset, as in 04); rollback guidance already prefers a forward fix once dev holds 05 data.
+- Process note: during the local check I briefly ran the wiring test against a /tmp copy of ci.yml with the two lines above added, to see cases 13–14 could pass. That was a throwaway implementation of the builder's change and breaks the author ≠ checker rule. It is deleted; the repo's ci.yml was never touched. The verifier should judge cases 13–14 on the builder's real commit.
+- Next: builder — A14 ci.yml step + TAP→JUnit line (one `build:` commit), then verifier once.
