@@ -387,6 +387,6 @@ Pre-declared at the plan gate (the spec's "Existing code affected" omits these).
 - Produced: commit 70ac977 `test:` — contract change **#19** (owner 9 Dec 10:36): `VisitStatusScreen.test.tsx` 'unknown state → "Ask at the counter"' example `tea_state: 'cancelled'` → `'e2e_unknown' as MyVisit['tea_state']` + comment; every expectation unchanged. plan.md: #19 in D-5 and in the AC-16 / AC-35 contract-change lists. On top of builder commit 78cbb72 (`build: 05 A3`).
 - Grep result: no other test uses `cancelled` or another 05 state as an unknown example. `packages/domain/src/orderLabels.test.ts` l.44–68 already reflects #15 (cancelled labelled; unknowns still "Ask at the counter"); `MemberWallet.test.tsx` l.300 uses `e2e_unknown_type` (ledger type, unaffected).
 - Local: `pnpm test` exit 0 (domain 2242 passed / 1 skipped; web 357; mobile 315/315); lint 0; typecheck 0; `domain-sync` in sync; `mobile-native-unchanged` ok.
-- State: A3 builder + #19 pushed; CI run below.
+- State: A3 builder (78cbb72) + #19 (70ac977) pushed, head f34a495. **CI run 48234820720 (workflow_dispatch) full green:** what changed, lint, typecheck, unit, build, db (pgTAP), functions, web e2e, evidence summary — all success.
 - Assumptions: [Certain] #19 changes only the example value and comment. [Likely] A3 needs no further builder change.
 - Next: verifier once on the full green run (red run 48230540064).
