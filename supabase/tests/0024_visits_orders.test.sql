@@ -20,6 +20,11 @@
 -- Red before A4 (the A4 part only; the A3 part stays green): catalog check finds no visits_complete trigger; the
 -- blocks that insert a debit fail 42703 `column "visit_id" of relation "credit_ledger" does not exist`; the block
 -- without a debit fails 42704 `constraint "visits_complete" does not exist`. The deferral guard is green before A4.
+-- 05 contract change #6 (05 step A4, owner-approved): the completed/cancelled visit inserts (v24 and the two
+-- visits_end_time cases) name the matching end_reason, so the same constraint still fires under 05 M1 (otherwise
+-- visits_end_reason, alphabetically first, would); the status UPDATE case walks the orders first and names
+-- end_reason = 'served'. Red before 05 M1: those 4 cases return 42703 `column "end_reason" of relation "visits"
+-- does not exist` (not ok; the file runs to the end).
 begin;
 create extension if not exists pgtap with schema extensions;
 select plan(116);
@@ -92,13 +97,18 @@ begin
 end $$;
 
 -- visit insert: membership label 'X@C' (prelude m:X@C, user X, center C); status 'active' → ended_at null, else now()
+-- 05 contract change #6 (A4): a non-active visit also names its matching end_reason (completed → served,
+-- cancelled → staff_cancelled), so 05 M1's visits_end_reason CHECK holds and the case still tests what it named;
+-- an active visit names no end_reason (the insert text is unchanged for it).
 create function pg_temp.v24(p_visit text, p_m text, p_token int, p_status text default 'active',
                             p_day text default '2026-12-06') returns text language sql stable as $$
-  select format('insert into public.visits (id, membership_id, user_id, center_id, service_day, token_no, status, ended_at, request_id) '
-                'values (%L, %L, %L, %L, %L, %s, %L, %s, gen_random_uuid())',
+  select format('insert into public.visits (id, membership_id, user_id, center_id, service_day, token_no, status, ended_at%s, request_id) '
+                'values (%L, %L, %L, %L, %L, %s, %L, %s%s, gen_random_uuid())',
+                case when p_status = 'active' then '' else ', end_reason' end,
                 pg_temp.fx(p_visit), pg_temp.fx('m:' || p_m), pg_temp.fx(split_part(p_m, '@', 1)),
                 pg_temp.fx(split_part(p_m, '@', 2)), p_day, p_token, p_status,
-                case when p_status = 'active' then 'null' else 'now()' end)
+                case when p_status = 'active' then 'null' else 'now()' end,
+                case p_status when 'active' then '' when 'completed' then ', ''served''' else ', ''staff_cancelled''' end)
 $$;
 
 -- tea order (valid shape unless the arguments say otherwise)
@@ -156,15 +166,15 @@ select is(
   'visits_end_time: an active visit with ended_at → 23514');
 select is(
   pg_temp.try24('owner', null,
-    format('insert into public.visits (membership_id, user_id, center_id, service_day, token_no, status, ended_at, request_id) '
-           'values (%L, %L, %L, ''2026-12-06'', 1, ''completed'', null, gen_random_uuid())',
+    format('insert into public.visits (membership_id, user_id, center_id, service_day, token_no, status, ended_at, end_reason, request_id) '
+           'values (%L, %L, %L, ''2026-12-06'', 1, ''completed'', null, ''served'', gen_random_uuid())',
            pg_temp.fx('m:M@A'), pg_temp.fx('M'), pg_temp.fx('A'))),
   '23514 new row for relation "visits" violates check constraint "visits_end_time"',
   'visits_end_time: a completed visit without ended_at → 23514');
 select is(
   pg_temp.try24('owner', null,
-    format('insert into public.visits (membership_id, user_id, center_id, service_day, token_no, status, ended_at, request_id) '
-           'values (%L, %L, %L, ''2026-12-06'', 1, ''cancelled'', null, gen_random_uuid())',
+    format('insert into public.visits (membership_id, user_id, center_id, service_day, token_no, status, ended_at, end_reason, request_id) '
+           'values (%L, %L, %L, ''2026-12-06'', 1, ''cancelled'', null, ''staff_cancelled'', gen_random_uuid())',
            pg_temp.fx('m:M@A'), pg_temp.fx('M'), pg_temp.fx('A'))),
   '23514 new row for relation "visits" violates check constraint "visits_end_time"',
   'visits_end_time: a cancelled visit without ended_at → 23514');
@@ -414,10 +424,20 @@ select is(
   (select label || '|' || sort_order || '|' || is_active || '|' || (updated_at = now()) from public.menu_items where id = pg_temp.fx('mi:A:tea2')),
   'E2E T24 Lemon Renamed|5|false|true',
   'menu_items_before_update: the update is stored and updated_at = now() (an explicit older value is overwritten)');
+-- 05 contract change #6 (A4): the orders are walked first (tea → completed, shake unlocked → served) and the
+-- UPDATE names end_reason = 'served', so the visit it completes is a valid 05 visit; the property (the row
+-- trigger accepts an UPDATE of the free columns) is unchanged
 select is(
-  pg_temp.try24('owner', (select setup from pg_temp.t24_full),
-    format('update public.visits set status = ''completed'', ended_at = now() where id = %L', pg_temp.fx('v24:1'))),
-  'ok', 'visits_before_update: owner UPDATE of status and ended_at is accepted');
+  pg_temp.try24('owner',
+    (select setup from pg_temp.t24_full)
+    || array(select format('update public.orders set state = %L%s where id = %L', s,
+                           case when s = 'queued' then ', queued_at = now()' else '' end, pg_temp.fx(o))
+               from (values (1, 'o24:tea', 'preparing'), (2, 'o24:tea', 'served'), (3, 'o24:tea', 'completed'),
+                            (4, 'o24:shake', 'queued'), (5, 'o24:shake', 'preparing'), (6, 'o24:shake', 'served'))
+                    as w(i, o, s)
+              order by i),
+    format('update public.visits set status = ''completed'', ended_at = now(), end_reason = ''served'' where id = %L', pg_temp.fx('v24:1'))),
+  'ok', 'visits_before_update: owner UPDATE of status, ended_at and end_reason is accepted (orders walked to tea completed, shake served)');
 select is(
   pg_temp.try24('owner', (select setup from pg_temp.t24_full),
     format('update public.orders set state = ''preparing'', state_changed_at = now(), queued_at = now() where id = %L', pg_temp.fx('o24:tea'))),

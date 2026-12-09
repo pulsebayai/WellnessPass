@@ -72,13 +72,19 @@ end $$;
 
 -- visit insert for membership label 'X@C' (prelude m:X@C, user X, center C). p_accepted is an SQL expression;
 -- the default now() is the transaction start, i.e. "inserted in this transaction" (spec M1 triggers).
+-- 05 contract change #18 (A4, owner-approved 9 Dec): a non-active visit also names its matching end_reason
+-- (completed → served, cancelled → staff_cancelled), so 05 M1's visits_end_reason CHECK holds and l.172 still
+-- reaches the debit rule (22023); an active visit names no end_reason (insert text unchanged for it).
 create function pg_temp.v25(p_visit text, p_m text, p_token int default 1, p_status text default 'active',
                             p_accepted text default 'now()') returns text language sql stable as $$
   select format('insert into public.visits (id, membership_id, user_id, center_id, service_day, token_no, status, '
-                'ended_at, accepted_at, request_id) values (%L, %L, %L, %L, ''2026-12-06'', %s, %L, %s, %s, gen_random_uuid())',
+                'ended_at%s, accepted_at, request_id) values (%L, %L, %L, %L, ''2026-12-06'', %s, %L, %s%s, %s, gen_random_uuid())',
+                case when p_status = 'active' then '' else ', end_reason' end,
                 pg_temp.fx(p_visit), pg_temp.fx('m:' || p_m), pg_temp.fx(split_part(p_m, '@', 1)),
                 pg_temp.fx(split_part(p_m, '@', 2)), p_token, p_status,
-                case when p_status = 'active' then 'null' else 'now()' end, p_accepted)
+                case when p_status = 'active' then 'null' else 'now()' end,
+                case p_status when 'active' then '' when 'completed' then ', ''served''' else ', ''staff_cancelled''' end,
+                p_accepted)
 $$;
 
 -- ledger row for membership label 'X@C' with an explicit visit_id (p_visit null → visit_id null). Optional

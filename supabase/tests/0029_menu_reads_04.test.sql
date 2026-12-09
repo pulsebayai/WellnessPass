@@ -181,8 +181,8 @@ select results_eq(
   $$ select pg_temp.lbl(visit_id), center_name, token_no, status::text, tea_label, surprise, tea_state::text, shake_state::text
        from public.my_visits order by token_no $$,
   $$ values ('v4:MAB@A'::text, 'E2E Iso3 A'::text, 42, 'active'::text, 'E2E Iso4 Lemon'::text, true, 'queued'::text, 'locked'::text),
-            ('v4:MAB@B', 'E2E Iso3 B', 46, 'completed', 'E2E Iso4 Ginger', false, 'queued', 'locked') $$,
-  'my_visits as MAB: both centers, the completed visit too; Surprise shows the chosen flavor (Lemon)');
+            ('v4:MAB@B', 'E2E Iso3 B', 46, 'completed', 'E2E Iso4 Ginger', false, 'completed', 'served') $$,
+  'my_visits as MAB: both centers, the completed visit too (05 #11: tea completed, shake served); Surprise shows the chosen flavor (Lemon)');
 reset role;
 select pg_temp."as"('M2');
 select pg_temp.check_rows($q$ select visit_id from public.my_visits $q$, '{v4:M2@A}', 'my_visits as M2 (paused at A): own visit still read');
