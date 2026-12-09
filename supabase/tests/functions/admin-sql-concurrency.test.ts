@@ -1453,7 +1453,7 @@ Deno.test({
         `${label} (i): B state_changed (${JSON.stringify(rb.data)})`);
       await expectDelta(before, q.c.id, [q.s1, q.s2], { adv: 1, idem: 2 }, `${label} (i)`);
       assertEquals(await chain(v.teaId), ['queued>preparing', 'preparing>served', 'served>completed'], `${label} (i): never a skipped edge`);
-      it16(race, 'sampled', `(i) B state_changed ${rb.data.currentState}`);
+      it16(`${race} (i) strictly stale`, 'sampled', `B state_changed ${rb.data.currentState}`);
       // (ii) the spec §3 example
       const w = await qVisit(pa, q);
       await walk(q.s1, w, 'preparing');
@@ -1466,10 +1466,11 @@ Deno.test({
         `${label} (ii): B noop (first) or state_changed {served} (after A) (${JSON.stringify(rd.data)})`);
       await expectDelta(before, q.c.id, [q.s1, q.s2], { adv: 1, idem: 2 }, `${label} (ii)`);
       assertEquals(await chain(w.teaId), ['queued>preparing', 'preparing>served'], `${label} (ii): audit rows = transitions`);
-      it16(race, 'sampled', `(ii) B ${rd.data.ok ? 'noop' : 'state_changed'}`);
+      it16(`${race} (ii) spec example`, 'sampled', `B ${rd.data.ok ? 'noop' : 'state_changed'}`);
       await reconciled05(label, q);
     }
-    await report16(t, race, { sampled: L });
+    await report16(t, `${race} (i) strictly stale`, { sampled: L });
+    await report16(t, `${race} (ii) spec example`, { sampled: L });
   }),
 });
 
