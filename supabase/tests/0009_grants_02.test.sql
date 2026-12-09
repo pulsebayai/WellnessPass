@@ -85,8 +85,8 @@ select is(
          where p.pronamespace = 'private'::regnamespace and has_function_privilege('authenticated', p.oid, 'EXECUTE')
          order by 1),
   array['can_reset_pin', 'has_center_role', 'is_platform_admin', 'my_center_ids', 'my_member_center_ids',
-        'pin_change_pending', 'visible_profile_ids'],
-  'private EXECUTE set for authenticated = exactly {pin_change_pending, my_center_ids, is_platform_admin, has_center_role, visible_profile_ids} + 03 {my_member_center_ids, can_reset_pin}');
+        'pin_change_pending', 'queue_member_name', 'visible_profile_ids', 'visit_refunded'],
+  'private EXECUTE set for authenticated = exactly {pin_change_pending, my_center_ids, is_platform_admin, has_center_role, visible_profile_ids} + 03 {my_member_center_ids, can_reset_pin} + 05 {queue_member_name, visit_refunded} (contract change #2, D-24 extended)');
 select is(
   array(select n from unnest(array['has_center_role', 'is_platform_admin', 'my_center_ids', 'pin_change_pending',
                                    'user_center_ids', 'user_is_platform_admin', 'user_pin_pending', 'visible_profile_ids']) n

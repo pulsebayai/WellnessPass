@@ -38,6 +38,10 @@ insert into pg_temp.iso_required (object, kind) values
   ('my_memberships',            'view'),
   ('ledger_history',            'view'),
   ('member_reset_permission',   'view');
+-- 05 contract change #12 (A6): my_visits reads credit_ledger from 05 on (its `refunded` column), so guard (d) sees it;
+-- its cells (member reads, refunded value, writes) are in 0030's matrix and 0038, under 0030's own coverage guard.
+insert into pg_temp.iso_covered_elsewhere (object, test_file) values
+  ('my_visits', '0030_isolation_05.test.sql');
 
 create temp table iso_personas (ord int primary key, persona text not null unique);
 insert into pg_temp.iso_personas values

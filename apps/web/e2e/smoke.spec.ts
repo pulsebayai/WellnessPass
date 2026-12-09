@@ -105,3 +105,26 @@ test('@smoke POST member-checkin without bearer → 401', async ({ request }) =>
   expect(res.status(), 'member-checkin without Authorization: status').toBe(401);
   expect(await res.json(), 'unauthorized body').toEqual({ ok: false, code: 'unauthorized' });
 });
+
+// 05 step A6 (spec Test strategy §1 → Smoke; plan H-5, Owner decision 6): read-only, no sign-in, safe for prod
+// (`--grep @smoke --no-deps`). Red at the test commit: PGRST205 (the views do not exist before 05 M1 part 3).
+test('@smoke anon REST on staff_queue, staff_unserved_visits → 401 / 42501, no rows', async ({ request }) => {
+  const url = process.env.SUPABASE_URL;
+  const key = process.env.SUPABASE_ANON_KEY;
+  test.skip(!url || !key, 'SUPABASE_URL / SUPABASE_ANON_KEY not provided');
+  for (const rel of ['staff_queue', 'staff_unserved_visits']) {
+    const res = await request.get(`${url}/rest/v1/${rel}?select=*&limit=1`, { headers: { apikey: key! } });
+    const body = await res.text();
+    let parsed: unknown = null;
+    try {
+      parsed = JSON.parse(body);
+    } catch {
+      // not JSON: checked below
+    }
+    const code = (parsed as { code?: string } | null)?.code;
+    expect(code, `${rel}: relation exists (not PGRST205)`).not.toBe('PGRST205');
+    expect(res.status(), `${rel}: status`).toBe(401);
+    expect(Array.isArray(parsed), `${rel}: no rows returned`).toBe(false);
+    expect(code, `${rel}: permission denied (42501)`).toBe('42501');
+  }
+});

@@ -1,0 +1,326 @@
+-- Isolation prelude for 05 (staff/admin reads, step A6). Used by 0030_isolation_05.test.sql and 0038_reads_05.test.sql.
+-- Named .psql so `supabase test db` (pg_prove --ext .sql --ext .pg) never collects it as a test. Load it inside
+-- the test transaction, after `create extension pgtap`:
+--     \ir test-utils/isolation_prelude_05.psql
+-- It loads test-utils/isolation_prelude_04.psql (and through it isolation_prelude_03.psql: the 11 personas, centers
+-- A/B active and C inactive, memberships, wallets, labels, helpers fx / lbl / as / check_rows / check_denied, as04,
+-- the opt-in seed04(); contracts in those files, unchanged) and adds:
+--   * persona SC = staff@C (C inactive) (spec §Isolation matrix, new in 05), +91 90000 03012;
+--   * extra fixture members (not matrix personas; pg_temp."as" works for them too): XA member@A (+91 90000 03013),
+--     XA2 member@A (03014), XB member@B (03015), and a second membership of SM at B (m:SM@B), so "SM's own B member
+--     visit is never in SM's staff_queue" can be checked. Every new membership's display name differs from the
+--     profile name (spec Test strategy §6 privacy: member_name = membership display name, not profiles.display_name);
+--     each gets an opening balance (e5:<m>:ob) so its debits are valid;
+--   * pg_temp.iso_personas_05 (ord, persona): the 12 read personas of the 05 matrix + service_role (writes);
+--   * pg_temp.as05(persona): as04 + 'dead:<persona>' (claims naming an auth.sessions row that was deleted: D-34);
+--   * null-safe helpers (tester A-5): a missing relation/function/column is ONE not-ok line, never a file abort:
+--       pg_temp.check_rows05(sql, expected labels[], description) → TAP line (as check_rows; any error = not ok + diag)
+--       pg_temp.check_refused05(sql, allowed sqlstates[], description) → TAP line; ok only when the statement fails
+--         with one of the allowed SQLSTATEs (a diag line names the SQLSTATE seen); success is rolled back and not ok
+--       pg_temp.q05(sql) → text: the first column of the first row ('<null>' for null, '<no row>' for none), or
+--         '<sqlstate> <message>' when the statement fails (as the current role)
+--   * (opt-in) pg_temp.seed05(): calls seed04(), then, as owner, builds the 05 read data below. Loading the file writes
+--     only 03-level rows (users, profiles, pins, the SC role, memberships, opening balances); seed05() needs M1 parts
+--     1–2 (A4, A5: end_reason, the state machine, the refund rules), never an A6 object, so it runs while A6 is red.
+--
+-- seed05() data (center-local day d = private.service_day(center timezone, now()); tokens unique per center and day):
+--   0. m:SM@A display name → 'E2E Iso5 Desk SM'; the stale seed04 visits v4:SM@A and v4:MC@C are closed as a lazy
+--      close would (tea and shake cancelled, visit cancelled / day_closed), so SM and MC can check in today.
+--   1. visits (each: tea queued + shake locked + its −1 debit at insert, then walked through allowed 05 edges):
+--      label           membership day   token  final shape
+--      v5:XA@A:d7      XA@A       d−7   7      cancelled staff_cancelled (tea served, shake cancelled)  → day 7: out
+--      v5:XA@A:d6      XA@A       d−6   6      cancelled day_closed (tea + shake cancelled)            → day 6: in
+--      v5:XA@A:y       XA@A       d−1   9      active (tea queued, shake locked): the STALE active visit
+--      v5:XA2@A:r      XA2@A      d     3      cancelled staff_cancelled (tea + shake cancelled) + REFUND (below)
+--      v5:XA2@A:now    XA2@A      d     1      active, tea preparing, shake locked
+--      v5:SM@A:now     SM@A       d     2      active, tea completed, shake queued (SM's own visit at A: is_own)
+--      v5:SM@B:now     SM@B       d     2      active (SM's own member visit at B)
+--      v5:XB@B:c       XB@B       d−2   4      cancelled staff_cancelled (tea + shake cancelled)
+--      v5:XB@B:now     XB@B       d     1      active
+--      v5:MC@C:c       MC@C       d−1   5      cancelled staff_cancelled (C is reactivated for the debits, then
+--      v5:MC@C:now     MC@C       d     1      active                     deactivated again, as seed04)
+--      orders o5:<k>:tea / o5:<k>:shake (labels of the seed04 menus mi4:<center>:tea/hot/shake); debits e5:<k>:d.
+--   2. refund of v5:XA2@A:r: e5:XA2@A:r:refund (+1), its credit_ledger_notes row (actor S as staff, reason
+--      'E2E iso5 refund ZQX7') and its credit.refunded audit row (actor S, staff, center A, same reason), as owner.
+--      The marker ZQX7 lets 0038 prove that no reason text reaches staff_queue, my_visits or ledger_history.
+--   3. pg_temp.iso05_tokens (entry_id, token_no, null_id, center, kind): every seed04 and seed05 debit + the refund,
+--      with a '#null' twin label (row visible, visit_token_no null), readable by every role (0023 pattern).
+--   The deferred checks (visits_complete, visits_state_consistent, orders_state_consistent,
+--   credit_ledger_refund_complete) are forced once at the end and deferred again (H-4).
+-- Wallets after seed05: XA@A 7, XA2@A 4 (5 − 2 + refund 1), XB@B 3, SM@B 1, SM@A 0, MC@C 8.
+-- Test numbers: +91 90000 030xx only, in-transaction, rolled back (H-1). Nothing here touches a fixture wallet.
+-- It prints nothing (no top-level SELECT), so the TAP stream stays clean.
+
+\ir isolation_prelude_04.psql
+
+-- users (03-level rows only) ----------------------------------------------------------------------------------------
+insert into auth.users (id, instance_id, aud, role, email, phone) values
+  ('00000000-0000-4000-8000-000000003012', '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'u-3012@users.wellnesspass.invalid', '919000003012'),
+  ('00000000-0000-4000-8000-000000003013', '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'u-3013@users.wellnesspass.invalid', '919000003013'),
+  ('00000000-0000-4000-8000-000000003014', '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'u-3014@users.wellnesspass.invalid', '919000003014'),
+  ('00000000-0000-4000-8000-000000003015', '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'u-3015@users.wellnesspass.invalid', '919000003015');
+
+insert into public.profiles (id, display_name, phone_e164) values
+  ('00000000-0000-4000-8000-000000003012', 'E2E Iso5 Staff C',     '+919000003012'),
+  ('00000000-0000-4000-8000-000000003013', 'E2E Iso5 Profile XA',  '+919000003013'),
+  ('00000000-0000-4000-8000-000000003014', 'E2E Iso5 Profile XA2', '+919000003014'),
+  ('00000000-0000-4000-8000-000000003015', 'E2E Iso5 Profile XB',  '+919000003015');
+
+insert into public.auth_pins (user_id, pin_hash, must_change_pin) values
+  ('00000000-0000-4000-8000-000000003012', 'x', false),
+  ('00000000-0000-4000-8000-000000003013', 'x', false),
+  ('00000000-0000-4000-8000-000000003014', 'x', false),
+  ('00000000-0000-4000-8000-000000003015', 'x', false);
+
+-- SC: staff at C (inactive), created by CC (center_admin@C)
+insert into public.role_assignments (id, user_id, role, center_id, created_by) values
+  ('00000000-0000-4000-8000-000000052001', '00000000-0000-4000-8000-000000003012', 'staff',
+   '00000000-0000-4000-8000-0000000c3003', '00000000-0000-4000-8000-000000003011');
+
+-- memberships (display name ≠ profile name; consent actor = the admin of that center, as the 03 prelude)
+insert into public.center_memberships
+  (id, user_id, center_id, phone_e164, display_name, status, status_changed_at,
+   consent_confirmed_at, consent_confirmed_by, consent_actor_role, consent_notice_version, created_by)
+values
+  ('00000000-0000-4000-8000-000000051001', '00000000-0000-4000-8000-000000003013', '00000000-0000-4000-8000-0000000c3001', '+919000003013', 'E2E Iso5 Desk XA',      'active', null, now(), '00000000-0000-4000-8000-000000003006', 'center_admin', 'r1-draft', '00000000-0000-4000-8000-000000003006'),
+  ('00000000-0000-4000-8000-000000051002', '00000000-0000-4000-8000-000000003014', '00000000-0000-4000-8000-0000000c3001', '+919000003014', 'E2E Iso5 Desk XA2',     'active', null, now(), '00000000-0000-4000-8000-000000003006', 'center_admin', 'r1-draft', '00000000-0000-4000-8000-000000003006'),
+  ('00000000-0000-4000-8000-000000051003', '00000000-0000-4000-8000-000000003015', '00000000-0000-4000-8000-0000000c3002', '+919000003015', 'E2E Iso5 Desk XB',      'active', null, now(), '00000000-0000-4000-8000-000000003007', 'center_admin', 'r1-draft', '00000000-0000-4000-8000-000000003007'),
+  ('00000000-0000-4000-8000-000000051004', '00000000-0000-4000-8000-000000003005', '00000000-0000-4000-8000-0000000c3002', '+919000003005', 'E2E Iso5 Desk SM at B', 'active', null, now(), '00000000-0000-4000-8000-000000003007', 'center_admin', 'r1-draft', '00000000-0000-4000-8000-000000003007');
+
+-- opening balances (one statement per row, as the 03 prelude)
+insert into public.credit_ledger (id, membership_id, user_id, center_id, entry_type, quantity) values
+  ('00000000-0000-4000-8000-000000053001', '00000000-0000-4000-8000-000000051001', '00000000-0000-4000-8000-000000003013', '00000000-0000-4000-8000-0000000c3001', 'opening_balance', 10);
+insert into public.credit_ledger (id, membership_id, user_id, center_id, entry_type, quantity) values
+  ('00000000-0000-4000-8000-000000053002', '00000000-0000-4000-8000-000000051002', '00000000-0000-4000-8000-000000003014', '00000000-0000-4000-8000-0000000c3001', 'opening_balance', 5);
+insert into public.credit_ledger (id, membership_id, user_id, center_id, entry_type, quantity) values
+  ('00000000-0000-4000-8000-000000053003', '00000000-0000-4000-8000-000000051003', '00000000-0000-4000-8000-000000003015', '00000000-0000-4000-8000-0000000c3002', 'opening_balance', 5);
+insert into public.credit_ledger (id, membership_id, user_id, center_id, entry_type, quantity) values
+  ('00000000-0000-4000-8000-000000053004', '00000000-0000-4000-8000-000000051004', '00000000-0000-4000-8000-000000003005', '00000000-0000-4000-8000-0000000c3002', 'opening_balance', 2);
+
+-- labels -----------------------------------------------------------------------------------------------------------
+insert into pg_temp.iso_fx (label, id) values
+  ('SC',           '00000000-0000-4000-8000-000000003012'),
+  ('XA',           '00000000-0000-4000-8000-000000003013'),
+  ('XA2',          '00000000-0000-4000-8000-000000003014'),
+  ('XB',           '00000000-0000-4000-8000-000000003015'),
+  ('ra:SC@C',      '00000000-0000-4000-8000-000000052001'),
+  ('m:XA@A',       '00000000-0000-4000-8000-000000051001'),
+  ('m:XA2@A',      '00000000-0000-4000-8000-000000051002'),
+  ('m:XB@B',       '00000000-0000-4000-8000-000000051003'),
+  ('m:SM@B',       '00000000-0000-4000-8000-000000051004'),
+  ('e5:XA@A:ob',   '00000000-0000-4000-8000-000000053001'),
+  ('e5:XA2@A:ob',  '00000000-0000-4000-8000-000000053002'),
+  ('e5:XB@B:ob',   '00000000-0000-4000-8000-000000053003'),
+  ('e5:SM@B:ob',   '00000000-0000-4000-8000-000000053004'),
+  ('e5:XA2@A:r:refund',      '00000000-0000-4000-8000-000000054001'),
+  ('e5:XA2@A:r:refund#null', '00000000-0000-4000-8000-000000054002');
+
+create temp table iso05_visits (ord int primary key, k text not null unique, m text not null, day_off int not null,
+                                tok int not null, shape text not null);
+insert into pg_temp.iso05_visits (ord, k, m, day_off, tok, shape) values
+  (1,  'XA@A:d7',   'XA@A',  -7, 7, 'cancel_ts'),
+  (2,  'XA@A:d6',   'XA@A',  -6, 6, 'cancel_dc'),
+  (3,  'XA@A:y',    'XA@A',  -1, 9, 'active_q'),
+  (4,  'XA2@A:r',   'XA2@A',  0, 3, 'cancel_sc'),
+  (5,  'XA2@A:now', 'XA2@A',  0, 1, 'active_p'),
+  (6,  'SM@A:now',  'SM@A',   0, 2, 'active_tc'),
+  (7,  'SM@B:now',  'SM@B',   0, 2, 'active_q'),
+  (8,  'XB@B:c',    'XB@B',  -2, 4, 'cancel_sc'),
+  (9,  'XB@B:now',  'XB@B',   0, 1, 'active_q'),
+  (10, 'MC@C:c',    'MC@C',  -1, 5, 'cancel_sc'),
+  (11, 'MC@C:now',  'MC@C',   0, 1, 'active_q');
+grant select on pg_temp.iso05_visits to public;
+
+-- v5:<k> (b), o5:<k>:tea (c), o5:<k>:shake (e), e5:<k>:d (d), e5:<k>:d#null (f)
+insert into pg_temp.iso_fx (label, id)
+select x.p || v.k || x.s, format('00000000-0000-4000-8000-00000005%s%s', x.h, lpad(v.ord::text, 3, '0'))::uuid
+  from pg_temp.iso05_visits v
+ cross join (values ('v5:', '', 'b'), ('o5:', ':tea', 'c'), ('o5:', ':shake', 'e'),
+                    ('e5:', ':d', 'd'), ('e5:', ':d#null', 'f')) as x(p, s, h);
+
+create temp table iso05_tokens (entry_id uuid primary key, token_no int not null, null_id uuid not null unique,
+                                center text not null, kind text not null);
+grant select on pg_temp.iso05_tokens to public;
+
+-- personas ---------------------------------------------------------------------------------------------------------
+create temp table iso_personas_05 (ord int primary key, persona text not null unique);
+insert into pg_temp.iso_personas_05 (ord, persona) values
+  (1, 'anon'), (2, 'M'), (3, 'MAB'), (4, 'M2'), (5, 'S'), (6, 'SM'), (7, 'CA'), (8, 'CB'), (9, 'PA'), (10, 'T'),
+  (11, 'MC'), (12, 'SC'), (13, 'service_role');
+grant select on pg_temp.iso_personas_05 to public;
+
+-- as05: as04 + 'dead:<persona>' = claims of a session that existed and was deleted (sign-out / reset; D-34)
+create function pg_temp.as05(p_persona text) returns void language plpgsql as $$
+declare v_sid uuid;
+begin
+  if p_persona like 'dead:%' then
+    perform set_config('role', 'none', true);
+    v_sid := gen_random_uuid();
+    insert into auth.sessions (id, user_id) values (v_sid, pg_temp.fx(substr(p_persona, 6)));
+    delete from auth.sessions where id = v_sid;
+    perform set_config('request.jwt.claims',
+      json_build_object('sub', pg_temp.fx(substr(p_persona, 6)), 'role', 'authenticated', 'session_id', v_sid)::text, true);
+    perform set_config('role', 'authenticated', true);
+  else
+    perform pg_temp.as04(p_persona);
+  end if;
+end $$;
+
+-- null-safe checks (A-5) -------------------------------------------------------------------------------------------
+create function pg_temp.check_rows05(p_sql text, p_expected text[], p_desc text) returns text language plpgsql as $$
+declare v_have text[];
+begin
+  begin
+    execute format('select coalesce(array_agg(f.label order by f.label collate "C"), ''{}'') '
+                   'from (%s) as q(id) join pg_temp.iso_fx f on f.id = q.id', p_sql) into v_have;
+  exception when others then
+    return ok(false, p_desc) || E'\n'
+        || diag(format('    failed (%s: %s); want {%s}', sqlstate, sqlerrm, array_to_string(p_expected, ',')));
+  end;
+  return is(v_have, array(select e from unnest(p_expected) e where e <> '' order by e collate "C"), p_desc);
+end $$;
+
+create function pg_temp.check_refused05(p_sql text, p_codes text[], p_desc text) returns text language plpgsql as $$
+begin
+  begin
+    execute p_sql;
+    raise exception 'statement succeeded' using errcode = 'WP005';  -- rolls the unexpected write back
+  exception when others then
+    if sqlstate = 'WP005' then
+      return ok(false, p_desc) || E'\n' || diag(format('    want one of {%s}, the statement succeeded',
+                                                       array_to_string(p_codes, ',')));
+    elsif sqlstate = any (p_codes) then
+      return ok(true, p_desc) || E'\n' || diag(format('    refused with %s', sqlstate));
+    else
+      return ok(false, p_desc) || E'\n' || diag(format('    want one of {%s}, got %s: %s',
+                                                       array_to_string(p_codes, ','), sqlstate, sqlerrm));
+    end if;
+  end;
+end $$;
+
+create function pg_temp.q05(p_sql text) returns text language plpgsql as $$
+declare v text; v_rows bigint;
+begin
+  begin
+    execute p_sql into v;
+    get diagnostics v_rows = row_count;
+  exception when others then
+    return sqlstate || ' ' || sqlerrm;
+  end;
+  if v is null then
+    return case when v_rows > 0 then '<null>' else '<no row>' end;
+  end if;
+  return v;
+end $$;
+
+-- seed05 (opt-in) ----------------------------------------------------------------------------------------------------
+create function pg_temp.seed05() returns void language plpgsql as $$
+declare
+  r record;
+  v_m uuid; v_u uuid; v_c uuid; v_v uuid; v_ot uuid; v_os uuid; v_tea uuid; v_hot uuid; v_shake uuid;
+  v_ctr text; v_tz text; v_day date; v_e uuid; v_n uuid;
+begin
+  perform pg_temp.seed04();
+  perform set_config('role', 'none', true);
+  perform set_config('request.jwt.claims', '', true);
+
+  -- 0. SM@A gets its own membership name; the stale seed04 visits of SM@A and MC@C are closed (day_closed)
+  v_m := pg_temp.fx('m:SM@A');
+  update public.center_memberships set display_name = 'E2E Iso5 Desk SM' where id = v_m;
+  for r in select * from (values ('SM@A'::text), ('MC@C')) as x(m) loop
+    v_ot := pg_temp.fx('o4:' || r.m || ':tea');
+    v_os := pg_temp.fx('o4:' || r.m || ':shake');
+    v_v := pg_temp.fx('v4:' || r.m);
+    update public.orders set state = 'cancelled' where id = v_ot;
+    update public.orders set state = 'cancelled' where id = v_os;
+    update public.visits set status = 'cancelled', end_reason = 'day_closed' where id = v_v;
+  end loop;
+
+  -- the debit rule needs an active center: C is switched on for its visits (as seed04)
+  v_c := pg_temp.fx('C');
+  update public.centers set is_active = true where id = v_c;
+
+  -- 1. visits
+  for r in select * from pg_temp.iso05_visits order by ord loop
+    v_ctr := split_part(r.m, '@', 2);
+    v_m := pg_temp.fx('m:' || r.m);
+    v_u := pg_temp.fx(split_part(r.m, '@', 1));
+    v_c := pg_temp.fx(v_ctr);
+    v_v := pg_temp.fx('v5:' || r.k);
+    v_ot := pg_temp.fx('o5:' || r.k || ':tea');
+    v_os := pg_temp.fx('o5:' || r.k || ':shake');
+    v_e := pg_temp.fx('e5:' || r.k || ':d');
+    v_n := pg_temp.fx('e5:' || r.k || ':d#null');
+    v_tea := pg_temp.fx('mi4:' || v_ctr || ':tea');
+    v_hot := pg_temp.fx('mi4:' || v_ctr || ':hot');
+    v_shake := pg_temp.fx('mi4:' || v_ctr || ':shake');
+    select c.timezone into v_tz from public.centers c where c.id = v_c;
+    v_day := private.service_day(v_tz, now()) + r.day_off;
+
+    insert into public.visits (id, membership_id, user_id, center_id, service_day, token_no, request_id)
+    values (v_v, v_m, v_u, v_c, v_day, r.tok, gen_random_uuid());
+    insert into public.orders (id, visit_id, user_id, center_id, kind, state, item_id, item_code, item_label,
+                               temperature_id, temperature_code, temperature_label)
+    select v_ot, v_v, v_u, v_c, 'tea', 'queued', f.id, f.code, f.label, t.id, t.code, t.label
+      from public.menu_items f, public.menu_items t
+     where f.id = v_tea and t.id = v_hot;
+    insert into public.orders (id, visit_id, user_id, center_id, kind, state, item_id, item_code, item_label)
+    select v_os, v_v, v_u, v_c, 'shake', 'locked', s.id, s.code, s.label
+      from public.menu_items s
+     where s.id = v_shake;
+    insert into public.credit_ledger (id, membership_id, user_id, center_id, entry_type, quantity, visit_id)
+    values (v_e, v_m, v_u, v_c, 'debit', -1, v_v);
+
+    if r.shape = 'active_p' then
+      update public.orders set state = 'preparing' where id = v_ot;
+    elsif r.shape = 'active_tc' then
+      update public.orders set state = 'preparing' where id = v_ot;
+      update public.orders set state = 'served'    where id = v_ot;
+      update public.orders set state = 'completed' where id = v_ot;
+      update public.orders set state = 'queued'    where id = v_os;
+    elsif r.shape in ('cancel_sc', 'cancel_dc') then
+      update public.orders set state = 'cancelled' where id = v_ot;
+      update public.orders set state = 'cancelled' where id = v_os;
+      update public.visits set status = 'cancelled',
+                               end_reason = case r.shape when 'cancel_sc' then 'staff_cancelled'
+                                                         else 'day_closed' end::public.visit_end_reason
+       where id = v_v;
+    elsif r.shape = 'cancel_ts' then
+      update public.orders set state = 'preparing' where id = v_ot;
+      update public.orders set state = 'served'    where id = v_ot;
+      update public.orders set state = 'cancelled' where id = v_os;
+      update public.visits set status = 'cancelled', end_reason = 'staff_cancelled' where id = v_v;
+    end if;
+
+    insert into pg_temp.iso05_tokens (entry_id, token_no, null_id, center, kind) values (v_e, r.tok, v_n, v_ctr, 'debit');
+  end loop;
+
+  v_c := pg_temp.fx('C');
+  update public.centers set is_active = false where id = v_c;
+
+  -- seed04 debits keep their tokens
+  insert into pg_temp.iso05_tokens (entry_id, token_no, null_id, center, kind)
+  select t.entry_id, t.token_no, t.null_id, split_part(split_part(pg_temp.lbl(t.entry_id), '@', 2), ':', 1), 'debit'
+    from pg_temp.iso04_tokens t;
+
+  -- 2. refund of v5:XA2@A:r (notes + audit by S as staff; reason marker ZQX7)
+  v_e := pg_temp.fx('e5:XA2@A:r:refund');
+  v_n := pg_temp.fx('e5:XA2@A:r:refund#null');
+  v_m := pg_temp.fx('m:XA2@A');
+  v_u := pg_temp.fx('XA2');
+  v_c := pg_temp.fx('A');
+  v_v := pg_temp.fx('v5:XA2@A:r');
+  insert into public.credit_ledger (id, membership_id, user_id, center_id, entry_type, quantity, visit_id)
+  values (v_e, v_m, v_u, v_c, 'refund', 1, v_v);
+  insert into public.credit_ledger_notes (entry_id, user_id, center_id, reason, actor_id, actor_role)
+  values (v_e, v_u, v_c, 'E2E iso5 refund ZQX7', pg_temp.fx('S'), 'staff');
+  insert into public.audit_events (actor_id, actor_role, action, object_type, object_id, center_id, reason)
+  values (pg_temp.fx('S'), 'staff', 'credit.refunded', 'ledger_entry', v_e, v_c, 'E2E iso5 refund ZQX7');
+  insert into pg_temp.iso05_tokens (entry_id, token_no, null_id, center, kind) values (v_e, 3, v_n, 'A', 'refund');
+
+  -- H-4: force every deferred check once (raises 23514 if a seeded row is inconsistent), then defer again
+  set constraints public.visits_complete, public.visits_state_consistent, public.orders_state_consistent,
+                  public.credit_ledger_refund_complete immediate;
+  set constraints public.visits_complete, public.visits_state_consistent, public.orders_state_consistent,
+                  public.credit_ledger_refund_complete deferred;
+end $$;

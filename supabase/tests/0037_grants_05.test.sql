@@ -10,8 +10,13 @@
 --     authenticated AND service_role (I-6) and is a SECURITY INVOKER plpgsql trigger function with search_path '';
 --     the create-or-replaced credit_ledger_reserved_types() keeps no EXECUTE for the four (guard); coverage guard:
 --     the set of functions behind the triggers on credit_ledger is exactly the checked set (+ 03 ones).
---   later parts (A6 policies/helpers/views, A7 platform_settings, A9–A13 functions) are appended at the end, each
---     with its own cases.
+--   part 3 (A6): the views staff_queue, staff_unserved_visits (new) and my_visits (re-stated): anon nothing,
+--     authenticated and service_role SELECT only (table_privs_are); the D-24 helpers private.queue_member_name(uuid)
+--     and private.visit_refunded(uuid): EXECUTE for authenticated and service_role, none for anon and PUBLIC, and
+--     their attributes (language sql, STABLE, SECURITY DEFINER, search_path ''); the private authenticated EXECUTE
+--     set = the 04 set + exactly these two (AC-20); coverage guard: every public view over visits/orders/menu_items
+--     has its table privileges checked here (A6) or in 0028 (04 views).
+--   later parts (A7 platform_settings, A9–A13 functions) are appended at the end, each with its own cases.
 -- Runs as the migration owner (postgres). No fixture rows needed.
 -- No case aborts the file (tester A-5): every new object is resolved with to_regtype / to_regprocedure, so a
 -- missing object is one not-ok line.
@@ -22,9 +27,13 @@
 -- Red before A5 (part 2): credit_ledger_refund_complete EXECUTE not ok (to_regprocedure is null), its attribute
 -- case not ok, credit_ledger coverage guard not ok (no credit_ledger_refund_complete trigger). Guard (ok before A5):
 -- credit_ledger_reserved_types has no EXECUTE for the four.
+-- Red before A6 (part 3; CI db): table_privs_are on staff_queue and staff_unserved_visits not ok ×6 ("Table
+-- public.staff_queue does not exist"); the two helpers' EXECUTE and attribute cases not ok (to_regprocedure is null);
+-- the private EXECUTE set not ok (have 7 names, want 9); the view coverage guard not ok (staff_queue,
+-- staff_unserved_visits missing). Guards (ok before A6): my_visits table privileges ×3.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(13);
+select plan(34);
 
 create function pg_temp.public_execute(p_fn oid) returns boolean language sql stable as $$
   select exists (select 1 from aclexplode(coalesce((select proacl from pg_proc where oid = p_fn),
@@ -115,6 +124,64 @@ select is(
   array['private.credit_ledger_before_insert', 'private.credit_ledger_refund_complete',
         'private.credit_ledger_reserved_types', 'private.history_immutable'],
   'coverage guard: the trigger functions on credit_ledger are exactly the 4 covered by 0037 part 2 / 0022');
+
+-- part 3 (A6) ------------------------------------------------------------------------------------------------------
+
+-- view privileges (9): anon nothing; authenticated and service_role SELECT only (spec M1–M3 grants summary)
+select table_privs_are('public', v, r, case when r = 'anon' then '{}'::text[] else array['SELECT'] end,
+    format('%s holds %s on %s', r, case when r = 'anon' then 'nothing' else 'SELECT only' end, v))
+  from unnest(array['staff_queue', 'staff_unserved_visits', 'my_visits']) with ordinality as a(v, vi)
+ cross join unnest(array['anon', 'authenticated', 'service_role']) with ordinality as b(r, ri)
+ order by vi, ri;
+
+-- D-24 helpers (8): EXECUTE authenticated + service_role; none for anon and PUBLIC
+select ok(to_regprocedure(f) is not null and has_function_privilege(r, to_regprocedure(f), 'EXECUTE'),
+  format('%s exists; %s has EXECUTE (D-24)', f, r))
+  from unnest(array['private.queue_member_name(uuid)', 'private.visit_refunded(uuid)']) with ordinality as x(f, i)
+ cross join unnest(array['authenticated', 'service_role']) with ordinality as y(r, j)
+ order by i, j;
+select ok(to_regprocedure(f) is not null and not has_function_privilege('anon', to_regprocedure(f), 'EXECUTE'),
+  format('%s exists; anon has no EXECUTE', f))
+  from unnest(array['private.queue_member_name(uuid)', 'private.visit_refunded(uuid)']) with ordinality as x(f, i)
+ order by i;
+select ok(to_regprocedure(f) is not null and not pg_temp.public_execute(to_regprocedure(f)),
+  format('%s exists; PUBLIC has no EXECUTE', f))
+  from unnest(array['private.queue_member_name(uuid)', 'private.visit_refunded(uuid)']) with ordinality as x(f, i)
+ order by i;
+
+-- helper attributes (2): spec M1 helpers (language sql, STABLE, SECURITY DEFINER, search_path '')
+select is(
+  (select format('returns=%s lang=%s volatile=%s secdef=%s search_path_empty=%s', p.prorettype::regtype, l.lanname,
+                 p.provolatile, p.prosecdef, coalesce(p.proconfig @> array['search_path=""'], false))
+     from pg_proc p join pg_language l on l.oid = p.prolang
+    where p.oid = to_regprocedure(f)),
+  format('returns=%s lang=sql volatile=s secdef=t search_path_empty=t', rt),
+  format('%s returns %s, language sql, STABLE, SECURITY DEFINER, search_path ''''', f, rt))
+  from (values (1, 'private.queue_member_name(uuid)', 'text'), (2, 'private.visit_refunded(uuid)', 'boolean')) as x(i, f, rt)
+ order by i;
+
+-- private EXECUTE set for authenticated (1): the 04 set + exactly the two helpers (AC-20; D-24 extended)
+select is(
+  array(select distinct p.proname::text from pg_proc p
+         where p.pronamespace = 'private'::regnamespace and has_function_privilege('authenticated', p.oid, 'EXECUTE')
+         order by 1),
+  array['can_reset_pin', 'has_center_role', 'is_platform_admin', 'my_center_ids', 'my_member_center_ids',
+        'pin_change_pending', 'queue_member_name', 'visible_profile_ids', 'visit_refunded'],
+  'private EXECUTE set for authenticated = the 04 set + exactly queue_member_name, visit_refunded');
+
+-- view coverage guard (1): every public view over visits, orders or menu_items has its privileges checked in a
+-- grants file (0028: ledger_history, my_visits; 0037 part 3: staff_queue, staff_unserved_visits, my_visits re-stated)
+select is(
+  array(select distinct v.relname::text collate "C"
+          from pg_rewrite rw
+          join pg_class v on v.oid = rw.ev_class
+          join pg_depend d on d.classid = 'pg_rewrite'::regclass and d.objid = rw.oid and d.refclassid = 'pg_class'::regclass
+          join pg_class t on t.oid = d.refobjid
+         where v.relnamespace = 'public'::regnamespace and v.relkind in ('v', 'm') and v.oid <> t.oid
+           and t.relnamespace = 'public'::regnamespace and t.relname in ('menu_items', 'visits', 'orders')
+         order by 1),
+  array['ledger_history', 'my_visits', 'staff_queue', 'staff_unserved_visits'],
+  'coverage guard: the public views over visits/orders/menu_items are exactly the 4 whose privileges 0028 / 0037 check');
 
 select * from finish();
 rollback;
