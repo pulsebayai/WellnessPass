@@ -344,3 +344,9 @@ Pre-declared at the plan gate (the spec's "Existing code affected" omits these).
 - State: A2 **GREEN** as expected (characterization, green on arrival; P-13). No behaviour difference found.
 - Assumptions: [Certain] 04 history headers are Date, Entry, Change, Reference, By, (sr-only) Action — **the entry-type column is "Entry", not "Type"**: A18's "Token right after Type" should read "right after Entry" (planner/designer to confirm before A18 part 2). [Likely] spec §2 "member_check_in audit after keys" will stay unchanged by M1–M3 for an accept with no earlier visit (spec says so; 0032 will tell). [Certain] `VisitStatusScreen` 04 copy already pinned (A-2), not appended.
 - Next: verifier (trivial lane: green run 48228405716; the 48227556852 db failure is a test setup error fixed in abb7a26, not a characterization difference; diff = 3 test files; test-path rules). Then A3.
+
+#### verifier · step A1 (CI half) · 2026-12-09
+- Read: 240827e, b038ae2, CI run 48224920023 (db job 148034211363).
+- Produced: verdict PASS — diff = 0031 only (`test:`) + plan.md handoff (`plan:`); 6 assertions per plan, skip path coded, no persistent state (all in begin…rollback); all 9 jobs green; 0031 ok, no skip (pg_cron 1.6.4 available, shared_preload_libraries readable and lists pg_cron).
+- State: PASS (CI half). A1 NOT ticked: hosted-dev half (owner decision 5) pending — the Supabase connector in this session has no access to the dev account (`ywubiirafqprhipoihak`), so the owner runs the two read-only queries in the dashboard.
+- Next: owner — dev query results; then tick A1.
