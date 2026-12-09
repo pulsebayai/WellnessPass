@@ -123,12 +123,20 @@ jobs:
       - run: mkdir -p test-results && supabase test db 2>&1 | tee test-results/db.tap; test ${PIPESTATUS[0]} -eq 0
       - name: Migration test AC-30 (02_app_role)
         run: bash supabase/tests/migrations/02_app_role.test.sh 2>&1 | tee test-results/db-migrations.tap; test ${PIPESTATUS[0]} -eq 0
+      - name: Re-disable wp-* cron jobs after Migration test AC-30 (02_app_role) (local stack only; 05 A21b)
+        run: psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -v ON_ERROR_STOP=1 -c "do \$\$ begin if to_regclass('cron.job') is not null then perform cron.alter_job(jobid, active := false) from cron.job where jobname like 'wp-%'; end if; end \$\$;"
       - name: Migration test 03 downs
         run: bash supabase/tests/migrations/03_down.test.sh 2>&1 | tee test-results/db-migrations-03.tap; test ${PIPESTATUS[0]} -eq 0
+      - name: Re-disable wp-* cron jobs after Migration test 03 downs (local stack only; 05 A21b)
+        run: psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -v ON_ERROR_STOP=1 -c "do \$\$ begin if to_regclass('cron.job') is not null then perform cron.alter_job(jobid, active := false) from cron.job where jobname like 'wp-%'; end if; end \$\$;"
       - name: Migration test 04 downs
         run: bash supabase/tests/migrations/04_down.test.sh 2>&1 | tee test-results/db-migrations-04.tap; test ${PIPESTATUS[0]} -eq 0
+      - name: Re-disable wp-* cron jobs after Migration test 04 downs (local stack only; 05 A21b)
+        run: psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -v ON_ERROR_STOP=1 -c "do \$\$ begin if to_regclass('cron.job') is not null then perform cron.alter_job(jobid, active := false) from cron.job where jobname like 'wp-%'; end if; end \$\$;"
       - name: Migration test 05 downs
         run: bash supabase/tests/migrations/05_down.test.sh 2>&1 | tee test-results/db-migrations-05.tap; test ${PIPESTATUS[0]} -eq 0
+      - name: Re-disable wp-* cron jobs after Migration test 05 downs (local stack only; 05 A21b)
+        run: psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -v ON_ERROR_STOP=1 -c "do \$\$ begin if to_regclass('cron.job') is not null then perform cron.alter_job(jobid, active := false) from cron.job where jobname like 'wp-%'; end if; end \$\$;"
       - if: always()
         name: TAP to JUnit
         run: |
