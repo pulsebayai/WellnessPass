@@ -128,3 +128,28 @@ test('@smoke anon REST on staff_queue, staff_unserved_visits → 401 / 42501, no
     expect(code, `${rel}: permission denied (42501)`).toBe('42501');
   }
 });
+
+// 05 step A7 (spec Test strategy §1 → Smoke; plan H-5, Owner decision 6, tester A-7): read-only, no sign-in, safe for
+// prod (`--grep @smoke --no-deps`). Red at the test commit: PGRST205 (platform_settings does not exist before 05 A7).
+test('@smoke anon REST on platform_settings → 401 / 42501, no rows', async ({ request }) => {
+  const url = process.env.SUPABASE_URL;
+  const key = process.env.SUPABASE_ANON_KEY;
+  test.skip(!url || !key, 'SUPABASE_URL / SUPABASE_ANON_KEY not provided');
+  const rel = 'platform_settings';
+  const res = await request.get(
+    `${url}/rest/v1/${rel}?select=staff_poll_interval_ms,tv_poll_interval_ms,tv_served_linger_s&limit=1`,
+    { headers: { apikey: key! } },
+  );
+  const body = await res.text();
+  let parsed: unknown = null;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    // not JSON: checked below
+  }
+  const code = (parsed as { code?: string } | null)?.code;
+  expect(code, `${rel}: relation exists (not PGRST205)`).not.toBe('PGRST205');
+  expect(res.status(), `${rel}: status`).toBe(401);
+  expect(Array.isArray(parsed), `${rel}: no rows returned`).toBe(false);
+  expect(code, `${rel}: permission denied (42501)`).toBe('42501');
+});

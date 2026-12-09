@@ -8,7 +8,13 @@
 --     SM's own B member visit never in SM's staff_queue); INSERT/UPDATE/DELETE/TRUNCATE on the three views
 --     (my_visits, staff_queue, staff_unserved_visits) refused for the 12 personas + service_role; own coverage guard
 --     (every public view over visits/orders/menu_items is in this matrix) + a seed guard.
---   later parts (A7 platform_settings rows; A8–A11 EXECUTE cells of the queue functions and tv_board) are appended.
+--   part 2 (A7; AC-19b, D-59; spec §Isolation matrix platform_settings rows, Test strategy §6): platform_settings
+--     SELECT of the 3 granted value columns × 12 personas (anon 42501; M, MAB, M2, T, MC, SC 0 rows; S, SM, CA, CB,
+--     PA exactly 1 row holding the defaults 2000/2000/60 — the read selects only the 3 value columns, whose grant is
+--     pinned exactly by 0037 part 4); `select id` / `updated_by` / `updated_at` → 42501 for the 12 client personas
+--     (no column grant); INSERT/UPDATE/DELETE/TRUNCATE → 42501 for the 12 + service_role; 2 extra cells (dead
+--     session of S and of PA → 0 rows, D-34); platform_settings joins the required list (guards (a)–(c), (e)).
+--   later parts (A8–A11 EXECUTE cells of the queue functions and tv_board) are appended.
 -- Table writes (INSERT/UPDATE/DELETE/TRUNCATE on visits, orders, menu_items) stay in 0023 (unchanged cells).
 -- View writes: a write to a view that is not auto-updatable fails in the rewriter before any privilege check
 -- (55000 "cannot insert into view"; TRUNCATE of a view: 42809 "is not a table"; checked on PG 16), so a view write cell is ok on
@@ -30,6 +36,9 @@
 --     (… visit_refunded …); the member_name cells and SM's staff_queue cell: 42P01;
 --   guards that hold before A6 too: the member cells (M, MAB, M2, T, MC, SC), my_visits cells and my_visits writes,
 --   guards (a), (c), (d), (e), the seed guard, and the anon helper cell (anon has no USAGE on private: 42501 either way).
+-- Red before A7 (part 2; A6 built; CI db): guard (b) `{platform_settings}` missing; all 12 + 36 + 52 platform_settings
+--   matrix cells and the 2 dead-session cells: 42P01 `relation "public.platform_settings" does not exist` (the
+--   0-row cells too: check_rows05 / q05 report the error, never an empty set). Part 1 lines stay green.
 begin;
 create extension if not exists pgtap with schema extensions;
 
@@ -55,7 +64,8 @@ insert into pg_temp.iso5_required (object, kind, writes) values
   ('my_visits',             'view',  true),
   ('staff_queue',           'view',  true),
   ('staff_unserved_visits', 'view',  true),
-  ('ledger_history',        'view',  false);   -- 03 view: its 03 cells and writes stay in 0020; token cell here
+  ('ledger_history',        'view',  false),   -- 03 view: its 03 cells and writes stay in 0020; token cell here
+  ('platform_settings',     'table', true);    -- part 2 (A7): reads, column refusals and writes all here
 
 -- label-set helpers (pure label arithmetic on the seed's naming: v4:/v5: visit → its two orders / its debit)
 create function pg_temp.ord05(p text) returns text language sql immutable as $$
@@ -220,6 +230,49 @@ select v, o, p.persona, 'refused',
  cross join pg_temp.iso_personas_05 p
  order by vi, oi, p.ord;
 
+-- part 2 (A7): platform_settings ---------------------------------------------------------------------------------
+-- The read maps the single row to a label: 'ps:defaults' when it holds exactly 2000/2000/60 (no test changes the row
+-- before this file runs; 0039 and the console-admin cases restore it), else 'ps:other' (shows up as a mismatch).
+-- It selects only the 3 granted value columns, so the cell proves the row is visible through them.
+insert into pg_temp.iso_fx (label, id) values
+  ('ps:defaults', '00000000-0000-4000-8000-000000059001'),
+  ('ps:other',    '00000000-0000-4000-8000-000000059002');
+insert into pg_temp.iso5_sql (object, op, sql) values
+  ('platform_settings', 'SELECT', $q$ select case when staff_poll_interval_ms = 2000 and tv_poll_interval_ms = 2000
+                                                   and tv_served_linger_s = 60
+                                              then '00000000-0000-4000-8000-000000059001'::uuid
+                                              else '00000000-0000-4000-8000-000000059002'::uuid end
+                                        from public.platform_settings $q$),
+  ('platform_settings', 'SELECT id',         $q$ select id from public.platform_settings $q$),
+  ('platform_settings', 'SELECT updated_by', $q$ select updated_by from public.platform_settings $q$),
+  ('platform_settings', 'SELECT updated_at', $q$ select updated_at from public.platform_settings $q$),
+  ('platform_settings', 'INSERT',   $q$ insert into public.platform_settings default values $q$),
+  ('platform_settings', 'UPDATE',   $q$ update public.platform_settings set staff_poll_interval_ms = 1000 $q$),
+  ('platform_settings', 'DELETE',   $q$ delete from public.platform_settings $q$),
+  ('platform_settings', 'TRUNCATE', $q$ truncate public.platform_settings $q$);
+-- reads: 42501 | 0 | 0 | 0 | 1 row | 1 row | 1 row | 1 row | 1 row | 0 | 0 | 0 (spec §Isolation matrix)
+insert into pg_temp.iso5_matrix (object, op, persona, expected)
+select 'platform_settings', 'SELECT', p.persona,
+       case when p.persona = 'anon' then '42501'
+            when p.persona in ('S', 'SM', 'CA', 'CB', 'PA') then 'ps:defaults'
+            else '' end
+  from pg_temp.iso_personas_05 p
+ where p.persona <> 'service_role'
+ order by p.ord;
+-- id / updated_by / updated_at: no column grant → 42501 for every client persona (12)
+insert into pg_temp.iso5_matrix (object, op, persona, expected, codes)
+select 'platform_settings', 'SELECT ' || c, p.persona, 'refused', array['42501']
+  from unnest(array['id', 'updated_by', 'updated_at']) with ordinality as a(c, ci)
+ cross join pg_temp.iso_personas_05 p
+ where p.persona <> 'service_role'
+ order by ci, p.ord;
+-- writes: 42501 for the 12 + service_role (no write grant for any client role or service_role; D-59)
+insert into pg_temp.iso5_matrix (object, op, persona, expected, codes)
+select 'platform_settings', o, p.persona, 'refused', array['42501']
+  from unnest(array['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']) with ordinality as b(o, oi)
+ cross join pg_temp.iso_personas_05 p
+ order by oi, p.ord;
+
 -- runner: one TAP line per matrix row of an object (as05 switches persona; every check is null-safe)
 create function pg_temp.run_matrix05(p_object text) returns setof text language plpgsql as $$
 declare r record;
@@ -245,8 +298,9 @@ begin
   end loop;
 end $$;
 
--- plan: every matrix row + 5 guards + 1 seed guard + 4 member_name cells + 17 extra cells
-select plan((select count(*)::int from pg_temp.iso5_matrix) + 27);
+-- plan: every matrix row + 5 guards + 1 seed guard + 4 member_name cells + 17 extra cells + 2 platform_settings
+-- dead-session cells (part 2)
+select plan((select count(*)::int from pg_temp.iso5_matrix) + 29);
 
 -- data (as owner; H-4: seed05 forces every deferred check once and defers again)
 select pg_temp.seed05();
@@ -257,8 +311,9 @@ select is(
   array(select r.object || ':' || r.kind || case when r.writes then '+writes' else '' end
           from pg_temp.iso5_required r order by r.object collate "C"),
   array['ledger_history:view', 'menu_items:table', 'my_visits:view+writes', 'orders:table',
-        'staff_queue:view+writes', 'staff_unserved_visits:view+writes', 'visits:table'],
-  'guard: required = visits, orders, menu_items (reads) + my_visits, staff_queue, staff_unserved_visits (reads + writes) + ledger_history (token cell)');
+        'platform_settings:table+writes', 'staff_queue:view+writes', 'staff_unserved_visits:view+writes',
+        'visits:table'],
+  'guard: required = visits, orders, menu_items (reads) + my_visits, staff_queue, staff_unserved_visits (reads + writes) + ledger_history (token cell) + platform_settings (reads + writes, part 2)');
 -- (b) each required object exists in public with its kind; tables have RLS on; views are security_invoker
 select is(
   array(select r.object from pg_temp.iso5_required r
@@ -298,13 +353,16 @@ select is(
          order by 1),
   '{}'::text[],
   'guard: every public view over visits, orders or menu_items is in this matrix (or listed as covered elsewhere)');
--- (e) the matrix is not vacuous: 84 read cells (7 objects × 12) and 156 view write cells (3 × 4 × 13)
+-- (e) the matrix is not vacuous: 96 read cells (8 objects × 12), 208 write cells (3 views × 4 × 13 + platform_settings
+-- 4 × 13) and 36 column-refusal cells (platform_settings id / updated_by / updated_at × 12)
 select is(
-  (select format('reads=%s writes=%s', count(*) filter (where codes is null), count(*) filter (where codes is not null
-                                                                                               and expected = 'refused'))
+  (select format('reads=%s writes=%s cols=%s',
+                 count(*) filter (where codes is null),
+                 count(*) filter (where codes is not null and expected = 'refused' and op not like 'SELECT %'),
+                 count(*) filter (where codes is not null and expected = 'refused' and op like 'SELECT %'))
      from pg_temp.iso5_matrix),
-  'reads=84 writes=156',
-  'guard: 84 read cells and 156 view write cells');
+  'reads=96 writes=208 cols=36',
+  'guard: 96 read cells, 208 write cells (views + platform_settings) and 36 platform_settings column-refusal cells');
 
 -- seed guard (1): as owner, the seed holds what the cells rely on, so an empty seed cannot pass a 0-row cell
 select is(
@@ -325,7 +383,7 @@ select is(
   'v5_visits=11 active=6 cancelled=5 v5_orders=22 v5_debits=11 refunds=1 v4_closed=2 sc_role=1',
   'seed guard: 11 seed05 visits (6 active, 5 cancelled), 22 orders, 11 debits, 1 refund, 2 closed seed04 visits, SC staff@C');
 
--- matrix (84 reads + 156 view writes): one statement per object, so a red object still prints its lines ------------
+-- matrix (96 reads + 208 writes + 36 column refusals): one statement per object, so a red object still prints its lines
 select * from pg_temp.run_matrix05('visits');                 -- 12
 select * from pg_temp.run_matrix05('orders');                 -- 12
 select * from pg_temp.run_matrix05('menu_items');             -- 12
@@ -333,6 +391,7 @@ select * from pg_temp.run_matrix05('my_visits');              -- 12 + 52
 select * from pg_temp.run_matrix05('staff_queue');            -- 12 + 52
 select * from pg_temp.run_matrix05('staff_unserved_visits');  -- 12 + 52
 select * from pg_temp.run_matrix05('ledger_history');         -- 12
+select * from pg_temp.run_matrix05('platform_settings');      -- 12 + 36 + 52 (part 2)
 reset role;
 
 -- staff_queue.member_name (4): A names for S, SM, CA; B names for CB (per-center membership display names) -------
@@ -438,6 +497,17 @@ reset role;
 select pg_temp.as05('anon');
 select pg_temp.check_refused05(format('select private.queue_member_name(%L::uuid)', pg_temp.fx('m:XA2@A')),
   array['42501'], 'extra: anon queue_member_name → 42501');
+reset role;
+
+-- part 2 (A7): platform_settings with a dead session (the auth.sessions row named by the claims was deleted; D-34):
+-- 0 rows for a staff and for a platform admin (the policy reads the D-24 helpers, which require a live session)
+select pg_temp.as05('dead:S');
+select is(pg_temp.q05($q$ select count(staff_poll_interval_ms)::text from public.platform_settings $q$), '0',
+  'platform_settings: S with a dead session → 0 rows');
+reset role;
+select pg_temp.as05('dead:PA');
+select is(pg_temp.q05($q$ select count(staff_poll_interval_ms)::text from public.platform_settings $q$), '0',
+  'platform_settings: PA with a dead session → 0 rows');
 reset role;
 
 select * from finish();

@@ -16,7 +16,13 @@
 --     their attributes (language sql, STABLE, SECURITY DEFINER, search_path ''); the private authenticated EXECUTE
 --     set = the 04 set + exactly these two (AC-20); coverage guard: every public view over visits/orders/menu_items
 --     has its table privileges checked here (A6) or in 0028 (04 views).
---   later parts (A7 platform_settings, A9–A13 functions) are appended at the end, each with its own cases.
+--   part 4 (A7; D-59, AC-19b, AC-20; architect I-6): table platform_settings: table_privs_are anon {}, authenticated
+--     {} (column grant only), service_role {SELECT}; column privileges (SELECT/INSERT/UPDATE/REFERENCES per column):
+--     anon none, authenticated SELECT on exactly the 3 value columns, service_role SELECT on every column and nothing
+--     else; public.admin_set_platform_settings(uuid, uuid, text, integer, integer, integer): EXECUTE service_role only
+--     (none for PUBLIC, anon, authenticated) and its attributes (returns jsonb, plpgsql, SECURITY DEFINER,
+--     search_path ''); private.platform_settings_guard(): no EXECUTE for PUBLIC, anon, authenticated, service_role.
+--   later parts (A8–A13 functions) are appended at the end, each with its own cases.
 -- Runs as the migration owner (postgres). No fixture rows needed.
 -- No case aborts the file (tester A-5): every new object is resolved with to_regtype / to_regprocedure, so a
 -- missing object is one not-ok line.
@@ -31,9 +37,12 @@
 -- public.staff_queue does not exist"); the two helpers' EXECUTE and attribute cases not ok (to_regprocedure is null);
 -- the private EXECUTE set not ok (have 7 names, want 9); the view coverage guard not ok (staff_queue,
 -- staff_unserved_visits missing). Guards (ok before A6): my_visits table privileges ×3.
+-- Red before A7 (part 4; CI db): table_privs_are on platform_settings not ok ×3 ("Table public.platform_settings
+-- does not exist"); column privileges not ok ×3 (exists=f); admin_set_platform_settings EXECUTE ×2 and attributes not
+-- ok (to_regprocedure is null); platform_settings_guard not ok (to_regprocedure is null). No guard in part 4.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(34);
+select plan(44);
 
 create function pg_temp.public_execute(p_fn oid) returns boolean language sql stable as $$
   select exists (select 1 from aclexplode(coalesce((select proacl from pg_proc where oid = p_fn),
@@ -182,6 +191,66 @@ select is(
          order by 1),
   array['ledger_history', 'my_visits', 'staff_queue', 'staff_unserved_visits'],
   'coverage guard: the public views over visits/orders/menu_items are exactly the 4 whose privileges 0028 / 0037 check');
+
+-- part 4 (A7) ------------------------------------------------------------------------------------------------------
+
+-- table privileges (3): anon nothing; authenticated nothing at table level (column grant only); service_role SELECT
+-- (spec M1 platform settings; architect I-6)
+select table_privs_are('public', 'platform_settings', r, p,
+    format('%s holds %s on platform_settings (table level)', r, d))
+  from (values (1, 'anon', '{}'::text[], 'nothing'),
+               (2, 'authenticated', '{}'::text[], 'nothing (column grant only)'),
+               (3, 'service_role', array['SELECT'], 'SELECT only')) as x(i, r, p, d)
+ order by i;
+
+-- column privileges (3): every (privilege, column) pair a role holds on platform_settings, in column order
+create function pg_temp.col_privs(p_role text) returns text language sql stable as $$
+  select format('exists=%s privs=%s', to_regclass('public.platform_settings') is not null,
+    coalesce((select string_agg(pr || ':' || a.attname, ',' order by a.attnum, pr collate "C")
+                from pg_attribute a
+               cross join unnest(array['SELECT', 'INSERT', 'UPDATE', 'REFERENCES']) as u(pr)
+               where a.attrelid = to_regclass('public.platform_settings') and a.attnum > 0 and not a.attisdropped
+                 and has_column_privilege(p_role, a.attrelid, a.attnum, pr)), ''))
+$$;
+select is(pg_temp.col_privs('anon'), 'exists=t privs=',
+  'platform_settings columns: anon holds no column privilege');
+select is(pg_temp.col_privs('authenticated'),
+  'exists=t privs=SELECT:staff_poll_interval_ms,SELECT:tv_poll_interval_ms,SELECT:tv_served_linger_s',
+  'platform_settings columns: authenticated SELECT on exactly the 3 value columns (no id, updated_at, updated_by; no write)');
+select is(pg_temp.col_privs('service_role'),
+  'exists=t privs=SELECT:id,SELECT:staff_poll_interval_ms,SELECT:tv_poll_interval_ms,SELECT:tv_served_linger_s,'
+  'SELECT:updated_at,SELECT:updated_by',
+  'platform_settings columns: service_role SELECT on every column, no INSERT/UPDATE/REFERENCES');
+
+-- admin_set_platform_settings (3): EXECUTE service_role only; attributes (02-pattern definer)
+select ok(to_regprocedure('public.admin_set_platform_settings(uuid, uuid, text, integer, integer, integer)') is not null
+          and has_function_privilege('service_role',
+                to_regprocedure('public.admin_set_platform_settings(uuid, uuid, text, integer, integer, integer)'), 'EXECUTE'),
+  'public.admin_set_platform_settings(uuid, uuid, text, integer, integer, integer) exists; service_role has EXECUTE');
+select ok(to_regprocedure('public.admin_set_platform_settings(uuid, uuid, text, integer, integer, integer)') is not null
+          and not pg_temp.public_execute(
+                to_regprocedure('public.admin_set_platform_settings(uuid, uuid, text, integer, integer, integer)'))
+          and not has_function_privilege('anon',
+                to_regprocedure('public.admin_set_platform_settings(uuid, uuid, text, integer, integer, integer)'), 'EXECUTE')
+          and not has_function_privilege('authenticated',
+                to_regprocedure('public.admin_set_platform_settings(uuid, uuid, text, integer, integer, integer)'), 'EXECUTE'),
+  'public.admin_set_platform_settings exists; no EXECUTE for PUBLIC, anon, authenticated');
+select is(
+  (select format('returns=%s lang=%s secdef=%s search_path_empty=%s', p.prorettype::regtype, l.lanname, p.prosecdef,
+                 coalesce(p.proconfig @> array['search_path=""'], false))
+     from pg_proc p join pg_language l on l.oid = p.prolang
+    where p.oid = to_regprocedure('public.admin_set_platform_settings(uuid, uuid, text, integer, integer, integer)')),
+  'returns=jsonb lang=plpgsql secdef=t search_path_empty=t',
+  'public.admin_set_platform_settings returns jsonb, plpgsql, SECURITY DEFINER, search_path ''''');
+
+-- platform_settings_guard (1): trigger function; no EXECUTE for PUBLIC, anon, authenticated, service_role (I-6)
+select ok(
+  to_regprocedure('private.platform_settings_guard()') is not null
+  and not pg_temp.public_execute(to_regprocedure('private.platform_settings_guard()'))
+  and not has_function_privilege('anon', to_regprocedure('private.platform_settings_guard()'), 'EXECUTE')
+  and not has_function_privilege('authenticated', to_regprocedure('private.platform_settings_guard()'), 'EXECUTE')
+  and not has_function_privilege('service_role', to_regprocedure('private.platform_settings_guard()'), 'EXECUTE'),
+  'private.platform_settings_guard() exists; no EXECUTE for PUBLIC, anon, authenticated, service_role (I-6)');
 
 select * from finish();
 rollback;
