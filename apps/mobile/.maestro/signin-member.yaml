@@ -4,8 +4,9 @@ name: Member signs in
 onFlowStart:
   - setAirplaneMode: disabled
 ---
-- launchApp:
-    clearState: true
+- clearState
+- runScript: scripts/settle.js
+- launchApp
 # Cold start (#28, #33): 60 s, raised from 30 s (owner, 4 Dec) because slow CI emulator cold starts overran it.
 - extendedWaitUntil:
     visible: { id: "phone-input" }

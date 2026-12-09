@@ -4,8 +4,9 @@ name: Offline sign-in is blocked
 onFlowComplete:
   - setAirplaneMode: disabled
 ---
-- launchApp:
-    clearState: true
+- clearState
+- runScript: scripts/settle.js
+- launchApp
 # Issue #33 (and #30): cold start first (same 60 s wait as the other flows, #28/#33; raised from 30 s,
 # owner 4 Dec, because slow CI emulator cold starts overran it), so airplane mode is switched on a
 # rendered, idle app and not during NetInfo's native start-up; the 15 s below now covers only the

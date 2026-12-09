@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Test stub for adb (issue #44 fix, tester-owned). Put this directory first on PATH so the guard under test
+# (scripts/ci/android-e2e-guard.ts) calls this instead of a device. It contacts nothing.
+# Every call appends one line "<kind> | <args>" to $ADB_STUB_LOG (leading -s <serial>/-t <id>/-H/-P/-e/-d dropped).
+# Kinds (matched on the joined arguments, so `shell pidof x` and `shell "pidof x"` are the same):
+#   pidof    — contains `pidof`
+#   window   — contains `dumpsys window`
+#   recents  — contains `dumpsys activity recents`
+#   am-start — contains `am start`
+#   other    — anything else (empty answer, exit 0)
+# Scripted answers: $ADB_STUB_DIR/<kind>.<n> (n = 1-based count of this kind's calls, so a poll can change over time),
+# else $ADB_STUB_DIR/<kind>, else empty. `pidof` exits 1 on an empty answer, as the device's pidof does.
+# `am start` prints a short success reply. No argument holds a secret (the guard never passes keys to adb).
+if [ -z "${ADB_STUB_LOG:-}" ]; then
+  echo "adb-stub: ADB_STUB_LOG is not set" >&2
+  exit 1
+fi
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -s|-t|-H|-P) shift 2 ;;
+    -e|-d) shift ;;
+    *) break ;;
+  esac
+done
+line="$*"
+case "$line" in
+  *pidof*) kind=pidof ;;
+  *"dumpsys window"*) kind=window ;;
+  *"dumpsys activity recents"*) kind=recents ;;
+  *"am start"*) kind=am-start ;;
+  *) kind=other ;;
+esac
+printf '%s | %s\n' "$kind" "$line" >> "$ADB_STUB_LOG"
+nth="$(grep -c "^$kind | " "$ADB_STUB_LOG")"
+dir="${ADB_STUB_DIR:-}"
+answer=''
+if [ -n "$dir" ] && [ -f "$dir/$kind.$nth" ]; then answer="$(cat "$dir/$kind.$nth")"
+elif [ -n "$dir" ] && [ -f "$dir/$kind" ]; then answer="$(cat "$dir/$kind")"; fi
+case "$kind" in
+  pidof)
+    [ -n "$answer" ] || exit 1
+    printf '%s\n' "$answer" ;;
+  am-start)
+    printf 'Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.pulsebay.wellnesspass/.MainActivity }\nStatus: ok\n' ;;
+  *)
+    [ -n "$answer" ] && printf '%s\n' "$answer" ;;
+esac
+exit 0

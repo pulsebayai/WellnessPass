@@ -6,7 +6,11 @@
 # 04 B10c (issue #44; plan A-47 as amended, D-52): diagnostics only. Readiness wait (report-only), logcat stream,
 # focus/pid sampler, timestamped Maestro output, screenshot copy and scripts/ci/android-e2e-diag.ts observe and report;
 # none of them changes the outcome: the script always exits with Maestro's code. No errexit on purpose.
-# Never starts, stops, clears or relaunches the app (no warm-up, no retry).
+# This script never starts, stops, clears or relaunches the app (no warm-up, no retry).
+# Issue #44 fix (sdlc/product/references/issue-44-fix-design.md, owner approved 8 Dec): scripts/ci/android-e2e-guard.ts
+# runs in the background on 127.0.0.1:54390. Flows call its /settle (via SETTLE_URL) between clearState and launchApp;
+# it relaunches the app once only on the `remove task` launch-race signature (`#44 relaunch`, cap 3) and never clears
+# or stops it. Its log ($out/guard.txt) feeds the diag summary (relaunch= settle_timeout=).
 set -u
 
 out=test-results
@@ -56,6 +60,10 @@ while true; do
 done &
 focus_pid=$!
 
+# (3) #44 guard: loopback settle helper + guarded relaunch (logs to $out/guard.txt; a bind failure only warns).
+node scripts/ci/android-e2e-guard.ts --logcat "$out/logcat-stream.txt" --port 54390 --log "$out/guard.txt" --package com.pulsebay.wellnesspass &
+guard_pid=$!
+
 adb install -r apps/mobile/android/app/build/outputs/apk/release/app-release.apk || exit $?
 
 device_state device-state-pre.txt
@@ -77,13 +85,14 @@ maestro test apps/mobile/.maestro \
   -e FIXTURE_PIN="${FIXTURE_PIN}" \
   -e SUPABASE_URL="${SUPABASE_URL:-}" \
   -e SERVICE_ROLE_KEY="${SUPABASE_SERVICE_ROLE_KEY:-}" \
+  -e SETTLE_URL="http://127.0.0.1:54390" \
   --format junit --output "$out/junit-android-e2e.xml" \
   --debug-output "$out/maestro" 2>&1 | stamp_lines | tee "$out/maestro-console.txt"
 rc=${PIPESTATUS[0]}
 
 # (5) Stop the background jobs (failures ignored).
-kill "$focus_pid" "$logcat_pid" > /dev/null 2>&1 || true
-wait "$focus_pid" "$logcat_pid" > /dev/null 2>&1 || true
+kill "$focus_pid" "$logcat_pid" "$guard_pid" > /dev/null 2>&1 || true
+wait "$focus_pid" "$logcat_pid" "$guard_pid" > /dev/null 2>&1 || true
 
 device_state device-state-post.txt
 adb logcat -d > "$out/logcat.txt" 2>&1 || true
@@ -97,7 +106,7 @@ for dir in "$PWD" "$HOME/.maestro"; do
 done
 
 # (7) Job-log diagnostics (report-only).
-node scripts/ci/android-e2e-diag.ts --console "$out/maestro-console.txt" --logcat "$out/logcat-stream.txt" --focus "$out/focus.txt" --debug "$out/maestro" --shots "$out/screenshots" --package com.pulsebay.wellnesspass
+node scripts/ci/android-e2e-diag.ts --console "$out/maestro-console.txt" --logcat "$out/logcat-stream.txt" --focus "$out/focus.txt" --debug "$out/maestro" --shots "$out/screenshots" --package com.pulsebay.wellnesspass --guard "$out/guard.txt"
 drc=$?
 if [ "$drc" -ne 0 ]; then
   echo "::warning title=#44 diag::diag script exited $drc"

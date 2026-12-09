@@ -1,0 +1,2 @@
+  mCurrentFocus=Window{5e6f u0 com.pulsebay.wellnesspass/com.pulsebay.wellnesspass.MainActivity}
+  mFocusedApp=ActivityRecord{7a8b u0 com.pulsebay.wellnesspass/.MainActivity t9}

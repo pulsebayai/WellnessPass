@@ -9,8 +9,9 @@ name: Staff member view
 onFlowStart:
   - setAirplaneMode: disabled
 ---
-- launchApp:
-    clearState: true
+- clearState
+- runScript: scripts/settle.js
+- launchApp
 # Cold start (#28, #33): 60 s, as the other flows.
 - extendedWaitUntil:
     visible: { id: "phone-input" }
