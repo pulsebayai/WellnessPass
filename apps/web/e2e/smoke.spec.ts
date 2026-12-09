@@ -167,7 +167,12 @@ test('@smoke POST queue-action without bearer → 401', async ({ request }) => {
   });
   expect(res.status(), 'queue-action without Authorization: status').toBe(401);
   expect(await res.json(), 'unauthorized body').toEqual({ ok: false, code: 'unauthorized' });
-  expect(res.headers()['access-control-allow-origin'], 'no CORS header').toBeUndefined();
+  // The function sets no CORS header; the LOCAL stack's gateway adds `*` itself, so this check runs on hosted targets
+  // only (dev/staging/prod), the same split as supabase/tests/functions/queue-action.test.ts (`if (!LOCAL)`).
+  const localStack = /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/.test(url!);
+  if (!localStack) {
+    expect(res.headers()['access-control-allow-origin'], 'no CORS header').toBeUndefined();
+  }
 });
 
 // 05 step A15 (plan A15 pw smoke append; Owner decision 6): anon RPCs on the service-role-only functions are refused
