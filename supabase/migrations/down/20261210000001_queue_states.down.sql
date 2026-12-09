@@ -8,8 +8,47 @@
 -- A5 part: refund constraint trigger and function dropped; credit_ledger_reserved_types restored verbatim (from
 -- 20261206000001); refund index dropped; credit_ledger_shape restored to the 04 form; audit_reason_required restored
 -- to the 03 form (from 20261204000001).
+-- A6 part: my_visits dropped and the 04 definition recreated verbatim (security_invoker, grants; a view cannot lose
+-- columns by create or replace); staff_queue and staff_unserved_visits dropped; both helpers dropped; the three 04
+-- select policies restored verbatim (from 20261206000001).
 -- Closed visits, refund rows and visit.* / credit.refunded audit rows stay (append-only; valid under the 04 shape:
 -- refund quantity > 0, visits status/ended_at; the 03 audit form does not list the two 05 actions).
+
+-- views (04 my_visits verbatim from 20261206000001, with its grants):
+drop view public.my_visits;
+create view public.my_visits with (security_invoker = true) as
+select v.id as visit_id, v.center_id, c.name as center_name, v.token_no, v.service_day, v.status, v.accepted_at,
+       t.state as tea_state, t.item_label as tea_label, t.temperature_label, t.surprise,
+       s.state as shake_state, s.item_label as shake_label
+  from public.visits v
+  join public.centers c on c.id = v.center_id
+  join public.orders t on t.visit_id = v.id and t.kind = 'tea'
+  join public.orders s on s.visit_id = v.id and s.kind = 'shake'
+ where v.user_id = (select auth.uid());
+revoke all on public.my_visits from anon, authenticated, service_role;
+grant select on public.my_visits to authenticated, service_role;
+drop view public.staff_queue;
+drop view public.staff_unserved_visits;
+
+-- helpers:
+drop function private.queue_member_name(uuid);
+drop function private.visit_refunded(uuid);
+
+-- policies (04 verbatim from 20261206000001):
+drop policy menu_items_select on public.menu_items;
+create policy menu_items_select on public.menu_items
+  for select to authenticated
+  using (is_active and center_id in (select private.my_member_center_ids()));
+drop policy visits_select on public.visits;
+create policy visits_select on public.visits
+  for select to authenticated
+  using (user_id = (select auth.uid()) and not (select private.pin_change_pending())
+         and center_id in (select private.my_member_center_ids()));
+drop policy orders_select on public.orders;
+create policy orders_select on public.orders
+  for select to authenticated
+  using (user_id = (select auth.uid()) and not (select private.pin_change_pending())
+         and center_id in (select private.my_member_center_ids()));
 
 -- triggers:
 drop trigger credit_ledger_refund_complete on public.credit_ledger;

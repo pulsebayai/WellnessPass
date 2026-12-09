@@ -9,7 +9,11 @@
 -- audit_reason_required + visit.cancelled / credit.refunded (plan D-9); credit_ledger_reserved_types refund branch
 -- (create or replace); new private.credit_ledger_refund_complete behind the deferred constraint trigger
 -- credit_ledger_refund_complete (AC-12, D-55).
--- Later parts (A6 policies/helpers/views, A7 platform_settings) are added at their place in the spec order.
+-- Part 3 (step A6): the three select policies dropped and recreated with the staff/center_admin and platform-admin
+-- branches; D-24 helpers private.queue_member_name / private.visit_refunded; security_invoker views staff_queue and
+-- staff_unserved_visits; my_visits create-or-replaced with 4 appended columns (C-1); view grants (AC-17, AC-18,
+-- AC-20; D-56).
+-- Later part (A7 platform_settings) is added at its place in the spec order.
 -- No data is rewritten: 04 wrote only active visits, tea queued with queued_at and shake locked with null queued_at,
 -- so every existing row satisfies the new constraints.
 -- No sequences (A-37: nothing to revoke).
@@ -274,3 +278,111 @@ revoke execute on function private.credit_ledger_refund_complete() from public, 
 create constraint trigger credit_ledger_refund_complete after insert on public.credit_ledger
   deferrable initially deferred
   for each row when (new.entry_type = 'refund') execute function private.credit_ledger_refund_complete();
+
+-- Part 3 (step A6): staff/admin reads (D-56; supersedes D-49). Spec: Data model → M1 RLS policies, M1 helpers,
+-- M1 views, M1–M3 grants summary.
+-- RLS policies: the three 04 policies dropped and recreated, SELECT only, to authenticated. The member own-row branch
+-- is the 04 text; staff/center_admin of the center via private.my_center_ids, platform admins all (both D-34 helpers:
+-- session_live and no pending PIN). Indexes on center_id exist (visits_center_time, orders_center_queue,
+-- menu_items_center_kind).
+drop policy visits_select on public.visits;
+create policy visits_select on public.visits
+  for select to authenticated
+  using ((user_id = (select auth.uid()) and not (select private.pin_change_pending())
+          and center_id in (select private.my_member_center_ids()))
+         or center_id in (select private.my_center_ids('{staff,center_admin}'))
+         or (select private.is_platform_admin()));
+drop policy orders_select on public.orders;
+create policy orders_select on public.orders
+  for select to authenticated
+  using ((user_id = (select auth.uid()) and not (select private.pin_change_pending())
+          and center_id in (select private.my_member_center_ids()))
+         or center_id in (select private.my_center_ids('{staff,center_admin}'))
+         or (select private.is_platform_admin()));
+drop policy menu_items_select on public.menu_items;
+create policy menu_items_select on public.menu_items
+  for select to authenticated
+  using ((is_active and center_id in (select private.my_member_center_ids()))
+         or center_id in (select private.my_center_ids('{staff,center_admin}'))
+         or (select private.is_platform_admin()));
+
+-- Helpers (D-24 category): sql, stable, security definer, empty search_path. They answer only for the caller's staff
+-- centers (my_center_ids requires session_live and no pending PIN), so anyone else gets null / false.
+create function private.queue_member_name(p_membership_id uuid) returns text
+language sql stable security definer set search_path = '' as $$
+  select m.display_name from public.center_memberships m
+   where m.id = p_membership_id
+     and m.center_id in (select private.my_center_ids('{staff,center_admin}'))
+$$;
+revoke execute on function private.queue_member_name(uuid) from public, anon, authenticated;
+grant execute on function private.queue_member_name(uuid) to authenticated, service_role;
+
+create function private.visit_refunded(p_visit_id uuid) returns boolean
+language sql stable security definer set search_path = '' as $$
+  select exists (select 1 from public.credit_ledger e join public.visits v on v.id = e.visit_id
+                  where e.visit_id = p_visit_id and e.entry_type = 'refund'
+                    and v.center_id in (select private.my_center_ids('{staff,center_admin}')))
+$$;
+revoke execute on function private.visit_refunded(uuid) from public, anon, authenticated;
+grant execute on function private.visit_refunded(uuid) to authenticated, service_role;
+
+-- Views: security_invoker, so the base tables' RLS decides the rows; names and refund flags only through the
+-- helpers. No phone, balance or profile column.
+create view public.staff_queue with (security_invoker = true) as
+select v.id as visit_id, v.center_id, v.service_day, v.token_no, v.status as visit_status, v.end_reason,
+       v.accepted_at, v.ended_at,
+       private.queue_member_name(v.membership_id) as member_name,
+       (v.user_id = (select auth.uid())) as is_own,
+       t.id as tea_order_id, t.state as tea_state, t.item_label as tea_label, t.temperature_label, t.surprise,
+       t.queued_at as tea_queued_at, t.state_changed_at as tea_state_changed_at,
+       s.id as shake_order_id, s.state as shake_state, s.item_label as shake_label,
+       s.queued_at as shake_queued_at, s.state_changed_at as shake_state_changed_at,
+       private.visit_refunded(v.id) as refunded
+  from public.visits v
+  join public.centers c on c.id = v.center_id
+  join public.orders t on t.visit_id = v.id and t.kind = 'tea'
+  join public.orders s on s.visit_id = v.id and s.kind = 'shake'
+ where v.center_id in (select private.my_center_ids('{staff,center_admin}'))
+   and v.service_day = (pg_catalog.now() at time zone c.timezone)::date;
+
+-- Not served (cancelled visits of the last 7 service days; 7 = NOT_SERVED_WINDOW_DAYS).
+create view public.staff_unserved_visits with (security_invoker = true) as
+select v.id as visit_id, v.center_id, v.service_day, v.token_no, v.status as visit_status, v.end_reason,
+       v.accepted_at, v.ended_at,
+       private.queue_member_name(v.membership_id) as member_name,
+       (v.user_id = (select auth.uid())) as is_own,
+       t.id as tea_order_id, t.state as tea_state, t.item_label as tea_label, t.temperature_label, t.surprise,
+       t.queued_at as tea_queued_at, t.state_changed_at as tea_state_changed_at,
+       s.id as shake_order_id, s.state as shake_state, s.item_label as shake_label,
+       s.queued_at as shake_queued_at, s.state_changed_at as shake_state_changed_at,
+       private.visit_refunded(v.id) as refunded
+  from public.visits v
+  join public.centers c on c.id = v.center_id
+  join public.orders t on t.visit_id = v.id and t.kind = 'tea'
+  join public.orders s on s.visit_id = v.id and s.kind = 'shake'
+ where v.center_id in (select private.my_center_ids('{staff,center_admin}'))
+   and v.status = 'cancelled'
+   and v.service_day > (pg_catalog.now() at time zone c.timezone)::date - 7;
+
+-- I-7: create or replace resets reloptions unless restated, so security_invoker is restated. The 04 columns stay
+-- unchanged and in order; four appended (C-1). refunded reads the member's own ledger rows under their RLS.
+create or replace view public.my_visits with (security_invoker = true) as
+select v.id as visit_id, v.center_id, c.name as center_name, v.token_no, v.service_day, v.status, v.accepted_at,
+       t.state as tea_state, t.item_label as tea_label, t.temperature_label, t.surprise,
+       s.state as shake_state, s.item_label as shake_label,
+       v.end_reason, v.ended_at,
+       (v.service_day = (pg_catalog.now() at time zone c.timezone)::date) as is_current_day,
+       exists (select 1 from public.credit_ledger e where e.visit_id = v.id and e.entry_type = 'refund') as refunded
+  from public.visits v
+  join public.centers c on c.id = v.center_id
+  join public.orders t on t.visit_id = v.id and t.kind = 'tea'
+  join public.orders s on s.visit_id = v.id and s.kind = 'shake'
+ where v.user_id = (select auth.uid());
+
+-- View grants (D-14): revoke all (incl. TRUNCATE, TRIGGER, REFERENCES), then SELECT only; my_visits re-stated.
+revoke all on public.staff_queue from anon, authenticated, service_role;
+grant select on public.staff_queue to authenticated, service_role;
+revoke all on public.staff_unserved_visits from anon, authenticated, service_role;
+grant select on public.staff_unserved_visits to authenticated, service_role;
+revoke all on public.my_visits from anon, authenticated, service_role;
+grant select on public.my_visits to authenticated, service_role;
