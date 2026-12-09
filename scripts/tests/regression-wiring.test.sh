@@ -2,7 +2,8 @@
 # Static checks of workflow wiring in .github/workflows/regression.yml (03 A17: nightly timing, cases 1-8) and
 # .github/workflows/ci.yml (04 A8: the 04 downs migration test in the db job, cases 9-10); case 11 (04 A9) is
 # regression.yml again (member-checkin in the hosted Deno list); case 12 (05 A12) is ci.yml + android-e2e.yml + regression.yml
-# (wp-* cron switch-off right after every `supabase start`, none on the hosted suite).
+# (wp-* cron switch-off right after every `supabase start`, none on the hosted suite); cases 13-14 (05 A14) are ci.yml
+# again (the 05 downs migration test in the db job, as cases 9-10 for 04).
 # Plain grep/awk (no YAML library in the repo). A "step" is the block from a `      - ` line (6-space step item) to the
 # next one, or to the first less-indented non-blank line. A "job" (ci.yml) is the block from a `  <name>:` line
 # (2-space job key) to the next one. regression.yml (03 A17; AC-30, D-43, P-9 as ruled) asserts:
@@ -270,6 +271,54 @@ check 'regression.yml hosted suite job does not run supabase start' \
   bash -c '[ -n "$1" ] && ! grep -Eq "supabase[[:space:]]+start" <<<"$1"' _ "$(job_of "$WF" suite)"
 check 'regression.yml android job reuses ./.github/workflows/android-e2e.yml (inherits the cron step)' \
   bash -c 'grep -Eq "^    uses: \./\.github/workflows/android-e2e\.yml[[:space:]]*$" <<<"$1"' _ "$(job_of "$WF" android)"
+
+# ci.yml (05 A14; spec "Down scripts", plan A14, Deviation D-1) ----------------------------------------------------
+# 13. the db job has exactly one step named "Migration test 05 downs" and exactly one step (in the whole workflow)
+#     running `bash supabase/tests/migrations/05_down.test.sh 2>&1 | tee test-results/db-migrations-05.tap;
+#     test ${PIPESTATUS[0]} -eq 0`; they are the same step, after the 04 downs step, not skipped by an if:, with no
+#     failure swallowing.
+# 14. the db job's TAP to JUnit step (`if: always()`) converts test-results/db-migrations-05.tap to
+#     junit-db-migrations-05.xml.
+echo "# 13. 05 A14: ci.yml db job runs the 05 downs migration test"
+if [ ! -f "$CI" ]; then
+  bad 'ci.yml found'
+else
+  DBJOB5="$(mktemp)"; trap 'rm -f "$DBJOB5" "${DBJOB:-}"' EXIT
+  job_of "$CI" db > "$DBJOB5"
+  DOWN05_RE='bash[[:space:]]+supabase/tests/migrations/05_down\.test\.sh'
+  PIPE05_RE='bash[[:space:]]+supabase/tests/migrations/05_down\.test\.sh[[:space:]]+2>&1[[:space:]]*\|[[:space:]]*tee[[:space:]]+test-results/db-migrations-05\.tap[[:space:]]*;[[:space:]]*test[[:space:]]+\$\{PIPESTATUS\[0\]\}[[:space:]]+-eq[[:space:]]+0'
+  n_named05="$(grep -Ec '^ +(- )?name:[[:space:]]+Migration test 05 downs[[:space:]]*$' "$DBJOB5" || true)"
+  if [ "$n_named05" = 0 ]; then
+    bad 'regression-wiring: ci.yml db job has no "Migration test 05 downs" step'
+  else
+    down05_step="$(steps_matching "$DOWN05_RE" "$DBJOB5")"
+    check 'ci.yml db job: exactly one step named "Migration test 05 downs"' test "$n_named05" = 1
+    check 'ci.yml has a 05 downs step: exactly one db-job step runs bash supabase/tests/migrations/05_down.test.sh' \
+      test "$(count_steps "$DOWN05_RE" "$DBJOB5")" = 1
+    check 'ci.yml: no step outside the db job runs 05_down.test.sh (exactly one in the workflow)' \
+      test "$(count_steps "$DOWN05_RE" "$CI")" = 1
+    check 'ci.yml the step running 05_down.test.sh is the one named "Migration test 05 downs"' \
+      bash -c '[ -n "$1" ] && grep -Eq "^ +(- )?name:[[:space:]]+Migration test 05 downs[[:space:]]*$" <<<"$1"' _ "$down05_step"
+    check 'ci.yml 05 downs step tees into test-results/db-migrations-05.tap and checks ${PIPESTATUS[0]}' \
+      bash -c '[ -n "$2" ] && grep -Eq "$1" <<<"$2"' _ "$PIPE05_RE" "$down05_step"
+    check 'ci.yml 05 downs step: no || true, || :, || exit 0, set +e or continue-on-error: true' \
+      bash -c '[ -n "$2" ] && ! grep -Eq "$1" <<<"$2"' _ "$LOOSE_RE" "$down05_step"
+    check 'ci.yml 05 downs step is not skipped by an if: (runs whenever the 04 downs step passed)' \
+      bash -c '[ -n "$1" ] && ! grep -Eq "^ +(- )?if:" <<<"$1"' _ "$down05_step"
+    d04_line="$(grep -En 'bash[[:space:]]+supabase/tests/migrations/04_down\.test\.sh' "$DBJOB5" | head -n 1 | cut -d: -f1)"
+    d05_line="$(grep -En "$DOWN05_RE" "$DBJOB5" | head -n 1 | cut -d: -f1)"
+    check 'ci.yml 05 downs step comes after the 04 downs step in the db job' \
+      test "${d04_line:-0}" -gt 0 -a "${d05_line:-0}" -gt "${d04_line:-0}"
+  fi
+
+  echo "# 14. 05 A14: ci.yml db job converts the 05 downs TAP to JUnit"
+  JUNIT05_RE='tap-junit@[0-9.]+[[:space:]]+-i[[:space:]]+test-results/db-migrations-05\.tap[[:space:]]+-o[[:space:]]+test-results[[:space:]]+-n[[:space:]]+junit-db-migrations-05\.xml'
+  junit5_step="$(steps_matching 'tap-junit' "$DBJOB5")"
+  check 'ci.yml TAP to JUnit line: test-results/db-migrations-05.tap -> junit-db-migrations-05.xml (db job)' \
+    bash -c '[ -n "$2" ] && grep -Eq "$1" <<<"$2"' _ "$JUNIT05_RE" "$junit5_step"
+  check 'ci.yml the TAP to JUnit step with the 05 line runs if: always()' \
+    bash -c '[ -n "$2" ] && grep -Eq "$1" <<<"$2" && grep -Eq "^ +(- )?if: always\(\)" <<<"$2"' _ "$JUNIT05_RE" "$junit5_step"
+fi
 
 if [ "$fail" = 0 ]; then echo "regression-wiring: all cases pass"; else echo "regression-wiring: FAILURES"; fi
 exit "$fail"
