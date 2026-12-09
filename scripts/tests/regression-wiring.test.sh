@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Static checks of workflow wiring in .github/workflows/regression.yml (03 A17: nightly timing, cases 1-8) and
 # .github/workflows/ci.yml (04 A8: the 04 downs migration test in the db job, cases 9-10); case 11 (04 A9) is
-# regression.yml again (member-checkin in the hosted Deno list).
+# regression.yml again (member-checkin in the hosted Deno list); case 12 (05 A12) is ci.yml + android-e2e.yml + regression.yml
+# (wp-* cron switch-off right after every `supabase start`, none on the hosted suite).
 # Plain grep/awk (no YAML library in the repo). A "step" is the block from a `      - ` line (6-space step item) to the
 # next one, or to the first less-indented non-blank line. A "job" (ci.yml) is the block from a `  <name>:` line
 # (2-space job key) to the next one. regression.yml (03 A17; AC-30, D-43, P-9 as ruled) asserts:
@@ -182,6 +183,93 @@ check 'that step is not skipped on dev and gets the service key' \
   bash -c '[ -n "$1" ] && ! grep -Eq "^ +if:.*TARGET *(!= *.dev.|== *.(staging|prod).)" <<<"$1" && grep -Eq "^[[:space:]]+SUPABASE_SERVICE_ROLE_KEY:" <<<"$1"' _ "$deno_step"
 check 'that step has no || true, || :, || exit 0, set +e or continue-on-error: true' \
   bash -c '[ -n "$2" ] && ! grep -Eq "$1" <<<"$2"' _ "$LOOSE_RE" "$deno_step"
+
+# ci.yml + android-e2e.yml + regression.yml (05 A12; spec M3 note, Test strategy §3; plan P-8, architect N-7) ------
+# 12. Every job in ci.yml and android-e2e.yml that runs `supabase start` has exactly one step that switches off the
+#     `wp-*` pg_cron jobs, as the step right after the start step (so before any test step). That step:
+#     - runs one psql against postgresql://postgres:postgres@127.0.0.1:54322/postgres only (config.jsonc db.port;
+#       the local stack's well-known default credentials, not a secret), with -v ON_ERROR_STOP=1;
+#     - is guarded by to_regclass('cron.job') (valid before M3 creates the extension) and runs
+#       cron.alter_job(jobid, active := false) from cron.job where jobname like 'wp-%';
+#     - holds no ${{ }} expression, no secrets., no env: block, no other URL/host, no if:, swallows no failure.
+#     regression.yml's hosted `suite` job has no such step (hosted jobs stay active); its `android` job reuses
+#     android-e2e.yml and so inherits the step (N-7).
+echo "# 12. 05 A12: every ephemeral stack switches off the wp-* cron jobs right after supabase start"
+AE="$(cd "$(dirname "$0")/../.." && pwd)/.github/workflows/android-e2e.yml"
+CRON_URL='postgresql://postgres:postgres@127.0.0.1:54322/postgres'
+CRON_STEP_RE='cron\.(alter_job|unschedule|job)|jobname[[:space:]]+like'
+# Prints the job named $2 (2-space key "  <name>:" to the next 2-space key) of file $1.
+job_of() { NAME="$2" awk '/^  [A-Za-z0-9_-]+:[[:space:]]*$/ { injob = ($0 == "  " ENVIRON["NAME"] ":") } injob' "$1"; }
+# Lists the 2-space job keys under `jobs:` of file $1 whose job text runs `supabase start`.
+jobs_with_start() {
+  awk '
+    /^jobs:[[:space:]]*$/ { injobs = 1; next }
+    /^[^ #]/ { injobs = 0 }
+    injobs && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ { name = $1; sub(/:$/, "", name); next }
+    injobs && name != "" && /supabase[[:space:]]+start/ { seen[name] = 1 }
+    END { for (n in seen) print n }
+  ' "$1" | sort
+}
+# Prints every step block of the text on stdin, in order, each followed by "\036".
+all_steps() {
+  awk '
+    function flush() { if (inb) printf "%s\036", blk; blk = ""; inb = 0 }
+    /^      - / { flush(); inb = 1; blk = $0 "\n"; next }
+    inb && /^ {0,5}[^ ]/ { flush(); next }
+    inb { blk = blk $0 "\n" }
+    END { flush() }
+  '
+}
+cron_job_check() { # file label, file, job
+  local fl="$1" f="$2" j="$3" jt steps=() i start_i=-1 n_start=0 n_cron=0 cron_i=-1 s
+  jt="$(job_of "$f" "$j")"
+  mapfile -d $'\036' -t steps < <(all_steps <<<"$jt")
+  for i in "${!steps[@]}"; do
+    if grep -Eq 'supabase[[:space:]]+start' <<<"${steps[$i]}"; then n_start=$((n_start + 1)); start_i=$i; fi
+    if grep -Eq "$CRON_STEP_RE" <<<"${steps[$i]}"; then n_cron=$((n_cron + 1)); cron_i=$i; fi
+  done
+  if [ "$n_cron" = 0 ]; then bad "regression-wiring: $fl job $j has no cron switch-off step"; return; fi
+  check "$fl job $j: exactly one step starts the stack and exactly one switches off cron jobs" \
+    test "$n_start" = 1 -a "$n_cron" = 1
+  check "$fl job $j: the cron switch-off step is the step right after supabase start (before any test step)" \
+    test "$start_i" -ge 0 -a "$cron_i" = "$((start_i + 1))"
+  s="${steps[$cron_i]}"
+  check "$fl job $j: cron step runs one psql against $CRON_URL with -v ON_ERROR_STOP=1" bash -c '
+    s="$1"; url="$2"
+    [ "$(grep -o "psql" <<<"$s" | wc -l)" = 1 ] || exit 1
+    grep -Fq "psql \"$url\" -v ON_ERROR_STOP=1 " <<<"$s"' _ "$s" "$CRON_URL"
+  check "$fl job $j: cron step targets 127.0.0.1:54322 only (no other URL or host, no -h/--host, no localhost)" bash -c '
+    s="$1"; url="$2"
+    others="$(grep -Eo "[A-Za-z][A-Za-z0-9+.-]*://[^\" ]*" <<<"$s" | grep -Fvx "$url" || true)"
+    [ -z "$others" ] || exit 1
+    ! grep -Eq "(^|[[:space:]])(-h|--host)([[:space:]=]|$)|localhost|supabase\.co|pooler|host=" <<<"$s"' _ "$s" "$CRON_URL"
+  check "$fl job $j: cron step holds no secret (no \${{ }}, secrets., env: block, PGPASSWORD, DB_URL variable)" bash -c '
+    ! grep -Eq "\\\$\\{\\{|secrets\.|^[[:space:]]+env:|PGPASSWORD|DB_URL|SERVICE_ROLE" <<<"$1"' _ "$s"
+  check "$fl job $j: cron step is guarded by to_regclass('cron.job') and disables jobname like 'wp-%' via cron.alter_job" bash -c '
+    s="$1"
+    grep -Fq "if to_regclass('"'"'cron.job'"'"') is not null then" <<<"$s" &&
+    grep -Fq "perform cron.alter_job(jobid, active := false) from cron.job where jobname like '"'"'wp-%'"'"'" <<<"$s"' _ "$s"
+  check "$fl job $j: cron step has no if:, || true, || :, || exit 0, set +e or continue-on-error: true" bash -c '
+    ! grep -Eq "^ +(- )?if:" <<<"$2" && ! grep -Eq "$1" <<<"$2"' _ "$LOOSE_RE" "$s"
+}
+for pair in "ci.yml:$CI" "android-e2e.yml:$AE"; do
+  fl="${pair%%:*}"; f="${pair#*:}"
+  if [ ! -f "$f" ]; then bad "$fl found"; continue; fi
+  js="$(jobs_with_start "$f")"
+  if [ "$fl" = ci.yml ]; then
+    check 'ci.yml: jobs db, functions and web-e2e run supabase start (the cron check is not vacuous)' \
+      bash -c 'for j in db functions web-e2e; do grep -qx "$j" <<<"$1" || exit 1; done' _ "$js"
+  else
+    check 'android-e2e.yml: job maestro runs supabase start (the cron check is not vacuous)' grep -qx maestro <<<"$js"
+  fi
+  for j in $js; do cron_job_check "$fl" "$f" "$j"; done
+done
+check 'regression.yml hosted suite job has no cron switch-off step (hosted wp-* jobs stay active)' bash -c '
+  [ -n "$2" ] && ! grep -Eq "$1|127\.0\.0\.1:54322" <<<"$2"' _ "$CRON_STEP_RE" "$(job_of "$WF" suite)"
+check 'regression.yml hosted suite job does not run supabase start' \
+  bash -c '[ -n "$1" ] && ! grep -Eq "supabase[[:space:]]+start" <<<"$1"' _ "$(job_of "$WF" suite)"
+check 'regression.yml android job reuses ./.github/workflows/android-e2e.yml (inherits the cron step)' \
+  bash -c 'grep -Eq "^    uses: \./\.github/workflows/android-e2e\.yml[[:space:]]*$" <<<"$1"' _ "$(job_of "$WF" android)"
 
 if [ "$fail" = 0 ]; then echo "regression-wiring: all cases pass"; else echo "regression-wiring: FAILURES"; fi
 exit "$fail"
