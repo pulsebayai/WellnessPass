@@ -1234,3 +1234,6 @@ Pre-declared at the plan gate (the spec's "Existing code affected" omits these).
 - Assumptions: [Certain] `served_at` is NOT NULL for served rows (`orders_served_time`) and set once by trigger (D-58). [Certain] 0038 (45)/(46)/(54) keep their expected strings under the new order (open rows already first there; v101 served at `now()` is within the default 60 s). [Certain] the 25-char set equals ECMAScript WhiteSpace + LineTerminator. [Likely] tester backdates `served_at` by disabling the orders update trigger inside a rolled-back case (0033/0034 precedent). [Uncertain] whether the owner wants an explicit line for contract change #22 (orchestrator confirms before the A21b `test:` commit). N-3: accepted, spec Risk 18 (fails closed with 23502 → 500, whole transaction incl. the claim rolled back; retry gets `forbidden`).
 - Next: tester A21a (0038 (a)–(d), 0035 (e)–(g); red in CI `db`); tester A21b (#22 in `regression-wiring.test.sh` case 12; red in CI `unit`); each then builder → verifier once; then A21.
 
+
+#### owner · contract change #22 · 2026-12-10
+- Owner approved contract change #22 (regression-wiring case 12: `db` job has 5 checked switch-off steps, every other job exactly one; stricter). A21b may proceed.
