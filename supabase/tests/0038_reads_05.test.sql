@@ -87,8 +87,10 @@ select ok(coalesce((select c.reloptions @> array['security_invoker=true'] from p
 -- (8)–(11) staff_queue: today only, is_own, refunded --------------------------------------------------------------
 create function pg_temp.flags05(p_col text) returns text language sql as $$
   select pg_temp.q05(format($q$ select array_to_string(array(
-                                  select pg_temp.lbl(visit_id) || '=' || coalesce(%I::text, '<null>')
-                                    from public.staff_queue order by 1 collate "C"), ';') $q$, p_col))
+                                  select x.s from (
+                                    select pg_temp.lbl(visit_id) || '=' || coalesce(%I::text, '<null>') as s
+                                      from public.staff_queue
+                                  ) x order by x.s collate "C"), ';') $q$, p_col))
 $$;
 select pg_temp.as05('S');
 select is(
@@ -160,9 +162,11 @@ reset role;
 -- (16)–(18) staff_unserved_visits ----------------------------------------------------------------------------------
 create function pg_temp.unserved05(p_center text) returns text language sql as $$
   select pg_temp.q05(format($q$ select array_to_string(array(
-                                  select pg_temp.lbl(visit_id) || '|' || coalesce(end_reason::text, '<null>') || '|'
-                                         || (service_day - %L::date) || '|' || refunded || '|' || visit_status
-                                    from public.staff_unserved_visits order by 1 collate "C"), ';') $q$,
+                                  select x.s from (
+                                    select pg_temp.lbl(visit_id) || '|' || coalesce(end_reason::text, '<null>') || '|'
+                                           || (service_day - %L::date) || '|' || refunded || '|' || visit_status as s
+                                      from public.staff_unserved_visits
+                                  ) x order by x.s collate "C"), ';') $q$,
                             pg_temp.d05(p_center)))
 $$;
 select pg_temp.as05('CA');
@@ -188,9 +192,11 @@ reset role;
 -- (19)–(22) my_visits: the 4 appended columns -----------------------------------------------------------------------
 create function pg_temp.mine05() returns text language sql as $$
   select pg_temp.q05($q$ select array_to_string(array(
-                           select pg_temp.lbl(visit_id) || '|' || status || '|' || coalesce(end_reason::text, '<null>')
-                                  || '|' || (ended_at is not null) || '|' || is_current_day || '|' || refunded
-                             from public.my_visits order by 1 collate "C"), ';') $q$)
+                           select x.s from (
+                             select pg_temp.lbl(visit_id) || '|' || status || '|' || coalesce(end_reason::text, '<null>')
+                                    || '|' || (ended_at is not null) || '|' || is_current_day || '|' || refunded as s
+                               from public.my_visits
+                           ) x order by x.s collate "C"), ';') $q$)
 $$;
 select pg_temp.as05('XA');
 select is(pg_temp.mine05(),

@@ -338,8 +338,9 @@ reset role;
 -- staff_queue.member_name (4): A names for S, SM, CA; B names for CB (per-center membership display names) -------
 create function pg_temp.names05() returns text language sql as $$
   select pg_temp.q05($q$ select array_to_string(array(
-                           select pg_temp.lbl(visit_id) || '=' || coalesce(member_name, '<null>') from public.staff_queue
-                            order by 1 collate "C"), ';') $q$)
+                           select x.s from (
+                             select pg_temp.lbl(visit_id) || '=' || coalesce(member_name, '<null>') as s from public.staff_queue
+                           ) x order by x.s collate "C"), ';') $q$)
 $$;
 select pg_temp.as05('S');
 select is(pg_temp.names05(),
