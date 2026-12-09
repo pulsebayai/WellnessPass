@@ -1,5 +1,5 @@
 # Roadmap: Wellness Pass
-Updated: 2026-12-08 · Architecture lock: none · Schema lock: none (Batch A: → 05 at its planning checkpoint)
+Updated: 2026-12-09 · Architecture lock: 05 · Schema lock: 05
 
 | # | Feature slug | One-line intent | Product metric | Depends on | Touches (entities / screens / shared code) | Arch change? | Batch | Release | Status |
 |---|---|---|---|---|---|---|---|---|---|
@@ -7,7 +7,7 @@ Updated: 2026-12-08 · Architecture lock: none · Schema lock: none (Batch A: �
 | 02 | tenancy-roles | Centers, center-scoped roles, RLS isolation, platform admin, audit events | Credit accuracy | 01 | center, role, audit, RLS | yes | Seq-1 | R1 | shipped (dev, 3 Dec: A #19, B #25) |
 | 03 | members-wallet | Admin create/search members (temporary PIN, reuses 02), external subscription with order ID → capped credit grant + void, opening balances, manual pause (D-17); member sees per-center balance + history, switches center (MEM-02, ADM-01/02). Milestones A: schema + console · B: member app | Credit accuracy | 02 | membership, subscription, ledger, member home, admin members | yes | Seq-2 | R1 | shipped (dev, 5 Dec: A #36, AC-30 fix #41, B #43) |
 | 04 | checkin-order | QR scan → confirm center → combined tea+shake order, tokens, 1-credit debit, duplicate/wrong-center guards (CHK-01/02, QUE-01, CRD-01) | Check-in < 60 s | 03 | visit, order, ledger, member check-in screens | yes (D-45..D-50: visits/orders/menu, first debit path, QR link, token rules) | Seq-3 | R1 | shipped (dev, 8 Dec: A #48, B #53) |
-| 05 | staff-queue | Staff tea/shake queues, ≤2-tap transitions, member "Done with tea", shake unlock, single-staff counter switch, staff cancel + manual refund with reason (QUE-02/03) | Taps ≤ 2; peak wait | 04 | order states, staff screens, ledger refund | no | A | R1 | planned |
+| 05 | staff-queue | Staff tea/shake queues, ≤2-tap transitions, member "Done with tea", shake unlock, single-staff counter switch, staff cancel + manual refund with reason (QUE-02/03) | Taps ≤ 2; peak wait | 04 | order states, staff screens, ledger refund, visit end, staff reads of visits/orders (D-49), staff active center (D-29), TV-safe view for 06 | yes (refund (D-45), order/visit transitions, staff RLS reads, visit end) | A | R1 | in-progress |
 | 06 | tv-display | Center TV token board via Realtime, no personal data (DSP-01) | Queue transparency | 04 | tv route, realtime channel | no | A | R1 | planned |
 | 07 | admin-override-guest | Guest/single visit; override with permission + reason; audit view (ADM-03/04) | Credit accuracy | 03 | ledger, audit, admin screens | no | B | R1 | planned |
 | 08 | ops-config | Queue monitor + daily counts; center config for flavors, counters, plan templates (OPS-01/02) | Adoption | 05 | center config, admin dashboard | no | B | R1 | planned |
@@ -22,6 +22,8 @@ Every release passes the Release & regression policy (architecture.md). Records 
 Parallel planning checkpoint, 30 Nov 2026 (preliminary; re-confirm from each batch's plan.md "Files that change" before launch). Owner review capacity ~8 h/day → max 2 in parallel (never more than 2 independent features available).
 - **Seq-1 → Seq-2 → Seq-3:** 02 tenancy-roles → 03 members-wallet → 04 checkin-order, one at a time (each needs the previous feature's schema).
 - **Batch A (after 04):** 05 staff-queue ∥ 06 tv-display. Merge order 05 → 06. Schema lock → 05 (06 may need a Realtime publication change: request the lock after 05 merges, or 05 includes it). Soft overlap: 06 reads 05's order states.
+  **Checkpoint 9 Dec (owner): 05 first, then 06 (not fully parallel).** 05 needs an architecture change (refund, transitions, staff reads, visit end), so 05 holds both locks; 06 depends on 05's order states and Realtime, a conflict rather than a soft overlap. 06 intent/spec/plan are written right after 05's plan is approved; 06 build starts once 05-A (schema) merges. 05 defines the order states and the TV-safe read (token, counter, state only) that 06 consumes. Owner: the TV board is key for the pilot.
+  **Nightly (owner, 9 Dec):** `regression (dev)` fails one different hosted-dev test per night (timeouts/504: #73, #67, #61, #55 …); fixing it is deferred until 05 is feature-complete. Risk accepted: until then the nightly cannot flag new hosted regressions; PR CI (ephemeral stack) still gates every merge. Must be green before the R1 release gate.
 - **Batch B (after 05):** 07 admin-override-guest ∥ 08 ops-config. Merge order 07 → 08. Schema lock → 07. Soft overlap: both add admin console nav entries.
 - **Issue #5** (pin-login rate limit) runs now, alongside 02 (owner, 30 Nov). No file overlap with 02 except `supabase/functions/pin-login/` if 02 changes how roles are read at sign-in: #5 merges first, then 02 rebases.
 - Each feature runs in its own session on `feat/<NN-slug>`; only the schema-lock holder adds migrations.
