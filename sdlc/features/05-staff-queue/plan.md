@@ -617,3 +617,6 @@ Pre-declared at the plan gate (the spec's "Existing code affected" omits these).
 - Assumptions: [Certain] the tester's two [Likely] points agree with the spec text (noop = full shape with current values, spec (7) + AC-4 "…current"; advance step (5) center_inactive → visit_not_active → noop → state_changed, spec table row (5)). [Likely] `member_complete_tea` step (5) follows its own spec text order: visit_not_active → center_inactive → noop → state_changed (no 0035 case has both an inactive center and an ended visit; A16/verifier may confirm). [Certain] noop and refusals write no audit row; refusals (0)–(3) are not stored.
 - Deviations from plan: none.
 - Next: verifier — A8 once (red 48267611829, green 48269489364).
+
+#### orchestrator · note · 2026-12-09
+- Flaky 04 case `admin-sql-concurrency` "A10 D5 … the refusal is stored" (3 intermittent failures) tracked as issue #76 (owner OK 14:41); fix after 05 with the nightly.
