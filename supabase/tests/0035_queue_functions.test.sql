@@ -41,7 +41,7 @@
 -- check-ins accepted) and the "nothing written" lines after refusals.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(95 + 108);
+select plan(95 + 108 + 10);
 
 \ir test-utils/isolation_prelude_05.psql
 
@@ -1346,6 +1346,88 @@ select is(
     where e.entry_type = 'refund'),
   'refunds=8 max_per_visit=1 on_cancelled_with_cancelled_shake=true with_debit=true notes_ok=true',
   'AC-10/AC-12 reconciliation: 8 refunds (seed + P4, P5, M2, P6, XA d6, XA d7, SM), at most 1 per visit, each on a cancelled visit with a cancelled shake and its −1 debit, each with a notes row; P1–P3 got none (no automatic refund)');
+
+-- #################################################################################################################
+-- PART 3 (A21a; reviewer N-1, N-2; Owner decision 11, Deviation D-13): reason trim = JS String.prototype.trim()
+-- (spec M2 "Reason trim": pg_catalog.btrim(p_reason, <the 25 ECMAScript WhiteSpace + LineTerminator characters>))
+-- and private.close_visit's distinct messages (spec close_visit steps 1–2). Appended after the P2.10 aggregates, so
+-- their counts are unchanged. Keys 801–810. Visits used: v5:XA@A:y (stale active, XA), v4:M@A (active, 2026-12-01,
+-- M), v35:P2 (staff-cancelled, not refunded), v5:XA2@A:now (active, tea preparing, XA2), v35:P1 (staff-cancelled,
+-- not refunded), v4:T@A (active).
+-- Red before A21a (CI db; old body: btrim(p_reason) trims spaces only; close_visit checks the visit first and
+-- raises 'visit not active' for a bad reason too):
+--   (e) the 3 whitespace-wrapped / whitespace-only reasons are accepted (ok / refund written, not reason_required),
+--       and the guard line sees the writes;
+--   (f) the stored notes / audit reasons keep the tab, newline and CR ("\t\n Member left \r\n");
+--   (g) close_visit(<active visit>, 'served') raises 'close_visit: visit not active', not 'close_visit: invalid
+--       reason'. Guards (ok before A21a too): the two (f) response lines and (g)'s ended-visit line.
+-- #################################################################################################################
+
+-- P3.1 (e) a reason of 2 visible characters wrapped in tab / LF / CR / U+00A0 / U+FEFF, or of whitespace only →
+-- reason_required, nothing written (4)
+select is(pg_temp.c35('S', 801, 'v5:XA@A:y', E'\t\n\r ﻿ab﻿ \r\n\t', false),
+  pg_temp.err35('reason_required'),
+  'A21a/N-1 cancel: ''ab'' wrapped in TAB, LF, CR, NBSP, ZWNBSP (JS trim → 2 chars) → reason_required');
+select is(pg_temp.c35('S', 802, 'v4:M@A', E'\t\n\r  　﻿', true),
+  pg_temp.err35('reason_required'),
+  'A21a/N-1 cancel with refund: a reason of TAB, LF, CR, NBSP, LS, IDEOGRAPHIC SPACE, ZWNBSP only → reason_required');
+select is(pg_temp.r35('CA', 803, 'v35:P2', E' ﻿\tab\n\r '),
+  pg_temp.err35('reason_required'),
+  'A21a/N-1 refund: ''ab'' wrapped in NBSP, ZWNBSP, TAB, LF, CR, PS (JS trim → 2 chars) → reason_required');
+select is(pg_temp.row35('v5:XA@A:y') || ' | ' || pg_temp.row35('v4:M@A') || ' | ' || pg_temp.lg35('v35:P2', 803)
+          || ' | ' || pg_temp.idem35('S', array[801, 802]) || ' ' || pg_temp.idem35('CA', array[803]),
+  'tea=queued shake=locked visit=active/null ended=null audit=0 | '
+  'tea=queued shake=locked visit=active/null ended=null audit=0 | '
+  'refunds=0 rows=[] notes=[] balance=4 | rows=0 actions=none rows=0 actions=none',
+  'A21a/N-1 whitespace-wrapped reasons (guard): nothing written, nothing stored');
+
+-- P3.2 (f) E'\t\n Member left \r\n' → ok; the stored reason is exactly 'Member left' (4)
+-- the reasons stored under key n: refund notes of the visit, then visit.cancelled / credit.refunded audit rows, as
+-- JSON strings (so a kept tab / newline shows as \t / \n)
+create function pg_temp.rs21(p_visit text, p_n int) returns text language plpgsql as $$
+declare v text;
+begin
+  perform set_config('role', 'none', true);
+  select format('notes=%s audit=%s',
+           coalesce((select string_agg(to_json(n.reason)::text, ',')
+                       from public.credit_ledger_notes n join public.credit_ledger e on e.id = n.entry_id
+                      where e.visit_id = pg_temp.fx(p_visit) and e.entry_type = 'refund'
+                        and n.request_id = pg_temp.k35(p_n)), '<none>'),
+           coalesce((select string_agg(to_json(a.reason)::text, ',')
+                       from public.audit_events a
+                      where a.action in ('visit.cancelled', 'credit.refunded') and a.request_id = pg_temp.k35(p_n)),
+                    '<none>'))
+    into v;
+  return v;
+end $$;
+select is(pg_temp.c35('S', 804, 'v5:XA2@A:now', E'\t\n Member left \r\n', true),
+  pg_temp.xc35('v5:XA2@A:now', 'cancelled', 'cancelled', true),
+  'A21a/N-1 cancel with refund, reason E''\t\n Member left \r\n'' → ok (guard)');
+select is(pg_temp.rs21('v5:XA2@A:now', 804), 'notes="Member left" audit="Member left"',
+  'A21a/N-1 cancel with refund: credit_ledger_notes.reason and the visit.cancelled audit reason = ''Member left'' exactly');
+select is(pg_temp.r35('CA', 805, 'v35:P1', E'\t\n Member left \r\n'), pg_temp.xr35('v35:P1'),
+  'A21a/N-1 refund of an ended (staff-cancelled) visit, reason E''\t\n Member left \r\n'' → ok (guard)');
+select is(pg_temp.rs21('v35:P1', 805), 'notes="Member left" audit="Member left"',
+  'A21a/N-1 refund: credit_ledger_notes.reason and the credit.refunded audit reason = ''Member left'' exactly');
+
+-- P3.3 (g) private.close_visit: a distinct message per fault (as the owner; always rolled back) (2)
+create function pg_temp.cvx21(p_visit text, p_reason text) returns text language plpgsql as $$
+declare v text;
+begin
+  perform set_config('role', 'none', true);
+  begin
+    perform private.close_visit(pg_temp.fx(p_visit), p_reason::public.visit_end_reason);
+    raise exception 'cvx21 rollback' using errcode = 'WP021';
+  exception
+    when sqlstate 'WP021' then v := 'no error';
+    when others then v := sqlstate || ' ' || sqlerrm;
+  end;
+  return v;
+end $$;
+select is(pg_temp.cvx21('v4:T@A', 'served'), 'P0001 close_visit: invalid reason',
+  'A21a/N-2 owner close_visit(<active visit>, ''served'') → P0001 close_visit: invalid reason (reason checked first)');
+select is(pg_temp.cvx21('v35:P3', 'staff_cancelled'), 'P0001 close_visit: visit not active',
+  'A21a/N-2 owner close_visit(<ended visit>, ''staff_cancelled'') → P0001 close_visit: visit not active');
 
 select * from finish();
 rollback;

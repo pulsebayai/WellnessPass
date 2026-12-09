@@ -55,7 +55,7 @@
 -- not exist}; (39) XB reads 0 refund rows; (40) holds before A9 as well (guard: no marker, no reason/actor keys).
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(56);
+select plan(60);
 
 \ir test-utils/isolation_prelude_05.psql
 select pg_temp.seed05();
@@ -591,6 +591,158 @@ select is(
   pg_temp.tv05_case((select sql from pg_temp.tv05_setup where k = 'tz'), pg_temp.tv05_board_sql('e2e-iso3-b')),
   'shake:77:served',
   'tv_board(B) after the timezone change: the old day''s visits are off, the visit of the new local day is on');
+
+-- (57)–(60) part 4 (A21a; reviewer I-1, Owner decision 11, Deviation D-13; spec AC-19 row set, M2 tv_board exact
+-- body, Test strategy §1 row 19): tv_board returns open orders (queued, preparing) and served orders only while
+-- served_at > now() − platform_settings.tv_served_linger_s (strict; default 60; 0 → no served row), ordered
+-- (state = 'served'), kind, queued_at, token_no, limit 200 — so open rows come first under the cap and a day of
+-- served shakes never pushes a new open order off the board.
+-- Technique: every case runs in pg_temp.tv05_case (setup as owner, read as service_role, rolled back). A served
+-- shake is made "served long ago" by pg_temp.tv21_backdate, as owner inside the case: the pending
+-- orders_state_consistent events are fired first (set constraints … immediate: ALTER TABLE refuses a table with
+-- pending trigger events), orders_before_update is disabled, the shake's queued_at / preparing_at / served_at /
+-- state_changed_at are moved back (served_at = now() − p_ago s, queued 120 s and preparing 60 s before that, as a
+-- real serve would be), then the trigger is enabled again and the constraint deferred again — the 0033 precedent,
+-- restored inside the same (rolled-back) transaction. Every bulk visit has a consistent shape.
+-- Red before A21a (CI db; old body: served rows of the whole day, order by kind, queued_at, token_no):
+--   (57) rows=200 past_linger=199 (the backdated served shakes fill the cap; the queued shake 2 and the
+--        within-linger shake 101 are cut);
+--   (58) shake:101:served is returned at linger 0;
+--   (59) shake:201 (served exactly 60 s ago) is returned, and before the queued shake;
+--   (60) open=2: the queued shake 1300 (highest token, same queued_at) is cut by the cap.
+
+-- owner, inside a case: backdate the served shakes of A's visits of today with tokens p_from..p_to
+create function pg_temp.tv21_backdate(p_from int, p_to int, p_ago int) returns void language plpgsql as $$
+begin
+  set constraints public.orders_state_consistent immediate;
+  alter table public.orders disable trigger orders_before_update;
+  update public.orders o
+     set queued_at        = now() - make_interval(secs => p_ago + 120),
+         preparing_at     = now() - make_interval(secs => p_ago + 60),
+         served_at        = now() - make_interval(secs => p_ago),
+         state_changed_at = now() - make_interval(secs => p_ago)
+    from public.visits v
+   where v.id = o.visit_id and v.center_id = pg_temp.fx('A') and v.service_day = pg_temp.d05('A')
+     and v.token_no between p_from and p_to and o.kind = 'shake' and o.state = 'served';
+  set constraints public.orders_state_consistent immediate;
+  alter table public.orders enable trigger orders_before_update;
+  set constraints public.orders_state_consistent deferred;
+end $$;
+
+-- owner: an ACTIVE visit of membership p_m on day p_day with token p_tok, tea completed and shake queued
+-- (walked through allowed edges; no debit: the case is rolled back before any deferred check)
+create function pg_temp.tv21_active_sq(p_m text, p_day date, p_tok int) returns void language plpgsql as $$
+declare
+  v_ctr text := split_part(p_m, '@', 2);
+  v_m uuid := pg_temp.fx('m:' || p_m);
+  v_u uuid := pg_temp.fx(split_part(p_m, '@', 1));
+  v_c uuid := pg_temp.fx(split_part(p_m, '@', 2));
+  v_v uuid := gen_random_uuid(); v_ot uuid := gen_random_uuid(); v_os uuid := gen_random_uuid();
+begin
+  insert into public.visits (id, membership_id, user_id, center_id, service_day, token_no, request_id)
+  values (v_v, v_m, v_u, v_c, p_day, p_tok, gen_random_uuid());
+  insert into public.orders (id, visit_id, user_id, center_id, kind, state, item_id, item_code, item_label,
+                             temperature_id, temperature_code, temperature_label)
+  select v_ot, v_v, v_u, v_c, 'tea', 'queued', f.id, f.code, f.label, t.id, t.code, t.label
+    from public.menu_items f, public.menu_items t
+   where f.id = pg_temp.fx('mi4:' || v_ctr || ':tea') and t.id = pg_temp.fx('mi4:' || v_ctr || ':hot');
+  insert into public.orders (id, visit_id, user_id, center_id, kind, state, item_id, item_code, item_label)
+  select v_os, v_v, v_u, v_c, 'shake', 'locked', s.id, s.code, s.label
+    from public.menu_items s
+   where s.id = pg_temp.fx('mi4:' || v_ctr || ':shake');
+  update public.orders set state = 'preparing' where id = v_ot;
+  update public.orders set state = 'served'    where id = v_ot;
+  update public.orders set state = 'completed' where id = v_ot;
+  update public.orders set state = 'queued'    where id = v_os;
+end $$;
+
+-- (a) A's shapes (v101 served now = within linger, v102 cancelled) + 201 completed visits (tokens 1001–1201) whose
+-- shakes were served 120 s ago (past the default 60 s linger)
+create function pg_temp.tv21_setup_a() returns void language plpgsql as $$
+begin
+  perform pg_temp.tv05_visit('XA@A', pg_temp.d05('A'), 101, 'completed_served');
+  perform pg_temp.tv05_visit('XA@A', pg_temp.d05('A'), 102, 'cancelled_tea_served');
+  perform pg_temp.tv05_visit('XA@A', pg_temp.d05('A'), t, 'completed_served') from generate_series(1001, 1201) as g(t);
+  perform pg_temp.tv21_backdate(1001, 1201, 120);
+end $$;
+-- (b) A's shapes + linger 0 (owner UPDATE; the platform_settings guard only stamps updated_at)
+create function pg_temp.tv21_setup_b() returns void language plpgsql as $$
+begin
+  perform pg_temp.tv05_visit('XA@A', pg_temp.d05('A'), 101, 'completed_served');
+  perform pg_temp.tv05_visit('XA@A', pg_temp.d05('A'), 102, 'cancelled_tea_served');
+  update public.platform_settings set tv_served_linger_s = 0;
+end $$;
+-- (c) two completed visits: shake 201 served exactly 60 s ago (= linger: out), shake 202 served 59 s ago (in)
+create function pg_temp.tv21_setup_c() returns void language plpgsql as $$
+begin
+  perform pg_temp.tv05_visit('XA@A', pg_temp.d05('A'), 201, 'completed_served');
+  perform pg_temp.tv05_visit('XA@A', pg_temp.d05('A'), 202, 'completed_served');
+  perform pg_temp.tv21_backdate(201, 201, 60);
+  perform pg_temp.tv21_backdate(202, 202, 59);
+end $$;
+-- (d) XA's stale active visit of yesterday is closed as a day close would (so XA may hold a new active visit);
+-- 201 completed visits (tokens 1001–1201) served now (within linger) + XA's new active visit, token 1300 (the
+-- highest), tea completed and shake queued now
+create function pg_temp.tv21_setup_d() returns void language plpgsql as $$
+begin
+  update public.orders set state = 'cancelled' where id = pg_temp.fx('o5:XA@A:y:tea');
+  update public.orders set state = 'cancelled' where id = pg_temp.fx('o5:XA@A:y:shake');
+  update public.visits set status = 'cancelled', end_reason = 'day_closed' where id = pg_temp.fx('v5:XA@A:y');
+  perform pg_temp.tv05_visit('XA@A', pg_temp.d05('A'), t, 'completed_served') from generate_series(1001, 1201) as g(t);
+  perform pg_temp.tv21_active_sq('XA@A', pg_temp.d05('A'), 1300);
+end $$;
+
+-- (57) (a)
+select is(
+  pg_temp.tv05_case($s$ select pg_temp.tv21_setup_a() $s$,
+    format($q$ select format('backdated=%%s rows=%%s past_linger=%%s board=%%s',
+                             (select count(*) from public.orders o join public.visits v on v.id = o.visit_id
+                               where v.center_id = %L and v.service_day = %L::date and v.token_no between 1001 and 1201
+                                 and o.kind = 'shake' and o.state = 'served'
+                                 and o.served_at = now() - make_interval(secs => 120)),
+                             count(*), count(*) filter (where t.token_no between 1001 and 1201),
+                             coalesce(string_agg(t.kind::text || ':' || t.token_no::text || ':' || t.state::text, ';'
+                                                 order by t.ordinality) filter (where t.token_no < 1001), '<empty>'))
+                 from public.tv_board('e2e-iso3-a'::text) with ordinality as t $q$,
+           pg_temp.fx('A'), pg_temp.d05('A'))),
+  'backdated=201 rows=3 past_linger=0 board=tea:1:preparing;shake:2:queued;shake:101:served',
+  'A21a/AC-19 tv_board(A): 201 shakes served 120 s ago (past the 60 s linger) + the queued shake 2 + shake 101 served '
+  'now → only the open rows and the within-linger shake (no past-linger row; completed, locked and cancelled never)');
+
+-- (58) (b)
+select is(
+  pg_temp.tv05_case($s$ select pg_temp.tv21_setup_b() $s$,
+    $q$ select format('linger=%s board=%s', (select s.tv_served_linger_s from public.platform_settings s),
+                      coalesce(string_agg(t.kind::text || ':' || t.token_no::text || ':' || t.state::text, ';'
+                                          order by t.ordinality), '<empty>'))
+          from public.tv_board('e2e-iso3-a'::text) with ordinality as t $q$),
+  'linger=0 board=tea:1:preparing;shake:2:queued',
+  'A21a/AC-19 tv_board(A) with tv_served_linger_s = 0 → no served row (shake 101 served now is out); open rows unchanged');
+
+-- (59) (c)
+select is(
+  pg_temp.tv05_case($s$ select pg_temp.tv21_setup_c() $s$,
+    $q$ select format('linger=%s board=%s', (select s.tv_served_linger_s from public.platform_settings s),
+                      coalesce(string_agg(t.kind::text || ':' || t.token_no::text || ':' || t.state::text, ';'
+                                          order by t.ordinality), '<empty>'))
+          from public.tv_board('e2e-iso3-a'::text) with ordinality as t $q$),
+  'linger=60 board=tea:1:preparing;shake:2:queued;shake:202:served',
+  'A21a/AC-19 tv_board(A) boundary (strict >): shake 201 served exactly 60 s (= linger) ago → out; shake 202 served '
+  '59 s ago → in, after the open rows');
+
+-- (60) (d)
+select is(
+  pg_temp.tv05_case($s$ select pg_temp.tv21_setup_d() $s$,
+    $q$ select format('rows=%s open=%s open_first=%s open_rows=%s', count(*),
+                      count(*) filter (where t.state::text <> 'served'),
+                      coalesce((max(t.ordinality) filter (where t.state::text <> 'served')
+                                = count(*) filter (where t.state::text <> 'served'))::text, 'null'),
+                      coalesce(string_agg(t.kind::text || ':' || t.token_no::text || ':' || t.state::text, ';'
+                                          order by t.ordinality) filter (where t.state::text <> 'served'), '<empty>'))
+          from public.tv_board('e2e-iso3-a'::text) with ordinality as t $q$),
+  'rows=200 open=3 open_first=true open_rows=tea:1:preparing;shake:2:queued;shake:1300:queued',
+  'A21a/AC-19 tv_board(A) cap: 201 shakes served within linger + the queued shake 1300 (highest token) → 200 rows, '
+  'every open row first and kept (the queued shake 1300 is not cut)');
 
 select * from finish();
 rollback;
