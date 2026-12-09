@@ -1,3 +1,4 @@
+import { formatToken } from '@wp/domain';
 import { VoidEntryAction, type VoidableEntry } from './VoidEntryAction';
 
 // Member detail history (spec UX §3; AC-13, D-36): newest first, one row per ledger entry. The page reads it under
@@ -5,7 +6,8 @@ import { VoidEntryAction, type VoidableEntry } from './VoidEntryAction';
 // Date cell of row i is a focus target (`#history-row-<i>`, "Show older entries" moves focus to the first new row);
 // the h2 is the focus target after a void. Change = explicit sign with a true minus, plus visually hidden
 // "N credits added/removed" for screen readers. Void only on a live subscription or opening balance, never on the
-// viewer's own membership (D-41).
+// viewer's own membership (D-41). Token (05 AC-23, UX §6): formatToken on `debit` and `refund` rows of a visit, empty
+// otherwise; screen readers read it digit by digit ("token 0 1 2").
 
 export type HistoryRow = {
   id: string;
@@ -14,6 +16,8 @@ export type HistoryRow = {
   /** "+30" / "−30" (formatCreditChange). */
   change: string;
   quantity: number;
+  /** Visit token on `debit` / `refund` rows (ledger_history.visit_token_no); null otherwise. */
+  tokenNo: number | null;
   reference: string;
   by: string;
   date: string;
@@ -50,6 +54,9 @@ export function LedgerHistoryTable({
             <th scope="col" className="px-4 py-3 font-medium">
               Entry
             </th>
+            <th scope="col" className="px-4 py-3 font-medium">
+              Token
+            </th>
             <th scope="col" className="px-4 py-3 text-right font-medium">
               Change
             </th>
@@ -75,6 +82,14 @@ export function LedgerHistoryTable({
                 {r.date}
               </td>
               <td className="px-4 py-3">{r.label}</td>
+              <td className="whitespace-nowrap px-4 py-3 tabular-nums">
+                {r.tokenNo !== null ? (
+                  <>
+                    <span aria-hidden="true">{formatToken(r.tokenNo)}</span>
+                    <span className="sr-only">{`token ${formatToken(r.tokenNo).split('').join(' ')}`}</span>
+                  </>
+                ) : null}
+              </td>
               <td className="whitespace-nowrap px-4 py-3 text-right font-semibold tabular-nums">
                 <span aria-hidden="true">{r.change}</span>
                 <span className="sr-only">

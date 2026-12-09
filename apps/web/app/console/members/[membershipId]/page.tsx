@@ -56,6 +56,7 @@ type LedgerRead = {
   voided_by_entry_id: string | null;
   voided_at: string | null;
   created_at: string;
+  visit_token_no: number | null;
 };
 
 type NoteRead = { entry_id: string; reason: string | null; actor_id: string; actor_role: string };
@@ -130,7 +131,7 @@ async function loadHistory(
   const { limit, take } = pageWindow(page);
   const { data, error } = await supabase
     .from('ledger_history')
-    .select('id, entry_type, quantity, order_ref, voids_entry_id, voided_by_entry_id, voided_at, created_at')
+    .select('id, entry_type, quantity, order_ref, voids_entry_id, voided_by_entry_id, voided_at, created_at, visit_token_no')
     .eq('membership_id', membershipId)
     .order('created_at', { ascending: false })
     .order('id', { ascending: false })
@@ -180,6 +181,7 @@ async function loadHistory(
       label: ledgerEntryLabel(type, 'console'),
       change: formatCreditChange(e.quantity),
       quantity: e.quantity,
+      tokenNo: (type === 'debit' || type === 'refund') && typeof e.visit_token_no === 'number' ? e.visit_token_no : null,
       reference,
       by: note ? (names.get(note.actor_id) ?? ROLE_FALLBACK[note.actor_role] ?? '—') : '—',
       date: formatDateTime(e.created_at, timeZone),
