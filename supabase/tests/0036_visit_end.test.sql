@@ -303,8 +303,8 @@ select is(pg_temp.aud36(pg_temp.ck('v:60')),
   'AC-14/AC-21 exactly one visit.day_closed row: system actor (null id), null reason and request, before/after exact, source check_in');
 select is(
   (select format('token=%s day_is_today=%s after_v1=%s status=%s tea=%s shake=%s',
-                 v.token_no, v.service_day = private.service_day('Asia/Kolkata', now()),
-                 v.service_day > (select w.service_day from public.visits w where w.id = pg_temp.ck('v:60')),
+                 v.token_no, (v.service_day = private.service_day('Asia/Kolkata', now()))::text,
+                 (v.service_day > (select w.service_day from public.visits w where w.id = pg_temp.ck('v:60')))::text,
                  v.status, t.state, s.state)
      from public.visits v
      join public.orders t on t.visit_id = v.id and t.kind = 'tea'

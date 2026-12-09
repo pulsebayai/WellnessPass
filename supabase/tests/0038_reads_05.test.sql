@@ -169,7 +169,7 @@ create function pg_temp.unserved05(p_center text) returns text language sql as $
   select pg_temp.q05(format($q$ select array_to_string(array(
                                   select x.s from (
                                     select pg_temp.lbl(visit_id) || '|' || coalesce(end_reason::text, '<null>') || '|'
-                                           || (service_day - %L::date) || '|' || refunded || '|' || visit_status as s
+                                           || (service_day - %L::date) || '|' || refunded::text || '|' || visit_status as s
                                       from public.staff_unserved_visits
                                   ) x order by x.s collate "C"), ';') $q$,
                             pg_temp.d05(p_center)))
@@ -199,7 +199,7 @@ create function pg_temp.mine05() returns text language sql as $$
   select pg_temp.q05($q$ select array_to_string(array(
                            select x.s from (
                              select pg_temp.lbl(visit_id) || '|' || status || '|' || coalesce(end_reason::text, '<null>')
-                                    || '|' || (ended_at is not null) || '|' || is_current_day || '|' || refunded as s
+                                    || '|' || (ended_at is not null)::text || '|' || is_current_day::text || '|' || refunded::text as s
                                from public.my_visits
                            ) x order by x.s collate "C"), ';') $q$)
 $$;
@@ -217,7 +217,7 @@ reset role;
 select pg_temp.as05('MAB');
 select is(
   pg_temp.q05(format($q$ select pg_temp.lbl(visit_id) || '|' || status || '|' || coalesce(end_reason::text, '<null>')
-                                || '|' || (ended_at is not null) || '|' || is_current_day || '|' || refunded
+                                || '|' || (ended_at is not null)::text || '|' || is_current_day::text || '|' || refunded::text
                            from public.my_visits where visit_id = %L $q$, pg_temp.fx('v4:MAB@B'))),
   'v4:MAB@B|completed|served|true|false|false',
   'my_visits as MAB: the completed visit has end_reason served and ended_at');
