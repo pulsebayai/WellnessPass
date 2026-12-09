@@ -535,3 +535,11 @@ Pre-declared at the plan gate (the spec's "Existing code affected" omits these).
 - Assumptions: [Certain] failure reason (job log; local repro). [Likely] after the tester fix the `db` job is green and the three migration-test steps run green (local down/re-up equivalent). [Likely] PG16 scratch behaviour equals PG17 for these statements.
 - State: A6 build done, not ticked; blocked on the tester fix (attempt 1 of 3 used; no code change needed for these cases).
 - Next: tester — fix the four `order by 1 collate "C"` clauses in 0030/0038 (`test:`), dispatch CI; on full green (incl. `02_app_role`, `03_down`, `04_down`) → verifier once (red 48251151118, green run of the fix commit).
+
+#### tester · step A6 fix · 2026-12-09
+- Read: builder handoff "step A6" (blocked - needs tester), `0030_isolation_05.test.sql`, `0038_reads_05.test.sql`, `0037_grants_05.test.sql`.
+- Produced: commit 6ed28e7 (`test:`) — the four `order by 1 collate "C"` clauses (0030 l.342; 0038 l.91, l.165, l.193) now sort a subquery alias: `select x.s from (select <same labelled text> as s from …) x order by x.s collate "C"`. Same text, same "C" order, no expected value, plan count or other line changed. Grep of `supabase/tests/` for any other `order by <n> … collate`: none (0037 and the other 0030 sorts already use named expressions).
+- CI: run 48255122420 (workflow_dispatch, head 6ed28e7) — **success**, every job green: what changed, lint, typecheck, unit, build, functions (pin-login, ephemeral), web e2e (Playwright, ephemeral), db (pgTAP, ephemeral), evidence summary. db job: `supabase test db` Files=35, Tests=3699, Result: PASS (0030 ok, 0038 ok); steps Migration test AC-30 (02_app_role), 03 downs, 04 downs all success.
+- Assumptions: [Certain] the fix changes only the ORDER BY form (subquery alias), not the sorted values or their collation.
+- State: A6 green on full run 48255122420; not ticked.
+- Next: verifier once — red 48251151118 (A6 tester), builder 692570c, fix 6ed28e7, green 48255122420.
