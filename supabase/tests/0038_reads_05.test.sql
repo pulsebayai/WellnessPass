@@ -42,7 +42,7 @@
 --     the queued_at key ties and the token decides (the queued_at key is not separable in pgTAP);
 --   * timezone technique (H-7 idea, in-transaction): as owner, B's timezone is switched to one whose local date
 --     differs from B's current service day (Pacific/Kiritimati, or Pacific/Pago_Pago when Kiritimati's date is the
---     same); B's two active visits of "today" leave the board, and a visit dated the new local day appears: the
+--     same); SM's active visit of "today" leaves the board, and a visit dated the new local day appears: the
 --     filter is v.service_day = private.service_day(c.timezone, now()).
 --   Every data-building case runs in a plpgsql block rolled back at its end (pg_temp.tv05_case, H-4: the 201-row and
 --   timezone visits are inserted as owner without debits, some with a deliberately broken shape, and never reach a
@@ -517,11 +517,11 @@ select is(
   'rows=3 times_now=3',
   'tv_board(A): queued_at and state_changed_at are the orders'' own times (all written in this transaction)');
 
--- (47) B's board: B's two active visits of today, no A row
+-- (47) B's board: no A row; XB's token-1 visit was cancelled by queue_cancel_visit in (38), so only SM's token 2
 select is(
   pg_temp.tv05_case(null, pg_temp.tv05_board_sql('e2e-iso3-b')),
-  'tea:1:queued;tea:2:queued',
-  'tv_board(B): B''s rows only (XB token 1, SM token 2); B''s completed 2026-12-01 visit out');
+  'tea:2:queued',
+  'tv_board(B): B''s rows only (SM token 2); XB''s visit cancelled in (38) and B''s completed 2026-12-01 visit out');
 
 -- (48)–(49) inactive C, which has an open order today
 select is(
@@ -585,8 +585,8 @@ select is(
                                  and v.service_day = (select d_old from pg_temp.tv05_tz)))
                  from public.centers c where c.id = %L $q$, pg_temp.fx('B')),
     'owner'),
-  'new_day_differs=true service_day_now=true old_day_active=2',
-  'tv_board control (owner): B''s timezone moved to a zone whose local date differs; B''s 2 visits of the old day stay active');
+  'new_day_differs=true service_day_now=true old_day_active=1',
+  'tv_board control (owner): B''s timezone moved to a zone whose local date differs; SM''s visit of the old day stays active');
 select is(
   pg_temp.tv05_case((select sql from pg_temp.tv05_setup where k = 'tz'), pg_temp.tv05_board_sql('e2e-iso3-b')),
   'shake:77:served',
