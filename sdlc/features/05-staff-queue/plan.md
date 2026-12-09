@@ -1159,3 +1159,12 @@ Pre-declared at the plan gate (the spec's "Existing code affected" omits these).
 - State: tests red for exactly the 4 wiring reasons; no source, ci.yml or package.json touched.
 - Assumptions: [Certain] red reasons as above (job log read). [Likely] the regex checks in 18 accept the plan's exact YAML (checked the run and upload lines against the planned text). [Uncertain] shard wall times in CI (recorded by the verifier, not a gate).
 - Next: builder — A19b (`.github/workflows/ci.yml` Interface 3, root `package.json` Interface 2; exactly 2 files); then verifier once (red run 48353630566).
+
+#### builder · step A19b · 2026-12-09
+- Read: CLAUDE.md; plan A19b (Interfaces 2 and 3), Deviation D-12; architect handoff A19b (d25ccf6); tester handoff A19b (8fc3772, red 48353630566); `.github/workflows/ci.yml`, root `package.json`.
+- Produced (commit d3c28aa `build:`, exactly 2 files): `.github/workflows/ci.yml` — `unit` step `mkdir -p test-results && pnpm test:unit`; new job `scripts-volume` after `unit`, verbatim from Interface 3(b); `summary.needs` = `[changes, lint, typecheck, unit, scripts-volume, build, db, functions, web-e2e]`. Root `package.json` — `"test:unit": "pnpm -r --if-present test && bash scripts/tests/run.sh fast"`; `test` unchanged; no lockfile change. No test path touched.
+- Local: `bash scripts/tests/regression-wiring.test.sh` all cases pass (17–21 ok); `pnpm test:unit` exit 0 (scripts node:test 46/46 in fast mode).
+- Green run: ci **48356484153** (workflow_dispatch, d3c28aa) success, every job success. Timings: unit 2:34 · scripts volume (1/2) 3:22 · scripts volume (2/2) 2:44 · slowest job functions 7:08 (web e2e 5:43, db 3:39) · evidence summary success · total wall 7:59 (was 10:01 on 48346262731).
+- State: A19b built; checkbox left for the verifier.
+- Assumptions: [Certain] all jobs green on d3c28aa (run view). [Likely] testcase counts 46 + 6 + 22 = 74 (local fast = 46 and tester's local shard counts; not re-counted from CI artifacts). [Certain] no deviation from plan.
+- Next: verifier — A19b once (red 48353630566, green 48356484153; testcase count 74 from the three JUnit files, summary lists scripts / scripts-volume-1 / scripts-volume-2).
