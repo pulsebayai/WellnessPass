@@ -26,7 +26,11 @@
 --     (36 cells, null arguments, so a granted call would write nothing either; private: anon and authenticated also
 --     lack USAGE on the schema, 42501 either way), + 1 guard: the three exist (to_regprocedure). Kept out of
 --     iso5_matrix (guards (c)/(e) unchanged).
---   later parts (A10–A11 EXECUTE cells of day_close_visit and tv_board) are appended.
+--   part 5 (A10; same spec row, "EXECUTE … private.day_close_visit: no for every client persona"): EXECUTE
+--     private.day_close_visit(uuid, text) → 42501 for each of the 12 client personas (12 cells, null arguments; anon
+--     and authenticated also lack USAGE on schema private, 42501 either way), + 1 guard: the function exists
+--     (to_regprocedure). Kept out of iso5_matrix (guards (c)/(e) unchanged).
+--   later parts (A11 EXECUTE cells of tv_board) are appended.
 -- Table writes (INSERT/UPDATE/DELETE/TRUNCATE on visits, orders, menu_items) stay in 0023 (unchanged cells).
 -- View writes: a write to a view that is not auto-updatable fails in the rewriter before any privilege check
 -- (55000 "cannot insert into view"; TRUNCATE of a view: 42809 "is not a table"; checked on PG 16), so a view write cell is ok on
@@ -58,6 +62,9 @@
 -- Red before A9 (part 4; A8 built; CI db): the part 4 guard (the three functions missing) and its 36 EXECUTE cells:
 --   42883 `function public.queue_cancel_visit(…) does not exist` / `… queue_refund_visit(…) …` / `function
 --   private.close_visit(uuid, visit_end_reason) does not exist` (check_refused05 wants 42501). Parts 1–3 stay green.
+-- Red before A10 (part 5; A9 built; CI db): the part 5 guard (day_close_visit missing) and 11 of its 12 EXECUTE
+--   cells (M … SC): 42883 `function private.day_close_visit(uuid, text) does not exist` (check_refused05 wants 42501);
+--   the anon cell is green before A10 too (anon has no USAGE on schema private: 42501). Parts 1–4 stay green.
 begin;
 create extension if not exists pgtap with schema extensions;
 
@@ -319,7 +326,7 @@ end $$;
 
 -- plan: every matrix row + 5 guards + 1 seed guard + 4 member_name cells + 17 extra cells + 2 platform_settings
 -- dead-session cells (part 2) + 1 guard and 24 EXECUTE cells (part 3) + 1 guard and 36 EXECUTE cells (part 4)
-select plan((select count(*)::int from pg_temp.iso5_matrix) + 29 + 25 + 37);
+select plan((select count(*)::int from pg_temp.iso5_matrix) + 29 + 25 + 37 + 13);
 
 -- data (as owner; H-4: seed05 forces every deferred check once and defers again)
 select pg_temp.seed05();
@@ -598,6 +605,37 @@ begin
   end loop;
 end $$;
 select * from pg_temp.run_exec05_a9();
+reset role;
+
+-- part 5 (A10): EXECUTE on private.day_close_visit → 42501 for every client persona ------------------------------
+insert into pg_temp.iso5_exec (ord, fn, sql) values
+  (6, 'private.day_close_visit(uuid, text)',
+   $q$ select private.day_close_visit(null::uuid, null::text) $q$);
+
+-- guard (1): it exists, so the 42501 cells below are not vacuous
+select is(
+  array(select e.fn from pg_temp.iso5_exec e where e.ord = 6 and to_regprocedure(e.fn) is null order by e.ord),
+  '{}'::text[],
+  'part 5 guard: private.day_close_visit exists; missing listed');
+
+-- 12 cells: the 12 client personas (anon … SC), each a call as that persona
+create function pg_temp.run_exec05_a10() returns setof text language plpgsql as $$
+declare r record;
+begin
+  for r in
+    select e.ord, e.fn, e.sql, p.ord as pord, p.persona
+      from pg_temp.iso5_exec e
+     cross join pg_temp.iso_personas_05 p
+     where p.persona <> 'service_role' and e.ord = 6
+     order by e.ord, p.ord
+  loop
+    perform pg_temp.as05(r.persona);
+    return next pg_temp.check_refused05(r.sql, array['42501'], format('%s EXECUTE %s → 42501', r.persona, r.fn));
+    perform set_config('role', 'none', true);
+    perform set_config('request.jwt.claims', '', true);
+  end loop;
+end $$;
+select * from pg_temp.run_exec05_a10();
 reset role;
 
 select * from finish();

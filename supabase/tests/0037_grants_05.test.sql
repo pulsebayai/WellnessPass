@@ -31,7 +31,11 @@
 --     (uuid, public.visit_end_reason): NO EXECUTE for PUBLIC, anon, authenticated AND service_role (definer callers
 --     run as owner) and its attributes (returns jsonb, plpgsql, SECURITY DEFINER, search_path ''); the D-11 replacement
 --     of private.credit_ledger_refund_complete() keeps no EXECUTE for the four (guard; part 2 also pins it).
---   later parts (A10–A13 functions) are appended at the end, each with its own cases.
+--   part 7 (A10; spec M1–M3 grants summary; I-6): private.day_close_visit(uuid, text): NO EXECUTE for PUBLIC, anon,
+--     authenticated AND service_role (definer callers and pg_cron run as owner) and its attributes (returns void,
+--     plpgsql, SECURITY DEFINER, search_path ''); public.member_check_in (create-or-replaced in A10, "same signature
+--     and grants"): EXECUTE service_role only (none for PUBLIC, anon, authenticated) and its 04 attributes (guards).
+--   later parts (A11–A13 functions) are appended at the end, each with its own cases.
 -- Runs as the migration owner (postgres). No fixture rows needed.
 -- No case aborts the file (tester A-5): every new object is resolved with to_regtype / to_regprocedure, so a
 -- missing object is one not-ok line.
@@ -52,9 +56,11 @@
 -- Red before A8 (part 5; CI db): all 6 lines not ok (to_regprocedure is null for both functions). No guard in part 5.
 -- Red before A9 (part 6; CI db): the 8 function lines not ok (to_regprocedure is null for the three functions).
 -- Guard (ok before A9): credit_ledger_refund_complete has no EXECUTE for the four.
+-- Red before A10 (part 7; CI db): the 2 day_close_visit lines not ok (to_regprocedure is null). Guards (ok before
+-- A10): the 2 member_check_in lines.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(59);
+select plan(63);
 
 create function pg_temp.public_execute(p_fn oid) returns boolean language sql stable as $$
   select exists (select 1 from aclexplode(coalesce((select proacl from pg_proc where oid = p_fn),
@@ -342,6 +348,40 @@ select ok(
   and not has_function_privilege('authenticated', to_regprocedure('private.credit_ledger_refund_complete()'), 'EXECUTE')
   and not has_function_privilege('service_role', to_regprocedure('private.credit_ledger_refund_complete()'), 'EXECUTE'),
   'guard (D-11): private.credit_ledger_refund_complete() still has no EXECUTE for PUBLIC, anon, authenticated, service_role');
+
+-- part 7 (A10) -----------------------------------------------------------------------------------------------------
+
+-- private.day_close_visit (2): no EXECUTE for the four (I-6); attributes
+select ok(
+  to_regprocedure('private.day_close_visit(uuid, text)') is not null
+  and not pg_temp.public_execute(to_regprocedure('private.day_close_visit(uuid, text)'))
+  and not has_function_privilege('anon', to_regprocedure('private.day_close_visit(uuid, text)'), 'EXECUTE')
+  and not has_function_privilege('authenticated', to_regprocedure('private.day_close_visit(uuid, text)'), 'EXECUTE')
+  and not has_function_privilege('service_role', to_regprocedure('private.day_close_visit(uuid, text)'), 'EXECUTE'),
+  'private.day_close_visit(uuid, text) exists; no EXECUTE for PUBLIC, anon, authenticated, service_role (I-6)');
+select is(
+  (select format('returns=%s lang=%s secdef=%s search_path_empty=%s', p.prorettype::regtype, l.lanname, p.prosecdef,
+                 coalesce(p.proconfig @> array['search_path=""'], false))
+     from pg_proc p join pg_language l on l.oid = p.prolang
+    where p.oid = to_regprocedure('private.day_close_visit(uuid, text)')),
+  'returns=void lang=plpgsql secdef=t search_path_empty=t',
+  'private.day_close_visit(uuid, text) returns void, plpgsql, SECURITY DEFINER, search_path ''''');
+
+-- public.member_check_in (2, guards): grants and attributes unchanged by the A10 create or replace
+select ok(
+  to_regprocedure('public.member_check_in(uuid, uuid, text, text, uuid, boolean, uuid, uuid, integer)') is not null
+  and has_function_privilege('service_role', to_regprocedure('public.member_check_in(uuid, uuid, text, text, uuid, boolean, uuid, uuid, integer)'), 'EXECUTE')
+  and not pg_temp.public_execute(to_regprocedure('public.member_check_in(uuid, uuid, text, text, uuid, boolean, uuid, uuid, integer)'))
+  and not has_function_privilege('anon', to_regprocedure('public.member_check_in(uuid, uuid, text, text, uuid, boolean, uuid, uuid, integer)'), 'EXECUTE')
+  and not has_function_privilege('authenticated', to_regprocedure('public.member_check_in(uuid, uuid, text, text, uuid, boolean, uuid, uuid, integer)'), 'EXECUTE'),
+  'guard: public.member_check_in keeps EXECUTE for service_role only (none for PUBLIC, anon, authenticated)');
+select is(
+  (select format('returns=%s lang=%s secdef=%s search_path_empty=%s', p.prorettype::regtype, l.lanname, p.prosecdef,
+                 coalesce(p.proconfig @> array['search_path=""'], false))
+     from pg_proc p join pg_language l on l.oid = p.prolang
+    where p.oid = to_regprocedure('public.member_check_in(uuid, uuid, text, text, uuid, boolean, uuid, uuid, integer)')),
+  'returns=jsonb lang=plpgsql secdef=t search_path_empty=t',
+  'guard: public.member_check_in returns jsonb, plpgsql, SECURITY DEFINER, search_path ''''');
 
 select * from finish();
 rollback;
