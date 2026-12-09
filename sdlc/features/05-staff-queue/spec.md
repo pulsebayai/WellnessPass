@@ -541,6 +541,8 @@ The jobs run as the migration role (postgres). A visit spanning midnight is clos
 
   **Refund rows, `credit.refunded` and `visit.*` audit rows, and closed visits stay.** They are append-only and valid under the 04 shape (refund `quantity > 0`, visits status/ended_at). The rollback test is `supabase/tests/migrations/05_down.test.sh` (04 pattern). Prod has no 05 data before the release, so rollback there means not promoting.
 
+  **The downs are one-way once the environment holds 05 data (F1, verifier A14, 9 Dec).** `…01.down` drops `visits.end_reason` and the four order timestamps, so completed/cancelled visits and advanced/cancelled orders keep their state but lose those values. Re-applying the same M1 text over that data aborts (whole M1 transaction rolled back, nothing applied) on `visits_end_reason` and on `orders_preparing_time`, `orders_served_time`, `orders_completed_time` and `orders_cancelled_time`. `05_down.test.sh` re-ups from a clean reset, so it does not cover this. Rule and roll-forward: "Backward compatibility & data migration" → "Roll-forward after a down".
+
 ## Existing code affected
 | File | Change | Current coverage [Certain: file list] | M. |
 |---|---|---|---|
@@ -588,6 +590,68 @@ Unchanged by design [Likely; tester confirms]: 0017 (l.162, l.212), 0025 l.198/2
 - **05-A alone:** nothing calls `queue-action`. The job starts closing yesterday's dev/staging visits, which unblocks pool members and staging testers. The console shows tokens.
 - **Deploy order:** `db push` (M1→M3) → functions (`queue-action --no-verify-jwt`; `member-checkin` unchanged) → web → EAS Update (05-B).
 - **Test data:** tests that check in use pool members with their own grant and end their visits through `queue-action` cancel, so the pool can be reused. Fixture wallets are never debited or refunded.
+
+### Roll-forward after a down (F1, architect, 9 Dec)
+**Rule.** On an environment that holds 05 data (any visit not `active`, or any order not in `queued`/`locked`), a fault in 05 is fixed by a **forward-fix migration** on top of M1–M3 (05 holds the schema lock until A21; after that, whoever holds it). The downs are for an environment without 05 data, or an emergency where the owner accepts that the roll-forward needs the backfill below. A down is never followed by re-applying the unchanged M1.
+
+**Why.** After `…01.down`, the facts the dropped columns held are still derivable, so the backfill is exact, not invented:
+- `visits.end_reason`: `completed` has one writer (shake served) → `served`; `cancelled` has two writers, told apart by their audit rows (`visit.day_closed` → `day_closed`, `visit.cancelled` → `staff_cancelled`; both `object_type 'visit'`, `object_id` = the visit).
+- Order timestamps: the column of the order's current state equals `state_changed_at` (set by the 05 trigger in the same statement). Earlier states come from the `order.advanced` audit row (`object_id` = the order, `after->>'state'` = that state); its `occurred_at` defaults to `now()` in the same transaction as the trigger's `now()`, so it is equal [Likely: M2 never sets `occurred_at`]. `queued_at` is a 04 column and survives the down.
+
+**Roll-forward (only after a down with 05 data present).**
+1. Check history: `supabase migration list` on dev **and** staging. If `20261210000001` is still applied on any environment, roll that environment back too (same procedure) or do not use this path: a changed M1 under an applied version would diverge silently (no checksum). Prod never has M1 before R1.
+2. Roll-forward PR (architect + tester + builder, never batched): re-add M1–M3 under the **same versions** (test file names unchanged), with M1 changed only by **block B** below: B-1 immediately after `alter table public.visits add column end_reason …;` and before `visits_end_reason`; B-2 and B-3 immediately after the `add column … cancelled_at timestamptz;` statement and before the `orders_queued_time` constraint. Both are before the `create or replace` of `visits_before_update`/`orders_before_update`, so the 04 trigger bodies are still active: they leave `end_reason`, the four timestamps and `state_changed_at` free (04 identity lists, `20261206000001` l.106/l.155) [Certain]. The 05 bodies would refuse these updates (same status / same state). M2 and M3 re-apply unchanged (create or replace / `cron.schedule` upsert by name). On a fresh or 04-only database every update in B touches 0 rows.
+3. The tester first adds a case to `05_down.test.sh`: 05 data (one served visit, one staff-cancelled with refund, one day-closed, one tea `preparing`→cancelled) → downs → re-up with the changed M1 → `end_reason` and the four timestamps equal their pre-down values. Red before the builder's M1 change (the unchanged M1 aborts on `visits_end_reason`).
+4. Deploy per the usual order, then run the nightly reconciliation (b) parts 1–5 on dev (0 mismatches) before any further 05 work.
+
+**Block B (exact SQL).**
+```sql
+-- B-1 (F1): visits ended by 05 before a down. No-op on a fresh or 04-only database.
+update public.visits v set end_reason = case
+    when v.status = 'completed' then 'served'::public.visit_end_reason
+    when exists (select 1 from public.audit_events a where a.object_type = 'visit' and a.object_id = v.id
+                  and a.action = 'visit.day_closed') then 'day_closed'::public.visit_end_reason
+    when exists (select 1 from public.audit_events a where a.object_type = 'visit' and a.object_id = v.id
+                  and a.action = 'visit.cancelled') then 'staff_cancelled'::public.visit_end_reason
+  end
+ where v.status <> 'active' and v.end_reason is null;
+do $$ begin
+  if exists (select 1 from public.visits where status <> 'active' and end_reason is null) then
+    raise exception 'F1 backfill: ended visit without a 05 audit row' using errcode = '23514';
+  end if;
+end $$;
+
+-- B-2 (F1): orders moved by 05 before a down.
+update public.orders o set
+  preparing_at = coalesce(
+    (select min(a.occurred_at) from public.audit_events a where a.object_type = 'order' and a.object_id = o.id
+       and a.action = 'order.advanced' and a.after->>'state' = 'preparing'),
+    case when o.state = 'preparing' then o.state_changed_at end),
+  served_at = coalesce(
+    (select min(a.occurred_at) from public.audit_events a where a.object_type = 'order' and a.object_id = o.id
+       and a.action = 'order.advanced' and a.after->>'state' = 'served'),
+    case when o.state = 'served' then o.state_changed_at end),
+  completed_at = case when o.state = 'completed' then o.state_changed_at end,
+  cancelled_at = case when o.state = 'cancelled' then o.state_changed_at end
+ where o.state not in ('queued', 'locked')
+   and o.preparing_at is null and o.served_at is null and o.completed_at is null and o.cancelled_at is null;
+
+-- B-3 (F1): fail closed with a clear message instead of a bare constraint error.
+do $$ begin
+  if exists (select 1 from public.orders where (state in ('preparing', 'served', 'completed') and preparing_at is null)
+                                            or (state in ('served', 'completed') and served_at is null)) then
+    raise exception 'F1 backfill: advanced order without a 05 audit row' using errcode = '23514';
+  end if;
+end $$;
+```
+A B-1/B-3 exception means a row was written outside the M2 functions (e.g. an owner edit): M1 aborts, nothing is applied, route to the architect; never fill such a row with a guess. A cancelled order that never reached preparing keeps `preparing_at` null (allowed; the 05 trigger would also leave it null). A tea that was `served` when its visit was cancelled keeps `served` with `served_at` from the audit row.
+
+**Options considered.**
+| Option | Cost now | Effect |
+|---|---|---|
+| **A (chosen): rule + block B written here, applied only in a roll-forward PR after a real down with 05 data** | none (docs) | Forward fix stays the default; the backfill is ready and exact. Cost if used: one never-batched PR that edits M1 and one new `05_down` case. |
+| B: add block B to M1 now (before A21), plus the `05_down` re-up-over-data case | one migration step (never batched, ≈ 0.5) before the merge checkpoint | Downs become two-way with the same file; adds SQL that runs (as a 0-row no-op) on every environment incl. prod. Planner/owner may choose it; no architect objection. |
+| C: forbid downs once an environment holds 05 data | none | Simplest, but removes the emergency path the plan's rollback order relies on. Rejected. |
 
 ## API / interfaces
 ### Error codes (05 additions; 02–04 tables stay the source for the rest)
