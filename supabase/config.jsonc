@@ -504,6 +504,8 @@
     "pin-change": { "verify_jwt": false },
     "console-admin": { "verify_jwt": false },
     // member-checkin (04) verifies the member itself (Bearer shape check + getUser), like console-admin (A-35).
-    "member-checkin": { "verify_jwt": false }
+    "member-checkin": { "verify_jwt": false },
+    // queue-action (05) verifies the staff member or member itself (Bearer shape check + getUser), as member-checkin.
+    "queue-action": { "verify_jwt": false }
   }
 }
