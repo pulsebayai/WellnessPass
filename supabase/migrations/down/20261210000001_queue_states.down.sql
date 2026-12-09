@@ -11,8 +11,13 @@
 -- A6 part: my_visits dropped and the 04 definition recreated verbatim (security_invoker, grants; a view cannot lose
 -- columns by create or replace); staff_queue and staff_unserved_visits dropped; both helpers dropped; the three 04
 -- select policies restored verbatim (from 20261206000001).
+-- A7 part: platform_settings dropped with its policy and guard triggers, then private.platform_settings_guard.
 -- Closed visits, refund rows and visit.* / credit.refunded audit rows stay (append-only; valid under the 04 shape:
 -- refund quantity > 0, visits status/ended_at; the 03 audit form does not list the two 05 actions).
+
+-- platform settings (table first: its triggers depend on the guard function):
+drop table public.platform_settings;
+drop function private.platform_settings_guard();
 
 -- views (04 my_visits verbatim from 20261206000001, with its grants):
 drop view public.my_visits;

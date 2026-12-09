@@ -13,7 +13,9 @@
 -- branches; D-24 helpers private.queue_member_name / private.visit_refunded; security_invoker views staff_queue and
 -- staff_unserved_visits; my_visits create-or-replaced with 4 appended columns (C-1); view grants (AC-17, AC-18,
 -- AC-20; D-56).
--- Later part (A7 platform_settings) is added at its place in the spec order.
+-- Part 4 (step A7): platform_settings (single row, CHECK bounds, defaults, RLS + select policy, column grant) and
+-- private.platform_settings_guard behind a row trigger and a TRUNCATE trigger (AC-19b; D-59). Its only writer,
+-- public.admin_set_platform_settings, is in M2.
 -- No data is rewritten: 04 wrote only active visits, tea queued with queued_at and shake locked with null queued_at,
 -- so every existing row satisfies the new constraints.
 -- No sequences (A-37: nothing to revoke).
@@ -386,3 +388,51 @@ revoke all on public.staff_unserved_visits from anon, authenticated, service_rol
 grant select on public.staff_unserved_visits to authenticated, service_role;
 revoke all on public.my_visits from anon, authenticated, service_role;
 grant select on public.my_visits to authenticated, service_role;
+
+-- Part 4 (step A7): platform settings (owner 08:33; AC-19b; D-59). Spec: Data model → M1 platform settings, M1–M3
+-- grants summary. One platform-wide row; written only by public.admin_set_platform_settings (M2); no client or
+-- service_role write grant. The policy uses the D-24 helpers, so a dead session, a pending PIN or an inactive-only
+-- staff reads 0 rows; members read nothing. No sequence (A-37: nothing to revoke).
+create table public.platform_settings (
+  id uuid primary key default '00000000-0000-4000-8000-000000000001'
+     check (id = '00000000-0000-4000-8000-000000000001'),                 -- single row; fixed id = audit object_id
+  staff_poll_interval_ms integer not null default 2000 check (staff_poll_interval_ms between 1000 and 30000),
+  tv_poll_interval_ms integer not null default 2000 check (tv_poll_interval_ms between 1000 and 30000),
+  tv_served_linger_s integer not null default 60 check (tv_served_linger_s between 0 and 600),
+  updated_at timestamptz not null default now(),
+  updated_by uuid                                                          -- null = migration default; no FK (as audit)
+);
+insert into public.platform_settings default values;
+alter table public.platform_settings enable row level security;
+create policy platform_settings_select on public.platform_settings
+  for select to authenticated
+  using ((select private.is_platform_admin())
+         or exists (select 1 from private.my_center_ids('{staff,center_admin}')));
+revoke all on public.platform_settings from anon, authenticated, service_role;
+grant select (staff_poll_interval_ms, tv_poll_interval_ms, tv_served_linger_s) on public.platform_settings to authenticated;
+grant select on public.platform_settings to service_role;
+
+-- Guard (every role, the owner included): DELETE, TRUNCATE and a second INSERT → 42501 'platform_settings: single
+-- row, never deleted'; UPDATE of id → 42501; every UPDATE sets updated_at := now() (a supplied value is overwritten).
+create function private.platform_settings_guard() returns trigger
+language plpgsql set search_path = '' as $$
+begin
+  if tg_op = 'TRUNCATE' or tg_op = 'DELETE'
+     or (tg_op = 'INSERT' and exists (select 1 from public.platform_settings)) then
+    raise exception 'platform_settings: single row, never deleted' using errcode = '42501';
+  end if;
+  if tg_op = 'UPDATE' then
+    if new.id is distinct from old.id then
+      raise exception 'platform_settings: id is immutable' using errcode = '42501';
+    end if;
+    new.updated_at := pg_catalog.now();
+  end if;
+  return new;
+end;
+$$;
+revoke execute on function private.platform_settings_guard() from public, anon, authenticated, service_role;
+
+create trigger platform_settings_guard before insert or update or delete on public.platform_settings
+  for each row execute function private.platform_settings_guard();
+create trigger platform_settings_no_truncate before truncate on public.platform_settings
+  for each statement execute function private.platform_settings_guard();
