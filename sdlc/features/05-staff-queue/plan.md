@@ -784,3 +784,24 @@ Pre-declared at the plan gate (the spec's "Existing code affected" omits these).
 - Note: #76 seen again in red run 48292555939 (functions, A10 D5 iteration 4) — added to the issue.
 - State: PASS → A11 ticked (orchestrator).
 - Next: tester — A12 (CI cron switch-off; CI change, never batched).
+
+#### tester · step A12 · 2026-12-09
+- Read: CLAUDE.md; architecture.md (Backend: CI disables `wp-*` cron jobs after `supabase start`); plan.md A12, P-8, N-7, contract change #16 (regression-wiring); `.github/workflows/ci.yml`, `android-e2e.yml`, `regression.yml` (read only); `supabase/config.jsonc` (`db.port` 54322); `scripts/tests/regression-wiring.test.sh`.
+- Produced: **83ed3d8** `test: 05 A12 CI cron switch-off wiring (red)` — `scripts/tests/regression-wiring.test.sh` case 12 appended (cases 1–11 unchanged):
+  - every job under `jobs:` of ci.yml and android-e2e.yml whose text runs `supabase start` (non-vacuous: ci.yml must list db, functions, web-e2e; android-e2e.yml maestro) has exactly one start step and exactly one cron step (matches `cron.(alter_job|unschedule|job)` / `jobname like`), and the cron step is the step **right after** the start step (so before any test step);
+  - that step runs one `psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -v ON_ERROR_STOP=1 …`; no other URL, no `-h/--host`, `localhost`, `supabase.co`, `pooler`, `host=`; no `${{`, `secrets.`, `env:` block, `PGPASSWORD`, `DB_URL`, `SERVICE_ROLE`; contains `if to_regclass('cron.job') is not null then` and `perform cron.alter_job(jobid, active := false) from cron.job where jobname like 'wp-%'`; no `if:` and no failure swallowing;
+  - regression.yml `suite` job: no cron step, no `127.0.0.1:54322`, no `supabase start`; `android` job is `uses: ./.github/workflows/android-e2e.yml` (inherits the step, N-7).
+- Local: `bash scripts/tests/regression-wiring.test.sh` → exactly the 4 red lines below, all other cases ok. Positive patterns checked against the plan's literal step text (string only; no workflow touched).
+- Red: CI **48295886772** (workflow_dispatch, 83ed3d8), job `unit` failure; only `scripts/tests: ./regression-wiring.test.sh FAILED` (vitest/jest all pass, node:test pass 66 fail 0), failing lines:
+  - `regression-wiring: ci.yml job db has no cron switch-off step` — step not yet added.
+  - `regression-wiring: ci.yml job functions has no cron switch-off step` — same.
+  - `regression-wiring: ci.yml job web-e2e has no cron switch-off step` — same.
+  - `regression-wiring: android-e2e.yml job maestro has no cron switch-off step` — same.
+  lint, typecheck, build ok; db/functions/web e2e still running when read (not needed for A12).
+- Builder must add, in each of ci.yml jobs `db`, `functions`, `web-e2e` and android-e2e.yml job `maestro`, as the step immediately after "Start local Supabase …" (before `pnpm/action-setup` / `supabase test db`), exactly (plan A12):
+  `      - name: Disable wp-* cron jobs (local stack only; 05 M3)`
+  `        run: psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -v ON_ERROR_STOP=1 -c "do \$\$ begin if to_regclass('cron.job') is not null then perform cron.alter_job(jobid, active := false) from cron.job where jobname like 'wp-%'; end if; end \$\$;"`
+  No `if:`, no `env:`, no change to regression.yml. Green also needs every CI job green (the step runs on a stack with no `cron` schema yet, a no-op until A13/M3).
+- Note: the android-e2e.yml step is first exercised at A21(b) (the 05-A `mobile-e2e` label run); A12's green run proves only ci.yml's three jobs and the static wiring.
+- Assumptions: [Certain] `psql` is on the ubuntu-latest runner (preinstalled PostgreSQL client). [Likely] the `postgres:postgres` local default credentials are not a secret (local stack only; architect P-8). [Certain] no source, workflow or migration touched.
+- Next: builder — A12 (three ci.yml jobs + android-e2e.yml maestro); then verifier with red 48295886772.
