@@ -805,3 +805,18 @@ Pre-declared at the plan gate (the spec's "Existing code affected" omits these).
 - Note: the android-e2e.yml step is first exercised at A21(b) (the 05-A `mobile-e2e` label run); A12's green run proves only ci.yml's three jobs and the static wiring.
 - Assumptions: [Certain] `psql` is on the ubuntu-latest runner (preinstalled PostgreSQL client). [Likely] the `postgres:postgres` local default credentials are not a secret (local stack only; architect P-8). [Certain] no source, workflow or migration touched.
 - Next: builder — A12 (three ci.yml jobs + android-e2e.yml maestro); then verifier with red 48295886772.
+
+#### builder · step A12 · 2026-12-09
+- Read: CLAUDE.md; architecture.md (Backend: CI disables `wp-*` cron jobs); plan.md A12, P-8, N-7; tester handoff "tester · step A12" (red 48295886772); `.github/workflows/ci.yml`, `android-e2e.yml`; `supabase/tests/migrations/0{2,3,4}_*.test.sh` (read only: already run `psql` against `127.0.0.1:54322` in the `db` job, so psql is on ubuntu-latest).
+- Produced: **2fa2eb8** `build: 05 A12 CI disables wp-* cron jobs after supabase start` — the plan's exact step (`name: Disable wp-* cron jobs (local stack only; 05 M3)`, one `psql … -v ON_ERROR_STOP=1 -c "do \$\$ … \$\$;"`, no `if:`, no `env:`) inserted directly after "Start local Supabase …" in ci.yml jobs `db`, `functions`, `web-e2e` and android-e2e.yml job `maestro` (6-space step indentation as in each job). regression.yml unchanged; nothing else changed.
+- Local: `bash scripts/tests/regression-wiring.test.sh` → "all cases pass"; YAML parses; `pnpm lint` 0; `pnpm test` pass (node:test pass 66 fail 0).
+- CI **48297510819** (workflow_dispatch, 2fa2eb8): **success** — what changed, lint, typecheck, unit, build, db, functions, web e2e, evidence summary. No #76 hit, no re-run. The step ran and succeeded in each job (output `DO`, i.e. no `cron` schema yet, no-op):
+  - db (step 5): `2026-12-09T12:03:41.1713137Z DO`
+  - functions (step 6): `2026-12-09T12:04:06.4288677Z DO`
+  - web e2e (step 5): `2026-12-09T12:03:53.3240899Z DO`
+  - Note: the Actions log masks the URL prefix as `***127.0.0.1:54322/postgres` (a repo secret value matches `postgresql://postgres:postgres@`); cosmetic, nothing leaked.
+- android-e2e.yml `maestro` step: not run here; first exercised at A21(b) (05-A `mobile-e2e` label run).
+- Deviations from plan: none.
+- State: A12 code complete, full green on 2fa2eb8. Not ticked (verifier).
+- Assumptions: [Certain] psql available on ubuntu-latest (proved by the three green steps). [Likely] the step disables `wp-close-stale-visits` once M3 (A13) creates it; proved at A13 when `cron` exists.
+- Next: verifier once — red 48295886772, green 48297510819; then tick A12; then tester A13.
