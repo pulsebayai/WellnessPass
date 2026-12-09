@@ -474,8 +474,8 @@ describe('VisitStatusScreen (UX §8)', () => {
   });
 
   it('unknown state → "Ask at the counter"', async () => {
-    // A state this build does not know (e.g. 05 cancel): never blank, never a guess.
-    mockFetch.mockResolvedValue(visit({ tea_state: 'cancelled', shake_state: 'e2e_unknown' as MyVisit['shake_state'] }));
+    // A state this build does not know (a made-up value; 05 'cancelled' is labelled, #19): never blank, never a guess.
+    mockFetch.mockResolvedValue(visit({ tea_state: 'e2e_unknown' as MyVisit['tea_state'], shake_state: 'e2e_unknown' as MyVisit['shake_state'] }));
     await renderStatus();
     for (const card of [teaCard(), shakeCard()]) {
       expect(within(card).getByText('Ask at the counter')).toBeOnTheScreen();
