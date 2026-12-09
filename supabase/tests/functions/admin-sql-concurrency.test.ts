@@ -187,8 +187,8 @@ async function deactivateCenter(admin: SupabaseClient, center: string): Promise<
 
 const grant03 = (admin: SupabaseClient, actor: string, membershipId: string, credits: number, order: string, k?: string) =>
   rpc03(admin, 'admin_record_grant', actor, { p_membership_id: membershipId, p_credits: credits, p_order_ref: order }, k);
-const void03 = (admin: SupabaseClient, actor: string, entryId: string) =>
-  rpc03(admin, 'admin_void_entry', actor, { p_entry_id: entryId, p_reason: 'E2E concurrency test' });
+const void03 = (admin: SupabaseClient, actor: string, entryId: string, k?: string) =>
+  rpc03(admin, 'admin_void_entry', actor, { p_entry_id: entryId, p_reason: 'E2E concurrency test' }, k);
 const opening03 = (admin: SupabaseClient, actor: string, membershipId: string, credits: number) =>
   rpc03(admin, 'admin_record_opening_balance', actor, { p_membership_id: membershipId, p_credits: credits, p_reason: 'E2E concurrency test' });
 
@@ -373,39 +373,98 @@ async function openT1() {
   };
 }
 
+/** 05 A16h (architect race flake diagnosis, 9 Dec; #76): the matched waiter must be past its idempotency claim. A
+ * backend counts only when, besides being in a heavyweight-lock wait that T1 blocks with `fn` in its statement, it
+ * (a) waits on a row (`wait_event` transactionid or tuple: a row lock held by T1), (b) holds a GRANTED
+ * RowExclusiveLock on public.idempotency_keys (steps (0)–(3) take only AccessShareLock there, so this proves the
+ * claim INSERT ran, i.e. the authZ / center read of step (3) is behind it) and (c) has a transaction id (assigned by
+ * that INSERT). The waiter's pid and backend_xid are returned so the caller can prove afterwards that the stored
+ * idempotency row (whose xmin is the xid of the transaction that inserted and completed it) comes from this very
+ * execution (waiterProof). */
+const WAITER_SQL = `select a.pid, a.wait_event, a.backend_xid::text as xid, left(a.query, 60) as q
+     from pg_stat_activity a
+    where $1::int = any (pg_blocking_pids(a.pid))
+      and a.wait_event_type = 'Lock'
+      and a.wait_event in ('transactionid', 'tuple')
+      and a.pid not in ($1::int, pg_backend_pid())
+      and strpos(a.query, $2::text) > 0
+      and a.backend_xid is not null
+      and exists (select 1 from pg_locks l
+                   where l.pid = a.pid and l.locktype = 'relation'
+                     and l.relation = 'public.idempotency_keys'::regclass
+                     and l.mode = 'RowExclusiveLock' and l.granted)
+    order by a.pid`;
+/** The waiter matched before T1 was released: its pid, its top-level xid, its wait_event, and how many further
+ * backends matched as well (0 expected: only one call is pending). */
+type Waiter = { pid: number; xid: string; waitEvent: string; more: number };
+
+async function matchWaiter(conn: Client, pid: number, fn: string): Promise<Waiter | null> {
+  const rows = await q04<{ pid: number; wait_event: string; xid: string; q: string }>(conn, WAITER_SQL, pid, fn);
+  if (rows.length === 0) return null;
+  return { pid: rows[0].pid, xid: rows[0].xid, waitEvent: rows[0].wait_event, more: rows.length - 1 };
+}
+
+/** Database-wide xact_rollback / deadlocks counters (pg_stat_database; autocommit read, so a fresh stats snapshot).
+ * Reported only, never asserted: other sessions add to them and a backend flushes its counters lazily
+ * (PGSTAT_MIN_INTERVAL 1 s, idle flush up to 10 s), so a delta is evidence, not proof; the xmin check is the proof. */
+type DbStats = { rollback: number; deadlocks: number };
+async function dbStats(conn: Client): Promise<DbStats> {
+  const [r] = await q04<{ rb: string; dl: string }>(conn,
+    'select xact_rollback::text as rb, deadlocks::text as dl from pg_stat_database where datname = current_database()');
+  return { rollback: Number(r.rb), deadlocks: Number(r.dl) };
+}
+
+/** After the pending call settled: reads the xmin of its stored idempotency row (actor, key) and the pg_stat_database
+ * deltas since `s0`, and asserts stored xmin = the waiter's xid ("the response comes from the blocked execution":
+ * a second execution, or a rolled-back first one, leaves a different xmin or no row). Returns the evidence line
+ * (waiter pid/xid/wait_event, stored xmin or "none", rollback/deadlock deltas) for the callers' assertion labels and
+ * the JUnit step names. */
+async function waiterProof(
+  conn: Client, w: Waiter, claim: { actor: string; key: string }, s0: DbStats, label: string, settled: unknown,
+): Promise<string> {
+  const rows = await q04<{ xmin: string }>(conn,
+    'select xmin::text as xmin from public.idempotency_keys where actor_id = $1::uuid and key = $2::uuid', claim.actor, claim.key);
+  const s1 = await dbStats(conn);
+  const xmin = rows[0]?.xmin ?? 'none';
+  const ev = `waiter pid ${w.pid} xid ${w.xid} (${w.waitEvent}${w.more > 0 ? `, +${w.more} more matched` : ''}); ` +
+    `stored xmin ${xmin}; xact_rollback +${s1.rollback - s0.rollback}, deadlocks +${s1.deadlocks - s0.deadlocks}`;
+  assertEquals(xmin, w.xid,
+    `${label}: the response comes from the blocked execution (stored idempotency xmin = waiter xid) [${ev}; response ${JSON.stringify(settled)?.slice(0, 300)}]`);
+  return ev;
+}
+
 /** Waits until the pending call's own session is blocked by `pid`: a backend in a heavyweight-lock wait
  * (`wait_event_type = 'Lock'`) that `pid` blocks and whose running statement calls `fn` (the SQL function the pending
- * RPC runs, e.g. `member_check_in`). Any other session blocked by T1 is ignored, so T1 never proceeds before the
- * pending call has reached its lock wait. The PostgREST backend's pid cannot be learned from the client, so the
- * statement text is the narrowest available match; the poller's and T1's own connections are excluded. Logs the
- * matched pid, wait_event and the first 60 characters of its statement (no bodies; parameters are not in the text).
+ * RPC runs, e.g. `member_check_in`), and (05 A16h) which waits on a row lock (transactionid | tuple) after its
+ * idempotency claim (granted RowExclusiveLock on public.idempotency_keys, xid assigned; WAITER_SQL). Any other
+ * session blocked by T1 is ignored, so T1 never proceeds before the pending call has reached its post-claim lock
+ * wait. The PostgREST backend's pid cannot be learned from the client, so the statement text is the narrowest
+ * available match; the poller's and T1's own connections are excluded. Logs the matched pid, xid, wait_event and the
+ * first 60 characters of its statement (no bodies; parameters are not in the text). Returns the waiter.
  * Fails if `pending` settles first or no such session is seen within 5 s. */
-async function waitBlockedOn04(pid: number, pending: Promise<unknown>, label: string, fn: string): Promise<void> {
+async function waitBlockedOn04(pid: number, pending: Promise<unknown>, label: string, fn: string): Promise<Waiter> {
   if (!/^[a-z_][a-z0-9_]*$/.test(fn)) throw new Error(`harness: bad function name for waitBlockedOn04 (${label})`);
   const settled: { done: boolean; v?: unknown } = { done: false };
   pending.then((v) => { settled.done = true; settled.v = v; }, (e) => { settled.done = true; settled.v = e; });
   const deadline = Date.now() + 5_000;
   while (Date.now() < deadline) {
     if (settled.done) throw new Error(`harness: call never blocked on T1 (${label} finished first: ${JSON.stringify(settled.v)?.slice(0, 200)})`);
-    const rows = await q04<{ pid: number; wait_event: string | null; q: string }>(
-      await poller(),
-      `select a.pid, a.wait_event, left(a.query, 60) as q
-         from pg_stat_activity a
-        where $1::int = any (pg_blocking_pids(a.pid))
-          and a.wait_event_type = 'Lock'
-          and a.pid not in ($1::int, pg_backend_pid())
-          and strpos(a.query, $2::text) > 0
-        order by a.pid`,
-      pid, fn,
-    );
-    if (rows.length > 0) {
-      const w = rows[0];
-      console.log(`waitBlockedOn04 ${label} (${fn}): pid ${w.pid} wait_event ${w.wait_event} query ${JSON.stringify(w.q)}${rows.length > 1 ? ` (+${rows.length - 1} more)` : ''}`);
-      return;
+    const w = await matchWaiter(await poller(), pid, fn);
+    if (w) {
+      console.log(`waitBlockedOn04 ${label} (${fn}): pid ${w.pid} xid ${w.xid} wait_event ${w.waitEvent}${w.more > 0 ? ` (+${w.more} more)` : ''}`);
+      return w;
     }
     await new Promise((r) => setTimeout(r, 50));
   }
-  throw new Error(`harness: call never blocked on T1 (${label}: no ${fn} session in a Lock wait on T1 within 5 s)`);
+  throw new Error(`harness: call never blocked on T1 (${label}: no ${fn} session past its claim in a row-lock wait on T1 within 5 s)`);
+}
+
+/** A10 waiter evidence lines, emitted as t.step names at the end of each forced A10 case (the junit reporter drops
+ * console.log; step names reach the job log and the XML). */
+const proofs04: string[] = [];
+async function proofSteps04(t: Deno.TestContext): Promise<void> {
+  const lines = proofs04.splice(0);
+  for (const line of lines) await t.step(`A16h waiter proof: ${line}`, () => {});
 }
 
 // --- check-in calls ---------------------------------------------------------------------------------------------
@@ -510,8 +569,8 @@ const note = (race: string, outcome: string) => tally.set(`${race}: ${outcome}`,
 const SET_ACTIVE_SQL = "select public.admin_set_center_active($1::uuid, $2::uuid, $3::text, $4::uuid, false, 'E2E A10 race') as r";
 const PAUSE_SQL = "select public.admin_set_membership_status($1::uuid, $2::uuid, $3::text, $4::uuid, 'paused', 'E2E A10 race') as r";
 const VOID_SQL = "select public.admin_void_entry($1::uuid, $2::uuid, $3::text, $4::uuid, 'E2E A10 race') as r";
-const pause03 = (actor: string, membershipId: string) =>
-  rpc03(a10, 'admin_set_membership_status', actor, { p_membership_id: membershipId, p_status: 'paused', p_reason: 'E2E A10 race' });
+const pause03 = (actor: string, membershipId: string, k?: string) =>
+  rpc03(a10, 'admin_set_membership_status', actor, { p_membership_id: membershipId, p_status: 'paused', p_reason: 'E2E A10 race' }, k);
 const deactivate03 = (actor: string, center: string) =>
   rpc03(a10, 'admin_set_center_active', actor, { p_center_id: center, p_active: false, p_reason: 'E2E A10 race' });
 async function keyHash(tag: string): Promise<[string, string]> {
@@ -803,22 +862,25 @@ Deno.test({
 Deno.test({
   ...T04,
   name: 'A10 D1 step-5 center_inactive under the lock — T1 holds the membership row (FOR UPDATE); check-in passes step 3 (center active), claims its key and blocks at step 5; T1 deactivates the center (admin_set_center_active) and commits → check-in {ok:false, code:"center_inactive"}, stored (1 idempotency row, replays), 0 visit/order/debit/audit rows (5 forced iterations)',
-  fn: () => withPlatformAdmin(a10, async (actor) => {
+  fn: (t) => withPlatformAdmin(a10, async (actor) => {
     for (let i = 0; i < FORCED; i++) {
       const c = await checkinCenter(p04);
       const m = await poolAt(actor, [{ c, credits: 2 }]);
       const before = await rowCounts(a10, m.id);
       const args = await ciArgs(m.id, c);
+      const s0 = await dbStats(await poller());
       const t1 = await openT1();
       try {
         await q04(t1.conn, 'select 1 from public.center_memberships where id = $1::uuid for update', m.ms[c.id]);
         const pending = checkIn(args);
-        await waitBlockedOn04(t1.pid, pending, 'check-in', 'member_check_in');
+        const w = await waitBlockedOn04(t1.pid, pending, 'check-in', 'member_check_in');
         const [k, h] = await keyHash('deactivate');
         assertEquals(await rpcOn(t1.conn, SET_ACTIVE_SQL, actor, k, h, c.id), { ok: true, centerId: c.id, isActive: false }, `iteration ${i}: T1 deactivates`);
         await t1.commit();
         const r = await pending;
-        assertEquals([r.error, r.data], [null, { ok: false, code: 'center_inactive' }], `iteration ${i}: refused at step 5`);
+        const ev = await waiterProof(await poller(), w, { actor: m.id, key: args.p_request_id }, s0, `D1 iteration ${i}`, r.error ?? r.data);
+        proofs04.push(`D1 iteration ${i}: ${ev}`);
+        assertEquals([r.error, r.data], [null, { ok: false, code: 'center_inactive' }], `iteration ${i}: refused at step 5 [${ev}]`);
       } finally {
         await t1.close();
       }
@@ -828,18 +890,20 @@ Deno.test({
       assertEquals(await balanceOf(a10, m.ms[c.id]), 2, `iteration ${i}: SUM 2`);
       await reconciled(`iteration ${i}`, [c.id], []);
     }
+    await proofSteps04(t);
   }),
 });
 
 Deno.test({
   ...T04,
   name: 'A10 D2 AC-33 / visits_one_active backstop — balance 1; T1 = an uncommitted check-in with key 1 (holds the membership lock and its visit\'s visits_one_active entry); check-in with key 2 blocks; T1 commits → key 2 stored {ok:false, code:"active_visit_exists"} with T1\'s visitId/tokenNo, 1 visit, 1 debit, SUM 0, never < 0 (5 forced iterations)',
-  fn: () => withPlatformAdmin(a10, async (actor) => {
+  fn: (t) => withPlatformAdmin(a10, async (actor) => {
     for (let i = 0; i < FORCED; i++) {
       const c = await checkinCenter(p04);
       const m = await poolAt(actor, [{ c, credits: 1 }]);
       const before = await rowCounts(a10, m.id);
       const a2 = await ciArgs(m.id, c, { tea: 'lemon' });
+      const s0 = await dbStats(await poller());
       const t1 = await openT1();
       // deno-lint-ignore no-explicit-any
       let w: any = null;
@@ -847,10 +911,12 @@ Deno.test({
         w = await checkInOn(t1.conn, await ciArgs(m.id, c));
         assertEquals([w.ok, w.balance], [true, 0], `iteration ${i}: T1 check-in accepted (uncommitted)`);
         const pending = checkIn(a2);
-        await waitBlockedOn04(t1.pid, pending, 'second check-in', 'member_check_in');
+        const wt = await waitBlockedOn04(t1.pid, pending, 'second check-in', 'member_check_in');
         await t1.commit();
         const r = await pending;
-        assertEquals([r.error, r.data], [null, { ok: false, code: 'active_visit_exists', visitId: w.visitId, tokenNo: w.tokenNo, centerName: c.name }], `iteration ${i}: key 2 refused`);
+        const ev = await waiterProof(await poller(), wt, { actor: m.id, key: a2.p_request_id }, s0, `D2 iteration ${i}`, r.error ?? r.data);
+        proofs04.push(`D2 iteration ${i}: ${ev}`);
+        assertEquals([r.error, r.data], [null, { ok: false, code: 'active_visit_exists', visitId: w.visitId, tokenNo: w.tokenNo, centerName: c.name }], `iteration ${i}: key 2 refused [${ev}]`);
       } finally {
         await t1.close();
       }
@@ -859,29 +925,34 @@ Deno.test({
       assertEquals(await balanceOf(a10, m.ms[c.id]), 0, `iteration ${i}: SUM 0, not < 0`);
       await reconciled(`iteration ${i}`, [c.id], [w.visitId]);
     }
+    await proofSteps04(t);
   }),
 });
 
 Deno.test({
   ...T04,
   name: 'A10 D3 check-in ∥ pause, both orders forced — (a) T1 = uncommitted check-in, pause blocks, commit → pause {ok:true}, visit kept, SUM 1; (b) T1 = uncommitted pause, check-in blocks at step 5, commit → stored {ok:false, code:"membership_paused", centerName}, 0 visit/order/debit/audit rows (5 forced iterations each)',
-  fn: () => withPlatformAdmin(a10, async (actor) => {
+  fn: (t) => withPlatformAdmin(a10, async (actor) => {
     for (let i = 0; i < FORCED; i++) {
       // (a) check-in first
       const ca = await checkinCenter(p04);
       const ma = await poolAt(actor, [{ c: ca, credits: 2 }]);
       const ba = await rowCounts(a10, ma.id);
+      const kp = crypto.randomUUID();
+      const sa = await dbStats(await poller());
       const t1 = await openT1();
       // deno-lint-ignore no-explicit-any
       let w: any = null;
       try {
         w = await checkInOn(t1.conn, await ciArgs(ma.id, ca));
         assertEquals(w.ok, true, `iteration ${i} (a): T1 check-in accepted`);
-        const pending = pause03(actor, ma.ms[ca.id]);
-        await waitBlockedOn04(t1.pid, pending, 'pause', 'admin_set_membership_status');
+        const pending = pause03(actor, ma.ms[ca.id], kp);
+        const wa = await waitBlockedOn04(t1.pid, pending, 'pause', 'admin_set_membership_status');
         await t1.commit();
         const p = await pending;
-        assertEquals([p.error, p.data], [null, { ok: true, membershipId: ma.ms[ca.id], status: 'paused' }], `iteration ${i} (a): pause after`);
+        const ev = await waiterProof(await poller(), wa, { actor, key: kp }, sa, `D3 iteration ${i} (a)`, p.error ?? p.data);
+        proofs04.push(`D3 iteration ${i} (a): ${ev}`);
+        assertEquals([p.error, p.data], [null, { ok: true, membershipId: ma.ms[ca.id], status: 'paused' }], `iteration ${i} (a): pause after [${ev}]`);
       } finally {
         await t1.close();
       }
@@ -894,15 +965,18 @@ Deno.test({
       const mb = await poolAt(actor, [{ c: cb, credits: 2 }]);
       const bb = await rowCounts(a10, mb.id);
       const args = await ciArgs(mb.id, cb);
+      const sb = await dbStats(await poller());
       const t2 = await openT1();
       try {
         const [k, h] = await keyHash('pause');
         assertEquals(await rpcOn(t2.conn, PAUSE_SQL, actor, k, h, mb.ms[cb.id]), { ok: true, membershipId: mb.ms[cb.id], status: 'paused' }, `iteration ${i} (b): T1 pauses`);
         const pending = checkIn(args);
-        await waitBlockedOn04(t2.pid, pending, 'check-in', 'member_check_in');
+        const wb = await waitBlockedOn04(t2.pid, pending, 'check-in', 'member_check_in');
         await t2.commit();
         const r = await pending;
-        assertEquals([r.error, r.data], [null, { ok: false, code: 'membership_paused', centerName: cb.name }], `iteration ${i} (b): refused`);
+        const ev = await waiterProof(await poller(), wb, { actor: mb.id, key: args.p_request_id }, sb, `D3 iteration ${i} (b)`, r.error ?? r.data);
+        proofs04.push(`D3 iteration ${i} (b): ${ev}`);
+        assertEquals([r.error, r.data], [null, { ok: false, code: 'membership_paused', centerName: cb.name }], `iteration ${i} (b): refused [${ev}]`);
       } finally {
         await t2.close();
       }
@@ -910,29 +984,34 @@ Deno.test({
       assertEquals(await balanceOf(a10, mb.ms[cb.id]), 2, `iteration ${i} (b): SUM 2`);
       await reconciled(`iteration ${i} (b)`, [cb.id], []);
     }
+    await proofSteps04(t);
   }),
 });
 
 Deno.test({
   ...T04,
   name: 'A10 D4 check-in ∥ void of the only grant (balance 1), both orders forced — (a) T1 = uncommitted check-in, void blocks, commit → void {ok:false, code:"would_go_negative", balance:0} (reachable end to end); (b) T1 = uncommitted void, check-in blocks at step 5, commit → stored {ok:false, code:"no_credits", centerName, balance:0}; SUM 0, never < 0 (5 forced iterations each)',
-  fn: () => withPlatformAdmin(a10, async (actor) => {
+  fn: (t) => withPlatformAdmin(a10, async (actor) => {
     for (let i = 0; i < FORCED; i++) {
       // (a) check-in first
       const ca = await checkinCenter(p04);
       const ma = await poolAt(actor, [{ c: ca, credits: 1 }]);
       const ba = await rowCounts(a10, ma.id);
+      const kv = crypto.randomUUID();
+      const sa = await dbStats(await poller());
       const t1 = await openT1();
       // deno-lint-ignore no-explicit-any
       let w: any = null;
       try {
         w = await checkInOn(t1.conn, await ciArgs(ma.id, ca));
         assertEquals([w.ok, w.balance], [true, 0], `iteration ${i} (a): T1 check-in accepted`);
-        const pending = void03(a10, actor, ma.grants[ca.id]);
-        await waitBlockedOn04(t1.pid, pending, 'void', 'admin_void_entry');
+        const pending = void03(a10, actor, ma.grants[ca.id], kv);
+        const wa = await waitBlockedOn04(t1.pid, pending, 'void', 'admin_void_entry');
         await t1.commit();
         const v = await pending;
-        assertEquals([v.error, v.data], [null, { ok: false, code: 'would_go_negative', balance: 0 }], `iteration ${i} (a): void refused`);
+        const ev = await waiterProof(await poller(), wa, { actor, key: kv }, sa, `D4 iteration ${i} (a)`, v.error ?? v.data);
+        proofs04.push(`D4 iteration ${i} (a): ${ev}`);
+        assertEquals([v.error, v.data], [null, { ok: false, code: 'would_go_negative', balance: 0 }], `iteration ${i} (a): void refused [${ev}]`);
       } finally {
         await t1.close();
       }
@@ -945,16 +1024,19 @@ Deno.test({
       const mb = await poolAt(actor, [{ c: cb, credits: 1 }]);
       const bb = await rowCounts(a10, mb.id);
       const args = await ciArgs(mb.id, cb);
+      const sb = await dbStats(await poller());
       const t2 = await openT1();
       try {
         const [k, h] = await keyHash('void');
         const v = await rpcOn(t2.conn, VOID_SQL, actor, k, h, mb.grants[cb.id]);
         assertEquals([v.ok, v.voidedEntryId, v.balance], [true, mb.grants[cb.id], 0], `iteration ${i} (b): T1 voids`);
         const pending = checkIn(args);
-        await waitBlockedOn04(t2.pid, pending, 'check-in', 'member_check_in');
+        const wb = await waitBlockedOn04(t2.pid, pending, 'check-in', 'member_check_in');
         await t2.commit();
         const r = await pending;
-        assertEquals([r.error, r.data], [null, { ok: false, code: 'no_credits', centerName: cb.name, balance: 0 }], `iteration ${i} (b): refused`);
+        const ev = await waiterProof(await poller(), wb, { actor: mb.id, key: args.p_request_id }, sb, `D4 iteration ${i} (b)`, r.error ?? r.data);
+        proofs04.push(`D4 iteration ${i} (b): ${ev}`);
+        assertEquals([r.error, r.data], [null, { ok: false, code: 'no_credits', centerName: cb.name, balance: 0 }], `iteration ${i} (b): refused [${ev}]`);
       } finally {
         await t2.close();
       }
@@ -962,6 +1044,7 @@ Deno.test({
       assertEquals(await balanceOf(a10, mb.ms[cb.id]), 0, `iteration ${i} (b): SUM 0`);
       await reconciled(`iteration ${i} (b)`, [cb.id], []);
     }
+    await proofSteps04(t);
   }),
 });
 
@@ -972,26 +1055,30 @@ Deno.test({
 Deno.test({
   ...T04,
   name: 'A10 D5 check-in ∥ uncommitted center deactivation — T1 runs admin_set_center_active(false) uncommitted; check-in passes step 3 (center still active), claims its key and blocks on T1; T1 commits → check-in exactly {ok:false, code:"center_inactive"}, no RPC error, stored (1 idempotency row, same key replays the identical body), 0 visit/order/debit/audit rows, SUM unchanged; reconciled (5 forced iterations)',
-  fn: () => withPlatformAdmin(a10, async (actor) => {
+  fn: (t) => withPlatformAdmin(a10, async (actor) => {
     for (let i = 0; i < FORCED; i++) {
       const c = await checkinCenter(p04);
       const m = await poolAt(actor, [{ c, credits: 2 }]);
       const before = await rowCounts(a10, m.id);
       const args = await ciArgs(m.id, c);
+      const s0 = await dbStats(await poller());
       const t1 = await openT1();
       let r: Rpc | null = null;
+      let w: Waiter | null = null;
       try {
         const [k, h] = await keyHash('deactivate');
         assertEquals(await rpcOn(t1.conn, SET_ACTIVE_SQL, actor, k, h, c.id), { ok: true, centerId: c.id, isActive: false }, `iteration ${i}: T1 deactivates (uncommitted)`);
         const pending = checkIn(args);
-        await waitBlockedOn04(t1.pid, pending, 'check-in', 'member_check_in');
+        w = await waitBlockedOn04(t1.pid, pending, 'check-in', 'member_check_in');
         await t1.commit();
         r = await pending;
       } finally {
         await t1.close();
       }
-      assertEquals([r!.error, r!.data], [null, { ok: false, code: 'center_inactive' }], `iteration ${i}: refused with center_inactive, not an error`);
-      assertEquals(await idemRows(m.id, args.p_request_id), 1, `iteration ${i}: the refusal is stored`);
+      const ev = await waiterProof(await poller(), w!, { actor: m.id, key: args.p_request_id }, s0, `D5 iteration ${i}`, r!.error ?? r!.data);
+      proofs04.push(`D5 iteration ${i}: ${ev}`);
+      assertEquals([r!.error, r!.data], [null, { ok: false, code: 'center_inactive' }], `iteration ${i}: refused with center_inactive, not an error [${ev}]`);
+      assertEquals(await idemRows(m.id, args.p_request_id), 1, `iteration ${i}: the refusal is stored [${ev}]`);
       assertEquals(diffCounts(before, await rowCounts(a10, m.id)), IDEM_ONLY, `iteration ${i}: nothing but the idempotency row`);
       const replay = await checkIn(args);
       assertEquals([replay.error, replay.data], [null, r!.data], `iteration ${i}: same key replays the identical body`);
@@ -1000,6 +1087,7 @@ Deno.test({
       assertEquals(await balanceOf(a10, m.ms[c.id]), 2, `iteration ${i}: SUM 2 (unchanged)`);
       await reconciled(`iteration ${i}`, [c.id], []);
     }
+    await proofSteps04(t);
   }),
 });
 
@@ -1080,56 +1168,66 @@ let poll05: Promise<Client> | null = null;
 const poller05 = () => (poll05 ??= conn05());
 
 /** As waitBlockedOn04, on the A16 poller: the pending call's own session (statement text contains `fn`) is in a
- * heavyweight-lock wait and T1's pid is in its pg_blocking_pids. Logs the matched pid. Fails if `pending` settles
- * first or nothing is seen within 5 s. */
-async function waitBlocked05(pid: number, pending: Promise<unknown>, label: string, fn: string): Promise<void> {
+ * heavyweight-lock wait, T1's pid is in its pg_blocking_pids and (05 A16h) it is past its idempotency claim, waiting
+ * on a row lock (WAITER_SQL: wait_event transactionid | tuple, granted RowExclusiveLock on public.idempotency_keys,
+ * backend_xid set). Logs and returns the waiter (pid, xid). Fails if `pending` settles first or nothing is seen
+ * within 5 s. */
+async function waitBlocked05(pid: number, pending: Promise<unknown>, label: string, fn: string): Promise<Waiter> {
   if (!/^[a-z_][a-z0-9_]*$/.test(fn)) throw new Error(`harness: bad function name for waitBlocked05 (${label})`);
   const settled: { done: boolean; v?: unknown } = { done: false };
   pending.then((v) => { settled.done = true; settled.v = v; }, (e) => { settled.done = true; settled.v = e; });
   const deadline = Date.now() + 5_000;
   while (Date.now() < deadline) {
     if (settled.done) throw new Error(`harness: call never blocked on T1 (${label} finished first: ${JSON.stringify(settled.v)?.slice(0, 200)})`);
-    const rows = await q04<{ pid: number; wait_event: string | null }>(
-      await poller05(),
-      `select a.pid, a.wait_event
-         from pg_stat_activity a
-        where $1::int = any (pg_blocking_pids(a.pid))
-          and a.wait_event_type = 'Lock'
-          and a.pid not in ($1::int, pg_backend_pid())
-          and strpos(a.query, $2::text) > 0
-        order by a.pid`,
-      pid, fn,
-    );
-    if (rows.length > 0) {
-      console.log(`waitBlocked05 ${label} (${fn}): pid ${rows[0].pid} in pg_blocking_pids of T1 ${pid}, wait_event ${rows[0].wait_event}`);
-      return;
+    const w = await matchWaiter(await poller05(), pid, fn);
+    if (w) {
+      console.log(`waitBlocked05 ${label} (${fn}): pid ${w.pid} xid ${w.xid} in pg_blocking_pids of T1 ${pid}, wait_event ${w.waitEvent}${w.more > 0 ? ` (+${w.more} more)` : ''}`);
+      return w;
     }
     await new Promise((r) => setTimeout(r, 50));
   }
-  throw new Error(`harness: call never blocked on T1 (${label}: no ${fn} session in a Lock wait on T1 within 5 s)`);
+  throw new Error(`harness: call never blocked on T1 (${label}: no ${fn} session past its claim in a row-lock wait on T1 within 5 s)`);
 }
 
-/** Forced order: T1 runs `first` (uncommitted); `second` (PostgREST) must be seen in T1's pg_blocking_pids before T1
- * commits. `between` runs on T1 after the waiter is seen and before the commit. */
+/** The PostgREST call a forced case releases: a 05 queue call or a check-in (CheckInArgs). Its (actor, key) names
+ * the idempotency row the waiter's claim inserted. */
+type Pending16 = QCall | CheckInArgs;
+const isQCall = (c: Pending16): c is QCall => 'rpc' in c;
+const claimOf = (c: Pending16) => isQCall(c) ? { actor: c.rpc.p_actor as string, key: c.key } : { actor: c.p_actor, key: c.p_request_id };
+
+/** A16 waiter evidence lines (waiterProof), emitted as t.step names by report16. */
+const proofs16: string[] = [];
+
+/** Forced order: T1 runs `first` (uncommitted); `second` (PostgREST) must be seen in T1's pg_blocking_pids, past its
+ * idempotency claim, before T1 commits. `between` runs on T1 after the waiter is seen and before the commit. After
+ * the call settles (05 A16h), waiterProof asserts that its stored idempotency row's xmin is the waiter's xid and
+ * returns the evidence (`ev`: waiter pid/xid, stored xmin, xact_rollback/deadlocks deltas) for the caller's labels. */
 async function forced16<T>(
   label: string,
   first: (t1: Client) => Promise<T>,
-  second: () => Promise<Rpc>,
+  second: Pending16,
   fn: string,
   between?: (t1: Client) => Promise<void>,
-): Promise<{ t1: T; r: Rpc }> {
+): Promise<{ t1: T; r: Rpc; ev: string }> {
+  const s0 = await dbStats(await poller05());
   const t1 = await openT1();
+  let b1!: T;
+  let r!: Rpc;
+  let w!: Waiter;
   try {
-    const b1 = await first(t1.conn);
-    const pending = second();
-    await waitBlocked05(t1.pid, pending, label, fn);
+    b1 = await first(t1.conn);
+    const pending = isQCall(second) ? viaRpc(second) : checkIn(second);
+    w = await waitBlocked05(t1.pid, pending, label, fn);
     waiters16++;
     if (between) await between(t1.conn);
     await t1.commit();
-    return { t1: b1, r: await pending };
+    r = await pending;
   } finally {
     await t1.close();
   }
+  const ev = await waiterProof(await poller05(), w, claimOf(second), s0, label, r.error ?? r.data);
+  proofs16.push(`${label}: ${ev}`);
+  return { t1: b1, r, ev };
 }
 
 // --- queue calls (request hash as the Edge Function computes it: spec API step 6) ---------------------------------
@@ -1320,7 +1418,7 @@ function it16(race: string, mode: 'sampled' | 'forced', outcome: string): void {
  * appearing there. report16 consumes both (cases run one at a time). */
 let waiters16 = 0;
 let skipLocked16 = 0;
-const reset16 = () => { waiters16 = 0; skipLocked16 = 0; };
+const reset16 = () => { waiters16 = 0; skipLocked16 = 0; proofs16.length = 0; };
 /** Prints and asserts the iteration counts. CI runs Deno with the junit reporter, which drops console.log, so the
  * counts are also emitted as a t.step name (job log + junit artifact). */
 async function report16(
@@ -1337,6 +1435,7 @@ async function report16(
     (wantSkip ? `; SKIP LOCKED never in pg_blocking_pids ${seen.skipLocked}/${wantSkip}` : '') + `; outcomes=${JSON.stringify(r.outcomes)}`;
   console.log(line);
   await t.step(line, () => {});
+  for (const p of proofs16.splice(0)) await t.step(`A16h waiter proof: ${p}`, () => {});
   assertEquals({ sampled: r.sampled, forced: r.forced, waiters: seen.waiters, skipLocked: seen.skipLocked },
     { sampled: want.sampled ?? 0, forced: want.forced ?? 0, waiters: wantWaiters, skipLocked: wantSkip }, `${race}: iteration counts`);
 }
@@ -1411,7 +1510,7 @@ Deno.test({
         noErr(rs, label);
         bodies = rs.map((r) => r.data);
       } else {
-        const { t1, r } = await forced16(label, (t) => viaConn(t, c1), () => viaRpc(c2), 'queue_advance_order');
+        const { t1, r } = await forced16(label, (t) => viaConn(t, c1), c2, 'queue_advance_order');
         noErr([r], label);
         assertEquals(t1, advOk(v, 'tea', 'preparing', false, 'active', 'preparing', 'locked'), `${label}: T1 transition`);
         assertEquals(r.data, advOk(v, 'tea', 'preparing', true, 'active', 'preparing', 'locked'), `${label}: the waiter is a noop`);
@@ -1491,11 +1590,11 @@ Deno.test({
       // deno-lint-ignore no-explicit-any
       let a: any, b: any;
       if (way === 'A first') {
-        const f = await forced16(label, (t) => viaConn(t, ca), () => viaRpc(cb), 'queue_advance_order');
+        const f = await forced16(label, (t) => viaConn(t, ca), cb, 'queue_advance_order');
         noErr([f.r], label);
         [a, b] = [f.t1, f.r.data];
       } else if (way === 'B first') {
-        const f = await forced16(label, (t) => viaConn(t, cb), () => viaRpc(ca), 'queue_advance_order');
+        const f = await forced16(label, (t) => viaConn(t, cb), ca, 'queue_advance_order');
         noErr([f.r], label);
         [a, b] = [f.r.data, f.t1];
       } else {
@@ -1565,12 +1664,12 @@ Deno.test({
       // deno-lint-ignore no-explicit-any
       let m: any, s: any;
       if (way === 'member first') {
-        const f = await forced16(label, (t) => viaConn(t, cm), () => viaRpc(cs), 'queue_advance_order');
+        const f = await forced16(label, (t) => viaConn(t, cm), cs, 'queue_advance_order');
         noErr([f.r], label);
         [m, s] = [f.t1, f.r.data];
         assertEquals(s.noop, true, `${label}: staff waiter is the noop`);
       } else if (way === 'staff first') {
-        const f = await forced16(label, (t) => viaConn(t, cs), () => viaRpc(cm), 'member_complete_tea');
+        const f = await forced16(label, (t) => viaConn(t, cs), cm, 'member_complete_tea');
         noErr([f.r], label);
         [m, s] = [f.r.data, f.t1];
         assertEquals(m.noop, true, `${label}: member waiter is the noop`);
@@ -1620,11 +1719,11 @@ Deno.test({
       // deno-lint-ignore no-explicit-any
       let a: any, c: any;
       if (way === 'advance first') {
-        const f = await forced16(label, (t) => viaConn(t, ca), () => viaRpc(cc), 'queue_cancel_visit');
+        const f = await forced16(label, (t) => viaConn(t, ca), cc, 'queue_cancel_visit');
         noErr([f.r], label);
         [a, c] = [f.t1, f.r.data];
       } else if (way === 'cancel first') {
-        const f = await forced16(label, (t) => viaConn(t, cc), () => viaRpc(ca), 'queue_advance_order');
+        const f = await forced16(label, (t) => viaConn(t, cc), ca, 'queue_advance_order');
         noErr([f.r], label);
         [a, c] = [f.r.data, f.t1];
       } else {
@@ -1746,11 +1845,11 @@ Deno.test({
       // deno-lint-ignore no-explicit-any
       let c: any, r: any;
       if (way === 'cancel first') {
-        const f = await forced16(label, (t) => viaConn(t, cc), () => viaRpc(cr), 'queue_refund_visit');
+        const f = await forced16(label, (t) => viaConn(t, cc), cr, 'queue_refund_visit');
         noErr([f.r], label);
         [c, r] = [f.t1, f.r.data];
       } else if (way === 'refund first') {
-        const f = await forced16(label, (t) => viaConn(t, cr), () => viaRpc(cc), 'queue_cancel_visit');
+        const f = await forced16(label, (t) => viaConn(t, cr), cc, 'queue_cancel_visit');
         noErr([f.r], label);
         [c, r] = [f.r.data, f.t1];
       } else {
@@ -1819,10 +1918,10 @@ async function deactivateRace(pa: string, kind: 'advance' | 'cancel' | 'refund',
   const deactivate = async (t: Client) =>
     assertEquals(await rpcOn(t, SET_ACTIVE_SQL, pa, k, h, q.c.id), { ok: true, centerId: q.c.id, isActive: false }, `${label}: T1 deactivates`);
   const f = way === 'a'
-    ? await forced16(label, deactivate, () => viaRpc(call), call.fn)
-    : await forced16(label, (t) => q04(t, 'select 1 from public.center_memberships where id = $1::uuid for update', v.membershipId), () => viaRpc(call), call.fn, deactivate);
-  assertEquals([f.r.error, f.r.data], [null, CENTER_INACTIVE], `${label}: stored center_inactive`);
-  assertEquals(await idemRow(actor, call.key), 1, `${label}: the refusal is stored`);
+    ? await forced16(label, deactivate, call, call.fn)
+    : await forced16(label, (t) => q04(t, 'select 1 from public.center_memberships where id = $1::uuid for update', v.membershipId), call, call.fn, deactivate);
+  assertEquals([f.r.error, f.r.data], [null, CENTER_INACTIVE], `${label}: stored center_inactive [${f.ev}]`);
+  assertEquals(await idemRow(actor, call.key), 1, `${label}: the refusal is stored [${f.ev}]`);
   await expectDelta(before, q.c.id, [q.s1, q.s2], { idem: 1 }, `${label}: 0 writes`);
   const replay = await viaRpc(call);
   assertEquals([replay.error, replay.data], [null, CENTER_INACTIVE], `${label}: same key replays`);
@@ -1916,14 +2015,14 @@ Deno.test({
       // deno-lint-ignore no-explicit-any
       let checkin: any, cancel: any;
       if (way === 'check-in first') {
-        const f = await forced16(label, (t) => checkInOn(t, ci), () => viaRpc(cc), 'queue_cancel_visit');
+        const f = await forced16(label, (t) => checkInOn(t, ci), cc, 'queue_cancel_visit');
         noErr([f.r], label);
         [checkin, cancel] = [f.t1, f.r.data];
         assertEquals(cancel, notActive('cancelled', 'day_closed'), `${label}: cancel after the lazy close`);
         assertEquals(await dayClosedSources(v.visitId), ['check_in'], `${label}: 1 day_closed row`);
         await expectDelta(before, q.c.id, [q.s1, v.userId], { dayClosed: 1, visits: 1, idem: 2 }, label);
       } else {
-        const f = await forced16(label, (t) => viaConn(t, cc), () => checkIn(ci), 'member_check_in');
+        const f = await forced16(label, (t) => viaConn(t, cc), ci, 'member_check_in');
         noErr([f.r], label);
         [checkin, cancel] = [f.r.data, f.t1];
         assertEquals(cancel, cancelOk(v, 'cancelled', 'cancelled', null), `${label}: cancel ok`);
@@ -1969,7 +2068,7 @@ Deno.test({
         assertEquals(await visitState(a16, v.visitId), { status: 'cancelled', endReason: 'day_closed', tea: 'cancelled', shake: 'cancelled' }, `${label}: day_closed`);
         await expectDelta(before, q.c.id, [q.s1], { adv: 1, dayClosed: 1, idem: 1 }, label);
       } else {
-        const f = await forced16(label, async (t) => assertEquals(await closeStale(t), 1, `${label}: T1 closes the stale visit`), () => viaRpc(ca), 'queue_advance_order');
+        const f = await forced16(label, async (t) => assertEquals(await closeStale(t), 1, `${label}: T1 closes the stale visit`), ca, 'queue_advance_order');
         assertEquals([f.r.error, f.r.data], [null, notActive('cancelled', 'day_closed')], `${label}: advance after the close`);
         assertEquals(await idemRow(q.s1, ca.key), 1, `${label}: stored`);
         assertEquals((await viaRpc(ca)).data, notActive('cancelled', 'day_closed'), `${label}: replays`);
@@ -1999,7 +2098,7 @@ Deno.test({
       // deno-lint-ignore no-explicit-any
       let checkin: any;
       if (i < FORCED) {
-        const f = await forced16(label, async (t) => assertEquals(await closeStale(t), 1, `${label}: T1 job closes it`), () => checkIn(ci), 'member_check_in');
+        const f = await forced16(label, async (t) => assertEquals(await closeStale(t), 1, `${label}: T1 job closes it`), ci, 'member_check_in');
         noErr([f.r], label);
         checkin = f.r.data;
         assertEquals(await dayClosedSources(v.visitId), ['schedule'], `${label}: exactly 1 day_closed row`);
