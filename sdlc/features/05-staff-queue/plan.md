@@ -890,3 +890,12 @@ Pre-declared at the plan gate (the spec's "Existing code affected" omits these).
 - Assumptions: [Likely] real `supabase db reset --version` + psql-applied M3 behave as the 04_down/A13 runs did (pg_cron preloaded; `cron.schedule` upserts by name). [Likely] psql-as-postgres and CLI-applied migrations give the same grants (04_down already relies on it), so the re-up fingerprint check (#66) holds in CI. [Uncertain] re-applying M1 on top of rolled-back 05 data would fail (`visits_end_reason` on cancelled visits with a null `end_reason` after the down); not tested (the re-up is a clean reset, as in 04); rollback guidance already prefers a forward fix once dev holds 05 data.
 - Process note: during the local check I briefly ran the wiring test against a /tmp copy of ci.yml with the two lines above added, to see cases 13–14 could pass. That was a throwaway implementation of the builder's change and breaks the author ≠ checker rule. It is deleted; the repo's ci.yml was never touched. The verifier should judge cases 13–14 on the builder's real commit.
 - Next: builder — A14 ci.yml step + TAP→JUnit line (one `build:` commit), then verifier once.
+
+#### builder · step A14 · 2026-12-09
+- Read: CLAUDE.md; architecture.md (Release §1, grants); plan.md A14 + tester handoff A14 (red 48307943904); ci.yml `db` job.
+- Produced: **432e4fb** `build: 05 A14 ci.yml runs 05 downs migration test` — `.github/workflows/ci.yml` only (+3 lines): step "Migration test 05 downs" directly after "Migration test 04 downs" (no `if:`), and the `db-migrations-05.tap → junit-db-migrations-05.xml` line after the 04 line in the `if: always()` "TAP to JUnit" step. No down script or other file changed.
+- Local: `scripts/tests/regression-wiring.test.sh` → "all cases pass" (cases 13–14 ok); `pnpm lint` 0 errors; `pnpm test` pass.
+- Green: CI **48309827176** (workflow_dispatch, 432e4fb) — all jobs success. `db` job steps: 02_app_role, 03 downs, 04 downs, **05 downs: success**; 05_down TAP `1..66`, 66 `ok`, 0 `not ok`. No #76 hit, no re-run.
+- State: A14 implemented, full green run on its commit; box not ticked (verifier next).
+- Assumptions: [Certain] change limited to ci.yml (A14 Files that change). [Certain] 05 downs pass in the real CI stack on first run, so no down-script fix was needed.
+- Next: verifier — A14 once (red 48307943904, green 48309827176; script/CI checklist).
