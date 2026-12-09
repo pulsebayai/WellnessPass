@@ -1055,6 +1055,8 @@ Deno.test({
 import {
   advanceBody, cancelBody, queueRequestHash, reconcile05, refundBody, rpcAdvance, teaDoneBody, visitState,
 } from './test-utils/queue.ts';
+// key-order-independent JSON (jsonb returns keys in its own order)
+import { canonical } from './test-utils/checkin.ts';
 
 const p05 = new Personas(client());
 const a16 = p05.admin;
@@ -1121,6 +1123,7 @@ async function forced16<T>(
     const b1 = await first(t1.conn);
     const pending = second();
     await waitBlocked05(t1.pid, pending, label, fn);
+    waiters16++;
     if (between) await between(t1.conn);
     await t1.commit();
     return { t1: b1, r: await pending };
@@ -1312,10 +1315,30 @@ function it16(race: string, mode: 'sampled' | 'forced', outcome: string): void {
   r.outcomes[`${mode}: ${outcome}`] = (r.outcomes[`${mode}: ${outcome}`] ?? 0) + 1;
   runs16.set(race, r);
 }
-function report16(race: string, want: { sampled?: number; forced?: number }): void {
+/** Waiter evidence for the verifier: forced16 increments waiters16 when the pending call was seen in T1's
+ * pg_blocking_pids; closeStaleNotBlocked increments skipLocked16 when close_stale_visits returned without ever
+ * appearing there. report16 consumes both (cases run one at a time). */
+let waiters16 = 0;
+let skipLocked16 = 0;
+const reset16 = () => { waiters16 = 0; skipLocked16 = 0; };
+/** Prints and asserts the iteration counts. CI runs Deno with the junit reporter, which drops console.log, so the
+ * counts are also emitted as a t.step name (job log + junit artifact). */
+async function report16(
+  t: Deno.TestContext, race: string,
+  want: { sampled?: number; forced?: number; waiters?: number; skipLocked?: number },
+): Promise<void> {
   const r = runs16.get(race) ?? { sampled: 0, forced: 0, outcomes: {} };
-  console.log(`A16 iterations: ${race}: sampled=${r.sampled} forced=${r.forced} outcomes=${JSON.stringify(r.outcomes)}`);
-  assertEquals({ sampled: r.sampled, forced: r.forced }, { sampled: want.sampled ?? 0, forced: want.forced ?? 0 }, `${race}: iteration counts`);
+  const seen = { waiters: waiters16, skipLocked: skipLocked16 };
+  waiters16 = 0;
+  skipLocked16 = 0;
+  const wantWaiters = want.waiters ?? want.forced ?? 0;
+  const wantSkip = want.skipLocked ?? 0;
+  const line = `A16 iterations: ${race}: sampled=${r.sampled} forced=${r.forced}; waiter seen in pg_blocking_pids before T1 commit ${seen.waiters}/${wantWaiters}` +
+    (wantSkip ? `; SKIP LOCKED never in pg_blocking_pids ${seen.skipLocked}/${wantSkip}` : '') + `; outcomes=${JSON.stringify(r.outcomes)}`;
+  console.log(line);
+  await t.step(line, () => {});
+  assertEquals({ sampled: r.sampled, forced: r.forced, waiters: seen.waiters, skipLocked: seen.skipLocked },
+    { sampled: want.sampled ?? 0, forced: want.forced ?? 0, waiters: wantWaiters, skipLocked: wantSkip }, `${race}: iteration counts`);
 }
 
 /** Stale visit (timezone trick, §8): check-in at Pacific/Pago_Pago, flush every other stale visit, then the center
@@ -1354,6 +1377,7 @@ async function closeStaleNotBlocked(t1pid: number, label: string): Promise<numbe
     const n = await p;
     console.log(`closeStaleNotBlocked ${label}: pid ${pid} returned ${n} in ${Date.now() - t0} ms; ${samples} pg_blocking_pids samples, T1 ${t1pid} seen: ${blocked}`);
     assertEquals(blocked, false, `${label}: close_stale_visits never in a lock wait on T1 (SKIP LOCKED)`);
+    skipLocked16++;
     return n;
   } finally {
     await disconnect05(s2);
@@ -1371,7 +1395,8 @@ async function dayClosedSources(visitId: string): Promise<string[]> {
 Deno.test({
   ...T04,
   name: 'A16 AC-5 same edge, different keys — two staff send advance(tea, queued) at once → exactly one {noop:false} and one {noop:true} (both state preparing), 1 transition, 1 audit, 2 idempotency rows; forced: T1 = staff 1 advance uncommitted, staff 2 blocks, commit → staff 2 noop:true; reconciled (sampled 20 + forced 5)',
-  fn: () => withPlatformAdmin(a16, async (pa) => {
+  fn: (t) => withPlatformAdmin(a16, async (pa) => {
+    reset16();
     const race = 'AC-5 same edge';
     const q = await qCenter();
     for (let i = 0; i < L + FORCED; i++) {
@@ -1404,14 +1429,15 @@ Deno.test({
       it16(race, mode, (bodies[0] as any).noop ? 'staff 2 wrote' : 'staff 1 wrote');
       await reconciled05(label, q);
     }
-    report16(race, { sampled: L, forced: FORCED });
+    await report16(t, race, { sampled: L, forced: FORCED });
   }),
 });
 
 Deno.test({
   ...T04,
   name: 'A16 AC-5 stale vs current expected — (i) tea served: staff A advance(served) ∥ staff B advance(queued) (stale: neither current nor the target\'s predecessor) → A ok completed (shake unlocked), B state_changed {currentState served|completed} in every order, nothing written for B but its stored refusal; (ii) spec §3 example, tea preparing: A advance(preparing) ∥ B advance(queued) → A ok served; B noop:true (B first, target reached, AC-4) or state_changed {served}; 1 transition per visit; reconciled (sampled 20)',
-  fn: () => withPlatformAdmin(a16, async (pa) => {
+  fn: (t) => withPlatformAdmin(a16, async (pa) => {
+    reset16();
     const race = 'AC-5 stale vs current';
     const q = await qCenter();
     for (let i = 0; i < L; i++) {
@@ -1423,7 +1449,7 @@ Deno.test({
       const [ra, rb] = await Promise.all([viaRpc(await adv16(q.s1, v.teaId, 'served')), viaRpc(await adv16(q.s2, v.teaId, 'queued'))]);
       noErr([ra, rb], `${label} (i)`);
       assertEquals(ra.data, advOk(v, 'tea', 'completed', false, 'active', 'completed', 'queued'), `${label} (i): A ok`);
-      assert([JSON.stringify(stateChanged(v, 'served')), JSON.stringify(stateChanged(v, 'completed'))].includes(JSON.stringify(rb.data)),
+      assert([canonical(stateChanged(v, 'served')), canonical(stateChanged(v, 'completed'))].includes(canonical(rb.data)),
         `${label} (i): B state_changed (${JSON.stringify(rb.data)})`);
       await expectDelta(before, q.c.id, [q.s1, q.s2], { adv: 1, idem: 2 }, `${label} (i)`);
       assertEquals(await chain(v.teaId), ['queued>preparing', 'preparing>served', 'served>completed'], `${label} (i): never a skipped edge`);
@@ -1436,21 +1462,22 @@ Deno.test({
       noErr([rc, rd], `${label} (ii)`);
       assertEquals(rc.data, advOk(w, 'tea', 'served', false, 'active', 'served', 'locked'), `${label} (ii): A ok`);
       const bNoop = advOk(w, 'tea', 'preparing', true, 'active', 'preparing', 'locked');
-      assert([JSON.stringify(bNoop), JSON.stringify(stateChanged(w, 'served'))].includes(JSON.stringify(rd.data)),
+      assert([canonical(bNoop), canonical(stateChanged(w, 'served'))].includes(canonical(rd.data)),
         `${label} (ii): B noop (first) or state_changed {served} (after A) (${JSON.stringify(rd.data)})`);
       await expectDelta(before, q.c.id, [q.s1, q.s2], { adv: 1, idem: 2 }, `${label} (ii)`);
       assertEquals(await chain(w.teaId), ['queued>preparing', 'preparing>served'], `${label} (ii): audit rows = transitions`);
       it16(race, 'sampled', `(ii) B ${rd.data.ok ? 'noop' : 'state_changed'}`);
       await reconciled05(label, q);
     }
-    report16(race, { sampled: L });
+    await report16(t, race, { sampled: L });
   }),
 });
 
 Deno.test({
   ...T04,
   name: 'A16 AC-5 consecutive edges — tea queued; A advance(queued) and B advance(preparing): forced A first (T1 = A, B blocks) → both ok, 2 transitions, chain queued>preparing>served; forced B first (T1 = B → state_changed {queued}, A blocks) → A ok, 1 transition; sampled: one of those two outcomes, never a skipped edge, audit rows = transitions; reconciled (forced 5 + 5, sampled 20)',
-  fn: () => withPlatformAdmin(a16, async (pa) => {
+  fn: (t) => withPlatformAdmin(a16, async (pa) => {
+    reset16();
     const race = 'AC-5 consecutive edges';
     const q = await qCenter();
     for (let i = 0; i < L + 2 * FORCED; i++) {
@@ -1491,14 +1518,15 @@ Deno.test({
       }
       await reconciled05(label, q);
     }
-    report16(race, { sampled: L, forced: 2 * FORCED });
+    await report16(t, race, { sampled: L, forced: 2 * FORCED });
   }),
 });
 
 Deno.test({
   ...T04,
   name: 'A16 AC-6 same key ×5 concurrent — staff sends one advance(tea, queued) 5× at once with one key + body → five identical {noop:false} bodies, 1 transition, 1 audit, 1 idempotency row; reconciled (sampled 20)',
-  fn: () => withPlatformAdmin(a16, async (pa) => {
+  fn: (t) => withPlatformAdmin(a16, async (pa) => {
+    reset16();
     const race = 'AC-6 same key x5';
     const q = await qCenter();
     for (let i = 0; i < L; i++) {
@@ -1514,14 +1542,15 @@ Deno.test({
       it16(race, 'sampled', 'identical x5');
       await reconciled05(label, q);
     }
-    report16(race, { sampled: L });
+    await report16(t, race, { sampled: L });
   }),
 });
 
 Deno.test({
   ...T04,
   name: 'A16 AC-5 member tea_done ∥ staff served→completed — tea served; both at once → both ok with the same state, exactly one noop:false, 1 transition (1 audit, shake_unlocked true once), shake queued once with queued_at = tea completed_at; forced both ways (T1 = member / T1 = staff, the other blocks → noop:true); reconciled (sampled 20 + forced 5 + 5)',
-  fn: () => withPlatformAdmin(a16, async (pa) => {
+  fn: (t) => withPlatformAdmin(a16, async (pa) => {
+    reset16();
     const race = 'AC-5 tea_done vs staff';
     const q = await qCenter();
     for (let i = 0; i < L + 2 * FORCED; i++) {
@@ -1566,14 +1595,15 @@ Deno.test({
       it16(race, mode, m.noop ? 'staff wrote' : 'member wrote');
       await reconciled05(label, q);
     }
-    report16(race, { sampled: L, forced: 2 * FORCED });
+    await report16(t, race, { sampled: L, forced: 2 * FORCED });
   }),
 });
 
 Deno.test({
   ...T04,
   name: 'A16 AC-5 advance ∥ cancel — forced: T1 = advance(tea queued) → cancel blocks → cancel ok, tea preparing→cancelled; T1 = cancel → advance blocks → visit_not_active {cancelled, staff_cancelled}; sampled (tea queued edge and shake preparing→served edge alternately): advance first → cancel cancels the rest (or visit_not_active {completed, served} after a served shake), cancel first → advance visit_not_active; never a cancelled visit with an open order or a completed visit with an unserved shake; reconciled (forced 5 + 5, sampled 20)',
-  fn: () => withPlatformAdmin(a16, async (pa) => {
+  fn: (t) => withPlatformAdmin(a16, async (pa) => {
+    reset16();
     const race = 'AC-5 advance vs cancel';
     const q = await qCenter();
     for (let i = 0; i < L + 2 * FORCED; i++) {
@@ -1628,7 +1658,7 @@ Deno.test({
       }
       await reconciled05(label, q);
     }
-    report16(race, { sampled: L, forced: 2 * FORCED });
+    await report16(t, race, { sampled: L, forced: 2 * FORCED });
   }),
 });
 
@@ -1637,7 +1667,8 @@ Deno.test({
 Deno.test({
   ...T04,
   name: 'A16 AC-11 refund same key ×5 — visit staff-cancelled; staff 2 sends one refund 5× at once (same key + body) → five identical {ok, entryId, visitId, tokenNo}, 1 refund +1, 1 notes row, 1 credit.refunded audit, 1 idempotency row, balance +1 exactly; reconciled (sampled 20)',
-  fn: () => withPlatformAdmin(a16, async (pa) => {
+  fn: (t) => withPlatformAdmin(a16, async (pa) => {
+    reset16();
     const race = 'AC-11 refund same key x5';
     const q = await qCenter();
     for (let i = 0; i < L; i++) {
@@ -1658,14 +1689,15 @@ Deno.test({
       it16(race, 'sampled', 'identical x5');
       await reconciled05(label, q);
     }
-    report16(race, { sampled: L });
+    await report16(t, race, { sampled: L });
   }),
 });
 
 Deno.test({
   ...T04,
   name: 'A16 AC-11 refunds, different keys and actors — visit staff-cancelled; staff 1 (2 keys), staff 2 and the center admin refund at once → exactly one ok, three {already_refunded, entryId = the winner\'s}, 1 refund, 1 notes row, 1 audit, 4 idempotency rows, balance +1 exactly; reconciled (sampled 20)',
-  fn: () => withPlatformAdmin(a16, async (pa) => {
+  fn: (t) => withPlatformAdmin(a16, async (pa) => {
+    reset16();
     const race = 'AC-11 refunds different keys and actors';
     const q = await qCenter({ ca: true });
     const actors = [q.s1, q.s2, q.ca!];
@@ -1691,14 +1723,15 @@ Deno.test({
       it16(race, 'sampled', `winner call ${rs.findIndex((r) => r.data?.ok === true)}`);
       await reconciled05(label, q);
     }
-    report16(race, { sampled: L });
+    await report16(t, race, { sampled: L });
   }),
 });
 
 Deno.test({
   ...T04,
   name: 'A16 AC-11 cancel(refund:true) ∥ refund — forced: T1 = cancel+refund → refund blocks → {already_refunded, entryId = the cancel\'s refundEntryId}; T1 = refund (visit active → stored not_refundable {active}) → cancel+refund blocks → ok with a refund; sampled: one of those; always exactly 1 refund, 1 visit.cancelled audit (with refund_entry_id), 0 credit.refunded; reconciled (forced 5 + 5, sampled 20)',
-  fn: () => withPlatformAdmin(a16, async (pa) => {
+  fn: (t) => withPlatformAdmin(a16, async (pa) => {
+    reset16();
     const race = 'AC-11 cancel+refund vs refund';
     const q = await qCenter();
     for (let i = 0; i < L + 2 * FORCED; i++) {
@@ -1740,14 +1773,15 @@ Deno.test({
       q.refunds++;
       await reconciled05(label, q);
     }
-    report16(race, { sampled: L, forced: 2 * FORCED });
+    await report16(t, race, { sampled: L, forced: 2 * FORCED });
   }),
 });
 
 Deno.test({
   ...T04,
   name: 'A16 two staff cancel one visit — both at once (refund:false) → exactly one ok, one stored {visit_not_active, cancelled, staff_cancelled}; 1 visit.cancelled audit, 2 idempotency rows, 0 refunds; reconciled (sampled 20)',
-  fn: () => withPlatformAdmin(a16, async (pa) => {
+  fn: (t) => withPlatformAdmin(a16, async (pa) => {
+    reset16();
     const race = 'two staff cancel';
     const q = await qCenter();
     for (let i = 0; i < L; i++) {
@@ -1764,7 +1798,7 @@ Deno.test({
       it16(race, 'sampled', `staff ${win + 1} won`);
       await reconciled05(label, q);
     }
-    report16(race, { sampled: L });
+    await report16(t, race, { sampled: L });
   }),
 });
 
@@ -1802,27 +1836,30 @@ async function deactivateRace(pa: string, kind: 'advance' | 'cancel' | 'refund',
 Deno.test({
   ...T04,
   name: 'A16 advance ∥ center deactivate (forced, 5 + 5) — (a) T1 = admin_set_center_active(false) uncommitted, advance passes authZ, claims and blocks at the center FOR SHARE; (b) A8 verifier: T1 holds the membership, advance claims and blocks, T1 deactivates and commits → stored {center_inactive}, replays, 0 transitions/audit, order untouched; reconciled',
-  fn: () => withPlatformAdmin(a16, async (pa) => {
+  fn: (t) => withPlatformAdmin(a16, async (pa) => {
+    reset16();
     for (let i = 0; i < FORCED; i++) await deactivateRace(pa, 'advance', 'a', i);
     for (let i = 0; i < FORCED; i++) await deactivateRace(pa, 'advance', 'b', i);
-    report16('advance vs center deactivate', { forced: 2 * FORCED });
+    await report16(t, 'advance vs center deactivate', { forced: 2 * FORCED });
   }),
 });
 
 Deno.test({
   ...T04,
   name: 'A16 cancel ∥ center deactivate (forced, 5 + 5; 04 D5 analogue) — cancel with refund:true; (a) T1 = uncommitted deactivation; (b) T1 holds the membership, deactivates after the claim → stored {center_inactive}, replays, 0 writes (visit still active, no refund, no audit); reconciled',
-  fn: () => withPlatformAdmin(a16, async (pa) => {
+  fn: (t) => withPlatformAdmin(a16, async (pa) => {
+    reset16();
     for (let i = 0; i < FORCED; i++) await deactivateRace(pa, 'cancel', 'a', i);
     for (let i = 0; i < FORCED; i++) await deactivateRace(pa, 'cancel', 'b', i);
-    report16('cancel vs center deactivate', { forced: 2 * FORCED });
+    await report16(t, 'cancel vs center deactivate', { forced: 2 * FORCED });
   }),
 });
 
 Deno.test({
   ...T04,
   name: 'A16 AC-11 refund ∥ center deactivate — forced (5 + 5): (a) T1 = uncommitted deactivation; (b) T1 holds the membership, deactivates after the claim → stored {center_inactive}, 0 refund rows; sampled (20): refund ∥ admin_set_center_active(false) → deactivation always ok; refund ok (1 refund) or forbidden before the claim (not stored) or stored center_inactive (0 refund rows); reconciled',
-  fn: () => withPlatformAdmin(a16, async (pa) => {
+  fn: (t) => withPlatformAdmin(a16, async (pa) => {
+    reset16();
     for (let i = 0; i < FORCED; i++) await deactivateRace(pa, 'refund', 'a', i);
     for (let i = 0; i < FORCED; i++) await deactivateRace(pa, 'refund', 'b', i);
     const race = 'refund vs center deactivate';
@@ -1856,7 +1893,7 @@ Deno.test({
       }
       await reconciled05(label, q);
     }
-    report16(race, { sampled: L, forced: 2 * FORCED });
+    await report16(t, race, { sampled: L, forced: 2 * FORCED });
   }),
 });
 
@@ -1865,7 +1902,8 @@ Deno.test({
 Deno.test({
   ...T04,
   name: 'A16 AC-14 lazy close (check-in) ∥ staff cancel of the stale visit, forced both ways (5 + 5) — check-in first (T1 = check-in that closed V1, cancel blocks) → cancel stored {visit_not_active, cancelled, day_closed}, 1 day_closed row (source check_in), 0 visit.cancelled, V2 accepted; cancel first (T1 = cancel, check-in blocks) → check-in accepts, 0 day_closed rows, 1 visit.cancelled; reconciled',
-  fn: () => withPlatformAdmin(a16, async (pa) => {
+  fn: (t) => withPlatformAdmin(a16, async (pa) => {
+    reset16();
     const race = 'lazy close vs staff cancel';
     for (let i = 0; i < 2 * FORCED; i++) {
       const way = i < FORCED ? 'check-in first' : 'cancel first';
@@ -1900,14 +1938,15 @@ Deno.test({
       it16(race, 'forced', way);
       await reconciled05(label, q);
     }
-    report16(race, { forced: 2 * FORCED });
+    await report16(t, race, { forced: 2 * FORCED });
   }),
 });
 
 Deno.test({
   ...T04,
   name: 'A16 AC-15 close_stale_visits ∥ staff action, SKIP LOCKED with two sessions (forced 5 + 5) — T1 = staff advance of the stale visit uncommitted: close_stale_visits() on a second session returns 0 and is never in T1\'s pg_blocking_pids (lock_timeout 3 s), visit untouched; after commit the next call returns 1 (day_closed, source schedule). Reverse: T1 = close_stale_visits() uncommitted (returns 1), advance blocks → stored {visit_not_active, cancelled, day_closed}; reconciled',
-  fn: () => withPlatformAdmin(a16, async (pa) => {
+  fn: (t) => withPlatformAdmin(a16, async (pa) => {
+    reset16();
     const race = 'close_stale_visits vs staff action';
     for (let i = 0; i < 2 * FORCED; i++) {
       const way = i < FORCED ? 'advance holds the membership' : 'close_stale_visits holds it';
@@ -1940,14 +1979,15 @@ Deno.test({
       it16(race, 'forced', way);
       await reconciled05(label, q);
     }
-    report16(race, { forced: 2 * FORCED });
+    await report16(t, race, { forced: 2 * FORCED, waiters: FORCED, skipLocked: FORCED });
   }),
 });
 
 Deno.test({
   ...T04,
   name: 'A16 AC-15 close_stale_visits ∥ lazy close (forced 5 + 5) — T1 = close_stale_visits() (returns 1), check-in blocks → check-in accepts, 1 day_closed row (schedule); T1 = check-in (lazy close), close_stale_visits() on a second session returns 0 without waiting (SKIP LOCKED), after commit again 0 → 1 day_closed row (check_in); exactly one visit.day_closed row either way; reconciled',
-  fn: () => withPlatformAdmin(a16, async (pa) => {
+  fn: (t) => withPlatformAdmin(a16, async (pa) => {
+    reset16();
     const race = 'close_stale_visits vs lazy close';
     for (let i = 0; i < 2 * FORCED; i++) {
       const way = i < FORCED ? 'job first' : 'check-in first';
@@ -1982,7 +2022,7 @@ Deno.test({
       it16(race, 'forced', way);
       await reconciled05(label, q);
     }
-    report16(race, { forced: 2 * FORCED });
+    await report16(t, race, { forced: 2 * FORCED, waiters: FORCED, skipLocked: FORCED });
   }),
 });
 
@@ -1991,7 +2031,8 @@ Deno.test({
 Deno.test({
   ...T04,
   name: 'A16 AC-19b two platform admins platform.settings at once — even iterations different values: both {ok, noop:false}, 2 platform.settings_changed rows, the first before = the row before the race, the second before = the first after, final row = the second after; odd iterations identical values: one noop:false + one noop:true, 1 audit row (before = the row before); audit rows = non-noop calls; defaults (2000, 2000, 60) restored in finally (sampled 20)',
-  fn: () => withPlatformAdmin(a16, async (pa) => {
+  fn: (t) => withPlatformAdmin(a16, async (pa) => {
+    reset16();
     const race = 'platform.settings two PAs';
     const ids: string[] = [];
     const assignments: string[] = [];
@@ -2067,14 +2108,15 @@ Deno.test({
         assertEquals(r.error, null, 'cleanup: revoke the extra platform admin');
       }
     }
-    report16(race, { sampled: L });
+    await report16(t, race, { sampled: L });
   }),
 });
 
 Deno.test({
   ...T04,
   name: 'A16 lock order — advance, tea_done, cancel, refund, a check-in and admin_set_center_active(false) at one center at once → no RPC error in any iteration (no 40P01); deactivation ok; each writer ok, forbidden (before the claim, not stored) or stored center_inactive (tea_done ok|center_inactive; check-in ok|center_inactive); row deltas = the accepted calls; reconciled (sampled 20)',
-  fn: () => withPlatformAdmin(a16, async (pa) => {
+  fn: (t) => withPlatformAdmin(a16, async (pa) => {
+    reset16();
     const race = 'lock order (any 05 writer vs deactivate and check-in)';
     for (let i = 0; i < L; i++) {
       const label = `${race} sampled iteration ${i}`;
@@ -2091,18 +2133,18 @@ Deno.test({
       const [ca, ct, cc, cr] = [await adv16(q.s1, v1.teaId, 'queued'), await teaDone16(v3.userId, v3.visitId), await cancel16(q.s2, v5.visitId, false), await refund16(q.s1, v2.visitId)];
       const rs = await Promise.all([viaRpc(ca), viaRpc(ct), viaRpc(cc), viaRpc(cr), checkIn(await ciArgs(m4.userId, q.c)), deactivate03(pa, q.c.id)]);
       noErr(rs, label);
-      const [a, t, c, r, ci, d] = rs.map((x) => x.data);
+      const [a, td, c, r, ci, d] = rs.map((x) => x.data);
       assertEquals(d, { ok: true, centerId: q.c.id, isActive: false }, `${label}: deactivated`);
       const outcome = (x: { ok: boolean; code?: string }) => (x.ok ? 'ok' : x.code!);
       assert(['ok', 'forbidden', 'center_inactive'].includes(outcome(a)), `${label}: advance ${JSON.stringify(a)}`);
-      assert(['ok', 'center_inactive'].includes(outcome(t)), `${label}: tea_done ${JSON.stringify(t)}`);
+      assert(['ok', 'center_inactive'].includes(outcome(td)), `${label}: tea_done ${JSON.stringify(td)}`);
       assert(['ok', 'forbidden', 'center_inactive'].includes(outcome(c)), `${label}: cancel ${JSON.stringify(c)}`);
       assert(['ok', 'forbidden', 'center_inactive'].includes(outcome(r)), `${label}: refund ${JSON.stringify(r)}`);
       assert(['ok', 'center_inactive'].includes(outcome(ci)), `${label}: check-in ${JSON.stringify(ci)}`);
       if (a.ok) assertEquals(a, advOk(v1, 'tea', 'preparing', false, 'active', 'preparing', 'locked'), `${label}: advance body`);
       else assertEquals(a, { ok: false, code: a.code }, `${label}: advance refusal`);
-      if (t.ok) assertEquals(t, advOk(v3, 'tea', 'completed', false, 'active', 'completed', 'queued'), `${label}: tea_done body`);
-      else assertEquals(t, CENTER_INACTIVE, `${label}: tea_done refusal`);
+      if (td.ok) assertEquals(td, advOk(v3, 'tea', 'completed', false, 'active', 'completed', 'queued'), `${label}: tea_done body`);
+      else assertEquals(td, CENTER_INACTIVE, `${label}: tea_done refusal`);
       if (c.ok) assertEquals(c, cancelOk(v5, 'cancelled', 'cancelled', null), `${label}: cancel body`);
       else assertEquals(c, { ok: false, code: c.code }, `${label}: cancel refusal`);
       if (r.ok) assertEquals(r, { ok: true, entryId: r.entryId, visitId: v2.visitId, tokenNo: v2.tokenNo }, `${label}: refund body`);
@@ -2110,22 +2152,22 @@ Deno.test({
       if (ci.ok) q.visits.push(ci.visitId);
       else assertEquals(ci, CENTER_INACTIVE, `${label}: check-in refusal`);
       if (r.ok) q.refunds++;
-      const stored = [a, t, c, r].filter((x) => x.ok || x.code === 'center_inactive').length;
+      const stored = [a, td, c, r].filter((x) => x.ok || x.code === 'center_inactive').length;
       await expectDelta(before, q.c.id, actors, {
-        adv: Number(a.ok) + Number(t.ok), cancelled: Number(c.ok), refunded: Number(r.ok), refunds: Number(r.ok), notes: Number(r.ok),
+        adv: Number(a.ok) + Number(td.ok), cancelled: Number(c.ok), refunded: Number(r.ok), refunds: Number(r.ok), notes: Number(r.ok),
         visits: Number(ci.ok), idem: stored,
       }, label);
-      it16(race, 'sampled', `advance ${outcome(a)} / tea_done ${outcome(t)} / cancel ${outcome(c)} / refund ${outcome(r)} / check-in ${outcome(ci)}`);
+      it16(race, 'sampled', `advance ${outcome(a)} / tea_done ${outcome(td)} / cancel ${outcome(c)} / refund ${outcome(r)} / check-in ${outcome(ci)}`);
       await reconciled05(label, q);
     }
-    report16(race, { sampled: L });
+    await report16(t, race, { sampled: L });
   }),
 });
 
 Deno.test({
   ...T04,
   name: 'A16 end: fixture wallets unchanged since the A10 start; every A16 center reconciled (05 parts); this run\'s A16 centers deactivated; iteration counts printed (pool members never deleted, D-38)',
-  fn: async () => {
+  fn: async (t) => {
     try {
       assert(fixtureAtStart04, 'start snapshot missing');
       assertEquals(await fixtureWallets(a16), fixtureAtStart04, 'fixture wallets unchanged');
@@ -2139,7 +2181,11 @@ Deno.test({
           r.refundsWithoutAudit, r.centersMoreRefundsThanCancelled, r.inconsistentVisits, r.rosterMismatch, r.negative],
           [[], [], [], [], [], [], [], [], [], []], `A16 centers ${k}..${k + 4}: 05 reconciliation`);
       }
-      for (const [race, r] of runs16) console.log(`A16 iterations (summary): ${race}: sampled=${r.sampled} forced=${r.forced}`);
+      for (const [race, r] of runs16) {
+        const line = `A16 iterations (summary): ${race}: sampled=${r.sampled} forced=${r.forced}`;
+        console.log(line);
+        await t.step(line, () => {});
+      }
     } finally {
       for (const c of [...opened05]) await disconnect05(c);
       const live = await a16.from('centers').select('id').like('slug', `e2e-tmp-${p05.runId}-%`).eq('is_active', true);
