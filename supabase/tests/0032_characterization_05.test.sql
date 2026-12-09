@@ -14,7 +14,7 @@
 -- center or wallet is read or written (last case). SQLSTATE-only assertions in (5)/(6): message wording is not pinned.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(37);
+select plan(38);
 
 \ir test-utils/checkin_prelude_04.psql
 
@@ -96,8 +96,12 @@ begin
   perform pg_temp.ck_member(57, 'Z', 3, 'paused');    -- paused at inactive Z
   perform pg_temp.ck_member(58, 'K', 3);              -- checks in, then paused
   perform pg_temp.ck_member(59, 'K', 3);              -- checks in, then active visit + unavailable item
-  update public.auth_pins set must_change_pin = true where user_id = pg_temp.ck('u51');
 end $$;
+-- own statement: a STABLE pg_temp.ck() inside the same DO block does not see the labels inserted there (CI run
+-- 48227556852: "ck: unknown label u51"); ck_user(51) returns the existing id without writing.
+update public.auth_pins set must_change_pin = true where user_id = pg_temp.ck_user(51);
+select is((select must_change_pin from public.auth_pins where user_id = pg_temp.ck('u51')), true,
+  'setup: u51 has a PIN change pending');
 
 -- (1) ledger_history (1) -------------------------------------------------------------------------------------------
 select is(pg_temp.cols32('public.ledger_history'),
