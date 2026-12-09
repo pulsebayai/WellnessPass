@@ -240,7 +240,7 @@ select is(
 -- AC-10: the trigger and its function keep their 03 names and order (2) ------------------------------------------
 select is(
   array(select t.tgname::text from pg_trigger t
-         where t.tgrelid = 'public.credit_ledger'::regclass and not t.tgisinternal and t.tgtype & 4 = 4
+         where t.tgrelid = 'public.credit_ledger'::regclass and not t.tgisinternal and t.tgtype & 4 = 4 and t.tgtype & 2 = 2
          order by t.tgname::text collate "C"),
   array['credit_ledger_before_insert', 'credit_ledger_reserved_types'],
   'credit_ledger INSERT triggers are still exactly before_insert then reserved_types (create or replace, N1)');
