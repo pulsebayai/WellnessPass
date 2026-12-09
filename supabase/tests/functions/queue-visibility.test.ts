@@ -8,7 +8,8 @@
 // first-seen changed state equals the state in A's answer (a poller that never sees a change FAILS, never skips);
 // every sample printed; platform_settings.staff_poll_interval_ms = 2000 checked (as B reads it) before the loop; the
 // select is built from STAFF_QUEUE_COLUMNS (architect P-3 condition: every column must exist in the view, else the first
-// read is refused and the case fails).
+// read is refused and the case fails). Samples are printed as step names (the junit reporter in CI drops console
+// output but lists steps), plus a summary step that holds the p95/max assertions.
 // Real clock on a shared runner: a flake goes to the architect (plan Risks); the bound is never loosened here.
 // Imports: test-utils and supabase/functions/_shared/* only (the domain sync copy of packages/domain/src/queue.ts),
 // never functions/queue-action/index.ts (plan A15 tester A-6).
@@ -41,7 +42,7 @@ const BOUND_MS = 3000;
 /** A poller that has not shown a change this long after A's answer fails the sample (never skipped). */
 const SEE_TIMEOUT_MS = 10_000;
 
-function ltest(name: string, fn: () => Promise<void>): void {
+function ltest(name: string, fn: (t: Deno.TestContext) => Promise<void>): void {
   Deno.test({ name, ignore: !LOCAL, fn });
 }
 
@@ -138,7 +139,16 @@ function percentile(sorted: number[], p: number): number {
 
 // ---------------------------------------------------------------------------------------------------------------
 
-ltest('AC-19a CI visibility (local): B polls staff_queue (select = STAFF_QUEUE_COLUMNS) every 2000 ms, one read in flight; A sends exactly 10 advances through queue-action at random offsets; per call B first sees A\'s answer state; p95 and max of (B first sees − A received the answer) ≤ 3000 ms; every sample printed', async () => {
+/** Every sample is printed as a step name: CI runs `deno test --reporter=junit`, which drops console output but lists
+ * each step (name included) in the job log and the junit artifact. A failed step aborts the case. */
+async function printed(t: Deno.TestContext, name: string, fn: () => void): Promise<void> {
+  console.log(`[A17] ${name}`);
+  // B's poller keeps fetches and timers in flight across the step; the parent case (sanitizers on) stops it first.
+  const ok = await t.step({ name, fn, sanitizeOps: false, sanitizeResources: false });
+  if (!ok) throw new Error(`[A17] failed: ${name}`);
+}
+
+ltest('AC-19a CI visibility (local): B polls staff_queue (select = STAFF_QUEUE_COLUMNS) every 2000 ms, one read in flight; A sends exactly 10 advances through queue-action at random offsets; per call B first sees A\'s answer state; p95 and max of (B first sees − A received the answer) ≤ 3000 ms; every sample printed', async (t) => {
   mainRan = true;
   fixtureAtStart = await fixtureWallets(admin);
   center = await checkinCenter(personas, true);
@@ -224,18 +234,21 @@ ltest('AC-19a CI visibility (local): B polls staff_queue (select = STAFF_QUEUE_C
       const answerState = r.body.state as string;
       // First read received after A sent the call whose state for this order differs from `from`.
       const seen = await poller.waitFor(tSent, (s) => s.states.get(st.orderId) !== st.from, Math.max(0, tAnswer - now()) + SEE_TIMEOUT_MS);
+      const head = `sample ${i + 1}/${SAMPLES} ${st.label} ${st.from}→${st.to}: offset ${offset} ms, answer after ${Math.round(tAnswer - tSent)} ms`;
       if (!seen) {
-        console.log(`[A17] sample ${i + 1}/${SAMPLES} ${st.label} ${st.from}→${st.to}: offset ${offset} ms, answer after ${Math.round(tAnswer - tSent)} ms, B saw NO change within ${SEE_TIMEOUT_MS} ms`);
+        await printed(t, `${head}, B saw NO change within ${SEE_TIMEOUT_MS} ms`, () => {
+          throw new Error(`sample ${i + 1} (${st.label}): B never saw a change within ${SEE_TIMEOUT_MS} ms of A's answer`);
+        });
+        return; // unreachable: printed() throws on a failed step
       }
-      assert(seen, `sample ${i + 1} (${st.label}): B never saw a change within ${SEE_TIMEOUT_MS} ms of A's answer`);
       const seenState = seen.states.get(st.orderId) ?? '(row missing)';
       const ms = Math.round(seen.receivedAt - tAnswer);
       samples.push(ms);
-      console.log(
-        `[A17] sample ${i + 1}/${SAMPLES} ${st.label} ${st.from}→${st.to}: offset ${offset} ms, answer after ${Math.round(tAnswer - tSent)} ms, ` +
-          `B first saw '${seenState}' ${ms} ms after the answer (read sent ${Math.round(seen.sentAt - tAnswer)} ms, read took ${Math.round(seen.receivedAt - seen.sentAt)} ms)`,
+      await printed(
+        t,
+        `${head}, B first saw '${seenState}' ${ms} ms after the answer (read sent ${Math.round(seen.sentAt - tAnswer)} ms, took ${Math.round(seen.receivedAt - seen.sentAt)} ms)`,
+        () => assertEquals(seenState, answerState, `sample ${i + 1} (${st.label}): B's first-seen state = A's answer state`),
       );
-      assertEquals(seenState, answerState, `sample ${i + 1} (${st.label}): B's first-seen state = A's answer state`);
     }
 
     // Platform settings unchanged by the loop (this file never writes them).
@@ -250,11 +263,15 @@ ltest('AC-19a CI visibility (local): B polls staff_queue (select = STAFF_QUEUE_C
     const sorted = [...samples].sort((x, y) => x - y);
     const p95 = percentile(sorted, 95);
     const max = sorted[sorted.length - 1];
-    console.log(`[A17] samples ms: ${JSON.stringify(samples)}`);
-    console.log(`[A17] n=${samples.length} p95=${p95} ms max=${max} ms median=${percentile(sorted, 50)} ms bound=${BOUND_MS} ms; reads=${poller.snaps.length} mean read spacing=${Math.round(meanGap)} ms (interval ${intervalMs} ms)`);
-    assertEquals(samples.length, SAMPLES, 'exactly 10 samples');
-    assert(p95 <= BOUND_MS, `p95 ${p95} ms > ${BOUND_MS} ms (report to the architect; never loosen)`);
-    assert(max <= BOUND_MS, `max ${max} ms > ${BOUND_MS} ms (report to the architect; never loosen)`);
+    await printed(
+      t,
+      `summary: samples ms ${JSON.stringify(samples)}; n=${samples.length} p95=${p95} ms max=${max} ms median=${percentile(sorted, 50)} ms bound=${BOUND_MS} ms; reads=${poller.snaps.length} mean read spacing=${Math.round(meanGap)} ms (interval ${intervalMs} ms)`,
+      () => {
+        assertEquals(samples.length, SAMPLES, 'exactly 10 samples');
+        assert(p95 <= BOUND_MS, `p95 ${p95} ms > ${BOUND_MS} ms (report to the architect; never loosen)`);
+        assert(max <= BOUND_MS, `max ${max} ms > ${BOUND_MS} ms (report to the architect; never loosen)`);
+      },
+    );
   } finally {
     if (poller) await poller.stop();
     for (const v of visits) await endVisit(admin, a.id, v.visitId);
