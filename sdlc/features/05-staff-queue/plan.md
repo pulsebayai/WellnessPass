@@ -574,3 +574,11 @@ Pre-declared at the plan gate (the spec's "Existing code affected" omits these).
 - State: A7 code complete; not green (one test defect). Not ticked.
 - Assumptions: [Certain] the 0039 #23 failure is a test expression error, not an implementation gap (bare-PG reproduction). [Likely] the A10 D5 "refusal is stored" failure is the pre-existing 04 concurrency flake (green on re-run, untouched code path). [Likely] the downs pass in CI as they do locally (unproven there until the pgTAP step is green).
 - Next: tester — fix 0039 #23 (`test:` commit), dispatch ci.yml; on a full green run (incl. `02_app_role`, `03 downs`, `04 downs`) → verifier once (red 48258661594). No builder change expected.
+
+#### tester · step A7 fix · 2026-12-09
+- Read: builder handoff "builder · step A7" (blocked - needs tester: 0039 #23); `0039_platform_settings.test.sql` A9; grep of `||` in 0030/0033/0034/0037/0038/0039.
+- Produced: **d97ea10** `test: 05 A7 fix 0039 polcmd cast (no expectation change)` — one line: `p.polcmd` → `p.polcmd::text` in A9 (#23); expected value unchanged (`rls=t policies=platform_settings_select:r:authenticated`). Grep: no other `|| <"char" column>` in those files (the only `polcmd`/`relkind`/`tgtype`-like concatenation was this one; 0030 `r.kind` is a text temp column; 0038 concatenates booleans/dates, not "char", unaffected). Nothing else changed.
+- CI **48263512217** (workflow_dispatch, d97ea10), attempt 1, **full green**, no re-run: what changed, lint, typecheck, unit, build, `db` (pgTAP step + `02_app_role` + `03 downs` + `04 downs` all success), `functions` (no A10 D5 flake this time), web e2e, evidence summary.
+- State: A7 green on its last commit. Not ticked (verifier pending).
+- Assumptions: [Certain] the fix changes no expectation; the cast only resolves the `text || "char"` ambiguity (42725).
+- Next: verifier once — red 48258661594 (tester), green 48263512217 (d97ea10); builder code 9b0c798 + this test fix.
