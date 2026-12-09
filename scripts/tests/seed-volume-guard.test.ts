@@ -154,6 +154,21 @@ type Stubs = {
   checkinHeadersNth?: Record<number, string>;
   /** member-checkin HTTP status / body / seconds for every call; default 409 active_visit_exists, 0.010 s. */
   checkinStatus?: number; checkinBody?: string; checkinTime?: string;
+  // 05 A19 (#8): canned replies for T10, T11, T12, T14, the job catalog and reconciliation parts 2–5 (contract in the
+  // 05 A19 block at the end of this file).
+  /** psql step T10 stdout: `t10|<visits>|<preparing>|<completed>` + 3 + 30 EXPLAIN lines; default the 150/50/25 queue, fast. */
+  t10?: string;
+  /** psql step T11 stdout: one `t11|<code>|<ms>` line per call; default 30 × `t11|ok|<fast>`. */
+  t11?: string;
+  /** queue-action (T12) HTTP status / body / seconds / reply headers; default 404 not_found, 0.010 s, pinned. */
+  queueStatus?: number; queueBody?: string; queueTime?: string; queueTimeNth?: Record<number, string>;
+  queueHeaders?: string | null; queueHeadersNth?: Record<number, string>;
+  /** staff_queue GET (T14) HTTP status / body / seconds; default 200 `[]`, 0.010 s. */
+  sqStatus?: number; sqBody?: string; sqTime?: string; sqTimeNth?: Record<number, string>;
+  /** psql step catalog stdout: `<jobname>|<t|f>` per wp-* job; default `wp-close-stale-visits|t`. */
+  catalog?: string;
+  /** psql step reconcile05 stdout: `r2|…`, `r3|…`, `r4|…`, `r5|…` lines; default all clean. */
+  reconcile05?: string;
 };
 type TimingRun = {
   status: number | null; stdout: string; stderr: string; timing: string | null;
@@ -164,6 +179,8 @@ type TimingRun = {
   checkinRegionCalls: string[];
   /** 04 A15: the SQL every psql call was given (psql stub PSQL_STUB_SQL_LOG; URLs masked) */
   sql: string;
+  /** 05 A19: the curl stub's CURL_STUB_05_LOG lines (queue-action and staff-queue calls only) */
+  log05: string[];
 };
 
 /** 3 warm-ups + 30 measured "Execution Time" lines, as psql -At prints EXPLAIN (FORMAT JSON). */
@@ -173,6 +190,16 @@ const fast = () => Array.from({ length: 30 }, (_, i) => 1 + i / 100);
 // 04 A15: T7 psql stdout, one `t7|<code>|<ms>` line per member_check_in call (code `ok` = accepted).
 const t7Out = (measured: number[], code: (i: number) => string = () => 'ok') =>
   measured.map((ms, i) => `t7|${code(i)}|${ms.toFixed(3)}`).join('\n') + '\n';
+// 05 A19: member 0001's sign-in (the 2nd pin-login call) gets its own token, so a step can be told to use the probe
+// admin's (FAKE_TOKEN, sub …a171) and not the member's (sub …a173).
+const FAKE_TOKEN_MEMBER = `${b64url({ alg: 'HS256', typ: 'JWT' })}.${b64url({
+  sub: '00000000-0000-4000-8000-00000000a173', session_id: '00000000-0000-4000-8000-00000000a174', role: 'authenticated',
+})}.fakesigA19`;
+// 05 A19: T10 psql stdout = the queue line, then 3 warm-ups + 30 EXPLAIN lines; T11 = one `t11|<code>|<ms>` per call.
+const t10Out = (measured: number[], queue = 't10|150|50|25') => `${queue}\n${explainOut(measured)}`;
+const t11Out = (measured: number[], code: (i: number) => string = () => 'ok') =>
+  measured.map((ms, i) => `t11|${code(i)}|${ms.toFixed(3)}`).join('\n') + '\n';
+const RECONCILE05_CLEAN = 'r2|0|0\nr3|0|2\nr4|0|12\nr5|0|0';
 const T8_TEMP = '00000000-0000-4000-8000-0000000a15e1';
 const T8_SHAKE = '00000000-0000-4000-8000-0000000a15e2';
 
@@ -211,6 +238,27 @@ function runTiming(args: string[], env: Record<string, string | undefined>, stub
   for (const [n, h] of Object.entries(stubs.checkinHeadersNth ?? {})) {
     fs.writeFileSync(path.join(curlRes, `member-checkin.headers.${n}`), `${h}\n`);
   }
+  // 05 A19 defaults: the T10 queue built (150/50/25) and fast, every T11 call accepted and fast, every T12 reply a
+  // pinned 404 not_found, every T14 read 200 `[]`, the catalog job active, reconciliation parts 2–5 clean.
+  fs.writeFileSync(path.join(psqlRes, 'T10.out'), stubs.t10 ?? t10Out(fast()));
+  fs.writeFileSync(path.join(psqlRes, 'T11.out'), stubs.t11 ?? t11Out(fast()));
+  fs.writeFileSync(path.join(psqlRes, 'catalog.out'), `${stubs.catalog ?? 'wp-close-stale-visits|t'}\n`);
+  fs.writeFileSync(path.join(psqlRes, 'reconcile05.out'), `${stubs.reconcile05 ?? RECONCILE05_CLEAN}\n`);
+  fs.writeFileSync(path.join(curlRes, 'pin-login.json.2'), JSON.stringify({ access_token: FAKE_TOKEN_MEMBER, refresh_token: 'fake-refresh-a19' }));
+  fs.writeFileSync(path.join(curlRes, 'queue-action.json'), stubs.queueBody ?? JSON.stringify({ ok: false, code: 'not_found' }));
+  fs.writeFileSync(path.join(curlRes, 'queue-action.status'), String(stubs.queueStatus ?? 404));
+  if (stubs.queueTime !== undefined) fs.writeFileSync(path.join(curlRes, 'queue-action.time'), stubs.queueTime);
+  for (const [n, t] of Object.entries(stubs.queueTimeNth ?? {})) fs.writeFileSync(path.join(curlRes, `queue-action.time.${n}`), t);
+  const qhdr = stubs.queueHeaders === undefined ? PINNED_HDR : stubs.queueHeaders;
+  if (qhdr !== null) fs.writeFileSync(path.join(curlRes, 'queue-action.headers'), `${qhdr}\n`);
+  for (const [n, h] of Object.entries(stubs.queueHeadersNth ?? {})) {
+    fs.writeFileSync(path.join(curlRes, `queue-action.headers.${n}`), `${h}\n`);
+  }
+  fs.writeFileSync(path.join(curlRes, 'staff-queue.json'), stubs.sqBody ?? '[]');
+  fs.writeFileSync(path.join(curlRes, 'staff-queue.status'), String(stubs.sqStatus ?? 200));
+  if (stubs.sqTime !== undefined) fs.writeFileSync(path.join(curlRes, 'staff-queue.time'), stubs.sqTime);
+  for (const [n, t] of Object.entries(stubs.sqTimeNth ?? {})) fs.writeFileSync(path.join(curlRes, `staff-queue.time.${n}`), t);
+  const log05 = path.join(dir, 'curl-05.log');
   const sqlLog = path.join(dir, 'psql-sql.log');
   const checkinRegionLog = path.join(dir, 'checkin-region.log');
   // Only the variables this case sets: nothing from the caller's environment can point the script elsewhere.
@@ -230,6 +278,7 @@ function runTiming(args: string[], env: Record<string, string | undefined>, stub
         CURL_STUB_LOG: curlLog,
         CURL_STUB_REGION_LOG: regionLog,
         CURL_STUB_CHECKIN_REGION_LOG: checkinRegionLog,
+        CURL_STUB_05_LOG: log05,
         PSQL_STUB_SQL_LOG: sqlLog,
         PSQL_STUB_RESPONSES: psqlRes,
         CURL_STUB_RESPONSES: curlRes,
@@ -251,6 +300,7 @@ function runTiming(args: string[], env: Record<string, string | undefined>, stub
       checkinRegionCalls: fs.existsSync(checkinRegionLog)
         ? fs.readFileSync(checkinRegionLog, 'utf8').split('\n').filter((l) => l.trim() !== '') : [],
       sql: fs.existsSync(sqlLog) ? fs.readFileSync(sqlLog, 'utf8') : '',
+      log05: fs.existsSync(log05) ? fs.readFileSync(log05, 'utf8').split('\n').filter((l) => l.trim() !== '') : [],
     };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -757,4 +807,378 @@ test('volume-timing.test.sh --full: T1–T6 cases unchanged (with T7, T8 and the
     assert.doesNotMatch(seg, /member_check_in|set\s+constraints/i, `${t} SQL holds T7 statements`);
   }
   assertNoLeak('T1–T6 with T7/T8', r);
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// 05 A19 (AC-25, AC-15 catalog; owner-approved #8; spec NFR Performance, Test strategy §7; architecture.md release
+// policy 2(b); architect N-5). volume-timing.test.sh --full adds, after T8 and before the reconciliation lines:
+//   T10 psql step `T10`, ONE transaction as owner ending in its only `rollback` (no commit): member_check_in at vol-a for
+//       volume members 0032–0181 (+91 90000 20031 … 20180; none of 0001–0031 or 0182–0211), 50 teas advanced to
+//       `preparing` and 25 to `completed` via public.queue_advance_order (probe admin as actor), then a stdout line
+//       `t10|<active visits>|<teas preparing>|<teas completed>` (must be `t10|150|50|25`, else the queue was not built
+//       → T10 FAIL), then 3 warm-ups + 30 × (`set local role authenticated`, the probe admin's real claims in
+//       request.jwt.claims, `explain (analyze, format json) select * from public.staff_queue where center_id = <vol-a>
+//       and visit_status = 'active'`, `reset role`). Gate: p95 of the 30 "Execution Time" values ≤ 50 ms → `T10 …`.
+//   T11 psql step `T11`, 30 × `begin; <member_check_in for member n>; <t0 clock_timestamp()>; select
+//       public.queue_advance_order(<probe admin>, …, <its tea order>, 'queued'); set constraints all immediate; <t1
+//       clock_timestamp()>` then `rollback;`, members 0182–0211 (+91 90000 20181 … 20210), as owner. Stdout one
+//       `t11|<code>|<ms>` per call; every call `ok`; p95 ≤ 50 ms → `T11 …`.
+//   T12 20 × POST functions/v1/queue-action with the probe admin's token (existing sign-in; still exactly 2 pin-login
+//       calls), `x-region: ap-south-1`, body exactly {action:'advance', idempotencyKey:<new uuid>, orderId:<new random
+//       uuid>, expectedState:'queued'}; every reply must be 404 code not_found from x-sb-edge-region ap-south-1 (T6/T8
+//       wording `call <n>: region <r>, want ap-south-1`); p95 ≤ 1.5 s; `T12 … p95 <p> ms, median <m> ms … PASS|FAIL`.
+//   T14 20 × GET rest/v1/staff_queue?select=<STAFF_QUEUE_COLUMNS joined by ','>&center_id=eq.<vol-a>&
+//       visit_status=eq.active (the whole query in the URL) with the probe admin's token; the column list is read at run
+//       time with `node -e` importing packages/domain/src/queue.ts (N-5), never a hand copy or a regex parse; every reply
+//       200 and a JSON array; p95 ≤ 1 s; `T14 … p95 <p> ms, median <m> ms … PASS|FAIL`.
+//   catalog  psql step `catalog`, read-only, `<jobname>|<t|f>` per cron.job row named wp-*: wp-close-stale-visits must
+//       exist and every wp-* job must be active, else FAIL naming the job → one `catalog …` line.
+//   reconciliation parts 2–5  psql step `reconcile05`, read-only, all of dev (no center filter), after T8; stdout
+//       `r2|<mismatches>|<refunds>` (every refund +1 on a cancelled visit with a cancelled shake, same membership, its −1
+//       debit, ≤ 1 per visit, notes row with reason + staff|center_admin, audit row credit.refunded or visit.cancelled
+//       with refund_entry_id) · `r3|<mismatches>|<centers>` (count(refund) ≤ count(cancelled visits) per center) ·
+//       `r4|<mismatches>|<visits>` (every visit's order states consistent, AC-13) · `r5|<stale past grace>|<stale within
+//       grace>` (active visits with service_day < the center's current service day; a center counts as past grace only
+//       once 20 min have passed since its local midnight). Timing lines `reconciliation-2 …` … `reconciliation-5 …`
+//       (part 1 keeps its 04 `reconciliation …` line). Part 5 with 0 past grace but some within grace → a line saying
+//       "within grace", not a failure.
+// Each breach is one gate in `RESULT: FAIL (<n> gate(s) breached)`. The curl stub logs queue-action / staff-queue calls
+// to CURL_STUB_05_LOG (region, JWT sub, staff_queue URL, queue-action body), so the 03/04 exact-count cases above keep
+// counting only their own calls.
+// RED before the --full part exists: no psql step T10/T11/catalog/reconcile05, no queue-action or staff_queue call, no
+// T10/T11/T12/T14/catalog/reconciliation-2..5 line in timing.txt. The --self-test verdicts (#8) are green on arrival.
+import { STAFF_QUEUE_COLUMNS } from '../../packages/domain/src/queue.ts';
+
+const ADMIN_SUB = '00000000-0000-4000-8000-00000000a171';
+const MEMBER_SUB = '00000000-0000-4000-8000-00000000a173';
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const calls05 = (r: TimingRun, kind: string) => r.log05.filter((l) => l === `curl call ${kind}`).length;
+const field05 = (r: TimingRun, kind: string, key: string) =>
+  r.log05.filter((l) => l.startsWith(`${kind} ${key}=`)).map((l) => l.slice(`${kind} ${key}=`.length));
+const SAMPLE_GATES = ['T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'T8', 'T10', 'T11', 'T12', 'T14'];
+/** Every gate line except the one(s) named still passes, and exactly one gate is breached. */
+function assertOnlyGate(label: string, r: TimingRun, failing: string) {
+  for (const g of [...SAMPLE_GATES, 'catalog', 'reconciliation', 'reconciliation-2', 'reconciliation-3', 'reconciliation-4', 'reconciliation-5']) {
+    if (g === failing) continue;
+    assert.match(r.timing ?? '', new RegExp(`^${esc(g)} .*PASS$`, 'm'), `${label}: ${g} no longer passes`);
+  }
+  assert.match(r.timing ?? '', /RESULT: FAIL \(1 gate/, `${label}: timing.txt lacks RESULT: FAIL (1 gate…)`);
+  assertNoLeak(label, r);
+}
+// 9 × 100 ms, 2 × 250 ms, 9 × 900 ms: median 250 (both middle values), nearest-rank p95 900.
+const SPREAD: Record<number, string> = Object.fromEntries(
+  Array.from({ length: 20 }, (_, i) => [i + 1, i < 9 ? '0.100' : i < 11 ? '0.250' : '0.900']));
+
+test('volume-timing.test.sh --full: T10 SQL: 150 check-ins (0032–0181) + 50 preparing + 25 completed via queue_advance_order, then 30 × EXPLAIN ANALYZE as authenticated with probe-admin claims, inside one transaction ending in rollback', () => {
+  const r = runTiming(['--full'], LOCAL_ENV());
+  const seg = sqlSegment(r.sql, 'T10');
+  assert.notEqual(seg, '', `no psql step T10 was sent (staff_queue never timed) -- ${shown(r)}`);
+  const explainRe = /explain\s*\(\s*analyze\s*,\s*format\s+json\s*\)\s*select\s+\*\s+from\s+public\.staff_queue\s+where\s[^;]*visit_status\s*=\s*'active'/gi;
+  const explains = [...seg.matchAll(explainRe)];
+  assert.equal(explains.length, 33, `want 3 warm-ups + 30 EXPLAIN ANALYZE of public.staff_queue (visit_status = 'active'), got ${explains.length}`);
+  assert.ok(seg.includes(VOL_A), 'T10 does not filter staff_queue by the vol-a center id');
+  assert.match(seg, /set\s+local\s+role\s+authenticated/i, 'T10 EXPLAIN does not run as authenticated');
+  assert.match(seg, /reset\s+role/i, 'T10 never resets the role between reads');
+  assert.match(seg, /request\.jwt\.claims/, 'T10 does not set request.jwt.claims');
+  assert.ok(seg.includes(ADMIN_SUB), "T10 does not use the probe admin's session claims");
+  assert.ok(!seg.includes(MEMBER_SUB), "T10 uses member 0001's claims instead of the probe admin's");
+  const firstExplain = explains[0].index ?? 0;
+  const lastExplain = explains[explains.length - 1].index ?? 0;
+  const lastCheckin = seg.lastIndexOf('public.member_check_in');
+  const lastAdvance = seg.lastIndexOf('public.queue_advance_order');
+  assert.ok(lastCheckin >= 0, 'T10 SQL has no public.member_check_in');
+  assert.ok(lastAdvance >= 0, 'T10 SQL has no public.queue_advance_order');
+  assert.ok(lastCheckin < firstExplain && lastAdvance < firstExplain, 'T10 builds the queue after the first EXPLAIN (it must exist before the timed reads)');
+  // The 150/50/25 queue itself is proven by the `t10|…` line (verdict cases below), not by SQL literals.
+  const start = seg.search(/\b(begin|start\s+transaction)\b/i);
+  assert.ok(start >= 0 && start < seg.indexOf('member_check_in'), 'T10 check-ins are not inside an explicit transaction');
+  const rollbacks = [...seg.matchAll(/\brollback\b/gi)];
+  assert.equal(rollbacks.length, 1, `T10 must be ONE transaction ending in rollback, got ${rollbacks.length} rollback(s)`);
+  assert.ok((rollbacks[0].index ?? 0) > lastExplain, 'T10 rolls back before the last EXPLAIN (the reads must see the queue)');
+  assert.doesNotMatch(seg, /\bcommit\b/i, 'T10 commits (the queue must never be kept)');
+  assert.ok(seg.includes(volPhone(32)) && seg.includes(volPhone(181)), 'T10 does not use volume members 0032 … 0181');
+  for (const n of [...Array.from({ length: 31 }, (_, i) => i + 1), ...Array.from({ length: 30 }, (_, i) => i + 182)]) {
+    assert.ok(!seg.includes(volPhone(n)), `T10 uses volume member ${String(n).padStart(4, '0')} (reserved for T7/T8/T11)`);
+  }
+  // Verdicts.
+  assert.equal(r.status, 0, `T10 fast, queue built: want exit 0, got ${r.status} -- ${shown(r)}`);
+  assert.equal(linesOf(r, 'T10 ').length, 1, 'want one T10 line in timing.txt');
+  assert.match(r.timing ?? '', /^T10 .*PASS$/m, 'timing.txt has no T10 PASS line');
+  const breach = runTiming(['--full'], LOCAL_ENV(), { t10: t10Out([...fast().slice(0, 28), 50.1, 50.1]) });
+  assert.equal(breach.status, 1, `T10 p95 50.1 ms: want exit 1, got ${breach.status} -- ${shown(breach)}`);
+  assert.match(breach.timing ?? '', /^T10 .*50\.1.*FAIL$/m, 'timing.txt does not name T10 with its p95 and FAIL');
+  assertOnlyGate('T10 breach', breach, 'T10');
+  for (const [label, t10] of [['149 visits', t10Out(fast(), 't10|149|50|25')], ['49 preparing', t10Out(fast(), 't10|150|49|25')],
+    ['0 completed', t10Out(fast(), 't10|150|50|0')], ['no queue line', explainOut(fast())], ['32 EXPLAIN results', t10Out(fast()).split('\n').slice(0, -2).join('\n') + '\n']] as const) {
+    const x = runTiming(['--full'], LOCAL_ENV(), { t10 });
+    assert.equal(x.status, 1, `T10 ${label}: want exit 1, got ${x.status} -- ${shown(x)}`);
+    assert.match(x.timing ?? '', /^T10 .*FAIL/m, `T10 ${label}: no T10 FAIL line`);
+    assertOnlyGate(`T10 ${label}`, x, 'T10');
+  }
+  const seed = runTiming(['--full'], LOCAL_ENV(), { counts: `49999|2000|2|${VOL_A}|${HEAVY}|${T6_MID}` });
+  assert.equal(sqlSegment(seed.sql, 'T10'), '', 'T10 ran although the counts check failed (short seed)');
+});
+
+test('volume-timing.test.sh --full: T11 SQL: members 0182–0211, `set constraints all immediate` inside the timed window, rollback', () => {
+  const r = runTiming(['--full'], LOCAL_ENV());
+  const seg = sqlSegment(r.sql, 'T11');
+  assert.notEqual(seg, '', `no psql step T11 was sent (queue_advance_order never timed) -- ${shown(r)}`);
+  const blocks = seg.split(/\bbegin\b[^;]*;/i).slice(1).filter((b) => /public\.queue_advance_order\s*\(/i.test(b));
+  assert.equal(blocks.length, 30, `want 30 begin … queue_advance_order blocks in the T11 SQL, got ${blocks.length}`);
+  for (const [i, b] of blocks.entries()) {
+    const end = b.search(/\brollback\b/i);
+    assert.ok(end > 0, `T11 call ${i + 1}: no rollback after queue_advance_order`);
+    const tx = b.slice(0, end);
+    const checkin = tx.search(/public\.member_check_in\s*\(/i);
+    const call = tx.search(/public\.queue_advance_order\s*\(/i);
+    const set = tx.search(/set\s+constraints\s+all\s+immediate/i);
+    const t0 = tx.indexOf('clock_timestamp()');
+    const t1 = tx.lastIndexOf('clock_timestamp()');
+    assert.ok(checkin >= 0 && checkin < call, `T11 call ${i + 1}: no member_check_in before queue_advance_order in the same transaction`);
+    assert.ok(t0 > checkin, `T11 call ${i + 1}: the check-in is inside the timed window (only the advance is timed)`);
+    assert.ok(t0 < call, `T11 call ${i + 1}: no clock_timestamp() start reading before queue_advance_order`);
+    assert.ok(set > call, `T11 call ${i + 1}: \`set constraints all immediate\` is not after queue_advance_order, before rollback`);
+    assert.ok(t1 > set, `T11 call ${i + 1}: the end clock_timestamp() reading is not after \`set constraints all immediate\``);
+    assert.match(tx.slice(call), /'queued'/, `T11 call ${i + 1}: queue_advance_order is not called with expected state 'queued'`);
+  }
+  assert.doesNotMatch(seg, /\bcommit\b/i, 'T11 SQL commits (must roll every call back)');
+  assert.doesNotMatch(seg, /set\s+local\s+role/i, 'T11 must run as owner, not as authenticated');
+  for (let n = 182; n <= 211; n++) assert.ok(seg.includes(volPhone(n)), `T11 SQL does not use volume member ${String(n).padStart(4, '0')}`);
+  for (let n = 1; n <= 181; n++) assert.ok(!seg.includes(volPhone(n)), `T11 SQL uses volume member ${String(n).padStart(4, '0')} (reserved for T7/T8/T10)`);
+  assert.equal(r.status, 0, `T11 fast and accepted: want exit 0, got ${r.status} -- ${shown(r)}`);
+  assert.equal(linesOf(r, 'T11 ').length, 1, 'want one T11 line in timing.txt');
+  assert.match(r.timing ?? '', /^T11 .*PASS$/m, 'timing.txt has no T11 PASS line');
+  const breach = runTiming(['--full'], LOCAL_ENV(), { t11: t11Out([...fast().slice(0, 28), 50.1, 50.1]) });
+  assert.equal(breach.status, 1, `T11 p95 50.1 ms: want exit 1, got ${breach.status} -- ${shown(breach)}`);
+  assert.match(breach.timing ?? '', /^T11 .*50\.1.*FAIL$/m, 'timing.txt does not name T11 with its p95 and FAIL');
+  assertOnlyGate('T11 breach', breach, 'T11');
+  const refused = runTiming(['--full'], LOCAL_ENV(), { t11: t11Out(fast(), (i) => (i === 6 ? 'state_changed' : 'ok')) });
+  assert.equal(refused.status, 1, `T11 call 7 state_changed: want exit 1, got ${refused.status} -- ${shown(refused)}`);
+  assert.match(refused.timing ?? '', /^T11 .*state_changed.*FAIL/m, 'a refused T11 call is not a T11 FAIL naming its code');
+  assertOnlyGate('T11 refused', refused, 'T11');
+  const short = runTiming(['--full'], LOCAL_ENV(), { t11: t11Out(fast().slice(0, 29)) });
+  assert.equal(short.status, 1, `T11 29 results for 30 calls: want exit 1, got ${short.status} -- ${shown(short)}`);
+  assert.match(short.timing ?? '', /^T11 .*FAIL/m, 'T11 with a missing result is not a FAIL');
+});
+
+test('volume-timing.test.sh --full: T12: every call sends x-region: ap-south-1; another `x-sb-edge-region` → T12 FAIL line, exit 1', () => {
+  const r = runTiming(['--full'], LOCAL_ENV());
+  assert.equal(calls05(r, 'queue-action'), 20, `want 20 queue-action calls, got ${calls05(r, 'queue-action')} -- ${shown(r)}`);
+  for (const [i, v] of field05(r, 'queue-action', 'x-region').entries()) assert.equal(v, 'ap-south-1', `queue-action call ${i + 1} did not send x-region: ap-south-1 (${v})`);
+  for (const [i, v] of field05(r, 'queue-action', 'sub').entries()) assert.equal(v, ADMIN_SUB, `queue-action call ${i + 1} is not made with the probe admin's token (sub ${v})`);
+  const bodies = field05(r, 'queue-action', 'body').map((b) => JSON.parse(b) as Record<string, unknown>);
+  assert.equal(bodies.length, 20, 'want 20 queue-action bodies');
+  for (const [i, b] of bodies.entries()) {
+    assert.deepEqual(Object.keys(b).sort(), ['action', 'expectedState', 'idempotencyKey', 'orderId'], `queue-action call ${i + 1}: body keys`);
+    assert.equal(b.action, 'advance', `queue-action call ${i + 1}: action`);
+    assert.equal(b.expectedState, 'queued', `queue-action call ${i + 1}: expectedState`);
+    assert.match(String(b.orderId), UUID_RE, `queue-action call ${i + 1}: orderId is not a uuid`);
+    assert.match(String(b.idempotencyKey), UUID_RE, `queue-action call ${i + 1}: idempotencyKey is not a uuid`);
+  }
+  assert.equal(new Set(bodies.map((b) => b.orderId)).size, 20, 'T12 orderIds are not fresh random uuids per call');
+  assert.equal(new Set(bodies.map((b) => b.idempotencyKey)).size, 20, 'T12 idempotency keys are reused');
+  assert.equal(r.curlCalls.filter((c) => c.endsWith('pin-login')).length, 2, 'T12 must reuse the probe admin sign-in (want exactly 2 pin-login calls)');
+  assert.equal(r.status, 0, `pinned 404 not_found replies: want exit 0, got ${r.status} -- ${shown(r)}`);
+  assert.equal(linesOf(r, 'T12 ').length, 1, 'want one T12 line in timing.txt');
+  assert.match(r.timing ?? '', /^T12 .*median [0-9.]+ ms.*ap-south-1.*PASS$/m, 'timing.txt has no T12 PASS line with a median, naming ap-south-1');
+  const spread = runTiming(['--full'], LOCAL_ENV(), { queueTimeNth: SPREAD });
+  assert.match(linesOf(spread, 'T12 ')[0] ?? '', /p95 900(\.0+)? ms/, `T12 p95 of the spread is not 900 ms: ${linesOf(spread, 'T12 ')[0]}`);
+  assert.match(linesOf(spread, 'T12 ')[0] ?? '', /median 250(\.0+)? ms/, `T12 median of the spread is not 250 ms: ${linesOf(spread, 'T12 ')[0]}`);
+  const atLimit = runTiming(['--full'], LOCAL_ENV(), { queueTime: '1.500' });
+  assert.equal(atLimit.status, 0, `T12 p95 1500 ms: want exit 0, got ${atLimit.status} -- ${shown(atLimit)}`);
+  assert.match(atLimit.timing ?? '', /^T12 .*1500.*PASS$/m, 'T12 p95 1500 ms is not a PASS');
+  const slow = runTiming(['--full'], LOCAL_ENV(), { queueTime: '1.501' });
+  assert.equal(slow.status, 1, `T12 p95 1501 ms: want exit 1, got ${slow.status} -- ${shown(slow)}`);
+  assert.match(slow.timing ?? '', /^T12 .*1501.*FAIL$/m, 'T12 p95 1501 ms is not a FAIL naming its p95');
+  assertOnlyGate('T12 slow', slow, 'T12');
+  const cases: Array<[string, Stubs, string, number]> = [
+    ['every reply us-east-2', { queueHeaders: 'x-sb-edge-region: us-east-2' }, 'us-east-2', 1],
+    ['every reply ap-south-2 (look-alike)', { queueHeaders: 'x-sb-edge-region: ap-south-2' }, 'ap-south-2', 1],
+    ['no x-sb-edge-region header', { queueHeaders: 'content-type: application/json' }, 'none', 1],
+    ['no reply headers at all', { queueHeaders: null }, 'none', 1],
+    ['only call 9 of 20 from us-west-1', { queueHeadersNth: { 9: 'x-sb-edge-region: us-west-1' } }, 'us-west-1', 9],
+  ];
+  for (const [label, stubs, region, call] of cases) {
+    const x = runTiming(['--full'], LOCAL_ENV(), stubs);
+    assert.equal(x.status, 1, `${label}: want exit 1, got ${x.status} -- ${shown(x)}`);
+    const t12 = linesOf(x, 'T12 ');
+    assert.equal(t12.length, 1, `${label}: want one T12 line in timing.txt, got ${t12.length}`);
+    assert.match(t12[0], /FAIL/, `${label}: T12 line is not a FAIL: ${t12[0]}`);
+    assert.ok(t12[0].includes(`call ${call}:`), `${label}: T12 line does not name call ${call}: ${t12[0]}`);
+    assert.ok(t12[0].includes(`region ${region},`), `${label}: T12 line does not report region ${region}: ${t12[0]}`);
+    assert.ok(t12[0].includes('ap-south-1'), `${label}: T12 line does not name the wanted region: ${t12[0]}`);
+    assertOnlyGate(label, x, 'T12');
+  }
+  for (const [label, queueStatus, queueBody] of [
+    ['200 ok:true (a write happened)', 200, JSON.stringify({ ok: true, orderId: HEAVY, state: 'preparing' })],
+    ['403 forbidden', 403, JSON.stringify({ ok: false, code: 'forbidden' })],
+    ['404 with another code', 404, JSON.stringify({ ok: false, code: 'invalid_request' })],
+    ['500 internal', 500, JSON.stringify({ ok: false, code: 'internal' })],
+  ] as const) {
+    const x = runTiming(['--full'], LOCAL_ENV(), { queueStatus, queueBody });
+    assert.equal(x.status, 1, `T12 ${label}: want exit 1, got ${x.status} -- ${shown(x)}`);
+    assert.match(linesOf(x, 'T12 ')[0] ?? '', new RegExp(`FAIL.*call 1:.*${queueStatus}`), `T12 ${label}: not a T12 FAIL naming call 1 and the status`);
+    assertOnlyGate(`T12 ${label}`, x, 'T12');
+  }
+});
+
+test('volume-timing.test.sh --full: T14: the select equals STAFF_QUEUE_COLUMNS read with `node -e` importing packages/domain/src/queue.ts (not a regex); non-200 → FAIL', () => {
+  const want = STAFF_QUEUE_COLUMNS.join(',');
+  const r = runTiming(['--full'], LOCAL_ENV());
+  assert.equal(calls05(r, 'staff-queue'), 20, `want 20 staff_queue reads, got ${calls05(r, 'staff-queue')} -- ${shown(r)}`);
+  for (const [i, v] of field05(r, 'staff-queue', 'sub').entries()) assert.equal(v, ADMIN_SUB, `staff_queue read ${i + 1} is not made with the probe admin's token (sub ${v})`);
+  for (const [i, raw] of field05(r, 'staff-queue', 'url').entries()) {
+    const u = new URL(raw);
+    assert.equal(`${u.protocol}//${u.host}`, API_LOCAL, `staff_queue read ${i + 1}: not sent to the target API`);
+    assert.equal(u.pathname, '/rest/v1/staff_queue', `staff_queue read ${i + 1}: path`);
+    assert.deepEqual([...new Set(u.searchParams.keys())].sort(), ['center_id', 'select', 'visit_status'], `staff_queue read ${i + 1}: query keys`);
+    assert.equal(u.searchParams.get('select'), want, `staff_queue read ${i + 1}: select is not STAFF_QUEUE_COLUMNS (@wp/domain queue.ts)`);
+    assert.equal(u.searchParams.get('center_id'), `eq.${VOL_A}`, `staff_queue read ${i + 1}: not filtered to vol-a`);
+    assert.equal(u.searchParams.get('visit_status'), 'eq.active', `staff_queue read ${i + 1}: not filtered to active visits`);
+  }
+  const text = fs.readFileSync(timingScript, 'utf8');
+  assert.match(text, /packages\/domain\/src\/queue\.ts/, 'volume-timing.test.sh does not read packages/domain/src/queue.ts');
+  assert.match(text, /\bnode\b[^\n]*(\s-e\b|\s--eval\b|--input-type)/, 'volume-timing.test.sh does not run `node -e` to read the column list');
+  assert.match(text, /STAFF_QUEUE_COLUMNS/, 'volume-timing.test.sh does not name STAFF_QUEUE_COLUMNS');
+  assert.doesNotMatch(text, /\b(grep|sed|awk|perl)\b[^\n]*queue\.ts/, 'volume-timing.test.sh parses queue.ts with a text tool (architect N-5: import it)');
+  for (const c of ['tea_state_changed_at', 'shake_queued_at', 'shake_state_changed_at']) {
+    assert.ok(!text.includes(c), `volume-timing.test.sh holds a hand-copied staff_queue column (${c}); read STAFF_QUEUE_COLUMNS instead`);
+  }
+  assert.equal(r.status, 0, `200 [] replies: want exit 0, got ${r.status} -- ${shown(r)}`);
+  assert.equal(linesOf(r, 'T14 ').length, 1, 'want one T14 line in timing.txt');
+  assert.match(r.timing ?? '', /^T14 .*median [0-9.]+ ms.*PASS$/m, 'timing.txt has no T14 PASS line with a median');
+  const rows = runTiming(['--full'], LOCAL_ENV(), { sqBody: JSON.stringify([Object.fromEntries(STAFF_QUEUE_COLUMNS.map((c) => [c, null]))]) });
+  assert.equal(rows.status, 0, `200 with one row: want exit 0, got ${rows.status} -- ${shown(rows)}`);
+  const spread = runTiming(['--full'], LOCAL_ENV(), { sqTimeNth: SPREAD });
+  assert.match(linesOf(spread, 'T14 ')[0] ?? '', /p95 900(\.0+)? ms/, `T14 p95 of the spread is not 900 ms: ${linesOf(spread, 'T14 ')[0]}`);
+  assert.match(linesOf(spread, 'T14 ')[0] ?? '', /median 250(\.0+)? ms/, `T14 median of the spread is not 250 ms: ${linesOf(spread, 'T14 ')[0]}`);
+  assert.equal(spread.status, 0, `T14 p95 900 ms: want exit 0, got ${spread.status} -- ${shown(spread)}`);
+  const atLimit = runTiming(['--full'], LOCAL_ENV(), { sqTime: '1.000' });
+  assert.equal(atLimit.status, 0, `T14 p95 1000 ms: want exit 0, got ${atLimit.status} -- ${shown(atLimit)}`);
+  assert.match(atLimit.timing ?? '', /^T14 .*1000.*PASS$/m, 'T14 p95 1000 ms is not a PASS');
+  const slow = runTiming(['--full'], LOCAL_ENV(), { sqTime: '1.001' });
+  assert.equal(slow.status, 1, `T14 p95 1001 ms: want exit 1, got ${slow.status} -- ${shown(slow)}`);
+  assert.match(slow.timing ?? '', /^T14 .*1001.*FAIL$/m, 'T14 p95 1001 ms is not a FAIL naming its p95');
+  assertOnlyGate('T14 slow', slow, 'T14');
+  for (const [label, sqStatus, sqBody] of [['401', 401, JSON.stringify({ code: 'PGRST301', message: 'x' })],
+    ['500', 500, '{}'], ['206', 206, '[]']] as const) {
+    const x = runTiming(['--full'], LOCAL_ENV(), { sqStatus, sqBody });
+    assert.equal(x.status, 1, `T14 HTTP ${label}: want exit 1, got ${x.status} -- ${shown(x)}`);
+    assert.match(linesOf(x, 'T14 ')[0] ?? '', new RegExp(`FAIL.*call 1:.*${sqStatus}`), `T14 HTTP ${label}: not a T14 FAIL naming call 1 and the status`);
+    assertOnlyGate(`T14 HTTP ${label}`, x, 'T14');
+  }
+  for (const [label, sqBody] of [['object body', '{}'], ['empty body', ''], ['not JSON', 'nope']] as const) {
+    const x = runTiming(['--full'], LOCAL_ENV(), { sqBody });
+    assert.equal(x.status, 1, `T14 200 with ${label}: want exit 1, got ${x.status} -- ${shown(x)}`);
+    assert.match(linesOf(x, 'T14 ')[0] ?? '', /FAIL.*call 1:/, `T14 200 with ${label}: not a T14 FAIL naming call 1`);
+    assertOnlyGate(`T14 ${label}`, x, 'T14');
+  }
+});
+
+test('volume-timing.test.sh --full: catalog: `wp-close-stale-visits` missing or inactive → FAIL (read-only)', () => {
+  const r = runTiming(['--full'], LOCAL_ENV());
+  const seg = sqlSegment(r.sql, 'catalog');
+  assert.notEqual(seg, '', `no psql step catalog was sent -- ${shown(r)}`);
+  assert.match(seg, /read\s+only/i, 'catalog SQL is not run read-only');
+  assert.match(seg, /\bcron\.job\b/, 'catalog SQL does not read cron.job');
+  assert.match(seg, /'wp-/, "catalog SQL does not select the wp-* jobs");
+  assert.doesNotMatch(seg, /\b(insert|update|delete|truncate|merge)\b|cron\.(schedule|unschedule|alter_job)/i, 'catalog SQL changes the job catalog');
+  assert.equal(r.status, 0, `job active: want exit 0, got ${r.status} -- ${shown(r)}`);
+  assert.equal(linesOf(r, 'catalog ').length, 1, 'want one catalog line in timing.txt');
+  assert.match(r.timing ?? '', /^catalog .*wp-close-stale-visits.*PASS$/m, 'timing.txt has no catalog PASS line naming wp-close-stale-visits');
+  const more = runTiming(['--full'], LOCAL_ENV(), { catalog: 'wp-close-stale-visits|t\nwp-other|t' });
+  assert.equal(more.status, 0, `two active wp-* jobs: want exit 0, got ${more.status} -- ${shown(more)}`);
+  for (const [label, catalog, names] of [['missing', '', 'wp-close-stale-visits'], ['inactive', 'wp-close-stale-visits|f', 'wp-close-stale-visits'],
+    ['another wp-* job inactive', 'wp-close-stale-visits|t\nwp-other|f', 'wp-other'], ['garbled', 'nope', 'wp-close-stale-visits']] as const) {
+    const x = runTiming(['--full'], LOCAL_ENV(), { catalog });
+    assert.equal(x.status, 1, `catalog ${label}: want exit 1, got ${x.status} -- ${shown(x)}`);
+    const line = linesOf(x, 'catalog ');
+    assert.equal(line.length, 1, `catalog ${label}: want one catalog line, got ${line.length}`);
+    assert.match(line[0], /FAIL/, `catalog ${label}: line is not a FAIL: ${line[0]}`);
+    assert.ok(line[0].includes(names), `catalog ${label}: line does not name ${names}: ${line[0]}`);
+    assertOnlyGate(`catalog ${label}`, x, 'catalog');
+  }
+});
+
+test('volume-timing.test.sh --full: stub reconciliation mismatch in any of the 5 parts → exit 1', () => {
+  const ok = runTiming(['--full'], LOCAL_ENV());
+  const seg = sqlSegment(ok.sql, 'reconcile05');
+  assert.notEqual(seg, '', `no psql step reconcile05 was sent -- ${shown(ok)}`);
+  assert.match(seg, /read\s+only/i, 'reconciliation parts 2–5 SQL is not run read-only');
+  assert.doesNotMatch(seg, /\b(insert|update|delete|truncate|merge)\b|member_check_in|queue_advance_order|close_stale_visits/i, 'reconciliation parts 2–5 SQL writes');
+  for (const [what, re] of [['public.credit_ledger', /public\.credit_ledger\b/], ["'refund' entries", /'refund'/], ['public.credit_ledger_notes', /public\.credit_ledger_notes\b/],
+    ['public.audit_events', /public\.audit_events\b/], ['public.orders', /public\.orders\b/], ['public.visits', /public\.visits\b/],
+    ['the centers\' timezone', /\btimezone\b/]] as const) {
+    assert.match(seg, re, `reconciliation parts 2–5 SQL does not read ${what}`);
+  }
+  assert.doesNotMatch(seg, /vol-[ab]/, 'reconciliation parts 2–5 are filtered to the volume centers (must cover all of dev)');
+  assert.equal(ok.status, 0, `clean: want exit 0, got ${ok.status} -- ${shown(ok)}`);
+  const t = ok.timing ?? '';
+  for (const n of [2, 3, 4, 5]) {
+    assert.equal(linesOf(ok, `reconciliation-${n} `).length, 1, `want one reconciliation-${n} line in timing.txt`);
+    assert.match(t, new RegExp(`^reconciliation-${n} .*PASS$`, 'm'), `timing.txt has no reconciliation-${n} PASS line`);
+    assert.ok(t.indexOf(`\nreconciliation-${n} `) > t.indexOf('\nT8 '), `reconciliation-${n} does not run after T8 (T8 may write a visit)`);
+  }
+  assert.equal(linesOf(ok, 'reconciliation ').length, 1, 'part 1 keeps exactly one 04 `reconciliation …` line');
+  const cases: Array<[string, Stubs, string, string]> = [
+    ['part 1: 2 mismatches', { reconcile: '2|12|10' }, 'reconciliation', '2'],
+    ['part 2: 1 bad refund', { reconcile05: 'r2|1|3\nr3|0|2\nr4|0|12\nr5|0|0' }, 'reconciliation-2', '1'],
+    ['part 3: refunds > cancelled visits at 1 center', { reconcile05: 'r2|0|3\nr3|1|2\nr4|0|12\nr5|0|0' }, 'reconciliation-3', '1'],
+    ['part 4: 4 inconsistent visits', { reconcile05: 'r2|0|3\nr3|0|2\nr4|4|12\nr5|0|0' }, 'reconciliation-4', '4'],
+    ['part 5: 2 stale visits past grace', { reconcile05: 'r2|0|3\nr3|0|2\nr4|0|12\nr5|2|0' }, 'reconciliation-5', '2'],
+    ['part 5: stale past grace + others within grace', { reconcile05: 'r2|0|3\nr3|0|2\nr4|0|12\nr5|1|3' }, 'reconciliation-5', '1'],
+    ['part 4 line missing', { reconcile05: 'r2|0|3\nr3|0|2\nr5|0|0' }, 'reconciliation-4', ''],
+    ['part 3 garbled', { reconcile05: 'r2|0|3\nr3|x|y\nr4|0|12\nr5|0|0' }, 'reconciliation-3', ''],
+    ['no output at all', { reconcile05: '' }, 'reconciliation-2', ''],
+  ];
+  for (const [label, stubs, part, count] of cases) {
+    const x = runTiming(['--full'], LOCAL_ENV(), stubs);
+    assert.equal(x.status, 1, `${label}: want exit 1, got ${x.status} -- ${shown(x)}`);
+    const line = linesOf(x, `${part} `);
+    assert.equal(line.length, 1, `${label}: want one ${part} line in timing.txt, got ${line.length}`);
+    assert.match(line[0], /FAIL$/, `${label}: ${part} line is not a FAIL: ${line[0]}`);
+    if (count) assert.match(line[0], new RegExp(`\\b${count}\\b`), `${label}: ${part} line does not report ${count}: ${line[0]}`);
+    if (label === 'no output at all') {
+      for (const n of [3, 4, 5]) assert.match(x.timing ?? '', new RegExp(`^reconciliation-${n} .*FAIL$`, 'm'), `no output: reconciliation-${n} is not a FAIL`);
+      assert.match(x.timing ?? '', /RESULT: FAIL \(4 gate/, 'no output: want 4 gates breached (parts 2–5)');
+      continue;
+    }
+    assertOnlyGate(label, x, part);
+  }
+});
+
+test('volume-timing.test.sh --full: stale-visit part within 20 min of center midnight → "within grace", not a failure', () => {
+  const r = runTiming(['--full'], LOCAL_ENV());
+  const seg = sqlSegment(r.sql, 'reconcile05');
+  assert.notEqual(seg, '', `no psql step reconcile05 was sent -- ${shown(r)}`);
+  assert.match(seg, /'active'/, "part 5 does not count 'active' visits");
+  assert.match(seg, /service_day/, 'part 5 does not compare service_day');
+  assert.ok(/\b20\s*min/i.test(seg) || /min\w*=20\b/i.test(seg), 'part 5 SQL does not hold the 20-minute grace after center-local midnight');
+  const x = runTiming(['--full'], LOCAL_ENV(), { reconcile05: 'r2|0|3\nr3|0|2\nr4|0|12\nr5|0|3' });
+  assert.equal(x.status, 0, `0 past grace, 3 within grace: want exit 0, got ${x.status} -- ${shown(x)}`);
+  const line = linesOf(x, 'reconciliation-5 ');
+  assert.equal(line.length, 1, 'want one reconciliation-5 line');
+  assert.match(line[0], /within grace/, `reconciliation-5 line does not say "within grace": ${line[0]}`);
+  assert.doesNotMatch(line[0], /FAIL/, `reconciliation-5 within grace is a FAIL: ${line[0]}`);
+  assert.match(x.timing ?? '', /RESULT: PASS/, 'within grace: timing.txt lacks RESULT: PASS');
+  assertNoLeak('within grace', x);
+});
+
+test('volume-timing.test.sh --full: T1–T8 cases unchanged (with T10, T11, T12, T14, the catalog and reconciliation parts 2–5 added)', () => {
+  const r = runTiming(['--full'], LOCAL_ENV());
+  assert.equal(r.status, 0, `all fast and clean: want exit 0, got ${r.status} -- ${shown(r)}`);
+  assert.match(r.timing ?? '', /RESULT: PASS/, 'timing.txt lacks RESULT: PASS');
+  for (const p of [...SAMPLE_GATES, 'catalog', 'reconciliation', 'reconciliation-2', 'reconciliation-3', 'reconciliation-4', 'reconciliation-5']) {
+    assert.equal(linesOf(r, `${p} `).filter((l) => / PASS$/.test(l)).length, 1, `want one ${p} PASS line`);
+  }
+  assert.equal(r.curlCalls.length, 2 + 50 + 20 + 20, `03/04 curl calls changed: ${r.curlCalls.length}`);
+  assert.equal(r.log05.filter((l) => l.startsWith('curl call ')).length, 40, 'want exactly 20 queue-action + 20 staff_queue calls');
+  for (const t of ['T1', 'T2', 'T3', 'T4', 'T5', 'T7']) {
+    assert.doesNotMatch(sqlSegment(r.sql, t), /staff_queue|queue_advance_order/i, `${t} SQL holds 05 statements`);
+  }
+  for (const t of ['T1', 'T2', 'T3', 'T4', 'T5']) {
+    assert.equal((sqlSegment(r.sql, t).match(/explain \(analyze, format json\)/g) ?? []).length, 33, `${t} SQL no longer has 3 + 30 EXPLAIN ANALYZE`);
+  }
+  assertNoLeak('all gates', r);
 });

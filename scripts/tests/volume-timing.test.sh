@@ -51,6 +51,19 @@ CHECKIN_DB_P95_LIMIT_MS=50
 CHECKIN_HTTP_P95_LIMIT_MS=1500
 CHECKIN_DB_RUNS=30
 CHECKIN_HTTP_RUNS=20
+# 05 A19 (#8, AC-25; spec NFR Performance, Test strategy §7): T10 staff_queue DB (3 warm-ups + DB_RUNS EXPLAIN over a
+# 150-visit queue built and rolled back in the same transaction), T11 queue_advance_order DB, T12 queue-action HTTP
+# (refusal path, pinned), T14 staff_queue HTTP read (the read half of "interval + 1 s"); medians reported, not gated.
+QUEUE_DB_P95_LIMIT_MS=50
+QUEUE_ACTION_HTTP_P95_LIMIT_MS=1500
+QUEUE_READ_HTTP_P95_LIMIT_MS=1000
+QUEUE_ADVANCE_DB_RUNS=30
+QUEUE_ACTION_HTTP_RUNS=20
+QUEUE_READ_HTTP_RUNS=20
+T10_VISITS=150
+T10_PREPARING=50
+T10_COMPLETED=25
+STALE_GRACE_MIN=20   # reconciliation part 5: 15-min job + 5 min grace after center-local midnight (D-54)
 MIN_LEDGER_ROWS=50000
 MIN_MEMBERS=2000
 WANT_CENTERS=2
@@ -66,6 +79,12 @@ p95() {
 # Drops the first $WARMUPS values of stdin and prints the rest; exit 1 unless exactly $WARMUPS + $1 values came in.
 drop_warmups() {
   awk -v w="$WARMUPS" -v want="$1" 'NF { v[++n] = $1 } END { if (n != w + want) exit 1; for (i = w + 1; i <= n; i++) print v[i] }'
+}
+
+# 05 A19: median of the numbers on stdin (one per line): the middle value, or the mean of the two middle values when
+# the count is even. Reported only, never gated. Exit 1 when there are none.
+median() {
+  sort -g | awk 'NF { v[++n] = $1 } END { if (n == 0) exit 1; if (n % 2) print v[(n + 1) / 2]; else print (v[n / 2] + v[n / 2 + 1]) / 2 }'
 }
 
 # Exit 0 when value $1 ≤ limit $2 (both decimal numbers).
@@ -132,6 +151,28 @@ self_test() {
   eq 'T7 p95 of 29 × 12 + 1 × 400 = 12 (one slow check-in in 30 tolerated)' 12 "$( { for _ in $(seq 1 29); do echo 12; done; echo 400; } | p95)"
   eq 'T8 p95 of 19 × 300 + 1 × 4000 = 300 (one slow call in 20 is tolerated)' 300 "$( { for _ in $(seq 1 19); do echo 300; done; echo 4000; } | p95)"
   eq 'T8 p95 of 18 × 300 + 2 × 4000 = 4000 (two slow calls in 20 are not)' 4000 "$( { for _ in $(seq 1 18); do echo 300; done; echo 4000; echo 4000; } | p95)"
+
+  echo "# self-test verdict (05 A19, #8): T10/T11 p95 50.0 ms pass / 50.1 fail; T12 1500 ms pass / 1501 fail; T14 1000 ms pass / 1001 fail"
+  got="$(verdict 50.0 "$QUEUE_DB_P95_LIMIT_MS")"; eq 'T10 staff_queue p95 50.0 ms → PASS' PASS "$got"
+  got="$(verdict 50.1 "$QUEUE_DB_P95_LIMIT_MS")"; eq 'T10 staff_queue p95 50.1 ms → FAIL' FAIL "$got"
+  got="$(verdict 50.0 "$QUEUE_DB_P95_LIMIT_MS")"; eq 'T11 queue_advance_order p95 50.0 ms → PASS' PASS "$got"
+  got="$(verdict 50.1 "$QUEUE_DB_P95_LIMIT_MS")"; eq 'T11 queue_advance_order p95 50.1 ms → FAIL' FAIL "$got"
+  got="$(verdict 1500 "$QUEUE_ACTION_HTTP_P95_LIMIT_MS")"; eq 'T12 queue-action p95 1500 ms → PASS' PASS "$got"
+  got="$(verdict 1501 "$QUEUE_ACTION_HTTP_P95_LIMIT_MS")"; eq 'T12 queue-action p95 1501 ms → FAIL' FAIL "$got"
+  got="$(verdict 1000 "$QUEUE_READ_HTTP_P95_LIMIT_MS")"; eq 'T14 staff_queue read p95 1000 ms → PASS' PASS "$got"
+  got="$(verdict 1001 "$QUEUE_READ_HTTP_P95_LIMIT_MS")"; eq 'T14 staff_queue read p95 1001 ms → FAIL' FAIL "$got"
+  eq 'T10 queue 150 visits, 50 preparing, 25 completed; 3 + 30 EXPLAIN (AC-25)' '150 50 25 3 30' "$T10_VISITS $T10_PREPARING $T10_COMPLETED $WARMUPS $DB_RUNS"
+  eq 'T11 limit 50 ms, 30 calls (AC-25)' '50 30' "$QUEUE_DB_P95_LIMIT_MS $QUEUE_ADVANCE_DB_RUNS"
+  eq 'T12 limit 1500 ms, 20 calls (AC-25)' '1500 20' "$QUEUE_ACTION_HTTP_P95_LIMIT_MS $QUEUE_ACTION_HTTP_RUNS"
+  eq 'T14 limit 1000 ms, 20 calls (AC-25)' '1000 20' "$QUEUE_READ_HTTP_P95_LIMIT_MS $QUEUE_READ_HTTP_RUNS"
+  eq 'stale-visit grace 20 min after center-local midnight (D-54)' 20 "$STALE_GRACE_MIN"
+  eq 'T14 p95 of 19 × 300 + 1 × 1500 = 300 (one slow read in 20 is tolerated)' 300 "$( { for _ in $(seq 1 19); do echo 300; done; echo 1500; } | p95)"
+  eq 'T14 p95 of 18 × 300 + 2 × 1500 = 1500 (two slow reads in 20 are not)' 1500 "$( { for _ in $(seq 1 18); do echo 300; done; echo 1500; echo 1500; } | p95)"
+  eq 'median of 1..5 (shuffled) = 3' 3 "$(printf '%s\n' 4 1 5 3 2 | median)"
+  eq 'median of 1..20 = 10.5 (mean of the two middle values)' 10.5 "$(seq 1 20 | median)"
+  eq 'median of 9 × 100 + 2 × 250 + 9 × 900 = 250' 250 "$( { for _ in $(seq 1 9); do echo 100; echo 900; done; echo 250; echo 250; } | median)"
+  eq 'median compares numerically (9.5, 10.25, 100 → 10.25)' 10.25 "$(printf '%s\n' 100 9.5 10.25 | median)"
+  if printf '' | median >/dev/null; then eq 'median of no samples fails' 'exit 1' 'exit 0'; else eq 'median of no samples fails' x x; fi
 
   echo "# self-test T6 region (D-43 amended): x-sb-edge-region parsed from curl -D headers; only $PINNED_REGION passes"
   local h r
