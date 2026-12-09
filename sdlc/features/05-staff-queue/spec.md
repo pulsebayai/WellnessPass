@@ -877,7 +877,7 @@ Items (≥ 56 dp rows, in this order): "Not served (refunds)" → §5 · "Member
 | States | Loading "Loading visits…" · empty dashed card "No unserved visits in the last 7 days." · error "! We couldn't load these visits." + Try again · offline: banner, buttons disabled with reason "Connect to the internet to refund." · access changed / center inactive: §2g. Read once on open + pull-to-refresh (no polling). |
 
 ### 6. [A] Console: token column (04 R-4) — mention only
-Member detail → credit history table gets a **"Token"** column after "Type": `012` for `debit` and `refund` rows of a visit, empty otherwise; read by screen readers as "token 0 1 2". No other console change in 05 (console refunds → 07, O-3). One Playwright check (UX-AC-21).
+Member detail → credit history table gets a **"Token"** column after "Entry" (the 04 header; wording fix 9 Dec): `012` for `debit` and `refund` rows of a visit, empty otherwise; read by screen readers as "token 0 1 2". No other console change in 05 (console refunds → 07, O-3). One Playwright check (UX-AC-21).
 
 ### 7. Error code → copy (proposed; architect owns names)
 New `ErrorCopySurface` **`'queue'`** (staff Android: card, sheet, Not served) with ctx `token`, `center`, `state` (staff pill label); member "Done with tea" uses the existing `'checkin'` surface.
