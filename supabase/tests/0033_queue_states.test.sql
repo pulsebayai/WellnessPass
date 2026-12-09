@@ -121,7 +121,10 @@ $$;
 -- the forced deferred state check (AC-13: "at commit")
 create temp table t33_c (k text primary key, v text not null);
 insert into pg_temp.t33_c values
-  ('force',    'set constraints public.visits_state_consistent, public.orders_state_consistent immediate'),
+  -- immediate forces the pending checks now; deferred restores the mode, because a SET CONSTRAINTS that succeeds
+  -- inside try33's inner block outlives the case's rollback (the subcommit drops the saved mode)
+  ('force',    'set constraints public.visits_state_consistent, public.orders_state_consistent immediate; '
+               'set constraints public.visits_state_consistent, public.orders_state_consistent deferred'),
   ('mismatch', '23514 visits: state mismatch'),
   ('edge',     '23514 orders: invalid transition'),
   ('status',   '23514 visits: invalid status change'),
@@ -287,7 +290,7 @@ select is(
            'cancelled_at = ''2000-01-01T00:00:00Z'', state_changed_at = ''2000-01-01T00:00:00Z'' where id = %L returning *) '
            'select format(''%%s|%%s|%%s|%%s|%%s|%%s'', queued_at = now(), preparing_at = now(), served_at is null, '
            'completed_at is null, cancelled_at is null, state_changed_at = now()) from u', pg_temp.fx('v33:1:tea'))),
-  'true|true|true|true|true|true',
+  't|t|t|t|t|t',
   'orders_before_update: supplied timestamps are overwritten (queued_at kept, preparing_at = now(), others null, state_changed_at = now())');
 -- each state sets its own column (4)
 select is(
@@ -295,26 +298,26 @@ select is(
     format('select format(''%%s|%%s|%%s|%%s|%%s|%%s'', queued_at = now(), preparing_at = now(), served_at = now(), '
            'completed_at = now(), cancelled_at is null, state_changed_at = now()) from public.orders where id = %L',
            pg_temp.fx('v33:1:tea'))),
-  'true|true|true|true|true|true',
+  't|t|t|t|t|t',
   'D-58 tea walked to completed: queued_at, preparing_at, served_at, completed_at = now(); cancelled_at null');
 select is(
   pg_temp.try33(pg_temp.base33() || pg_temp.st33('v33:1:shake', '{queued,preparing,served}'),
     format('select format(''%%s|%%s|%%s|%%s|%%s|%%s'', queued_at = now(), preparing_at = now(), served_at = now(), '
            'completed_at is null, cancelled_at is null, state_changed_at = now()) from public.orders where id = %L',
            pg_temp.fx('v33:1:shake'))),
-  'true|true|true|true|true|true',
+  't|t|t|t|t|t',
   'D-58 shake unlocked and walked to served: queued_at (unlock), preparing_at, served_at = now(); completed_at, cancelled_at null');
 select is(
   pg_temp.try33(pg_temp.base33() || pg_temp.st33('v33:1:tea', '{preparing,cancelled}'),
     format('select format(''%%s|%%s|%%s|%%s'', preparing_at = now(), cancelled_at = now(), served_at is null, '
            'completed_at is null) from public.orders where id = %L', pg_temp.fx('v33:1:tea'))),
-  'true|true|true|true',
+  't|t|t|t',
   'D-58 tea preparing → cancelled: cancelled_at = now(), preparing_at kept, served_at and completed_at null');
 select is(
   pg_temp.try33(pg_temp.base33() || pg_temp.st33('v33:1:shake', '{cancelled}'),
     format('select format(''%%s|%%s|%%s'', queued_at is null, cancelled_at = now(), preparing_at is null) '
            'from public.orders where id = %L', pg_temp.fx('v33:1:shake'))),
-  'true|true|true',
+  't|t|t',
   'D-58 shake locked → cancelled: cancelled_at = now(), queued_at stays null (never queued)');
 -- a set timestamp never changes (2): preparing_at is planted as 2000-01-01 with orders_before_update disabled
 -- (inside the case; the pending orders_state_consistent event is fired first so the trigger can be re-enabled),
@@ -333,13 +336,13 @@ select is(
     format('with u as (update public.orders set state = ''served'' where id = %L returning *) '
            'select format(''%%s|%%s'', preparing_at = ''2000-01-01T00:00:00Z''::timestamptz, served_at = now()) from u',
            pg_temp.fx('v33:1:tea'))),
-  'true|true', 'D-58 a set timestamp never changes: preparing → served keeps the earlier preparing_at, sets served_at');
+  't|t', 'D-58 a set timestamp never changes: preparing → served keeps the earlier preparing_at, sets served_at');
 select is(
   pg_temp.try33((select setup from pg_temp.t33_plant),
     format('with u as (update public.orders set state = ''cancelled'', preparing_at = now() where id = %L returning *) '
            'select format(''%%s|%%s'', preparing_at = ''2000-01-01T00:00:00Z''::timestamptz, cancelled_at = now()) from u',
            pg_temp.fx('v33:1:tea'))),
-  'true|true', 'D-58 a set timestamp never changes: preparing → cancelled keeps preparing_at even when the UPDATE supplies one');
+  't|t', 'D-58 a set timestamp never changes: preparing → cancelled keeps preparing_at even when the UPDATE supplies one');
 
 -- (105)–(128) AC-13 deferred visit/order consistency (24): one case per shape, forced with set constraints ----------
 create temp table t33_shape (i int primary key, tea text[], shake text[], visit_status text, visit_reason text,
