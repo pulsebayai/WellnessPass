@@ -158,7 +158,7 @@ Never batched (CI workflow change, D-44). One tester → builder → verifier lo
 
 ## 11. Files that change
 - New (builder): `scripts/ci/android-e2e-fingerprint.sh`, `scripts/ci/android-e2e-apk.sh`, `scripts/ci/android-e2e-flows.sh`
-- Changed (builder): `.github/workflows/android-e2e.yml`
+- Changed (builder): `.github/workflows/android-e2e.yml`, `.gitignore` (N-3, reviewer T4: ignore the `.e2e-apk/` and `.e2e-apk-fp/` work dirs of `android-e2e-{fingerprint,apk}.sh`; outside the fingerprint inputs, so the key does not change)
 - New (tester): `scripts/tests/test-pitfalls.test.ts`, `scripts/tests/android-e2e-fingerprint.test.ts`, `scripts/tests/android-e2e-speed.test.sh`, `scripts/tests/android-e2e-flows.test.ts`, `scripts/tests/android-e2e-apk.test.ts`, `scripts/tests/__fixtures__/pitfalls/**`
 - After owner confirmation: `.claude/agents/sdlc-tester.md` (§8), `sdlc/product/architecture.md` (§9 line only)
 - Docs: `sdlc/maint/android-e2e-speed.md`
