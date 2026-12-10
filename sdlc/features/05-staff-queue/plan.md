@@ -1630,3 +1630,8 @@ Pre-declared at the plan gate (the spec's "Existing code affected" omits these).
 - Builder's [Likely] choices accepted: waiting-card refusal names the shake counter (designer may confirm wording at B9 — the visit's served tea card also sits on Tea); no announcement for orders on a visit in its beat; both tab lists mounted, hidden one hidden from view/touch/TalkBack.
 - B9 manual checks added: TalkBack per-tab focus; `state_changed` focus event on a card in the hidden tab is ignored by Android; notice not cleared by the status line's Try again (§2a "next tap anywhere") — designer may tighten in B5.
 - Next: tester — B5 (staff entry in place, chooser, More, guard route; contract changes #9, #17 approved).
+
+#### owner ruling · Android e2e cadence for B5–B7 · 2026-12-10 15:34 IST
+- For B5, B6 and B7 the `mobile-e2e` label is removed from PR #80, so pushes run only `ci`. A step is done on a full green `ci` run plus the verifier pass (no `android-e2e` per step; this overrides the "label run on the builder commit" proofs in B5, B6, B7).
+- After B7 passes: add the label back and run `android-e2e` once on that commit; fix any failing older flow (app → builder; flow → tester, never loosened) before starting B8.
+- Applied 10 Dec 15:34 IST: label removed from PR #80 by the orchestrator.
