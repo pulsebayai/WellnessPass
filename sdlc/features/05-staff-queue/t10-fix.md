@@ -548,3 +548,6 @@ With the array form, the oracle check on the mock (300 visits over 3 centers, 30
   - C: owner waiver to merge #83 on this diagnosis (failures proven unrelated to M4). Not recommended: breaks the "full green run on the last commit" rule, and every later PR keeps hitting the race until the fix lands.
 - Produced: this entry only (no spec, architecture, code or test change).
 - Next: orchestrator → owner choice A/B/C; then tester (fix above) → verifier (red = 2 sends per forced key, green = 1; no expectation changed) → full green run on #83's head → merge → T5. Add this entry's link to #76 (root cause found; close it when the fix has 3 green runs).
+
+#### owner · #76 harness fix scope · 2026-12-10
+- Owner chose option A: the #76 harness fix (tester only, `supabase/tests/functions/admin-sql-concurrency.test.ts`: send each forced call once + a counting-fetch guard asserting exactly 1 POST per waiter key; red guard commit first, then the fix) lands on this branch and joins PR #83's scope. No expected value changes. #83 merges only after a full green run on its last commit and a verifier pass. Owner OK'd a #76 comment with the root cause and closing #76 after 3 green CI runs with the fix.
