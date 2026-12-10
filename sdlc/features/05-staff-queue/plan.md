@@ -1339,3 +1339,45 @@ Pre-declared at the plan gate (the spec's "Existing code affected" omits these).
 
 #### owner · A16 recurrence · 2026-12-10
 - Owner chose: the #76 re-run rule now (if only the A16/A10 center-deactivate race cases fail, one CI re-run, both run ids recorded); the diagnostic loop A16i (per-call execution count + gateway log dump on failure) after 05-A under #76; no product, spec or test-assertion change (architect ruling 6701539: duplicate execution below the client; nothing can be written twice). Owner OK'd a #76 comment with the diagnosis and run ids.
+
+#### verifier · step A21 (b)(c) · 2026-12-10 — Proof of done, A results
+- Runs: PR A CI 48457476860 (9190f15; db 148849230879, fn 148849230733, unit 148849230920, pw 148849230905, sv1 148849231017, sv2 148849230984) · PR A mobile-e2e 48457465278 (9190f15; job 148849101537) · dev `--full` (A21(g)) pending
+- State: PASS — all 11 CI jobs green first attempt (db 38 files / 4292 tests; migration tests 29+22+36+66, `junit-db-migrations-05.xml`; functions 463/0; web e2e 238/0; mobile 315/315; node:test 46+6+22); Android 16/16, `#44 summary: flows=16 failed=0 phone_input=0 crash_anr=0 relaunch=0 settle_timeout=0`; `mobile-native-unchanged` green. No #76 hit. Diff scope ⊆ Files that change; role rules hold across 157 commits; no test weakened (only contract changes #1–#23).
+
+| AC | Result |
+|---|---|
+| AC-1 staff advance | pass: db 0035 + fn queue-action 33/33 (N pending A21(g)) |
+| AC-2 shake unlock | pass: db 0035, 0033 |
+| AC-3 visit completes | pass: db 0035 + fn queue-action (N pending) |
+| AC-4 compare-and-set | pass: db 0035 + fn queue-action (N pending) |
+| AC-5 races | pass: fn admin-sql-concurrency 210/0 (L=20, forced 5) + queue-action §3; #76 open (platform, 6701539) |
+| AC-6 idempotent | pass: db 0035 + fn queue-action, admin-sql-concurrency (N pending) |
+| AC-7 caller + authZ | pass: fn queue-action + db 0035 (N pending) |
+| AC-8 Done with tea | pass: db 0035 + fn queue-action (N pending) |
+| AC-9 cancel | pass: db 0035 p2 + fn queue-action (N pending) |
+| AC-10 refund | pass: db 0035 p2, 0038 + fn queue-action (N pending) |
+| AC-11 refund refusals | pass: db 0035 p2 + fn admin-sql-concurrency |
+| AC-12 ledger backstop | pass: db 0034, 0017, 0025 |
+| AC-13 state backstop | pass: db 0033 |
+| AC-14 lazy end | pass: db 0036 p1 + fn queue-action, admin-sql-concurrency |
+| AC-15 scheduled end | pass (PR): db 0036 p2, 0031 p2 + fn SKIP LOCKED + sv catalog stub; hosted active check pending A21(g) |
+| AC-16 04 unchanged | pass: db 0023–0029, 0032, migration tests + fn member-checkin 26/26 + Android 16/16 |
+| AC-17 staff reads | pass: db 0038, 0030 |
+| AC-18 member reads | pass: db 0038, 0030, 0029 |
+| AC-19 TV-safe read (incl. A21a) | pass: db 0038 (57)–(60), 0037, 0030; A21a red 48377880835 |
+| AC-19a polling (A part) | pass: unit queue.test.ts + fn queue-visibility 15/15 (A17 run 48326610590 p95 1990 ms ≤ 3000); jx/manual parts B |
+| AC-19b platform settings (A part) | pass: db 0039, 0030, 0037 + fn console-admin 43/43 (N pending); jx B2 |
+| AC-20 isolation + grants | pass: db 0030, 0037, 0008, 0009, 0028, 0020, 0023 |
+| AC-21 audit | pass: db 0035, 0036, 0039 |
+| AC-22 logs | pass: fn queue-action log scan, zz-functions-log 4/4 |
+| AC-23 console token | pass (PR): web e2e console-token, member-detail-debit (N pending) |
+| AC-24 wait metrics | pass: db 0033 |
+| AC-25 performance + reconciliation | pass (PR): sv 6/6 + 22/22, unit self-test, fn queue-visibility; dev `--full` pending A21(g) |
+| AC-26 no regression [A] | pass: all 11 jobs + Android 16/16 (N pending) |
+| UX-AC-19 (A3 part) | pass: unit errorCopy #16 |
+| UX-AC-20 (A2 part) | pass: unit LedgerList null-token |
+| UX-AC-21 console token | pass (PR): web e2e console-token (N pending) |
+| Smoke (owner decision 6) | pass (local): web e2e smoke :111, :134, :160, :183; hosted @smoke at release |
+
+- Nit: ba1f985 prefix `arch/design/test:` (9 Dec spec draft saved after a restart; spec.md + ux-draft.md only).
+- Next: reviewer delta check (A21a/A21b/#23 since e61a248); then PR (A21(e)).
