@@ -413,3 +413,6 @@ $probe$;
   - [Likely] cause = per-row definer calls (probe decides); T10 ≈ 5–20 ms after M4; tuplestore rewind on rescan (constant argument).
   - [Uncertain] JIT share in the 299 ms (probe reports it).
 - Next: owner → probe line + #26/#27 → tester T1a, T1b → builder T2 → verifier T3 → reviewer/PR T4 → owner merge → T5.
+
+#### owner · contract changes #26, #27 · 2026-12-10 11:44 IST
+- Owner approved #26 (0037 private-EXECUTE list + `queue_visit_extras`) and #27 (05_down.test.sh: M4 down/re-up cases, compare at `--version 20261211000001`). With #24/#25 (approved earlier) the T1 test changes are all approved. Probe T0: owner running it on dev now.
