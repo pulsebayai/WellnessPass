@@ -295,8 +295,8 @@ Not changed: app code (`apps/**`), `packages/domain` (`STAFF_QUEUE_COLUMNS`), Ed
 | Check | Where | Result |
 |---|---|---|
 | Probe confirms per-row helper cost | owner, dev SQL editor (§9) | 10 Dec 11:44 IST: C1 0.60 ms/call, C3 0.50 ms/call, JIT off → §10 (proceed, with the array-form filter) |
-| Red T1a (05_down: M4 missing) | CI `db` run id | |
-| Red T1b (exact sets, 0037 part 9, 0038 a/b, 0030 append) | CI `db` run id | |
+| Red T1a (05_down: M4 missing) | CI `db` run id | 48486493754 (job 148946666748, commit 26994f0): `not ok 16 - 05 up applies M1–M4`, FAIL: no supabase/migrations/20261211000001_*.sql |
+| Red T1b (exact sets, 0037 part 9, 0038 a/b, 0030 append) | CI `db` run id | 48487748258 (job 148952756993, commit 0082468): 0009 #35, 0028 #50, 0030 #458–476, 0037 #33 + #68–74, 0038 #61–68; all for 05-M4 missing |
 | Full green on last commit (all jobs) | CI run id | |
 | 02_app_role runs the M4 down + re-up | same run, `junit-db-migrations.xml` | |
 | T10 p95 ≤ 50 ms on dev after deploy | regression.yml dispatch run id, timing line | |
@@ -470,3 +470,32 @@ With the array form, the oracle check on the mock (300 visits over 3 centers, 30
   - [Likely] the semi-join rescan reproduced on the mock happens in dev T10 (same text, same fresh-row estimate); E1 34 ms is warm-up; dev T10 ≈ 8–12 ms after M4 (mock × 2.5–3.5).
   - [Uncertain] the exact dev plan, which no read-only probe can show; the post-merge T10 run decides.
 - Next: tester T1a, T1b (the T1b list includes 0038 (d) and the 0037 `prosrc` check) → builder T2 (§4 text as now) → verifier → reviewer/PR → T5.
+
+#### tester · T1a/T1b · 2026-12-10
+- Read: CLAUDE.md (D-44), architecture.md (Test paths), this file in full (§4, §7 #24–#27, §8 T1a/T1b, §10); `05_down.test.sh`; 0009 l.84–89; 0028 l.165–173; 0037 (parts 1–9); 0038 (parts 1–4); 0030 (parts 1–6); test-utils preludes 03/04/05; ci.yml `db` job step order.
+- Produced (worktree /home/claude/wp-t10, branch fix/05-staff-queue-t10; test paths only):
+  - 26994f0 `test: 05 T10 T1a 05_down covers M4 (#27) (red)`: `supabase/tests/migrations/05_down.test.sh` as §8 T1a. LAST05, 4-version up/down arrays; step 2 applies M1–M3, `fp05m3`, then M4, object check + `queue_visit_extras`, case renamed "05 up applies M1–M4", `fp05`; new cases "M4 changes the catalog", "M4 down restores the M1–M3 catalog exactly", "M4 re-applies over its own down", then repair applied with all four versions (own case "migration repair marks the 05 versions applied"); step 5 adds the case "every 05 object gone: private.queue_visit_extras(boolean) (05-M4)"; step 7 repair reverted for all four, `db reset --version $LAST05` + the existing object/job check with `queue_visit_extras` (the label "final supabase db reset re-applies 05" was kept unchanged) + the existing fp05 comparison, then a plain `db reset` with the new case "final full reset (all migrations)". The existing cases are all kept.
+  - e1b9a8c `test: 05 T10 T1b grants, view shape, equivalence, isolation (#24–#26) (red)`: the array edits #24/#25/#26 (+ `queue_visit_extras`, labels as §7); 0037 **part 10** (plan 67→76), 0038 **part 5** (61)–(80) (plan 60→80), 0030 **part 7** (plan +21). All appended.
+  - 0082468 `test: 05 T10 T1b 0030 part 7 reads expected sets as owner (red)`: fixes my own new cells. In run 48487279715, part 7 called `set05()` after the persona switch, and `pg_temp.iso5_set` is not granted to client roles, so the file aborted with 42501. That was a wrong-reason red and is **not the red of record**. No assertion changed.
+- **Red T1a**: run 48486493754, `db` job 148946666748. pgTAP and the migration tests 02/03/04 are green. Step "Migration test 05 downs": ok 1–15, then `not ok 16 - 05 up applies M1–M4`, `FAIL: no supabase/migrations/20261211000001_*.sql`. The reason is as stated.
+- **Red T1b**: run 48487748258, `db` job 148952756993. The pgTAP step fails and the four migration-test steps are skipped, so 05_down's red is the T1a one. Failing tests, one line each:
+  - 0009 #35, 0028 #50, 0037 #33: private EXECUTE set: have 9 names, want 10 (`queue_visit_extras` missing).
+  - 0037 #68–71: `queue_visit_extras` EXECUTE for authenticated/service_role, none for anon/PUBLIC: `to_regprocedure` is null.
+  - 0037 #72, #73: attributes / body: have NULL. #74: overloads have 0, want 1.
+  - 0038 #61, #62 (a): `extras=false member_name_helper=true refunded_helper=true`. This is the M1 text.
+  - 0038 #63, #64 (b): `extras_scans=0 helpers_in_plan=true`.
+  - 0038 #65, #66 (d): `array_form=false in_select=true`.
+  - 0038 #67, #68 (d): `rows=2 mci_nodes_present=true loops_gt1=2`. This is red on M1 too: the fixture reproduces the per-row `my_center_ids` rescan from §10.
+  - 0030 #458: guard, the function is missing. #459–466 (S/SM/CA/CB): `failed (42883: function private.queue_visit_extras(boolean) does not exist)`. #467–476 (PA/T/SC/dead:S/M): `have: 42883 … does not exist, want 0`.
+  - Green as planned: 0038 #69–80 (oracle + non-vacuity), 0037 #75–76 (security_invoker guards), 0030 #477–478 (anon → 42501; anon has no USAGE on `private` either way). The 0030 file no longer aborts (no "Dubious").
+- Deviations from §8 (none changes an assertion's intent):
+  - The 0037 append is named **part 10**, because part 9 (A13, close_stale_visits) already exists.
+  - 0038 (d) viewdef regex is `= ANY \(+\s*ARRAY\(\s*SELECT private\.my_center_ids\(`, not `= ANY \(ARRAY\(`. `pg_get_viewdef` prints `= ANY ((ARRAY( SELECT …`, with two parentheses (checked on a scratch PG 16 with a generic view, not M4). With the §8 pattern this case could never go green.
+  - 0037 attributes check `proconfig` exactly (`search_path=""`), not with `@>`.
+  - 0038 (c) asserts `mismatch=0` per persona × view, without exact row counts. The non-vacuity is the two CA guards, as §8.
+- Assumptions:
+  - [Certain] Every T1a/T1b red above failed because 05-M4 is missing, not because of a syntax or setup error. The new plpgsql helpers were syntax-checked on a scratch PG 16 (no implementation code written).
+  - [Likely] On M4 the 05_down cases (i)–(iii) and the step 5/7 additions pass. They have never executed: the T1a run stops at case 16. The builder's green run is their first execution.
+  - [Likely] 0038 #67/#68 go green on M4: the architect's mock had no `my_center_ids` node with loops > 1, and the RLS hashed subplans ran with loops = 1.
+- Next: builder T2 (create exactly the two §4 files, byte for byte), then a full green CI run → verifier T3 reads both reds (`gh run view 48486493754 --log-failed`, `gh run view 48487748258 --log-failed`). Run 48487279715 is superseded (my wrong-reason red, fixed in 0082468).
+
