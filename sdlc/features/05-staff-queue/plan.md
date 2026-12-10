@@ -1776,3 +1776,81 @@ Pre-declared at the plan gate (the spec's "Existing code affected" omits these).
 - Assumptions: [Likely] cause as above (not reproducible locally, D-08). [Likely] the "Today"/date alternation is needed: `serviceDayText` compares with the device date and the CI emulator clock is UTC, so from 18:30 UTC the IST service day shows as a date. [Certain] attempt-1 failure was infrastructure (NDK download), before any flow. [Uncertain] the `above: { id: "queue-tab-tea" }` scroll-kept check counts as proof only if Maestro reports off-screen rows with real bounds; it passed with the a4 row scrolled into view.
 - State: B8 not done — 20/21 flows green, 1 flow red for a probable flow-side reason; `maestro-taps.test.sh` green.
 - Next: verifier — classify the red flow in 48549982651 (attempt 2); if flow → owner OK for the one-line change above → tester re-runs; no builder action expected.
+
+#### architect · T7 diagnosis · 2026-12-10
+- Read: CLAUDE.md, architecture.md (Release & regression policy §2(b), D-43, D-45, D-54); plan handoffs to B8; migrations 04 M1/M2, 05 M1–M3 and main's M4 `20261211000001_staff_queue_extras.sql` (`member_check_in`, `day_close_visit`, `close_stale_visits`, `credit_ledger_before_insert`/`_reserved_types`, `visits_check_complete`, `idem_claim`, indexes); `scripts/tests/volume-timing.test.sh` (T7, T8, T10, T11); job logs of the regression (dev) step "(b)" for the 11 runs since 7 Dec (`gh api …/actions/jobs/<id>/logs`); deploy runs 48470862182 and 48513811092. Artifacts are not reachable from this workspace (blob host blocked), so only the logged p95 values are available, not per-call samples.
+- Produced: this entry only (read-only analysis; no SQL, test or app change).
+- **Finding 1 — T7 is not rising; it is intermittent, and it was already failing before 05.** T7 p95 by run (UTC; dev visits at that point):
+
+  | Run | Time | Code on dev | T7 p95 | Visits |
+  |---|---|---|---|---|
+  | 47737679224 | 7 Dec 04:21 | 04 | 22.8 PASS | 16 |
+  | 47894705939 | 7 Dec 19:40 | 04 | 21.7 PASS | 31 |
+  | 47921246002 | 7 Dec 22:12 | 04 | 27.8 PASS | 46 |
+  | 48008188272 | 8 Dec 08:03 | 04 | **234.6 FAIL** | 61 |
+  | 48163558591 | 8 Dec 22:13 | 04 | 19.1 PASS | 77 |
+  | 48239625562 | 9 Dec 06:48 | 04 | 15.9 PASS | 92 |
+  | 48407502371 | 9 Dec 22:13 | 04 | **164.4 FAIL** | 107 |
+  | 48471332193 | 10 Dec 05:23 | 05-A (deploy 04:17) | 14.4 PASS | 153 |
+  | 48514323777 | 10 Dec 10:30 | + M4 (deploy 09:24) | **84.5 FAIL** | 198 |
+  | 48518186712 (nightly schedule) | 10 Dec 11:34 | + M4 | 25.1 PASS | 243 |
+  | 48527137957 | 10 Dec 12:42 | + M4 | **201.8 FAIL** | 288 |
+
+  4 of 11 runs fail. Two of the failures (234.6 ms, 164.4 ms) ran on 04 code only, before 05 was deployed. The run between the two 10 Dec failures passed at 25.1 ms with more visits (243) and more same-day rolled-back rows. The "14 → 84 → 202" series came from three runs picked out of this list; it does not track visits, dead tuples or 05 deploys.
+- **Finding 2 — no part of the check-in path grows with dev data or changed in 05 in a way that costs time.** Every T7 statement is an index probe: idempotency PK; `visits_one_active`; `credit_ledger_membership_time` (SUM over the member's own ≈ 25 rows; members 0002–0031 never change, because T7 rolls back); token `max+1` through `visits_token_per_day`; `credit_ledger_one_debit_per_visit` in `visits_check_complete`. The rolled-back T7/T10/T11 rows are aborted tuples, which are dead at once and killed in the index on first visit: a few hundred per day, µs each. Hypotheses (a)–(f) from the brief:
+  - (a) Lazy close (D-54, 05): it runs only when the member has an active visit from an earlier day. T7 members never commit a visit, and the 04 failures predate the code. Ruled out [Likely; the probe's Q3 makes it Certain].
+  - (b) `wp-close-stale-visits`: it locks memberships of stale visits only (SKIP LOCKED) and never takes the class-4 token lock. Reconciliation-5 was 0 stale in every run. Ruled out.
+  - (c) Token scan and dead rows: the counter-example is 25.1 ms after two same-day T10/T11 rounds. Ruled out.
+  - (d) Ledger SUM: per member and constant for T7. Ruled out.
+  - (e) Statistics or a missing index after M4: M4 only replaces two views and adds a reader. `member_check_in` reads no view. Failures also occur before M4. Ruled out.
+  - (f) Environment noise on free-tier dev: this is the remaining cause; see below.
+- **Cause [Likely]: free-tier dev I/O and CPU noise, which T7 is the only gate exposed to.** T7 is the one DB gate whose timed window holds a cold multi-index write path: about 6 heap inserts plus about 20 index inserts across `credit_ledger` (50k rows, 7 indexes), `audit_events`, `visits`, `orders` and `idempotency_keys`, measured by wall clock (`clock_timestamp`), with no warm-ups. T1–T5 and T10 are read-only EXPLAIN execution times with 3 warm-ups. T11 times only `queue_advance_order` on pages the untimed check-in in the same transaction has just dirtied. So a disk-burst, checkpoint or shared-CPU stall on the nano instance hits T7 and none of the others. The whole psql T7 step lasts only about 15 s, so a stall of a few seconds covers ≥ 2 of the 30 calls and lifts the nearest-rank p95. The exact mechanism (I/O, checkpoint/WAL or CPU steal) is [Uncertain] without per-call samples; the probe below separates them.
+- **05-caused? No [Likely→Certain once the probe's Q3 = 0].** Pre-existing since 04 (8 Dec, 9 Dec). The D-54 lazy close is not on T7's path.
+- **Real-world impact on the 1.5 s `member-checkin` gate: none measured, small at worst.** T8 p95 is 592–943 ms in all 11 runs. A +200 ms DB stall would still be under 1.5 s and far under the 15 s client limit (D-48) and the 60 s check-in metric. Caveat: T8's calls 2–20 return 409 `active_visit_exists` before any write, so T8 times the insert path only once per run (call 1, and only on the first run of a service day). Prod runs on Pro (dedicated compute), so it is less exposed than free-tier dev and staging.
+- **Minimal fix: no SQL change, so no schema or architecture lock is needed.** Options for the owner:
+  - **A (recommended, test path, tester, no lock):** T7 logs min/median/max and the count of calls over 50 ms in its result line, so the next spike can be classified: a stall window shows some calls slow, uniform slowness shows all calls slow. Gate unchanged. Pros: classifies the noise; changes nothing about the gate. Cons: the nightly stays red about 1 run in 3 until a decision.
+  - **B (owner decision on the AC-21 measurement):** add 3 untimed warm-up check-ins (members 0032+, rolled back) before the 30 timed calls, as T1–T5/T10 already do. Pros: removes cold-buffer and first-plan cost. Cons: does not remove a mid-run stall, and it changes what the gate measures.
+  - **C (owner):** gate T7 on the median (≤ 50 ms) and report p95. Pros: robust to stalls. Cons: weakens the AC-21 tail guarantee. Not recommended before the samples from A.
+  - **D:** accept T7 as known dev noise, track it on an issue with the other nightly hosted flakes (#73/#67/#61/#55), and re-check on staging. The roadmap already defers nightly fixes until 05 is feature-complete, and the nightly must be green before the R1 release gate.
+
+  Recommendation: A now, then B or C on the evidence. Any test-path change needs owner OK, since it is a gate in the release policy.
+- **Blocks the 05-B merge (B9)? No [Likely; owner decides].** The merge gate is PR CI on the ephemeral stack. The dev nightly is accepted red until 05 is feature-complete (roadmap, owner 9 Dec), and T7 failed on 04 code before 05 existed. It must be resolved or accepted before the R1 release gate.
+- **Read-only probe for the owner (dev dashboard SQL editor; one read-only transaction; counts and timings only, no names or phones in the output):**
+  ```sql
+  begin read only;
+  -- Q1 table health (dead tuples, last (auto)vacuum/analyze)
+  select relname, n_live_tup, n_dead_tup, last_autovacuum, last_autoanalyze, last_vacuum
+    from pg_stat_user_tables
+   where schemaname = 'public'
+     and relname in ('visits','orders','credit_ledger','audit_events','idempotency_keys','center_memberships')
+   order by relname;
+  -- Q2 idempotency_keys size and the share idem_claim's 1 % purge would scan (no created_at index)
+  select count(*) as idem_total, count(*) filter (where created_at < now() - interval '7 days') as idem_older_7d
+    from public.idempotency_keys;
+  -- Q3 active visits of the T7 members (0002–0031 at vol-a); expected 0, so the D-54 lazy close never runs in T7
+  select count(*) as t7_member_active_visits
+    from public.visits v
+    join public.center_memberships m on m.id = v.membership_id
+    join public.centers c on c.id = m.center_id
+   where c.slug = 'vol-a' and v.status = 'active'
+     and m.phone_e164 between '+919000020001' and '+919000020030';
+  -- Q4 vol-a visits today (committed)
+  select count(*) as vola_visits_today
+    from public.visits v join public.centers c on c.id = v.center_id
+   where c.slug = 'vol-a' and v.service_day = (now() at time zone c.timezone)::date;
+  -- Q5 server-side distribution of every T7 call so far (pg_stat_statements; top-level statement incl. the function)
+  select calls, round(mean_exec_time::numeric, 1) as mean_ms, round(stddev_exec_time::numeric, 1) as sd_ms,
+         round(min_exec_time::numeric, 1) as min_ms, round(max_exec_time::numeric, 1) as max_ms,
+         shared_blks_read, temp_blks_written, wal_fpi
+    from extensions.pg_stat_statements
+   where query like 'select set_config($1, public.member_check_in(%'
+   order by calls desc limit 3;
+  -- Q6 checkpoints (PG 17: pg_stat_checkpointer; on PG 15 replace with: select checkpoints_timed, checkpoints_req, checkpoint_write_time, checkpoint_sync_time from pg_stat_bgwriter;)
+  select num_timed, num_requested, write_time, sync_time, stats_reset from pg_stat_checkpointer;
+  rollback;
+  ```
+  How to read it: Q3 = 0 confirms (a) is ruled out. Q5 with a low mean, a high max and `shared_blks_read` > 0 means I/O stalls (option A/B). A high `wal_fpi` together with Q6 requested checkpoints points at checkpoint/WAL. Q1 with large `n_dead_tup` and no recent autovacuum would reopen (c); not expected.
+- Side finding: deploy **48513811092** (the #83/M4 merge to main) is `failure` at step "Web (Vercel)" (`curl: (22) … 400`, then a JSONDecodeError). "Database migrations + Edge Functions" and "Seed fixtures" succeeded, so M4 is on dev but the web was not redeployed by that run. Planner/owner: check whether the dev web is on the expected commit.
+- State: T7 classified as pre-existing intermittent dev noise [Likely], not 05-caused. No code, test or architecture change made. 05 holds no lock, and none is needed for the recommended option.
+- Assumptions: [Certain] the four failures and seven passes listed above (job logs). [Certain] 05-A reached dev at 04:17 UTC on 10 Dec (deploy 48470862182), so the 8 Dec and 9 Dec failures ran 04 code. [Likely] the mechanism is a free-tier I/O, checkpoint or CPU stall; per-call samples (option A) or Q5 will tell. [Uncertain] whether the hosted `pg_stat_statements` normalises the T7 statement text exactly as the Q5 pattern; if Q5 returns 0 rows, use `query ilike '%member_check_in(%'`.
+- Next: owner — choose A/B/C/D for T7 (test-path change → tester, with owner OK), and optionally run the probe. Planner — record the decision and track it against the R1 release gate (nightly green). No B9 dependency.
