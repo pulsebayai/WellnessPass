@@ -93,20 +93,34 @@ export function HomeScreen({
       />
     );
   }
+  if (staff) {
+    // 05 B5 (ruling F2 (a)): the chooser or the Queue, in place; the 02 staff home (header, greeting, center cards,
+    // "Queues arrive soon") is gone. Member view stays the in-memory `memberView` above.
+    return (
+      <StaffHome
+        userId={userId ?? ''}
+        displayName={displayName}
+        centers={centers}
+        online={online}
+        onSignOut={onSignOut}
+        onMemberView={cardAvailable ? () => setMemberView(true) : undefined}
+        onRefresh={onRefresh}
+        onTestError={onTestError}
+      />
+    );
+  }
   return (
     <ScrollView
       style={s.screen}
       contentContainerStyle={s.content}
       refreshControl={
-        staff ? undefined : (
-          <RefreshControl
-            refreshing={refreshing}
-            onRefresh={pullToRefresh}
-            accessibilityLabel="Refresh credits"
-            colors={[colors.green]}
-            tintColor={colors.green}
-          />
-        )
+        <RefreshControl
+          refreshing={refreshing}
+          onRefresh={pullToRefresh}
+          accessibilityLabel="Refresh credits"
+          colors={[colors.green]}
+          tintColor={colors.green}
+        />
       }
     >
       {!online && <OfflineBanner />}
@@ -116,29 +130,22 @@ export function HomeScreen({
           <Text style={s.signOutText}>Sign out</Text>
         </Pressable>
       </View>
-      {staff && <Text style={s.eyebrow}>Staff</Text>}
       <Text style={s.greeting} accessibilityRole="header">Hello, {displayName}</Text>
-      {staff ? (
-        <StaffHome centers={centers} offline={!online} onMemberView={cardAvailable ? () => setMemberView(true) : undefined} />
-      ) : (
-        <>
-          {notice ? (
-            <View style={s.notice} accessibilityLiveRegion="polite">
-              <View style={s.noticeRow}>
-                <Text style={s.noticeIcon} importantForAccessibility="no" accessibilityElementsHidden>i</Text>
-                <Text style={s.noticeText}>{notice}</Text>
-              </View>
-              <Pressable accessibilityRole="button" accessibilityLabel="Dismiss" onPress={onDismissNotice} style={s.dismiss}>
-                <Text style={s.dismissText}>Dismiss</Text>
-              </Pressable>
-            </View>
-          ) : null}
-          <View style={s.empty}>
-            <Text style={s.emptyTitle}>No center yet</Text>
-            <Text style={s.emptyBody}>Your center admin will add you to a center.</Text>
+      {notice ? (
+        <View style={s.notice} accessibilityLiveRegion="polite">
+          <View style={s.noticeRow}>
+            <Text style={s.noticeIcon} importantForAccessibility="no" accessibilityElementsHidden>i</Text>
+            <Text style={s.noticeText}>{notice}</Text>
           </View>
-        </>
-      )}
+          <Pressable accessibilityRole="button" accessibilityLabel="Dismiss" onPress={onDismissNotice} style={s.dismiss}>
+            <Text style={s.dismissText}>Dismiss</Text>
+          </Pressable>
+        </View>
+      ) : null}
+      <View style={s.empty}>
+        <Text style={s.emptyTitle}>No center yet</Text>
+        <Text style={s.emptyBody}>Your center admin will add you to a center.</Text>
+      </View>
       {onTestError && (
         <Pressable accessibilityRole="button" accessibilityLabel="Send test error to Sentry" onPress={onTestError} style={s.debug}>
           <Text style={s.debugText}>Send test error to Sentry (dev only)</Text>
@@ -155,7 +162,6 @@ const s = StyleSheet.create({
   brand: { color: colors.green, fontWeight: '700', letterSpacing: 2, fontSize: 12 },
   signOut: { minHeight: 48, minWidth: 48, justifyContent: 'center', paddingHorizontal: 12 },
   signOutText: { color: colors.green, fontWeight: '600' },
-  eyebrow: { color: colors.muted, fontSize: 12, fontWeight: '700', letterSpacing: 1, textTransform: 'uppercase', marginBottom: 4 },
   greeting: { color: colors.ink, fontSize: 28, fontWeight: '600', marginBottom: 16 },
   notice: { backgroundColor: colors.mint, borderRadius: radius.input, padding: 16, marginBottom: 16 },
   noticeRow: { flexDirection: 'row', gap: 8 },

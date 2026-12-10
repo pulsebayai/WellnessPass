@@ -1,5 +1,5 @@
 import { errorCopy, formatToken, type ErrorCode } from '@wp/domain';
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef, type RefObject } from 'react';
 import { AccessibilityInfo, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { StaffQueueRow } from '../../lib/supabase';
 import { colors, radius } from '../../lib/theme';
@@ -36,6 +36,10 @@ type Props = {
   onMore(): void;
   online: boolean;
   onAccessChanged(code: AccessCode): void;
+  /** B5 (P-18, optional): the header center name, so the caller can move focus to it after "Change". */
+  centerNameRef?: RefObject<ComponentRef<typeof Text> | null>;
+  /** B5 (P-18, optional): the header "More" button, so focus can return to it when the More sheet closes. */
+  moreButtonRef?: RefObject<ComponentRef<typeof View> | null>;
 };
 
 const BEAT_MS = 800;
@@ -151,6 +155,8 @@ function QueueWorkspace({
   onMore,
   online,
   onAccess,
+  centerNameRef,
+  moreButtonRef,
 }: Props & { onAccess(code: AccessCode): void }) {
   const interval = usePollSettings();
   const queue = useStaffQueue(centerId, interval);
@@ -498,7 +504,7 @@ function QueueWorkspace({
       <View style={s.header}>
         <View style={s.headerText}>
           <Text style={s.eyebrow}>COUNTER</Text>
-          <Text accessibilityRole="header" style={s.centerName}>
+          <Text ref={centerNameRef} accessibilityRole="header" style={s.centerName}>
             {centerName}
           </Text>
         </View>
@@ -515,6 +521,7 @@ function QueueWorkspace({
         <HeaderButton
           text="More"
           label="More options"
+          buttonRef={moreButtonRef}
           onPress={() => {
             clearNotice();
             onMore();
@@ -566,9 +573,19 @@ function QueueWorkspace({
   );
 }
 
-function HeaderButton({ text, label, onPress }: { text: string; label: string; onPress(): void }) {
+function HeaderButton({
+  text,
+  label,
+  onPress,
+  buttonRef,
+}: {
+  text: string;
+  label: string;
+  onPress(): void;
+  buttonRef?: RefObject<ComponentRef<typeof View> | null>;
+}) {
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress} style={s.headerButton}>
+    <Pressable ref={buttonRef} accessibilityRole="button" accessibilityLabel={label} onPress={onPress} style={s.headerButton}>
       <Text style={s.headerButtonText}>{text}</Text>
     </Pressable>
   );

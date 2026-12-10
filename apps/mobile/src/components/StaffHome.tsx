@@ -1,71 +1,131 @@
-import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { colors, radius } from '../lib/theme';
-import { StatusBadge } from './StatusBadge';
+import { useCallback, useEffect, useRef, useState, type ComponentRef } from 'react';
+import { AccessibilityInfo, StyleSheet, Text, View } from 'react-native';
+import { colors } from '../lib/theme';
+import { useStaffCenter } from '../lib/useStaffCenter';
+import { QueueMoreSheet } from './queue/QueueMoreSheet';
+import { QueueScreen } from './queue/QueueScreen';
+import { StaffCenterChooser } from './StaffCenterChooser';
 
 export type HomeCenter = { id: string; name: string; location: string | null; role: 'staff' | 'center_admin' };
 
-const ROLE_LABEL: Record<HomeCenter['role'], string> = { staff: 'Staff', center_admin: 'Center admin' };
-
 type Props = {
+  /** Signed-in user (key of the stored center choice). */
+  userId: string;
+  displayName: string;
   centers: readonly HomeCenter[];
-  offline?: boolean;
-  /** Set only when the person has ≥ 1 readable membership (03 UX §9c): shows the "Member view" card. */
+  online: boolean;
+  onSignOut: () => void;
+  /** Set only when the person has ≥ 1 readable membership (03 UX §9c): Member view in the chooser and in More. */
   onMemberView?: () => void;
+  /** Re-read profile, roles and memberships (Index `load`): the Queue's access-changed path ends here. */
+  onRefresh: () => void | Promise<void>;
+  onTestError?: () => void;
 };
 
-// Staff home body (spec UX §6, owner R3): lists every active assignment's center, sorted by name.
-// Cards are not tappable; the center chooser arrives with 04/05.
-export function StaffHome({ centers, offline, onMemberView }: Props) {
-  const sorted = [...centers].sort((a, b) => a.name.localeCompare(b.name));
-  const isCenterAdmin = centers.some((c) => c.role === 'center_admin');
+const FOCUS_DELAY_MS = 150;
+
+// Staff branch of the home route (05 B5; spec UX §1, §2h; D-29; architect ruling F2 (a), plan D-8): the chooser or the
+// Queue for the active center, rendered IN PLACE (no navigation), so Index keeps every 02/03/04 duty (role re-read,
+// ENDED notice, unsolicited sign-out, user change). "Change" opens the chooser as a full-screen modal; "More" opens the
+// More sheet. The active center is a device UI preference only (`useStaffCenter`), never authZ.
+export function StaffHome({ userId, displayName, centers, online, onSignOut, onMemberView, onRefresh, onTestError }: Props) {
+  const { centerId, needsChoice, lostCenterName, choose } = useStaffCenter(userId, centers);
+  const [changing, setChanging] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  // After a choice in the Change modal: announce "Showing … queue." and focus the Queue header center name, once.
+  const [pendingFocus, setPendingFocus] = useState<{ id: string } | null>(null);
+  const centerNameRef = useRef<ComponentRef<typeof Text> | null>(null);
+  const moreButtonRef = useRef<ComponentRef<typeof View> | null>(null);
+
+  const current = centerId ? centers.find((c) => c.id === centerId) : undefined;
+
+  useEffect(() => {
+    if (!pendingFocus || !current || current.id !== pendingFocus.id) return;
+    const name = current.name;
+    const t = setTimeout(() => {
+      setPendingFocus(null);
+      AccessibilityInfo.announceForAccessibility(`Showing ${name} queue.`);
+      if (centerNameRef.current) AccessibilityInfo.sendAccessibilityEvent(centerNameRef.current, 'focus');
+    }, FOCUS_DELAY_MS);
+    return () => clearTimeout(t);
+  }, [pendingFocus, current]);
+
+  const onAccessChanged = useCallback(() => {
+    void onRefresh();
+  }, [onRefresh]);
+
+  const chooseInModal = useCallback(
+    (id: string) => {
+      setChanging(false);
+      setPendingFocus({ id });
+      void choose(id);
+    },
+    [choose],
+  );
+
+  const openMemberView = useCallback(() => {
+    setMoreOpen(false);
+    onMemberView?.();
+  }, [onMemberView]);
+
+  if (needsChoice || (centers.length === 0)) {
+    return (
+      <StaffCenterChooser
+        centers={centers}
+        displayName={displayName}
+        selectedId={null}
+        lostCenterName={lostCenterName}
+        offline={!online}
+        onChoose={(id) => void choose(id)}
+        onSignOut={onSignOut}
+        onMemberView={onMemberView}
+        onTestError={onTestError}
+      />
+    );
+  }
+  if (!current) {
+    // The stored choice is still being read (two or more centers): a blank screen for that moment.
+    return <View style={s.screen} />;
+  }
   return (
-    <View>
-      <Text style={s.section} accessibilityRole="header">Your centers</Text>
-      {offline && <Text style={s.offline}>Offline: showing last known centers</Text>}
-      {sorted.map((c) => {
-        const role = ROLE_LABEL[c.role];
-        return (
-          <View key={c.id} style={s.card} accessible accessibilityLabel={`${c.name}, ${role}, Active`}>
-            <Text style={s.name}>{c.name}</Text>
-            {c.location ? <Text style={s.location}>{c.location}</Text> : null}
-            <View style={s.row}>
-              <Text style={s.role}>{role}</Text>
-              <StatusBadge status="active" />
-            </View>
-          </View>
-        );
-      })}
-      {onMemberView ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Member view, see your credits as a member"
-          onPress={onMemberView}
-          style={s.memberView}
-        >
-          <Text style={s.memberViewTitle}>Member view</Text>
-          <Text style={s.memberViewBody}>See your credits as a member.</Text>
-        </Pressable>
+    <View style={s.screen}>
+      <QueueScreen
+        centerId={current.id}
+        centerName={current.name}
+        canChange={centers.length >= 2}
+        onChange={() => setChanging(true)}
+        onMore={() => setMoreOpen(true)}
+        online={online}
+        onAccessChanged={onAccessChanged}
+        centerNameRef={centerNameRef}
+        moreButtonRef={moreButtonRef}
+      />
+      <QueueMoreSheet
+        visible={moreOpen}
+        onClose={() => setMoreOpen(false)}
+        onSignOut={() => {
+          setMoreOpen(false);
+          onSignOut();
+        }}
+        onMemberView={onMemberView ? openMemberView : undefined}
+        isCenterAdmin={current.role === 'center_admin'}
+        returnFocusTo={moreButtonRef}
+      />
+      {changing ? (
+        <StaffCenterChooser
+          centers={centers}
+          displayName={displayName}
+          selectedId={current.id}
+          offline={!online}
+          onChoose={chooseInModal}
+          onSignOut={onSignOut}
+          onClose={() => setChanging(false)}
+        />
       ) : null}
-      <View style={s.soon}>
-        <Text style={s.soonText}>Queues arrive soon. You'll manage tea and shake orders here.</Text>
-      </View>
-      {isCenterAdmin && <Text style={s.hint}>Manage staff on the web console.</Text>}
     </View>
   );
 }
 
 const s = StyleSheet.create({
-  section: { color: colors.ink, fontSize: 18, fontWeight: '600', marginBottom: 12 },
-  offline: { color: colors.muted, fontSize: 14, marginBottom: 12 },
-  card: { backgroundColor: colors.paper, borderColor: colors.line, borderWidth: 1, borderRadius: radius.card, padding: 20, marginBottom: 12 },
-  name: { color: colors.ink, fontSize: 20, fontWeight: '600' },
-  location: { color: colors.muted, fontSize: 14, marginTop: 2 },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 10 },
-  role: { color: colors.ink, fontSize: 14, fontWeight: '600' },
-  memberView: { minHeight: 48, backgroundColor: colors.paper, borderColor: colors.green, borderWidth: 1, borderRadius: radius.card, padding: 20, marginBottom: 12 },
-  memberViewTitle: { color: colors.green, fontSize: 18, fontWeight: '600' },
-  memberViewBody: { color: colors.ink, fontSize: 14, marginTop: 2 },
-  soon: { borderWidth: 1, borderStyle: 'dashed', borderColor: colors.line, borderRadius: radius.card, backgroundColor: colors.paper, padding: 20, marginTop: 4 },
-  soonText: { color: colors.muted, fontSize: 16 },
-  hint: { color: colors.ink, fontSize: 14, marginTop: 16 },
+  screen: { flex: 1, backgroundColor: colors.cream },
 });
