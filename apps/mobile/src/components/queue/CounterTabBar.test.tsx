@@ -95,3 +95,43 @@ describe('CounterTabBar (UX §2a 7, §2b)', () => {
     }
   });
 });
+
+// 05 B4b — designer ruling B4b (spec §2f, UX-AC-18): optional `countsKnown?: boolean` (default true). `false` →
+// visible text "Tea" / "Shake", labels "Tea counter" / "Shake counter"; teaCount/shakeCount/waitingCount ignored.
+describe('CounterTabBar — countsKnown={false} (designer ruling B4b, UX-AC-18)', () => {
+  it('count-less text and labels, no "·"; counts and waitingCount ignored', async () => {
+    await render(<CounterTabBar selected="tea" teaCount={0} shakeCount={4} waitingCount={2} countsKnown={false} onSelect={jest.fn()} />);
+    expect(screen.getByText('Tea')).toBeOnTheScreen();
+    expect(screen.getByText('Shake')).toBeOnTheScreen();
+    expect(tab('tea').props.accessibilityLabel).toBe('Tea counter');
+    expect(tab('shake').props.accessibilityLabel).toBe('Shake counter');
+    expect(screen.queryAllByText(/·/)).toHaveLength(0);
+    expect(screen.queryByText(/\d/)).toBeNull();
+  });
+
+  it('selected state and onSelect still work; ≥ 64 dp; default (prop omitted) keeps the counts', async () => {
+    const onSelect = jest.fn();
+    const view = await render(<CounterTabBar selected="tea" teaCount={3} shakeCount={2} countsKnown={false} onSelect={onSelect} />);
+    expect(tab('tea').props.accessibilityState?.selected).toBe(true);
+    expect(tab('shake').props.accessibilityState?.selected ?? false).toBe(false);
+    expect(isBold(flat(screen.getByText('Tea')).fontWeight)).toBe(true);
+    expect(hasUnderline(tab('tea'))).toBe(true);
+    expect(hasUnderline(tab('shake'))).toBe(false);
+    for (const kind of ['tea', 'shake'] as const) {
+      expect(Number(flat(tab(kind)).minHeight ?? 0)).toBeGreaterThanOrEqual(64);
+    }
+    await fireEvent.press(tab('shake'));
+    expect(onSelect).toHaveBeenLastCalledWith('shake');
+    await fireEvent.press(tab('tea'));
+    expect(onSelect).toHaveBeenLastCalledWith('tea');
+    expect(onSelect).toHaveBeenCalledTimes(2);
+
+    await view.rerender(<CounterTabBar selected="shake" teaCount={3} shakeCount={2} countsKnown={false} onSelect={onSelect} />);
+    expect(tab('shake').props.accessibilityState?.selected).toBe(true);
+    expect(isBold(flat(screen.getByText('Shake')).fontWeight)).toBe(true);
+
+    await view.rerender(<CounterTabBar selected="tea" teaCount={3} shakeCount={2} countsKnown onSelect={onSelect} />);
+    expect(screen.getByText('Tea · 3')).toBeOnTheScreen();
+    expect(tab('tea').props.accessibilityLabel).toBe('Tea counter, 3 orders');
+  });
+});

@@ -1319,3 +1319,73 @@ describe('QueueScreen — TalkBack element order (UX-AC-22)', () => {
     expect([...shakeSeq].sort((a, b) => a - b)).toEqual(shakeSeq);
   });
 });
+
+// 05 B4b — designer ruling B4b (spec §2f, UX-AC-18): no counts before the first good read; no focus move on mount.
+describe('QueueScreen — count-less until the first good read (designer ruling B4b, UX-AC-18)', () => {
+  const expectCountLess = (kind: 'tea' | 'shake') => {
+    expect(textOf(tab('tea'))).toBe('Tea');
+    expect(textOf(tab('shake'))).toBe('Shake');
+    expect(tab('tea').props.accessibilityLabel).toBe('Tea counter');
+    expect(tab('shake').props.accessibilityLabel).toBe('Shake counter');
+    expect(screen.queryByText('Tea · 0')).toBeNull();
+    expect(screen.queryByText('Shake · 0')).toBeNull();
+    expect(screen.queryAllByText(/·/)).toHaveLength(0);
+    expect(screen.queryAllByLabelText(/orders/)).toHaveLength(0);
+    const heading = screen.getByRole('header', { name: kind === 'tea' ? 'Tea queue' : 'Shake queue' });
+    expect(textOf(heading)).toBe(kind === 'tea' ? 'Tea queue' : 'Shake queue');
+  };
+
+  it('first read held → count-less tabs and heading, tabs switch, no focus move; good read → counts, still no focus move', async () => {
+    const first = holdNextRead();
+    await render(element());
+    await flush();
+    expect(screen.getByText('Loading the queue…')).toBeOnTheScreen();
+    expectCountLess('tea');
+    expect(setFocus).not.toHaveBeenCalled();
+    expect(focusNodes()).toEqual([]);
+
+    await press(tab('shake'));
+    expect(tab('shake').props.accessibilityState).toEqual(expect.objectContaining({ selected: true }));
+    expectCountLess('shake');
+    await press(tab('tea'));
+    expect(tab('tea').props.accessibilityState).toEqual(expect.objectContaining({ selected: true }));
+    expectCountLess('tea');
+
+    await act(async () => {
+      first.resolve({ data: FULL.map((r) => ({ ...r })), error: null });
+    });
+    await flush();
+    expect(screen.queryByText('Loading the queue…')).toBeNull();
+    expect(textOf(tab('tea'))).toBe('Tea · 3');
+    expect(tab('tea').props.accessibilityLabel).toBe('Tea counter, 3 orders');
+    expect(textOf(tab('shake'))).toBe('Shake · 2');
+    expect(tab('shake').props.accessibilityLabel).toBe('Shake counter, 2 orders, 3 waiting for tea');
+    expect(screen.getByLabelText('Tea queue, 3 orders')).toBeOnTheScreen();
+    expect(setFocus).not.toHaveBeenCalled();
+    expect(focusNodes()).toEqual([]);
+  });
+
+  it('failed first read → still count-less (tabs switch); the next good read brings the counts', async () => {
+    mockDb.rows = FULL;
+    const first = holdNextRead();
+    await render(element());
+    await flush();
+    await act(async () => {
+      first.resolve({ data: null, error: { message: 'read failed' } });
+    });
+    await flush();
+    expect(screen.getByText("We couldn't load the queue.")).toBeOnTheScreen();
+    expectCountLess('tea');
+    await press(tab('shake'));
+    expect(tab('shake').props.accessibilityState).toEqual(expect.objectContaining({ selected: true }));
+    expectCountLess('shake');
+    await press(tab('tea'));
+
+    await press(screen.getByRole('button', { name: 'Try again' }));
+    expect(screen.queryByText("We couldn't load the queue.")).toBeNull();
+    expect(textOf(tab('tea'))).toBe('Tea · 3');
+    expect(tab('tea').props.accessibilityLabel).toBe('Tea counter, 3 orders');
+    expect(textOf(tab('shake'))).toBe('Shake · 2');
+    expect(screen.getByLabelText('Tea queue, 3 orders')).toBeOnTheScreen();
+  });
+});
