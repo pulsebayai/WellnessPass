@@ -117,6 +117,9 @@ jest.mock('@react-native-community/netinfo', () => {
   return { __esModule: true, default: api, ...api };
 });
 
+// B8 (Back clear of the status bar): the library's jest mock, so a SafeAreaProvider in the new cases supplies insets.
+jest.mock('react-native-safe-area-context', () => jest.requireActual('react-native-safe-area-context/jest/mock').default);
+
 let mockUuidN = 0;
 jest.mock('expo', () => ({
   ...jest.requireActual('expo'),
@@ -682,5 +685,76 @@ describe('NotServedScreen — per-visit "Refunded" id for Maestro (B8; owner dec
     await advance(200);
     expectRefundedMarker(A);
     expect(screen.queryByTestId(`not-served-refunded-${String(B.visit_id)}`)).toBeNull();
+  });
+});
+
+describe('NotServedScreen — Back in a fixed header clear of the status bar (B8 app fault; android-e2e 48588658547 step 065)', () => {
+  // B8 (verifier, Maestro at 320 dp): "Back" sat inside the list ScrollView with only the content padding (16) above it.
+  // The app is edge-to-edge (status bar 0–24 dp), so after the flow's scroll Back was at [16,0][64,36] with its centre
+  // under the status bar and `tapOn: "Back"` never reached it. Contract: Back lives in a fixed header OUTSIDE the
+  // scrolling list (the host carrying `refreshControl`), and the space above it in that fixed part clears the status
+  // bar: the sum of paddingTop/marginTop of Back's ancestors (plus Back's own marginTop) ≥ max(24, insets.top), with
+  // insets from react-native-safe-area-context (provided here as top = 24, the emulator's status bar). A
+  // `SafeAreaView` ancestor whose edges include "top" counts as insets.top. Touch target ≥ 48 dp, label "Back",
+  // pressing calls onBack once. (Implementation-tolerant: fixed padding or safe-area insets both pass.)
+  const STATUS_BAR_DP = 24;
+  const INSETS = { top: STATUS_BAR_DP, bottom: 0, left: 0, right: 0 };
+  const num = (v: unknown) => (typeof v === 'number' ? v : 0);
+  const topClearance = (back: HostNode): number => {
+    let sum = num(flat(back).marginTop ?? flat(back).marginVertical ?? flat(back).margin);
+    for (const n of ancestors(back)) {
+      const st = flat(n);
+      sum += num(st.paddingTop ?? st.paddingVertical ?? st.padding);
+      sum += num(st.marginTop ?? st.marginVertical ?? st.margin);
+      if (/SafeAreaView/.test(String(n.type))) {
+        const edges = n.props.edges as unknown;
+        const hasTop = edges == null || (Array.isArray(edges) ? edges.includes('top') : typeof edges === 'object' && (edges as { top?: unknown }).top !== 'off' && (edges as { top?: unknown }).top != null);
+        if (hasTop) sum += INSETS.top;
+      }
+    }
+    return sum;
+  };
+  const mountWithInsets = async () => {
+    const { SafeAreaProvider } = jest.requireMock('react-native-safe-area-context') as {
+      SafeAreaProvider: (p: { initialMetrics?: unknown; children?: unknown }) => ReactElement;
+    };
+    await render(
+      <SafeAreaProvider initialMetrics={{ frame: { x: 0, y: 0, width: 320, height: 640 }, insets: INSETS }}>
+        {element(true)}
+      </SafeAreaProvider>,
+    );
+    await flush();
+  };
+
+  it('"Back" is not inside the list ScrollView (the refreshControl host); the list still has its refreshControl', async () => {
+    mockDb.rows = [ended(12), ended(11)];
+    await mountWithInsets();
+    const back = screen.getByRole('button', { name: 'Back' }) as unknown as HostNode;
+    const host = refreshHost();
+    expect(host).not.toBeNull();
+    expect((host!.props.refreshControl as ReactElement<{ accessibilityLabel?: string }>).props.accessibilityLabel).toBe('Refresh list');
+    // Boolean form keeps the failure message short (no tree dump).
+    expect({ backInsideList: ancestors(back).includes(host!) }).toEqual({ backInsideList: false });
+    // The rows still scroll (they are inside the list).
+    expect({ rowInsideList: ancestors(rowEl(mockDb.rows[0]!) as unknown as HostNode).includes(host!) }).toEqual({ rowInsideList: true });
+  });
+
+  it('the fixed space above "Back" clears the status bar: ≥ max(24, insets.top)', async () => {
+    mockDb.rows = [ended(12)];
+    await mountWithInsets();
+    const back = screen.getByRole('button', { name: 'Back' }) as unknown as HostNode;
+    expect(topClearance(back)).toBeGreaterThanOrEqual(Math.max(STATUS_BAR_DP, INSETS.top));
+  });
+
+  it('"Back" keeps a ≥ 48 dp target, its label and text, and pressing it calls onBack once', async () => {
+    mockDb.rows = [ended(12)];
+    await mountWithInsets();
+    const backs = screen.getAllByRole('button', { name: 'Back' });
+    expect(backs).toHaveLength(1);
+    const back = backs[0]!;
+    expect(minH(back)).toBeGreaterThanOrEqual(48);
+    expect(textOf(back)).toBe('Back');
+    await press(back);
+    expect(onBack).toHaveBeenCalledTimes(1);
   });
 });
