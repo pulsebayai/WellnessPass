@@ -104,7 +104,7 @@ onFlowComplete:
 - scrollUntilVisible: { element: { id: "not-served-row-${output.v2VisitId}" }, direction: DOWN, centerElement: true, timeout: 20000 }
 # "Today" against the DEVICE date (serviceDayText); the CI emulator clock may be UTC, so from 18:30 UTC the IST
 # service day is shown as its date ("Thu 10 Dec") instead. Either is the same row of today's service day.
-- assertVisible: "Token ${output.v2TokenSpoken}, (Today|[A-Z][a-z]{2} \\d{1,2} [A-Z][a-z]{2}), .+, Cancelled\\."
+- assertVisible: "Token ${output.v2TokenSpoken}, (Today|[A-Z][a-z][a-z] [0-9][0-9]? [A-Z][a-z][a-z]), .+, Cancelled\\."
 - assertVisible: "Refund 1 credit, token ${output.v2TokenSpoken}"
 - tapOn: "Refund 1 credit, token ${output.v2TokenSpoken}"
 - extendedWaitUntil:

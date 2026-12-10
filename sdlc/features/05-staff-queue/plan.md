@@ -1854,3 +1854,7 @@ Pre-declared at the plan gate (the spec's "Existing code affected" omits these).
 - State: T7 classified as pre-existing intermittent dev noise [Likely], not 05-caused. No code, test or architecture change made. 05 holds no lock, and none is needed for the recommended option.
 - Assumptions: [Certain] the four failures and seven passes listed above (job logs). [Certain] 05-A reached dev at 04:17 UTC on 10 Dec (deploy 48470862182), so the 8 Dec and 9 Dec failures ran 04 code. [Likely] the mechanism is a free-tier I/O, checkpoint or CPU stall; per-call samples (option A) or Q5 will tell. [Uncertain] whether the hosted `pg_stat_statements` normalises the T7 statement text exactly as the Q5 pattern; if Q5 returns 0 rows, use `query ilike '%member_check_in(%'`.
 - Next: owner — choose A/B/C/D for T7 (test-path change → tester, with owner OK), and optionally run the probe. Planner — record the decision and track it against the R1 release gate (nightly green). No B9 dependency.
+
+#### owner · B8 flow fix l.107 · 2026-12-10
+- Verifier classified the red B8 flow (android-e2e 48549982651 attempt 2, `staff-cancel-refund.yaml` step 051) as a FLOW fault: l.107 mixed `${output…}` with regex `{n}` quantifiers; the app rendered "Token 0 0 7, Today, E2E Tmp Maestro Member 7967, Cancelled.".
+- Owner approved (10 Dec, Owner decision 4): change ONLY l.107's day pattern to the exactly-equivalent `(Today|[A-Z][a-z][a-z] [0-9][0-9]? [A-Z][a-z][a-z])`; the rest of the line unchanged. Applied by the tester in a `test:` commit.
