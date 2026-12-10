@@ -16,17 +16,22 @@ describe('HomeScreen', () => {
     expect(screen.getByText('No center yet')).toBeOnTheScreen();
   });
 
+  // 05 B5, owner-approved #9 (l.19–30): one center → the Queue for E2E Center in place (header center name, counter
+  // tabs), no chooser and no "Queues arrive soon" card; the console hint lives in More and is for center admins only.
   it('staff sees E2E Center', async () => {
     await render(<HomeScreen displayName="E2E Staff" mode="staff" centers={[CENTER]} onSignOut={jest.fn()} />);
-    expect(screen.getByText('Hello, E2E Staff')).toBeOnTheScreen();
-    expect(screen.getByText('Your centers')).toBeOnTheScreen();
-    const card = screen.getByLabelText('E2E Center, Staff, Active');
-    expect(within(card).getByText('E2E Center')).toBeOnTheScreen();
-    expect(within(card).getByText(/Staff/)).toBeOnTheScreen();
-    expect(within(card).getByText(/Active/)).toBeOnTheScreen();
-    expect(screen.getByText(/Queues arrive soon/)).toBeOnTheScreen();
+    expect(await screen.findByTestId('queue-tab-tea')).toBeOnTheScreen();
+    expect(screen.getByRole('header', { name: 'E2E Center' })).toBeOnTheScreen();
+    expect(screen.getByText('COUNTER')).toBeOnTheScreen();
+    expect(screen.queryByText('Choose your center')).toBeNull();
+    expect(screen.queryByText('Your centers')).toBeNull();
+    expect(screen.queryByText(/Queues arrive soon/)).toBeNull();
     expect(screen.queryByText('No center assigned')).toBeNull();
     expect(screen.queryByText('No center yet')).toBeNull();
+    expect(screen.queryByText('Manage staff on the web console.')).toBeNull();
+    await fireEvent.press(screen.getByRole('button', { name: 'More options' }));
+    expect(await screen.findByRole('button', { name: 'Sign out' })).toBeOnTheScreen();
+    expect(screen.queryByText('Manage staff and members on the web console.')).toBeNull();
     expect(screen.queryByText('Manage staff on the web console.')).toBeNull();
   });
 
@@ -68,12 +73,17 @@ describe('HomeScreen', () => {
     expect(screen.getAllByRole('button').map((b) => b.props.accessibilityLabel as string)).toEqual(['Sign out']);
   });
 
-  it('center admin sees "Manage staff on the web console."', async () => {
+  // 05 B5, owner-approved #9 (hint copy → "Manage staff and members on the web console.", in More): the center admin's
+  // one center opens the Queue in place; the hint shows in More.
+  it('center admin sees "Manage staff and members on the web console." (in More)', async () => {
     await render(
       <HomeScreen displayName="E2E Admin" mode="staff" centers={[{ ...CENTER, role: 'center_admin' as const }]} onSignOut={jest.fn()} />,
     );
-    expect(screen.getByLabelText('E2E Center, Center admin, Active')).toBeOnTheScreen();
-    expect(screen.getByText('Manage staff on the web console.')).toBeOnTheScreen();
+    expect(await screen.findByTestId('queue-tab-tea')).toBeOnTheScreen();
+    expect(screen.getByRole('header', { name: 'E2E Center' })).toBeOnTheScreen();
+    await fireEvent.press(screen.getByRole('button', { name: 'More options' }));
+    expect(await screen.findByText('Manage staff and members on the web console.')).toBeOnTheScreen();
+    expect(screen.queryByText('Manage staff on the web console.')).toBeNull();
   });
 
   it('Sign out ≥ 48 dp', async () => {
@@ -100,11 +110,38 @@ import type { MyMembership } from '../lib/supabase';
 import { loadHistory } from '../lib/wallet';
 
 jest.mock('../lib/wallet', () => ({ loadHistory: jest.fn(async () => []), loadMemberships: jest.fn(async () => []) }));
-jest.mock('../lib/supabase', () => ({
-  supabase: { from: jest.fn(() => { throw new Error('HomeScreen reads nothing itself'); }) },
-  SUPABASE_URL: 'http://fake.test',
-  SUPABASE_ANON_KEY: 'anon',
-}));
+// 05 B5 (#9 harness only): the staff branch now renders the Queue in place, which reads `staff_queue` and
+// `platform_settings`; those two answer (no rows / the default interval), every other table still throws.
+jest.mock('../lib/supabase', () => {
+  const builder = (table: string) => {
+    if (table !== 'staff_queue' && table !== 'platform_settings') throw new Error('HomeScreen reads nothing itself');
+    const run = () =>
+      Promise.resolve(table === 'staff_queue' ? { data: [], error: null } : { data: { staff_poll_interval_ms: 2000 }, error: null });
+    const b: Record<string, unknown> = {};
+    for (const m of ['select', 'eq', 'neq', 'in', 'is', 'order', 'range', 'limit', 'filter', 'match', 'gte', 'lte']) b[m] = () => b;
+    b.maybeSingle = () => run();
+    b.single = () => run();
+    b.then = (res: (v: unknown) => unknown, rej?: (e: unknown) => unknown) => run().then(res, rej);
+    return b;
+  };
+  return {
+    supabase: { from: jest.fn((table: string) => builder(table)) },
+    SUPABASE_URL: 'http://fake.test',
+    SUPABASE_ANON_KEY: 'anon',
+  };
+});
+jest.mock('@react-native-community/netinfo', () => {
+  const state = { isConnected: true, isInternetReachable: true };
+  const api = {
+    addEventListener: jest.fn((l: (s: typeof state) => void) => {
+      l(state);
+      return () => undefined;
+    }),
+    fetch: jest.fn(async () => state),
+    useNetInfo: jest.fn(() => state),
+  };
+  return { __esModule: true, default: api, ...api };
+});
 
 const B5_USER = '00000000-0000-4000-8000-000000000002';
 const B5_CENTER_A = 'aaaaaaaa-0000-4000-8000-00000000000a';
@@ -161,6 +198,9 @@ describe('HomeScreen — 03 B5 routing + Member view', () => {
     expect(jest.mocked(loadHistory)).not.toHaveBeenCalled();
   });
 
+  // 05 B5, owner-approved #9 (l.164): staff mode opens the Queue in place (one center); the Member view entry moved
+  // from a card on the staff home into More ("Member view" row); the wallet's pill / "Staff view" are unchanged and
+  // "Staff view" returns to the Queue in place.
   it('staff with ≥ 1 membership → Staff home + Member view card; tap → wallet with pill + Staff view', async () => {
     await render(
       <HomeScreen
@@ -173,22 +213,24 @@ describe('HomeScreen — 03 B5 routing + Member view', () => {
         onSignOut={jest.fn()}
       />,
     );
-    // Staff home first (staff mode is the default), the card below "Your centers".
-    expect(screen.getByText('Your centers')).toBeOnTheScreen();
-    expect(screen.getByLabelText('E2E Center, Staff, Active')).toBeOnTheScreen();
-    const card = screen.getByRole('button', { name: MEMBER_VIEW_CARD });
-    expect(within(card).getByText('Member view')).toBeOnTheScreen();
-    expect(within(card).getByText('See your credits as a member.')).toBeOnTheScreen();
-    expect(b5MinHeight(card)).toBeGreaterThanOrEqual(48);
+    // The Queue first (staff mode is the default); Member view is reachable from More.
+    expect(await screen.findByTestId('queue-tab-tea')).toBeOnTheScreen();
+    expect(screen.getByRole('header', { name: 'E2E Center' })).toBeOnTheScreen();
+    expect(screen.queryByRole('button', { name: MEMBER_VIEW_CARD })).toBeNull();
     expect(screen.queryAllByLabelText(/shakes? left at /)).toHaveLength(0);
+    expect(jest.mocked(loadHistory)).not.toHaveBeenCalled();
+    await fireEvent.press(screen.getByRole('button', { name: 'More options' }));
+    const card = await screen.findByRole('button', { name: 'Member view' });
+    expect(within(card).getByText('Member view')).toBeOnTheScreen();
+    expect(b5MinHeight(card)).toBeGreaterThanOrEqual(48);
     expect(jest.mocked(loadHistory)).not.toHaveBeenCalled();
 
     await fireEvent.press(card);
     expect(await screen.findByLabelText('3 shakes left at E2E Center')).toBeOnTheScreen();
     expect(screen.getByText('E2E Center')).toBeOnTheScreen();
     expect(screen.getByText('Member view')).toBeOnTheScreen(); // header pill
-    expect(screen.queryByRole('button', { name: MEMBER_VIEW_CARD })).toBeNull();
-    expect(screen.queryByText('Your centers')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Member view' })).toBeNull();
+    expect(screen.queryByTestId('queue-tab-tea')).toBeNull();
     // One membership → no "Change center" (UX-AC-25).
     expect(screen.queryByRole('button', { name: /Change center/ })).toBeNull();
     const staffView = screen.getByRole('button', { name: 'Staff view' });
@@ -196,8 +238,9 @@ describe('HomeScreen — 03 B5 routing + Member view', () => {
     expect(screen.getByRole('button', { name: 'Sign out' })).toBeOnTheScreen();
 
     await fireEvent.press(staffView);
-    expect(await screen.findByText('Your centers')).toBeOnTheScreen();
-    expect(screen.getByRole('button', { name: MEMBER_VIEW_CARD })).toBeOnTheScreen();
+    expect(await screen.findByTestId('queue-tab-tea')).toBeOnTheScreen();
+    await fireEvent.press(screen.getByRole('button', { name: 'More options' }));
+    expect(await screen.findByRole('button', { name: 'Member view' })).toBeOnTheScreen();
     expect(screen.queryByRole('button', { name: 'Staff view' })).toBeNull();
     expect(screen.queryAllByLabelText(/shakes? left at /)).toHaveLength(0);
   });
@@ -297,7 +340,14 @@ describe('HomeScreen — 03 B6 pull-to-refresh on "No center yet"', () => {
 // ---------------------------------------------------------------------------------------------
 jest.mock('expo-router', () => {
   const nav = { push: jest.fn(), replace: jest.fn(), navigate: jest.fn(), back: jest.fn(), canGoBack: jest.fn(() => true) };
-  return { useRouter: jest.fn(() => nav), useLocalSearchParams: jest.fn(() => ({})), router: nav };
+  // 05 B5 (#9 harness only): `useIsFocused` / `useFocusEffect` for the in-place Queue's polling hook.
+  return {
+    useRouter: jest.fn(() => nav),
+    useLocalSearchParams: jest.fn(() => ({})),
+    useIsFocused: jest.fn(() => true),
+    useFocusEffect: jest.fn(),
+    router: nav,
+  };
 });
 import { router as b8Router } from 'expo-router';
 import type { MyVisit } from '../lib/supabase';

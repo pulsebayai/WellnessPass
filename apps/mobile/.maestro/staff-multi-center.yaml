@@ -1,6 +1,8 @@
 # UX-AC-23 (AC-28): staff with roles at two centers sees both names; after one role is removed and the
 # app returns to the foreground, only the other remains. Ephemeral CI stack only (fixture-role.js refuses
 # anything but localhost). Fixture …0005 E2E Staff B (staff @ E2E Center B) gets a 2nd role @ E2E Center.
+# 05 B5 (#9): two centers and nothing stored → "Choose your center" lists both (no "Your centers" card list);
+# with one center left → the Queue for E2E Center in place (counter tabs, header center name).
 appId: com.pulsebay.wellnesspass
 name: Staff with two centers
 onFlowStart:
@@ -26,10 +28,11 @@ onFlowComplete:
 - hideKeyboard
 - tapOn: { id: "signin-button" }
 - extendedWaitUntil:
-    visible: "Your centers"
+    visible: "Choose your center"
     timeout: 20000
 - assertVisible: "E2E Center"
 - assertVisible: "E2E Center B"
+- assertNotVisible: { id: "queue-tab-tea" }
 - runScript: { file: scripts/fixture-role.js, env: { ACTION: revoke, PHONE: "+919000000005", CENTER: e2e-center-b } }
 - pressKey: Home
 - launchApp:
@@ -37,5 +40,8 @@ onFlowComplete:
 - extendedWaitUntil:
     notVisible: "E2E Center B"
     timeout: 20000
-- assertVisible: "Your centers"
+- extendedWaitUntil:
+    visible: { id: "queue-tab-tea" }
+    timeout: 20000
 - assertVisible: "E2E Center"
+- assertNotVisible: "Choose your center"

@@ -1,6 +1,7 @@
 # UX-AC-3 / AC-11 mobile (A branch): staff whose only role is removed while signed in lands on Member home
 # with the one-time notice when the app returns to the foreground. Ephemeral CI stack only.
 # Fixture …0002 E2E Staff (staff @ E2E Center) is restored in onFlowComplete, even when the flow fails.
+# 05 B5 (#9): staff home = the Queue for E2E Center in place (counter tabs `queue-tab-tea`), not "Your centers".
 appId: com.pulsebay.wellnesspass
 name: Staff access ended
 onFlowStart:
@@ -25,7 +26,7 @@ onFlowComplete:
 - hideKeyboard
 - tapOn: { id: "signin-button" }
 - extendedWaitUntil:
-    visible: "Your centers"
+    visible: { id: "queue-tab-tea" }
     timeout: 20000
 - assertVisible: "E2E Center"
 - runScript: { file: scripts/fixture-role.js, env: { ACTION: revoke, PHONE: "+919000000002", CENTER: e2e-center } }
@@ -37,7 +38,7 @@ onFlowComplete:
     timeout: 20000
 - assertVisible: "E2E Center"
 - assertVisible: "3 shakes left at E2E Center"
-- assertNotVisible: "Your centers"
+- assertNotVisible: { id: "queue-tab-tea" }
 # ---- 02 step 30 (appended; every step above is unchanged): UX-AC-24 B — PIN reset while signed in. ----
 # Role back first (admin_reset_pin needs an active assignment), then the real reset by the fixture platform admin
 # (temporary PIN 739146, sessions deleted). Foreground → sign-in with the access-changed info; the temporary PIN
@@ -47,7 +48,7 @@ onFlowComplete:
 - launchApp:
     stopApp: false
 - extendedWaitUntil:
-    visible: "Your centers"
+    visible: { id: "queue-tab-tea" }
     timeout: 20000
 - runScript: { file: scripts/fixture-pin.js, env: { ACTION: reset, PHONE: "+919000000002", CENTER: e2e-center } }
 - pressKey: Home
@@ -56,7 +57,7 @@ onFlowComplete:
 - extendedWaitUntil:
     visible: "Your access changed. Please sign in again."
     timeout: 20000
-- assertNotVisible: "Your centers"
+- assertNotVisible: { id: "queue-tab-tea" }
 - assertVisible: { id: "signin-button" }
 - tapOn: { id: "phone-input" }
 - inputText: "9000000002"
@@ -67,7 +68,7 @@ onFlowComplete:
 - extendedWaitUntil:
     visible: "Set a new PIN"
     timeout: 20000
-- assertNotVisible: "Your centers"
+- assertNotVisible: { id: "queue-tab-tea" }
 - tapOn: { id: "new-pin-input" }
 - inputText: ${FIXTURE_PIN}
 - tapOn: { id: "confirm-pin-input" }
@@ -75,6 +76,6 @@ onFlowComplete:
 - hideKeyboard
 - tapOn: { id: "save-pin-button" }
 - extendedWaitUntil:
-    visible: "Your centers"
+    visible: { id: "queue-tab-tea" }
     timeout: 20000
 - assertVisible: "E2E Center"
