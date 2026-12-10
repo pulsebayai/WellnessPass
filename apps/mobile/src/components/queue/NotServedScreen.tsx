@@ -165,6 +165,17 @@ export function NotServedScreen({ centerId, centerName, online, onBack, onAccess
 
   return (
     <View style={s.screen}>
+      {/* Back sits in a fixed header outside the list, clear of the edge-to-edge status bar (B8). */}
+      <View style={s.header}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Back"
+          onPress={onBack}
+          style={s.back}
+        >
+          <Text style={s.backText}>Back</Text>
+        </Pressable>
+      </View>
       <ScrollView
         contentContainerStyle={s.content}
         refreshControl={
@@ -177,14 +188,6 @@ export function NotServedScreen({ centerId, centerName, online, onBack, onAccess
         }
       >
         {!online ? <OfflineBanner /> : null}
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Back"
-          onPress={onBack}
-          style={s.back}
-        >
-          <Text style={s.backText}>Back</Text>
-        </Pressable>
         <Text accessibilityRole="header" style={s.h1}>
           Not served
         </Text>
@@ -358,6 +361,7 @@ function AccessScreen({ title, body, onOk }: { title: string; body: string; onOk
 
 const s = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.cream },
+  header: { paddingTop: 48, paddingHorizontal: 16 },
   content: { padding: 16, paddingBottom: 32, gap: 12 },
   back: { minHeight: 48, minWidth: 48, justifyContent: 'center', alignSelf: 'flex-start' },
   backText: { color: colors.green, fontSize: 16, fontWeight: '600' },
