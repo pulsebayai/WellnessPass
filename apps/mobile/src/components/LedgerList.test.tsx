@@ -115,4 +115,24 @@ describe('LedgerList', () => {
     expect(screen.getByLabelText('Plan added, order E2E-FIX-B-0001, 3 December 2026, 5 credits added')).toBeOnTheScreen();
     expect(screen.queryByText(/credit used/)).toBeNull();
   });
+
+  // 05 step A2 (characterization, spec Test strategy §2, tester A-1; green on 04 code): a refund row whose
+  // visit_token_no is null renders "Refund", "+1" and no token line. Stays true after B6 (B6 adds the token line only
+  // for a non-null visit_token_no, in its own case).
+  it('refund row with visit_token_no null → "Refund", "+1", no token line, label "Refund, <date>, 1 credit added"', async () => {
+    const REFUND = entry({
+      id: 'eeeeeeee-0000-4000-8000-000000000007',
+      entry_type: 'refund',
+      quantity: 1,
+      visit_token_no: null,
+    });
+    await render(<LedgerList rows={[REFUND]} hasMore={false} onShowMore={jest.fn()} />);
+    const row = screen.getByLabelText('Refund, 3 December 2026, 1 credit added');
+    expect(row.props.accessible).toBe(true);
+    expect(screen.getByText('Refund')).toBeOnTheScreen();
+    expect(screen.getByText('+1')).toBeOnTheScreen();
+    expect(screen.getByText('3 Dec 2026, 10:15 am')).toBeOnTheScreen();
+    const tree = JSON.stringify(screen.toJSON());
+    expect(tree).not.toMatch(/Token|token|Order /);
+  });
 });

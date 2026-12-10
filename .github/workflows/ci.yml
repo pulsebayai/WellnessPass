@@ -65,10 +65,30 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: pnpm }
       - run: pnpm install --frozen-lockfile
-      - run: mkdir -p test-results && pnpm test
+      - run: mkdir -p test-results && pnpm test:unit
       - if: always()
         uses: actions/upload-artifact@v4
         with: { name: results-unit, path: test-results/, retention-days: '${{ env.RETENTION_DAYS }}' }
+
+  scripts-volume:
+    name: scripts volume (${{ matrix.shard }}/2)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: mkdir -p test-results && bash scripts/tests/run.sh volume ${{ matrix.shard }}
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: 'results-scripts-volume-${{ matrix.shard }}', path: test-results/, retention-days: '${{ env.RETENTION_DAYS }}' }
 
   build:
     needs: changes
@@ -98,13 +118,25 @@ jobs:
       # are pulled can hold e.g. 54324 (mail) when its container binds.
       - name: Start local Supabase (ephemeral ports below 54000, #24; retries once if runner ports collide)
         run: sudo sysctl -qw net.ipv4.ip_local_port_range="32768 54000" && supabase start -x studio,imgproxy,vector,logflare,supavisor,postgres-meta,storage-api,realtime,edge-runtime || { supabase stop --no-backup || true; sleep 10; supabase start -x studio,imgproxy,vector,logflare,supavisor,postgres-meta,storage-api,realtime,edge-runtime; }
+      - name: Disable wp-* cron jobs (local stack only; 05 M3)
+        run: psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -v ON_ERROR_STOP=1 -c "do \$\$ begin if to_regclass('cron.job') is not null then perform cron.alter_job(jobid, active := false) from cron.job where jobname like 'wp-%'; end if; end \$\$;"
       - run: mkdir -p test-results && supabase test db 2>&1 | tee test-results/db.tap; test ${PIPESTATUS[0]} -eq 0
       - name: Migration test AC-30 (02_app_role)
         run: bash supabase/tests/migrations/02_app_role.test.sh 2>&1 | tee test-results/db-migrations.tap; test ${PIPESTATUS[0]} -eq 0
+      - name: Re-disable wp-* cron jobs after Migration test AC-30 (02_app_role) (local stack only; 05 A21b)
+        run: psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -v ON_ERROR_STOP=1 -c "do \$\$ begin if to_regclass('cron.job') is not null then perform cron.alter_job(jobid, active := false) from cron.job where jobname like 'wp-%'; end if; end \$\$;"
       - name: Migration test 03 downs
         run: bash supabase/tests/migrations/03_down.test.sh 2>&1 | tee test-results/db-migrations-03.tap; test ${PIPESTATUS[0]} -eq 0
+      - name: Re-disable wp-* cron jobs after Migration test 03 downs (local stack only; 05 A21b)
+        run: psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -v ON_ERROR_STOP=1 -c "do \$\$ begin if to_regclass('cron.job') is not null then perform cron.alter_job(jobid, active := false) from cron.job where jobname like 'wp-%'; end if; end \$\$;"
       - name: Migration test 04 downs
         run: bash supabase/tests/migrations/04_down.test.sh 2>&1 | tee test-results/db-migrations-04.tap; test ${PIPESTATUS[0]} -eq 0
+      - name: Re-disable wp-* cron jobs after Migration test 04 downs (local stack only; 05 A21b)
+        run: psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -v ON_ERROR_STOP=1 -c "do \$\$ begin if to_regclass('cron.job') is not null then perform cron.alter_job(jobid, active := false) from cron.job where jobname like 'wp-%'; end if; end \$\$;"
+      - name: Migration test 05 downs
+        run: bash supabase/tests/migrations/05_down.test.sh 2>&1 | tee test-results/db-migrations-05.tap; test ${PIPESTATUS[0]} -eq 0
+      - name: Re-disable wp-* cron jobs after Migration test 05 downs (local stack only; 05 A21b)
+        run: psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -v ON_ERROR_STOP=1 -c "do \$\$ begin if to_regclass('cron.job') is not null then perform cron.alter_job(jobid, active := false) from cron.job where jobname like 'wp-%'; end if; end \$\$;"
       - if: always()
         name: TAP to JUnit
         run: |
@@ -112,6 +144,7 @@ jobs:
           if [ -f test-results/db-migrations.tap ]; then npx --yes tap-junit@5 -i test-results/db-migrations.tap -o test-results -n junit-db-migrations.xml || true; fi
           if [ -f test-results/db-migrations-03.tap ]; then npx --yes tap-junit@5 -i test-results/db-migrations-03.tap -o test-results -n junit-db-migrations-03.xml || true; fi
           if [ -f test-results/db-migrations-04.tap ]; then npx --yes tap-junit@5 -i test-results/db-migrations-04.tap -o test-results -n junit-db-migrations-04.xml || true; fi
+          if [ -f test-results/db-migrations-05.tap ]; then npx --yes tap-junit@5 -i test-results/db-migrations-05.tap -o test-results -n junit-db-migrations-05.xml || true; fi
       - if: always()
         uses: actions/upload-artifact@v4
         with: { name: results-db, path: test-results/, retention-days: '${{ env.RETENTION_DAYS }}' }
@@ -132,6 +165,8 @@ jobs:
       # are pulled can hold e.g. 54324 (mail) when its container binds.
       - name: Start local Supabase (ephemeral ports below 54000, #24; retries once if runner ports collide)
         run: sudo sysctl -qw net.ipv4.ip_local_port_range="32768 54000" && supabase start -x studio,imgproxy,vector,logflare,supavisor,postgres-meta,storage-api,realtime || { supabase stop --no-backup || true; sleep 10; supabase start -x studio,imgproxy,vector,logflare,supavisor,postgres-meta,storage-api,realtime; }
+      - name: Disable wp-* cron jobs (local stack only; 05 M3)
+        run: psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -v ON_ERROR_STOP=1 -c "do \$\$ begin if to_regclass('cron.job') is not null then perform cron.alter_job(jobid, active := false) from cron.job where jobname like 'wp-%'; end if; end \$\$;"
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: pnpm }
@@ -176,6 +211,8 @@ jobs:
       # are pulled can hold e.g. 54324 (mail) when its container binds.
       - name: Start local Supabase (ephemeral ports below 54000, #24; retries once if runner ports collide)
         run: sudo sysctl -qw net.ipv4.ip_local_port_range="32768 54000" && supabase start -x studio,imgproxy,vector,logflare,supavisor,postgres-meta,storage-api,realtime || { supabase stop --no-backup || true; sleep 10; supabase start -x studio,imgproxy,vector,logflare,supavisor,postgres-meta,storage-api,realtime; }
+      - name: Disable wp-* cron jobs (local stack only; 05 M3)
+        run: psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -v ON_ERROR_STOP=1 -c "do \$\$ begin if to_regclass('cron.job') is not null then perform cron.alter_job(jobid, active := false) from cron.job where jobname like 'wp-%'; end if; end \$\$;"
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: pnpm }
@@ -210,7 +247,7 @@ jobs:
 
   summary:
     name: evidence summary
-    needs: [changes, lint, typecheck, unit, build, db, functions, web-e2e]
+    needs: [changes, lint, typecheck, unit, scripts-volume, build, db, functions, web-e2e]
     if: always() && needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:

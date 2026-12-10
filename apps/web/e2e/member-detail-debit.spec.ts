@@ -1,6 +1,7 @@
 // 04 step A14 (AC-15 console side, D-03; plan Proof of done "member-detail-debit"; batch W1b). After a member's
 // accepted check-in, the console member detail shows the debit as a "Shake" row with a true-minus −1 and a balance one
-// lower; no token is shown in the console in 04 (console token column → 05, R-4; staff/admin cannot read visits).
+// lower. 05 A18 (owner-approved contract change #14, AC-23; 04 R-4 closed): the debit row now shows the visit's token
+// in the "Token" column (the 04 version asserted that no token was shown).
 // Console: fixture PA …0004 via auth.setup's storageState (0 pin-login calls), wp_active_center = a throwaway center
 // e2e-tmp-<runId>-<n> with a test-owned placeholder menu (H-3), deactivated in afterAll. Tester choice (orchestrator,
 // 6 Dec; replaces the plan's "CA …0003 at E2E Center"): no pool membership is added to the fixture E2E Center, so
@@ -53,7 +54,7 @@ test.describe('Member detail after a check-in: platform admin …0004 at a throw
     if (hasServiceKey()) await deactivateThrowawayCenters();
   });
 
-  test(`after the pool member's check-in the console shows "Shake" −1, balance 1 lower, no token`, async ({ page, context }) => {
+  test(`after the pool member's check-in the console shows "Shake" −1, balance 1 lower, and its token`, async ({ page, context }) => {
     test.skip(!hasServiceKey(), NEEDS_KEY);
     const center = await checkinCenter();
     const actorId = await fixtureUserId(PHONES.platformAdmin);
@@ -77,10 +78,10 @@ test.describe('Member detail after a check-in: platform admin …0004 at a throw
     await expect(shake.getByText('1 credit removed'), 'screen-reader change text').toHaveCount(1);
     await expect(historyRows(page).first(), 'newest first: the debit is the top row').toContainText('Shake');
 
-    // No token in the console in 04 (R-4): neither the word nor the visit's token number.
-    await expect(shake, 'debit row carries no token').not.toContainText(formatToken(accepted.tokenNo));
-    await expect(main(page), 'no token anywhere on the detail').not.toContainText(/\btoken\b/i);
-    await expect(main(page).getByRole('columnheader', { name: /token/i })).toHaveCount(0);
+    // 05 (#14, AC-23): the console shows the visit's token on the debit row, in one "Token" column.
+    await expect(shake, 'debit row carries the visit token').toContainText(formatToken(accepted.tokenNo));
+    await expect(main(page).getByRole('columnheader', { name: 'Token', exact: true }), 'one "Token" column').toHaveCount(1);
+    await expect(shake.getByRole('cell', { name: `token ${formatToken(accepted.tokenNo).split('').join(' ')}`, exact: true }), 'token cell read as "token 0 1 2"').toHaveCount(1);
   });
 
   test('fixture wallets 10/5/3 unchanged', async () => {

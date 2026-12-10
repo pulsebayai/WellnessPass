@@ -76,7 +76,9 @@ end $$;
 --                                                                             then paused again)
 --   v4:SM@A      44   mi4:A:tea         false     30000              active
 --   v4:T@A       45   mi4:A:tea         false     6000               active
---   v4:MAB@B     46   mi4:B:tea         false     9000               completed (after its debit)
+--   v4:MAB@B     46   mi4:B:tea         false     9000               completed (after its debit; 05 #11: tea walked
+--                                                                             to completed, shake to served,
+--                                                                             end_reason served)
 --   v4:MC@C      47   mi4:C:tea         false     20000              active   (C is reactivated for the debit,
 --                                                                             then deactivated again)
 --   orders o4:<m>:tea / o4:<m>:shake; debits e4:<m>:d; each debit's '#null' twin label (e4:<m>:d#null) marks
@@ -88,7 +90,7 @@ grant select on pg_temp.iso04_tokens to public;
 create function pg_temp.seed04() returns void language plpgsql as $$
 declare
   r record;
-  v_m uuid; v_u uuid; v_c uuid; v_v uuid; v_tea uuid; v_hot uuid; v_shake uuid;
+  v_m uuid; v_u uuid; v_c uuid; v_v uuid; v_tea uuid; v_hot uuid; v_shake uuid; v_ot uuid; v_os uuid;
 begin
   perform set_config('role', 'none', true);
   perform set_config('request.jwt.claims', '', true);
@@ -172,7 +174,21 @@ begin
     insert into public.credit_ledger (id, membership_id, user_id, center_id, entry_type, quantity, visit_id)
     values (pg_temp.fx('e4:' || r.m || ':d'), v_m, v_u, v_c, 'debit', -1, v_v);
     if r.fin = 'completed' then
-      update public.visits set status = 'completed', ended_at = now() where id = v_v;
+      -- 05 contract change #11 (A4; spec Test strategy §9): the visit is walked through the real states, so it
+      -- stays a valid visit under 05 M1 (edges, visits_end_reason, visit_state_check). Tea queued → preparing →
+      -- served → completed, shake unlocked (locked → queued) → preparing → served, then the visit completed with
+      -- end_reason 'served'. queued_at is given on the unlock only so the 04 orders_queued_time CHECK holds on a
+      -- 04 database; the 05 orders_before_update trigger sets it to now() itself.
+      -- (order ids read into variables first: pg_temp.fx inside an UPDATE's WHERE does not see this seed's labels)
+      v_ot := pg_temp.fx('o4:' || r.m || ':tea');
+      v_os := pg_temp.fx('o4:' || r.m || ':shake');
+      update public.orders set state = 'preparing' where id = v_ot;
+      update public.orders set state = 'served'    where id = v_ot;
+      update public.orders set state = 'completed' where id = v_ot;
+      update public.orders set state = 'queued', queued_at = now() where id = v_os;
+      update public.orders set state = 'preparing' where id = v_os;
+      update public.orders set state = 'served'    where id = v_os;
+      update public.visits set status = 'completed', ended_at = now(), end_reason = 'served' where id = v_v;
     end if;
     insert into pg_temp.iso04_tokens (entry_id, token_no, null_id)
     values (pg_temp.fx('e4:' || r.m || ':d'), r.tok, pg_temp.fx('e4:' || r.m || ':d#null'));
@@ -184,4 +200,8 @@ begin
   -- H-4: every seeded visit is complete; force the deferred check once (raises 23514 if not), then defer again
   set constraints public.visits_complete immediate;
   set constraints public.visits_complete deferred;
+  -- 05 #11: the same for the 05 state invariant (deferred visit_state_check on visits and orders): raises 23514
+  -- `visits: state mismatch` if the walked visit is not consistent
+  set constraints public.visits_state_consistent, public.orders_state_consistent immediate;
+  set constraints public.visits_state_consistent, public.orders_state_consistent deferred;
 end $$;

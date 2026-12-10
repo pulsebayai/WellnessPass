@@ -1126,6 +1126,152 @@ Deno.test('part 2 teardown: register every GoTrue user holding a phone this part
 });
 
 // ---------------------------------------------------------------------------------------------------------------
+// 05 step A7 (owner-approved contract change #16, console-admin part; spec AC-19b, D-59; plan H-6): action
+// `platform.settings` → admin_set_platform_settings. Body {action, idempotencyKey, staffPollIntervalMs,
+// tvPollIntervalMs, tvServedLingerS}; each value must be an integer, else 400 invalid_value with nothing called;
+// out of bounds → 400 invalid_value from SQL; non-platform-admin → 403 forbidden; response {ok, noop, the 3 values}.
+// platform_settings is shared state (H-6): every case that could change it runs on the local stack only
+// (`ignore: !LOCAL`) and restores 2000 / 2000 / 60 in `finally`; the hosted nightly runs only the identical-values
+// case (noop: nothing changes). The existing cases above are unchanged.
+// Red before A7: the unknown action → 400 invalid_request (index.ts), so 200 / 403 / invalid_value are not met.
+
+type PsValues = { staffPollIntervalMs: number; tvPollIntervalMs: number; tvServedLingerS: number };
+const PS_DEFAULTS: PsValues = { staffPollIntervalMs: 2000, tvPollIntervalMs: 2000, tvServedLingerS: 60 };
+
+function psBody(values: Record<string, unknown>): Record<string, unknown> & { idempotencyKey: string } {
+  return { action: 'platform.settings', idempotencyKey: crypto.randomUUID(), ...values };
+}
+
+/** The settings row as the service role reads it; an error is returned, not thrown, so a red run fails on the call. */
+async function psRead(): Promise<{ values: PsValues; updatedBy: string | null } | { error: string }> {
+  const { data, error } = await admin.from('platform_settings')
+    .select('staff_poll_interval_ms, tv_poll_interval_ms, tv_served_linger_s, updated_by').single();
+  if (error) return { error: `${error.code ?? ''} ${error.message}` };
+  return {
+    values: {
+      staffPollIntervalMs: data.staff_poll_interval_ms as number,
+      tvPollIntervalMs: data.tv_poll_interval_ms as number,
+      tvServedLingerS: data.tv_served_linger_s as number,
+    },
+    updatedBy: (data.updated_by as string | null) ?? null,
+  };
+}
+
+/** H-6: best effort, never asserts (a failing restore must not hide the case's own failure). */
+async function psRestore(token: string): Promise<void> {
+  const r = await call(token, psBody({ ...PS_DEFAULTS }));
+  if (r.status !== 200) console.error(`platform.settings restore: status ${r.status} ${r.text.slice(0, 120)}`);
+}
+
+Deno.test({
+  name: 'AC-19b: platform.settings as platform admin → 200 {ok, noop:false, values}; row stored, updated_by = actor; 1 platform.settings_changed row; A-5 hash stored; replay → identical body, still 1 row (local only, H-6)',
+  ignore: !LOCAL,
+  fn: async () => {
+    const c = await ctx();
+    const v: PsValues = { staffPollIntervalMs: 3000, tvPollIntervalMs: 4000, tvServedLingerS: 120 };
+    try {
+      const body = psBody({ ...v });
+      const r = await call(c.pa.s.accessToken, body);
+      assertEquals(r.status, 200, r.text.slice(0, 200));
+      assertEquals(r.body, { ok: true, noop: false, ...v });
+      const row = await psRead();
+      assert(!('error' in row), `platform_settings read: ${'error' in row ? row.error : ''}`);
+      assertEquals(row.values, v, 'values stored');
+      assertEquals(row.updatedBy, c.pa.id, 'updated_by = the platform admin');
+      assertEquals(await count('audit_events', { action: 'platform.settings_changed', request_id: body.idempotencyKey }), 1,
+        '1 platform.settings_changed audit row');
+      const idem = await admin.from('idempotency_keys').select('action, request_hash')
+        .eq('actor_id', c.pa.id).eq('key', body.idempotencyKey).single();
+      assertEquals(idem.error, null);
+      assertEquals(idem.data, { action: 'platform.settings', request_hash: await requestHash(body) }, 'A-5 hash stored');
+      const replay = await call(c.pa.s.accessToken, body);
+      assertEquals(replay.status, 200, replay.text.slice(0, 200));
+      assertEquals(replay.body, r.body, 'replay → identical body');
+      assertEquals(await count('audit_events', { action: 'platform.settings_changed', request_id: body.idempotencyKey }), 1,
+        'replay: still 1 audit row');
+    } finally {
+      await psRestore(c.pa.s.accessToken);
+    }
+  },
+});
+
+Deno.test({
+  name: 'AC-19b: platform.settings as center admin or member → 403 forbidden; nothing written (local only, H-6)',
+  ignore: !LOCAL,
+  fn: async () => {
+    const c = await ctx();
+    const before = await psRead();
+    try {
+      for (const [label, who] of [['center admin', c.ca], ['member', c.m]] as const) {
+        const body = psBody({ staffPollIntervalMs: 3000, tvPollIntervalMs: 3000, tvServedLingerS: 30 });
+        const r = await call(who.s.accessToken, body);
+        assertEquals(r.status, 403, `${label}: status (body ${r.text.slice(0, 200)})`);
+        assertEquals(r.body, { ok: false, code: 'forbidden' }, `${label}: body`);
+        assertEquals(await count('audit_events', { actor_id: who.id, action: 'platform.settings_changed' }), 0,
+          `${label}: 0 audit rows`);
+        assertEquals(await count('idempotency_keys', { actor_id: who.id, key: body.idempotencyKey }), 0,
+          `${label}: not claimed`);
+      }
+      assertEquals(await psRead(), before, 'row unchanged');
+    } finally {
+      await psRestore(c.pa.s.accessToken);
+    }
+  },
+});
+
+Deno.test({
+  name: 'AC-19b: platform.settings out of bounds / non-integer → 400 invalid_value; no audit row, not claimed, row unchanged (local only, H-6)',
+  ignore: !LOCAL,
+  fn: async () => {
+    const c = await ctx();
+    const before = await psRead();
+    const cases: [string, Record<string, unknown>][] = [
+      ['staff 999', { staffPollIntervalMs: 999, tvPollIntervalMs: 2000, tvServedLingerS: 60 }],
+      ['tv 30001', { staffPollIntervalMs: 2000, tvPollIntervalMs: 30001, tvServedLingerS: 60 }],
+      ['linger -1', { staffPollIntervalMs: 2000, tvPollIntervalMs: 2000, tvServedLingerS: -1 }],
+      ['linger 601', { staffPollIntervalMs: 2000, tvPollIntervalMs: 2000, tvServedLingerS: 601 }],
+      ['staff 2^31 (beyond integer)', { staffPollIntervalMs: 2147483648, tvPollIntervalMs: 2000, tvServedLingerS: 60 }],
+      ['staff 1500.5 (fraction)', { staffPollIntervalMs: 1500.5, tvPollIntervalMs: 2000, tvServedLingerS: 60 }],
+      ['tv "2000" (string)', { staffPollIntervalMs: 2000, tvPollIntervalMs: '2000', tvServedLingerS: 60 }],
+      ['linger null', { staffPollIntervalMs: 2000, tvPollIntervalMs: 2000, tvServedLingerS: null }],
+    ];
+    try {
+      const auditBefore = await count('audit_events', { actor_id: c.pa.id, action: 'platform.settings_changed' });
+      for (const [label, values] of cases) {
+        const body = psBody(values);
+        const r = await call(c.pa.s.accessToken, body);
+        assertEquals(r.status, 400, `${label}: status (body ${r.text.slice(0, 200)})`);
+        assertEquals(r.body, { ok: false, code: 'invalid_value' }, `${label}: body`);
+        assertEquals(await count('idempotency_keys', { actor_id: c.pa.id, key: body.idempotencyKey }), 0,
+          `${label}: not claimed`);
+      }
+      assertEquals(await count('audit_events', { actor_id: c.pa.id, action: 'platform.settings_changed' }), auditBefore,
+        'no audit row');
+      assertEquals(await psRead(), before, 'row unchanged');
+    } finally {
+      await psRestore(c.pa.s.accessToken);
+    }
+  },
+});
+
+// Runs hosted (nightly) too: identical values change nothing (H-6).
+Deno.test('AC-19b: platform.settings with the current (identical) values → 200 {ok, noop:true, values}; no audit row, row unchanged', async () => {
+  const c = await ctx();
+  const before = await psRead();
+  // A failed read (e.g. the table is missing) falls back to the defaults so the case fails on the call's answer;
+  // the read itself is asserted after the call.
+  const current = 'error' in before ? PS_DEFAULTS : before.values;
+  const body = psBody({ ...current });
+  const r = await call(c.pa.s.accessToken, body);
+  assertEquals(r.status, 200, r.text.slice(0, 200));
+  assertEquals(r.body, { ok: true, noop: true, ...current });
+  assert(!('error' in before), `platform_settings read: ${'error' in before ? before.error : ''}`);
+  assertEquals(await count('audit_events', { action: 'platform.settings_changed', request_id: body.idempotencyKey }), 0,
+    'noop: no audit row');
+  assertEquals(await psRead(), before, 'row unchanged (values and updated_by)');
+});
+
+// ---------------------------------------------------------------------------------------------------------------
 // Rate limit (local only, last before cleanup: same code path hosted; saves ~40 s nightly)
 
 Deno.test({

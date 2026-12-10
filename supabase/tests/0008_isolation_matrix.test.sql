@@ -133,6 +133,10 @@ insert into pg_temp.iso_sql (object, op, sql) values
 
 -- 03 tables (approved test change #2, 03 step A3, T-1): covered by 0020's matrix and its own coverage guard
 -- 04 tables (approved test change #24, 04 step A3): covered by 0023's matrix and its own coverage guard
+-- 05 views (approved contract change #1, 05 step A6; tester A-4): covered by 0030's matrix and its own coverage guard.
+-- Inert in this file's guard (it scans tables, relkind r/p, with center_id); listed so the deferral is explicit.
+-- 05 platform_settings (approved contract change #1, 05 step A7; tester A-4): a table without center_id, covered by
+-- 0030's matrix (part 2) and its own coverage guard; inert here for the same reason.
 insert into pg_temp.iso_covered_elsewhere (object, test_file) values
   ('center_memberships',        '0020_isolation_03.test.sql'),
   ('subscriptions',             '0020_isolation_03.test.sql'),
@@ -141,7 +145,10 @@ insert into pg_temp.iso_covered_elsewhere (object, test_file) values
   ('membership_status_changes', '0020_isolation_03.test.sql'),
   ('menu_items',                '0023_isolation_04.test.sql'),
   ('visits',                    '0023_isolation_04.test.sql'),
-  ('orders',                    '0023_isolation_04.test.sql');
+  ('orders',                    '0023_isolation_04.test.sql'),
+  ('staff_queue',               '0030_isolation_05.test.sql'),
+  ('staff_unserved_visits',     '0030_isolation_05.test.sql'),
+  ('platform_settings',         '0030_isolation_05.test.sql');
 
 -- coverage guard (2) ---------------------------------------------------------------------------------------
 -- A public table with center_id passes when RLS is on and it is either fully in iso_matrix (SELECT for all

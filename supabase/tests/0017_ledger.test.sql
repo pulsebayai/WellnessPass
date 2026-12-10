@@ -119,7 +119,7 @@ select is(
 from (values
   ('center_memberships',        array['center_memberships_append_only', 'center_memberships_before_update', 'center_memberships_no_truncate']),
   ('subscriptions',             array['subscriptions_append_only', 'subscriptions_before_update', 'subscriptions_no_truncate']),
-  ('credit_ledger',             array['credit_ledger_append_only', 'credit_ledger_before_insert', 'credit_ledger_no_truncate', 'credit_ledger_reserved_types']),
+  ('credit_ledger',             array['credit_ledger_append_only', 'credit_ledger_before_insert', 'credit_ledger_no_truncate', 'credit_ledger_refund_complete', 'credit_ledger_reserved_types']),
   ('credit_ledger_notes',       array['credit_ledger_notes_append_only', 'credit_ledger_notes_no_truncate']),
   ('membership_status_changes', array['membership_status_changes_append_only', 'membership_status_changes_no_truncate'])
 ) as x(r, e);
@@ -144,6 +144,7 @@ select set_eq(
     ('credit_ledger',      'credit_ledger_no_truncate',        'BEFORE STATEMENT TRUNCATE',  'private.history_immutable',                 'O', true),
     ('credit_ledger',      'credit_ledger_before_insert',      'BEFORE ROW INSERT',          'private.credit_ledger_before_insert',       'O', true),
     ('credit_ledger',      'credit_ledger_reserved_types',     'BEFORE ROW INSERT',          'private.credit_ledger_reserved_types',      'O', true),
+    ('credit_ledger',      'credit_ledger_refund_complete',    'AFTER ROW INSERT',           'private.credit_ledger_refund_complete',     'O', false),
     ('credit_ledger_notes', 'credit_ledger_notes_append_only', 'BEFORE ROW UPDATE OR DELETE', 'private.history_immutable',                'O', true),
     ('credit_ledger_notes', 'credit_ledger_notes_no_truncate', 'BEFORE STATEMENT TRUNCATE',  'private.history_immutable',                 'O', true),
     ('membership_status_changes', 'membership_status_changes_append_only', 'BEFORE ROW UPDATE OR DELETE', 'private.history_immutable',    'O', true),

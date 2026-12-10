@@ -17,6 +17,12 @@
 -- (no view); the member menu_items reads are not ok (0 rows: RLS on, no policy); the median query is ok (owner,
 -- visits exists: guard beside the reds); then the my_visits column check aborts the file with 42P01
 -- `relation "public.my_visits" does not exist`.
+-- 05 contract changes (owner-approved, 05 step A6): #5 the my_visits column list gains end_reason, ended_at,
+--   is_current_day, refunded, appended in order (exact equality kept); #4 the CA/CB/PA ledger_history lines (34)–(38)
+--   expect visit_token_no filled (D-49 superseded by D-56: staff/admin read their centers' visits, so the 04 R-4 gap
+--   closes); the CA/PA my_visits lines (23)–(24) keep 0 rows (my_visits is own visits only; staff reads are
+--   staff_queue), only their wording changes. Red before 05 A6: (18) has 13 names, want 17; (35), (37), (38) have
+--   with_token=0.
 -- Red before A6 (A5 built): parts 1–2 ok; part 3's first call aborts the file with 42883
 -- `function public.ops_upsert_menu_item(uuid, menu_item_kind, text, text, integer, boolean) does not exist`.
 begin;
@@ -155,7 +161,7 @@ select results_eq(
             ('C', date '2026-12-01', 20000::double precision) $$,
   'AC-16: median scan_to_submit_ms per center/day (A: 6000, 12000, 18000, 30000 + one null → 15000; B 9000; C 20000)');
 
--- (18) my_visits columns: names + types in spec order (spec M1 views)
+-- (18) my_visits columns: names + types in spec order (spec M1 views; 05 #5: + 4 columns appended)
 select is(
   array(select a.attname || ':' || regexp_replace(format_type(a.atttypid, a.atttypmod), '^public\.', '')
           from pg_attribute a
@@ -163,8 +169,9 @@ select is(
          order by a.attnum),
   array['visit_id:uuid', 'center_id:uuid', 'center_name:text', 'token_no:integer', 'service_day:date',
         'status:visit_status', 'accepted_at:timestamp with time zone', 'tea_state:order_state', 'tea_label:text',
-        'temperature_label:text', 'surprise:boolean', 'shake_state:order_state', 'shake_label:text'],
-  'my_visits: 13 columns in spec order (names + types)');
+        'temperature_label:text', 'surprise:boolean', 'shake_state:order_state', 'shake_label:text',
+        'end_reason:visit_end_reason', 'ended_at:timestamp with time zone', 'is_current_day:boolean', 'refunded:boolean'],
+  'my_visits: the 13 04 columns in spec order + end_reason, ended_at, is_current_day, refunded appended (names + types)');
 
 -- (19)–(24) my_visits rows: own visits with token, status, both order states and labels
 select pg_temp."as"('M');
@@ -181,8 +188,8 @@ select results_eq(
   $$ select pg_temp.lbl(visit_id), center_name, token_no, status::text, tea_label, surprise, tea_state::text, shake_state::text
        from public.my_visits order by token_no $$,
   $$ values ('v4:MAB@A'::text, 'E2E Iso3 A'::text, 42, 'active'::text, 'E2E Iso4 Lemon'::text, true, 'queued'::text, 'locked'::text),
-            ('v4:MAB@B', 'E2E Iso3 B', 46, 'completed', 'E2E Iso4 Ginger', false, 'queued', 'locked') $$,
-  'my_visits as MAB: both centers, the completed visit too; Surprise shows the chosen flavor (Lemon)');
+            ('v4:MAB@B', 'E2E Iso3 B', 46, 'completed', 'E2E Iso4 Ginger', false, 'completed', 'served') $$,
+  'my_visits as MAB: both centers, the completed visit too (05 #11: tea completed, shake served); Surprise shows the chosen flavor (Lemon)');
 reset role;
 select pg_temp."as"('M2');
 select pg_temp.check_rows($q$ select visit_id from public.my_visits $q$, '{v4:M2@A}', 'my_visits as M2 (paused at A): own visit still read');
@@ -191,10 +198,10 @@ select pg_temp."as"('SM');
 select pg_temp.check_rows($q$ select visit_id from public.my_visits $q$, '{v4:SM@A}', 'my_visits as SM (staff@A + member@A): own visit only, not the other A visits');
 reset role;
 select pg_temp."as"('CA');
-select pg_temp.check_rows($q$ select visit_id from public.my_visits $q$, '{}', 'my_visits as CA: 0 rows (member-only reads, D-49/R-4)');
+select pg_temp.check_rows($q$ select visit_id from public.my_visits $q$, '{}', 'my_visits as CA: 0 rows (own visits only; 05 staff reads go through staff_queue)');
 reset role;
 select pg_temp."as"('PA');
-select pg_temp.check_rows($q$ select visit_id from public.my_visits $q$, '{}', 'my_visits as PA: 0 rows (member-only reads, D-49/R-4)');
+select pg_temp.check_rows($q$ select visit_id from public.my_visits $q$, '{}', 'my_visits as PA: 0 rows (own visits only; PA has no visit)');
 reset role;
 
 -- (25)–(26) PIN-pending 0: T has a visit at active A but reads nothing while the change is pending
@@ -243,7 +250,8 @@ select is(
   'ledger_history as MAB: each center''s debit carries its own token (42 at A, 46 at B)');
 reset role;
 
--- (34)–(40) staff/admin readers: their 03 rows (and the debits) stay visible, visit_token_no is null (R-4)
+-- (34)–(40) staff/admin readers: their 03 rows (and the debits) stay visible; 05 #4: visit_token_no is filled for
+-- CA/CB/PA (they read their centers' visits, D-56), staff S still reads no ledger row
 select pg_temp."as"('CA');
 select pg_temp.check_rows($q$ select id from public.ledger_history $q$,
   '{e:M2@A:ob,e:M@A:g,e:M@A:ob,e:MAB@A:ob,e:MAB@A:obv,e:SM@A:g,e:T@A:ob,e4:MAB@A:ob2,e4:M2@A:d,e4:M@A:d,e4:MAB@A:d,e4:SM@A:d,e4:T@A:d}',
@@ -252,8 +260,8 @@ select is(
   (select format('debits=%s with_visit_id=%s with_token=%s', count(*) filter (where entry_type = 'debit'),
                  count(*) filter (where visit_id is not null), count(*) filter (where visit_token_no is not null))
      from public.ledger_history),
-  'debits=5 with_visit_id=5 with_token=0',
-  'ledger_history as CA: visit_id visible on the 5 debits, visit_token_no null on every row');
+  'debits=5 with_visit_id=5 with_token=5',
+  'ledger_history as CA: visit_id and visit_token_no on the 5 debits (05 #4)');
 reset role;
 select pg_temp."as"('CB');
 select pg_temp.check_rows($q$ select id from public.ledger_history $q$,
@@ -261,7 +269,7 @@ select pg_temp.check_rows($q$ select id from public.ledger_history $q$,
 select is(
   (select format('with_visit_id=%s with_token=%s', count(*) filter (where visit_id is not null),
                  count(*) filter (where visit_token_no is not null)) from public.ledger_history),
-  'with_visit_id=1 with_token=0', 'ledger_history as CB: visit_token_no null');
+  'with_visit_id=1 with_token=1', 'ledger_history as CB: visit_token_no filled on the B debit (05 #4)');
 reset role;
 select pg_temp."as"('PA');
 select is(
@@ -269,8 +277,8 @@ select is(
                  count(*) filter (where id in (select id from pg_temp.iso_fx where label like 'e:%' or label like 'e4:%')),
                  count(*) filter (where entry_type = 'debit' and id in (select entry_id from pg_temp.iso04_tokens)),
                  count(*) filter (where visit_token_no is not null)) from public.ledger_history),
-  'rows=20 debits=7 with_token=0',
-  'ledger_history as PA: all 12 03 rows + seed OB + 7 debits visible, visit_token_no null on every row');
+  'rows=20 debits=7 with_token=7',
+  'ledger_history as PA: all 12 03 rows + seed OB + 7 debits visible, visit_token_no filled on the 7 debits (05 #4)');
 reset role;
 select pg_temp."as"('S');
 select pg_temp.check_rows($q$ select id from public.ledger_history $q$, '{}', 'ledger_history as S (staff only): 0 rows');

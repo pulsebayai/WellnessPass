@@ -5,7 +5,8 @@
 #   pg_get_constraintdef of credit_ledger_shape, public.ledger_history (column list + reloptions incl.
 #   security_invoker, view definition, grants), and the credit_ledger columns / constraints / indexes;
 # - non-vacuity guards: each of the three main snapshots (reserved-types body, credit_ledger_shape, ledger_history
-#   columns + reloptions) is non-empty, and after `supabase migration up` (04 applied) each one DIFFERS from its 03
+#   columns + reloptions) is non-empty, and after the 04 up (05 #7: the two 04 files via psql + migration repair
+#   --status applied, never 05+) each one DIFFERS from its 03
 #   snapshot, so the equality checks after the downs are proven able to fail;
 # - insert as owner one membership with an opening balance and one complete visit (tea + shake + −1 debit, one
 #   transaction, deferred visits_complete satisfied), so the downs drop tables that hold rows and must keep the debit;
@@ -135,7 +136,17 @@ esac
 pass "03 snapshots non-empty: ledger_history def/grants, reserved-types grants, credit_ledger columns/constraints/indexes/triggers"
 
 # --- 2. apply 04 -------------------------------------------------------------------------------------------------
-out="$(supabase migration up --local 2>&1)" || fail "migration up applies 04" "supabase migration up failed: $out"
+# 05 contract change #7 (05 step A4, owner-approved): apply ONLY the two 04 files (psql, oldest first, one
+# transaction each) and record them with `migration repair --status applied`, instead of `supabase migration up`
+# (which would apply 05+ too). So this test proves the 04 downs against exactly 04, and never depends on 05 downs.
+for v in 20261206000001 20261206000002; do
+  f="$(ls "$root"/supabase/migrations/"$v"_*.sql 2>/dev/null | head -n1 || true)"
+  [ -n "$f" ] || fail "migration up applies 04" "no supabase/migrations/${v}_*.sql"
+  out="$(psql "$DB_URL" -X -q -v ON_ERROR_STOP=1 -1 -f "$f" 2>&1)" \
+    || fail "migration up applies 04" "psql -f $(basename "$f") failed: $out"
+done
+out="$(supabase migration repair --local --status applied 20261206000001 20261206000002 2>&1)" \
+  || fail "migration up applies 04" "supabase migration repair --status applied failed: $out"
 [ "$(q "select to_regclass('public.visits') is not null and to_regclass('public.orders') is not null
                and to_regprocedure('public.member_check_in(uuid, uuid, text, text, uuid, boolean, uuid, uuid, integer)') is not null")" = t ] \
   || fail "migration up applies 04" "04 objects missing after migration up"

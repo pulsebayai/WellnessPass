@@ -15,25 +15,42 @@
 # 04 A15 (AC-21 T8, #29), opt-in: `*/functions/v1/member-checkin*` is its own kind `member-checkin` (was `other`; no
 # 03 caller used it). Its region line goes to $CURL_STUB_CHECKIN_REGION_LOG (when set), never to
 # $CURL_STUB_REGION_LOG, so the 03 F1 region-log cases keep counting exactly the sign-in, rest and console-admin calls.
+# 05 A19 (AC-25 T12/T14, #8), opt-in: `*/functions/v1/queue-action*` is its own kind `queue-action` (was `other`) and
+# `*/rest/v1/staff_queue*` its own kind `staff-queue` (was `rest`); no earlier caller used either URL. When
+# $CURL_STUB_05_LOG is set, these two kinds write their "curl call <kind>" line and their "<kind> x-region=<value|none>"
+# line there, never to $CURL_STUB_LOG / $CURL_STUB_REGION_LOG, so the 03/04 exact-count cases keep counting exactly
+# their own calls; they also log "staff-queue url=<request URL>" (no key: keys travel in headers) and
+# "queue-action body=<request body>" (from -d/--data/--data-binary/--data-raw, `@file` read; ids and an action only,
+# no key or token) and "<kind> sub=<JWT sub of the authorization bearer|none>" (the bearer comes from -H or -H @file;
+# only the decoded `sub` UUID is logged, never the token). For every kind, <kind>.time.<n> and <kind>.json.<n>
+# (n = 1-based count of this kind's calls) override <kind>.time and <kind>.json.
 if [ -z "${CURL_STUB_LOG:-}" ]; then
   echo "curl-stub: CURL_STUB_LOG is not set" >&2
   exit 1
 fi
-out=''; want_w=0; kind=other; hdr_out=''; region=none
+out=''; want_w=0; kind=other; hdr_out=''; region=none; url=''; data=''; authline=''
 while [ "$#" -gt 0 ]; do
   case "$1" in
     -o|--output) out="${2:-}"; shift ;;
     -w|--write-out) want_w=1; shift ;;
     -D|--dump-header) hdr_out="${2:-}"; shift ;;
+    -d|--data|--data-binary|--data-raw) data="${2:-}"; shift ;;
     -H|--header)
       case "${2:-}" in
         [xX]-[rR][eE][gG][iI][oO][nN]:*)
           region="$(printf '%s' "${2#*:}" | tr -d ' \t\r' | tr -cd 'A-Za-z0-9-')"
           [ -n "$region" ] || region=empty ;;
       esac
+      case "${2:-}" in
+        @*) [ -f "${2#@}" ] && authline="$(tr -d '\r' < "${2#@}" | grep -i '^authorization:' | head -n 1)" ;;
+        [aA][uU][tT][hH][oO][rR][iI][zZ][aA][tT][iI][oO][nN]:*) authline="${2}" ;;
+      esac
       shift ;;
     http://*|https://*)
+      url="$1"
       case "$1" in
+        */functions/v1/queue-action*) kind=queue-action ;;
+        */rest/v1/staff_queue*) kind=staff-queue ;;
         */functions/v1/pin-login*) kind=pin-login ;;
         */functions/v1/console-admin*) kind=console-admin ;;
         */functions/v1/member-checkin*) kind=member-checkin ;;
@@ -42,8 +59,26 @@ while [ "$#" -gt 0 ]; do
   esac
   shift
 done
-printf 'curl call %s\n' "$kind" >> "$CURL_STUB_LOG"
-if [ "$kind" = member-checkin ]; then
+logf="$CURL_STUB_LOG"
+case "$kind" in queue-action|staff-queue) [ -n "${CURL_STUB_05_LOG:-}" ] && logf="$CURL_STUB_05_LOG" ;; esac
+printf 'curl call %s\n' "$kind" >> "$logf"
+nth="$(grep -cx "curl call $kind" "$logf")"
+if [ "$logf" != "$CURL_STUB_LOG" ]; then
+  printf '%s x-region=%s\n' "$kind" "$region" >> "$logf"
+  sub=''
+  if [ -n "$authline" ]; then
+    pl="${authline##* }"; pl="${pl#*.}"; pl="${pl%%.*}"; pl="$(printf '%s' "$pl" | tr '_-' '/+')"
+    case $(( ${#pl} % 4 )) in 2) pl="$pl==" ;; 3) pl="$pl=" ;; esac
+    sub="$(printf '%s' "$pl" | base64 -d 2>/dev/null | grep -oE '"sub":"[0-9a-f-]+"' | head -n 1 | sed -E 's/.*:"([0-9a-f-]+)"$/\1/')"
+  fi
+  printf '%s sub=%s\n' "$kind" "${sub:-none}" >> "$logf"
+  if [ "$kind" = staff-queue ]; then
+    printf 'staff-queue url=%s\n' "$url" >> "$logf"
+  else
+    case "$data" in @*) [ -f "${data#@}" ] && data="$(cat "${data#@}")" ;; esac
+    printf 'queue-action body=%s\n' "$(printf '%s' "$data" | tr '\n\r' '  ')" >> "$logf"
+  fi
+elif [ "$kind" = member-checkin ]; then
   [ -n "${CURL_STUB_CHECKIN_REGION_LOG:-}" ] && printf '%s x-region=%s\n' "$kind" "$region" >> "$CURL_STUB_CHECKIN_REGION_LOG"
 else
   [ -n "${CURL_STUB_REGION_LOG:-}" ] && printf '%s x-region=%s\n' "$kind" "$region" >> "$CURL_STUB_REGION_LOG"
@@ -52,11 +87,12 @@ dir="${CURL_STUB_RESPONSES:-}"
 body=''; status=200; secs=0.010
 if [ -n "$dir" ] && [ -d "$dir" ]; then
   [ -f "$dir/$kind.json" ] && body="$(cat "$dir/$kind.json")"
+  [ -f "$dir/$kind.json.$nth" ] && body="$(cat "$dir/$kind.json.$nth")"
   [ -f "$dir/$kind.status" ] && status="$(cat "$dir/$kind.status")"
   [ -f "$dir/$kind.time" ] && secs="$(cat "$dir/$kind.time")"
+  [ -f "$dir/$kind.time.$nth" ] && secs="$(cat "$dir/$kind.time.$nth")"
 fi
 if [ -n "$hdr_out" ]; then
-  nth="$(grep -cx "curl call $kind" "$CURL_STUB_LOG")"
   hfile=''
   if [ -n "$dir" ] && [ -f "$dir/$kind.headers.$nth" ]; then hfile="$dir/$kind.headers.$nth"
   elif [ -n "$dir" ] && [ -f "$dir/$kind.headers" ]; then hfile="$dir/$kind.headers"; fi

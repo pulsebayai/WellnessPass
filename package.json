@@ -9,6 +9,7 @@
     "lint": "eslint . --max-warnings=0",
     "typecheck": "pnpm -r --if-present typecheck",
     "test": "pnpm -r --if-present test && bash scripts/tests/run.sh",
+    "test:unit": "pnpm -r --if-present test && bash scripts/tests/run.sh fast",
     "test:db": "supabase test db",
     "test:functions": "deno test --allow-all supabase/functions/_shared supabase/tests/functions",
     "test:e2e": "pnpm --filter @wp/web --if-present test:e2e",

@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Static checks of workflow wiring in .github/workflows/regression.yml (03 A17: nightly timing, cases 1-8) and
 # .github/workflows/ci.yml (04 A8: the 04 downs migration test in the db job, cases 9-10); case 11 (04 A9) is
-# regression.yml again (member-checkin in the hosted Deno list).
+# regression.yml again (member-checkin in the hosted Deno list); case 12 (05 A12) is ci.yml + android-e2e.yml + regression.yml
+# (wp-* cron switch-off right after every `supabase start`, none on the hosted suite); cases 13-14 (05 A14) are ci.yml
+# again (the 05 downs migration test in the db job, as cases 9-10 for 04); cases 15-16 (05 A15) are regression.yml
+# (queue-action.test.ts in the hosted Deno list) and deploy.yml (queue-action deployed with --no-verify-jwt).
 # Plain grep/awk (no YAML library in the repo). A "step" is the block from a `      - ` line (6-space step item) to the
 # next one, or to the first less-indented non-blank line. A "job" (ci.yml) is the block from a `  <name>:` line
 # (2-space job key) to the next one. regression.yml (03 A17; AC-30, D-43, P-9 as ruled) asserts:
@@ -182,6 +185,356 @@ check 'that step is not skipped on dev and gets the service key' \
   bash -c '[ -n "$1" ] && ! grep -Eq "^ +if:.*TARGET *(!= *.dev.|== *.(staging|prod).)" <<<"$1" && grep -Eq "^[[:space:]]+SUPABASE_SERVICE_ROLE_KEY:" <<<"$1"' _ "$deno_step"
 check 'that step has no || true, || :, || exit 0, set +e or continue-on-error: true' \
   bash -c '[ -n "$2" ] && ! grep -Eq "$1" <<<"$2"' _ "$LOOSE_RE" "$deno_step"
+
+# ci.yml + android-e2e.yml + regression.yml (05 A12; spec M3 note, Test strategy §3; plan P-8, architect N-7) ------
+# 12. Every job in ci.yml and android-e2e.yml that runs `supabase start` has exactly one step that switches off the
+#     `wp-*` pg_cron jobs, as the step right after the start step (so before any test step). That step:
+#     - runs one psql against postgresql://postgres:postgres@127.0.0.1:54322/postgres only (config.jsonc db.port;
+#       the local stack's well-known default credentials, not a secret), with -v ON_ERROR_STOP=1;
+#     - is guarded by to_regclass('cron.job') (valid before M3 creates the extension) and runs
+#       cron.alter_job(jobid, active := false) from cron.job where jobname like 'wp-%';
+#     - holds no ${{ }} expression, no secrets., no env: block, no other URL/host, no if:, swallows no failure.
+#     regression.yml's hosted `suite` job has no such step (hosted jobs stay active); its `android` job reuses
+#     android-e2e.yml and so inherits the step (N-7).
+#     Contract change #22 (05 A21b, owner 10 Dec; spec M3 "CI determinism" amendment, reviewer N-5): ci.yml job `db`
+#     only: the first switch-off step is still the step right after `supabase start`, every step that runs
+#     `supabase/tests/migrations/*.test.sh` is immediately followed by a switch-off step, and there is no other one
+#     (count = 1 + migration-test steps = 5, the 4 being 02_app_role, 03_down, 04_down, 05_down); every switch-off
+#     step passes all per-step checks above. Every other job keeps exactly one.
+echo "# 12. 05 A12: every ephemeral stack switches off the wp-* cron jobs right after supabase start (A21b #22: db again after each migration test)"
+AE="$(cd "$(dirname "$0")/../.." && pwd)/.github/workflows/android-e2e.yml"
+CRON_URL='postgresql://postgres:postgres@127.0.0.1:54322/postgres'
+CRON_STEP_RE='cron\.(alter_job|unschedule|job)|jobname[[:space:]]+like'
+# Prints the job named $2 (2-space key "  <name>:" to the next 2-space key) of file $1.
+job_of() { NAME="$2" awk '/^  [A-Za-z0-9_-]+:[[:space:]]*$/ { injob = ($0 == "  " ENVIRON["NAME"] ":") } injob' "$1"; }
+# Lists the 2-space job keys under `jobs:` of file $1 whose job text runs `supabase start`.
+jobs_with_start() {
+  awk '
+    /^jobs:[[:space:]]*$/ { injobs = 1; next }
+    /^[^ #]/ { injobs = 0 }
+    injobs && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ { name = $1; sub(/:$/, "", name); next }
+    injobs && name != "" && /supabase[[:space:]]+start/ { seen[name] = 1 }
+    END { for (n in seen) print n }
+  ' "$1" | sort
+}
+# Prints every step block of the text on stdin, in order, each followed by "\036".
+all_steps() {
+  awk '
+    function flush() { if (inb) printf "%s\036", blk; blk = ""; inb = 0 }
+    /^      - / { flush(); inb = 1; blk = $0 "\n"; next }
+    inb && /^ {0,5}[^ ]/ { flush(); next }
+    inb { blk = blk $0 "\n" }
+    END { flush() }
+  '
+}
+MIGTEST_RE='supabase/tests/migrations/[^[:space:]]*\.test\.sh'
+# Prints the `name:` of a step block ($1), or "(unnamed)".
+step_name() {
+  local n
+  n="$(grep -Em1 '^ *(- )?name:' <<<"$1" | sed -E 's/^ *(- )? *name:[[:space:]]*//')"
+  echo "${n:-(unnamed)}"
+}
+cron_job_check() { # file label, file, job
+  local fl="$1" f="$2" j="$3" jt steps=() i k start_i=-1 n_start=0 n_cron=0 first_cron=-1 s cron_is=() mig_is=() lbl
+  jt="$(job_of "$f" "$j")"
+  mapfile -d $'\036' -t steps < <(all_steps <<<"$jt")
+  for i in "${!steps[@]}"; do
+    if grep -Eq 'supabase[[:space:]]+start' <<<"${steps[$i]}"; then n_start=$((n_start + 1)); start_i=$i; fi
+    if grep -Eq "$CRON_STEP_RE" <<<"${steps[$i]}"; then
+      n_cron=$((n_cron + 1)); cron_is+=("$i"); [ "$first_cron" = -1 ] && first_cron=$i
+    fi
+    if grep -Eq "$MIGTEST_RE" <<<"${steps[$i]}"; then mig_is+=("$i"); fi
+  done
+  if [ "$n_cron" = 0 ]; then bad "regression-wiring: $fl job $j has no cron switch-off step"; return; fi
+  if [ "$fl" = ci.yml ] && [ "$j" = db ]; then
+    # Contract change #22 (05 A21b): db re-disables wp-* cron after each migration-test step.
+    check "$fl job $j: has the 4 migration-test steps 02_app_role, 03_down, 04_down, 05_down (the #22 check is not vacuous)" \
+      bash -c 'for m in 02_app_role 03_down 04_down 05_down; do grep -Eq "supabase/tests/migrations/${m}\.test\.sh" <<<"$1" || exit 1; done
+        test "$2" = 4' _ "$jt" "${#mig_is[@]}"
+    check "$fl job $j: exactly one step starts the stack and 1 + migration-test steps (= 5) switch off cron jobs (#22)" \
+      test "$n_start" = 1 -a "$n_cron" = "$((1 + ${#mig_is[@]}))" -a "$n_cron" = 5
+    check "$fl job $j: the first cron switch-off step is the step right after supabase start (before any test step)" \
+      test "$start_i" -ge 0 -a "$first_cron" = "$((start_i + 1))"
+    for i in "${mig_is[@]}"; do
+      k=$((i + 1))
+      if [ "$k" -lt "${#steps[@]}" ] && grep -Eq "$CRON_STEP_RE" <<<"${steps[$k]}"; then
+        ok "$fl job $j: migration-test step $(step_name "${steps[$i]}") is followed by a cron switch-off step"
+      else
+        bad "regression-wiring: $fl job $j: migration-test step $(step_name "${steps[$i]}") not followed by a cron switch-off step"
+      fi
+    done
+  else
+    check "$fl job $j: exactly one step starts the stack and exactly one switches off cron jobs" \
+      test "$n_start" = 1 -a "$n_cron" = 1
+    check "$fl job $j: the cron switch-off step is the step right after supabase start (before any test step)" \
+      test "$start_i" -ge 0 -a "$first_cron" = "$((start_i + 1))"
+  fi
+  for i in "${cron_is[@]}"; do
+    s="${steps[$i]}"
+    if [ "${#cron_is[@]}" = 1 ]; then lbl="$fl job $j: cron step"; else lbl="$fl job $j: cron step $(step_name "$s") (step $i)"; fi
+    cron_step_checks "$lbl" "$s"
+  done
+}
+cron_step_checks() { # label prefix, step text
+  local lbl="$1" s="$2"
+  check "$lbl runs one psql against $CRON_URL with -v ON_ERROR_STOP=1" bash -c '
+    s="$1"; url="$2"
+    [ "$(grep -o "psql" <<<"$s" | wc -l)" = 1 ] || exit 1
+    grep -Fq "psql \"$url\" -v ON_ERROR_STOP=1 " <<<"$s"' _ "$s" "$CRON_URL"
+  check "$lbl targets 127.0.0.1:54322 only (no other URL or host, no -h/--host, no localhost)" bash -c '
+    s="$1"; url="$2"
+    others="$(grep -Eo "[A-Za-z][A-Za-z0-9+.-]*://[^\" ]*" <<<"$s" | grep -Fvx "$url" || true)"
+    [ -z "$others" ] || exit 1
+    ! grep -Eq "(^|[[:space:]])(-h|--host)([[:space:]=]|$)|localhost|supabase\.co|pooler|host=" <<<"$s"' _ "$s" "$CRON_URL"
+  check "$lbl holds no secret (no \${{ }}, secrets., env: block, PGPASSWORD, DB_URL variable)" bash -c '
+    ! grep -Eq "\\\$\\{\\{|secrets\.|^[[:space:]]+env:|PGPASSWORD|DB_URL|SERVICE_ROLE" <<<"$1"' _ "$s"
+  check "$lbl is guarded by to_regclass('cron.job') and disables jobname like 'wp-%' via cron.alter_job" bash -c '
+    s="$1"
+    grep -Fq "if to_regclass('"'"'cron.job'"'"') is not null then" <<<"$s" &&
+    grep -Fq "perform cron.alter_job(jobid, active := false) from cron.job where jobname like '"'"'wp-%'"'"'" <<<"$s"' _ "$s"
+  check "$lbl has no if:, || true, || :, || exit 0, set +e or continue-on-error: true" bash -c '
+    ! grep -Eq "^ +(- )?if:" <<<"$2" && ! grep -Eq "$1" <<<"$2"' _ "$LOOSE_RE" "$s"
+}
+for pair in "ci.yml:$CI" "android-e2e.yml:$AE"; do
+  fl="${pair%%:*}"; f="${pair#*:}"
+  if [ ! -f "$f" ]; then bad "$fl found"; continue; fi
+  js="$(jobs_with_start "$f")"
+  if [ "$fl" = ci.yml ]; then
+    check 'ci.yml: jobs db, functions and web-e2e run supabase start (the cron check is not vacuous)' \
+      bash -c 'for j in db functions web-e2e; do grep -qx "$j" <<<"$1" || exit 1; done' _ "$js"
+  else
+    check 'android-e2e.yml: job maestro runs supabase start (the cron check is not vacuous)' grep -qx maestro <<<"$js"
+  fi
+  for j in $js; do cron_job_check "$fl" "$f" "$j"; done
+done
+check 'regression.yml hosted suite job has no cron switch-off step (hosted wp-* jobs stay active)' bash -c '
+  [ -n "$2" ] && ! grep -Eq "$1|127\.0\.0\.1:54322" <<<"$2"' _ "$CRON_STEP_RE" "$(job_of "$WF" suite)"
+check 'regression.yml hosted suite job does not run supabase start' \
+  bash -c '[ -n "$1" ] && ! grep -Eq "supabase[[:space:]]+start" <<<"$1"' _ "$(job_of "$WF" suite)"
+check 'regression.yml android job reuses ./.github/workflows/android-e2e.yml (inherits the cron step)' \
+  bash -c 'grep -Eq "^    uses: \./\.github/workflows/android-e2e\.yml[[:space:]]*$" <<<"$1"' _ "$(job_of "$WF" android)"
+
+# ci.yml (05 A14; spec "Down scripts", plan A14, Deviation D-1) ----------------------------------------------------
+# 13. the db job has exactly one step named "Migration test 05 downs" and exactly one step (in the whole workflow)
+#     running `bash supabase/tests/migrations/05_down.test.sh 2>&1 | tee test-results/db-migrations-05.tap;
+#     test ${PIPESTATUS[0]} -eq 0`; they are the same step, after the 04 downs step, not skipped by an if:, with no
+#     failure swallowing.
+# 14. the db job's TAP to JUnit step (`if: always()`) converts test-results/db-migrations-05.tap to
+#     junit-db-migrations-05.xml.
+echo "# 13. 05 A14: ci.yml db job runs the 05 downs migration test"
+if [ ! -f "$CI" ]; then
+  bad 'ci.yml found'
+else
+  DBJOB5="$(mktemp)"; trap 'rm -f "$DBJOB5" "${DBJOB:-}"' EXIT
+  job_of "$CI" db > "$DBJOB5"
+  DOWN05_RE='bash[[:space:]]+supabase/tests/migrations/05_down\.test\.sh'
+  PIPE05_RE='bash[[:space:]]+supabase/tests/migrations/05_down\.test\.sh[[:space:]]+2>&1[[:space:]]*\|[[:space:]]*tee[[:space:]]+test-results/db-migrations-05\.tap[[:space:]]*;[[:space:]]*test[[:space:]]+\$\{PIPESTATUS\[0\]\}[[:space:]]+-eq[[:space:]]+0'
+  n_named05="$(grep -Ec '^ +(- )?name:[[:space:]]+Migration test 05 downs[[:space:]]*$' "$DBJOB5" || true)"
+  if [ "$n_named05" = 0 ]; then
+    bad 'regression-wiring: ci.yml db job has no "Migration test 05 downs" step'
+  else
+    down05_step="$(steps_matching "$DOWN05_RE" "$DBJOB5")"
+    check 'ci.yml db job: exactly one step named "Migration test 05 downs"' test "$n_named05" = 1
+    check 'ci.yml has a 05 downs step: exactly one db-job step runs bash supabase/tests/migrations/05_down.test.sh' \
+      test "$(count_steps "$DOWN05_RE" "$DBJOB5")" = 1
+    check 'ci.yml: no step outside the db job runs 05_down.test.sh (exactly one in the workflow)' \
+      test "$(count_steps "$DOWN05_RE" "$CI")" = 1
+    check 'ci.yml the step running 05_down.test.sh is the one named "Migration test 05 downs"' \
+      bash -c '[ -n "$1" ] && grep -Eq "^ +(- )?name:[[:space:]]+Migration test 05 downs[[:space:]]*$" <<<"$1"' _ "$down05_step"
+    check 'ci.yml 05 downs step tees into test-results/db-migrations-05.tap and checks ${PIPESTATUS[0]}' \
+      bash -c '[ -n "$2" ] && grep -Eq "$1" <<<"$2"' _ "$PIPE05_RE" "$down05_step"
+    check 'ci.yml 05 downs step: no || true, || :, || exit 0, set +e or continue-on-error: true' \
+      bash -c '[ -n "$2" ] && ! grep -Eq "$1" <<<"$2"' _ "$LOOSE_RE" "$down05_step"
+    check 'ci.yml 05 downs step is not skipped by an if: (runs whenever the 04 downs step passed)' \
+      bash -c '[ -n "$1" ] && ! grep -Eq "^ +(- )?if:" <<<"$1"' _ "$down05_step"
+    d04_line="$(grep -En 'bash[[:space:]]+supabase/tests/migrations/04_down\.test\.sh' "$DBJOB5" | head -n 1 | cut -d: -f1)"
+    d05_line="$(grep -En "$DOWN05_RE" "$DBJOB5" | head -n 1 | cut -d: -f1)"
+    check 'ci.yml 05 downs step comes after the 04 downs step in the db job' \
+      test "${d04_line:-0}" -gt 0 -a "${d05_line:-0}" -gt "${d04_line:-0}"
+  fi
+
+  echo "# 14. 05 A14: ci.yml db job converts the 05 downs TAP to JUnit"
+  JUNIT05_RE='tap-junit@[0-9.]+[[:space:]]+-i[[:space:]]+test-results/db-migrations-05\.tap[[:space:]]+-o[[:space:]]+test-results[[:space:]]+-n[[:space:]]+junit-db-migrations-05\.xml'
+  junit5_step="$(steps_matching 'tap-junit' "$DBJOB5")"
+  check 'ci.yml TAP to JUnit line: test-results/db-migrations-05.tap -> junit-db-migrations-05.xml (db job)' \
+    bash -c '[ -n "$2" ] && grep -Eq "$1" <<<"$2"' _ "$JUNIT05_RE" "$junit5_step"
+  check 'ci.yml the TAP to JUnit step with the 05 line runs if: always()' \
+    bash -c '[ -n "$2" ] && grep -Eq "$1" <<<"$2" && grep -Eq "^ +(- )?if: always\(\)" <<<"$2"' _ "$JUNIT05_RE" "$junit5_step"
+fi
+
+# regression.yml + deploy.yml (05 A15; plan A15, #16 regression-wiring; spec "Existing code affected") ---------------
+# 15. the hosted Deno functions step (the one running console-admin.test.ts) also runs
+#     supabase/tests/functions/queue-action.test.ts (as case 11 for member-checkin): not skipped on dev, gets the
+#     service key, swallows nothing.
+# 16. deploy.yml deploys queue-action with --no-verify-jwt (verify_jwt:false; the function verifies the JWT itself),
+#     with --remote="$PROJECT_REF" --yes like the other functions, in the same step as member-checkin and after it;
+#     exactly one queue-action deploy line in the workflow; that step swallows no failure.
+echo "# 15. 05 A15: queue-action.test.ts joins the hosted Deno list"
+deno_step15="$(steps_matching 'deno[[:space:]]+test.*supabase/tests/functions/console-admin\.test\.ts')"
+check 'the hosted Deno functions step (the one running console-admin.test.ts) lists supabase/tests/functions/queue-action.test.ts' \
+  bash -c '[ -n "$1" ] && grep -Eq "deno[[:space:]]+test[^#]*[[:space:]]supabase/tests/functions/queue-action\.test\.ts([[:space:]]|$)" <<<"$1"' _ "$deno_step15"
+check 'that step is not skipped on dev, gets the service key and has no || true, || :, || exit 0, set +e or continue-on-error: true' \
+  bash -c '[ -n "$2" ] && ! grep -Eq "^ +if:.*TARGET *(!= *.dev.|== *.(staging|prod).)" <<<"$2" && grep -Eq "^[[:space:]]+SUPABASE_SERVICE_ROLE_KEY:" <<<"$2" && ! grep -Eq "$1" <<<"$2"' _ "$LOOSE_RE" "$deno_step15"
+
+echo "# 16. 05 A15: deploy.yml deploys queue-action with --no-verify-jwt"
+DEPLOY="$(cd "$(dirname "$0")/../.." && pwd)/.github/workflows/deploy.yml"
+if [ ! -f "$DEPLOY" ]; then
+  bad 'deploy.yml found'
+else
+  QA_DEPLOY_RE='supabase[[:space:]]+functions[[:space:]]+deploy[[:space:]]+queue-action([[:space:]]|$)'
+  QA_LINE_RE='^[[:space:]]*supabase[[:space:]]+functions[[:space:]]+deploy[[:space:]]+queue-action[[:space:]]+--remote="\$PROJECT_REF"[[:space:]]+--no-verify-jwt[[:space:]]+--yes[[:space:]]*$'
+  qa_n="$(grep -Ec "$QA_DEPLOY_RE" "$DEPLOY" || true)"
+  check 'deploy.yml has exactly one line deploying queue-action' test "$qa_n" = 1
+  check 'that line is: supabase functions deploy queue-action --remote="$PROJECT_REF" --no-verify-jwt --yes' \
+    grep -Eq "$QA_LINE_RE" "$DEPLOY"
+  qa_step="$(steps_matching "$QA_DEPLOY_RE" "$DEPLOY")"
+  check 'queue-action is deployed in the same step as member-checkin, after it' bash -c '
+    s="$1"; [ -n "$s" ] || exit 1
+    m="$(grep -En "functions[[:space:]]+deploy[[:space:]]+member-checkin([[:space:]]|$)" <<<"$s" | head -n 1 | cut -d: -f1)"
+    q="$(grep -En "functions[[:space:]]+deploy[[:space:]]+queue-action([[:space:]]|$)" <<<"$s" | head -n 1 | cut -d: -f1)"
+    [ -n "$m" ] && [ -n "$q" ] && [ "$q" -gt "$m" ]' _ "$qa_step"
+  check 'that deploy step has no || true, || :, || exit 0, set +e or continue-on-error: true' \
+    bash -c '[ -n "$2" ] && ! grep -Eq "$1" <<<"$2"' _ "$LOOSE_RE" "$qa_step"
+fi
+
+# ci.yml + package.json + scripts/tests/run.sh (05 A19b; Owner decision 10, plan Deviation D-12; architecture.md
+# release policy 1: seed-volume-guard.test.ts leaves the unit job for a 2-shard matrix job, every test still runs):
+# 17. ci.yml unit job: exactly one step runs `pnpm test:unit`; no unit step runs bare `pnpm test` (followed by end,
+#     space, `&` or `;`) or `run.sh volume`.
+# 18. ci.yml job `scripts-volume`: `needs: changes`, `if: needs.changes.outputs.code == 'true'`, matrix
+#     `shard: [1, 2]`, `fail-fast: false`, `pnpm install --frozen-lockfile` before exactly one step running
+#     `bash scripts/tests/run.sh volume ${{ matrix.shard }}` (after `mkdir -p test-results`), an `if: always()`
+#     upload of test-results/ named `results-scripts-volume-${{ matrix.shard }}`; no continue-on-error, `|| true`
+#     or `secrets.` in the job.
+# 19. summary `needs` contains scripts-volume and unit; summary `if` unchanged
+#     (`always() && needs.changes.outputs.code == 'true'`).
+# 20. package.json: scripts.test = `pnpm -r --if-present test && bash scripts/tests/run.sh` exactly;
+#     scripts["test:unit"] = `pnpm -r --if-present test && bash scripts/tests/run.sh fast` exactly.
+# 21. run.sh (guard, green on arrival): VOLUME_SHARD_RE assigned once; shard 1 passes it to --test-name-pattern and
+#     shard 2 to --test-skip-pattern (same variable); fast mode excludes exactly seed-volume-guard.test.ts; JUnit
+#     destinations junit-scripts.xml and junit-scripts-volume-$shard; a 0-test shard fails; a bad mode or shard exits
+#     2; each shard is non-empty on the current file (>= 1 top-level test name matches VOLUME_SHARD_RE, >= 1 does not).
+echo "# 17. 05 A19b: ci.yml unit job runs pnpm test:unit"
+if [ ! -f "$CI" ]; then
+  bad 'ci.yml found'
+else
+  unit_job="$(job_of "$CI" unit)"
+  UNIT_RE='pnpm[[:space:]]+test:unit([[:space:];&]|$)'
+  BARE_RE='pnpm[[:space:]]+test([[:space:];&]|$)'
+  VOLRUN_RE='run\.sh[[:space:]]+volume'
+  mapfile -d $'\036' -t unit_steps < <(all_steps <<<"$unit_job")
+  n_unit=0; n_bare=0; n_vol=0
+  for s in "${unit_steps[@]}"; do
+    grep -Eq "$UNIT_RE" <<<"$s" && n_unit=$((n_unit + 1))
+    grep -Eq "$BARE_RE" <<<"$s" && n_bare=$((n_bare + 1))
+    grep -Eq "$VOLRUN_RE" <<<"$s" && n_vol=$((n_vol + 1))
+  done
+  if [ -z "$unit_job" ]; then
+    bad 'ci.yml has a unit job'
+  elif [ "$n_unit" = 0 ]; then
+    bad 'regression-wiring: ci.yml unit job: no step runs pnpm test:unit'
+  else
+    check 'ci.yml unit job: exactly one step runs pnpm test:unit' test "$n_unit" = 1
+    check 'ci.yml unit job: no step runs bare pnpm test (the whole suite incl. the volume file)' test "$n_bare" = 0
+    check 'ci.yml unit job: no step runs run.sh volume' test "$n_vol" = 0
+  fi
+
+  echo "# 18. 05 A19b: ci.yml job scripts-volume (2 shards)"
+  sv_job="$(job_of "$CI" scripts-volume)"
+  if [ -z "$sv_job" ]; then
+    bad 'regression-wiring: ci.yml has no scripts-volume job'
+  else
+    VRUN_RE='bash[[:space:]]+scripts/tests/run\.sh[[:space:]]+volume[[:space:]]+\$\{\{[[:space:]]*matrix\.shard[[:space:]]*\}\}'
+    INSTALL_RE='pnpm[[:space:]]+install[[:space:]]+--frozen-lockfile'
+    check 'scripts-volume: needs: changes' grep -Eq '^    needs:[[:space:]]*changes[[:space:]]*$' <<<"$sv_job"
+    check "scripts-volume: if: needs.changes.outputs.code == 'true'" \
+      grep -Eq "^    if:[[:space:]]*needs\.changes\.outputs\.code[[:space:]]*==[[:space:]]*'true'[[:space:]]*$" <<<"$sv_job"
+    check 'scripts-volume: matrix shard: [1, 2]' grep -Eq '^ +shard:[[:space:]]*\[[[:space:]]*1[[:space:]]*,[[:space:]]*2[[:space:]]*\][[:space:]]*$' <<<"$sv_job"
+    check 'scripts-volume: fail-fast: false' grep -Eq '^ +fail-fast:[[:space:]]*false[[:space:]]*$' <<<"$sv_job"
+    mapfile -d $'\036' -t sv_steps < <(all_steps <<<"$sv_job")
+    n_vrun=0; vrun_i=-1; inst_i=-1; up_ok=0
+    for i in "${!sv_steps[@]}"; do
+      s="${sv_steps[$i]}"
+      if grep -Eq "$VRUN_RE" <<<"$s"; then n_vrun=$((n_vrun + 1)); vrun_i=$i; fi
+      if [ "$inst_i" -lt 0 ] && grep -Eq "$INSTALL_RE" <<<"$s"; then inst_i=$i; fi
+      if grep -Eq 'uses: actions/upload-artifact' <<<"$s" && grep -Eq '^ +(- )?if: always\(\)' <<<"$s" &&
+         grep -Eq 'path: test-results/?[ ,}]' <<<"$s" &&
+         grep -Eq "name: '?results-scripts-volume-\\\$\\{\\{[[:space:]]*matrix\\.shard[[:space:]]*\\}\\}'?[ ,}]" <<<"$s"; then up_ok=1; fi
+    done
+    check 'scripts-volume: exactly one step runs bash scripts/tests/run.sh volume ${{ matrix.shard }}' test "$n_vrun" = 1
+    check 'scripts-volume: pnpm install --frozen-lockfile comes in an earlier step' \
+      test "$inst_i" -ge 0 -a "$vrun_i" -gt "$inst_i"
+    check 'scripts-volume: mkdir -p test-results runs before run.sh volume' bash -c '
+      s="$1"; [ -n "$s" ] || exit 1
+      pre="${s%%bash scripts/tests/run.sh volume*}"
+      [ "$pre" != "$s" ] && grep -Eq "mkdir[[:space:]]+-p[[:space:]]+test-results" <<<"$pre"' _ "$(printf '%s' "$sv_job")"
+    check 'scripts-volume: an if: always() upload of test-results/ named results-scripts-volume-${{ matrix.shard }}' test "$up_ok" = 1
+    check 'scripts-volume: no continue-on-error, || true, || :, || exit 0, set +e or secrets.' bash -c '
+      ! grep -Eq "$1|continue-on-error|secrets\." <<<"$2"' _ "$LOOSE_RE" "$sv_job"
+  fi
+
+  echo "# 19. 05 A19b: evidence summary needs scripts-volume"
+  sum_job="$(job_of "$CI" summary)"
+  sum_needs="$(grep -E '^    needs:[[:space:]]*\[' <<<"$sum_job" | head -n 1 | sed -E 's/^[^[]*\[//; s/\].*$//; s/[[:space:]]//g')"
+  if ! tr ',' '\n' <<<"$sum_needs" | grep -qx 'scripts-volume'; then
+    bad 'regression-wiring: ci.yml summary needs lacks scripts-volume'
+  else
+    ok 'ci.yml summary needs contains scripts-volume'
+  fi
+  check 'ci.yml summary needs contains unit' bash -c 'tr "," "\n" <<<"$1" | grep -qx unit' _ "$sum_needs"
+  check "ci.yml summary if unchanged: always() && needs.changes.outputs.code == 'true'" \
+    grep -Eq "^    if:[[:space:]]*always\(\)[[:space:]]*&&[[:space:]]*needs\.changes\.outputs\.code[[:space:]]*==[[:space:]]*'true'[[:space:]]*$" <<<"$sum_job"
+fi
+
+echo "# 20. 05 A19b: package.json test and test:unit scripts"
+PKG="$(cd "$(dirname "$0")/../.." && pwd)/package.json"
+pkg_test="$(node -e 'const p=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String((p.scripts||{}).test??"<missing>"))' "$PKG" 2>/dev/null || echo '<unreadable>')"
+pkg_unit="$(node -e 'const p=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const s=(p.scripts||{})["test:unit"];process.stdout.write(s===undefined?"<missing>":String(s))' "$PKG" 2>/dev/null || echo '<unreadable>')"
+check 'package.json scripts.test is exactly: pnpm -r --if-present test && bash scripts/tests/run.sh' \
+  test "$pkg_test" = 'pnpm -r --if-present test && bash scripts/tests/run.sh'
+if [ "$pkg_unit" = '<missing>' ]; then
+  bad 'regression-wiring: package.json scripts.test:unit missing'
+else
+  check 'package.json scripts["test:unit"] is exactly: pnpm -r --if-present test && bash scripts/tests/run.sh fast' \
+    test "$pkg_unit" = 'pnpm -r --if-present test && bash scripts/tests/run.sh fast'
+fi
+
+echo "# 21. 05 A19b: run.sh modes (fast / volume shards split by one regex)"
+RUNSH="$(cd "$(dirname "$0")" && pwd)/run.sh"
+VGUARD="$(cd "$(dirname "$0")" && pwd)/seed-volume-guard.test.ts"
+check 'run.sh assigns VOLUME_SHARD_RE exactly once' test "$(grep -Ec '(^|[^A-Za-z0-9_])VOLUME_SHARD_RE=' "$RUNSH" || true)" = 1
+check 'run.sh: shard 1 uses --test-name-pattern="$VOLUME_SHARD_RE", shard 2 --test-skip-pattern="$VOLUME_SHARD_RE" (one each)' bash -c '
+  code="$(grep -Ev "^[[:space:]]*#" "$1")"
+  [ "$(grep -Fo -- "--test-name-pattern=\"\$VOLUME_SHARD_RE\"" <<<"$code" | wc -l)" = 1 ] || exit 1
+  [ "$(grep -Fo -- "--test-skip-pattern=\"\$VOLUME_SHARD_RE\"" <<<"$code" | wc -l)" = 1 ] || exit 1
+  [ "$(grep -Eo -- "--test-(name|skip)-pattern" <<<"$code" | wc -l)" = 2 ] || exit 1
+  l="$(grep -F -- "--test-name-pattern=" <<<"$code")"
+  c="[ \"\$shard\" = 1 ]"; n="--test-name-pattern=\"\$VOLUME_SHARD_RE\""; k="--test-skip-pattern=\"\$VOLUME_SHARD_RE\""
+  a="${l%%"$c"*}"; b="${l%%"$n"*}"; e="${l%%else*}"; d="${l%%"$k"*}"
+  [ "$a" != "$l" ] && [ "$b" != "$l" ] && [ "$e" != "$l" ] && [ "$d" != "$l" ] &&
+  [ "${#a}" -lt "${#b}" ] && [ "${#b}" -lt "${#e}" ] && [ "${#e}" -lt "${#d}" ]' _ "$RUNSH"
+check 'run.sh: fast mode excludes exactly ./seed-volume-guard.test.ts from ./*.test.ts' bash -c '
+  f="$1"
+  grep -Eq "^VOLUME_FILE=\./seed-volume-guard\.test\.ts$" "$f" &&
+  grep -Fq "if [ \"\$mode\" = fast ] && [ \"\$f\" = \"\$VOLUME_FILE\" ]; then continue; fi" "$f" &&
+  [ "$(grep -c "continue" "$f")" = 1 ] && grep -Fq "for f in ./*.test.ts; do" "$f"' _ "$RUNSH"
+check 'run.sh: JUnit destinations junit-scripts.xml and junit-scripts-volume-$shard.xml' bash -c '
+  grep -Fq "../../test-results/junit-scripts.xml" "$1" && grep -Fq "../../test-results/junit-scripts-volume-\$shard.xml" "$1"' _ "$RUNSH"
+check 'run.sh: a volume shard with 0 <testcase fails ("volume shard <n> ran 0 tests"); missing volume file exits 1' bash -c '
+  grep -Fq "<testcase" "$1" && grep -Fq "scripts/tests: volume shard \$shard ran 0 tests" "$1" &&
+  grep -Fq "scripts/tests: seed-volume-guard.test.ts missing\"; exit 1" "$1"' _ "$RUNSH"
+check 'run.sh: a bad mode or shard exits 2 (bogus, volume, volume 3, fast x, all)' bash -c '
+  for a in "bogus" "volume" "volume 3" "fast x" "all"; do bash "$1" $a >/dev/null 2>&1; [ "$?" = 2 ] || exit 1; done' _ "$RUNSH"
+check 'run.sh: each shard is non-empty on seed-volume-guard.test.ts (>= 1 top-level test name matches VOLUME_SHARD_RE, >= 1 does not)' bash -c '
+  re="$(sed -nE "s/^VOLUME_SHARD_RE='"'"'([^'"'"']*)'"'"'$/\1/p" "$1")"
+  [ -n "$re" ] || exit 1
+  node -e "
+    const src = require(\"fs\").readFileSync(process.argv[1], \"utf8\");
+    const re = new RegExp(process.argv[2]);
+    const names = [...src.matchAll(/^test\(\x27((?:[^\x27\\\\]|\\\\.)*)\x27/gm)].map((m) => m[1]);
+    const hit = names.filter((n) => re.test(n)).length;
+    process.exit(names.length > 0 && hit >= 1 && names.length - hit >= 1 ? 0 : 1);
+  " "$2" "$re"' _ "$RUNSH" "$VGUARD"
 
 if [ "$fail" = 0 ]; then echo "regression-wiring: all cases pass"; else echo "regression-wiring: FAILURES"; fi
 exit "$fail"

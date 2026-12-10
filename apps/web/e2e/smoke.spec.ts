@@ -105,3 +105,107 @@ test('@smoke POST member-checkin without bearer → 401', async ({ request }) =>
   expect(res.status(), 'member-checkin without Authorization: status').toBe(401);
   expect(await res.json(), 'unauthorized body').toEqual({ ok: false, code: 'unauthorized' });
 });
+
+// 05 step A6 (spec Test strategy §1 → Smoke; plan H-5, Owner decision 6): read-only, no sign-in, safe for prod
+// (`--grep @smoke --no-deps`). Red at the test commit: PGRST205 (the views do not exist before 05 M1 part 3).
+test('@smoke anon REST on staff_queue, staff_unserved_visits → 401 / 42501, no rows', async ({ request }) => {
+  const url = process.env.SUPABASE_URL;
+  const key = process.env.SUPABASE_ANON_KEY;
+  test.skip(!url || !key, 'SUPABASE_URL / SUPABASE_ANON_KEY not provided');
+  for (const rel of ['staff_queue', 'staff_unserved_visits']) {
+    const res = await request.get(`${url}/rest/v1/${rel}?select=*&limit=1`, { headers: { apikey: key! } });
+    const body = await res.text();
+    let parsed: unknown = null;
+    try {
+      parsed = JSON.parse(body);
+    } catch {
+      // not JSON: checked below
+    }
+    const code = (parsed as { code?: string } | null)?.code;
+    expect(code, `${rel}: relation exists (not PGRST205)`).not.toBe('PGRST205');
+    expect(res.status(), `${rel}: status`).toBe(401);
+    expect(Array.isArray(parsed), `${rel}: no rows returned`).toBe(false);
+    expect(code, `${rel}: permission denied (42501)`).toBe('42501');
+  }
+});
+
+// 05 step A7 (spec Test strategy §1 → Smoke; plan H-5, Owner decision 6, tester A-7): read-only, no sign-in, safe for
+// prod (`--grep @smoke --no-deps`). Red at the test commit: PGRST205 (platform_settings does not exist before 05 A7).
+test('@smoke anon REST on platform_settings → 401 / 42501, no rows', async ({ request }) => {
+  const url = process.env.SUPABASE_URL;
+  const key = process.env.SUPABASE_ANON_KEY;
+  test.skip(!url || !key, 'SUPABASE_URL / SUPABASE_ANON_KEY not provided');
+  const rel = 'platform_settings';
+  const res = await request.get(
+    `${url}/rest/v1/${rel}?select=staff_poll_interval_ms,tv_poll_interval_ms,tv_served_linger_s&limit=1`,
+    { headers: { apikey: key! } },
+  );
+  const body = await res.text();
+  let parsed: unknown = null;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    // not JSON: checked below
+  }
+  const code = (parsed as { code?: string } | null)?.code;
+  expect(code, `${rel}: relation exists (not PGRST205)`).not.toBe('PGRST205');
+  expect(res.status(), `${rel}: status`).toBe(401);
+  expect(Array.isArray(parsed), `${rel}: no rows returned`).toBe(false);
+  expect(code, `${rel}: permission denied (42501)`).toBe('42501');
+});
+
+// 05 step A15 (spec Test strategy §1 → Smoke; plan H-5, Owner decision 6, approved 9 Dec): refused at the Bearer shape
+// check before any GoTrue or DB call, so prod-safe (`--grep @smoke --no-deps`). Red at the test commit: queue-action is
+// not deployed/served yet, so the status is not 401.
+test('@smoke POST queue-action without bearer → 401', async ({ request }) => {
+  const url = process.env.SUPABASE_URL;
+  const key = process.env.SUPABASE_ANON_KEY;
+  test.skip(!url || !key, 'SUPABASE_URL / SUPABASE_ANON_KEY not provided');
+  const res = await request.post(`${url}/functions/v1/queue-action`, {
+    headers: { apikey: key!, 'content-type': 'application/json' },
+    data: {},
+  });
+  expect(res.status(), 'queue-action without Authorization: status').toBe(401);
+  expect(await res.json(), 'unauthorized body').toEqual({ ok: false, code: 'unauthorized' });
+  // The function sets no CORS header; the LOCAL stack's gateway adds `*` itself, so this check runs on hosted targets
+  // only (dev/staging/prod), the same split as supabase/tests/functions/queue-action.test.ts (`if (!LOCAL)`).
+  const localStack = /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/.test(url!);
+  if (!localStack) {
+    expect(res.headers()['access-control-allow-origin'], 'no CORS header').toBeUndefined();
+  }
+});
+
+// 05 step A15 (plan A15 pw smoke append; Owner decision 6): anon RPCs on the service-role-only functions are refused
+// and return no rows; read-only and prod-safe (anon holds no EXECUTE, so nothing runs). Expected green on arrival
+// (tv_board: A11, admin_set_platform_settings: A7): a guard, not the A15 red. Refused = an error status with a
+// PostgREST error body (42501 permission denied, or PGRST202 if the schema cache hides a function anon cannot
+// execute), never a 2xx and never an array of rows.
+test('@smoke anon rpc/tv_board and rpc/admin_set_platform_settings → refused, no rows', async ({ request }) => {
+  const url = process.env.SUPABASE_URL;
+  const key = process.env.SUPABASE_ANON_KEY;
+  test.skip(!url || !key, 'SUPABASE_URL / SUPABASE_ANON_KEY not provided');
+  const calls: [string, Record<string, unknown>][] = [
+    ['tv_board', { p_center_slug: 'e2e-center' }],
+    ['admin_set_platform_settings', {
+      p_actor: '00000000-0000-4000-8000-000000000000', p_request_id: '00000000-0000-4000-8000-000000000001',
+      p_request_hash: '0'.repeat(64), p_staff_poll_interval_ms: 2000, p_tv_poll_interval_ms: 2000, p_tv_served_linger_s: 60,
+    }],
+  ];
+  for (const [fn, args] of calls) {
+    const res = await request.post(`${url}/rest/v1/rpc/${fn}`, {
+      headers: { apikey: key!, 'content-type': 'application/json' },
+      data: args,
+    });
+    const body = await res.text();
+    let parsed: unknown = null;
+    try {
+      parsed = JSON.parse(body);
+    } catch {
+      // not JSON: checked below
+    }
+    expect(res.status(), `${fn}: refused (error status)`).toBeGreaterThanOrEqual(400);
+    expect(res.status(), `${fn}: refused by the API, not a server error`).toBeLessThan(500);
+    expect(Array.isArray(parsed), `${fn}: no rows returned`).toBe(false);
+    expect(['42501', 'PGRST202'], `${fn}: permission denied`).toContain((parsed as { code?: string } | null)?.code);
+  }
+});

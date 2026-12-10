@@ -35,6 +35,7 @@ const STATUS: Record<string, number> = {
   consent_required: 400,
   invalid_quantity: 400,
   invalid_order_id: 400,
+  invalid_value: 400,
   unauthorized: 401,
   pin_change_required: 403,
   forbidden: 403,
@@ -100,6 +101,10 @@ function setActive(p: Params, active: boolean): Plan {
 
 const isUuid = (v: unknown): v is string => typeof v === 'string' && UUID_RE.test(v);
 
+/** A JSON number that is an integer within Postgres `integer` (int4). */
+const isInt4 = (v: unknown): v is number =>
+  typeof v === 'number' && Number.isInteger(v) && v >= -2147483648 && v <= 2147483647;
+
 /** member.pause / member.resume (spec API): one SQL function, status fixed by the action. */
 function setStatus(p: Params, status: 'paused' | 'active'): Plan {
   const reason = optString(p.reason);
@@ -108,6 +113,7 @@ function setStatus(p: Params, status: 'paused' | 'active'): Plan {
 }
 
 // 02 step 20: center actions. Step 21: account.create_or_attach, role.remove, account.reset_pin. 03 A8: member.*, ledger.*.
+// 05 A7: platform.settings.
 const ACTIONS: Record<string, (p: Params) => Plan> = {
   'center.create': (p) => {
     const name = optString(p.name);
@@ -201,6 +207,21 @@ const ACTIONS: Record<string, (p: Params) => Plan> = {
     const reason = optString(p.reason);
     if (!isUuid(p.entryId) || reason === BAD) return { code: 'invalid_request' };
     return { fn: 'admin_void_entry', args: { p_entry_id: p.entryId, p_reason: reason } };
+  },
+  // 05 step A7 (spec API → Platform settings write; AC-19b, D-59). Each value must be a JSON integer within int4,
+  // else invalid_value before any SQL call (a non-integer or out-of-int4 value never reaches the cast, so never 500);
+  // the gate (forbidden) and the bounds (invalid_value) are decided by admin_set_platform_settings.
+  'platform.settings': (p) => {
+    const values = [p.staffPollIntervalMs, p.tvPollIntervalMs, p.tvServedLingerS];
+    if (!values.every(isInt4)) return { code: 'invalid_value' };
+    return {
+      fn: 'admin_set_platform_settings',
+      args: {
+        p_staff_poll_interval_ms: p.staffPollIntervalMs,
+        p_tv_poll_interval_ms: p.tvPollIntervalMs,
+        p_tv_served_linger_s: p.tvServedLingerS,
+      },
+    };
   },
 };
 

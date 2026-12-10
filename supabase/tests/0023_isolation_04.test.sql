@@ -9,6 +9,12 @@
 --     come from pg_temp.seed04() (prelude: menus at A, B, C incl. inactive items; one complete visit per member
 --     persona incl. paused M2, pending T and MC at inactive C), plus a seed guard.
 --   A6/A7: EXECUTE denied × 11 personas for private.service_day, ops_upsert_menu_item, member_check_in.
+-- 05 contract changes (owner-approved, 05 step A6; D-49 superseded by D-56): #4 the S/SM/CA/CB/PA read cells of
+--   visits, orders and menu_items and the CA/CB/PA ledger_history.visit_token_no cells take the 05 matrix values
+--   (staff/admin read their centers' visits, orders and every menu item, platform admins all; visit_token_no filled
+--   for CA/CB/PA); every cell still names an exact row set. #13 guard (d): staff_queue and staff_unserved_visits read
+--   visits/orders and are covered by 0030 (iso_covered_elsewhere). The member cells (M, MAB, M2, T, MC) and my_visits
+--   are unchanged. Red before 05 A6: the changed cells (0 rows, or #null twins, against the 05 values).
 -- Fixtures and helpers: test-utils/isolation_prelude_04.psql (loads isolation_prelude_03.psql; +91 90000 030xx,
 -- in-transaction, rolled back; H-1). Tests never touch fixture wallets.
 -- Red before A3 (M1 part 1): guard (b) is not ok (menu_items, orders, visits missing); then the first matrix
@@ -44,7 +50,7 @@ create temp table iso_required (object text primary key, kind text not null chec
 -- ops the guard requires per kind, and for which personas ('all12' = 11 personas + service_role, 'all11' = 11)
 create temp table iso_required_ops (kind text not null, op text not null, personas text not null check (personas in ('all11', 'all12')),
   primary key (kind, op));
--- views or tables over the 04 tables that another file covers (03 ledger family: 0020)
+-- views or tables over the 04 tables that another file covers (03 ledger family: 0020; 05 staff views: 0030)
 create temp table iso_covered_elsewhere (object text primary key, test_file text not null);
 grant select on pg_temp.iso_matrix, pg_temp.iso_sql, pg_temp.iso_required, pg_temp.iso_required_ops,
   pg_temp.iso_covered_elsewhere to public;
@@ -72,7 +78,10 @@ insert into pg_temp.iso_covered_elsewhere (object, test_file) values
   ('subscriptions',             '0020_isolation_03.test.sql'),
   ('credit_ledger',             '0020_isolation_03.test.sql'),
   ('credit_ledger_notes',       '0020_isolation_03.test.sql'),
-  ('membership_status_changes', '0020_isolation_03.test.sql');
+  ('membership_status_changes', '0020_isolation_03.test.sql'),
+  -- 05 contract change #13 (A6): the staff views read visits/orders; their matrix and coverage guard are in 0030
+  ('staff_queue',               '0030_isolation_05.test.sql'),
+  ('staff_unserved_visits',     '0030_isolation_05.test.sql');
 
 -- "INSERT/UPDATE/DELETE/TRUNCATE any 04 table": 42501 for every persona incl. service_role (writes only in
 -- definer functions; spec M1 grants: SELECT only for authenticated and service_role, nothing for anon)
@@ -122,11 +131,15 @@ select 'member_check_in', 'EXECUTE', p.persona, '42501'
  order by p.ord;
 
 -- A5: read cells (spec §Isolation matrix; 11 personas, no service_role). Expected labels come from seed04():
---   menu_items  "active@X" = the active items of X (mi4:A:off, mi4:B:off are inactive; C is an inactive center)
---   visits/orders/my_visits "own@X" = the persona's own seeded visit(s) at X ("own" for M2: paused, still read)
+--   menu_items  "active@X" = the active items of X (mi4:A:off, mi4:B:off are inactive; C is an inactive center);
+--   05 #4: "all@X" = every item of X incl. the inactive one (staff/center admin), PA every item of every center
+--   visits/orders/my_visits "own@X" = the persona's own seeded visit(s) at X ("own" for M2: paused, still read);
+--   05 #4: visits/orders "all@A" = the 5 seeded A visits (staff/center admin of A), "all@B" = the B visit,
+--   PA "all" = all 7 incl. MC's visit at inactive C
 --   ledger_history.visit_token_no: one row per seeded debit the persona can read — label e4:<m>:d when
---     visit_token_no = that visit's token, e4:<m>:d#null when it is null (row visible, token hidden: CA, CB, PA),
---     nothing for a wrong token; "0 rows" (S, T, MC) = no debit row at all.
+--     visit_token_no = that visit's token, e4:<m>:d#null when it is null (row visible, token hidden),
+--     nothing for a wrong token; "0 rows" (S, T, MC) = no debit row at all. 05 #4: CA, CB, PA read the visits of
+--     their rows, so their tokens are filled (04 R-4 closed).
 insert into pg_temp.iso_sql (object, op, sql) values
   ('visits',         'SELECT', $q$ select id from public.visits $q$),
   ('orders',         'SELECT', $q$ select id from public.orders $q$),
@@ -140,16 +153,16 @@ insert into pg_temp.iso_sql (object, op, sql) values
 insert into pg_temp.iso_matrix (object, op, persona, expected)
 select x.object, 'SELECT', x.persona, x.expected
   from (values
-    -- visits SELECT: 42501 | own@A | own@A,B | own | 0 | own@A | 0 | 0 | 0 | 0 | 0
+    -- visits SELECT (05 #4): 42501 | own@A | own@A,B | own | all@A | all@A | all@A | all@B | all | 0 | 0
     (1, 'visits', 'anon', '42501'),
     (1, 'visits', 'M',    'v4:M@A'),
     (1, 'visits', 'MAB',  'v4:MAB@A,v4:MAB@B'),
     (1, 'visits', 'M2',   'v4:M2@A'),
-    (1, 'visits', 'S',    ''),
-    (1, 'visits', 'SM',   'v4:SM@A'),
-    (1, 'visits', 'CA',   ''),
-    (1, 'visits', 'CB',   ''),
-    (1, 'visits', 'PA',   ''),
+    (1, 'visits', 'S',    'v4:M2@A,v4:M@A,v4:MAB@A,v4:SM@A,v4:T@A'),
+    (1, 'visits', 'SM',   'v4:M2@A,v4:M@A,v4:MAB@A,v4:SM@A,v4:T@A'),
+    (1, 'visits', 'CA',   'v4:M2@A,v4:M@A,v4:MAB@A,v4:SM@A,v4:T@A'),
+    (1, 'visits', 'CB',   'v4:MAB@B'),
+    (1, 'visits', 'PA',   'v4:M2@A,v4:M@A,v4:MAB@A,v4:MAB@B,v4:MC@C,v4:SM@A,v4:T@A'),
     (1, 'visits', 'T',    ''),
     (1, 'visits', 'MC',   ''),
     -- orders SELECT: same cells as visits (both orders of each visit)
@@ -157,23 +170,23 @@ select x.object, 'SELECT', x.persona, x.expected
     (2, 'orders', 'M',    'o4:M@A:shake,o4:M@A:tea'),
     (2, 'orders', 'MAB',  'o4:MAB@A:shake,o4:MAB@A:tea,o4:MAB@B:shake,o4:MAB@B:tea'),
     (2, 'orders', 'M2',   'o4:M2@A:shake,o4:M2@A:tea'),
-    (2, 'orders', 'S',    ''),
-    (2, 'orders', 'SM',   'o4:SM@A:shake,o4:SM@A:tea'),
-    (2, 'orders', 'CA',   ''),
-    (2, 'orders', 'CB',   ''),
-    (2, 'orders', 'PA',   ''),
+    (2, 'orders', 'S',    'o4:M2@A:shake,o4:M2@A:tea,o4:M@A:shake,o4:M@A:tea,o4:MAB@A:shake,o4:MAB@A:tea,o4:SM@A:shake,o4:SM@A:tea,o4:T@A:shake,o4:T@A:tea'),
+    (2, 'orders', 'SM',   'o4:M2@A:shake,o4:M2@A:tea,o4:M@A:shake,o4:M@A:tea,o4:MAB@A:shake,o4:MAB@A:tea,o4:SM@A:shake,o4:SM@A:tea,o4:T@A:shake,o4:T@A:tea'),
+    (2, 'orders', 'CA',   'o4:M2@A:shake,o4:M2@A:tea,o4:M@A:shake,o4:M@A:tea,o4:MAB@A:shake,o4:MAB@A:tea,o4:SM@A:shake,o4:SM@A:tea,o4:T@A:shake,o4:T@A:tea'),
+    (2, 'orders', 'CB',   'o4:MAB@B:shake,o4:MAB@B:tea'),
+    (2, 'orders', 'PA',   'o4:M2@A:shake,o4:M2@A:tea,o4:M@A:shake,o4:M@A:tea,o4:MAB@A:shake,o4:MAB@A:tea,o4:MAB@B:shake,o4:MAB@B:tea,o4:MC@C:shake,o4:MC@C:tea,o4:SM@A:shake,o4:SM@A:tea,o4:T@A:shake,o4:T@A:tea'),
     (2, 'orders', 'T',    ''),
     (2, 'orders', 'MC',   ''),
-    -- menu_items SELECT: 42501 | active@A | active@A,B | active@A | 0 | active@A | 0 | 0 | 0 | 0 | 0
+    -- menu_items SELECT (05 #4): 42501 | active@A | active@A,B | active@A | all@A | all@A | all@A | all@B | all | 0 | 0
     (3, 'menu_items', 'anon', '42501'),
     (3, 'menu_items', 'M',    'mi4:A:hot,mi4:A:shake,mi4:A:tea,mi4:A:tea2'),
     (3, 'menu_items', 'MAB',  'mi4:A:hot,mi4:A:shake,mi4:A:tea,mi4:A:tea2,mi4:B:hot,mi4:B:shake,mi4:B:tea'),
     (3, 'menu_items', 'M2',   'mi4:A:hot,mi4:A:shake,mi4:A:tea,mi4:A:tea2'),
-    (3, 'menu_items', 'S',    ''),
-    (3, 'menu_items', 'SM',   'mi4:A:hot,mi4:A:shake,mi4:A:tea,mi4:A:tea2'),
-    (3, 'menu_items', 'CA',   ''),
-    (3, 'menu_items', 'CB',   ''),
-    (3, 'menu_items', 'PA',   ''),
+    (3, 'menu_items', 'S',    'mi4:A:hot,mi4:A:off,mi4:A:shake,mi4:A:tea,mi4:A:tea2'),
+    (3, 'menu_items', 'SM',   'mi4:A:hot,mi4:A:off,mi4:A:shake,mi4:A:tea,mi4:A:tea2'),
+    (3, 'menu_items', 'CA',   'mi4:A:hot,mi4:A:off,mi4:A:shake,mi4:A:tea,mi4:A:tea2'),
+    (3, 'menu_items', 'CB',   'mi4:B:hot,mi4:B:off,mi4:B:shake,mi4:B:tea'),
+    (3, 'menu_items', 'PA',   'mi4:A:hot,mi4:A:off,mi4:A:shake,mi4:A:tea,mi4:A:tea2,mi4:B:hot,mi4:B:off,mi4:B:shake,mi4:B:tea,mi4:C:hot,mi4:C:shake,mi4:C:tea'),
     (3, 'menu_items', 'T',    ''),
     (3, 'menu_items', 'MC',   ''),
     -- my_visits SELECT: 42501 | own@A | own@A,B | own | 0 | own@A | 0 | 0 | 0 | 0 | 0
@@ -188,16 +201,16 @@ select x.object, 'SELECT', x.persona, x.expected
     (4, 'my_visits', 'PA',   ''),
     (4, 'my_visits', 'T',    ''),
     (4, 'my_visits', 'MC',   ''),
-    -- ledger_history.visit_token_no: 42501 | own | own | own | 0 rows | own | null | null | null | 0 | 0
+    -- ledger_history.visit_token_no (05 #4): 42501 | own | own | own | 0 rows | own | A rows filled | B rows filled | filled | 0 | 0
     (5, 'ledger_history', 'anon', '42501'),
     (5, 'ledger_history', 'M',    'e4:M@A:d'),
     (5, 'ledger_history', 'MAB',  'e4:MAB@A:d,e4:MAB@B:d'),
     (5, 'ledger_history', 'M2',   'e4:M2@A:d'),
     (5, 'ledger_history', 'S',    ''),
     (5, 'ledger_history', 'SM',   'e4:SM@A:d'),
-    (5, 'ledger_history', 'CA',   'e4:M2@A:d#null,e4:M@A:d#null,e4:MAB@A:d#null,e4:SM@A:d#null,e4:T@A:d#null'),
-    (5, 'ledger_history', 'CB',   'e4:MAB@B:d#null'),
-    (5, 'ledger_history', 'PA',   'e4:M2@A:d#null,e4:M@A:d#null,e4:MAB@A:d#null,e4:MAB@B:d#null,e4:MC@C:d#null,e4:SM@A:d#null,e4:T@A:d#null'),
+    (5, 'ledger_history', 'CA',   'e4:M2@A:d,e4:M@A:d,e4:MAB@A:d,e4:SM@A:d,e4:T@A:d'),
+    (5, 'ledger_history', 'CB',   'e4:MAB@B:d'),
+    (5, 'ledger_history', 'PA',   'e4:M2@A:d,e4:M@A:d,e4:MAB@A:d,e4:MAB@B:d,e4:MC@C:d,e4:SM@A:d,e4:T@A:d'),
     (5, 'ledger_history', 'T',    ''),
     (5, 'ledger_history', 'MC',   '')
   ) as x(oi, object, persona, expected)

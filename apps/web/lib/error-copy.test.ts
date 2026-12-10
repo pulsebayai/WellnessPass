@@ -111,7 +111,35 @@ const SECTION_12: Row[] = [
   { code: 'menu_item_unavailable', ctx: { surface: 'checkin' }, copy: "That choice isn't available now. Choose another." },
 ];
 
-const ALL_ROWS: Row[] = [...SECTION_10, ...SECTION_11, ...SECTION_12];
+/**
+ * 05 spec.md UX §7, one row per 05 code (literal copy; intentional test change #16, owner 9 Dec 2026; architect N-4).
+ * invalid_value (console-admin platform.settings) has no 05 client copy yet (08 edit form), so the console gets
+ * the generic copy (P-4). The 5 queue codes use the staff Android surface 'queue'. Keeps the coverage check
+ * below exhaustive over every ERROR_CODES member.
+ */
+const SECTION_13: Row[] = [
+  { code: 'invalid_value', ctx: { surface: 'console' }, copy: 'Something went wrong. Try again.' },
+  {
+    code: 'state_changed',
+    ctx: { surface: 'queue', center, token: '012', state: 'Preparing' },
+    copy: 'Already updated on another phone. Now: Preparing.',
+  },
+  { code: 'state_changed', ctx: { surface: 'queue', center, token: '012' }, copy: 'Already done on another phone.' },
+  { code: 'visit_not_active', ctx: { surface: 'queue', center, token: '012' }, copy: 'This visit has already ended. Nothing was changed.' },
+  { code: 'already_refunded', ctx: { surface: 'queue', center, token: '012' }, copy: "This visit's credit was already refunded." },
+  {
+    code: 'not_refundable',
+    ctx: { surface: 'queue', center, token: '012' },
+    copy: "The shake was served, so this visit can't be refunded here.",
+  },
+  {
+    code: 'invalid_transition',
+    ctx: { surface: 'queue', center, token: '012' },
+    copy: "We couldn't confirm this change. Try again to check.",
+  },
+];
+
+const ALL_ROWS: Row[] = [...SECTION_10, ...SECTION_11, ...SECTION_12, ...SECTION_13];
 
 describe('UX-AC-25: §10 copy from @wp/domain errorCopy', () => {
   it('every ERROR_CODES member has a §10 row', () => {

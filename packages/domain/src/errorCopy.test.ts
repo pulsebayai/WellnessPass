@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { ERROR_CODES, errorCopy, type ErrorCode } from './errorCopy';
 import { RESERVED_SLUGS } from './slug';
 
-type Surface = 'sign_in' | 'set_pin' | 'center' | 'person' | 'console' | 'member' | 'ledger' | 'checkin';
+type Surface = 'sign_in' | 'set_pin' | 'center' | 'person' | 'console' | 'member' | 'ledger' | 'checkin' | 'queue';
 const ALL: Surface[] = ['sign_in', 'set_pin', 'center', 'person', 'console'];
 const CONSOLE: Surface[] = ['center', 'person', 'console'];
 
@@ -24,6 +24,8 @@ const API_CODES = [
   // 04 (spec API → Error codes, 04 additions; approved change #30, stricter)
   'center_not_found', 'not_member', 'membership_paused', 'no_credits', 'active_visit_exists',
   'shake_required', 'invalid_order', 'menu_item_unavailable',
+  // 05 (spec API → Error codes, 05 additions + console-admin platform.settings; approved change #16, P-4)
+  'state_changed', 'visit_not_active', 'invalid_transition', 'not_refundable', 'already_refunded', 'invalid_value',
 ] as const;
 
 /** Surfaces where §10 gives the code visible copy (pin_change_required on sign-in has none: it routes to Set new PIN). */
@@ -75,6 +77,14 @@ const APPLICABLE: Record<(typeof API_CODES)[number], Surface[]> = {
   shake_required: ['checkin'],
   invalid_order: ['checkin'],
   menu_item_unavailable: ['checkin'],
+  // 05 (UX §7; staff Android surface 'queue', approved change #16). checkin gets no visible copy for
+  // state_changed / visit_not_active (silent re-read, Deviation D-7). invalid_value: no 05 client (P-4, 08 adds copy).
+  state_changed: ['queue'],
+  visit_not_active: ['queue'],
+  invalid_transition: ['queue'],
+  not_refundable: ['queue'],
+  already_refunded: ['queue'],
+  invalid_value: [],
 };
 
 const FULL_CTX = {
@@ -90,6 +100,8 @@ const FULL_CTX = {
   orderId: 'E2E-ORDER-0001',
   // 04: active_visit_exists names the formatted token
   token: '012',
+  // 05: state_changed names the staff pill label of the current state
+  state: 'Preparing',
 } as const;
 
 describe('ERROR_CODES', () => {
@@ -425,5 +437,76 @@ describe('errorCopy: §11 copy per 04 code × checkin', () => {
         "E2E Center isn't taking check-ins",
       );
     }
+  });
+});
+
+// 05 step A3 (approved change #16; UX §7, UX-AC-19 copy side; P-4, P-5 / Deviation D-7).
+// Surface 'queue' = staff Android (card, cancel/refund sheet, Not served); ctx token = formatToken(tokenNo),
+// center = center name, state = staffOrderStateLabel(kind, currentState).label. state_changed: with ctx.state →
+// "Already updated on another phone. Now: {state}."; without it (the order left the tab, so no staff label) →
+// "Already done on another phone." Codes UX §7 lists under "others" (and invalid_transition, a client bug) →
+// "We couldn't confirm this change. Try again to check." (the card adds the "!" glyph, as in 02–04).
+const Q = { center: 'E2E Center', token: '012' } as const;
+const Q_RETRY = "We couldn't confirm this change. Try again to check.";
+
+describe('errorCopy: UX §7 copy per 05 code × queue', () => {
+  it.each([
+    ['visit_not_active', 'This visit has already ended. Nothing was changed.'],
+    ['already_refunded', "This visit's credit was already refunded."],
+    ['not_refundable', "The shake was served, so this visit can't be refunded here."],
+    ['invalid_transition', Q_RETRY],
+    // reused codes on the new surface
+    ['not_found', "Token 012 isn't in the queue any more."],
+    ['reason_required', 'Choose a reason.'],
+    ['center_inactive', 'E2E Center is turned off'],
+    ['rate_limited', 'Too many changes in a short time. Wait a minute and try again.'],
+    ['idempotency_conflict', Q_RETRY],
+    ['invalid_request', Q_RETRY],
+    ['error', Q_RETRY],
+    ['unauthorized', 'Your access changed. Please sign in again.'],
+    ['pin_change_required', 'Your access changed. Please sign in again.'],
+  ] as const)('%s on queue', (code, copy) => {
+    expect(errorCopy(code, { surface: 'queue', ...Q })).toBe(copy);
+  });
+
+  it('state_changed with the current staff state → "Already updated on another phone. Now: {state}."', () => {
+    expect(errorCopy('state_changed', { surface: 'queue', ...Q, state: 'Preparing' })).toBe(
+      'Already updated on another phone. Now: Preparing.',
+    );
+    expect(errorCopy('state_changed', { surface: 'queue', ...Q, state: 'Served, drinking' })).toBe(
+      'Already updated on another phone. Now: Served, drinking.',
+    );
+  });
+
+  it('state_changed without a state (order left the tab) → "Already done on another phone."', () => {
+    expect(errorCopy('state_changed', { surface: 'queue', ...Q })).toBe('Already done on another phone.');
+  });
+
+  it('token and center come from ctx (1000, E2E Center B)', () => {
+    const b = { surface: 'queue', center: 'E2E Center B', token: '1000' } as const;
+    expect(errorCopy('not_found', b)).toBe("Token 1000 isn't in the queue any more.");
+    expect(errorCopy('center_inactive', b)).toBe('E2E Center B is turned off');
+  });
+
+  it('center_inactive on queue ignores viewer', () => {
+    for (const viewer of ['platform_admin', 'center_admin'] as const) {
+      expect(errorCopy('center_inactive', { surface: 'queue', center: 'E2E Center', viewer })).toBe('E2E Center is turned off');
+    }
+  });
+
+  it('existing surfaces keep their copy for the reused codes (reason_required, not_found, center_inactive)', () => {
+    expect(errorCopy('reason_required', { surface: 'center' })).toBe('Enter a reason (at least 3 characters).');
+    expect(errorCopy('not_found', { surface: 'center' })).toBe('Center not found.');
+    expect(errorCopy('center_inactive', { surface: 'checkin', center: 'E2E Center' })).toBe("E2E Center isn't taking check-ins");
+  });
+});
+
+describe('errorCopy: 05 codes outside their surface → generic copy, no throw (P-4, P-5 / D-7)', () => {
+  const GENERIC = 'Something went wrong. Try again.';
+  it.each([['console'], ['center'], ['person'], ['member'], ['ledger']] as const)('invalid_value on %s', (surface) => {
+    expect(errorCopy('invalid_value', { surface })).toBe(GENERIC);
+  });
+  it.each([['state_changed'], ['visit_not_active']] as const)('%s on checkin (silent re-read; no visible copy)', (code) => {
+    expect(errorCopy(code, { surface: 'checkin', center: 'E2E Center' })).toBe(GENERIC);
   });
 });
