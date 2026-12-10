@@ -20,6 +20,16 @@ export async function fetchActiveVisit(centerId: string): Promise<MyVisit | null
 }
 
 /**
+ * One visit of the caller by id, in any status (05 C-1: every status-screen read after the first, so the screen can
+ * show completed and cancelled). Resolves to the row or null (not readable); a failed read rejects.
+ */
+export async function fetchVisitById(visitId: string): Promise<MyVisit | null> {
+  const { data, error } = await supabase.from('my_visits').select('*').eq('visit_id', visitId).maybeSingle();
+  if (error) throw new Error('visit_unavailable');
+  return (data ?? null) as MyVisit | null;
+}
+
+/**
  * Every active visit of the caller (at most one per center), for the wallet row and app start / foreground routing
  * (UX §1, §9). A list: a member may hold an active visit at each of their centers.
  */

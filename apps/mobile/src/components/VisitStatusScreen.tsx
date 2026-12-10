@@ -1,6 +1,7 @@
-import { errorCopy, formatToken, orderStateLabel } from '@wp/domain';
-import { useEffect, useRef, useState, type ComponentRef, type ReactNode } from 'react';
+import { errorCopy, formatToken, orderStateLabel, type ErrorCode } from '@wp/domain';
+import { useCallback, useEffect, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import { AccessibilityInfo, Pressable, RefreshControl, ScrollView, StyleSheet, Text, Vibration, View } from 'react-native';
+import { useQueueAction, type QueueActionOutcome } from '../lib/useQueueAction';
 import type { MyVisit } from '../lib/supabase';
 import { colors, radius } from '../lib/theme';
 import { useVisitStatus, visitEnded } from '../lib/useVisitStatus';
@@ -97,10 +98,122 @@ function OrderCard({ visit, kind, stale, lastUpdated }: CardProps) {
   );
 }
 
+const DONE_NO_ANSWER = "We couldn't confirm. Try again to check.";
+
+type DoneTeaProps = {
+  visit: MyVisit;
+  online: boolean;
+  /** One read now (success, noop, state_changed, visit_not_active). */
+  reread: () => Promise<void>;
+};
+
+/**
+ * "Done with tea" (05 UX §3): tea served and visit active only. One press = one `tea_done` call; the key is made per
+ * press and kept only after no answer (D-48, `useQueueAction`). The no-answer line is a component string (P-5).
+ */
+function DoneWithTea({ visit, online, reread }: DoneTeaProps) {
+  const actions = useQueueAction();
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const mounted = useRef(true);
+  const [error, setError] = useState<{ text: string; retry: boolean; n: number } | null>(null);
+  const errorRef = useRef<ComponentRef<typeof Text> | null>(null);
+  const cardKey = visit.visit_id;
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  // Focus moves to the error line once per failure, never announced (no live region, §0 item 9.4).
+  useEffect(() => {
+    if (!error) return;
+    const t = setTimeout(() => {
+      if (errorRef.current) AccessibilityInfo.sendAccessibilityEvent(errorRef.current, 'focus');
+    }, FOCUS_DELAY_MS);
+    return () => clearTimeout(t);
+  }, [error]);
+
+  const handle = useCallback(
+    async (outcome: QueueActionOutcome) => {
+      if (outcome.kind === 'no_answer') {
+        if (mounted.current) setError((e) => ({ text: DONE_NO_ANSWER, retry: true, n: (e?.n ?? 0) + 1 }));
+        return;
+      }
+      if (outcome.kind === 'idle') return;
+      if (outcome.kind === 'ok' || outcome.code === 'state_changed' || outcome.code === 'visit_not_active') {
+        // Success (incl. noop) or the state moved on: show what the read says, no error (§3, §7 checkin rows).
+        if (mounted.current) setError(null);
+        await reread();
+        return;
+      }
+      let text = errorCopy('error', { surface: 'checkin' });
+      try {
+        text = errorCopy(outcome.code as ErrorCode, { surface: 'checkin', center: visit.center_name });
+      } catch {
+        // unknown code: the generic copy
+      }
+      if (mounted.current) setError((e) => ({ text, retry: false, n: (e?.n ?? 0) + 1 }));
+    },
+    [reread, visit.center_name],
+  );
+
+  const run = useCallback(
+    async (call: () => Promise<QueueActionOutcome>) => {
+      if (busyRef.current || !online) return;
+      busyRef.current = true;
+      setBusy(true);
+      try {
+        await handle(await call());
+      } finally {
+        busyRef.current = false;
+        if (mounted.current) setBusy(false);
+      }
+    },
+    [handle, online],
+  );
+
+  const press = () => void run(() => actions.send(cardKey, { action: 'tea_done', visitId: visit.visit_id }));
+  const retry = () =>
+    void run(async () => {
+      const outcome = await actions.retry(cardKey);
+      return outcome.kind === 'idle' ? actions.send(cardKey, { action: 'tea_done', visitId: visit.visit_id }) : outcome;
+    });
+
+  const disabled = busy || !online;
+  return (
+    <View style={s.block}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={busy ? 'Saving…' : 'Done with tea, your shake then joins the shake queue'}
+        accessibilityState={{ disabled, busy }}
+        disabled={disabled}
+        onPress={press}
+        style={[s.primary, disabled ? s.primaryDisabled : null]}
+      >
+        <Text style={[s.primaryText, disabled ? s.primaryTextDisabled : null]}>{busy ? 'Saving…' : 'Done with tea'}</Text>
+      </Pressable>
+      {online ? (
+        <Text style={s.sub}>{"Tap when you've finished your tea. Your shake then joins the shake queue."}</Text>
+      ) : (
+        <Text style={s.reason}>Connect to the internet to tell the counter.</Text>
+      )}
+      {error ? (
+        <>
+          <ErrorLine text={error.text} live={false} textRef={errorRef} />
+          {error.retry ? <TryAgain onPress={retry} /> : null}
+        </>
+      ) : null}
+    </View>
+  );
+}
+
 // Visit status (04 UX §8): the screen the member shows at the counter. Reads through `useVisitStatus` only; the last
 // read stays in memory, never on the device. No balance here.
 export function VisitStatusScreen({ centerId, notice, placed: placedProp, onClose }: Props) {
-  const { visit, failed, updatedAt, online, refreshing, refresh } = useVisitStatus(centerId);
+  const { visit, failed, updatedAt, online, refreshing, refresh, reread } = useVisitStatus(centerId);
   // Route params are pending from mount (D-51); later prop changes are ignored. Nothing from them shows before the first
   // successful read, which decides once (open, Try again, periodic refresh or reconnect); then they are discarded.
   const [pending] = useState(() => ({ placed: placedProp, hasNotice: Boolean(notice) }));
@@ -181,6 +294,7 @@ export function VisitStatusScreen({ centerId, notice, placed: placedProp, onClos
     const center = visit.center_name;
     const token = formatToken(visit.token_no);
     const ended = visitEnded(visit);
+    const cancelled = visit.status === 'cancelled';
     body = (
       <>
         <Text style={s.eyebrow}>{`YOUR VISIT AT ${center.toUpperCase()}`}</Text>
@@ -195,7 +309,18 @@ export function VisitStatusScreen({ centerId, notice, placed: placedProp, onClos
           <Text style={[s.tokenNo, ended ? s.inkText : null]} maxFontSizeMultiplier={1.5}>{token}</Text>
           <Text style={[s.tokenLine, ended ? s.inkText : null]}>Show this token at the counter.</Text>
         </View>
-        {ended ? (
+        {cancelled ? (
+          // 05 UX §3: the reason (and end_reason) is never shown to the member (D-36 analogue).
+          <View style={s.block}>
+            <Text style={s.h1} accessibilityRole="header">Your visit was cancelled</Text>
+            <Text style={s.bodyText}>{`Token ${token} at ${center} was cancelled at the counter.`}</Text>
+            <Text style={s.bodyText}>
+              {visit.refunded === true
+                ? `1 shake credit was returned to your balance at ${center}.`
+                : 'Ask at the counter if you have a question about your credit.'}
+            </Text>
+          </View>
+        ) : ended ? (
           <View style={s.block}>
             <Text style={s.h1} accessibilityRole="header">Enjoy your shake!</Text>
             <Text style={s.bodyText}>{`Your visit at ${center} is complete.`}</Text>
@@ -204,9 +329,12 @@ export function VisitStatusScreen({ centerId, notice, placed: placedProp, onClos
           <>
             <OrderCard visit={visit} kind="tea" stale={stale} lastUpdated={time} />
             <OrderCard visit={visit} kind="shake" stale={stale} lastUpdated={time} />
+            {visit.status === 'active' && visit.tea_state === 'served' ? (
+              <DoneWithTea key={visit.visit_id} visit={visit} online={online} reread={reread} />
+            ) : null}
           </>
         )}
-        <Text style={s.bodyText}>{`1 shake credit used at ${center}.`}</Text>
+        {cancelled ? null : <Text style={s.bodyText}>{`1 shake credit used at ${center}.`}</Text>}
         {stale ? (
           time ? <Text style={s.updated}>{`Last updated ${time}`}</Text> : null
         ) : failed ? (
@@ -291,4 +419,10 @@ const s = StyleSheet.create({
   helper: { color: colors.ink, fontSize: 14 },
   bodyText: { color: colors.ink, fontSize: 16 },
   updated: { color: colors.muted, fontSize: 14 },
+  primary: { minHeight: 52, borderRadius: radius.input, backgroundColor: colors.green, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 24 },
+  primaryDisabled: { backgroundColor: colors.line },
+  primaryText: { color: colors.paper, fontWeight: '700', fontSize: 16 },
+  primaryTextDisabled: { color: colors.ink },
+  sub: { color: colors.muted, fontSize: 14 },
+  reason: { color: colors.muted, fontSize: 14, fontWeight: '600' },
 });

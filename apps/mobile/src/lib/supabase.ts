@@ -61,6 +61,15 @@ export type MyVisit = {
   surprise: boolean;
   shake_state: OrderState;
   shake_label: string;
+  // 05 (AC-18, appended view columns). Always returned by `my_visits` (`select=*`); optional in the type only so 04
+  // fixtures typed as `MyVisit` (test paths) still compile, as `MyMembership.center_slug`.
+  /** Why the visit ended (null while active). Never rendered to the member. */
+  end_reason?: VisitEndReason | null;
+  ended_at?: string | null;
+  /** false = an earlier service day (center-local): an `active` row is treated as ended (AC-14, AC-32). */
+  is_current_day?: boolean;
+  /** A +1 refund exists for this visit. */
+  refunded?: boolean;
 };
 
 /** One active `menu_items` row of a member center, as the app reads it (04). */
