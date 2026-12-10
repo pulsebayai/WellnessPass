@@ -151,7 +151,7 @@ Plus a header "Updated" note: `maint android-e2e-speed (owner 10 Dec): E2E APK c
 ## 10. Steps
 Never batched (CI workflow change, D-44). One tester → builder → verifier loop.
 - [ ] **T1 tester (red).** Write §6 (`test-pitfalls.test.ts` + fixtures + toJSON baseline per option R) and §7 S1–S5. Run `bash scripts/tests/run.sh fast` locally: pitfall tests green, S1–S5 red for "script missing"/"step missing", no other file changes result. Commit `test: maint android-e2e speed — fingerprint, flows, apk verify, wiring, pitfall checks (red)`, push, read the `ci` **unit** job only; handoff records run id, failing test names, one-line reason each. Must not touch existing tests.
-- [ ] **T2 builder.** `scripts/ci/android-e2e-fingerprint.sh`, `scripts/ci/android-e2e-apk.sh`, `scripts/ci/android-e2e-flows.sh`, `.github/workflows/android-e2e.yml` exactly per §4–§5. Nothing else. Unit job green, full `ci` green. Then the proof runs (§12). Commit `build: maint android-e2e speed — E2E APK cache, NDK pre-install, flow subset dispatch`. If the E2E marker is not found in a genuine build, or the cold→warm pair does not hit (e.g. the local anon key is not stable between runs), stop: `Blocked - needs architect`.
+- [x] **T2 builder.** `scripts/ci/android-e2e-fingerprint.sh`, `scripts/ci/android-e2e-apk.sh`, `scripts/ci/android-e2e-flows.sh`, `.github/workflows/android-e2e.yml` exactly per §4–§5. Nothing else. Unit job green, full `ci` green. Then the proof runs (§12). Commit `build: maint android-e2e speed — E2E APK cache, NDK pre-install, flow subset dispatch`. If the E2E marker is not found in a genuine build, or the cold→warm pair does not hit (e.g. the local anon key is not stable between runs), stop: `Blocked - needs architect`.
 - [ ] **T3 verifier.** Red run reason (`gh run view <id> --log-failed`), green run, diff ⊆ "Files that change", no existing test edited, §3 table still holds (run `regression-wiring`, `eas-scan-hook`, `android-e2e-wiring` output in the unit log), §4.4 rules, no `${{ }}` in new `run:` lines, no secret or env value in logs, proof-run timings and summaries.
 - [ ] **T4 reviewer + PR.** Review; after owner confirmation: architecture line (§9) and tester checklist (§8) as separate `arch:`/docs commits; PR with the proof table; label `mobile-e2e`.
 
@@ -180,6 +180,9 @@ Fail-closed behaviour (wrong code → no reuse) is proven by S2/S5 in P1, not by
 - **R4 Missed input** (fail-open risk): an input outside the pathspecs that changes the APK. Mitigated by including the whole workflow, `packages/`, root config and the `workspace:` dependency check; RN/Gradle/Expo versions come via the lockfile. Native code outside these paths does not exist in this repo (prebuild `--clean` regenerates `android/`).
 - **R5 `--build-cache`**: content-keyed and relocatable; if it ever produces a bad APK, the marker check and Maestro catch it; removal is a one-word change.
 - **R6 Subset misuse**: mitigated by dispatch-only input, SUBSET summary + warning + artifact name; the release policy line (§9) forbids citing it.
+
+## Deviations from plan
+- T2 (builder): (1) fingerprint `tool java` = first line of `java -version` that does not start with `Picked up ` (JVM `JAVA_TOOL_OPTIONS` notices echo env values and would make the key host-dependent); (2) the fingerprint also writes `<out-dir>/status` (`ok` or the not-cacheable reason) so `android-e2e-apk.sh verify` can print `E2E APK: built, not cached (<reason>)` without a second env input on the verify step; (3) the moved setup-gradle step is named `Set up Gradle`; the APK/NDK cache steps and the upload-artifact `with:` use block style (a flow mapping cannot hold `${{ }}`); (4) the cold android-e2e run was dispatched after `ci` attempt 1 (unit, lint, typecheck, build, db, functions green; web e2e failed in `playwright install --with-deps`: apt `Unable to locate package fonts-ipafont-gothic`, runner mirror) and before attempt 2 finished green; (5) §9 "Updated" header note not added (brief: the one release-policy sentence only); (6) shellcheck not run (not installed; install refused in this workspace), `bash -n` only.
 
 ## Session log
 ### 2026-12-10 · architect
@@ -210,3 +213,22 @@ Fail-closed behaviour (wrong code → no reuse) is proven by S2/S5 in P1, not by
   - [Likely] S1 asserts the NDK-not-found `::warning` text verbatim from §4.2, and that the key is exactly `wp-e2e-apk-v1-` + sha256 of `manifest.txt` bytes.
   - [Likely] S3 accepts `if:` bare or wrapped in `${{ }}`, and `with:`/`env:` in block or flow style.
 - **Next:** builder T2 (scripts + workflow per §4–§5; the tests above are the contract).
+
+#### builder · T2 · 2026-12-10
+- **Read:** CLAUDE.md, architecture.md (release policy 1), this doc in full (design, owner decisions 6618486, tester handoff 8da28ac), the five T1 tests, `android-e2e.yml`, the three existing wiring tests (not edited).
+- **Produced (26701b4, `build:`):** `scripts/ci/android-e2e-fingerprint.sh`, `scripts/ci/android-e2e-flows.sh`, `scripts/ci/android-e2e-apk.sh` (new, mode 755), `.github/workflows/android-e2e.yml` (§4.1 steps 5–14, `workflow_dispatch.inputs.flows`, `--build-cache`, SUBSET artifact name), `sdlc/product/architecture.md` (the one §9 release-policy sentence, owner approved; nothing else). No test, `android-e2e-run.sh`, `regression.yml` or `ci.yml` touched; scan-hook variable not named in any new script.
+- **Local:** `bash scripts/tests/run.sh fast` rc 0 (S1–S5 56/56, S3 16/16, regression-wiring / eas-scan-hook / android-e2e-wiring ok); `pnpm lint` 0; `pnpm typecheck` 0; `bash -n` on the three scripts.
+- **ci (P1):** 48571966935 on 26701b4: attempt 1 web e2e failed on the runner's apt mirror (Playwright deps, unrelated); attempt 2 (re-run failed jobs) **all green**, incl. evidence summary.
+- **Proof runs (android-e2e, ref `maint/android-e2e-speed`, 26701b4):**
+
+  | Run | Id | Total (job) | Build APK | Maestro | APK cache | NDK | `#44 summary` |
+  |---|---|---|---|---|---|---|---|
+  | Baseline (before) | 48539401763 | ~45 min | 20.1 min | 14.8 min | — | Gradle download | — |
+  | P2 cold (dispatch, all flows) | 48573613923 attempt 1 | 39.8 min (14:54:49–15:34:36) | 21.5 min | 14.7 min (16/16 in 12m 22s) | miss → `E2E APK: built and stored (wp-e2e-apk-v1-3a061a5f…31543)`, `Cache saved` | miss; `Installing NDK 27.1.12297006 (attempt 1)` → installed, 30 s; setup-gradle 26 s; Save NDK skipped (not main) | flows=16 failed=0 phone_input=0 crash_anr=0 relaunch=0 settle_timeout=0 |
+  | P3 warm (REST rerun of P2) | 48573613923 attempt 2 | **16.7 min** (15:35:25–15:52:07) | skipped | 14.6 min (16/16 in 12m 17s) | **hit**, same key, `E2E APK: cache hit (…)`, verify pass | restore/install/setup-gradle skipped | flows=16 failed=0 phone_input=0 crash_anr=0 relaunch=0 settle_timeout=0 |
+  | P4 subset (`flows=signin-member`) | 48585638716 | 4.7 min (15:52:54–15:57:36) | skipped (hit, same key) | 3.0 min (1/1) | hit | skipped | flows=1 failed=0 phone_input=0 crash_anr=0 relaunch=0 settle_timeout=0 |
+
+  P4 summary: `### Android e2e scope: SUBSET – NOT a full run (1 of 16 flows: signin-member). Does not count for a PR, nightly or release.`; artifact `results-android-e2e-SUBSET`. P2/P3 summary `FULL (all 16 flows)`.
+- **State:** T2 done. Risk R1 (Hermes marker) disproved as a blocker: `Verify E2E APK` found `e2e-scan` in the genuine build. R2 (local anon key stable) holds: a fresh dispatch (P4) hit the same key. `--build-cache` did not shorten the cold build (21.5 vs 20.1 min): on a branch setup-gradle is read-only and main has no build-cache entries yet; the nightly on main will seed them.
+- **Assumptions:** [Certain] the three existing wiring tests unchanged and green (local + ci unit). [Certain] warm target ≤ 25 min met (16.7). [Likely] the NDK cache is first written by the next main nightly (`Save Android NDK` main only, by design). [Uncertain] whether `--build-cache` helps a cold build once main's Gradle cache holds task outputs; measure on a later cold run. [Likely] the job log still prints `FIXTURE_PIN` in step env blocks (pre-existing #63, not changed here).
+- **Next:** verifier T3 (red 48568938677 unit 149231458398; green ci 48571966935 attempt 2; proof runs above; diff ⊆ §11 + the §9 sentence).
