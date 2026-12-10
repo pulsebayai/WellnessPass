@@ -15,3 +15,6 @@ test-results/
 .next/
 next-env.d.ts
 *.tsbuildinfo
+# E2E APK cache work dirs (scripts/ci/android-e2e-{fingerprint,apk}.sh)
+.e2e-apk/
+.e2e-apk-fp/

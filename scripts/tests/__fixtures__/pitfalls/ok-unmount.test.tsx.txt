@@ -1,0 +1,36 @@
+// Fixture for scripts/tests/test-pitfalls.test.ts (a): documented false positives, none may be reported.
+// view.unmount() in a line comment
+/* view.unmount() at the start of a block comment */
+/**
+ * view.unmount() inside JSDoc
+ */
+import { render, act } from '@testing-library/react-native';
+
+const mockCamera = { unmounts: 0 };
+mockCamera.unmounts += 1;
+
+class FakeView {
+  unmount() {
+    return Promise.resolve();
+  }
+}
+
+function unmount(): void {}
+type Unmountable = { unmount(): Promise<void> };
+
+it('awaits every unmount', async () => {
+  const view = render(<Thing />);
+  const r = { view };
+  await view.unmount();
+  await r.view.unmount();
+  await act(async () => { await view.unmount(); });
+  await
+    view.unmount();
+  const { unmount: u } = view;
+  expect(mockCamera.unmounts).toBe(1); // later we call view.unmount()
+  forceunmount();
+  view.unmount(); // pitfall-ok: sync renderer from react-test-renderer here
+  onUnmount();
+  expect(new FakeView()).toBeTruthy();
+  expect(u).toBeDefined();
+});

@@ -1,0 +1,6 @@
+// Fixture for scripts/tests/test-pitfalls.test.ts (c). Not a test: `.txt`.
+it('serialises a tree without a replacer', () => {
+  const tree = JSON.stringify(screen.toJSON()); // EXPECT
+  const also = JSON.stringify( view.toJSON() ); // EXPECT
+  expect(JSON.stringify(r.view.toJSON())).toContain('x'); // EXPECT
+});

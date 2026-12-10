@@ -1,0 +1,12 @@
+# Fixture for scripts/tests/test-pitfalls.test.ts (b): documented false positives, none may be reported.
+# - assertVisible: "${TOKEN} [0-9]{3}"   (a comment line)
+appId: com.example.test
+---
+- assertVisible: "[0-9]{3}"
+- inputText: ${FIXTURE_PIN}
+- assertVisible: "${A}${B}"
+- assertVisible: "Token ${TOKEN} [0-9][0-9][0-9]"
+- assertVisible: "${X} {n} {}"
+- assertVisible: "${output.re}" 
+- assertVisible: "${X}[0-9]{3}" # pitfall-ok: literal braces checked by hand on staging
+- runScript: scripts/settle.js
