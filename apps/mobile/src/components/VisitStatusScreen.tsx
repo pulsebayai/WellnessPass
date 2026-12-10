@@ -111,6 +111,10 @@ type DoneTeaProps = {
  * "Done with tea" (05 UX §3): tea served and visit active only. One press = one `tea_done` call; the key is made per
  * press and kept only after no answer (D-48, `useQueueAction`). The no-answer line is a component string (P-5).
  */
+// Done with tea refusals that keep their own copy (B9 (d)): rate_limited (02 copy) and the sign-in paths.
+const DONE_OWN_COPY_CODES = new Set(['rate_limited', 'unauthorized', 'pin_change_required']);
+const DONE_REFUSED = "We couldn't update your tea. Ask at the counter.";
+
 function DoneWithTea({ visit, online, reread }: DoneTeaProps) {
   const actions = useQueueAction();
   const [busy, setBusy] = useState(false);
@@ -146,6 +150,13 @@ function DoneWithTea({ visit, online, reread }: DoneTeaProps) {
       if (outcome.kind === 'ok' || outcome.code === 'state_changed' || outcome.code === 'visit_not_active') {
         // Success (incl. noop) or the state moved on: show what the read says, no error (§3, §7 checkin rows).
         if (mounted.current) setError(null);
+        await reread();
+        return;
+      }
+      if (!DONE_OWN_COPY_CODES.has(outcome.code)) {
+        // B9 (d): every other definite refusal → one fixed line, no Try again; focus goes to it (effect above), then
+        // exactly one re-read shows what the server says now.
+        if (mounted.current) setError((e) => ({ text: DONE_REFUSED, retry: false, n: (e?.n ?? 0) + 1 }));
         await reread();
         return;
       }

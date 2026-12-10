@@ -135,6 +135,12 @@ export function NotServedScreen({ centerId, centerName, online, onBack, onAccess
 
   const onRefused = useCallback((code: string) => {
     if (!mounted.current) return;
+    if (code === 'already_refunded') {
+      // B9 (f): the row behind switches to "✓ Refunded" at once; the sheet stays open with its line; no toast.
+      const id = sheetRow?.visit_id;
+      if (id) setRefunded((prev) => new Set(prev).add(id));
+      return;
+    }
     if (code === 'forbidden' || code === 'center_inactive') {
       setSheetRow(null);
       if (code === 'forbidden') notify.current('forbidden');
@@ -143,7 +149,7 @@ export function NotServedScreen({ centerId, centerName, online, onBack, onAccess
       setSheetRow(null);
       notify.current(code);
     }
-  }, []);
+  }, [sheetRow]);
 
   if (access) {
     return (

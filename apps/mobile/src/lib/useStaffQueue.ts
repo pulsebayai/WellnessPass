@@ -100,10 +100,16 @@ export function useStaffQueue(centerId: string, intervalMs: number): StaffQueue 
   useEffect(() => {
     if (!polling) return;
     const id = setInterval(() => {
+      // A tick that finds this center's read still in flight skips reading but re-evaluates staleness, so a hung
+      // read turns the status `stale` after 2 × interval (B9 reviewer I-1, D-57). Rows and lastOkAt are kept.
+      if (inFlight.current === centerId) {
+        setState((prev) => (prev.centerId === centerId ? { ...prev, checkedAt: Date.now() } : prev));
+        return;
+      }
       void read();
     }, intervalMs);
     return () => clearInterval(id);
-  }, [polling, read, intervalMs]);
+  }, [polling, read, intervalMs, centerId]);
 
   const refresh = useCallback(async () => {
     if (!online) return;

@@ -108,23 +108,31 @@ export function QueueScreen(props: Props) {
     [centerId],
   );
 
+  // Outer container shared by both branches: paddingTop 48 keeps the header (Change, More), the offline banner and the
+  // access screen clear of the edge-to-edge status bar (B9 (i), #90).
   if (access && access.centerId === centerId) {
     const code = access.code;
     return (
-      <AccessScreen
-        title={code === 'forbidden' ? `You no longer have access to the queue at ${centerName}` : errorCopy('center_inactive', { surface: 'queue', center: centerName })}
-        body={
-          code === 'forbidden'
-            ? 'Ask your center admin if this is a mistake.'
-            : 'Queue actions are paused while the center is turned off. Ask your center admin.'
-        }
-        primary={canChange ? 'Choose another center' : 'OK'}
-        onPrimary={canChange ? onChange : () => notify.current(code)}
-      />
+      <View style={s.outer}>
+        <AccessScreen
+          title={code === 'forbidden' ? `You no longer have access to the queue at ${centerName}` : errorCopy('center_inactive', { surface: 'queue', center: centerName })}
+          body={
+            code === 'forbidden'
+              ? 'Ask your center admin if this is a mistake.'
+              : 'Queue actions are paused while the center is turned off. Ask your center admin.'
+          }
+          primary={canChange ? 'Choose another center' : 'OK'}
+          onPrimary={canChange ? onChange : () => notify.current(code)}
+        />
+      </View>
     );
   }
   // Keyed by center: every mount (and every center) opens Tea with fresh in-memory state.
-  return <QueueWorkspace key={centerId} {...props} onAccess={handleAccess} />;
+  return (
+    <View style={s.outer}>
+      <QueueWorkspace key={centerId} {...props} onAccess={handleAccess} />
+    </View>
+  );
 }
 
 function AccessScreen({ title, body, primary, onPrimary }: { title: string; body: string; primary: string; onPrimary(): void }) {
@@ -795,6 +803,7 @@ function FirstLoadError({ onRetry }: { onRetry(): void }) {
 }
 
 const s = StyleSheet.create({
+  outer: { flex: 1, paddingTop: 48, backgroundColor: colors.cream },
   screen: { flex: 1, backgroundColor: colors.cream },
   bannerWrap: { paddingHorizontal: 16, paddingTop: 8 },
   header: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', minHeight: 56, paddingHorizontal: 16, gap: 4, backgroundColor: colors.paper },

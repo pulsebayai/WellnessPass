@@ -1,6 +1,6 @@
 import { isValidReason } from '@wp/domain';
-import { useState } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useEffect, useRef, useState, type ComponentRef } from 'react';
+import { AccessibilityInfo, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { colors, radius } from '../lib/theme';
 
 type Props = {
@@ -11,6 +11,11 @@ type Props = {
   error: boolean;
   /** Request in flight: chips and field locked. */
   disabled?: boolean;
+  /**
+   * Bumped by the sheet on every primary press with an invalid reason (B9 (a)). When no reason is chosen, focus moves
+   * to the "Reason" group 150 ms later (one focus event per press, nothing announced). "Other" too short: no focus move.
+   */
+  focusRequest?: number;
 };
 
 // Shared reason picker (05 UX §4 Cancel layout + Validation, copy deck `cancel.*`): radiogroup "Reason" of 4 chips;
@@ -30,10 +35,25 @@ function Problem({ text, live }: { text: string; live: boolean }) {
   );
 }
 
-export function ReasonPicker({ value, onChange, error, disabled = false }: Props) {
+const FOCUS_DELAY_MS = 150;
+
+export function ReasonPicker({ value, onChange, error, disabled = false, focusRequest = 0 }: Props) {
   const isPreset = (PRESETS as readonly string[]).includes(value);
   const [other, setOther] = useState(() => value !== '' && !isPreset);
   const [text, setText] = useState(() => (value !== '' && !isPreset ? value : ''));
+  const groupRef = useRef<ComponentRef<typeof View> | null>(null);
+  const noChoice = !other && !isPreset;
+  const noChoiceRef = useRef(noChoice);
+  noChoiceRef.current = noChoice;
+
+  // B9 (a): one focus event on the group per press with no reason, after the hint is set.
+  useEffect(() => {
+    if (!focusRequest || !noChoiceRef.current) return;
+    const id = setTimeout(() => {
+      if (groupRef.current) AccessibilityInfo.sendAccessibilityEvent(groupRef.current, 'focus');
+    }, FOCUS_DELAY_MS);
+    return () => clearTimeout(id);
+  }, [focusRequest]);
 
   const choosePreset = (chip: string) => {
     if (disabled) return;
@@ -61,6 +81,7 @@ export function ReasonPicker({ value, onChange, error, disabled = false }: Props
   return (
     <View>
       <View
+        ref={groupRef}
         accessible
         accessibilityRole="radiogroup"
         accessibilityLabel="Reason"

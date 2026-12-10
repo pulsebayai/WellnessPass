@@ -85,6 +85,7 @@ export function CancelSheet({ mode, row, centerName, onDone, onClose, onRefused 
   const actions = useQueueAction();
   const [reason, setReason] = useState('');
   const [showValidation, setShowValidation] = useState(false);
+  const [reasonFocus, setReasonFocus] = useState(0);
   const [refund, setRefund] = useState(false);
   const [refundedKnown, setRefundedKnown] = useState(false);
   const [phase, setPhase] = useState<Phase>('idle');
@@ -190,6 +191,7 @@ export function CancelSheet({ mode, row, centerName, onDone, onClose, onRefused 
     }
     if (!isValidReason(reason)) {
       setShowValidation(true);
+      setReasonFocus((n) => n + 1);
       setProblem(null);
       return;
     }
@@ -251,6 +253,7 @@ export function CancelSheet({ mode, row, centerName, onDone, onClose, onRefused 
           onChange={setReason}
           error={showValidation}
           disabled={locked}
+          focusRequest={reasonFocus}
         />
       </View>
       {refundOffered ? (

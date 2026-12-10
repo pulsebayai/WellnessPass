@@ -40,7 +40,7 @@ function waitingMinutes(queuedAt: string | null, now: number): number | null {
   return Math.max(0, Math.floor((now - t) / 60_000));
 }
 
-/** Re-render once a minute so "Waiting n min" keeps up between reads. */
+/** Re-render every 15 s so "Waiting n min" keeps up between reads. */
 function useMinuteClock(active: boolean): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
