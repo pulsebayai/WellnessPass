@@ -222,7 +222,7 @@ Every B step: no file under `supabase/migrations/`; `mobile-native-unchanged` (0
 | B5 larger than one day (in-place wiring, #17 re-pointing, Maestro #9) | B slips | B5 sized 1 day; the #17 line list and expectations are fixed in the step; P-14 keeps every earlier commit green without the entry |
 
 ## Proof of done (AC → test → result)
-Runs: PR A CI … · PR A `mobile-e2e` … · dev `--full` (A21(g)) … · PR B CI … · PR B `mobile-e2e` … · manual B9(g) … · verifier … · reviewer …
+Runs: PR A CI … · PR A `mobile-e2e` … · dev `--full` (A21(g)) … · PR B CI 48622353753 (472c3c5, 11/11 jobs) · PR B `mobile-e2e` 48622353709 (21/21, crash_anr=0) · manual B9(g) pending owner (real phone) · verifier B9 2026-12-11 PASS · reviewer …
 Level = suite · where (PR = CI ephemeral; N = hosted-dev too; L = ephemeral only; S = `@smoke`; M = manual). Result: filled by the verifier (run id + pass/fail), never by the author.
 | AC | Level | Test file(s) | Step | Result |
 |---|---|---|---|---|
@@ -245,8 +245,8 @@ Level = suite · where (PR = CI ephemeral; N = hosted-dev too; L = ephemeral onl
 | AC-17 staff reads | pg · PR | `0038`, `0030` part 1 | A6 | |
 | AC-18 member reads | pg · PR | `0038`, `0030` part 1, `0029` (#5) | A6, A9 | |
 | AC-19 TV-safe read (incl. A21a served linger, open rows first) | pg · PR | `0038` (tv_board), `0037`, `0030` | A11, A21a | |
-| AC-19a polling | vt · PR; jx · PR; fn · L; M | `queue.test.ts`; `useStaffQueue.test.ts`, `QueueScreen.test.tsx`; `queue-visibility.test.ts`; two-phone stopwatch | A3, A17, B2, B4b, B9(g) | |
-| AC-19b platform settings | pg · PR; fn · PR (L cases), N (noop); jx · PR | `0039`, `0030` part 2, `0037`; `console-admin.test.ts`; `usePollSettings.test.ts` | A7, B2 | |
+| AC-19a polling | vt · PR; jx · PR; fn · L; M | `queue.test.ts`; `useStaffQueue.test.ts`, `QueueScreen.test.tsx`; `queue-visibility.test.ts`; two-phone stopwatch | A3, A17, B2, B4b, B9(g) | vt/jx/fn PASS ci 48622353753 (unit, functions; incl. B9 I-1 stale-while-hung case; B2 ci 48477789223, B4b ci 48508144168) · M two-phone stopwatch: pending owner (real phone) |
+| AC-19b platform settings | pg · PR; fn · PR (L cases), N (noop); jx · PR | `0039`, `0030` part 2, `0037`; `console-admin.test.ts`; `usePollSettings.test.ts` | A7, B2 | B part (jx `usePollSettings.test.ts`) PASS ci 48622353753 (B2 ci 48477789223); pg/fn PR PASS ci 48622353753 (db, functions); N part: see 05-A record |
 | AC-20 isolation + grants | pg · PR | `0030` (all parts), `0037`, `0008` (#1), `0009` (#2), `0028` (#3), `0020` (#12), `0023` (#4, #13) | A4–A13 | |
 | AC-21 audit | pg · PR | `0035`, `0036` (parts 1–2), `0039` | A7–A10, A13 | |
 | AC-22 logs | fn · L | `queue-action.test.ts`; `zz-functions-log.test.ts` (unchanged) | A15 | |
@@ -254,43 +254,45 @@ Level = suite · where (PR = CI ephemeral; N = hosted-dev too; L = ephemeral onl
 | AC-24 wait metrics | pg · PR | `0033` | A4 | |
 | AC-25 performance + reconciliation | sh · PR (self-test, stubs), N dev (`--full`); fn · L | `volume-timing.test.sh` (#8), `seed-volume-guard.test.ts`; `queue-visibility.test.ts` | A17, A19 → A21(g) | |
 | AC-26 no regression [A] | all · PR, N | full 01–04 suite (only §9 changes) | A21(b) | |
-| AC-27 staff active center (in place, D-8) | jx · PR; mo · L | `useStaffCenter.test.ts`, `StaffCenterChooser.test.tsx`, `routing.test.tsx` (in-place Index cases, #17), `queue-routes.test.tsx` (guard route); `staff-center-chooser.yaml` | B2, B5, B8 | |
-| AC-28 queue reads | jx · PR | `queue.test.ts`, `useStaffQueue.test.ts`, `QueueScreen.test.tsx` (pull-to-refresh, read after answer) | B2, B4b | |
-| AC-29 action contract | jx · PR | `useQueueAction.test.ts`, `QueueOrderCard.test.tsx` | B2, B4a | |
-| AC-30 cancel/refund sheet | jx · PR; mo · L | `CancelSheet.test.tsx`; `staff-cancel-refund.yaml` | B7, B8 | |
-| AC-31 Not served | jx · PR; mo · L | `NotServedScreen.test.tsx`, `queue.test.ts`; `staff-cancel-refund.yaml` | B2, B7, B8 | |
-| AC-32 member status + Done with tea | jx · PR; mo · L | `visits.test.ts` (#10), `VisitStatusScreen.test.tsx`, `MemberWallet.test.tsx`, `ActiveVisitRow.test.tsx`; `member-done-tea.yaml` | B6, B8 | |
-| AC-33 taps + counter switch | mo · L; sh · PR | `staff-queue.yaml`, `staff-counter-switch.yaml`, `member-done-tea.yaml`; `maestro-taps.test.sh` | B8 | |
-| AC-34 no native change | sh · PR | `mobile-native-unchanged.test.sh` (04 fixtures) | B1–B9 | |
-| AC-35 no regression [B] | jx, sh · PR; mo · L | full 01–04 mobile suite (only #9, #10, #14, #15, #17, #19, #20, #21) | B9(b) | |
-| UX-AC-1 active center | jx · PR; mo · L | `StaffCenterChooser.test.tsx`, `QueueMoreSheet.test.tsx`, `HomeScreen.test.tsx` (#9), `routing.test.tsx`; `staff-center-chooser.yaml` | B5, B8 | |
-| UX-AC-2 tea cards | jx · PR; mo · L | `QueueScreen.test.tsx`; `staff-queue.yaml` | B4b, B8 | |
-| UX-AC-3 tap count | mo · L; sh · PR; M | `staff-queue.yaml`, `maestro-taps.test.sh`; stopwatch | B8, B9(g) | |
-| UX-AC-4/5/6 busy, no answer, state_changed | jx · PR | `QueueOrderCard.test.tsx`, `useQueueAction.test.ts` | B2, B4a | |
-| UX-AC-7 counter switch | jx · PR; mo · L | `CounterTabBar.test.tsx`, `QueueScreen.test.tsx` (scroll kept, no read); `staff-counter-switch.yaml` | B4a, B4b, B8 | |
-| UX-AC-8 waiting for tea | jx · PR; mo · L | `WaitingForTeaCard.test.tsx`; `staff-queue.yaml` | B4a, B8 | |
-| UX-AC-9 Done with tea | jx · PR; mo · L | `VisitStatusScreen.test.tsx`; `member-done-tea.yaml` | B6, B8 | |
-| UX-AC-10 completed / cancelled status | jx · PR | `VisitStatusScreen.test.tsx` | B6 | |
-| UX-AC-11 cancel sheet | jx · PR | `CancelSheet.test.tsx` | B7 | |
-| UX-AC-12 cancel + refund | mo · L | `staff-cancel-refund.yaml` | B8 | |
-| UX-AC-13 refund refusals | jx · PR | `CancelSheet.test.tsx` | B7 | |
-| UX-AC-14 Not served | jx · PR; mo · L | `NotServedScreen.test.tsx`; `staff-cancel-refund.yaml` | B7, B8 | |
-| UX-AC-15 polling + announcements | jx · PR | `QueueScreen.test.tsx`, `useStaffQueue.test.ts` | B2, B4b | |
-| UX-AC-16 offline | jx · PR | `QueueScreen.test.tsx`, `QueueOrderCard.test.tsx` | B4a, B4b | |
-| UX-AC-17 access changed | jx · PR | `QueueScreen.test.tsx`, `routing.test.tsx` (in-place Index: ENDED once, SIGNED_OUT notice) | B4b, B5 | |
-| UX-AC-18 empty / first-load error | jx · PR | `QueueScreen.test.tsx` | B4b | |
-| UX-AC-19 code copy | vt · PR; jx · PR | `errorCopy.test.ts` (#16); one render per place in `QueueScreen`/`CancelSheet` tests | A3, B4b, B7 | |
-| UX-AC-20 refund history row | jx · PR | `LedgerList.test.tsx` (A2 null-token case; B6 token case) | A2, B6 | |
+| AC-27 staff active center (in place, D-8) | jx · PR; mo · L | `useStaffCenter.test.ts`, `StaffCenterChooser.test.tsx`, `routing.test.tsx` (in-place Index cases, #17), `queue-routes.test.tsx` (guard route); `staff-center-chooser.yaml` | B2, B5, B8 | PASS — jx ci 48622353753 (B2 48477789223, B5 48525676433); mo "Staff center chooser" android-e2e 48622353709 (B8 48602466329) |
+| AC-28 queue reads | jx · PR | `queue.test.ts`, `useStaffQueue.test.ts`, `QueueScreen.test.tsx` (pull-to-refresh, read after answer) | B2, B4b | PASS — ci 48622353753 (B2 48477789223, B4b 48508144168) |
+| AC-29 action contract | jx · PR | `useQueueAction.test.ts`, `QueueOrderCard.test.tsx` | B2, B4a | PASS — ci 48622353753 (B2 48477789223, B4a 48485915004) |
+| AC-30 cancel/refund sheet | jx · PR; mo · L | `CancelSheet.test.tsx`; `staff-cancel-refund.yaml` | B7, B8 | PASS — jx ci 48622353753 (B7 48537304245; B9 (a) focus case); mo "Staff cancel, refund and Not served" android-e2e 48622353709 (B8 48602466329) |
+| AC-31 Not served | jx · PR; mo · L | `NotServedScreen.test.tsx`, `queue.test.ts`; `staff-cancel-refund.yaml` | B2, B7, B8 | PASS — jx ci 48622353753 (B7 48537304245; B9 (f) already_refunded case); mo android-e2e 48622353709 |
+| AC-32 member status + Done with tea | jx · PR; mo · L | `visits.test.ts` (#10), `VisitStatusScreen.test.tsx`, `MemberWallet.test.tsx`, `ActiveVisitRow.test.tsx`; `member-done-tea.yaml` | B6, B8 | PASS — jx ci 48622353753 (B6 48530897271; B9 (d) refusal cases); mo "Member Done with tea, staff 4 taps" android-e2e 48622353709 |
+| AC-33 taps + counter switch | mo · L; sh · PR | `staff-queue.yaml`, `staff-counter-switch.yaml`, `member-done-tea.yaml`; `maestro-taps.test.sh` | B8 | PASS — mo android-e2e 48622353709 ("Staff queue, 6 taps per visit", "Staff counter switch", "Member Done with tea, staff 4 taps"); sh `maestro-taps: all ok` (6 / 5 / 5) ci 48622353753 (B8 48602466342 / 48602466329) |
+| AC-34 no native change | sh · PR | `mobile-native-unchanged.test.sh` (04 fixtures) | B1–B9 | PASS — ok in every B unit run; final ci 48622353753 (fingerprint f52c692a, expo 1.1.0, policy appVersion); no package/app.json/eas.json/lockfile change in origin/main...HEAD |
+| AC-35 no regression [B] | jx, sh · PR; mo · L | full 01–04 mobile suite (only #9, #10, #14, #15, #17, #19, #20, #21) | B9(b) | PASS — ci 48622353753 (11/11 jobs; mobile 44 / 495; run.sh fast 116/116) + android-e2e 48622353709 (21/21, `#44 summary … crash_anr=0 relaunch=0`); existing-test changes only #9, #10, #17, #19 + owner decision 6 (android-e2e-flows 21, LedgerList l.163 serialisation) |
+| UX-AC-1 active center | jx · PR; mo · L | `StaffCenterChooser.test.tsx`, `QueueMoreSheet.test.tsx`, `HomeScreen.test.tsx` (#9), `routing.test.tsx`; `staff-center-chooser.yaml` | B5, B8 | PASS — jx ci 48622353753 (B5 48525676433); mo android-e2e 48622353709 |
+| UX-AC-2 tea cards | jx · PR; mo · L | `QueueScreen.test.tsx`; `staff-queue.yaml` | B4b, B8 | PASS — ci 48622353753 (B4b 48508144168); android-e2e 48622353709 |
+| UX-AC-3 tap count | mo · L; sh · PR; M | `staff-queue.yaml`, `maestro-taps.test.sh`; stopwatch | B8, B9(g) | mo/sh PASS — android-e2e 48622353709 ("taps per visit: 5 staff + 1 switch"), ci 48622353753 · M stopwatch + tap count: pending owner (real phone) |
+| UX-AC-4/5/6 busy, no answer, state_changed | jx · PR | `QueueOrderCard.test.tsx`, `useQueueAction.test.ts` | B2, B4a | PASS — ci 48622353753 (B2 48477789223, B4a 48485915004) |
+| UX-AC-7 counter switch | jx · PR; mo · L | `CounterTabBar.test.tsx`, `QueueScreen.test.tsx` (scroll kept, no read); `staff-counter-switch.yaml` | B4a, B4b, B8 | PASS — jx ci 48622353753; mo android-e2e 48622353709 |
+| UX-AC-8 waiting for tea | jx · PR; mo · L | `WaitingForTeaCard.test.tsx`; `staff-queue.yaml` | B4a, B8 | PASS — jx ci 48622353753 (B4a 48485915004); mo android-e2e 48622353709 |
+| UX-AC-9 Done with tea | jx · PR; mo · L | `VisitStatusScreen.test.tsx`; `member-done-tea.yaml` | B6, B8 | PASS — jx ci 48622353753 (B6 48530897271); mo android-e2e 48622353709 · vibration on a real phone: pending owner (B9(g)) |
+| UX-AC-10 completed / cancelled status | jx · PR | `VisitStatusScreen.test.tsx` | B6 | PASS — ci 48622353753 (B6 48530897271) |
+| UX-AC-11 cancel sheet | jx · PR | `CancelSheet.test.tsx` | B7 | PASS — ci 48622353753 (B7 48537304245; B9 (a)) |
+| UX-AC-12 cancel + refund | mo · L | `staff-cancel-refund.yaml` | B8 | PASS — android-e2e 48622353709 (B8 48602466329) |
+| UX-AC-13 refund refusals | jx · PR | `CancelSheet.test.tsx` | B7 | PASS — ci 48622353753 (B7 48537304245) |
+| UX-AC-14 Not served | jx · PR; mo · L | `NotServedScreen.test.tsx`; `staff-cancel-refund.yaml` | B7, B8 | PASS — jx ci 48622353753; mo android-e2e 48622353709 |
+| UX-AC-15 polling + announcements | jx · PR | `QueueScreen.test.tsx`, `useStaffQueue.test.ts` | B2, B4b | PASS — ci 48622353753 (B2 48477789223, B4b 48508144168) |
+| UX-AC-16 offline | jx · PR | `QueueScreen.test.tsx`, `QueueOrderCard.test.tsx` | B4a, B4b | PASS — ci 48622353753 (incl. B9 (i) offline banner clearance) |
+| UX-AC-17 access changed | jx · PR | `QueueScreen.test.tsx`, `routing.test.tsx` (in-place Index: ENDED once, SIGNED_OUT notice) | B4b, B5 | PASS — ci 48622353753 (B4b 48508144168, B5 48525676433) |
+| UX-AC-18 empty / first-load error | jx · PR | `QueueScreen.test.tsx` | B4b | PASS — ci 48622353753 (B4b 48508144168) |
+| UX-AC-19 code copy | vt · PR; jx · PR | `errorCopy.test.ts` (#16); one render per place in `QueueScreen`/`CancelSheet` tests | A3, B4b, B7 | PASS — vt + jx ci 48622353753 (B4b 48508144168, B7 48537304245) |
+| UX-AC-20 refund history row | jx · PR | `LedgerList.test.tsx` (A2 null-token case; B6 token case) | A2, B6 | PASS — ci 48622353753 (B6 48530897271; A2 case unedited) |
 | UX-AC-21 console token | pw · PR, N | `console-token.spec.ts` | A18 | |
-| UX-AC-22 ♿ TalkBack order | jx · PR; M | `QueueScreen.test.tsx`, `QueueMoreSheet.test.tsx`; TalkBack manual | B4b, B5, B9(g) | |
-| UX-AC-23 ♿ targets + contrast | jx · PR | screen tests; `theme-contrast.test.ts` | B3, B4a, B4b, B7 | |
-| UX-AC-24 ♿ focus vs announce | jx · PR | `QueueOrderCard.test.tsx`, `QueueScreen.test.tsx` | B4a, B4b | |
-| UX-AC-25 ♿ cancel sheet | jx · PR; M | `CancelSheet.test.tsx`, `BottomSheet.test.tsx`; TalkBack manual | B3, B7, B9(g) | |
-| UX-AC-26 ♿ 320 dp × 200 % | jx · PR; M | `QueueScreen.test.tsx`, `CancelSheet.test.tsx`; one-handed manual | B4b, B7, B9(g) | |
-| UX-AC-27 route params (guard route, D-8) | jx · PR | `queue-routes.test.tsx` | B5, B7 | |
+| UX-AC-22 ♿ TalkBack order | jx · PR; M | `QueueScreen.test.tsx`, `QueueMoreSheet.test.tsx`; TalkBack manual | B4b, B5, B9(g) | jx PASS ci 48622353753 · M TalkBack (incl. per-tab focus): pending owner (real phone) |
+| UX-AC-23 ♿ targets + contrast | jx · PR | screen tests; `theme-contrast.test.ts` | B3, B4a, B4b, B7 | PASS — ci 48622353753 (WB1 48477789223, B4a 48485915004, B4b 48508144168, B7 48537304245) |
+| UX-AC-24 ♿ focus vs announce | jx · PR | `QueueOrderCard.test.tsx`, `QueueScreen.test.tsx` | B4a, B4b | PASS — ci 48622353753 |
+| UX-AC-25 ♿ cancel sheet | jx · PR; M | `CancelSheet.test.tsx`, `BottomSheet.test.tsx`; TalkBack manual | B3, B7, B9(g) | jx PASS ci 48622353753 (focus order as amended by designer (g)) · M TalkBack: pending owner (real phone) |
+| UX-AC-26 ♿ 320 dp × 200 % | jx · PR; M | `QueueScreen.test.tsx`, `CancelSheet.test.tsx`; one-handed manual | B4b, B7, B9(g) | jx PASS ci 48622353753 · M one-handed on 6.5" + top-edge "More"/"Change" tap (#90): pending owner (real phone) |
+| UX-AC-27 route params (guard route, D-8) | jx · PR | `queue-routes.test.tsx` | B5, B7 | PASS — ci 48622353753 (B5 48525676433, B7 48537304245) |
 | Smoke (anon views, anon `platform_settings`, token-less `queue-action`, anon RPCs; Owner decision 6) | pw · S | `smoke.spec.ts` | A6, A7, A15 | |
 
 ## Deviations from plan
+- **B6 `OrderStatePill.tsx`** (orchestrator, c1a3dd9): cancelled pill → `line` fill only; file outside the B6 row of "Files that change". Recorded here at B9 (verifier N1).
+- **B9 N-1 deferred (owner, 10 Dec 23:57):** Index still auto-opens a stale visit (`is_current_day=false`); `app/index.tsx` stays frozen (P-17); follow-up PR tracked in #91 with N-9..N-11.
 Pre-declared at the plan gate (the spec's "Existing code affected" omits these). Architect review 9 Dec: D-1, D-2, D-3 accepted; D-4 accepted with N-3; D-6, D-7, D-8 recorded per the architect's rulings.
 - **D-1** `.github/workflows/ci.yml` `db` job gets "Migration test 05 downs" + TAP→JUnit `junit-db-migrations-05.xml` (A14), as 04 D-2. Reason: `05_down.test.sh` needs a CI step and evidence.
 - **D-2** `STAFF_QUEUE_COLUMNS` added to `@wp/domain` `queue.ts` beyond FR-9 (P-3).
@@ -1998,3 +2000,17 @@ Pre-declared at the plan gate (the spec's "Existing code affected" omits these).
 - Assumptions: [Certain] the 150 ms focus delay matches the test's 150 ms advance (green). [Likely] 48 dp clears the status bar on pilot phones (real-phone check in B9 (g); tall cutouts → #90). [Certain] unauthorized/pin_change_required in Done with tea keep their earlier behaviour (check-in surface copy); Index's sign-in path is unchanged.
 - State: B9 fix round done in one pass (attempt 1 of 3); full green on 472c3c5.
 - Next: verifier (single pass: red 48620843146 reasons, green 48622353753 + 48622353709, diff scope, no test edited, no testID or a11y props added beyond the rulings) → B9 merge checkpoint continues.
+
+#### verifier · B9 fix round + Proof of done B · 2026-12-11
+- Read: designer and tester B9 handoffs; red ci 48620843146 (unit 149418461523); green ci 48622353753 and android-e2e 48622353709 on 472c3c5; diffs cb97d4b, 472c3c5, 24c2d46, merge f7da180.
+- Produced: **PASS**.
+  - The red run failed only on the 10 new cases, for the stated reasons.
+  - ci is green, 11/11 jobs (mobile 44/495; run.sh fast 116/116, including the 21-flow check and the toJSON ratchet at baseline 3).
+  - android-e2e is FULL, 21/21, `#44 summary … crash_anr=0 relaunch=0 settle_timeout=0`.
+  - 472c3c5 touches only the 7 planned source files; cb97d4b touches only test paths. The owner decision 6 edits are not looser.
+  - No skip/only/todo was added. No testIDs were added. `mobile-native-unchanged` is ok, and there is no package/app.json/eas.json/lockfile/migration change.
+  - Commit prefixes match the roles.
+  - Proof of done B rows were filled by the orchestrator from this report.
+- Assumptions: [Certain] the code proof stands on 472c3c5 and later commits are plan-only. [Certain] the manual B9(g) rows are pending the owner.
+- State: B9 (a)–(e) done; (f) owner merge, (g) owner real phone.
+- Next: orchestrator updates PR #80 (title, body, ready) → owner OK → merge → deploy.yml → dev EAS Update → B9(g).
