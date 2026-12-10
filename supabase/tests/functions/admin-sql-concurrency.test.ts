@@ -510,7 +510,9 @@ async function ciArgs(actor: string, c: CheckinCenter, sel: Selection = {}, key:
     p_shake_id: body.shakeId, p_scan_to_submit_ms: ms,
   };
 }
-const checkIn = (a: CheckInArgs): Promise<Rpc> => a10.rpc('member_check_in', a) as unknown as Promise<Rpc>;
+// #76: Promise.resolve calls the builder's .then exactly once, so the call is sent once however often the returned
+// Promise is observed or awaited (a bare PostgrestBuilder re-sends its POST on every .then()).
+const checkIn = (a: CheckInArgs): Promise<Rpc> => Promise.resolve(a10.rpc('member_check_in', a)) as Promise<Rpc>;
 
 const CHECKIN_SQL = 'select public.member_check_in($1::uuid, $2::uuid, $3::text, $4::text, $5::uuid, $6::boolean, $7::uuid, $8::uuid, $9::integer) as r';
 // deno-lint-ignore no-explicit-any
@@ -1303,7 +1305,8 @@ async function refund16(actor: string, visitId: string, key: string = crypto.ran
     params: [actor, key, h, visitId, REASON16],
   };
 }
-const viaRpc = (c: QCall): Promise<Rpc> => a16.rpc(c.fn, c.rpc) as unknown as Promise<Rpc>;
+// #76: a real Promise sent once (see checkIn).
+const viaRpc = (c: QCall): Promise<Rpc> => Promise.resolve(a16.rpc(c.fn, c.rpc)) as Promise<Rpc>;
 // deno-lint-ignore no-explicit-any
 const viaConn = (conn: Client, c: QCall): Promise<any> => rpcOn(conn, c.sql, ...c.params);
 const CLOSE_STALE_SQL = 'select private.close_stale_visits() as r';
