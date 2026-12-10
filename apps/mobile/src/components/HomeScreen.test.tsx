@@ -79,7 +79,7 @@ describe('HomeScreen', () => {
       const rows = await screen.findAllByRole('radio');
       expect(rows).toHaveLength(2);
       expect(rows[0]!.props.accessibilityLabel).toBe('E2E Center, Staff');
-      expect(rows[0]!.props.accessible).not.toBe(false);
+      expect(rows[0]!.props.accessible).toBe(true);
       expect(screen.getAllByLabelText('E2E Center, Staff')).toHaveLength(1);
       expect(screen.queryAllByLabelText(CARD)).toHaveLength(0);
       expect(screen.getAllByRole('button').map((b) => b.props.accessibilityLabel as string)).toEqual(['Sign out']);

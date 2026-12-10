@@ -651,3 +651,31 @@ describe('MemberWallet — single navigation (B10b, I-2)', () => {
     expect(b8Navigations()).toHaveLength(1);
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// 05 B6 (spec AC-32: "an active visit with is_current_day=false is treated as ended: the wallet offers Check in, and
+// the check-in closes it (AC-14)"; #10 C-1). Additions only. `activeVisits` rows now carry `is_current_day`.
+// ---------------------------------------------------------------------------------------------
+describe('MemberWallet — earlier-day active visit (05 B6)', () => {
+  it('is_current_day false → no "View your order" row, Check in enabled and pushes /scan; is_current_day true → row', async () => {
+    const stale = { ...b8Visit(CENTER_A, 'E2E Center', 12), end_reason: null, ended_at: null, is_current_day: false, refunded: false } as MyVisit;
+    const view = await render(<MemberWallet {...props({ activeVisits: [stale] })} />);
+    await screen.findByLabelText('10 shakes left at E2E Center');
+    expect(screen.queryByRole('button', { name: B8_ROW })).toBeNull();
+    expect(screen.queryByText(/View your order/)).toBeNull();
+    const button = screen.getByRole('button', { name: B8_CHECKIN });
+    expect(b8Disabled(button)).toBe(false);
+    expect(screen.getByText(B8_SUB)).toBeOnTheScreen();
+    await fireEvent.press(button);
+    expect(b8ToScan()).toHaveLength(1);
+    expect(b8ToVisit(CENTER_A)).toHaveLength(0);
+    await view.unmount();
+
+    jest.clearAllMocks();
+    historyByCenter();
+    await render(<MemberWallet {...props({ activeVisits: [{ ...stale, is_current_day: true } as MyVisit] })} />);
+    await screen.findByLabelText('10 shakes left at E2E Center');
+    expect(screen.getByRole('button', { name: B8_ROW })).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: B8_CHECKIN })).toBeOnTheScreen();
+  });
+});
