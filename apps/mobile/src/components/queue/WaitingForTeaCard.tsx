@@ -1,0 +1,93 @@
+import { formatToken, staffOrderStateLabel, type OrderState } from '@wp/domain';
+import { StyleSheet, Text, View } from 'react-native';
+import type { StaffQueueRow } from '../../lib/supabase';
+import { colors, radius } from '../../lib/theme';
+import type { QueueActions } from '../../lib/useQueueAction';
+import { CardLine, MoreButton, QueuePrimary, tokenDigits, useCardAction } from './QueueOrderCard';
+
+// Shake tab "Waiting for tea" card (05 UX §2c section, §0 3–5): one compact card per visit whose shake is `locked`.
+// "Tea done" (staff `advance` of the tea from `served`) only when tea is served; same busy, beat, vibration,
+// no-answer and state_changed rules as the order card. After the beat the card renders nothing; the screen's next
+// read moves the visit to the shake queue.
+
+const TEA_TEXT: Partial<Record<OrderState, string>> = {
+  queued: 'Tea in queue',
+  preparing: 'Tea preparing',
+  served: 'Tea served',
+};
+const OFFLINE_REASON = 'Connect to the internet to update orders.';
+
+const staysWaiting = (state: OrderState) => TEA_TEXT[state] !== undefined;
+const teaLabel = (state: OrderState) => staffOrderStateLabel('tea', state)?.label;
+
+type Props = {
+  row: StaffQueueRow;
+  online: boolean;
+  queueAction: QueueActions;
+  onMore(row: StaffQueueRow, kind: 'tea' | 'shake'): void;
+  onRefusal(code: string, body: unknown): void;
+  onConfirmed(): void;
+};
+
+export function WaitingForTeaCard({ row, online, queueAction, onMore, onRefusal, onConfirmed }: Props) {
+  const card = useCardAction({
+    cardKey: `tea:${row.tea_order_id}`,
+    orderId: row.tea_order_id,
+    rowState: row.tea_state,
+    online,
+    queueAction,
+    stays: staysWaiting,
+    stateLabel: teaLabel,
+    onRefusal,
+    onConfirmed,
+  });
+  if (card.gone) return null;
+
+  const token = formatToken(row.token_no);
+  const digits = tokenDigits(row.token_no);
+  const teaText = TEA_TEXT[card.shown] ?? '';
+  const served = card.shown === 'served';
+  const infoLeaving = card.beat !== null && card.beat.label === null;
+  const summary = `${[`Token ${digits}`, row.member_name, row.shake_label, teaText.toLowerCase()].filter(Boolean).join(', ')}.`;
+
+  return (
+    <View testID={`waiting-card-${token}`} style={s.card}>
+      <View accessible accessibilityLabel={summary} style={s.summary}>
+        <Text style={s.token} maxFontSizeMultiplier={1.5}>
+          {token}
+        </Text>
+        {row.member_name ? <Text style={s.name}>{row.member_name}</Text> : null}
+        <Text style={s.drinks}>{row.shake_label}</Text>
+        <Text style={s.drinks}>{teaText}</Text>
+      </View>
+      <View style={s.actions}>
+        {served && !infoLeaving ? (
+          <QueuePrimary
+            testID={`waiting-action-${token}`}
+            action="Tea done"
+            busyLabel="Saving…"
+            digits={digits}
+            busy={card.busy}
+            beatLabel={card.beat?.label ?? null}
+            disabled={card.disabled}
+            onPress={card.press}
+          />
+        ) : null}
+        {!served ? <Text style={s.muted}>Tea isn't served yet.</Text> : null}
+        {served && !online ? <Text style={s.muted}>{OFFLINE_REASON}</Text> : null}
+        {card.line ? <CardLine line={card.line} lineRef={card.lineRef} onRetry={card.retry} /> : null}
+      </View>
+      <MoreButton testID={`waiting-more-${token}`} digits={digits} disabled={card.disabled} onPress={() => onMore(row, 'shake')} />
+    </View>
+  );
+}
+
+const s = StyleSheet.create({
+  card: { backgroundColor: colors.paper, borderRadius: radius.card, borderWidth: 1, borderColor: colors.line, padding: 16, gap: 8 },
+  summary: { gap: 2, paddingRight: 48 },
+  token: { fontSize: 28, fontWeight: '700', color: colors.ink, fontVariant: ['tabular-nums'] },
+  name: { fontSize: 18, fontWeight: '600', color: colors.ink },
+  drinks: { fontSize: 16, color: colors.ink },
+  actions: { gap: 8 },
+  muted: { fontSize: 14, color: colors.muted },
+});
