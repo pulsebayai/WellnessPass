@@ -383,8 +383,7 @@ const s = StyleSheet.create({
     padding: 20,
   },
   row: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
+    flexDirection: 'column',
     gap: 12,
     backgroundColor: colors.paper,
     borderRadius: radius.card,
@@ -392,8 +391,8 @@ const s = StyleSheet.create({
     borderColor: colors.line,
     padding: 16,
   },
-  rowText: { flex: 1, minWidth: 140, gap: 2 },
-  rowSide: { justifyContent: 'center', gap: 4, maxWidth: '100%' },
+  rowText: { gap: 2 },
+  rowSide: { alignSelf: 'flex-start', gap: 4, maxWidth: '100%' },
   refunded: { flexDirection: 'row', gap: 6, alignItems: 'center' },
   refund: {
     minHeight: 48,
