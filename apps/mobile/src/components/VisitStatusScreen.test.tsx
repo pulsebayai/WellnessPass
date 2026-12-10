@@ -1467,7 +1467,13 @@ const b6Cancelled = (refunded: boolean) =>
 const b6Done = () => screen.queryByRole('button', { name: B6_DONE_LABEL });
 /** The Done with tea button; fails with RNTL's "Unable to find …" when it is absent. */
 const b6DoneButton = () => screen.getByRole('button', { name: B6_DONE_LABEL });
-const b6Tree = () => JSON.stringify(screen.toJSON());
+/** The host tree as JSON text, in render order (every string child and prop). React elements held in props (the
+ *  ScrollView `refreshControl`, whose `_owner` fiber is circular) are skipped, as in the D-51 `everything()` walk. */
+const b6Tree = () =>
+  JSON.stringify(screen.toJSON(), (_key, v: unknown) => {
+    const tag = v && typeof v === 'object' ? (v as { $$typeof?: unknown }).$$typeof : undefined;
+    return tag !== undefined && tag !== Symbol.for('react.test.json') ? undefined : v;
+  });
 const b6Disabled = (el: { props: Record<string, unknown> }) =>
   (el.props.accessibilityState as { disabled?: boolean } | undefined)?.disabled === true ||
   el.props['aria-disabled'] === true;
