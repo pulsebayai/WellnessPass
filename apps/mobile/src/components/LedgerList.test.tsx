@@ -160,6 +160,11 @@ describe('LedgerList', () => {
     await render(<LedgerList rows={[{ ...REFUND, visit_token_no: 1234 }]} hasMore={false} onShowMore={jest.fn()} />);
     expect(screen.getByLabelText('Refund, token 1 2 3 4, 3 December 2026, 1 credit added')).toBeOnTheScreen();
     expect(screen.getByText('Token 1234')).toBeOnTheScreen();
-    expect(JSON.stringify(screen.toJSON())).not.toMatch(/Reason|reason|actor/);
+    // Cycle-safe serialisation (owner decision 6): React elements held in props are skipped.
+    const safeTree = JSON.stringify(screen.toJSON(), (_key, v: unknown) => {
+      const tag = v && typeof v === 'object' ? (v as { $$typeof?: unknown }).$$typeof : undefined;
+      return tag !== undefined && tag !== Symbol.for('react.test.json') ? undefined : v;
+    });
+    expect(safeTree).not.toMatch(/Reason|reason|actor/);
   });
 });

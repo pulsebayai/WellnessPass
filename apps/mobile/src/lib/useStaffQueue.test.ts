@@ -300,3 +300,30 @@ describe('useStaffQueue polling (AC-19a, AC-28)', () => {
     }
   });
 });
+
+// 05 B9 reviewer I-1 (Important, D-57): a client whose last good read is older than 2 × interval shows it is stale,
+// even while a read is still in flight. On a black-holed link the poll read hangs until the 10 s REST abort (D-53); a
+// tick that finds that read pending must still re-evaluate staleness (no second read: one read in flight), so the
+// status turns 'stale' after 2 × interval (+ one tick), not at ≈ 12 s. The cases above only use reads that reject at
+// once.
+describe('useStaffQueue — stale while a read hangs (B9 reviewer I-1, D-57)', () => {
+  it('first read ok (live); next read never answers → stale past 2 × interval + a tick, still one read in flight, rows kept', async () => {
+    const { result } = await mount(2000);
+    expect(reads()).toBe(1);
+    expect(result.current.status).toBe('live');
+    expect(result.current.lastOkAt).toBe(T0);
+
+    // Every later read hangs (black-holed link): the promise never settles within the test.
+    mockFetch.mockImplementation(() => new Promise<never>(() => undefined) as never);
+    await advance(2_000); // t = 2000: read 2 starts and hangs
+    expect(reads()).toBe(2);
+    expect(result.current.status).toBe('live');
+
+    await advance(4_000); // t = 6000: past 2 × 2000, ticks at 4000 and 6000 found read 2 in flight
+    expect(reads()).toBe(2); // no second read while one is pending
+    expect(result.current.status).toBe('stale');
+    expect(result.current.status).not.toBe('live');
+    expect(result.current.rows).toEqual(R1); // the list stays
+    expect(result.current.lastOkAt).toBe(T0);
+  });
+});

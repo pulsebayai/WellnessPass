@@ -882,3 +882,33 @@ describe('CancelSheet in the Queue — entry, success, refusals (UX §4 Entry/Su
     expect(screen.getByText(OWN)).toBeOnTheScreen();
   });
 });
+
+// 05 B9 (a) — designer ruling, 10 Dec (spec UX §4 Validation): primary pressed with no reason → nothing sent, the hint
+// "Choose a reason." shown, and focus moves to the "Reason" radiogroup on EVERY such press (one
+// `sendAccessibilityEvent(group, 'focus')` or `setAccessibilityFocus`, allowing ≤ 150 ms delay); nothing announced.
+describe('CancelSheet — B9 (a) no reason moves focus to the Reason group (UX §4 Validation)', () => {
+  const isReasonGroup = (n: unknown) => {
+    const p = (n as { props?: Record<string, unknown> } | null)?.props;
+    return !!p && p.accessibilityRole === 'radiogroup' && p.accessibilityLabel === 'Reason';
+  };
+  const groupFocusCount = () => focusNodes().filter(isReasonGroup).length;
+
+  it('each press with no reason → no request, "Choose a reason.", one focus on the radiogroup "Reason", no announcement', async () => {
+    await openSheet(R12);
+    await advance(300); // the sheet's own title focus is done
+    expect(groupFocusCount()).toBe(0);
+
+    await press(screen.getByRole('button', { name: 'Cancel visit' }));
+    await advance(150);
+    expect(requests()).toBe(0);
+    expect(screen.getAllByText('Choose a reason.').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByRole('radiogroup', { name: 'Reason' })).toBeOnTheScreen();
+    expect(groupFocusCount()).toBe(1);
+
+    await press(screen.getByRole('button', { name: 'Cancel visit' }));
+    await advance(150);
+    expect(requests()).toBe(0);
+    expect(groupFocusCount()).toBe(2);
+    expect(announced()).toEqual([]);
+  });
+});

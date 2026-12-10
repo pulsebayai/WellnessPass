@@ -758,3 +758,74 @@ describe('NotServedScreen — Back in a fixed header clear of the status bar (B8
     expect(onBack).toHaveBeenCalledTimes(1);
   });
 });
+
+// 05 B9 (f) — designer ruling, 10 Dec (spec UX §5 `already_refunded`): a refund answered `already_refunded` keeps the
+// sheet open with "This visit's credit was already refunded." focused (B7, unchanged), and the row behind switches AT
+// ONCE (no read needed: the double's rows still say refunded:false) to "✓ Refunded" (`not-served-refunded-<id>`) with
+// no "Refund 1 credit…" button; no success toast. Closing with "Keep as is" keeps "✓ Refunded".
+describe('NotServedScreen — already_refunded marks the row Refunded (B9 f)', () => {
+  const ALREADY = "This visit's credit was already refunded.";
+  const focusedText = (): string[] => {
+    const send = jest.spyOn(AccessibilityInfo, 'sendAccessibilityEvent');
+    const set = jest.spyOn(AccessibilityInfo, 'setAccessibilityFocus');
+    const textOfRef = (t: unknown): string => {
+      const n = t as { props?: Record<string, unknown> } | null;
+      if (!n || !n.props) return '';
+      const out: string[] = [];
+      const walk = (c: unknown) => {
+        if (typeof c === 'string' || typeof c === 'number') out.push(String(c));
+        else if (Array.isArray(c)) c.forEach(walk);
+        else if (c && typeof c === 'object' && 'props' in c) walk((c as { props: Record<string, unknown> }).props.children);
+      };
+      walk(n.props.children);
+      return `${out.join(' ')} ${String(n.props.accessibilityLabel ?? '')}`;
+    };
+    return [
+      ...send.mock.calls.filter(([, e]) => e === 'focus').map(([n]) => textOfRef(n)),
+      ...set.mock.calls.map(([n]) => textOfRef(n)),
+    ];
+  };
+  const noRefundToast = () => {
+    expect(screen.queryByText(/1 credit refunded for token/)).toBeNull();
+    expect(announced().filter((m) => /1 credit refunded for token/.test(m))).toEqual([]);
+  };
+
+  it('already_refunded → sheet line focused; row "✓ Refunded" + not-served-refunded-<id>, no Refund button, no toast; still Refunded after "Keep as is"', async () => {
+    const A = ended(12, { member_name: 'E2E Member' });
+    const B = ended(11);
+    mockDb.rows = [A, B];
+    await mount();
+    await press(rowButtons(A)[0]);
+    await advance(200);
+    await press(screen.getByRole('radio', { name: 'Member left' }));
+    mockInvoke.mockImplementationOnce(async () => refusal(409, 'already_refunded'));
+    await press(screen.getByRole('button', { name: 'Refund 1 credit' }));
+    await advance(200);
+    expect(requests()).toBe(1);
+
+    // The sheet stays open with its line, focused.
+    expect(screen.getByRole('header', { name: 'Refund token 012?' })).toBeOnTheScreen();
+    expect(screen.getAllByText(ALREADY).length).toBeGreaterThanOrEqual(1);
+    expect(focusedText().some((t) => t.includes(ALREADY))).toBe(true);
+
+    // The row behind is Refunded at once.
+    const id = String(A.visit_id);
+    expect(screen.getByTestId(`not-served-refunded-${id}`)).toBeOnTheScreen();
+    expect(within(rowEl(A)).getByText('Refunded')).toBeOnTheScreen();
+    expect(within(rowEl(A)).getAllByText('✓', HIDDEN_OK).length).toBeGreaterThanOrEqual(1);
+    expect(rowButtons(A)).toHaveLength(0);
+    expect(within(rowEl(A)).queryByText(/Refund 1 credit/)).toBeNull();
+    noRefundToast();
+    expect(vibrate).not.toHaveBeenCalled();
+
+    // Close with "Keep as is": the row stays Refunded; the other row still offers its refund.
+    await press(screen.getByRole('button', { name: 'Keep as is' }));
+    await advance(200);
+    expect(screen.queryByRole('header', { name: 'Refund token 012?' })).toBeNull();
+    expect(screen.getByTestId(`not-served-refunded-${id}`)).toBeOnTheScreen();
+    expect(rowButtons(A)).toHaveLength(0);
+    expect(rowButtons(B)).toHaveLength(1);
+    noRefundToast();
+    expect(requests()).toBe(1);
+  });
+});

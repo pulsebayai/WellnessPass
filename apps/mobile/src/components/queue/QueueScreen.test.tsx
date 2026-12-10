@@ -1389,3 +1389,66 @@ describe('QueueScreen — count-less until the first good read (designer ruling 
     expect(screen.getByLabelText('Tea queue, 3 orders')).toBeOnTheScreen();
   });
 });
+
+// 05 B9 (i) — designer ruling, 10 Dec (#90 fix now in 05; spec UX §2a 2 top inset): the Queue is edge-to-edge (status
+// bar 0–24 dp) and "More" is the only way to Not served and Sign out, so "Change center", "More options" and the
+// offline "No connection" banner must sit below the status bar. Same contract as the B8 Not served "Back" case: the sum
+// of paddingTop/marginTop of the element and all its ancestors (a `SafeAreaView` with a top edge counts insets.top)
+// ≥ max(24, insets.top), with insets from react-native-safe-area-context (top = 24). Implementation-tolerant.
+// Harness (B9, appended; hoisted by babel-jest): the library's own jest mock, as in NotServedScreen.test.tsx, so a
+// `SafeAreaProvider` with given insets renders and `useSafeAreaInsets` works with or without a provider.
+jest.mock('react-native-safe-area-context', () => jest.requireActual('react-native-safe-area-context/jest/mock').default);
+describe('QueueScreen — header and offline banner clear of the status bar (B9 i, #90)', () => {
+  const STATUS_BAR_DP = 24;
+  const INSETS = { top: STATUS_BAR_DP, bottom: 0, left: 0, right: 0 };
+  const num = (v: unknown) => (typeof v === 'number' ? v : 0);
+  const topClearance = (el: unknown): number => {
+    const own = flat(el);
+    let sum = num(own.paddingTop ?? own.paddingVertical ?? own.padding) + num(own.marginTop ?? own.marginVertical ?? own.margin);
+    for (const n of ancestors(el)) {
+      const st = flat(n);
+      sum += num(st.paddingTop ?? st.paddingVertical ?? st.padding);
+      sum += num(st.marginTop ?? st.marginVertical ?? st.margin);
+      if (/SafeAreaView/.test(String(n.type))) {
+        const edges = n.props.edges as unknown;
+        const hasTop =
+          edges == null ||
+          (Array.isArray(edges)
+            ? edges.includes('top')
+            : typeof edges === 'object' && (edges as { top?: unknown }).top !== 'off' && (edges as { top?: unknown }).top != null);
+        if (hasTop) sum += INSETS.top;
+      }
+    }
+    return sum;
+  };
+  const withInsets = (over: Over = {}): ReactElement => {
+    const { SafeAreaProvider } = jest.requireMock('react-native-safe-area-context') as {
+      SafeAreaProvider: (p: { initialMetrics?: unknown; children?: unknown }) => ReactElement;
+    };
+    return (
+      <SafeAreaProvider initialMetrics={{ frame: { x: 0, y: 0, width: 320, height: 640 }, insets: INSETS }}>
+        {element(over)}
+      </SafeAreaProvider>
+    );
+  };
+  const need = Math.max(STATUS_BAR_DP, INSETS.top);
+
+  it('"Change center" and "More options" clear the status bar: ≥ max(24, insets.top)', async () => {
+    mockDb.rows = [V14];
+    await render(withInsets({ canChange: true }));
+    await flush();
+    expect(topClearance(screen.getByLabelText('Change center'))).toBeGreaterThanOrEqual(need);
+    expect(topClearance(screen.getByLabelText('More options'))).toBeGreaterThanOrEqual(need);
+  });
+
+  it('offline: the "No connection" banner clears the status bar: ≥ max(24, insets.top)', async () => {
+    mockDb.rows = [V14];
+    await render(withInsets({ canChange: true }));
+    await flush();
+    await setNet(false);
+    await screen.rerender(withInsets({ canChange: true, online: false }));
+    await flush();
+    expect(topClearance(screen.getByText('No connection'))).toBeGreaterThanOrEqual(need);
+    expect(topClearance(screen.getByLabelText('More options'))).toBeGreaterThanOrEqual(need);
+  });
+});

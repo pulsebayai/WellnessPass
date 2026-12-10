@@ -1805,3 +1805,73 @@ describe('VisitStatusScreen — Done with tea, ended states, vibration (05 B6, #
     await route.unmount();
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// 05 B9 (d) — designer ruling, 10 Dec (spec UX §3 Done-with-tea refusals): with the tea served, every definite
+// refusal other than `state_changed` / `visit_not_active` (silent, B6), `rate_limited` (02 copy) and
+// `unauthorized` / `pin_change_required` (session) shows "! We couldn't update your tea. Ask at the counter." with
+// no "Try again", focus moved to that line (not announced), then exactly one re-read. Check-in copy never appears.
+// ---------------------------------------------------------------------------------------------
+describe('VisitStatusScreen — Done with tea other refusals (05 B9 d)', () => {
+  const B9D_COPY = "We couldn't update your tea. Ask at the counter.";
+  const B9D_RATE = 'Too many changes in a short time. Wait a minute and try again.';
+  const B9D_NEVER = [/Reload the page/, /Center not found\./, /isn't taking check-ins/, /We couldn't confirm your order/];
+  let a11y: ReturnType<typeof b9SpyA11y>;
+
+  beforeEach(() => {
+    a11y = b9SpyA11y();
+    jest.spyOn(ReactNative.Vibration, 'vibrate').mockImplementation(() => undefined);
+    mockInvoke.mockReset();
+  });
+
+  const expectNoCheckinCopy = () => {
+    const tree = b6Tree();
+    for (const re of B9D_NEVER) expect(tree).not.toMatch(re);
+  };
+
+  for (const [code, status] of [
+    ['forbidden', 403],
+    ['not_found', 404],
+    ['center_inactive', 409],
+    ['invalid_transition', 409],
+    ['error', 500],
+  ] as Array<[string, number]>) {
+    it(`${code} → "! ${B9D_COPY}", no Try again, focus on the line (not announced), exactly one re-read`, async () => {
+      mockFetch.mockResolvedValue(B6_SERVED);
+      await renderStatus();
+      await advance(600);
+      a11y.clear();
+      mockInvoke.mockResolvedValueOnce({ kind: 'refused', status, code, body: { ok: false, code } } as QueueInvokeResult);
+
+      const before = reads();
+      await b6Press(b6DoneButton());
+      await advance(600);
+      expect(mockInvoke).toHaveBeenCalledTimes(1);
+      expect(screen.getByText(B9D_COPY)).toBeOnTheScreen();
+      expect(screen.getAllByText('!', { includeHiddenElements: true }).length).toBeGreaterThan(0);
+      b9GlyphsHidden();
+      expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+      expect(a11y.focused().filter((t) => t.includes(B9D_COPY))).toHaveLength(1);
+      expect(a11y.announced().filter((m) => m.includes(B9D_COPY))).toHaveLength(0);
+      expect(reads()).toBe(before + 1);
+      expectNoCheckinCopy();
+    });
+  }
+
+  it('rate_limited → the 02 copy "Too many changes in a short time. Wait a minute and try again."; no check-in copy', async () => {
+    mockFetch.mockResolvedValue(B6_SERVED);
+    await renderStatus();
+    await advance(600);
+    mockInvoke.mockResolvedValueOnce({
+      kind: 'refused',
+      status: 429,
+      code: 'rate_limited',
+      body: { ok: false, code: 'rate_limited' },
+    } as QueueInvokeResult);
+    await b6Press(b6DoneButton());
+    await advance(600);
+    expect(screen.getByText(B9D_RATE)).toBeOnTheScreen();
+    expect(screen.queryByText(B9D_COPY)).toBeNull();
+    expectNoCheckinCopy();
+  });
+});
