@@ -188,3 +188,7 @@ Fail-closed behaviour (wrong code → no reuse) is proven by S2/S5 in P1, not by
 - **State:** design ready for T1. No code, test, architecture.md or agent-file edit made.
 - **Assumptions:** no existing-test contract change needed [Certain, from reading the three tests]; Maestro runs a subset when other top-level yaml files are removed (`config.yaml` uses `"*.yaml"`) [Certain]; Hermes bundle keeps `e2e-scan` readable [Likely]; NDK version lives in RN `gradle/libs.versions.toml` [Likely; `unknown` fallback is safe]; local anon key stable across runs [Likely]; `--build-cache` shortens cold builds [Uncertain, measured in P2].
 - **Next:** orchestrator confirms with the owner (1) the §9 architecture line under 06's lock, (2) the §8 agent-file edit, (3) toJSON option R/S/E; then T1 tester.
+
+#### owner · decisions · 2026-12-10
+- Owner (directly, in chat): (1) yes — this PR may edit the one release-policy sentence in architecture.md per §9 (architecture lock held by 06, not started; minimal edit approved); (2) yes — add the §8 known-pitfalls paragraph to `.claude/agents/sdlc-tester.md` (applied by the orchestrator in this commit); (3) toJSON check = **R, ratchet** (fail only if a file's count of bare `JSON.stringify(screen.toJSON())` rises or a new file adds one; the 8 existing uses stay).
+- Next: tester T1.
