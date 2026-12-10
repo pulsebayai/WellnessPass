@@ -46,6 +46,8 @@ jest.mock('./lib/supabase', () => ({
   SUPABASE_ANON_KEY: 'anon',
 }));
 jest.mock('./lib/sentry', () => ({ Sentry: { captureException: jest.fn() } }));
+// Harness double (B7): the not-served route reads `useOnline()`; the real NetInfo has no native module in jest.
+jest.mock('./lib/useOnline', () => ({ useOnline: jest.fn(() => true) }));
 
 import { act, render, screen } from '@testing-library/react-native';
 import * as ExpoRouter from 'expo-router';
