@@ -21,12 +21,13 @@ Separate file on purpose: the feat branch `feat/05-staff-queue` keeps editing pl
   - `false`: the caller's staff centers, current service day.
   - `true`: cancelled visits in the last 7 service days.
 
-  Each view left-joins it **once**: `left join private.queue_visit_extras(false) x on x.visit_id = v.id`. The argument is a constant, so there is no `lateral` and no reference to `v`. The function is a definer with `proconfig`, so Postgres cannot inline it. It runs as one Function Scan whose result goes into a tuplestore. If the planner puts it on the inner side of a loop, a rescan only rewinds the tuplestore (the parameters do not change). Inside it, `my_center_ids` is one hoisted subplan, so the per-read cost is fixed plus a light per-row join (membership by PK, refund via the partial index `credit_ledger_one_refund_per_visit`).
+  Each view left-joins it **once**: `left join private.queue_visit_extras(false) x on x.visit_id = v.id`. The argument is a constant, so there is no `lateral` and no reference to `v`. The function is a definer with `proconfig`, so Postgres cannot inline it. It runs as one Function Scan whose result goes into a tuplestore. If the planner puts it on the inner side of a loop, a rescan only rewinds the tuplestore (the parameters do not change). Inside it, `my_center_ids` runs once per read as an InitPlan (`= any (array(select …))`), so the per-read cost is fixed plus a light per-row join (membership by PK, refund via the partial index `credit_ledger_one_refund_per_visit`).
+- **Center filter in array form (added after T0, §10).** The views' own filter and the function's filter are written `v.center_id = any (array(select private.my_center_ids('{staff,center_admin}')))`, not `in (select …)`. A top-level `in (select …)` becomes a semi-join, and with T10's fresh rows (row estimate 1) the planner rescans the `my_center_ids` side once per row (`loops=150`), which is a second per-row definer chain. `array(select …)` is an InitPlan, executed once. The RLS policies on `visits`/`orders` keep `in (select …)`: inside their `or` it stays a hashed SubPlan, run once (loops=1 in the plan). The result is the same, because `my_center_ids` returns no nulls and an empty array means false, like an empty `in`.
 - **Same semantics [Certain from the schema]:**
   - The visits FK `(membership_id, user_id, center_id) → center_memberships (id, user_id, center_id)` means `m.center_id = v.center_id`. So "name only for the caller's staff centers" (old `queue_member_name`) equals "visit in the caller's staff centers" (new).
   - The refund condition is the old `visit_refunded` body.
   - The day and window filters are the views' own expressions. `now()` is fixed for the transaction, so view and function agree on the service day.
-  - Visible view rows ⊆ the function's rows (same `my_center_ids` filter on the same visit). So `member_name` is non-null exactly where it was, and `refunded` gets `coalesce(…, false)`, which is non-null as before.
+  - Visible view rows ⊆ the function's rows (same `my_center_ids` set on the same visit; `= any(array)` ≡ `in`). So `member_name` is non-null exactly where it was, and `refunded` gets `coalesce(…, false)`, which is non-null as before.
   - A platform admin without a center role, a pending PIN, a dead session or an inactive-only staff gets 0 rows from both, as now.
 - **Columns unchanged:** 23 columns, same names, order and types (text, boolean), as `create or replace view` requires. `STAFF_QUEUE_COLUMNS`, the mobile app, `queue-action` and the console need no change.
 - **The two M1 helpers stay.** They are a tested D-24 API (0030 calls them 21 times, 0037 8 times, 0038 directly), and in this design they become the **test oracle** (§8 T1b (c)). Dropping them would be a further contract change for no runtime gain.
@@ -41,6 +42,9 @@ Separate file on purpose: the feat branch `feat/05-staff-queue` keeps editing pl
 -- member names and refund flags through ONE call of private.queue_visit_extras per query instead of two definer
 -- calls per row (T10 p95 299 ms on dev, run 48471332193). Columns, order, types, reloptions and grants unchanged.
 -- No table, no sequence (A-37: nothing to revoke), no data change. private.queue_member_name / visit_refunded stay.
+-- Center filter written `= any (array(select private.my_center_ids(...)))` (T0 re-assessment): an InitPlan run once
+-- per query. The M1 form `in (select ...)` is turned into a semi-join whose my_center_ids side the planner may rescan
+-- per row (≈ 0.5 ms each on dev); same result, my_center_ids never returns null.
 
 -- Helper (D-24 category: runs as the caller inside security_invoker views, so authenticated needs EXECUTE). Answers
 -- only for the caller's staff centers: my_center_ids requires session_live() and no pending PIN (D-34).
@@ -54,7 +58,7 @@ language sql stable security definer set search_path = '' rows 200 as $$
     from public.visits v
     join public.centers c on c.id = v.center_id
     join public.center_memberships m on m.id = v.membership_id
-   where v.center_id in (select private.my_center_ids('{staff,center_admin}'))
+   where v.center_id = any (array(select private.my_center_ids('{staff,center_admin}')))
      and case when p_unserved
               then v.status = 'cancelled' and v.service_day > (pg_catalog.now() at time zone c.timezone)::date - 7
               else v.service_day = (pg_catalog.now() at time zone c.timezone)::date end
@@ -78,7 +82,7 @@ select v.id as visit_id, v.center_id, v.service_day, v.token_no, v.status as vis
   join public.orders t on t.visit_id = v.id and t.kind = 'tea'
   join public.orders s on s.visit_id = v.id and s.kind = 'shake'
   left join private.queue_visit_extras(false) x on x.visit_id = v.id
- where v.center_id in (select private.my_center_ids('{staff,center_admin}'))
+ where v.center_id = any (array(select private.my_center_ids('{staff,center_admin}')))
    and v.service_day = (pg_catalog.now() at time zone c.timezone)::date;
 
 create or replace view public.staff_unserved_visits with (security_invoker = true) as
@@ -96,7 +100,7 @@ select v.id as visit_id, v.center_id, v.service_day, v.token_no, v.status as vis
   join public.orders t on t.visit_id = v.id and t.kind = 'tea'
   join public.orders s on s.visit_id = v.id and s.kind = 'shake'
   left join private.queue_visit_extras(true) x on x.visit_id = v.id
- where v.center_id in (select private.my_center_ids('{staff,center_admin}'))
+ where v.center_id = any (array(select private.my_center_ids('{staff,center_admin}')))
    and v.status = 'cancelled'
    and v.service_day > (pg_catalog.now() at time zone c.timezone)::date - 7;
 
@@ -169,7 +173,7 @@ drop function private.queue_visit_extras(boolean);
   - `anon` holds nothing on the views, so it needs nothing.
   - The private authenticated EXECUTE set grows by one: `queue_visit_extras` (#24–#26).
 - **No cross-center leak:**
-  - The function's only filter is `v.center_id in (select private.my_center_ids('{staff,center_admin}'))`, which is the exact rule of the old helpers and of the views. `my_center_ids` requires `private.session_live()` and no pending PIN (D-34), so a dead session, a pending PIN, a revoked role or an inactive center (`user_center_ids` grants nothing at inactive centers) gets 0 rows.
+  - The function's only filter is `v.center_id = any (array(select private.my_center_ids('{staff,center_admin}')))`, the same set test as `in (select …)`, which is the exact rule of the old helpers and of the views. `my_center_ids` requires `private.session_live()` and no pending PIN (D-34), so a dead session, a pending PIN, a revoked role or an inactive center (`user_center_ids` grants nothing at inactive centers) gets 0 rows.
   - Called directly (only possible from SQL, not through the Data API), it returns no more than `staff_queue` and `staff_unserved_visits` already return to the same caller: visit id, display name and refund flag. It never returns phone, consent or balance.
   - The membership join is by `v.membership_id`, so a name never comes from another center's membership (composite FK).
 - **Rows still decided by RLS:** the views keep `security_invoker` and their own `my_center_ids` filter. The left join can only add columns to rows the base-table RLS already allows. It cannot add rows.
@@ -187,7 +191,7 @@ drop function private.queue_visit_extras(boolean);
 Everything else is an **append** (new cases in 0030, 0037, 0038; no existing case edited). `02_app_role.test.sh` needs **no** edit: it already runs, newest first, the down script of every migration newer than its M4 (l.140–147), so it runs this down too and re-applies with `migration up`. That is an extra, automatic proof of the down.
 
 ## 8. Steps (fast lane, D-44; every step single: migration + D-24 grant, never batched)
-- [ ] **T0. Probe (owner, dev, read-only; §9).** The owner pastes §9 into the dev SQL editor and sends back the one `WP-T10-PROBE …` line. Architect verdict:
+- [x] **T0. Probe (owner, dev, read-only; §9).** Done 10 Dec 11:44 IST; verdict in §10: proceed, with the array-form filter. The owner pastes §9 into the dev SQL editor and sends back the one `WP-T10-PROBE …` line. Architect verdict:
   - confirmed → T1;
   - JIT dominant or helpers cheap → back to the architect before T1.
 
@@ -217,7 +221,7 @@ Everything else is an **append** (new cases in 0030, 0037, 0038; no existing cas
     **Expected RED** (CI `db`, step "Migration test 05 downs"; pgTAP and the older migration tests green): `not ok … 05 up applies M1–M4` with `no supabase/migrations/20261211000001_*.sql`.
   - **T1b** `test: 05 T10 fix grants + view shape + isolation for queue_visit_extras (#24 #25 #26, red)`:
     - `0009` (#24), `0028` (#25), `0037` (#26): array change as §7. **RED:** the three exact-set cases (`queue_visit_extras` missing).
-    - `0037` **append, part 9 (05-M4).** Header comment line, `plan` +N:
+    - `0037` **append, part 9 (05-M4).** It also checks that `prosrc` of `private.queue_visit_extras(boolean)` contains `center_id = any (array(select private.my_center_ids('{staff,center_admin}')))` and not `in (select private.my_center_ids` (§10). Header comment line, `plan` +N:
       - `private.queue_visit_extras(boolean)` exists, and `authenticated` and `service_role` have EXECUTE;
       - no EXECUTE for `anon` or PUBLIC (`pg_temp.public_execute`);
       - attributes: `pg_get_function_result` = `TABLE(visit_id uuid, member_name text, refunded boolean)`, language sql, STABLE, SECURITY DEFINER, search_path `''`, `prorows = 200`;
@@ -228,6 +232,11 @@ Everything else is an **append** (new cases in 0030, 0037, 0038; no existing cas
     - `0038` **append** (no existing case edited; `plan` +N):
       - (a) `pg_get_viewdef('public.staff_queue')` contains `queue_visit_extras(false)` and `staff_unserved_visits` contains `queue_visit_extras(true)`; neither contains `queue_member_name(` or `visit_refunded(`. **RED:** M1 text.
       - (b) As S (same `pg_temp` persona switch as the file), `explain (verbose, format json)` of the T10 shape `select * from public.staff_queue where center_id = <A> and visit_status = 'active'`, and of `select * from public.staff_unserved_visits where center_id = <A>`, each has exactly 1 plan node with `"Function Name" = "queue_visit_extras"`, and the plan text contains neither `queue_member_name` nor `visit_refunded`. **RED:** 0 function scans, helper names present.
+      - (d) **No per-row `my_center_ids` (added after T0, §10).**
+        - `pg_get_viewdef` of both views matches `= ANY \(ARRAY\(\s*SELECT private\.my_center_ids\(` (case-insensitive) and does not match `IN \(\s*SELECT .*my_center_ids`.
+        - As S, `explain (analyze, verbose, format json)` of the two (b) queries (the fixture gives S ≥ 2 rows at A in staff_queue): every plan node whose `Output` text contains `my_center_ids` has `Actual Loops` ≤ 1.
+
+        **RED:** the viewdef match on M1. The loops part may already be green on M1 if the fixture's statistics give a hash semi-join; it is the deterministic proof after M4.
       - (c) **Same outputs (oracle).** As S, SM, CA, CB and PA, for every row `q` of each view joined to `public.visits v on v.id = q.visit_id`: `q.member_name is not distinct from private.queue_member_name(v.membership_id)` and `q.refunded = private.visit_refunded(v.id)`. 0 mismatches, and there are non-vacuity guards: CA's staff_queue has ≥ 1 row with `refunded` true and ≥ 1 non-null `member_name`, and CA's staff_unserved_visits has ≥ 1 row. **GREEN on arrival** (equal by construction on M1); it is the semantics proof after M4.
     - `0030` **append** (isolation; `plan` +N; personas as the file):
       - direct `select visit_id from private.queue_visit_extras(false)` and `(true)`, as S, SM, CA → only center-A visits (the exact expected ids from the prelude for today / the 7-day cancelled window), and as CB → only B;
@@ -235,7 +244,7 @@ Everything else is an **append** (new cases in 0030, 0037, 0038; no existing cas
 
       **RED:** 42883 `function private.queue_visit_extras(boolean) does not exist`.
 
-    **Expected RED** (CI `db`, pgTAP step): the #24/#25/#26 cases, 0037 part 9, 0038 (a)(b), 0030 append. 0038 (c) green. The migration tests are skipped after the pgTAP failure. 05_down's red is already recorded from T1a.
+    **Expected RED** (CI `db`, pgTAP step): the #24/#25/#26 cases, 0037 part 9, 0038 (a)(b) and (d) viewdef, 0030 append. 0038 (c) green. The migration tests are skipped after the pgTAP failure. 05_down's red is already recorded from T1a.
 
     Tester records both run ids, the failing test names and one-line reasons (D-44). Size 0.5.
 - [ ] **T2. Builder** `build: 05 T10 fix 05-M4 staff_queue extras (#82)`: create exactly the two files of §4, byte for byte. No other file. Proof: CI full green (all jobs; `db` = pgTAP + 4 migration tests incl. 02_app_role running the new down). Max 3 attempts, then `Blocked - needs architect`. Size 0.25.
@@ -285,7 +294,7 @@ Not changed: app code (`apps/**`), `packages/domain` (`STAFF_QUEUE_COLUMNS`), Ed
 ## Proof of done
 | Check | Where | Result |
 |---|---|---|
-| Probe confirms per-row helper cost | owner, dev SQL editor (§9) | |
+| Probe confirms per-row helper cost | owner, dev SQL editor (§9) | 10 Dec 11:44 IST: C1 0.60 ms/call, C3 0.50 ms/call, JIT off → §10 (proceed, with the array-form filter) |
 | Red T1a (05_down: M4 missing) | CI `db` run id | |
 | Red T1b (exact sets, 0037 part 9, 0038 a/b, 0030 append) | CI `db` run id | |
 | Full green on last commit (all jobs) | CI run id | |
@@ -402,6 +411,41 @@ $probe$;
 - **Not the helpers (stop; back to the architect before T1)** if C1 + C2 ≤ ≈ 30 ms (≤ 0.1 ms per call), so 300 calls cannot explain 299 ms. Next suspects: plan on T10's uncommitted rows (no statistics), or JIT.
 - **JIT contributes** if any `jit_ms` is tens of ms or more. M4 still lowers the plan cost by ≈ 100 × 2 × rows and is still right, but the architect re-checks whether T10 would pass, and whether a JIT setting (role or database level) is also needed, before T1. That is an owner decision.
 
+## 10. T0 result and re-assessment (architect, 10 Dec)
+Probe line (owner, dev, 11:44 IST), verbatim:
+`WP-T10-PROBE | ctx pg=170012 jit=off jit_above_cost=100000 my_centers=2 vol_a_visits=2 | E1 staff_queue rows=1 exec_ms=33.985 jit_ms=0 | E2 unserved rows=1 exec_ms=9.915 jit_ms=0 | E3 all-days rows=2 with_helpers_ms=5.084 E4 without_helpers_ms=3.212 jit_ms_e4=0 | C1 150x queue_member_name ms=90.29 | C2 150x visit_refunded ms=3.11 | C3 150x my_center_ids ms=74.33`
+
+**What it shows**
+1. [Certain] JIT is off on dev. It plays no part.
+2. [Certain] The `my_center_ids` → `user_center_ids` + `session_live` chain costs ≈ 0.50 ms per call on dev (C3). `queue_member_name` ≈ 0.60 ms (C1 ≈ C3 + its own lookup), so the name helper's cost is the chain.
+3. **C2 is cheap: [Likely, from the M1 text and the plans below]** `visit_refunded`'s `v.center_id in (select private.my_center_ids(…))` is a hashed SubPlan, which Postgres builds lazily the first time a row reaches it. The probe's visit has no refund row, so the join is empty and `my_center_ids` never runs (0.02 ms per call). T10 has no refunds either, so in T10 `visit_refunded` is nearly free. **The helpers explain only ≈ 150 × 0.6 ≈ 90 ms of the 299 ms.**
+4. **The rest is a second per-row chain in the view's own filter [Likely, reproduced locally].**
+   - The M1 views filter with a top-level `v.center_id in (select private.my_center_ids(…))`. The planner turns that into a **semi-join**. With T10's 150 fresh, uncommitted visits the row estimate is 1, so it picks a nested loop that **rescans the `my_center_ids` side once per visit** (`Nested Loop Semi Join … ProjectSet … loops=150`).
+   - That is 150 more chain calls ≈ 75 ms on dev, plus per-call overhead.
+   - The RLS policies on `visits`/`orders` are not the problem: their `in (select …)` sits inside an `or`, stays a hashed SubPlan and runs once (loops=1). Their `(select …)` initplans run once too.
+5. [Likely] E1's 34 ms for one row is first-statement warm-up: the SQL editor opens a fresh connection, and E1 is its first statement, so it pays catalog and function-cache loading. EXPLAIN's `Execution Time` excludes planning. E2, run second, costs 10 ms for one row ≈ a fixed ≈ 5 chain calls (view filter, three RLS policies, helpers) × 0.5 ms. T10 discards 3 warm-ups, so this does not reach its p95.
+
+**Local reproduction** (scratch PostgreSQL 16 in this workspace; mock with the **real** 02/03 helper chain `my_center_ids` → `user_center_ids` → `user_pin_pending` + `session_live`, the real 05 visits/orders policies, indexes and M1 view text, a dev-like history of 153 analysed visits, then T10's shape: 150 active vol-a visits + 300 orders inserted uncommitted in the same transaction, 3 warm-ups + 10 timed `explain analyze` as `authenticated` with session claims). The chain costs ≈ 0.13–0.2 ms per call here vs 0.5 ms on dev, so dev ≈ 2.5–3.5 × these numbers:
+
+| Variant | Mock exec p50 / max (ms) | Per-row `my_center_ids` | Dev estimate |
+|---|---|---|---|
+| M1 (today) | 112 / 163 | name helper + semi-join rescan (loops=150) | ≈ 300 ms (matches T10 299 ms) |
+| M4 as first designed (`in (select …)`) | 22.3 / 24.0 | semi-join rescan still loops=150 (≈ 20 of the 22 ms) | ≈ 55–80 ms: **likely still FAIL** |
+| **M4 with `= any (array(select …))`** (view filters + function) | **3.1 / 3.4** | none (InitPlan, once) | **≈ 8–12 ms** |
+
+With the array form, the oracle check on the mock (300 visits over 3 centers, 30 % cancelled, half refunded) gives 0 mismatches for `member_name` and `refunded` in both views. Other centers are excluded.
+
+**Verdict: proceed to T1 with a design change.** M4 alone, as first written, is not enough.
+- Change: the three `center_id in (select private.my_center_ids('{staff,center_admin}'))` filters in the M4 **up** script (function body and both views) become `center_id = any (array(select private.my_center_ids('{staff,center_admin}')))`. §4 is updated.
+- Unchanged: the down (M1 text verbatim), the columns, the grants and the RLS policies. The policies do not need changing: their subplans run once.
+- Tests:
+  - **No new contract change.** #24–#27 are unchanged in scope.
+  - Two **append-only** additions to already planned appends: 0038 (d) (array-form viewdef + no `my_center_ids` node with loops > 1) and a `prosrc` check in 0037 part 9.
+  - The 05_down cases compare whole fingerprints, so they cover the new text automatically.
+- Residual risk:
+  - The post-merge dev T10 run stays the proof (gate unchanged).
+  - If it is still > 50 ms, the next suspect is the fixed ≈ 5 chain calls per read (≈ 2.5 ms), which cannot reach 50 ms. Anything larger means a plan problem, and goes back to the architect with `explain (analyze, buffers)` from the T10 transaction (owner-OK'd write-and-rollback, as the nightly does).
+
 ## Session log
 #### architect · design · 2026-12-10
 - Read: CLAUDE.md, architecture.md, roadmap.md (main `accc352`); feat-branch diagnosis a22abed; M1 `20261210000001_queue_states.sql` (policies, helpers, views l.290–375) and its down; `20261206000001` visits FK; `20261203000001` (`session_live`, `my_center_ids`); tests 0009 l.84–89, 0028 l.166–173, 0037 l.165–206, 0038 header + l.88–190, 0030 dead-session cells l.501–508, `migrations/05_down.test.sh` (fingerprint, steps 2/4/5/7), `02_app_role.test.sh` l.140–154; ci.yml `db` job; spec NFR T10, Risk 7, §9 contract table; `volume-timing.test.sh` T10 claims; `seed-volume.ts` (probe admin, vol-a).
@@ -416,3 +460,13 @@ $probe$;
 
 #### owner · contract changes #26, #27 · 2026-12-10 11:44 IST
 - Owner approved #26 (0037 private-EXECUTE list + `queue_visit_extras`) and #27 (05_down.test.sh: M4 down/re-up cases, compare at `--version 20261211000001`). With #24/#25 (approved earlier) the T1 test changes are all approved. Probe T0: owner running it on dev now.
+
+#### architect · T0 re-assessment · 2026-12-10
+- Read: owner probe line (11:44 IST); M1 view and policy text; `user_center_ids`/`user_pin_pending`/`my_member_center_ids`/`user_is_platform_admin` (02/03); 04 visit/order indexes.
+- Produced: §10 (result, analysis, local reproduction, verdict); §4 up script: three filters in array form; §3 design bullet; §8 T0 ticked, T1b 0038 (d) + 0037 `prosrc` check added (appends); Proof of done T0 row.
+- State: proceed to T1 with the array-form change. #24–#27 scope unchanged; no further contract change.
+- Assumptions:
+  - [Certain] JIT off on dev; chain ≈ 0.5 ms per call on dev.
+  - [Likely] the semi-join rescan reproduced on the mock happens in dev T10 (same text, same fresh-row estimate); E1 34 ms is warm-up; dev T10 ≈ 8–12 ms after M4 (mock × 2.5–3.5).
+  - [Uncertain] the exact dev plan, which no read-only probe can show; the post-merge T10 run decides.
+- Next: tester T1a, T1b (the T1b list includes 0038 (d) and the 0037 `prosrc` check) → builder T2 (§4 text as now) → verifier → reviewer/PR → T5.
