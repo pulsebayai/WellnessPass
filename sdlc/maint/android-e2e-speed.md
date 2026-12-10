@@ -192,3 +192,21 @@ Fail-closed behaviour (wrong code → no reuse) is proven by S2/S5 in P1, not by
 #### owner · decisions · 2026-12-10
 - Owner (directly, in chat): (1) yes — this PR may edit the one release-policy sentence in architecture.md per §9 (architecture lock held by 06, not started; minimal edit approved); (2) yes — add the §8 known-pitfalls paragraph to `.claude/agents/sdlc-tester.md` (applied by the orchestrator in this commit); (3) toJSON check = **R, ratchet** (fail only if a file's count of bare `JSON.stringify(screen.toJSON())` rises or a new file adds one; the 8 existing uses stay).
 - Next: tester T1.
+
+#### tester · T1 · 2026-12-10
+- **Read:** CLAUDE.md, architecture.md (release policy 1, test paths), this doc in full (incl. owner decisions 6618486), `.github/workflows/android-e2e.yml`, `scripts/tests/run.sh`, the three existing wiring tests (style; not edited), mobile test files and flows (pitfall survey).
+- **Produced (5a140fd, `test:`):** `scripts/tests/test-pitfalls.test.ts` + `scripts/tests/__fixtures__/pitfalls/` (`bad-`/`ok-` `.txt` fixtures for (a) unmount, (b) Maestro, (c) toJSON; `tojson-baseline.json` = CenterSwitcher 1, LedgerList 3, ScannerScreen 4 = 8, counted by grep); `scripts/tests/android-e2e-fingerprint.test.ts` (S1/S2, 27 cases), `scripts/tests/android-e2e-speed.test.sh` (S3, 16 cases), `scripts/tests/android-e2e-flows.test.ts` (S4, 17 cases), `scripts/tests/android-e2e-apk.test.ts` (S5, 12 cases). No existing test, source, workflow or `run.sh` touched.
+- **Red run:** `ci` 48568938677 (workflow_dispatch on 5a140fd), job `unit` 149231458398 = failure; `ℹ tests 116, pass 61, fail 55` + `android-e2e-speed.test.sh FAILED`. `regression-wiring`, `eas-scan-hook`, `android-e2e-wiring`: all ok in the same log. Pitfall checks (a)–(c): 14/14 green (green on arrival per §6; non-vacuity from the fixture cases).
+  - S1/S2 `android-e2e-fingerprint.test.ts`, all 27 cases — `fingerprint script missing: scripts/ci/android-e2e-fingerprint.sh (T2 builder)`.
+  - S4 `android-e2e-flows.test.ts`, 16 cases (all but the green guard "real flow set is 16 flows") — `flows script missing: scripts/ci/android-e2e-flows.sh`.
+  - S5 `android-e2e-apk.test.ts`, all 12 cases — `apk script missing: scripts/ci/android-e2e-apk.sh`.
+  - S3 `android-e2e-speed.test.sh` cases 1–12, 14–16 — new steps/ids/`if:`/inputs absent in `android-e2e.yml` (5: setup-gradle has no `if:`; 6: build step lacks `id: build`, `if:`, `--build-cache`); case 13 (no other workflow mentions the APK cache) green on arrival.
+- **State:** T1 done, red confirmed for the stated reasons only. Local `bash scripts/tests/run.sh fast`: same 55 + S3, everything else green; `pnpm lint` on the new files and `pnpm typecheck` clean.
+- **Assumptions:**
+  - [Certain] toJSON baseline = 8 (1/3/4).
+  - [Likely] (a) also ignores a TS signature with a return type (`unmount(): Promise<void>`, regex adds `(?!\s*:)`); the design regex alone flags type members. Cost: `cond ? x.unmount() : y` is not flagged.
+  - [Likely] S4 summary `<names>` = the selected names joined by `, `, input order or sorted (both accepted).
+  - [Likely] Scripts resolve paths from the repo root / cwd. The tests copy each script into a temp git repo and run it there, so none can prune or write the real tree. S5 builds hit=true stores through a hit=false run, so the `apk.sha256` format stays the builder's.
+  - [Likely] S1 asserts the NDK-not-found `::warning` text verbatim from §4.2, and that the key is exactly `wp-e2e-apk-v1-` + sha256 of `manifest.txt` bytes.
+  - [Likely] S3 accepts `if:` bare or wrapped in `${{ }}`, and `with:`/`env:` in block or flow style.
+- **Next:** builder T2 (scripts + workflow per §4–§5; the tests above are the contract).
