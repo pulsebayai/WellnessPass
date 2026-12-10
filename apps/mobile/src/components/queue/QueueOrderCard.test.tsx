@@ -180,10 +180,23 @@ const textOf = (el: unknown): string => {
   walk(el as HostNode);
   return out.join(' ').replace(/\s+/g, ' ').trim();
 };
+/**
+ * Readable text of a node handed to a focus call. The card passes a real ref (a host instance: `props`, but no
+ * `children` array), so walk `props.children` (strings, numbers, arrays, nested elements) like 04's `b9NodeText`;
+ * fall back to the node's accessibilityLabel.
+ */
 const nodeText = (t: unknown): string => {
-  const n = t as HostNode | null;
+  const n = t as { props?: Record<string, unknown> } | null;
   if (!n || !n.props) return '';
-  return textOf(n) || String(n.props.accessibilityLabel ?? '');
+  const out: string[] = [];
+  const walk = (c: unknown) => {
+    if (typeof c === 'string' || typeof c === 'number') out.push(String(c));
+    else if (Array.isArray(c)) c.forEach(walk);
+    else if (c && typeof c === 'object' && 'props' in c) walk((c as { props: Record<string, unknown> }).props.children);
+  };
+  walk(n.props.children);
+  const text = out.join(' ').replace(/\s+/g, ' ').trim();
+  return text || String(n.props.accessibilityLabel ?? '');
 };
 const ancestors = (el: unknown): HostNode[] => {
   const out: HostNode[] = [];
@@ -196,10 +209,16 @@ const ancestors = (el: unknown): HostNode[] => {
 };
 const inLiveRegion = (el: unknown) =>
   [el as HostNode, ...ancestors(el)].some((n) => n.props.accessibilityLiveRegion === 'polite' || n.props.accessibilityLiveRegion === 'assertive');
+/**
+ * Hidden from Android TalkBack (R1 is Android only): the element itself has `importantForAccessibility` "no" or
+ * "no-hide-descendants", or an ancestor has "no-hide-descendants". `accessibilityElementsHidden` alone is iOS-only and
+ * an ancestor's "no" does not hide its children on Android, so neither counts.
+ */
 const isHidden = (el: unknown) =>
-  [el as HostNode, ...ancestors(el)].some(
-    (n) => n.props.importantForAccessibility === 'no' || n.props.importantForAccessibility === 'no-hide-descendants' || n.props.accessibilityElementsHidden === true,
-  );
+  (el as HostNode).props.importantForAccessibility === 'no' ||
+  [el as HostNode, ...ancestors(el)].some((n) => n.props.importantForAccessibility === 'no-hide-descendants');
+/** Glyph queries include hidden elements, so a glyph hidden with "no-hide-descendants" (RNTL treats it as hidden) is found. */
+const HIDDEN_OK = { includeHiddenElements: true } as const;
 /** Depth-first order index of a node in the rendered tree. */
 const orderOf = (root: unknown) => {
   const order = new Map<HostNode, number>();
@@ -268,6 +287,9 @@ function Harness({ rows, kind = 'tea', online = true }: HarnessProps) {
 }
 
 beforeEach(() => {
+  // `Vibration.vibrate` and AccessibilityInfo are already jest mocks in the RN preset: `spyOn` returns them and
+  // `restoreAllMocks` does not clear their calls, so clear every mock's calls before each case.
+  jest.clearAllMocks();
   jest.useFakeTimers({ now: T0, doNotFake: ['nextTick', 'queueMicrotask'] });
   mockInvoke.mockReset();
   mockUuidN = 0;
@@ -348,7 +370,7 @@ describe('QueueOrderCard — action, beat, no answer, state_changed (UX-AC-4, 5,
     expect(textOf(primary())).toBe('✓ Preparing');
     expect(primary()).toBeDisabled();
     // The "✓" glyph is never read: hidden in its own Text, or absent from the button's label.
-    for (const glyph of within(primary()).queryAllByText('✓')) expect(isHidden(glyph)).toBe(true);
+    for (const glyph of within(primary()).queryAllByText('✓', HIDDEN_OK)) expect(isHidden(glyph)).toBe(true);
     expect(String(primary().props.accessibilityLabel ?? '')).not.toContain('✓');
     expect(vibrate).toHaveBeenCalledTimes(1);
     expect(vibrate).toHaveBeenCalledWith(40);
@@ -382,7 +404,7 @@ describe('QueueOrderCard — action, beat, no answer, state_changed (UX-AC-4, 5,
 
     const line = within(card()).getByText(ERROR_LINE);
     expect(flat(line).color).toBe(colors.danger);
-    const bang = within(card()).getByText('!');
+    const bang = within(card()).getByText('!', HIDDEN_OK);
     expect(isHidden(bang)).toBe(true);
     // Focus on the line, nothing announced (focus or announce, never both).
     expect(focused()).toContain(ERROR_LINE);
@@ -442,7 +464,7 @@ describe('QueueOrderCard — action, beat, no answer, state_changed (UX-AC-4, 5,
     expect(textOf(primary())).toBe('Tea done');
     expect(primary()).toBeEnabled();
     expect(flat(line).color).not.toBe(colors.danger);
-    expect(within(card()).queryByText('!')).toBeNull();
+    expect(within(card()).queryByText('!', HIDDEN_OK)).toBeNull();
     expect(focused()).toContain(info);
     expect(inLiveRegion(line)).toBe(false);
     expect(announced()).toEqual([]);
@@ -563,7 +585,7 @@ describe('QueueOrderCard — offline (§2g; UX-AC-16 card part)', () => {
     expect(cardIdx).toBeGreaterThan(0);
     for (const n of upToCard.slice(0, cardIdx)) expect(flat(n).backgroundColor).not.toBe(colors.mint);
     // Glyph kept (hidden from TalkBack).
-    const glyph = within(card()).getByText('○');
+    const glyph = within(card()).getByText('○', HIDDEN_OK);
     expect(isHidden(glyph)).toBe(true);
 
     expect(primary()).toBeDisabled();
@@ -585,7 +607,7 @@ describe('QueueOrderCard — accessibility (UX-AC-23, 24 card part)', () => {
     const token = within(card()).getByText('012');
     expect(token.props.maxFontSizeMultiplier).toBe(1.5);
     // Pill glyph hidden.
-    expect(isHidden(within(card()).getByText('○'))).toBe(true);
+    expect(isHidden(within(card()).getByText('○', HIDDEN_OK))).toBe(true);
 
     // Primary: role button, labelled with the token digits, ≥ 56 dp.
     const p = screen.getByRole('button', { name: 'Start preparing, token 0 1 2' });

@@ -119,6 +119,8 @@ function Harness({ r, online = true }: { r: StaffQueueRow; online?: boolean }) {
 
 let vibrate: jest.SpyInstance;
 beforeEach(() => {
+  // `Vibration.vibrate` is already a jest mock in the RN preset; `restoreAllMocks` does not clear its calls.
+  jest.clearAllMocks();
   jest.useFakeTimers({ now: T0, doNotFake: ['nextTick', 'queueMicrotask'] });
   mockInvoke.mockReset();
   mockUuidN = 0;
