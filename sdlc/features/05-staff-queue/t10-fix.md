@@ -1,5 +1,5 @@
 # 05 T10 fix: `staff_queue` extras (05-M4) · issue #82
-Branch `fix/05-staff-queue-t10` from main `accc352` · Author: architect, 10 Dec 2026 · Status: design, awaiting owner OK of contract changes #26 and #27 (below) before the `test:` commits.
+Branch `fix/05-staff-queue-t10` from main `accc352` · Author: architect, 10 Dec 2026 · Status: in build. Contract changes #24–#27 approved by the owner (#24/#25 10 Dec; #26/#27 10 Dec 11:44 IST); T0, T1, T2 done.
 Separate file on purpose: the feat branch `feat/05-staff-queue` keeps editing plan.md (05-B); this file avoids a merge conflict. When the feat branch merges main (B9) this file comes with it unchanged.
 
 ## 1. Context
@@ -8,13 +8,13 @@ Separate file on purpose: the feat branch `feat/05-staff-queue` keeps editing pl
 - Spec Risk 7 predicted this cost and estimated "[Likely] < 10 ms". The estimate was wrong. This PR takes the Risk 7 fallback.
 
 ## 2. Owner decisions (10 Dec, relayed by the orchestrator)
-- **O1:** a 05 fix PR now, from main, branch `fix/05-staff-queue-t10`. Schema lock and architecture lock are **lent from 06 to this PR until it merges**, then they return to 06 (roadmap line, §8 T5).
+- **O1:** a 05 fix PR now, from main, branch `fix/05-staff-queue-t10`. Schema lock and architecture lock are **lent from 06 to this PR until it merges**, then they return to 06. The lend of both locks is recorded here and in the PR body only; roadmap.md on this branch equals main ("Architecture lock: 06 · Schema lock: 06"), so no roadmap revert is needed at T5.
 - Contract changes **#24** (`0009`) and **#25** (`0028`) approved.
 - One read-only, rolled-back probe on dev approved to confirm the cause before building (§9). This session cannot reach the dev DB (there is no `DEV_DB_URL` here, and the Supabase connector cannot see the account), so **the owner runs it**.
-- **Needed from the owner before T1 (new, found while designing; not in the diagnosis):**
+- **Approved by the owner 10 Dec 11:44 IST (found while designing; not in the diagnosis):**
   - **#26** `supabase/tests/0037_grants_05.test.sql` l.199–206. This file holds the same exact-set assertion as 0009/0028 ("the 04 set + exactly queue_member_name, visit_refunded"). It must gain `queue_visit_extras` like #24/#25. No fix that adds a helper avoids this.
   - **#27** `supabase/tests/migrations/05_down.test.sh`. Its last check (l.499–503) requires the catalog after a full `supabase db reset` to equal the fingerprint taken after M1–M3 only. Any later migration that touches `public`/`private` breaks it, including this one and every 06 migration. Under #27 it must also treat M4 as a 05 migration (§8 T1a). Alternative B (§4) does not avoid #27 either: the fingerprint includes function bodies (md5).
-  - Both keep or raise strictness (table in §7). If the owner declines #26 or #27, this design cannot merge. Then the only paths are O2 (06 carries a fix and the same contract changes) or O3 (T10 waiver).
+  - Both keep or raise strictness (table in §7). (Had the owner declined #26 or #27, the only paths would have been O2 (06 carries a fix) or O3 (T10 waiver).)
 
 ## 3. Design
 - **One set-returning helper per query, not per row.** `private.queue_visit_extras(p_unserved boolean)` returns `(visit_id, member_name, refunded)` for the visits the view can show:
@@ -185,8 +185,8 @@ drop function private.queue_visit_extras(boolean);
 |---|---|---|---|
 | 24 (owner OK 10 Dec) | `0009_grants_02.test.sql` l.84–89 | expected array gains `'queue_visit_extras'` (between `queue_member_name` and `visible_profile_ids`); description text "+ 05 {queue_member_name, visit_refunded, queue_visit_extras} (contract changes #2, #24)" | still an exact set; D-24 extended by one |
 | 25 (owner OK 10 Dec) | `0028_grants_04.test.sql` l.166–173 guard | same array change; label "… + 05 three" | as #24 |
-| **26 (needs owner OK)** | `0037_grants_05.test.sql` l.199–206 | same array change; label "the 04 set + exactly queue_member_name, visit_refunded, queue_visit_extras" | as #24 (the third copy of the same exact set; missed by the diagnosis) |
-| **27 (needs owner OK)** | `migrations/05_down.test.sh` | §8 T1a: M4 becomes part of the 05 up/down set; 3 new M4 cases; the re-up compares at `--version 20261211000001`, then a full reset with an object check | stricter (adds M4 down = exact M1–M3 catalog, M4 re-up = exact) and no longer broken by later (06) migrations; every existing assertion kept |
+| 26 (owner OK 10 Dec 11:44 IST) | `0037_grants_05.test.sql` l.199–206 | same array change; label "the 04 set + exactly queue_member_name, visit_refunded, queue_visit_extras" | as #24 (the third copy of the same exact set; missed by the diagnosis) |
+| 27 (owner OK 10 Dec 11:44 IST) | `migrations/05_down.test.sh` | §8 T1a: M4 becomes part of the 05 up/down set; 3 new M4 cases; the re-up compares at `--version 20261211000001`, then a full reset with an object check | stricter (adds M4 down = exact M1–M3 catalog, M4 re-up = exact) and no longer broken by later (06) migrations; every existing assertion kept |
 
 Everything else is an **append** (new cases in 0030, 0037, 0038; no existing case edited). `02_app_role.test.sh` needs **no** edit: it already runs, newest first, the down script of every migration newer than its M4 (l.140–147), so it runs this down too and re-applies with `migration up`. That is an extra, automatic proof of the down.
 
@@ -263,13 +263,13 @@ Everything else is an **append** (new cases in 0030, 0037, 0038; no existing cas
 - [ ] **T5. Post-merge (dev).**
   - `deploy.yml`: `db push` applies `20261211000001`. Check `supabase migration list` on dev shows it. No function or web deploy change.
   - Then `regression.yml` `workflow_dispatch` on dev (owner OK as A21(g)). Read the timing lines of step (b) individually:
-    - **T10 `staff_queue` db p95 ≤ 50 ms PASS** (expected ≈ 5–20 ms [Likely]);
+    - **T10 `staff_queue` db p95 ≤ 50 ms PASS** (expected ≈ 8–12 ms [Likely], §10);
     - T14 ≤ 1 s, T11, T12 still PASS;
     - reconciliation 1–5 0 mismatches; catalog PASS.
 
     The known hosted web-e2e timeouts (#81 family) are not read as 05 results.
   - Close #82 with the run id.
-  - Orchestrator: roadmap line on main back to "Architecture lock: 06 · Schema lock: 06" (lend ended).
+  - Locks return to 06 on merge (lend ended). No roadmap commit: roadmap.md never changed on this branch (the lend is recorded here and in the PR body).
   - B9 (05-B merge) unblocked.
   - Staging/prod: M4 travels with the R1 release push, in order after M3. Nothing manual.
 
@@ -287,7 +287,6 @@ Everything else is an **append** (new cases in 0030, 0037, 0038; no existing cas
 | `sdlc/features/05-staff-queue/t10-fix.md` | new | architect (+ handoffs of every role) | all |
 | `sdlc/features/05-staff-queue/spec.md` | mod (Risk 7, NFR T10) | architect | design |
 | `sdlc/product/architecture.md` | mod (Grants line, D-56 amendment, header) | architect (lock lent) | design |
-| `sdlc/product/roadmap.md` | mod (lock line) | architect, owner decision | design; orchestrator reverts at T5 |
 
 Not changed: app code (`apps/**`), `packages/domain` (`STAFF_QUEUE_COLUMNS`), Edge Functions, `.github/workflows/**`, `scripts/**` (volume-timing T10 unchanged: same query, same gate).
 
@@ -301,7 +300,7 @@ Not changed: app code (`apps/**`), `packages/domain` (`STAFF_QUEUE_COLUMNS`), Ed
 | 02_app_role runs the M4 down + re-up | same run, `junit-db-migrations.xml` | |
 | T10 p95 ≤ 50 ms on dev after deploy | regression.yml dispatch run id, timing line | |
 | T14 ≤ 1 s, T11/T12 PASS, reconciliation 0, catalog PASS | same run | |
-| Locks back to 06 | roadmap commit on main | |
+| Locks back to 06 | PR merge (roadmap.md unchanged on this branch) | |
 
 ## 9. Probe (T0): owner runs once on **dev** (`ywubiirafqprhipoihak`) in the dashboard SQL editor
 Why this shape:
@@ -512,3 +511,10 @@ With the array form, the oracle check on the mock (300 visits over 3 centers, 30
 - State: T2 done. The box is left for the verifier to tick.
 - Assumptions: [Certain] the migration text equals §4, and CI is green on the head. [Likely] dev T10 ≤ 50 ms after deploy, which T5 will decide.
 - Next: verifier T3. It reads reds 48486493754 (T1a) and 48487748258 (T1b), and the green run 48488748304.
+
+#### architect · reviewer nits (docs only) · 2026-12-10
+- Read: this file (§2, §7, §8, §10, Files, Proof), spec NFR T10, architecture.md Grants line + D-56 amendment, `git diff origin/main -- sdlc/product/roadmap.md`.
+- Produced: roadmap.md reverted to main (diff empty; the lend of both locks is recorded in §2 and the PR body, so T5 needs no roadmap revert; Files/Proof rows updated); architecture.md Grants line gains the array-form rule for top-level center filters in views and set-returning helpers (RLS policies with the check inside an `or` keep `in (select …)`), D-56 amendment names the array-form filter and the semi-join rescan; status line and §2/§7 show #26/#27 approved 10 Dec 11:44 IST; spec NFR T10 and §8 T5 estimate ≈ 8–12 ms per §10.
+- State: docs only; no code, test or migration change. Earlier session-log lines (e.g. "≈ 5–20 ms") are kept as history.
+- Assumptions: [Certain] roadmap.md equals main; [Likely] dev T10 ≈ 8–12 ms (T5 decides).
+- Next: verifier T3 (unchanged).
