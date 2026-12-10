@@ -1408,3 +1408,28 @@ Pre-declared at the plan gate (the spec's "Existing code affected" omits these).
 - State: done (docs only).
 - Assumptions: [Certain] ratios computed from the hex values with the test's luminance formula. [Likely] the `dangerSoft` fill against paper (≈ 1.2:1) needs no 3:1 boundary because the button is identified by its text label (as 04 text buttons).
 - Next: tester — WB1 `test:` commit; theme-contrast append uses `colors.dangerSoft` (red: missing token until the builder adds `dangerSoft: '#f7e8df'`).
+
+#### tester · batch WB1 · 2026-12-10
+- Read: plan B2, B3, "Fast-lane batches" (WB1 conditions), designer "B3 tokens" handoff; spec UX §0 3–9, §2a, §4, §8 (`queue.status`, `cancel.*`), §9, §9a, UX-AC-1/4/5/11/15/23/25, "Polling contract", API Reads; `@wp/domain` `queue.ts`; 04 mobile code and test patterns (`checkin`, `useVisitStatus`, `useMemberCenter`, `CenterSwitcher`).
+- Produced: commit 46060e9 `test: 05 WB1 (B2 data layer + B3 shared components) (red)`: new `apps/mobile/src/lib/{queue,useStaffQueue,usePollSettings,useStaffCenter,useQueueAction}.test.ts`, `apps/mobile/src/components/{BottomSheet,ReasonPicker,ConnectionStatusLine}.test.tsx`; append to `lib/theme-contrast.test.ts` (new describe "theme contrast 05 (UX-AC-23)"; existing cases unchanged). No source touched. Local: 9 suites red as below, 26 suites / 315 tests green; eslint clean; `tsc` errors only TS2307 (missing subjects) + `dangerSoft` missing.
+- Red run: CI `ci` **48476194826**, job `unit` 148912295104 (failure; domain 14/14 and web 18/18 files pass; mobile `Test Suites: 9 failed, 26 passed`, `Tests: 2 failed, 315 passed`). Per file:
+  - `lib/queue.test.ts` — `Cannot find module './queue'`.
+  - `lib/useStaffQueue.test.ts` — `Cannot find module './queue'` (its `jest.mock('./queue')` resolves first; `./useStaffQueue` also missing).
+  - `lib/usePollSettings.test.ts` — `Cannot find module './queue'` (same; `./usePollSettings` also missing).
+  - `lib/useStaffCenter.test.ts` — `Cannot find module './useQueueAction'` (imported for the "never in an action body" case; `./useStaffCenter` also missing).
+  - `lib/useQueueAction.test.ts` — `Cannot find module './useQueueAction'`.
+  - `components/BottomSheet.test.tsx` — `Cannot find module './BottomSheet'`.
+  - `components/ReasonPicker.test.tsx` — `Cannot find module './ReasonPicker'`.
+  - `components/ConnectionStatusLine.test.tsx` — `Cannot find module './ConnectionStatusLine'`.
+  - `lib/theme-contrast.test.ts` append — 2 cases: `toHaveProperty('dangerSoft', '#f7e8df')` fails (Expected path "dangerSoft"); pairs case throws `not a #rrggbb colour: undefined` (danger on dangerSoft). The two 04 cases stay green.
+- Contracts the tests fix where the plan left a detail open (builder: follow the test headers):
+  - `StaffCenterRef` ⊇ `{ id, name }` (fixtures pass the 02 `HomeCenter` shape).
+  - `useStaffQueue`: focus via `useIsFocused()` from expo-router; online via NetInfo (`useOnline` works); status `'error'` = first read failed with no good read yet.
+  - `invokeQueueAction` passes an AbortSignal and aborts it at 10 s; 4xx result `{kind:'refused', status, code, body}`.
+  - `BottomSheet`: focus with `AccessibilityInfo.sendAccessibilityEvent(node, 'focus')` (04 mechanism) on the title Text at open; `returnFocusTo` resolved at close time (ref `.current` or getter; the test object is both); scrim `testID="bottom-sheet-scrim"`; while `busy`, Close is `accessibilityState.disabled` and Close/back/scrim do nothing (UX §4 Busy).
+  - `ReasonPicker`: `error: boolean`; the picker picks the copy (no chip → "! Choose a reason." + radiogroup `accessibilityHint` "Choose a reason."; Other < 3 chars → "! Enter a reason (at least 3 characters).") using `isValidReason`; `onChange` gets the trimmed free text; `disabled` locks chips (`accessibilityState.disabled`) and the field (`editable=false`); "!" glyph in its own hidden Text.
+  - `ConnectionStatusLine`: offline wins over any status ("Last updated {time}", no Try again); glyphs ● and ! in their own hidden Text nodes.
+  - WB1 safety guards in tests: `lib/queue.ts` imports `STAFF_QUEUE_COLUMNS` from `@wp/domain` with no local list; `queue.ts`/`useQueueAction.ts` contain no `'cancel'`/`'refund'` literal; `useStaffQueue.ts`/`queue.ts` never `createClient`/`fetch(` (timed client); `useStaffCenter` never calls from/rpc/invoke and its value never appears in an invoke body.
+- State: red confirmed (WB1, all 8 files + append recorded by name).
+- Assumptions: [Certain] every red is a missing subject module or the missing token, not a setup/syntax error (other 26 suites green, eslint clean). [Likely] the contracts above match the builder's natural reading of plan B2/B3; any that blocks a sound implementation comes back to the tester, not edited by the builder. [Uncertain] RNTL 14 Modal/`requestClose` and focus-target identity behave for `BottomSheet` as in 03 `CenterSwitcher` (same mechanism; not provable before the component exists).
+- Next: builder — WB1 (B2 + B3): `lib/{queue,useStaffQueue,usePollSettings,useStaffCenter,useQueueAction}.ts`, `lib/supabase.ts` types `StaffQueueRow` + `PlatformSettingsRow` only, `components/{BottomSheet,ReasonPicker,ConnectionStatusLine}.tsx`, `colors.dangerSoft = '#f7e8df'`; then verifier once on green CI (red run 48476194826).
