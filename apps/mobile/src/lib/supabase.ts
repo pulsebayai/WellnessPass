@@ -1,5 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
-import type { ErrorCode, LedgerEntryType, MenuItemKind, OrderState, VisitStatus } from '@wp/domain';
+import type { ErrorCode, LedgerEntryType, MenuItemKind, OrderState, VisitEndReason, VisitStatus } from '@wp/domain';
 import { secureStorage } from './secureStorage';
 import { timedFetch } from './timedFetch';
 
@@ -100,4 +100,40 @@ export type CheckInRefusal = {
   balance?: number;
   visitId?: string;
   tokenNo?: number;
+};
+
+/** One `staff_queue` row as the app reads it (05; columns = `STAFF_QUEUE_COLUMNS`, D-56). `staff_unserved_visits`
+ *  has the same columns and is read with `*`, so its rows also carry the three optional end columns. */
+export type StaffQueueRow = {
+  visit_id: string;
+  center_id: string;
+  service_day: string;
+  token_no: number;
+  visit_status: VisitStatus;
+  /** Per-center display name through `queue_member_name` (null when the helper does not answer). */
+  member_name: string | null;
+  is_own: boolean;
+  tea_order_id: string;
+  tea_state: OrderState;
+  tea_label: string;
+  temperature_label: string;
+  surprise: boolean;
+  tea_queued_at: string | null;
+  tea_state_changed_at: string;
+  shake_order_id: string;
+  shake_state: OrderState;
+  shake_label: string;
+  shake_queued_at: string | null;
+  shake_state_changed_at: string;
+  refunded: boolean;
+  end_reason?: VisitEndReason | null;
+  accepted_at?: string;
+  ended_at?: string | null;
+};
+
+/** The `platform_settings` values a staff client may read (05, D-59; column grant on these three only). */
+export type PlatformSettingsRow = {
+  staff_poll_interval_ms: number;
+  tv_poll_interval_ms: number;
+  tv_served_linger_s: number;
 };
