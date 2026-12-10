@@ -1673,3 +1673,11 @@ Pre-declared at the plan gate (the spec's "Existing code affected" omits these).
 - State: B5 code complete; not ticked. CI on 95c9be7 expected red on exactly that one case.
 - Assumptions: [Certain] the only red is the case above (local = 1/433). [Likely] Change-modal focus/announcement 150 ms after close (as BottomSheet) is enough on Android; Maestro proof deferred to the post-B7 android-e2e run (6d4c218). [Uncertain] staff Sentry test button (AC-15, dev/staging) now shows only on the chooser, not on the Queue — not in any B5 test or More contract; designer may place it in More later.
 - Next: tester — re-point the 04 B8 'Member view: Check in' staff half (after owner OK); then a full green `ci`; verifier once (reds 48518268705 + 48521860866).
+
+#### owner · #9 widened (l.422) · 2026-12-10
+- Owner approved (10 Dec, relayed by the orchestrator, builder block b9ae6e8) widening #9 to `HomeScreen.test.tsx` 'HomeScreen — 04 B8 Check in entry › Member view: Check in' (l.422): Member view is reached via More on the one-center Queue; same property (Check in shown in staff Member view, enabled, pushes `/scan` once).
+
+#### tester · step B5 (#9 widened, l.422) · 2026-12-10
+- Produced: the case's staff half now waits for `queue-tab-tea`, presses "More options", then `findByRole('button', { name: 'Member view' })` (the l.357 pattern); the member half and every expectation after the wallet loads unchanged. Nothing else edited.
+- Local against the builder's 95c9be7: eslint 0, mobile `tsc` 0, mobile jest **42/42 suites, 433/433 tests green** (417 + the 16 cases of the 3 new files that could not load before).
+- Next: verifier — B5 (reds 48518268705, 48521860866; green = the `ci` run on this commit, recorded by the orchestrator/verifier).

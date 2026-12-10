@@ -434,7 +434,10 @@ describe('HomeScreen — 04 B8 Check in entry', () => {
       <HomeScreen displayName="E2E Staff" mode="staff" centers={[STAFF_AT_A]} userId={B5_USER} memberships={[MEMBERSHIP_A]}
         onRefresh={jest.fn()} onSignOut={jest.fn()} />,
     );
-    await fireEvent.press(screen.getByRole('button', { name: MEMBER_VIEW_CARD }));
+    // 05 B5, #9 widened (owner 10 Dec, l.422): the Queue in place; Member view via More.
+    await screen.findByTestId('queue-tab-tea');
+    await fireEvent.press(screen.getByRole('button', { name: 'More options' }));
+    await fireEvent.press(await screen.findByRole('button', { name: 'Member view' }));
     await screen.findByLabelText('3 shakes left at E2E Center');
     const checkIn = screen.getByRole('button', { name: B8_CHECKIN });
     expect((checkIn.props.accessibilityState as { disabled?: boolean } | undefined)?.disabled).not.toBe(true);
