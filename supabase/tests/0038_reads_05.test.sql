@@ -53,9 +53,25 @@
 -- controls (44), (48), (55).
 -- Red before A9 (part 2; A8 built; CI db): (38) the call answers {"raised":"42883", … queue_cancel_visit … does
 -- not exist}; (39) XB reads 0 refund rows; (40) holds before A9 as well (guard: no marker, no reason/actor keys).
+-- Part 5 (05 T10 fix T1b, issue #82; t10-fix.md §3, §4, §8 T1b, §10): the views read names and refund flags through
+-- ONE call of private.queue_visit_extras per query, with the center filter in the array form:
+--   (61)–(62) (a) view text: staff_queue joins queue_visit_extras(false), staff_unserved_visits queue_visit_extras(true);
+--        neither calls queue_member_name( or visit_refunded(;
+--   (63)–(64) (b) as S, explain (verbose, format json) of the T10 shape (staff_queue at A, visit_status 'active') and of
+--        staff_unserved_visits at A: exactly 1 plan node with "Function Name" = "queue_visit_extras"; the plan text
+--        names neither per-row helper;
+--   (65)–(66) (d) view text: center filter `= ANY ((ARRAY( SELECT private.my_center_ids(`, no `IN ( SELECT …
+--        my_center_ids`;
+--   (67)–(68) (d) as S, explain (analyze, verbose, format json) of the (b) queries (2 rows each): every plan node
+--        whose Output names my_center_ids has Actual Loops ≤ 1 (no per-row my_center_ids chain), and such a node exists;
+--   (69)–(78) (c) oracle: as S, SM, CA, CB, PA, every row of each view equals the M1 helpers
+--        (member_name ≡ queue_member_name(membership), refunded = visit_refunded(visit)); (79)–(80) non-vacuity as CA.
+-- Red before T2 (05-M4 missing; CI db): (61)–(66) (M1 text: per-row helpers, `IN ( SELECT`; 0 function scans).
+-- (67)–(68) may be green on M1 (the fixture's statistics may give a hashed plan); they are the deterministic proof
+-- after M4. (69)–(80) green on arrival (equal by construction on M1; the semantics proof after M4).
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(60);
+select plan(80);
 
 \ir test-utils/isolation_prelude_05.psql
 select pg_temp.seed05();
@@ -743,6 +759,115 @@ select is(
   'rows=200 open=3 open_first=true open_rows=tea:1:preparing;shake:2:queued;shake:1300:queued',
   'A21a/AC-19 tv_board(A) cap: 201 shakes served within linger + the queued shake 1300 (highest token) → 200 rows, '
   'every open row first and kept (the queued shake 1300 is not cut)');
+
+-- (61)–(80) part 5 (05 T10 fix, #82; 05-M4) ------------------------------------------------------------------------
+-- (61)–(62) (a) the view text calls queue_visit_extras once and no per-row helper
+select is(
+  (select format('extras=%s member_name_helper=%s refunded_helper=%s',
+                 (strpos(d, 'queue_visit_extras(' || x.arg || ')') > 0)::text, (strpos(d, 'queue_member_name(') > 0)::text,
+                 (strpos(d, 'visit_refunded(') > 0)::text)
+     from (select coalesce(pg_get_viewdef(to_regclass('public.' || x.v), true), '<no view>') as d) q),
+  'extras=true member_name_helper=false refunded_helper=false',
+  format('%s text joins private.queue_visit_extras(%s) and calls neither queue_member_name( nor visit_refunded(', x.v, x.arg))
+  from (values (1, 'staff_queue', 'false'), (2, 'staff_unserved_visits', 'true')) as x(i, v, arg)
+ order by x.i;
+
+-- plan of a read as a persona (explain as the current role; back to the owner after); errors come back as {"error"}
+create function pg_temp.plan05(p_persona text, p_sql text, p_analyze boolean) returns jsonb language plpgsql as $$
+declare j json;
+begin
+  begin
+    perform pg_temp.as05(p_persona);
+    execute case when p_analyze then 'explain (analyze, verbose, format json) ' else 'explain (verbose, format json) ' end
+            || p_sql into j;
+  exception when others then
+    j := json_build_object('error', sqlstate || ' ' || sqlerrm);
+  end;
+  perform set_config('role', 'none', true);
+  perform set_config('request.jwt.claims', '', true);
+  return j::jsonb;
+end $$;
+create temp table plan05_sql (i int primary key, v text not null, sql text not null);
+insert into pg_temp.plan05_sql (i, v, sql) values
+  (1, 'staff_queue', format('select * from public.staff_queue where center_id = %L and visit_status = %L',
+                            pg_temp.fx('A'), 'active')),
+  (2, 'staff_unserved_visits', format('select * from public.staff_unserved_visits where center_id = %L', pg_temp.fx('A')));
+
+-- (63)–(64) (b) exactly one Function Scan of queue_visit_extras; no per-row helper anywhere in the plan
+select is(
+  (select case when j ? 'error' then j ->> 'error'
+               else format('extras_scans=%s helpers_in_plan=%s',
+                           (select count(*) from jsonb_path_query(j, 'strict $.** ? (@."Function Name" == "queue_visit_extras")')),
+                           (j::text ~ '(queue_member_name|visit_refunded)')::text) end
+     from (select pg_temp.plan05('S', x.sql, false) as j) q),
+  'extras_scans=1 helpers_in_plan=false',
+  format('as S, explain verbose of %s at A: exactly one Function Scan of queue_visit_extras, no queue_member_name / visit_refunded', x.v))
+  from pg_temp.plan05_sql x
+ order by x.i;
+
+-- (65)–(66) (d) the view's center filter is the array form (InitPlan, once), not a semi-join `IN ( SELECT …`
+-- (pg_get_viewdef prints `= ANY ((ARRAY( SELECT …`, two parentheses, hence `\(+`; checked on PG 16)
+select is(
+  (select format('array_form=%s in_select=%s',
+                 (d ~* '= ANY \(+\s*ARRAY\(\s*SELECT private\.my_center_ids\(')::text,
+                 (d ~* '\mIN\s*\(\s*SELECT\M.*my_center_ids')::text)
+     from (select coalesce(pg_get_viewdef(to_regclass('public.' || x.v), true), '<no view>') as d) q),
+  'array_form=true in_select=false',
+  format('%s text filters centers with = ANY (ARRAY( SELECT private.my_center_ids(…))), not IN ( SELECT … my_center_ids', x.v))
+  from (values (1, 'staff_queue'), (2, 'staff_unserved_visits')) as x(i, v)
+ order by x.i;
+
+-- (67)–(68) (d) no per-row my_center_ids: every node whose Output names it runs at most once
+select is(
+  (select case when j ? 'error' then j ->> 'error'
+               else format('rows=%s mci_nodes_present=%s loops_gt1=%s', j -> 0 -> 'Plan' ->> 'Actual Rows',
+                           (count(n) filter (where (n -> 'Output')::text like '%my_center_ids%') > 0)::text,
+                           count(n) filter (where (n -> 'Output')::text like '%my_center_ids%'
+                                              and (n ->> 'Actual Loops')::numeric > 1)) end
+     from (select pg_temp.plan05('S', x.sql, true) as j) q
+     left join lateral jsonb_path_query(case when q.j ? 'error' then '[]'::jsonb else q.j end,
+                                        'strict $.** ? (exists (@."Node Type"))') as n on true
+    group by q.j),
+  'rows=2 mci_nodes_present=true loops_gt1=0',
+  format('as S, explain analyze of %s at A (2 rows): no plan node naming my_center_ids runs more than once', x.v))
+  from pg_temp.plan05_sql x
+ order by x.i;
+
+-- (69)–(78) (c) oracle: each view's member_name / refunded equal the M1 helpers, row by row, for every staff reader
+create function pg_temp.oracle_all05() returns setof text language plpgsql as $$
+declare p text; v text;
+begin
+  foreach p in array array['S', 'SM', 'CA', 'CB', 'PA'] loop
+    foreach v in array array['staff_queue', 'staff_unserved_visits'] loop
+      perform pg_temp.as05(p);
+      return next is(
+        pg_temp.q05(format($q$ select format('mismatch=%%s', count(*) filter (
+                                 where q.member_name is distinct from private.queue_member_name(v.membership_id)
+                                    or q.refunded is distinct from private.visit_refunded(v.id)))
+                                 from public.%I q join public.visits v on v.id = q.visit_id $q$, v)),
+        'mismatch=0',
+        format('%s as %s: every member_name = queue_member_name(membership) and refunded = visit_refunded(visit)', v, p));
+      perform set_config('role', 'none', true);
+      perform set_config('request.jwt.claims', '', true);
+    end loop;
+  end loop;
+end $$;
+select * from pg_temp.oracle_all05();
+reset role;
+
+-- (79)–(80) non-vacuity of the oracle (as CA)
+select pg_temp.as05('CA');
+select is(
+  pg_temp.q05($q$ select format('refunded_rows=%s named_rows=%s', (count(*) filter (where refunded) >= 1)::text,
+                                (count(member_name) >= 1)::text)
+                    from public.staff_queue $q$),
+  'refunded_rows=true named_rows=true',
+  'oracle non-vacuity: CA''s staff_queue has a refunded row and a named row');
+select is(
+  pg_temp.q05($q$ select format('rows=%s', (count(*) >= 1)::text) from public.staff_unserved_visits $q$),
+  'rows=true',
+  'oracle non-vacuity: CA''s staff_unserved_visits has at least one row');
+reset role;
 
 select * from finish();
 rollback;

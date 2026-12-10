@@ -165,13 +165,14 @@ select is((select count(*)::int from pg_proc p where p.pronamespace = n::regname
  order by i;
 -- (1) guard: the private authenticated EXECUTE set is exact (0009/0022 list; service_day is service_role only).
 -- 05 contract change #3 (A6): + the two D-24 helpers queue_member_name, visit_refunded (D-24 extended); still exact.
+-- 05 T10 fix contract change #25 (#82): + queue_visit_extras (05-M4, D-24 extended); still exact.
 select is(
   array(select distinct p.proname::text from pg_proc p
          where p.pronamespace = 'private'::regnamespace and has_function_privilege('authenticated', p.oid, 'EXECUTE')
          order by 1),
   array['can_reset_pin', 'has_center_role', 'is_platform_admin', 'my_center_ids', 'my_member_center_ids',
-        'pin_change_pending', 'queue_member_name', 'visible_profile_ids', 'visit_refunded'],
-  'guard: private EXECUTE set for authenticated = 02 five + 03 two + 05 two (service_day not in it)');
+        'pin_change_pending', 'queue_member_name', 'queue_visit_extras', 'visible_profile_ids', 'visit_refunded'],
+  'guard: private EXECUTE set for authenticated = 02 five + 03 two + 05 three (service_day not in it)');
 
 -- A7 (8): M2 part 2, public.member_check_in (spec M2 signature; no p_session_id: the A1 GoTrue probe was green,
 -- D-51 not needed). EXECUTE service_role only (AC-14); argument names checked (member-checkin calls it by name) -----
