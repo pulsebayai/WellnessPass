@@ -14,19 +14,28 @@ type Props = {
   shakeCount: number;
   /** Visits whose shake waits for tea (spoken in the Shake label when > 0; never in the badge). */
   waitingCount?: number;
+  /** false before the screen's first good read (05 B4b designer ruling, §2f): "Tea" / "Shake", no counts. */
+  countsKnown?: boolean;
   onSelect(kind: Kind): void;
 };
 
-export function CounterTabBar({ selected, teaCount, shakeCount, waitingCount = 0, onSelect }: Props) {
-  const shakeLabel =
-    waitingCount > 0
+export function CounterTabBar({ selected, teaCount, shakeCount, waitingCount = 0, countsKnown = true, onSelect }: Props) {
+  const shakeLabel = !countsKnown
+    ? 'Shake counter'
+    : waitingCount > 0
       ? `Shake counter, ${shakeCount} orders, ${waitingCount} waiting for tea`
       : `Shake counter, ${shakeCount} orders`;
   return (
     // `accessible` makes the bar an accessibility element so its tablist role is exposed; the tabs stay focusable.
     <View accessible accessibilityRole="tablist" style={s.bar}>
-      <Tab kind="tea" selected={selected === 'tea'} text={`Tea · ${teaCount}`} label={`Tea counter, ${teaCount} orders`} onSelect={onSelect} />
-      <Tab kind="shake" selected={selected === 'shake'} text={`Shake · ${shakeCount}`} label={shakeLabel} onSelect={onSelect} />
+      <Tab
+        kind="tea"
+        selected={selected === 'tea'}
+        text={countsKnown ? `Tea · ${teaCount}` : 'Tea'}
+        label={countsKnown ? `Tea counter, ${teaCount} orders` : 'Tea counter'}
+        onSelect={onSelect}
+      />
+      <Tab kind="shake" selected={selected === 'shake'} text={countsKnown ? `Shake · ${shakeCount}` : 'Shake'} label={shakeLabel} onSelect={onSelect} />
     </View>
   );
 }

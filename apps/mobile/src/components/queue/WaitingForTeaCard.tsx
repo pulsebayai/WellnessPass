@@ -1,4 +1,5 @@
 import { formatToken, staffOrderStateLabel, type OrderState } from '@wp/domain';
+import type { ComponentRef, Ref } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import type { StaffQueueRow } from '../../lib/supabase';
 import { colors, radius } from '../../lib/theme';
@@ -27,9 +28,11 @@ type Props = {
   onMore(row: StaffQueueRow, kind: 'tea' | 'shake'): void;
   onRefusal(code: string, body: unknown): void;
   onConfirmed(): void;
+  /** Optional (B4b): the card summary element, so the screen can move focus to it when the card above collapses. */
+  summaryRef?: Ref<ComponentRef<typeof View>>;
 };
 
-export function WaitingForTeaCard({ row, online, queueAction, onMore, onRefusal, onConfirmed }: Props) {
+export function WaitingForTeaCard({ row, online, queueAction, onMore, onRefusal, onConfirmed, summaryRef }: Props) {
   const card = useCardAction({
     cardKey: `tea:${row.tea_order_id}`,
     orderId: row.tea_order_id,
@@ -52,7 +55,7 @@ export function WaitingForTeaCard({ row, online, queueAction, onMore, onRefusal,
 
   return (
     <View testID={`waiting-card-${token}`} style={s.card}>
-      <View accessible accessibilityLabel={summary} style={s.summary}>
+      <View ref={summaryRef} accessible accessibilityLabel={summary} style={s.summary}>
         <Text style={s.token} maxFontSizeMultiplier={1.5}>
           {token}
         </Text>

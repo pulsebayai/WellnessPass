@@ -5,7 +5,7 @@ import {
   staffOrderStateLabel,
   type OrderState,
 } from '@wp/domain';
-import { useCallback, useEffect, useRef, useState, type ComponentRef } from 'react';
+import { useCallback, useEffect, useRef, useState, type ComponentRef, type Ref } from 'react';
 import { AccessibilityInfo, ActivityIndicator, Pressable, StyleSheet, Text, Vibration, View } from 'react-native';
 import type { StaffQueueRow } from '../../lib/supabase';
 import { colors, radius } from '../../lib/theme';
@@ -331,6 +331,8 @@ type Props = {
   onMore(row: StaffQueueRow, kind: QueueCardKind): void;
   onRefusal(code: string, body: unknown): void;
   onConfirmed(): void;
+  /** Optional (B4b): the card summary element, so the screen can move focus to it when the card above collapses. */
+  summaryRef?: Ref<ComponentRef<typeof View>>;
 };
 
 const staysOnQueue = (kind: QueueCardKind) => (state: OrderState) => staffOrderStateLabel(kind, state)?.action != null;
@@ -338,7 +340,7 @@ const pillLabel = (kind: QueueCardKind) => (state: OrderState) => staffOrderStat
 const STAYS = { tea: staysOnQueue('tea'), shake: staysOnQueue('shake') } as const;
 const LABEL = { tea: pillLabel('tea'), shake: pillLabel('shake') } as const;
 
-export function QueueOrderCard({ row, kind, online, queueAction, onMore, onRefusal, onConfirmed }: Props) {
+export function QueueOrderCard({ row, kind, online, queueAction, onMore, onRefusal, onConfirmed, summaryRef }: Props) {
   const orderId = kind === 'tea' ? row.tea_order_id : row.shake_order_id;
   const rowState = kind === 'tea' ? row.tea_state : row.shake_state;
   const card = useCardAction({
@@ -378,7 +380,7 @@ export function QueueOrderCard({ row, kind, online, queueAction, onMore, onRefus
 
   return (
     <View testID={`queue-card-${kind}-${token}`} style={s.card}>
-      <View accessible accessibilityLabel={summary} style={s.summary}>
+      <View ref={summaryRef} accessible accessibilityLabel={summary} style={s.summary}>
         <View style={s.row1}>
           <Text style={s.token} maxFontSizeMultiplier={1.5}>
             {token}
