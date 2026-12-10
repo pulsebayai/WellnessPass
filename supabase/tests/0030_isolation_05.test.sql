@@ -34,6 +34,11 @@
 --     06 picks its access path): EXECUTE public.tv_board(text) → 42501 for each of the 12 client personas (12 cells,
 --     called with the slug of the active center A, which has today's orders, so a granted call would return rows),
 --     + 1 guard: the function exists (to_regprocedure). Kept out of iso5_matrix (guards (c)/(e) unchanged).
+--   part 7 (05 T10 fix T1b, issue #82; t10-fix.md §6 "No cross-center leak"): a direct call of the D-24 helper
+--     private.queue_visit_extras(false) (today) and (true) (cancelled, last 7 service days) returns only the caller's
+--     staff-center visits: S, SM, CA → exactly A's (todayA / unservedA), CB → exactly B's (todayB / unservedB);
+--     PA (no center role), T (PIN change pending), SC (staff only at inactive C), dead:S (deleted session, D-34) and
+--     M (member only) → 0 rows; anon → 42501 (no EXECUTE, no USAGE on private); + 1 guard: the function exists.
 -- Table writes (INSERT/UPDATE/DELETE/TRUNCATE on visits, orders, menu_items) stay in 0023 (unchanged cells).
 -- View writes: a write to a view that is not auto-updatable fails in the rewriter before any privilege check
 -- (55000 "cannot insert into view"; TRUNCATE of a view: 42809 "is not a table"; checked on PG 16), so a view write cell is ok on
@@ -71,6 +76,9 @@
 -- Red before A11 (part 6; A10 built; CI db): the part 6 guard (tv_board missing) and all 12 EXECUTE cells (anon
 --   included: anon has USAGE on schema public): 42883 `function public.tv_board(text) does not exist`
 --   (check_refused05 wants 42501 and names the SQLSTATE seen). Parts 1–5 stay green.
+-- Red before T2 (part 7, 05-M4 missing; CI db): the guard (to_regprocedure null) and the 18 authenticated cells:
+--   42883 `function private.queue_visit_extras(boolean) does not exist` (check_rows05 / q05 report it). The 2 anon
+--   cells are green before T2 too (anon has no USAGE on schema private: 42501 either way). Parts 1–6 stay green.
 begin;
 create extension if not exists pgtap with schema extensions;
 
@@ -333,7 +341,7 @@ end $$;
 -- plan: every matrix row + 5 guards + 1 seed guard + 4 member_name cells + 17 extra cells + 2 platform_settings
 -- dead-session cells (part 2) + 1 guard and 24 EXECUTE cells (part 3) + 1 guard and 36 EXECUTE cells (part 4)
 -- + 1 guard and 12 EXECUTE cells (part 5) + 1 guard and 12 EXECUTE cells (part 6)
-select plan((select count(*)::int from pg_temp.iso5_matrix) + 29 + 25 + 37 + 13 + 13);
+select plan((select count(*)::int from pg_temp.iso5_matrix) + 29 + 25 + 37 + 13 + 13 + 21);
 
 -- data (as owner; H-4: seed05 forces every deferred check once and defers again)
 select pg_temp.seed05();
@@ -674,6 +682,48 @@ begin
   end loop;
 end $$;
 select * from pg_temp.run_exec05_a11();
+reset role;
+
+-- part 7 (05 T10 fix, #82): direct calls of private.queue_visit_extras answer only for the caller's staff centers --
+-- guard (1): it exists, so the cells below are not vacuous
+select ok(to_regprocedure('private.queue_visit_extras(boolean)') is not null,
+  'part 7 guard: private.queue_visit_extras(boolean) exists');
+
+-- 20 cells: (false) and (true) per persona
+create function pg_temp.run_extras05() returns setof text language plpgsql as $$
+declare r record; a text;
+begin
+  for r in
+    select x.ord, x.persona, x.want_false, x.want_true
+      from (values (1, 'S',      'todayA', 'unservedA'), (2, 'SM',     'todayA', 'unservedA'),
+                   (3, 'CA',     'todayA', 'unservedA'), (4, 'CB',     'todayB', 'unservedB'),
+                   (5, 'PA',     null,     null),        (6, 'T',      null,     null),
+                   (7, 'SC',     null,     null),        (8, 'dead:S', null,     null),
+                   (9, 'M',      null,     null),        (10, 'anon',  'refused', 'refused'))
+           as x(ord, persona, want_false, want_true)
+     order by x.ord
+  loop
+    foreach a in array array['false', 'true'] loop
+      perform pg_temp.as05(r.persona);
+      if r.want_false = 'refused' then
+        return next pg_temp.check_refused05(format('select count(*) from private.queue_visit_extras(%s)', a),
+                                            array['42501'], format('%s private.queue_visit_extras(%s) → 42501', r.persona, a));
+      elsif r.want_false is null then
+        return next is(pg_temp.q05(format('select count(*)::text from private.queue_visit_extras(%s)', a)), '0',
+                       format('%s private.queue_visit_extras(%s) → 0 rows', r.persona, a));
+      else
+        return next pg_temp.check_rows05(format('select visit_id from private.queue_visit_extras(%s)', a),
+                                         string_to_array(pg_temp.set05(case a when 'false' then r.want_false
+                                                                              else r.want_true end), ','),
+                                         format('%s private.queue_visit_extras(%s) = {%s} only', r.persona, a,
+                                                case a when 'false' then r.want_false else r.want_true end));
+      end if;
+      perform set_config('role', 'none', true);
+      perform set_config('request.jwt.claims', '', true);
+    end loop;
+  end loop;
+end $$;
+select * from pg_temp.run_extras05();
 reset role;
 
 select * from finish();
