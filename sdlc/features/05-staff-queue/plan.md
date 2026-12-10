@@ -1858,3 +1858,6 @@ Pre-declared at the plan gate (the spec's "Existing code affected" omits these).
 #### owner · B8 flow fix l.107 · 2026-12-10
 - Verifier classified the red B8 flow (android-e2e 48549982651 attempt 2, `staff-cancel-refund.yaml` step 051) as a FLOW fault: l.107 mixed `${output…}` with regex `{n}` quantifiers; the app rendered "Token 0 0 7, Today, E2E Tmp Maestro Member 7967, Cancelled.".
 - Owner approved (10 Dec, Owner decision 4): change ONLY l.107's day pattern to the exactly-equivalent `(Today|[A-Z][a-z][a-z] [0-9][0-9]? [A-Z][a-z][a-z])`; the rest of the line unchanged. Applied by the tester in a `test:` commit.
+
+#### owner · T7 dev timing · 2026-12-10 19:44 IST
+- Owner: track T7 (member_check_in DB p95) as dev noise for now (issue #87), with the other hosted-dev nightly flakes; fix or formally accept before the R1 release gate. Does not block B9. A21(g) record: T10 fixed by #83 (12.3 / 10.2 ms on dev); every 05 gate green on dev; T7 tracked in #87.
