@@ -499,3 +499,16 @@ With the array form, the oracle check on the mock (300 visits over 3 centers, 30
   - [Likely] 0038 #67/#68 go green on M4: the architect's mock had no `my_center_ids` node with loops > 1, and the RLS hashed subplans ran with loops = 1.
 - Next: builder T2 (create exactly the two §4 files, byte for byte), then a full green CI run → verifier T3 reads both reds (`gh run view 48486493754 --log-failed`, `gh run view 48487748258 --log-failed`). Run 48487279715 is superseded (my wrong-reason red, fixed in 0082468).
 
+#### builder · T2 · 2026-12-10
+- Read: CLAUDE.md, architecture.md (Grants, D-24, D-56 amendment), roadmap.md lock line, this file (§4, §6, §8, §10, tester handoff).
+- Produced: f01957a `build: 05 T10 M4 staff_queue extras (once-per-query helper, array-form center filter) #82`. It adds `supabase/migrations/20261211000001_staff_queue_extras.sql` and `supabase/migrations/down/20261211000001_staff_queue_extras.down.sql`, both extracted from §4 by line range, so they are byte for byte the same (`diff` against §4 is empty). No other file, and no test path.
+- Check: the down's view text equals M1 l.333–367 apart from M1's `-- Not served …` comment line and `create view` → `create or replace view`. A comment is not part of `pg_get_viewdef`, and 05_down #18 confirms it.
+- **Green run: 48488748304** (ci.yml workflow_dispatch, head f01957a). All 11 jobs succeeded, including evidence summary. db job 148955861634:
+  - pgTAP Files=38, Tests=4342, PASS. This covers the #24–#26 exact sets, 0037 part 10, 0038 part 5 and 0030 part 7.
+  - 05_down: ok 16 "05 up applies M1–M4", ok 17–19 for the M4 cases, ok 47 for "queue_visit_extras gone", ok 73 "final full reset (all migrations)".
+  - 02_app_role ran `down/20261211000001_staff_queue_extras.down.sql` (ok 41) and re-applied it.
+  - All 5 cron re-disable steps ran. The functions job was green with no #76 race failures.
+- Deviations from plan: none.
+- State: T2 done. The box is left for the verifier to tick.
+- Assumptions: [Certain] the migration text equals §4, and CI is green on the head. [Likely] dev T10 ≤ 50 ms after deploy, which T5 will decide.
+- Next: verifier T3. It reads reds 48486493754 (T1a) and 48487748258 (T1b), and the green run 48488748304.
