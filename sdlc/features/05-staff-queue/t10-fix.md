@@ -196,7 +196,7 @@ Everything else is an **append** (new cases in 0030, 0037, 0038; no existing cas
   - JIT dominant or helpers cheap → back to the architect before T1.
 
   Also owner OK of **#26 and #27**. Size: owner 5 min.
-- [ ] **T1. Tester: tests first.** Two `test:` commits, so each red is visible: the `db` job stops at the first failing step, so a pgTAP red would hide the migration-test red.
+- [x] **T1. Tester: tests first.** Two `test:` commits, so each red is visible: the `db` job stops at the first failing step, so a pgTAP red would hide the migration-test red.
   - **T1a** `test: 05 T10 fix 05_down covers 05-M4 (#27, red)`, file `supabase/tests/migrations/05_down.test.sh` only:
     1. `LAST05=20261211000001`; `VERSIONS_05_UP=(20261210000001 20261210000002 20261210000003 20261211000001)`; `VERSIONS_05_DOWN=(20261211000001 20261210000003 20261210000002 20261210000001)`.
     2. Step 2:
@@ -247,8 +247,8 @@ Everything else is an **append** (new cases in 0030, 0037, 0038; no existing cas
     **Expected RED** (CI `db`, pgTAP step): the #24/#25/#26 cases, 0037 part 9, 0038 (a)(b) and (d) viewdef, 0030 append. 0038 (c) green. The migration tests are skipped after the pgTAP failure. 05_down's red is already recorded from T1a.
 
     Tester records both run ids, the failing test names and one-line reasons (D-44). Size 0.5.
-- [ ] **T2. Builder** `build: 05 T10 fix 05-M4 staff_queue extras (#82)`: create exactly the two files of §4, byte for byte. No other file. Proof: CI full green (all jobs; `db` = pgTAP + 4 migration tests incl. 02_app_role running the new down). Max 3 attempts, then `Blocked - needs architect`. Size 0.25.
-- [ ] **T3. Verifier** (once, on green):
+- [x] **T2. Builder** `build: 05 T10 fix 05-M4 staff_queue extras (#82)`: create exactly the two files of §4, byte for byte. No other file. Proof: CI full green (all jobs; `db` = pgTAP + 4 migration tests incl. 02_app_role running the new down). Max 3 attempts, then `Blocked - needs architect`. Size 0.25.
+- [x] **T3. Verifier** (once, on green):
   - read both red runs `--log-failed` (reasons as T1 states, not setup errors);
   - full green run on the last commit;
   - diff scope ⊆ Files that change;
@@ -518,3 +518,11 @@ With the array form, the oracle check on the mock (300 visits over 3 centers, 30
 - State: docs only; no code, test or migration change. Earlier session-log lines (e.g. "≈ 5–20 ms") are kept as history.
 - Assumptions: [Certain] roadmap.md equals main; [Likely] dev T10 ≈ 8–12 ms (T5 decides).
 - Next: verifier T3 (unchanged).
+
+#### verifier · T3 · 2026-12-10
+- State: PASS. Red T1a 48486493754 (only 05_down ok 1–15 then `not ok 16 - 05 up applies M1–M4`, M4 file missing); red T1b 48487748258 (only 0009 #35, 0028 #50, 0030 #458–476, 0037 #33 + #68–74, 0038 #61–68, each for the stated reason); 48487279715 superseded (tester's own 42501 in new 0030 cells, fixed in 0082468 without changing an assertion). Green 48488748304 on f01957a: all 11 jobs; pgTAP 38 files / 4342; 05_down 1..73 incl. ok 16–20, 41, 47, 73; 02_app_role 1..29 green — it applies every newer down incl. M4's without a TAP line, so its ok 19 is the proof (the builder handoff's "ok 41" is 05_down's). Existing-test edits = exactly #24–#27, rest append-only; regex `= ANY \(+\s*ARRAY\(` justified by `pg_get_viewdef` output. f01957a `build:` = the 2 migration files, `diff` vs §4 empty; grants per D-24; filter only `my_center_ids` (session_live / pending PIN gates hold); 23 columns unchanged; down restores M1 views.
+
+#### reviewer · T4 · 2026-12-10
+- State: 0 Important, 6 Nits. Security: no cross-center leak (member, pending PIN, dead session, revoked role/inactive center, PA without center role, service_role all get 0 rows; composite FK pins names to the visit's center; `private` not exposed via the Data API; `p_unserved` opens nothing). Array form ≡ `in (select …)` incl. empty/NULL. Views unchanged for callers; down correct, no F1 data concern.
+- Nits resolved: lock wording, array-form rule in architecture.md, approval status, estimate alignment (architect 41cb36d); verifier/proof rows (this entry). Remaining: full green run on the PR head (PR CI).
+- For feat/05-staff-queue when it merges main: no code/test change; update its plan.md (a22abed sketch superseded by §4/§10; A21(g) → "fixed by #82, post-merge T10 run <id>"); B9 only after the T5 dev T10 ≤ 50 ms.
