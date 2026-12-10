@@ -1,0 +1,415 @@
+# 05 T10 fix: `staff_queue` extras (05-M4) · issue #82
+Branch `fix/05-staff-queue-t10` from main `accc352` · Author: architect, 10 Dec 2026 · Status: design, awaiting owner OK of contract changes #26 and #27 (below) before the `test:` commits.
+Separate file on purpose: the feat branch `feat/05-staff-queue` keeps editing plan.md (05-B); this file avoids a merge conflict. When the feat branch merges main (B9) this file comes with it unchanged.
+
+## 1. Context
+- A21(g) post-merge run on dev (regression.yml 48471332193, job 148896016925): **T10 `staff_queue` DB p95 299.0 ms (limit 50)**; every other timing (T1–T5, T7, T8, T11, T12, T14), the 5 reconciliation parts and the job catalog check passed. Diagnosis: feat-branch plan.md "architect · T10 diagnosis · 2026-12-10" (a22abed).
+- Cause [Likely, by elimination; the probe in §9 makes it Certain or sends us back]: the two SECURITY DEFINER helpers in the select list of `staff_queue` / `staff_unserved_visits` (`private.queue_member_name(v.membership_id)`, `private.visit_refunded(v.id)`) run once per row. A definer SQL function with `set search_path` is never inlined, and each call runs `private.my_center_ids` → `user_center_ids` + `session_live` (an `auth.sessions` probe and a JWT parse) again. 150 rows × 2 calls ≈ 300 nested executions ≈ 1 ms each. A second contributor is possible: each un-inlined call is costed at 100, so 300 calls add ≈ 30,000 to the plan cost, and together with a poor row estimate on T10's fresh, uncommitted rows that might cross `jit_above_cost` (100,000). The probe reports JIT time separately. The fix removes both, because it adds one function call per query instead of 300.
+- Spec Risk 7 predicted this cost and estimated "[Likely] < 10 ms". The estimate was wrong. This PR takes the Risk 7 fallback.
+
+## 2. Owner decisions (10 Dec, relayed by the orchestrator)
+- **O1:** a 05 fix PR now, from main, branch `fix/05-staff-queue-t10`. Schema lock and architecture lock are **lent from 06 to this PR until it merges**, then they return to 06 (roadmap line, §8 T5).
+- Contract changes **#24** (`0009`) and **#25** (`0028`) approved.
+- One read-only, rolled-back probe on dev approved to confirm the cause before building (§9). This session cannot reach the dev DB (there is no `DEV_DB_URL` here, and the Supabase connector cannot see the account), so **the owner runs it**.
+- **Needed from the owner before T1 (new, found while designing; not in the diagnosis):**
+  - **#26** `supabase/tests/0037_grants_05.test.sql` l.199–206. This file holds the same exact-set assertion as 0009/0028 ("the 04 set + exactly queue_member_name, visit_refunded"). It must gain `queue_visit_extras` like #24/#25. No fix that adds a helper avoids this.
+  - **#27** `supabase/tests/migrations/05_down.test.sh`. Its last check (l.499–503) requires the catalog after a full `supabase db reset` to equal the fingerprint taken after M1–M3 only. Any later migration that touches `public`/`private` breaks it, including this one and every 06 migration. Under #27 it must also treat M4 as a 05 migration (§8 T1a). Alternative B (§4) does not avoid #27 either: the fingerprint includes function bodies (md5).
+  - Both keep or raise strictness (table in §7). If the owner declines #26 or #27, this design cannot merge. Then the only paths are O2 (06 carries a fix and the same contract changes) or O3 (T10 waiver).
+
+## 3. Design
+- **One set-returning helper per query, not per row.** `private.queue_visit_extras(p_unserved boolean)` returns `(visit_id, member_name, refunded)` for the visits the view can show:
+  - `false`: the caller's staff centers, current service day.
+  - `true`: cancelled visits in the last 7 service days.
+
+  Each view left-joins it **once**: `left join private.queue_visit_extras(false) x on x.visit_id = v.id`. The argument is a constant, so there is no `lateral` and no reference to `v`. The function is a definer with `proconfig`, so Postgres cannot inline it. It runs as one Function Scan whose result goes into a tuplestore. If the planner puts it on the inner side of a loop, a rescan only rewinds the tuplestore (the parameters do not change). Inside it, `my_center_ids` is one hoisted subplan, so the per-read cost is fixed plus a light per-row join (membership by PK, refund via the partial index `credit_ledger_one_refund_per_visit`).
+- **Same semantics [Certain from the schema]:**
+  - The visits FK `(membership_id, user_id, center_id) → center_memberships (id, user_id, center_id)` means `m.center_id = v.center_id`. So "name only for the caller's staff centers" (old `queue_member_name`) equals "visit in the caller's staff centers" (new).
+  - The refund condition is the old `visit_refunded` body.
+  - The day and window filters are the views' own expressions. `now()` is fixed for the transaction, so view and function agree on the service day.
+  - Visible view rows ⊆ the function's rows (same `my_center_ids` filter on the same visit). So `member_name` is non-null exactly where it was, and `refunded` gets `coalesce(…, false)`, which is non-null as before.
+  - A platform admin without a center role, a pending PIN, a dead session or an inactive-only staff gets 0 rows from both, as now.
+- **Columns unchanged:** 23 columns, same names, order and types (text, boolean), as `create or replace view` requires. `STAFF_QUEUE_COLUMNS`, the mobile app, `queue-action` and the console need no change.
+- **The two M1 helpers stay.** They are a tested D-24 API (0030 calls them 21 times, 0037 8 times, 0038 directly), and in this design they become the **test oracle** (§8 T1b (c)). Dropping them would be a further contract change for no runtime gain.
+- **Alternative B (not chosen):** keep the per-row helpers and rewrite them in `plpgsql` (plans cached per session). It needs no new helper and no #24–#26, but #27 is still needed and the calls stay at 300 per read. Whether that reaches ≤ 50 ms is [Uncertain]. Rejected, because a gate fix should remove the cause, not shave it.
+- **Rejected:** a definer view or an authenticated RPC (D-56 reasons unchanged); raising or shrinking T10 (weakens a gate); `alter role authenticated set jit = off` (global, and hides the cause). It goes back to the architect only if the probe shows JIT dominating (§9).
+
+## 4. Data model changes: migration 05-M4 (exact; the builder adds nothing)
+### `supabase/migrations/20261211000001_staff_queue_extras.sql`
+```sql
+-- 05-M4 staff_queue extras (05 T10 fix, issue #82; schema + architecture locks lent from 06, owner 10 Dec).
+-- Spec: sdlc/features/05-staff-queue/t10-fix.md §4 (Risk 7 fallback). staff_queue and staff_unserved_visits read
+-- member names and refund flags through ONE call of private.queue_visit_extras per query instead of two definer
+-- calls per row (T10 p95 299 ms on dev, run 48471332193). Columns, order, types, reloptions and grants unchanged.
+-- No table, no sequence (A-37: nothing to revoke), no data change. private.queue_member_name / visit_refunded stay.
+
+-- Helper (D-24 category: runs as the caller inside security_invoker views, so authenticated needs EXECUTE). Answers
+-- only for the caller's staff centers: my_center_ids requires session_live() and no pending PIN (D-34).
+-- p_unserved = false: current service day (staff_queue); true: cancelled visits of the last 7 service days
+-- (staff_unserved_visits; 7 = NOT_SERVED_WINDOW_DAYS). null behaves as false.
+create function private.queue_visit_extras(p_unserved boolean)
+returns table (visit_id uuid, member_name text, refunded boolean)
+language sql stable security definer set search_path = '' rows 200 as $$
+  select v.id, m.display_name,
+         exists (select 1 from public.credit_ledger e where e.visit_id = v.id and e.entry_type = 'refund')
+    from public.visits v
+    join public.centers c on c.id = v.center_id
+    join public.center_memberships m on m.id = v.membership_id
+   where v.center_id in (select private.my_center_ids('{staff,center_admin}'))
+     and case when p_unserved
+              then v.status = 'cancelled' and v.service_day > (pg_catalog.now() at time zone c.timezone)::date - 7
+              else v.service_day = (pg_catalog.now() at time zone c.timezone)::date end
+$$;
+revoke execute on function private.queue_visit_extras(boolean) from public, anon, authenticated;
+grant execute on function private.queue_visit_extras(boolean) to authenticated, service_role;
+
+-- Views (create or replace: same 23 columns in the same order and types; security_invoker restated, I-7).
+create or replace view public.staff_queue with (security_invoker = true) as
+select v.id as visit_id, v.center_id, v.service_day, v.token_no, v.status as visit_status, v.end_reason,
+       v.accepted_at, v.ended_at,
+       x.member_name as member_name,
+       (v.user_id = (select auth.uid())) as is_own,
+       t.id as tea_order_id, t.state as tea_state, t.item_label as tea_label, t.temperature_label, t.surprise,
+       t.queued_at as tea_queued_at, t.state_changed_at as tea_state_changed_at,
+       s.id as shake_order_id, s.state as shake_state, s.item_label as shake_label,
+       s.queued_at as shake_queued_at, s.state_changed_at as shake_state_changed_at,
+       coalesce(x.refunded, false) as refunded
+  from public.visits v
+  join public.centers c on c.id = v.center_id
+  join public.orders t on t.visit_id = v.id and t.kind = 'tea'
+  join public.orders s on s.visit_id = v.id and s.kind = 'shake'
+  left join private.queue_visit_extras(false) x on x.visit_id = v.id
+ where v.center_id in (select private.my_center_ids('{staff,center_admin}'))
+   and v.service_day = (pg_catalog.now() at time zone c.timezone)::date;
+
+create or replace view public.staff_unserved_visits with (security_invoker = true) as
+select v.id as visit_id, v.center_id, v.service_day, v.token_no, v.status as visit_status, v.end_reason,
+       v.accepted_at, v.ended_at,
+       x.member_name as member_name,
+       (v.user_id = (select auth.uid())) as is_own,
+       t.id as tea_order_id, t.state as tea_state, t.item_label as tea_label, t.temperature_label, t.surprise,
+       t.queued_at as tea_queued_at, t.state_changed_at as tea_state_changed_at,
+       s.id as shake_order_id, s.state as shake_state, s.item_label as shake_label,
+       s.queued_at as shake_queued_at, s.state_changed_at as shake_state_changed_at,
+       coalesce(x.refunded, false) as refunded
+  from public.visits v
+  join public.centers c on c.id = v.center_id
+  join public.orders t on t.visit_id = v.id and t.kind = 'tea'
+  join public.orders s on s.visit_id = v.id and s.kind = 'shake'
+  left join private.queue_visit_extras(true) x on x.visit_id = v.id
+ where v.center_id in (select private.my_center_ids('{staff,center_admin}'))
+   and v.status = 'cancelled'
+   and v.service_day > (pg_catalog.now() at time zone c.timezone)::date - 7;
+
+-- View grants restated (D-14; same as M1): revoke all (incl. TRUNCATE, TRIGGER, REFERENCES), then SELECT only.
+revoke all on public.staff_queue from anon, authenticated, service_role;
+grant select on public.staff_queue to authenticated, service_role;
+revoke all on public.staff_unserved_visits from anon, authenticated, service_role;
+grant select on public.staff_unserved_visits to authenticated, service_role;
+```
+
+### `supabase/migrations/down/20261211000001_staff_queue_extras.down.sql`
+```sql
+-- Rollback for 05-M4 20261211000001_staff_queue_extras (dev/staging only; never prod). Run before
+-- 20261210000003.down. Spec: sdlc/features/05-staff-queue/t10-fix.md §4. Restores the M1 view text verbatim (from
+-- 20261210000001, part 3), restates security_invoker and the grants, then drops the helper. No data involved, so this
+-- down is safe at any time (05 F1's one-way rule concerns downs that drop columns holding data; M4 holds none).
+create or replace view public.staff_queue with (security_invoker = true) as
+select v.id as visit_id, v.center_id, v.service_day, v.token_no, v.status as visit_status, v.end_reason,
+       v.accepted_at, v.ended_at,
+       private.queue_member_name(v.membership_id) as member_name,
+       (v.user_id = (select auth.uid())) as is_own,
+       t.id as tea_order_id, t.state as tea_state, t.item_label as tea_label, t.temperature_label, t.surprise,
+       t.queued_at as tea_queued_at, t.state_changed_at as tea_state_changed_at,
+       s.id as shake_order_id, s.state as shake_state, s.item_label as shake_label,
+       s.queued_at as shake_queued_at, s.state_changed_at as shake_state_changed_at,
+       private.visit_refunded(v.id) as refunded
+  from public.visits v
+  join public.centers c on c.id = v.center_id
+  join public.orders t on t.visit_id = v.id and t.kind = 'tea'
+  join public.orders s on s.visit_id = v.id and s.kind = 'shake'
+ where v.center_id in (select private.my_center_ids('{staff,center_admin}'))
+   and v.service_day = (pg_catalog.now() at time zone c.timezone)::date;
+
+create or replace view public.staff_unserved_visits with (security_invoker = true) as
+select v.id as visit_id, v.center_id, v.service_day, v.token_no, v.status as visit_status, v.end_reason,
+       v.accepted_at, v.ended_at,
+       private.queue_member_name(v.membership_id) as member_name,
+       (v.user_id = (select auth.uid())) as is_own,
+       t.id as tea_order_id, t.state as tea_state, t.item_label as tea_label, t.temperature_label, t.surprise,
+       t.queued_at as tea_queued_at, t.state_changed_at as tea_state_changed_at,
+       s.id as shake_order_id, s.state as shake_state, s.item_label as shake_label,
+       s.queued_at as shake_queued_at, s.state_changed_at as shake_state_changed_at,
+       private.visit_refunded(v.id) as refunded
+  from public.visits v
+  join public.centers c on c.id = v.center_id
+  join public.orders t on t.visit_id = v.id and t.kind = 'tea'
+  join public.orders s on s.visit_id = v.id and s.kind = 'shake'
+ where v.center_id in (select private.my_center_ids('{staff,center_admin}'))
+   and v.status = 'cancelled'
+   and v.service_day > (pg_catalog.now() at time zone c.timezone)::date - 7;
+
+revoke all on public.staff_queue from anon, authenticated, service_role;
+grant select on public.staff_queue to authenticated, service_role;
+revoke all on public.staff_unserved_visits from anon, authenticated, service_role;
+grant select on public.staff_unserved_visits to authenticated, service_role;
+
+drop function private.queue_visit_extras(boolean);
+```
+- The builder copies both blocks byte for byte. The view bodies in the down equal M1 l.333–367. The 05_down M4-down check (§8 T1a) compares the whole catalog, `pg_get_viewdef` included, against the state after M3, so any drift fails.
+- Version `20261211000001` sorts after `20261210000003` and before any 06 migration (06 has none yet; 06 takes later versions).
+
+## 5. API / interfaces
+- No public API change. `staff_queue` and `staff_unserved_visits` keep their 23 columns. PostgREST reloads its schema cache on DDL. `queue-action`, `tv_board`, `my_visits` and `ledger_history` are untouched.
+- New database interface: `private.queue_visit_extras(p_unserved boolean) returns table (visit_id uuid, member_name text, refunded boolean)`, `language sql stable security definer set search_path = '' rows 200`. It lives in schema `private`, which the Data API does not expose. Its only callers are the two views.
+
+## 6. Grants, security, lock order
+- **Grants (decided):**
+  - EXECUTE to `authenticated` and `service_role`, revoked from `public` and `anon`. This is the **D-24 pattern**, and it is required, not optional: the views are `security_invoker`, so the function runs with the reader's privileges. Without `authenticated` EXECUTE every staff read fails with 42501.
+  - `service_role` SELECTs both views (M1 grant), so it needs EXECUTE too. It gets 0 rows: no `auth.uid()`, so `my_center_ids` is empty.
+  - `anon` holds nothing on the views, so it needs nothing.
+  - The private authenticated EXECUTE set grows by one: `queue_visit_extras` (#24–#26).
+- **No cross-center leak:**
+  - The function's only filter is `v.center_id in (select private.my_center_ids('{staff,center_admin}'))`, which is the exact rule of the old helpers and of the views. `my_center_ids` requires `private.session_live()` and no pending PIN (D-34), so a dead session, a pending PIN, a revoked role or an inactive center (`user_center_ids` grants nothing at inactive centers) gets 0 rows.
+  - Called directly (only possible from SQL, not through the Data API), it returns no more than `staff_queue` and `staff_unserved_visits` already return to the same caller: visit id, display name and refund flag. It never returns phone, consent or balance.
+  - The membership join is by `v.membership_id`, so a name never comes from another center's membership (composite FK).
+- **Rows still decided by RLS:** the views keep `security_invoker` and their own `my_center_ids` filter. The left join can only add columns to rows the base-table RLS already allows. It cannot add rows.
+- **Lock order:** none. A read-only function and views take only AccessShare. There is no `FOR UPDATE` and no advisory lock, so the 05 lock order (idempotency key → membership → center → visit → orders) is untouched.
+- **Ledger immutability:** unaffected (reads `credit_ledger` only).
+
+## 7. Changes to existing tests (each needs owner approval)
+| # | Test | Change | Verdict |
+|---|---|---|---|
+| 24 (owner OK 10 Dec) | `0009_grants_02.test.sql` l.84–89 | expected array gains `'queue_visit_extras'` (between `queue_member_name` and `visible_profile_ids`); description text "+ 05 {queue_member_name, visit_refunded, queue_visit_extras} (contract changes #2, #24)" | still an exact set; D-24 extended by one |
+| 25 (owner OK 10 Dec) | `0028_grants_04.test.sql` l.166–173 guard | same array change; label "… + 05 three" | as #24 |
+| **26 (needs owner OK)** | `0037_grants_05.test.sql` l.199–206 | same array change; label "the 04 set + exactly queue_member_name, visit_refunded, queue_visit_extras" | as #24 (the third copy of the same exact set; missed by the diagnosis) |
+| **27 (needs owner OK)** | `migrations/05_down.test.sh` | §8 T1a: M4 becomes part of the 05 up/down set; 3 new M4 cases; the re-up compares at `--version 20261211000001`, then a full reset with an object check | stricter (adds M4 down = exact M1–M3 catalog, M4 re-up = exact) and no longer broken by later (06) migrations; every existing assertion kept |
+
+Everything else is an **append** (new cases in 0030, 0037, 0038; no existing case edited). `02_app_role.test.sh` needs **no** edit: it already runs, newest first, the down script of every migration newer than its M4 (l.140–147), so it runs this down too and re-applies with `migration up`. That is an extra, automatic proof of the down.
+
+## 8. Steps (fast lane, D-44; every step single: migration + D-24 grant, never batched)
+- [ ] **T0. Probe (owner, dev, read-only; §9).** The owner pastes §9 into the dev SQL editor and sends back the one `WP-T10-PROBE …` line. Architect verdict:
+  - confirmed → T1;
+  - JIT dominant or helpers cheap → back to the architect before T1.
+
+  Also owner OK of **#26 and #27**. Size: owner 5 min.
+- [ ] **T1. Tester: tests first.** Two `test:` commits, so each red is visible: the `db` job stops at the first failing step, so a pgTAP red would hide the migration-test red.
+  - **T1a** `test: 05 T10 fix 05_down covers 05-M4 (#27, red)`, file `supabase/tests/migrations/05_down.test.sh` only:
+    1. `LAST05=20261211000001`; `VERSIONS_05_UP=(20261210000001 20261210000002 20261210000003 20261211000001)`; `VERSIONS_05_DOWN=(20261211000001 20261210000003 20261210000002 20261210000001)`.
+    2. Step 2:
+       - apply the first three files as now, then `fingerprint > fp05m3`;
+       - apply M4 with `psql -1 -f`;
+       - extend the existing object check with `to_regprocedure('private.queue_visit_extras(boolean)') is not null`;
+       - rename the case to "05 up applies M1–M4", then `fingerprint > fp05`.
+    3. New cases, in this order:
+       - (i) "M4 changes the catalog": fp05 ≠ fp05m3.
+       - (ii) "M4 down restores the M1–M3 catalog exactly": `psql -1 -f down/20261211000001_*.down.sql` → fingerprint = fp05m3 (diff on failure, as l.501).
+       - (iii) "M4 re-applies over its own down": `psql -1 -f` M4 → fingerprint = fp05.
+
+       Then `migration repair --status applied` with all four versions.
+    4. Step 5 "every 05 object is gone" adds `to_regprocedure('private.queue_visit_extras(boolean)') is null`.
+    5. Step 7:
+       - repair reverted for all four;
+       - `supabase db reset --local --version "$LAST05"`, then the existing objects/job check plus `queue_visit_extras` present; then the existing "catalog after the re-up = 05-up fingerprint" against fp05;
+       - then a plain `supabase db reset --local`, with new case "final full reset (all migrations)" checking that `public.staff_queue` and `private.queue_visit_extras(boolean)` exist.
+
+    Nothing else changes; the cases 1–35 and the 04-fingerprint comparison are kept.
+
+    **Expected RED** (CI `db`, step "Migration test 05 downs"; pgTAP and the older migration tests green): `not ok … 05 up applies M1–M4` with `no supabase/migrations/20261211000001_*.sql`.
+  - **T1b** `test: 05 T10 fix grants + view shape + isolation for queue_visit_extras (#24 #25 #26, red)`:
+    - `0009` (#24), `0028` (#25), `0037` (#26): array change as §7. **RED:** the three exact-set cases (`queue_visit_extras` missing).
+    - `0037` **append, part 9 (05-M4).** Header comment line, `plan` +N:
+      - `private.queue_visit_extras(boolean)` exists, and `authenticated` and `service_role` have EXECUTE;
+      - no EXECUTE for `anon` or PUBLIC (`pg_temp.public_execute`);
+      - attributes: `pg_get_function_result` = `TABLE(visit_id uuid, member_name text, refunded boolean)`, language sql, STABLE, SECURITY DEFINER, search_path `''`, `prorows = 200`;
+      - exactly one overload of `private.queue_visit_extras`;
+      - `staff_queue` and `staff_unserved_visits` reloptions still contain `security_invoker=true` (guard).
+
+      **RED:** `to_regprocedure` null.
+    - `0038` **append** (no existing case edited; `plan` +N):
+      - (a) `pg_get_viewdef('public.staff_queue')` contains `queue_visit_extras(false)` and `staff_unserved_visits` contains `queue_visit_extras(true)`; neither contains `queue_member_name(` or `visit_refunded(`. **RED:** M1 text.
+      - (b) As S (same `pg_temp` persona switch as the file), `explain (verbose, format json)` of the T10 shape `select * from public.staff_queue where center_id = <A> and visit_status = 'active'`, and of `select * from public.staff_unserved_visits where center_id = <A>`, each has exactly 1 plan node with `"Function Name" = "queue_visit_extras"`, and the plan text contains neither `queue_member_name` nor `visit_refunded`. **RED:** 0 function scans, helper names present.
+      - (c) **Same outputs (oracle).** As S, SM, CA, CB and PA, for every row `q` of each view joined to `public.visits v on v.id = q.visit_id`: `q.member_name is not distinct from private.queue_member_name(v.membership_id)` and `q.refunded = private.visit_refunded(v.id)`. 0 mismatches, and there are non-vacuity guards: CA's staff_queue has ≥ 1 row with `refunded` true and ≥ 1 non-null `member_name`, and CA's staff_unserved_visits has ≥ 1 row. **GREEN on arrival** (equal by construction on M1); it is the semantics proof after M4.
+    - `0030` **append** (isolation; `plan` +N; personas as the file):
+      - direct `select visit_id from private.queue_visit_extras(false)` and `(true)`, as S, SM, CA → only center-A visits (the exact expected ids from the prelude for today / the 7-day cancelled window), and as CB → only B;
+      - as PA (no center role), T (pending PIN), SC (inactive center), `dead:S` (deleted session) and M (member only) → 0 rows; anon → 42501.
+
+      **RED:** 42883 `function private.queue_visit_extras(boolean) does not exist`.
+
+    **Expected RED** (CI `db`, pgTAP step): the #24/#25/#26 cases, 0037 part 9, 0038 (a)(b), 0030 append. 0038 (c) green. The migration tests are skipped after the pgTAP failure. 05_down's red is already recorded from T1a.
+
+    Tester records both run ids, the failing test names and one-line reasons (D-44). Size 0.5.
+- [ ] **T2. Builder** `build: 05 T10 fix 05-M4 staff_queue extras (#82)`: create exactly the two files of §4, byte for byte. No other file. Proof: CI full green (all jobs; `db` = pgTAP + 4 migration tests incl. 02_app_role running the new down). Max 3 attempts, then `Blocked - needs architect`. Size 0.25.
+- [ ] **T3. Verifier** (once, on green):
+  - read both red runs `--log-failed` (reasons as T1 states, not setup errors);
+  - full green run on the last commit;
+  - diff scope ⊆ Files that change;
+  - the builder diff touches no test path;
+  - test diffs = §7 rows + appends only (no assertion removed or loosened; arrays only gain one name);
+  - the migration text equals §4 (`diff` against this file's blocks);
+  - commit prefixes per role.
+- [ ] **T4. Reviewer + PR.**
+  - Reviewer reads §4–§6 against D-24/D-34/D-56.
+  - PR "05 T10 fix: staff_queue extras (05-M4), #82" into main with the AC table: AC-25 T10 (post-merge), AC-20 grants (0009/0028/0037), isolation (0030 append), view equivalence (0038 c), down/re-up (05_down, 02_app_role).
+  - Owner OK → merge.
+- [ ] **T5. Post-merge (dev).**
+  - `deploy.yml`: `db push` applies `20261211000001`. Check `supabase migration list` on dev shows it. No function or web deploy change.
+  - Then `regression.yml` `workflow_dispatch` on dev (owner OK as A21(g)). Read the timing lines of step (b) individually:
+    - **T10 `staff_queue` db p95 ≤ 50 ms PASS** (expected ≈ 5–20 ms [Likely]);
+    - T14 ≤ 1 s, T11, T12 still PASS;
+    - reconciliation 1–5 0 mismatches; catalog PASS.
+
+    The known hosted web-e2e timeouts (#81 family) are not read as 05 results.
+  - Close #82 with the run id.
+  - Orchestrator: roadmap line on main back to "Architecture lock: 06 · Schema lock: 06" (lend ended).
+  - B9 (05-B merge) unblocked.
+  - Staging/prod: M4 travels with the R1 release push, in order after M3. Nothing manual.
+
+## Files that change
+| File | New/mod | Role | Step |
+|---|---|---|---|
+| `supabase/migrations/20261211000001_staff_queue_extras.sql` | new | builder | T2 |
+| `supabase/migrations/down/20261211000001_staff_queue_extras.down.sql` | new | builder | T2 |
+| `supabase/tests/migrations/05_down.test.sh` | mod (#27) | tester | T1a |
+| `supabase/tests/0009_grants_02.test.sql` | mod (#24) | tester | T1b |
+| `supabase/tests/0028_grants_04.test.sql` | mod (#25) | tester | T1b |
+| `supabase/tests/0037_grants_05.test.sql` | mod (#26) + append | tester | T1b |
+| `supabase/tests/0038_reads_05.test.sql` | append | tester | T1b |
+| `supabase/tests/0030_isolation_05.test.sql` | append | tester | T1b |
+| `sdlc/features/05-staff-queue/t10-fix.md` | new | architect (+ handoffs of every role) | all |
+| `sdlc/features/05-staff-queue/spec.md` | mod (Risk 7, NFR T10) | architect | design |
+| `sdlc/product/architecture.md` | mod (Grants line, D-56 amendment, header) | architect (lock lent) | design |
+| `sdlc/product/roadmap.md` | mod (lock line) | architect, owner decision | design; orchestrator reverts at T5 |
+
+Not changed: app code (`apps/**`), `packages/domain` (`STAFF_QUEUE_COLUMNS`), Edge Functions, `.github/workflows/**`, `scripts/**` (volume-timing T10 unchanged: same query, same gate).
+
+## Proof of done
+| Check | Where | Result |
+|---|---|---|
+| Probe confirms per-row helper cost | owner, dev SQL editor (§9) | |
+| Red T1a (05_down: M4 missing) | CI `db` run id | |
+| Red T1b (exact sets, 0037 part 9, 0038 a/b, 0030 append) | CI `db` run id | |
+| Full green on last commit (all jobs) | CI run id | |
+| 02_app_role runs the M4 down + re-up | same run, `junit-db-migrations.xml` | |
+| T10 p95 ≤ 50 ms on dev after deploy | regression.yml dispatch run id, timing line | |
+| T14 ≤ 1 s, T11/T12 PASS, reconciliation 0, catalog PASS | same run | |
+| Locks back to 06 | roadmap commit on main | |
+
+## 9. Probe (T0): owner runs once on **dev** (`ywubiirafqprhipoihak`) in the dashboard SQL editor
+Why this shape:
+- Read only, and always rolled back. The block's first action is `set_config('transaction_read_only', 'on', true)` (allowed mid-transaction; only the move back to read-write is refused), so any write would fail. The block ends with `raise exception`, which rolls back the whole implicit transaction and is also the only output the SQL editor reliably shows. An explicit `begin read only; … rollback;` wrapper is not used because an error inside an explicit transaction in the editor can leave the pooled connection in an aborted state. In `psql` the owner may still wrap it in `begin read only;` … `rollback;`.
+- Who: the volume **probe admin** `+91 90000 29990` (a fixture number, center_admin at vol-a/vol-b), looked up inside the block. Its newest `auth.sessions` row gives a live `session_id` (the nightly's pin-login creates one). The ids are used only to build the claims and **are never printed**. The output holds only counts, settings and timings.
+- What: dev holds no 150-visit queue today (T10 builds one and rolls it back; writing is not allowed here). So the probe measures:
+  - E1/E2: the real views on whatever dev holds now, with JIT time shown separately;
+  - E3/E4: the view's select over **all** vol-a visits, with and without the two helper columns (direct attribution, 5 runs each, median);
+  - C1–C3: 5 × 150 calls of each helper and of `my_center_ids` alone, i.e. the per-call cost at T10's row count.
+
+```sql
+-- WP 05 T10 probe (#82). DEV ONLY. Read-only and always rolled back. Output: one ERROR line "WP-T10-PROBE ...".
+do $probe$
+declare
+  v_uid uuid; v_sid uuid; v_center uuid; v_mid uuid; v_vid uuid;
+  v_j json; v_t0 timestamptz; v_out text := 'WP-T10-PROBE';
+  v_a numeric[]; v_b numeric[]; v_r text; i int;
+  v_q text := 'select v.id, %s as member_name, %s as refunded, t.state, s.state
+                 from public.visits v
+                 join public.orders t on t.visit_id = v.id and t.kind = ''tea''
+                 join public.orders s on s.visit_id = v.id and s.kind = ''shake''
+                where v.center_id = %L and v.center_id in (select private.my_center_ids(''{staff,center_admin}''))';
+begin
+  perform set_config('transaction_read_only', 'on', true);   -- nothing below can write
+
+  -- ids (as postgres); never printed
+  select p.id into v_uid from public.profiles p where p.phone_e164 = '+919000029990';
+  select c.id into v_center from public.centers c where c.slug = 'vol-a';
+  if v_uid is null or v_center is null then
+    raise exception 'WP-T10-PROBE ABORT: volume seed missing (probe admin or vol-a)';
+  end if;
+  select s.id into v_sid from auth.sessions s where s.user_id = v_uid order by s.created_at desc limit 1;
+  if v_sid is null then
+    raise exception 'WP-T10-PROBE ABORT: probe admin has no auth session on dev (run the regression.yml dispatch once, then re-run)';
+  end if;
+  select m.id into v_mid from public.center_memberships m where m.center_id = v_center order by m.created_at, m.id limit 1;
+  select v.id into v_vid from public.visits v where v.center_id = v_center order by v.accepted_at desc limit 1;
+  v_vid := coalesce(v_vid, gen_random_uuid());
+
+  perform set_config('request.jwt.claims', json_build_object('sub', v_uid, 'role', 'authenticated', 'aud', 'authenticated',
+                                                              'session_id', v_sid)::text, true);
+  execute 'set local role authenticated';
+
+  v_out := v_out || format(' | ctx pg=%s jit=%s jit_above_cost=%s my_centers=%s vol_a_visits=%s',
+    current_setting('server_version_num'), current_setting('jit'), current_setting('jit_above_cost'),
+    (select count(*) from private.my_center_ids('{staff,center_admin}')),
+    (select count(*) from public.visits where center_id = v_center));
+
+  -- E1/E2: the real views, production filter (rows = today / last 7 days on dev now)
+  execute format('explain (analyze, buffers, format json) select * from public.staff_queue where center_id = %L and visit_status = %L',
+                 v_center, 'active') into v_j;
+  v_out := v_out || format(' | E1 staff_queue rows=%s exec_ms=%s jit_ms=%s', v_j->0->'Plan'->>'Actual Rows',
+    v_j->0->>'Execution Time', coalesce(v_j->0->'JIT'->'Timing'->>'Total', '0'));
+  execute format('explain (analyze, buffers, format json) select * from public.staff_unserved_visits where center_id = %L', v_center)
+    into v_j;
+  v_out := v_out || format(' | E2 unserved rows=%s exec_ms=%s jit_ms=%s', v_j->0->'Plan'->>'Actual Rows',
+    v_j->0->>'Execution Time', coalesce(v_j->0->'JIT'->'Timing'->>'Total', '0'));
+
+  -- E3/E4: the view's select over ALL vol-a visits, with vs without the two per-row helpers (5 runs each, median)
+  v_a := '{}'; v_b := '{}';
+  for i in 1..5 loop
+    execute format('explain (analyze, format json) ' || v_q,
+                   'private.queue_member_name(v.membership_id)', 'private.visit_refunded(v.id)', v_center) into v_j;
+    v_a := v_a || (v_j->0->>'Execution Time')::numeric; v_r := v_j->0->'Plan'->>'Actual Rows';
+    execute format('explain (analyze, format json) ' || v_q, 'null::text', 'false', v_center) into v_j;
+    v_b := v_b || (v_j->0->>'Execution Time')::numeric;
+  end loop;
+  v_out := v_out || format(' | E3 all-days rows=%s with_helpers_ms=%s E4 without_helpers_ms=%s jit_ms_e4=%s', v_r,
+    (select x from unnest(v_a) x order by x offset 2 limit 1), (select x from unnest(v_b) x order by x offset 2 limit 1),
+    coalesce(v_j->0->'JIT'->'Timing'->>'Total', '0'));
+
+  -- C1-C3: 150 calls (T10's row count), 5 runs each, median ms per 150 calls
+  v_a := '{}';
+  for i in 1..5 loop
+    v_t0 := clock_timestamp();
+    perform count(private.queue_member_name(v_mid)) from generate_series(1, 150);
+    v_a := v_a || (extract(epoch from clock_timestamp() - v_t0) * 1000)::numeric(10,2);
+  end loop;
+  v_out := v_out || format(' | C1 150x queue_member_name ms=%s', (select x from unnest(v_a) x order by x offset 2 limit 1));
+  v_a := '{}';
+  for i in 1..5 loop
+    v_t0 := clock_timestamp();
+    perform count(private.visit_refunded(v_vid)) from generate_series(1, 150);
+    v_a := v_a || (extract(epoch from clock_timestamp() - v_t0) * 1000)::numeric(10,2);
+  end loop;
+  v_out := v_out || format(' | C2 150x visit_refunded ms=%s', (select x from unnest(v_a) x order by x offset 2 limit 1));
+  v_a := '{}';
+  for i in 1..5 loop
+    v_t0 := clock_timestamp();
+    perform count((select count(*) from private.my_center_ids(case when g > 0 then '{staff,center_admin}'::public.staff_role[] end)))
+      from generate_series(1, 150) g;   -- argument depends on g, so the function really runs 150 times
+    v_a := v_a || (extract(epoch from clock_timestamp() - v_t0) * 1000)::numeric(10,2);
+  end loop;
+  v_out := v_out || format(' | C3 150x my_center_ids ms=%s', (select x from unnest(v_a) x order by x offset 2 limit 1));
+
+  raise exception '%', v_out;   -- deliberate: shows the result and rolls everything back
+end
+$probe$;
+```
+
+**Reading the result** (the owner sends back the single `WP-T10-PROBE …` line):
+- **Cause confirmed (go to T1)** if both hold:
+  - C1 + C2 ≥ ≈ 150 ms, i.e. ≥ ≈ 0.5 ms per helper call, so 150 rows × 2 calls reproduce at least half of T10's 299 ms;
+  - JIT is negligible (`jit_ms` ≈ 0 in E1–E3, or `jit=off`).
+
+  E3 − E4 ≈ rows × (C1 + C2) / 150 corroborates it when vol-a holds visits. C3 ≈ C1 also shows that the `my_center_ids` chain is the per-call cost, which the fix pays once per query.
+- **Not the helpers (stop; back to the architect before T1)** if C1 + C2 ≤ ≈ 30 ms (≤ 0.1 ms per call), so 300 calls cannot explain 299 ms. Next suspects: plan on T10's uncommitted rows (no statistics), or JIT.
+- **JIT contributes** if any `jit_ms` is tens of ms or more. M4 still lowers the plan cost by ≈ 100 × 2 × rows and is still right, but the architect re-checks whether T10 would pass, and whether a JIT setting (role or database level) is also needed, before T1. That is an owner decision.
+
+## Session log
+#### architect · design · 2026-12-10
+- Read: CLAUDE.md, architecture.md, roadmap.md (main `accc352`); feat-branch diagnosis a22abed; M1 `20261210000001_queue_states.sql` (policies, helpers, views l.290–375) and its down; `20261206000001` visits FK; `20261203000001` (`session_live`, `my_center_ids`); tests 0009 l.84–89, 0028 l.166–173, 0037 l.165–206, 0038 header + l.88–190, 0030 dead-session cells l.501–508, `migrations/05_down.test.sh` (fingerprint, steps 2/4/5/7), `02_app_role.test.sh` l.140–154; ci.yml `db` job; spec NFR T10, Risk 7, §9 contract table; `volume-timing.test.sh` T10 claims; `seed-volume.ts` (probe admin, vol-a).
+- Produced: this file (05-M4 exact SQL + down, grants, security, steps T0–T5, contract changes #24–#27, probe); architecture.md (header, Grants line, D-56 amendment); spec.md (NFR T10 note, Risk 7); roadmap.md lock line (lent to #82, owner 10 Dec).
+- Local smoke check (scratch PostgreSQL 16 in this workspace, mock schema with the real M1 helper/view text, the real `my_center_ids`/`session_live` shape and RLS; not the Supabase stack, so it proves syntax and shape only, not timings): M4 applies; with M4, `staff_queue`/`staff_unserved_visits` match the M1 helper oracle with 0 mismatches (13/15 rows, 3 refunded); the direct call returns only the caller's center; `explain (verbose)` shows one `Function Scan on private.queue_visit_extras` with `Function Call: private.queue_visit_extras(false)` and no per-row helper; the down restores the M1 `pg_get_viewdef` byte for byte (md5 equal) and drops the function; re-up applies; the §9 probe runs end to end on both the M1 and M4 views and prints its line.
+- State: design ready. T1 waits on the owner for (1) the probe line (T0) and (2) **#26 and #27**, which the diagnosis did not list: 0037 repeats the exact set, and 05_down's re-up fingerprint breaks on any later migration.
+- Assumptions:
+  - [Certain] semantics equal the M1 helpers (composite FK, same filters, transaction-stable `now()`); the grants are required by `security_invoker`; 02_app_role runs the new down without edit; the `db` job stops at the first failing step, hence two red commits.
+  - [Likely] cause = per-row definer calls (probe decides); T10 ≈ 5–20 ms after M4; tuplestore rewind on rescan (constant argument).
+  - [Uncertain] JIT share in the 299 ms (probe reports it).
+- Next: owner → probe line + #26/#27 → tester T1a, T1b → builder T2 → verifier T3 → reviewer/PR T4 → owner merge → T5.

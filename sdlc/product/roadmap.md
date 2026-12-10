@@ -1,5 +1,5 @@
 # Roadmap: Wellness Pass
-Updated: 2026-12-10 · Architecture lock: 06 · Schema lock: 06
+Updated: 2026-12-10 · Architecture lock: 06 · Schema lock: 06 (lent to the 05 T10 fix #82 until it merges, owner 10 Dec)
 
 | # | Feature slug | One-line intent | Product metric | Depends on | Touches (entities / screens / shared code) | Arch change? | Batch | Release | Status |
 |---|---|---|---|---|---|---|---|---|---|
