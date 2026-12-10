@@ -691,7 +691,7 @@ select ok(to_regprocedure('private.queue_visit_extras(boolean)') is not null,
 
 -- 20 cells: (false) and (true) per persona
 create function pg_temp.run_extras05() returns setof text language plpgsql as $$
-declare r record; a text;
+declare r record; a text; v_set text; v_want text[];
 begin
   for r in
     select x.ord, x.persona, x.want_false, x.want_true
@@ -704,6 +704,12 @@ begin
      order by x.ord
   loop
     foreach a in array array['false', 'true'] loop
+      -- the expected labels are read as owner, before the switch (pg_temp.iso5_set is not granted to client roles)
+      perform set_config('role', 'none', true);
+      perform set_config('request.jwt.claims', '', true);
+      v_set := case a when 'false' then r.want_false else r.want_true end;
+      v_want := case when v_set in ('refused') or v_set is null then null
+                     else string_to_array(pg_temp.set05(v_set), ',') end;
       perform pg_temp.as05(r.persona);
       if r.want_false = 'refused' then
         return next pg_temp.check_refused05(format('select count(*) from private.queue_visit_extras(%s)', a),
@@ -712,11 +718,8 @@ begin
         return next is(pg_temp.q05(format('select count(*)::text from private.queue_visit_extras(%s)', a)), '0',
                        format('%s private.queue_visit_extras(%s) → 0 rows', r.persona, a));
       else
-        return next pg_temp.check_rows05(format('select visit_id from private.queue_visit_extras(%s)', a),
-                                         string_to_array(pg_temp.set05(case a when 'false' then r.want_false
-                                                                              else r.want_true end), ','),
-                                         format('%s private.queue_visit_extras(%s) = {%s} only', r.persona, a,
-                                                case a when 'false' then r.want_false else r.want_true end));
+        return next pg_temp.check_rows05(format('select visit_id from private.queue_visit_extras(%s)', a), v_want,
+                                         format('%s private.queue_visit_extras(%s) = {%s} only', r.persona, a, v_set));
       end if;
       perform set_config('role', 'none', true);
       perform set_config('request.jwt.claims', '', true);
