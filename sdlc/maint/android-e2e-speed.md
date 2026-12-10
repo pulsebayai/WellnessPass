@@ -94,6 +94,7 @@ None of the three new scripts may contain the scan-hook variable name anywhere, 
 - Nothing is saved unless the APK was built in this run and verified. The cache never holds a non-E2E APK (the only writer is step 12 after step 11, in the only workflow that builds the E2E variant).
 - Scope: Actions caches are per ref; PR runs read main's and their own; the nightly (main) seeds main's. A fork PR cannot write main's cache.
 - `android-e2e-run.sh` unchanged → still `exit "$rc"`; the job outcome is Maestro's unless an earlier setup step fails (as today).
+- **Recovery from a bad cache entry (reviewer T4 N-5):** if a cache hit fails verification (manifest or marker), every run with that key fails closed until the entry is deleted: `gh cache delete <key>` (or REST `DELETE /repos/{owner}/{repo}/actions/caches?key=<key>`). Only the owner or the orchestrator runs this, and only after reading why verification failed (a mismatch may mean the cache was tampered with or the fingerprint missed an input, R4).
 
 ## 5. Item 2 — run named flows (`workflow_dispatch` only)
 - `on.workflow_dispatch.inputs.flows`: `{ description: 'Comma list of flow names (apps/mobile/.maestro/<name>.yaml); empty = all', type: string, required: false, default: '' }`. **Not** added to `workflow_call` (so `regression.yml` can never pass it).
@@ -184,6 +185,8 @@ Fail-closed behaviour (wrong code → no reuse) is proven by S2/S5 in P1, not by
 ## Deviations from plan
 - T2 (builder): (1) fingerprint `tool java` = first line of `java -version` that does not start with `Picked up ` (JVM `JAVA_TOOL_OPTIONS` notices echo env values and would make the key host-dependent); (2) the fingerprint also writes `<out-dir>/status` (`ok` or the not-cacheable reason) so `android-e2e-apk.sh verify` can print `E2E APK: built, not cached (<reason>)` without a second env input on the verify step; (3) the moved setup-gradle step is named `Set up Gradle`; the APK/NDK cache steps and the upload-artifact `with:` use block style (a flow mapping cannot hold `${{ }}`); (4) the cold android-e2e run was dispatched after `ci` attempt 1 (unit, lint, typecheck, build, db, functions green; web e2e failed in `playwright install --with-deps`: apt `Unable to locate package fonts-ipafont-gothic`, runner mirror) and before attempt 2 finished green; (5) §9 "Updated" header note not added (brief: the one release-policy sentence only); (6) shellcheck not run (not installed; install refused in this workspace), `bash -n` only.
 
+- T4 (reviewer I-1, orchestrator decision: keep history): the §9 sentence landed in 26701b4 under `build:` because of the orchestrator's brief; content matches §9 word for word (verifier T3, reviewer T4); accepted by the orchestrator (no rewrite: the cold, warm and subset proof runs and ci 48571966935 cite 26701b4); header note added in 970518f (`arch:`).
+
 ## Session log
 ### 2026-12-10 · architect
 - **Read:** CLAUDE.md, architecture.md (release policy 1, D-07/D-50/D-52), roadmap (locks: 06 holds both), `.github/workflows/android-e2e.yml`, `regression.yml` (android job), `scripts/ci/android-e2e-run.sh`, `scripts/tests/{regression-wiring,eas-scan-hook,android-e2e-wiring}.test.sh`, `scripts/tests/run.sh`, `apps/mobile/{app.config.ts,metro.config.js,eas.json,package.json,.maestro/config.yaml}`, `.claude/agents/sdlc-tester.md`; grep of current pitfall occurrences.
@@ -232,3 +235,11 @@ Fail-closed behaviour (wrong code → no reuse) is proven by S2/S5 in P1, not by
 - **State:** T2 done. Risk R1 (Hermes marker) disproved as a blocker: `Verify E2E APK` found `e2e-scan` in the genuine build. R2 (local anon key stable) holds: a fresh dispatch (P4) hit the same key. `--build-cache` did not shorten the cold build (21.5 vs 20.1 min): on a branch setup-gradle is read-only and main has no build-cache entries yet; the nightly on main will seed them.
 - **Assumptions:** [Certain] the three existing wiring tests unchanged and green (local + ci unit). [Certain] warm target ≤ 25 min met (16.7). [Likely] the NDK cache is first written by the next main nightly (`Save Android NDK` main only, by design). [Uncertain] whether `--build-cache` helps a cold build once main's Gradle cache holds task outputs; measure on a later cold run. [Likely] the job log still prints `FIXTURE_PIN` in step env blocks (pre-existing #63, not changed here).
 - **Next:** verifier T3 (red 48568938677 unit 149231458398; green ci 48571966935 attempt 2; proof runs above; diff ⊆ §11 + the §9 sentence).
+
+### 2026-12-10 · architect (T4 follow-up)
+- **Read:** reviewer T4 findings (I-1, N-1..N-9) via the orchestrator brief; architecture.md header; this doc §4.4, §9, Deviations.
+- **Produced:** 970518f (`arch:`) architecture.md "Updated" header note only (§9, owner 10 Dec; deviation 5 closed); this commit (`plan:`) adds the §4.4 cache recovery note (N-5) and the I-1 record under Deviations.
+- **Deferred to a follow-up issue (orchestrator opens it):** N-1 run-name/job-name SUBSET suffix · N-2 nightly fresh-build option · N-6 E2E marker match on `./e2e-scan.tsx` instead of `e2e-scan` · N-7 S2/S4 coverage gaps · N-8 NDK path via `ANDROID_HOME` · N-9 concurrency group for subset runs. N-3 (`.gitignore`) is fixed in this PR by the builder.
+- **State:** I-1 resolved by record (option 2, history kept); no script, workflow or test touched by the architect.
+- **Assumptions:** [Certain] architecture.md diff is the header line only. [Likely] the owner's §9 approval covers the header note (§9 proposed both together).
+- **Next:** builder N-3; orchestrator opens the follow-up issue and the PR (label `mobile-e2e`).
