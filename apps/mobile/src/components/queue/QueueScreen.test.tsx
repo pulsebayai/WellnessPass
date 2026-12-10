@@ -857,7 +857,7 @@ describe('QueueScreen — counter switch (UX-AC-7)', () => {
 
     // Every mount opens Tea (the last tab is memory only).
     await press(tab('shake'));
-    screen.unmount();
+    await screen.unmount();
     await mount();
     expect(tab('tea').props.accessibilityState).toEqual(expect.objectContaining({ selected: true }));
     expect(card('tea', '014')).toBeOnTheScreen();
@@ -971,7 +971,7 @@ describe('QueueScreen — header (UX §2a 2)', () => {
     await press(moreBtn);
     expect(onMore).toHaveBeenCalledTimes(1);
 
-    screen.unmount();
+    await screen.unmount();
     await mount({ canChange: true });
     const change = screen.getByLabelText('Change center');
     expect(change.props.accessibilityRole).toBe('button');
@@ -1116,7 +1116,7 @@ describe('QueueScreen — access changed, center inactive, session (UX-AC-17, §
     expect(onAccessChanged).toHaveBeenCalledTimes(1);
     expect(onAccessChanged).toHaveBeenCalledWith('center_inactive');
 
-    screen.unmount();
+    await screen.unmount();
     onAccessChanged.mockClear();
     await mount({ canChange: true });
     await pressAndAnswer(refusal(409, 'center_inactive'));
