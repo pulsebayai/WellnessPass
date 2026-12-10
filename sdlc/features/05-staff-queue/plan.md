@@ -1550,3 +1550,13 @@ Pre-declared at the plan gate (the spec's "Existing code affected" omits these).
 - State: harness fixed and pushed; B4a red run stays 48484281757 (missing modules). No CI run for this commit read (test-only harness change; builder's green run proves it).
 - Assumptions: [Certain] both defects and the fixes (local runs above). [Likely] CI unit job matches local (same jest config).
 - Next: builder — commit the three B4a components unchanged (`build:`), push, full green CI; then verifier once (red 48484281757, harness fix 1a4a237).
+
+#### builder · step B4a · 2026-12-10
+- Read: tester harness fix 1a4a237 + handoff dd13191; my blocked handoff (d39f7ea).
+- Produced: 6b3241c `build: 05 B4a queue cards + counter tabs` — new `apps/mobile/src/components/queue/{QueueOrderCard,WaitingForTeaCard,CounterTabBar}.tsx`, unchanged from the blocked session (QueueOrderCard.tsx also exports `useCardAction` + small parts reused by WaitingForTeaCard). No test path, package, lockfile, app.json or native change.
+- Local: mobile jest 38 suites / 367 tests green (B4a 17/17); `pnpm lint` 0; `pnpm typecheck` 0; `mobile-native-unchanged` ok (f52c692a).
+- Runs (6b3241c): ci **48485915004** success, all 11 jobs green; android-e2e **48485914961** success, 16/16 flows, `#44 summary: flows=16 failed=0 phone_input=0 crash_anr=0 relaunch=0 settle_timeout=2`.
+- Deviations from plan: none in signatures (P-18). Optional additions only: `CounterTabBar` `waitingCount?` (tester contract); Waiting card "⋯" testID `waiting-more-<token>`, calls `onMore(row, 'shake')`; glyphs hidden with `importantForAccessibility="no"` (tester accepted); card error line drawn in the card (not shared `ErrorLine`); tablist container `accessible`.
+- Note for B4b: the screen must keep a leaving card mounted for its 800 ms beat even when a read already dropped its row (the card cannot outlive an unmount); `onConfirmed` fires at the answer, before the beat.
+- Assumptions: [Certain] run results above. [Likely] TalkBack treats the `accessible` tablist container as a container with separately focusable tabs (manual check B9).
+- Next: verifier — B4a (red 48484281757 + harness fix 1a4a237; green 48485915004 / 48485914961).
