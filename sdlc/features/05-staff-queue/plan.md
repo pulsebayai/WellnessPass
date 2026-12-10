@@ -1982,3 +1982,19 @@ Pre-declared at the plan gate (the spec's "Existing code affected" omits these).
 - Assumptions: [Likely] the designer's 150 ms focus delay is ≤ the 150 ms the test advances after a press. [Certain] (f) requires a local row switch, not a re-read result. [Likely] for (i) the builder's `paddingTop: 48` on the shared outer container satisfies all three elements. [Certain] no source edited.
 - State: B9 red confirmed in CI unit; owner decision 6 test fixes in.
 - Next: builder (one pass: ReasonPicker/CancelSheet focus, VisitStatusScreen refusal copy, NotServedScreen already_refunded row, QueueScreen top padding, useStaffQueue stale re-evaluation while in flight) → full green run → verifier.
+
+#### builder · B9 fixes · 2026-12-11
+- Read: CLAUDE.md; architecture.md; plan handoffs "designer · B9 open items" and "tester · B9 rulings a/d/f/i + reviewer I-1 (red) + merge fixes"; red ci 48620843146 (unit, 10 cases); the 7 source files below.
+- Produced (commit 472c3c5 `build:`; source only, all in "Files that change"; no test path, dependency, app.json or eas.json change; no testID added, none listed):
+  - (a) `ReasonPicker.tsx` new optional prop `focusRequest`; `CancelSheet.tsx` bumps it on every primary press with an invalid reason. When no reason is chosen the picker sends one `sendAccessibilityEvent(group, 'focus')` to the "Reason" radiogroup 150 ms later; nothing announced. "Other" too short unchanged (polite live region, no focus move).
+  - (d) `VisitStatusScreen.tsx` DoneWithTea: `rate_limited`, `unauthorized`, `pin_change_required` keep the copy they had; `state_changed`/`visit_not_active` keep the silent re-read; every other definite refusal → ErrorLine "We couldn't update your tea. Ask at the counter." (the "!" is hidden from a11y), no Try again, focused through the existing focus effect, then exactly one `reread()`.
+  - (f) `NotServedScreen.tsx` onRefused: `already_refunded` adds the sheet row's visit to the local refunded set (the row shows "✓ Refunded" at once, no Refund button); the sheet stays open with its line focused; no toast.
+  - (i) `QueueScreen.tsx`: new outer container `s.outer` (`flex: 1, paddingTop: 48`, cream) around both branches (AccessScreen and QueueWorkspace). StaffHome's blank view (the stored choice is still being read) holds no controls, so it is unchanged.
+  - I-1 `useStaffQueue.ts`: an interval tick that finds this center's read in flight skips reading and updates `checkedAt` only, so the status turns `stale` after 2 × interval while a read hangs; still one read in flight; rows and lastOkAt unchanged.
+  - N-8 `QueueOrderCard.tsx` comment: "Re-render every 15 s".
+- Local: mobile jest 44 suites / 495 tests pass; `scripts/tests/run.sh fast` 0 fail; lint 0; typecheck 0.
+- CI: **ci 48622353753 (472c3c5) success, all 11 jobs green** (what changed, lint, typecheck, unit, build, scripts volume 1/2 + 2/2, db, functions, web e2e, evidence summary). The owner decision 6 tests in `run.sh fast` pass in CI for the first time here. **android-e2e 48622353709 (472c3c5) success**, FULL (all 21 flows), 21/21 passed in 17m 4s, `#44 summary: flows=21 failed=0 phone_input=0 crash_anr=0 relaunch=0 settle_timeout=0`.
+- Deviations from plan: none.
+- Assumptions: [Certain] the 150 ms focus delay matches the test's 150 ms advance (green). [Likely] 48 dp clears the status bar on pilot phones (real-phone check in B9 (g); tall cutouts → #90). [Certain] unauthorized/pin_change_required in Done with tea keep their earlier behaviour (check-in surface copy); Index's sign-in path is unchanged.
+- State: B9 fix round done in one pass (attempt 1 of 3); full green on 472c3c5.
+- Next: verifier (single pass: red 48620843146 reasons, green 48622353753 + 48622353709, diff scope, no test edited, no testID or a11y props added beyond the rulings) → B9 merge checkpoint continues.
