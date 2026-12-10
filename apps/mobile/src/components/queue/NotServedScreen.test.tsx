@@ -131,7 +131,7 @@ jest.mock('expo', () => ({
 import { FunctionsHttpError } from '@supabase/supabase-js';
 import { act, fireEvent, render, screen, within } from '@testing-library/react-native';
 import type { ReactElement } from 'react';
-import { AccessibilityInfo, AppState, StyleSheet, Vibration } from 'react-native';
+import { AccessibilityInfo, AppState, Dimensions, PixelRatio, StyleSheet, Vibration } from 'react-native';
 import { NotServedScreen } from './NotServedScreen';
 
 type HostNode = { type: string; props: Record<string, unknown>; parent: HostNode | null; children: Array<HostNode | string> };
@@ -571,5 +571,50 @@ describe('NotServedScreen — states (UX §5 States)', () => {
     await advance(200);
     expect(screen.queryByRole('header', { name: 'Refund token 012?' })).toBeNull();
     expect(requests()).toBe(0);
+  });
+});
+
+describe('NotServedScreen — 320 dp × 200 % (UX-AC-26; spec §8; B8 app fault)', () => {
+  // B8 (verifier, Maestro at 320 dp): a wrapping row (`flexDirection:'row', flexWrap:'wrap'`) put the Refund button
+  // below its own row's bounds, under the next row, so taps landed on the wrong row. Spec §8: cards stack content
+  // vertically at 320 dp × 200 %. The row (and the nearest node holding both the summary and the button) must be a
+  // vertical stack, never a wrapping or horizontal row.
+  it('refundable row stacks summary then Refund button vertically; button ≥ 48 dp, labels unchanged, token capped 1.5', async () => {
+    jest.spyOn(Dimensions, 'get').mockImplementation((() => ({ width: 320, height: 640, scale: 2, fontScale: 2 })) as never);
+    jest.spyOn(PixelRatio, 'getFontScale').mockReturnValue(2);
+    const A = ended(12, { member_name: 'E2E Member With A Rather Long Display Name For Wrapping' });
+    const B = ended(11);
+    mockDb.rows = [A, B];
+    await mount();
+
+    const row = rowEl(A) as unknown as HostNode;
+    const rowStyle = flat(row);
+    expect(rowStyle.flexWrap).not.toBe('wrap');
+    expect(rowStyle.flexDirection ?? 'column').toBe('column');
+
+    const btn = screen.getByRole('button', { name: 'Refund 1 credit, token 0 1 2' });
+    expect(rowButtons(A)).toEqual([btn]);
+    expect(textOf(btn)).toBe('Refund 1 credit…');
+    expect(minH(btn)).toBeGreaterThanOrEqual(48);
+    expect(ancestors(btn)).toContain(row);
+
+    const summary = screen.getByLabelText(
+      'Token 0 1 2, Today, E2E Member With A Rather Long Display Name For Wrapping, Cancelled.',
+    ) as unknown as HostNode;
+    expect(ancestors(summary)).toContain(row);
+    const ord = orderOf(rootOf(row));
+    expect(ord(summary)).toBeLessThan(ord(btn));
+
+    // The nearest common container of summary and button stacks vertically too (no nested wrapping row).
+    const lca = ancestors(btn).find((n) => ancestors(summary).includes(n));
+    expect(lca).toBeDefined();
+    const lcaStyle = flat(lca!);
+    expect(lcaStyle.flexWrap).not.toBe('wrap');
+    expect(lcaStyle.flexDirection ?? 'column').toBe('column');
+
+    // Token never wraps (capped at 1.5); the name wraps.
+    expect(within(rowEl(A)).getByText('012').props.maxFontSizeMultiplier).toBe(1.5);
+    const name = within(rowEl(A)).getByText('E2E Member With A Rather Long Display Name For Wrapping');
+    expect(name.props.numberOfLines ?? 0).toBe(0);
   });
 });
