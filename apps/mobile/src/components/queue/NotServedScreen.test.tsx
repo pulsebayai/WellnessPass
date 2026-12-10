@@ -618,3 +618,69 @@ describe('NotServedScreen — 320 dp × 200 % (UX-AC-26; spec §8; B8 app fault)
     expect(name.props.numberOfLines ?? 0).toBe(0);
   });
 });
+
+describe('NotServedScreen — per-visit "Refunded" id for Maestro (B8; owner decision 5, 10 Dec 21:31)', () => {
+  // B8 (verifier, android-e2e 48575465382 step 058): Maestro reads the Android accessibility tree, where the row View
+  // (not important for accessibility) does not keep its children, so `childOf: not-served-row-<id>` can never match
+  // "Refunded". Contract: the "Refunded" Text carries `testID="not-served-refunded-<visit_id>"` (its own text is exactly
+  // "Refunded"), lies inside that visit's row in the RN tree, and the testID adds no accessibility props (TalkBack
+  // output unchanged). Unrefunded and own rows carry no such id.
+  const A11Y_PROPS = [
+    'accessibilityLabel',
+    'aria-label',
+    'accessibilityRole',
+    'role',
+    'accessibilityHint',
+    'accessibilityState',
+    'accessibilityActions',
+    'accessibilityLiveRegion',
+    'importantForAccessibility',
+    'accessibilityElementsHidden',
+    'aria-hidden',
+  ];
+  const expectRefundedMarker = (r: Record<string, unknown>) => {
+    const id = String(r.visit_id);
+    const marker = screen.getByTestId(`not-served-refunded-${id}`) as unknown as HostNode;
+    // Maestro matches `{ id, text }` on ONE Android node, so the id sits on the Text whose own text is "Refunded"
+    // (a non-accessible View has no text of its own there).
+    expect(marker.type).toBe('Text');
+    expect(textOf(marker)).toBe('Refunded');
+    expect(ancestors(marker)).toContain(rowEl(r) as unknown as HostNode);
+    for (const p of A11Y_PROPS) expect([p, marker.props[p]]).toEqual([p, undefined]);
+    // No extra accessible wrapper between the marker and its row.
+    const row = rowEl(r) as unknown as HostNode;
+    const between = ancestors(marker).slice(0, ancestors(marker).indexOf(row));
+    for (const n of between) expect(n.props.accessible).not.toBe(true);
+  };
+
+  it('refunded row (from the read) has not-served-refunded-<id> inside its row; other rows have none', async () => {
+    const A = ended(12);
+    const B = ended(7, { service_day: '2026-12-09', end_reason: 'day_closed', refunded: true });
+    const C = ended(5, { service_day: '2026-12-09', is_own: true, member_name: 'E2E Staff' });
+    mockDb.rows = [A, B, C];
+    await mount();
+    expectRefundedMarker(B);
+    expect(screen.queryByTestId(`not-served-refunded-${String(A.visit_id)}`)).toBeNull();
+    expect(screen.queryByTestId(`not-served-refunded-${String(C.visit_id)}`)).toBeNull();
+    expect(screen.queryAllByTestId(/^not-served-refunded-/)).toHaveLength(1);
+  });
+
+  it('a refund made here gives that row not-served-refunded-<id>; the other row still has none', async () => {
+    const A = ended(12, { member_name: 'E2E Member' });
+    const B = ended(11);
+    mockDb.rows = [A, B];
+    await mount();
+    expect(screen.queryAllByTestId(/^not-served-refunded-/)).toHaveLength(0);
+    await press(rowButtons(A)[0]);
+    await advance(200);
+    await press(screen.getByRole('radio', { name: 'Member left' }));
+    mockInvoke.mockImplementationOnce(async () => {
+      mockDb.rows = [{ ...A, refunded: true }, B];
+      return okRefund(12);
+    });
+    await press(screen.getByRole('button', { name: 'Refund 1 credit' }));
+    await advance(200);
+    expectRefundedMarker(A);
+    expect(screen.queryByTestId(`not-served-refunded-${String(B.visit_id)}`)).toBeNull();
+  });
+});

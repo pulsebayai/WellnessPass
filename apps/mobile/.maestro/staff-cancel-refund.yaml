@@ -116,13 +116,13 @@ onFlowComplete:
     timeout: 10000
 - tapOn: "Refund 1 credit"
 - extendedWaitUntil:
-    visible: { text: "Refunded", childOf: { id: "not-served-row-${output.v2VisitId}" } }
+    visible: { id: "not-served-refunded-${output.v2VisitId}", text: "Refunded" }
     timeout: 15000
 - assertNotVisible: "Refund 1 credit, token ${output.v2TokenSpoken}"
 - runScript: { file: scripts/queue.js, env: { ACTION: expect_visit, PHONE: "${output.mPhone}", CENTER: e2e-center, TOKEN: "${output.v2Token}", STATUS: cancelled, REFUNDED: "true" } }
 # The first visit (cancelled with refund) is listed as refunded too, with no refund offered.
 - scrollUntilVisible: { element: { id: "not-served-row-${output.v1VisitId}" }, direction: DOWN, centerElement: true, timeout: 10000 }
-- assertVisible: { text: "Refunded", childOf: { id: "not-served-row-${output.v1VisitId}" } }
+- assertVisible: { id: "not-served-refunded-${output.v1VisitId}", text: "Refunded" }
 - assertNotVisible: "Refund 1 credit, token ${output.v1TokenSpoken}"
 
 # The member's wallet: back to 3; each refund above its debit.
