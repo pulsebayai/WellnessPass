@@ -6,8 +6,10 @@ import { colors, radius } from '../../lib/theme';
 import { usePollSettings } from '../../lib/usePollSettings';
 import { useQueueAction, type QueueActionOutcome, type QueueActions } from '../../lib/useQueueAction';
 import { useStaffQueue, type StaffQueue } from '../../lib/useStaffQueue';
+import { BottomSheet } from '../BottomSheet';
 import { ConnectionStatusLine } from '../ConnectionStatusLine';
 import { OfflineBanner } from '../OfflineBanner';
+import { CancelSheet, type CancelSheetResult } from './CancelSheet';
 import { CounterTabBar } from './CounterTabBar';
 import { QueueOrderCard, tokenDigits } from './QueueOrderCard';
 import { WaitingForTeaCard } from './WaitingForTeaCard';
@@ -23,6 +25,9 @@ import { WaitingForTeaCard } from './WaitingForTeaCard';
 //   notice slot (polite, never focused, 8 s or the next tap); new orders on the visible tab are announced, never
 //   focused; `forbidden` / `center_inactive` replace the queue (§2g); `unauthorized` / `pin_change_required` go
 //   straight to `onAccessChanged` (the caller owns the 02 R9 sign-in path). Nothing here signs out.
+// - B7 (UX §4): a card's "⋯" opens a one-row sheet "Token 012" → "Cancel visit…" → `CancelSheet` for that visit.
+//   Success: the visit's cards hold "✓ Cancelled" in place for the beat, then collapse (focus per §0 9); one polite
+//   toast for 4 s; one read. Access refusals take the same §2g path as card refusals.
 
 type Kind = 'tea' | 'shake';
 type Section = 'tea' | 'shake' | 'waiting';
@@ -44,6 +49,9 @@ type Props = {
 
 const BEAT_MS = 800;
 const NOTICE_MS = 8_000;
+const TOAST_MS = 4_000;
+const SHEET_FOCUS_MS = 150;
+const ACCESS_CODES = new Set(['forbidden', 'center_inactive', 'unauthorized', 'pin_change_required']);
 const QUEUE_RETRY = "We couldn't confirm this change. Try again to check.";
 
 const TEA_OPEN = new Set(['queued', 'preparing', 'served']);
@@ -146,6 +154,9 @@ type Held = { row: StaffQueueRow; section: Section | null };
 type PlaceLine = { text: string; n: number };
 type Notice = { text: string; n: number };
 type FocusTarget = { kind: 'card'; id: string } | { kind: 'heading'; tab: Kind };
+/** The visit a "⋯" was pressed for, and the list it was pressed in (focus goes back there). */
+type SheetTarget = { row: StaffQueueRow; section: Section };
+type Toast = { text: string; n: number };
 
 function QueueWorkspace({
   centerId,
@@ -167,6 +178,15 @@ function QueueWorkspace({
   const [notice, setNotice] = useState<Notice | null>(null);
   const [focusTarget, setFocusTarget] = useState<FocusTarget | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [menu, setMenu] = useState<SheetTarget | null>(null);
+  const [menuTitle, setMenuTitle] = useState('');
+  const [cancelTarget, setCancelTarget] = useState<SheetTarget | null>(null);
+  const [cancelled, setCancelled] = useState<ReadonlySet<string>>(() => new Set());
+  const [toast, setToast] = useState<Toast | null>(null);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cancelOpen = useRef(false);
+  cancelOpen.current = cancelTarget !== null;
+  const menuFrom = useRef<SheetTarget | null>(null);
 
   const mounted = useRef(true);
   const counter = useRef(0);
@@ -187,6 +207,8 @@ function QueueWorkspace({
   const freshKeys = useRef<Record<Section, Set<string>>>({ tea: new Set(), shake: new Set(), waiting: new Set() });
   const summaryRefs = useRef(new Map<string, ComponentRef<typeof View>>());
   const summaryRefCallbacks = useRef(new Map<string, (n: ComponentRef<typeof View> | null) => void>());
+  const moreRefs = useRef(new Map<string, ComponentRef<typeof View>>());
+  const moreRefCallbacks = useRef(new Map<string, (n: ComponentRef<typeof View> | null) => void>());
   const headingRefs = useRef<Record<Kind, ComponentRef<typeof Text> | null>>({ tea: null, shake: null });
 
   useEffect(() => {
@@ -197,6 +219,7 @@ function QueueWorkspace({
       pending.forEach(clearTimeout);
       pending.clear();
       if (noticeTimer.current) clearTimeout(noticeTimer.current);
+      if (toastTimer.current) clearTimeout(toastTimer.current);
     };
   }, []);
 
@@ -322,7 +345,95 @@ function QueueWorkspace({
   );
 
   const noop = useCallback(() => undefined, []);
-  const onCardMore = useCallback(() => undefined, []); // cancel sheet arrives in B7
+
+  // ---- B7: "⋯" → one-row sheet → cancel sheet ----
+  const openMenu = useCallback(
+    (row: StaffQueueRow, section: Section) => {
+      clearNotice();
+      const target = { row, section };
+      menuFrom.current = target;
+      setMenuTitle(`Token ${formatToken(row.token_no)}`);
+      setMenu(target);
+    },
+    [clearNotice],
+  );
+
+  /** Focus back to the "⋯" the sheet came from, else that card's summary (UX §4 Sheet component). */
+  const focusTrigger = useCallback((target: SheetTarget | null) => {
+    if (!target) return null;
+    const id = `${target.section}|${keyOf(target.section, target.row)}`;
+    return moreRefs.current.get(id) ?? summaryRefs.current.get(id) ?? null;
+  }, []);
+
+  // The one-row sheet returns focus only when it closes without opening the cancel sheet.
+  const menuReturnFocus = useCallback(() => (cancelOpen.current ? null : focusTrigger(menuFrom.current)), [focusTrigger]);
+
+  const openCancel = useCallback(() => {
+    const target = menuFrom.current;
+    setMenu(null);
+    if (target) setCancelTarget(target);
+  }, []);
+
+  const closeCancel = useCallback(() => {
+    const target = cancelTarget;
+    setCancelTarget(null);
+    later(SHEET_FOCUS_MS, () => {
+      const node = focusTrigger(target);
+      if (node) AccessibilityInfo.sendAccessibilityEvent(node, 'focus');
+    });
+  }, [cancelTarget, focusTrigger, later]);
+
+  const showToast = useCallback((text: string) => {
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    counter.current += 1;
+    setToast({ text, n: counter.current });
+    toastTimer.current = setTimeout(() => {
+      toastTimer.current = null;
+      if (mounted.current) setToast(null);
+    }, TOAST_MS);
+  }, []);
+
+  const onCancelDone = useCallback(
+    (result?: CancelSheetResult) => {
+      const target = cancelTarget;
+      setCancelTarget(null);
+      if (!target) return;
+      const { row, section } = target;
+      // Hold every card of this visit that is on screen for the beat; focus follows the list "⋯" was pressed in.
+      const teaKey = `tea:${row.tea_order_id}`;
+      const shakeKey = `shake:${row.shake_order_id}`;
+      const holds: Record<string, Held> = {};
+      const teaRow = rowsByKey.current.get(teaKey);
+      if (teaRow) holds[teaKey] = { row: teaRow, section: section === 'shake' ? null : section };
+      const shakeRow = rowsByKey.current.get(shakeKey);
+      if (shakeRow) holds[shakeKey] = { row: shakeRow, section: section === 'shake' ? 'shake' : null };
+      setHeld((prev) => ({ ...prev, ...holds }));
+      setCancelled((prev) => new Set(prev).add(row.visit_id));
+      later(BEAT_MS, () => {
+        setCancelled((prev) => {
+          const next = new Set(prev);
+          next.delete(row.visit_id);
+          return next;
+        });
+        Object.keys(holds).forEach((k) => release(k));
+      });
+      const token = formatToken(row.token_no);
+      showToast(result?.refunded ? `Token ${token} cancelled. 1 credit refunded.` : `Token ${token} cancelled.`);
+      void queueRef.current.refresh();
+    },
+    [cancelTarget, later, release, showToast],
+  );
+
+  const onCancelRefused = useCallback((code: string) => {
+    if (!mounted.current) return;
+    if (ACCESS_CODES.has(code)) {
+      setCancelTarget(null);
+      onAccessRef.current(code as AccessCode);
+      return;
+    }
+    // One read after each definite answer (e.g. visit_not_active: the visit has left the queue).
+    void queueRef.current.refresh();
+  }, []);
 
   // Lists: the last read, plus any card holding its beat that the read no longer lists in that section.
   const rows = queue.rows;
@@ -401,11 +512,25 @@ function QueueWorkspace({
     return cb;
   };
 
+  const moreRef = (id: string) => {
+    let cb = moreRefCallbacks.current.get(id);
+    if (!cb) {
+      cb = (n) => {
+        if (n) moreRefs.current.set(id, n);
+        else moreRefs.current.delete(id);
+      };
+      moreRefCallbacks.current.set(id, cb);
+    }
+    return cb;
+  };
+
   const renderItem = (section: Section, row: StaffQueueRow) => {
     const key = keyOf(section, row);
     const id = `${section}|${key}`;
     const line = placeLines[id];
     const refuse = (code: string) => onRefusal(section, row, code);
+    const more = () => openMenu(row, section);
+    const endedLabel = cancelled.has(row.visit_id) ? '✓ Cancelled' : undefined;
     return (
       <View key={id} style={s.item}>
         {section === 'waiting' ? (
@@ -413,10 +538,12 @@ function QueueWorkspace({
             row={row}
             online={online}
             queueAction={queueAction}
-            onMore={onCardMore}
+            onMore={more}
             onRefusal={refuse}
             onConfirmed={noop}
             summaryRef={summaryRef(id)}
+            moreRef={moreRef(id)}
+            endedLabel={endedLabel}
           />
         ) : (
           <QueueOrderCard
@@ -424,10 +551,12 @@ function QueueWorkspace({
             kind={section}
             online={online}
             queueAction={queueAction}
-            onMore={onCardMore}
+            onMore={more}
             onRefusal={refuse}
             onConfirmed={noop}
             summaryRef={summaryRef(id)}
+            moreRef={moreRef(id)}
+            endedLabel={endedLabel}
           />
         )}
         {line ? <RefusalLine key={line.n} text={line.text} /> : null}
@@ -541,6 +670,16 @@ function QueueWorkspace({
           </View>
         ) : null}
       </View>
+      <View accessibilityLiveRegion="polite" style={s.noticeSlot}>
+        {toast ? (
+          <View key={toast.n} style={s.toast}>
+            <Text style={s.infoGlyph} importantForAccessibility="no">
+              ✓
+            </Text>
+            <Text style={s.noticeText}>{toast.text}</Text>
+          </View>
+        ) : null}
+      </View>
       <View style={s.lists}>
         {loaded ? (
           <>
@@ -569,6 +708,22 @@ function QueueWorkspace({
         countsKnown={loaded}
         onSelect={selectTab}
       />
+      <BottomSheet visible={menu !== null} title={menuTitle} onClose={() => setMenu(null)} returnFocusTo={menuReturnFocus}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Cancel visit…" onPress={openCancel} style={s.menuRow}>
+          <Text style={s.menuRowText}>Cancel visit…</Text>
+        </Pressable>
+      </BottomSheet>
+      {cancelTarget ? (
+        <CancelSheet
+          key={`${cancelTarget.section}|${keyOf(cancelTarget.section, cancelTarget.row)}`}
+          mode="cancel"
+          row={cancelTarget.row}
+          centerName={centerName}
+          onDone={onCancelDone}
+          onClose={closeCancel}
+          onRefused={onCancelRefused}
+        />
+      ) : null}
     </View>
   );
 }
@@ -652,6 +807,9 @@ const s = StyleSheet.create({
   noticeSlot: { paddingHorizontal: 16 },
   notice: { flexDirection: 'row', gap: 8, backgroundColor: colors.mint, borderRadius: radius.input, padding: 12, marginTop: 8 },
   noticeText: { flex: 1, color: colors.ink, fontSize: 16, fontWeight: '600' },
+  toast: { flexDirection: 'row', gap: 8, backgroundColor: colors.mint, borderRadius: radius.input, padding: 12, marginTop: 8 },
+  menuRow: { minHeight: 56, justifyContent: 'center', paddingHorizontal: 16, borderRadius: radius.input, backgroundColor: colors.dangerSoft },
+  menuRowText: { color: colors.danger, fontSize: 18, fontWeight: '600' },
   infoGlyph: { color: colors.ink, fontWeight: '700', fontSize: 16 },
   lists: { flex: 1 },
   hiddenList: { opacity: 0 },

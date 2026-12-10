@@ -30,9 +30,23 @@ type Props = {
   onConfirmed(): void;
   /** Optional (B4b): the card summary element, so the screen can move focus to it when the card above collapses. */
   summaryRef?: Ref<ComponentRef<typeof View>>;
+  /** Optional (B7): the "⋯" button, so focus can return to it when the cancel sheet closes. */
+  moreRef?: Ref<ComponentRef<typeof View>>;
+  /** Optional (B7): the visit was just cancelled; the card holds its place with this beat label (e.g. "✓ Cancelled"). */
+  endedLabel?: string;
 };
 
-export function WaitingForTeaCard({ row, online, queueAction, onMore, onRefusal, onConfirmed, summaryRef }: Props) {
+export function WaitingForTeaCard({
+  row,
+  online,
+  queueAction,
+  onMore,
+  onRefusal,
+  onConfirmed,
+  summaryRef,
+  moreRef,
+  endedLabel,
+}: Props) {
   const card = useCardAction({
     cardKey: `tea:${row.tea_order_id}`,
     orderId: row.tea_order_id,
@@ -64,7 +78,18 @@ export function WaitingForTeaCard({ row, online, queueAction, onMore, onRefusal,
         <Text style={s.drinks}>{teaText}</Text>
       </View>
       <View style={s.actions}>
-        {served && !infoLeaving ? (
+        {endedLabel ? (
+          <QueuePrimary
+            testID={`waiting-action-${token}`}
+            action="Tea done"
+            busyLabel={null}
+            digits={digits}
+            busy={false}
+            beatLabel={endedLabel}
+            disabled
+            onPress={() => undefined}
+          />
+        ) : served && !infoLeaving ? (
           <QueuePrimary
             testID={`waiting-action-${token}`}
             action="Tea done"
@@ -76,11 +101,17 @@ export function WaitingForTeaCard({ row, online, queueAction, onMore, onRefusal,
             onPress={card.press}
           />
         ) : null}
-        {!served ? <Text style={s.muted}>Tea isn't served yet.</Text> : null}
-        {served && !online ? <Text style={s.muted}>{OFFLINE_REASON}</Text> : null}
-        {card.line ? <CardLine line={card.line} lineRef={card.lineRef} onRetry={card.retry} /> : null}
+        {!served && !endedLabel ? <Text style={s.muted}>Tea isn't served yet.</Text> : null}
+        {served && !online && !endedLabel ? <Text style={s.muted}>{OFFLINE_REASON}</Text> : null}
+        {card.line && !endedLabel ? <CardLine line={card.line} lineRef={card.lineRef} onRetry={card.retry} /> : null}
       </View>
-      <MoreButton testID={`waiting-more-${token}`} digits={digits} disabled={card.disabled} onPress={() => onMore(row, 'shake')} />
+      <MoreButton
+        testID={`waiting-more-${token}`}
+        buttonRef={moreRef}
+        digits={digits}
+        disabled={card.disabled || Boolean(endedLabel)}
+        onPress={() => onMore(row, 'shake')}
+      />
     </View>
   );
 }

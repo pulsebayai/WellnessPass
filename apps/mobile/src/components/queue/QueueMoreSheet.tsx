@@ -1,10 +1,12 @@
+import { router } from 'expo-router';
 import { Pressable, StyleSheet, Text } from 'react-native';
 import { colors } from '../../lib/theme';
 import { BottomSheet } from '../BottomSheet';
 
 // Queue "More" menu (05 spec UX §2h, §1; UX-AC-1, UX-AC-22; owner-approved #9): Member view and the console hint moved
-// here from the 02 staff home. Rows in order (B7 adds "Not served (refunds)" first): "Member view" (only with ≥ 1
-// membership; in-memory switch owned by HomeScreen), "Sign out"; center admins see the console hint below.
+// here from the 02 staff home. Rows in order: "Not served (refunds)" (B7: closes the sheet and pushes the no-params
+// route `/queue/not-served`, D-51), "Member view" (only with ≥ 1 membership; in-memory switch owned by HomeScreen),
+// "Sign out"; center admins see the console hint below.
 
 type Props = {
   visible: boolean;
@@ -20,6 +22,13 @@ export function QueueMoreSheet({ visible, onClose, onSignOut, onMemberView, isCe
   // Always mounted, so BottomSheet sees the visible → hidden edge and returns focus.
   return (
     <BottomSheet visible={visible} title="More" onClose={onClose} returnFocusTo={returnFocusTo}>
+      <Row
+        text="Not served (refunds)"
+        onPress={() => {
+          onClose();
+          router.push('/queue/not-served');
+        }}
+      />
       {onMemberView ? <Row text="Member view" onPress={onMemberView} /> : null}
       <Row text="Sign out" onPress={onSignOut} />
       {isCenterAdmin ? <Text style={s.hint}>Manage staff and members on the web console.</Text> : null}

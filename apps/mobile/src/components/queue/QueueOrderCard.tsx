@@ -307,9 +307,22 @@ export function CardLine({ line, lineRef, onRetry }: { line: Line; lineRef: Retu
 }
 
 /** "⋯" overflow (48 × 48, top right of the card, away from the bottom primary). */
-export function MoreButton({ testID, digits, disabled, onPress }: { testID: string; digits: string; disabled: boolean; onPress: () => void }) {
+export function MoreButton({
+  testID,
+  digits,
+  disabled,
+  onPress,
+  buttonRef,
+}: {
+  testID: string;
+  digits: string;
+  disabled: boolean;
+  onPress: () => void;
+  buttonRef?: Ref<ComponentRef<typeof View>>;
+}) {
   return (
     <Pressable
+      ref={buttonRef}
       testID={testID}
       accessibilityRole="button"
       accessibilityLabel={`More for token ${digits}`}
@@ -333,6 +346,10 @@ type Props = {
   onConfirmed(): void;
   /** Optional (B4b): the card summary element, so the screen can move focus to it when the card above collapses. */
   summaryRef?: Ref<ComponentRef<typeof View>>;
+  /** Optional (B7): the "⋯" button, so focus can return to it when the cancel sheet closes. */
+  moreRef?: Ref<ComponentRef<typeof View>>;
+  /** Optional (B7): the visit was just cancelled; the card holds its place with this beat label (e.g. "✓ Cancelled"). */
+  endedLabel?: string;
 };
 
 const staysOnQueue = (kind: QueueCardKind) => (state: OrderState) => staffOrderStateLabel(kind, state)?.action != null;
@@ -340,7 +357,18 @@ const pillLabel = (kind: QueueCardKind) => (state: OrderState) => staffOrderStat
 const STAYS = { tea: staysOnQueue('tea'), shake: staysOnQueue('shake') } as const;
 const LABEL = { tea: pillLabel('tea'), shake: pillLabel('shake') } as const;
 
-export function QueueOrderCard({ row, kind, online, queueAction, onMore, onRefusal, onConfirmed, summaryRef }: Props) {
+export function QueueOrderCard({
+  row,
+  kind,
+  online,
+  queueAction,
+  onMore,
+  onRefusal,
+  onConfirmed,
+  summaryRef,
+  moreRef,
+  endedLabel,
+}: Props) {
   const orderId = kind === 'tea' ? row.tea_order_id : row.shake_order_id;
   const rowState = kind === 'tea' ? row.tea_state : row.shake_state;
   const card = useCardAction({
@@ -392,7 +420,18 @@ export function QueueOrderCard({ row, kind, online, queueAction, onMore, onRefus
         {waitingText ? <Text style={s.muted}>{waitingText}</Text> : null}
       </View>
       <View style={s.actions}>
-        {labels.action && !infoLeaving ? (
+        {endedLabel ? (
+          <QueuePrimary
+            testID={`queue-action-${kind}-${token}`}
+            action={labels.action ?? ''}
+            busyLabel={null}
+            digits={digits}
+            busy={false}
+            beatLabel={endedLabel}
+            disabled
+            onPress={() => undefined}
+          />
+        ) : labels.action && !infoLeaving ? (
           <QueuePrimary
             testID={`queue-action-${kind}-${token}`}
             action={labels.action}
@@ -404,13 +443,14 @@ export function QueueOrderCard({ row, kind, online, queueAction, onMore, onRefus
             onPress={card.press}
           />
         ) : null}
-        {!online ? <Text style={s.reason}>{OFFLINE_REASON}</Text> : null}
-        {card.line ? <CardLine line={card.line} lineRef={card.lineRef} onRetry={card.retry} /> : null}
+        {!online && !endedLabel ? <Text style={s.reason}>{OFFLINE_REASON}</Text> : null}
+        {card.line && !endedLabel ? <CardLine line={card.line} lineRef={card.lineRef} onRetry={card.retry} /> : null}
       </View>
       <MoreButton
         testID={`queue-more-${kind}-${token}`}
+        buttonRef={moreRef}
         digits={digits}
-        disabled={card.disabled}
+        disabled={card.disabled || Boolean(endedLabel)}
         onPress={() => onMore(row, kind)}
       />
     </View>
