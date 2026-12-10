@@ -284,7 +284,9 @@ function NotServedRow({
             <Text style={s.glyph} importantForAccessibility="no">
               ✓
             </Text>
-            <Text style={s.body}>Refunded</Text>
+            <Text testID={`not-served-refunded-${row.visit_id}`} style={s.body}>
+              Refunded
+            </Text>
           </View>
         ) : (
           <>
