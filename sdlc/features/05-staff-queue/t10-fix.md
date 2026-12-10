@@ -284,6 +284,7 @@ Everything else is an **append** (new cases in 0030, 0037, 0038; no existing cas
 | `supabase/tests/0037_grants_05.test.sql` | mod (#26) + append | tester | T1b |
 | `supabase/tests/0038_reads_05.test.sql` | append | tester | T1b |
 | `supabase/tests/0030_isolation_05.test.sql` | append | tester | T1b |
+| `supabase/tests/functions/admin-sql-concurrency.test.ts` | mod (#76 harness fix: counting-fetch guard + send each forced call once; owner option A, 20c07f7) | tester | #76 |
 | `sdlc/features/05-staff-queue/t10-fix.md` | new | architect (+ handoffs of every role) | all |
 | `sdlc/features/05-staff-queue/spec.md` | mod (Risk 7, NFR T10) | architect | design |
 | `sdlc/product/architecture.md` | mod (Grants line, D-56 amendment, header) | architect (lock lent) | design |
@@ -296,8 +297,8 @@ Not changed: app code (`apps/**`), `packages/domain` (`STAFF_QUEUE_COLUMNS`), Ed
 | Probe confirms per-row helper cost | owner, dev SQL editor (§9) | 10 Dec 11:44 IST: C1 0.60 ms/call, C3 0.50 ms/call, JIT off → §10 (proceed, with the array-form filter) |
 | Red T1a (05_down: M4 missing) | CI `db` run id | 48486493754 (job 148946666748, commit 26994f0): `not ok 16 - 05 up applies M1–M4`, FAIL: no supabase/migrations/20261211000001_*.sql |
 | Red T1b (exact sets, 0037 part 9, 0038 a/b, 0030 append) | CI `db` run id | 48487748258 (job 148952756993, commit 0082468): 0009 #35, 0028 #50, 0030 #458–476, 0037 #33 + #68–74, 0038 #61–68; all for 05-M4 missing |
-| Full green on last commit (all jobs) | CI run id | |
-| 02_app_role runs the M4 down + re-up | same run, `junit-db-migrations.xml` | |
+| Full green on last commit (all jobs) | CI run id | 48507017605, 48508179913, 48508197241 on 2275643 (last code commit); PR runs 48507030192 (2275643) and 48510623230 (head 2745296): all 11 jobs, functions 463/0 |
+| 02_app_role runs the M4 down + re-up | same run, `junit-db-migrations.xml` | 48488748304: 02_app_role 1..29 green, its NEWER_VERSIONS loop applies the M4 down (ok 19 = re-apply after the downs) |
 | T10 p95 ≤ 50 ms on dev after deploy | regression.yml dispatch run id, timing line | |
 | T14 ≤ 1 s, T11/T12 PASS, reconciliation 0, catalog PASS | same run | |
 | Locks back to 06 | PR merge (roadmap.md unchanged on this branch) | |
@@ -566,3 +567,6 @@ With the array form, the oracle check on the mock (300 visits over 3 centers, 30
 - State: #76 harness fix done; PR #83's last commit has full green runs. The answers asserted in every forced case are now the blocked waiter's own (the A16h proof is as strong as it reads).
 - Assumptions: [Certain] red failed for the guard reason only (17th failure derived from it); [Certain] mechanism as the architect stated; [Likely] the #76 `forbidden`/unstored `center_inactive` flake is gone (it needs a second execution of the key, which can no longer happen; 3 green runs are evidence, not proof of a timing race's absence).
 - Next: verifier (red 48505846971 `--log-failed`, green 48507017605 / 48508179913 / 48508197241, diff = this one test file, no assertion weakened) → orchestrator: #76 comment with root cause + 3 green runs, close #76 (owner OK'd) → PR #83 merge (owner) → T5.
+
+#### verifier · #76 harness fix · 2026-12-10
+- State: PASS. 338a3d1 + 2275643 `test:`, only `admin-sql-concurrency.test.ts` (+42/−4): counting fetch on the a10/a16 clients + `assertSentOnce` (0 sends fails) in forced16 and A10 D1–D5; fix = `Promise.resolve(...)` in `checkIn` and `viaRpc`; nothing removed or loosened. Red 48505846971: 16 × "HTTP sends for key = 2" + "refunds 61 ≠ 60", the latter because the guard stopped AC-11 before `q.refunds++` (l.1908), not a ledger fault. Green: 48507017605, 48508179913, 48508197241 (+ PR 48507030192, 48510623230), all 11 jobs, functions 463/0, 130 waiter proofs. PR #83 scope = Files that change + this owner-approved file. #76 closed with the root cause and these runs.
