@@ -1399,3 +1399,12 @@ Pre-declared at the plan gate (the spec's "Existing code affected" omits these).
 - Produced: branch fast-forwarded to main accc352 (05-A + #79); `bash scripts/tests/mobile-native-unchanged.test.sh` ok (expo-camera only vs 02; = mobile-native-04; fingerprint f52c692a = 04); `pnpm test:unit` exit 0 (the volume file runs in its CI shards); 05-B draft PR opened with the `mobile-e2e` label.
 - State: done (trivial lane; verifier check at the next step's pass)
 - Next: tester — batch WB1 (B2 + B3): designer first names the B3 colour token(s) (architect N-11), then one `test:` commit with all 8 WB1 test files + theme-contrast append, red in CI `unit`.
+
+#### designer · B3 tokens · 2026-12-10
+- Read: `apps/mobile/src/lib/theme.ts`, `apps/mobile/src/lib/theme-contrast.test.ts`; spec UX §0 2–4, §2a, §2c, §2g, §4, §9, §11, UX-AC-23; plan B3 (row 41, 73, 162).
+- Produced: spec.md UX **§9a** (token table + pair ratios) and a §9 row; UX-AC-23 names the token; §2a 3 ratio corrected (muted on cream 4.99:1, was quoted 5.36:1). No app code or test edited.
+- Decision (N-11): **one new token `dangerSoft: '#f7e8df'`** in `colors`; nothing else added or changed. Waiting pill = existing `ink` on `line`; greyed pill = `muted` text on `paper` (fill removed); beat/pills/notice = `ink` on `mint`; selected tab and primaries = `paper` on `green`.
+- Ratios for the B3 append (WCAG, the test's formula): paper/green 7.71 · ink/mint 9.96 · ink/line 9.87 · muted/paper 5.37 (greyed pill) · muted/cream 4.99 · **danger/dangerSoft 6.33**; all ≥ 4.5. muted/line stays banned (4.35).
+- State: done (docs only).
+- Assumptions: [Certain] ratios computed from the hex values with the test's luminance formula. [Likely] the `dangerSoft` fill against paper (≈ 1.2:1) needs no 3:1 boundary because the button is identified by its text label (as 04 text buttons).
+- Next: tester — WB1 `test:` commit; theme-contrast append uses `colors.dangerSoft` (red: missing token until the builder adds `dangerSoft: '#f7e8df'`).

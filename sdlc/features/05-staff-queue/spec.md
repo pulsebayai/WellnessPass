@@ -799,7 +799,7 @@ Entry: staff mode start (§1), Change center, back from Not served (§5). Hardwa
 #### 2a. Layout (top to bottom; TalkBack order)
 1. Offline banner (02 `OfflineBanner`, "No connection") when offline.
 2. **Header** (paper, 56 dp): eyebrow "COUNTER" · center name (20, semibold, `accessibilityRole="header"`) · text button "Change" (only with > 1 center; label "Change center") · text button "More" (label "More options") → menu (§2h). Prototype "Counter workspace" title dropped (space for the list).
-3. **Status line** (one element, muted 14 on cream ≥ 4.5:1 [Certain: 5.36:1]): "● Live · updated 10:42 am" when fresh; "Reconnecting… · last updated 10:42 am" (a poll failed once); "! Couldn't update. Last updated 10:42 am." + inline `TryAgain` (≥ 48 dp) once the last good read is older than 2 × `staff_poll_interval_ms` (`pollIsStale`) while online [architect edit, owner 08:33]; offline: "Last updated 10:42 am". Glyphs hidden from TalkBack.
+3. **Status line** (one element, muted 14 on cream ≥ 4.5:1 [Certain: 4.99:1, corrected 10 Dec, §9a]): "● Live · updated 10:42 am" when fresh; "Reconnecting… · last updated 10:42 am" (a poll failed once); "! Couldn't update. Last updated 10:42 am." + inline `TryAgain` (≥ 48 dp) once the last good read is older than 2 × `staff_poll_interval_ms` (`pollIsStale`) while online [architect edit, owner 08:33]; offline: "Last updated 10:42 am". Glyphs hidden from TalkBack.
 4. **Notice slot** (mint, "i"; at most one; polite, not focused): state-changed and other background notices (§2e). Disappears after 8 s or on the next tap anywhere on the queue.
 5. **Tab content heading** (h2, `accessibilityRole="header"`): "Tea queue" / "Shake queue", with the count in its label ("Tea queue, 3 orders").
 6. **List** (scroll; pull-to-refresh label "Refresh queue"): order cards in **strict FIFO by `queued_at`** of the tab's order kind (tea: check-in time; shake: unlock time), oldest first. Only the center's **current service day** (O-1 (c)). Shake tab adds the "Waiting for tea" section (§2c) below its queue.
@@ -960,6 +960,32 @@ New `ErrorCopySurface` **`'queue'`** (staff Android: card, sheet, Not served) wi
 | `staffOrderStateLabel`, error codes + surface `'queue'`, `ledgerEntryLabel` refund secondary | `packages/domain` | new / changed | mobile; 06 TV may reuse staff/TV wording | **06 overlap:** TV labels should come from the same module; 06 designer picks TV wording. |
 | `LedgerList` | existing | changed: token secondary on `refund` rows | 03/04/05 | Low. |
 | Console history table (A) | `apps/web` | changed: Token column | 05-A | Low; 07 audit view later. |
+| `colors.dangerSoft` | `apps/mobile/src/lib/theme.ts` | new token (B3, N-11) | 05 sheets; later mobile destructive actions | Low; additive key, 04 tokens unchanged. |
+
+#### 9a. Colour tokens for 05-B (designer, 10 Dec, architect N-11; UX-AC-23)
+**Exactly one new token:** `dangerSoft: '#f7e8df'` in `colors` (`apps/mobile/src/lib/theme.ts`). Every other 05-B colour reuses an existing token; no other key is added or changed. Ratios are WCAG 2.x relative luminance, the same formula as `theme-contrast.test.ts`.
+
+| Token | Hex | New? | 05-B use |
+|---|---|---|---|
+| `dangerSoft` | `#f7e8df` | **new** | Fill behind danger text: the "Cancel visit…" row (§4 Entry) and the cancel/refund primary button (§4 layout, §11 4). Decorative fill only; the label text identifies the button. |
+| `danger` | `#9b2c1f` | existing | Text on `dangerSoft`; "!" error lines on cards/sheets (paper) and screen (cream). |
+| `green` / `paper` | `#245c48` / `#fffefa` | existing | Queue primary buttons, selected counter tab (paper text on green fill). |
+| `mint` / `ink` | `#dcebe1` / `#173b32` | existing | Staff pills (○ ◐ ●), confirmation beat button ("✓ Preparing"), notice slot ("i"), cancelled token block. |
+| `line` / `ink` | `#e3e8de` / `#173b32` | existing | "‖ Waiting for tea" pill (waiting style). `muted` on `line` stays banned (4.35:1). |
+| `muted` / `paper` | `#5c6e65` / `#fffefa` | existing | Greyed pills offline (fill removed, muted text on the paper card, glyph kept), "Waiting 4 min", "Tea isn't served yet.". |
+| `muted` / `cream` | `#5c6e65` / `#f6f6ef` | existing | Status line (§2a 3), offline reasons under buttons, center-admin hint. |
+
+| Text on background (B3 pair) | Ratio | ≥ 4.5:1 |
+|---|---|---|
+| `paper` on `green` | 7.71:1 | yes |
+| `ink` on `mint` | 9.96:1 | yes |
+| `ink` on `line` | 9.87:1 | yes |
+| `muted` on `paper` (incl. greyed pill) | 5.37:1 | yes |
+| `muted` on `cream` | 4.99:1 | yes |
+| `danger` on `dangerSoft` | 6.33:1 | yes |
+| (reference) `danger` on `paper` / on `cream` | 7.50:1 / 6.98:1 | yes (04 pairs) |
+
+Correction: §2a 3 earlier quoted muted on cream as 5.36:1; the computed value is 4.99:1 (still ≥ 4.5:1, no design change).
 
 ### 10. UX acceptance criteria ([A] 05-A, [B] 05-B; ♿ accessibility). Fixtures: staff at E2E Center (and E2E Center + B for chooser cases); every write uses a never-deleted pool member; doubles = jest-expo test doubles.
 - **UX-AC-1 [B]** Given a staff member with one active center, when staff mode opens, then the Tea queue for that center shows with no chooser and no "Queues arrive soon" card; given two centers and no stored choice, then "Choose your center" lists both, and one tap opens that center's queue; given a restart, then that center's queue opens directly; given the stored center's assignment was removed, then the chooser shows with "You no longer have access to {center}. Choose a center.".
@@ -984,7 +1010,7 @@ New `ErrorCopySurface` **`'queue'`** (staff Android: card, sheet, Not served) wi
 - **UX-AC-20 [B]** Given a staff member with a refund row in their own member history (Member view) or a member with a refund, then the history row reads "Refund", secondary "Token {token}", "+1", TalkBack "Refund, token 0 1 2, {date}, 1 credit added".
 - **UX-AC-21 [A]** Given the console member detail of a member with a check-in debit, then the history table has a "Token" column showing the 3-digit token on the debit row and nothing on grant rows; after 05-B, the refund row shows the same token.
 - **UX-AC-22 [B] ♿** (jest-expo + manual TalkBack) Given the Queue with TalkBack, then the elements in order are: banner (if offline) → center name (header) → Change → More → status line → notice (if any) → tab heading "Tea queue, n orders" → per card: summary ("Token 0 1 2, E2E Member, Ginger, warm, in queue, waiting 4 minutes."), primary button ("Start preparing, token 0 1 2"), "More for token 0 1 2" → Waiting section (Shake) → tab bar (role tab, `selected` on the current tab, labels "Tea counter, 3 orders"); glyphs are not read.
-- **UX-AC-23 [B] ♿** Given every 05 screen, then queue primary buttons and the counter tabs are ≥ 56 / 64 dp high, overflow, chips, checkbox rows, Try again and header buttons ≥ 48 dp, the overflow is ≥ 24 dp from the primary button, the selected tab differs by bold + underline + `selected` state (not colour alone), and status is text + glyph; every new colour pair (paper on green 7.71:1, ink on mint, ink on line, muted on paper/cream, danger on `#f7e8df`, greyed pills muted on paper) is ≥ 4.5:1 (colour-pair unit test).
+- **UX-AC-23 [B] ♿** Given every 05 screen, then queue primary buttons and the counter tabs are ≥ 56 / 64 dp high, overflow, chips, checkbox rows, Try again and header buttons ≥ 48 dp, the overflow is ≥ 24 dp from the primary button, the selected tab differs by bold + underline + `selected` state (not colour alone), and status is text + glyph; every new colour pair (paper on green 7.71:1, ink on mint, ink on line, muted on paper/cream, danger on `dangerSoft` `#f7e8df` (6.33:1), greyed pills muted on paper; tokens and ratios §9a) is ≥ 4.5:1 (colour-pair unit test).
 - **UX-AC-24 [B] ♿** Given a tap that gets a refusal or `state_changed`, then focus moves to that card's line and nothing is announced; given a background change (new order, another phone's update, refresh failure), then it is announced politely once and focus does not move; given the focused card collapses, then focus moves to the next card's summary (or the tab heading).
 - **UX-AC-25 [B] ♿** Given the cancel sheet with TalkBack, then focus starts on the title, stays inside the sheet, the reason chips are a radiogroup with checked state, the Refund row is a checkbox with checked state, the focus order is title → summary line → consequence → reason chips → (Other field) → Refund checkbox → primary → "Keep visit" → Close, hardware back closes the sheet, and focus returns to that card's "More" (or the card summary).
 - **UX-AC-26 [B] ♿** Given a 320 dp render at font scale 200 % (jest-expo), then the Queue list scrolls above a fixed tab bar whose labels have `maxFontSizeMultiplier` 1.3 and whose height grows, the last card is not covered (bottom padding = bar height), tokens have `maxFontSizeMultiplier` 1.5, names wrap without ellipsis, and the cancel sheet scrolls with its primary reachable; manual on a real phone: one-handed use of tabs and primary buttons with the right thumb on a 6.5" phone.
