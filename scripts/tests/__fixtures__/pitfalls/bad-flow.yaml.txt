@@ -1,0 +1,8 @@
+# Fixture for scripts/tests/test-pitfalls.test.ts (b). Not a flow: `.txt` so Maestro never loads it.
+appId: com.example.test
+---
+- assertVisible: "Token ${TOKEN} [0-9]{3}" # EXPECT
+- assertVisible:
+    text: "${output.prefix}.*[0-9]{2,}" # EXPECT
+- assertVisible: "\\d{1,4} of ${NAME}" # EXPECT
+- inputText: "${PIN}{6}" # EXPECT

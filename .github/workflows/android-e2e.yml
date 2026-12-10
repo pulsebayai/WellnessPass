@@ -3,6 +3,12 @@ on:
   pull_request:
     types: [labeled, synchronize, opened, reopened]
   workflow_dispatch:
+    inputs:
+      flows:
+        description: 'Comma list of flow names (apps/mobile/.maestro/<name>.yaml); empty = all'
+        type: string
+        required: false
+        default: ''
   workflow_call:
 concurrency:
   group: android-e2e-${{ github.ref }}
@@ -32,7 +38,6 @@ jobs:
         with: { node-version: 22, cache: pnpm }
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: '17' }
-      - uses: gradle/actions/setup-gradle@v4
       - run: pnpm install --frozen-lockfile
       - name: Export local keys
         run: |
@@ -48,7 +53,34 @@ jobs:
           nohup supabase functions serve --env-file supabase/functions/ci.env > /tmp/functions.log 2>&1 &
           sleep 15
       - run: node scripts/seed-fixtures.ts
+      - name: Fingerprint E2E APK inputs
+        id: fp
+        run: bash scripts/ci/android-e2e-fingerprint.sh
+      - name: Restore E2E APK
+        id: apk
+        if: steps.fp.outputs.cacheable == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: .e2e-apk
+          key: ${{ steps.fp.outputs.key }}
+      - name: Restore Android NDK
+        id: ndk
+        if: steps.apk.outputs.cache-hit != 'true' && steps.fp.outputs.ndk != 'unknown'
+        uses: actions/cache/restore@v4
+        with:
+          path: /usr/local/lib/android/sdk/ndk/${{ steps.fp.outputs.ndk }}
+          key: android-ndk-${{ steps.fp.outputs.ndk }}-${{ runner.os }}-${{ runner.arch }}
+      - name: Install Android NDK (verified)
+        if: steps.apk.outputs.cache-hit != 'true' && steps.fp.outputs.ndk != 'unknown'
+        env:
+          NDK_VERSION: ${{ steps.fp.outputs.ndk }}
+        run: bash scripts/ci/android-e2e-apk.sh ndk "${NDK_VERSION}"
+      - name: Set up Gradle
+        if: steps.apk.outputs.cache-hit != 'true'
+        uses: gradle/actions/setup-gradle@v4
       - name: Build release APK (E2E variant)
+        id: build
+        if: steps.apk.outputs.cache-hit != 'true'
         working-directory: apps/mobile
         env:
           WP_E2E: '1'
@@ -58,7 +90,31 @@ jobs:
           SENTRY_DISABLE_AUTO_UPLOAD: 'true'
         run: |
           npx expo prebuild -p android --no-install --clean
-          cd android && ./gradlew assembleRelease --no-daemon -q
+          cd android && ./gradlew assembleRelease --no-daemon --build-cache -q
+      - name: Verify E2E APK
+        id: verify
+        env:
+          APK_HIT: ${{ steps.apk.outputs.cache-hit == 'true' }}
+        run: bash scripts/ci/android-e2e-apk.sh verify --hit "${APK_HIT}"
+      - name: Save E2E APK
+        if: steps.fp.outputs.cacheable == 'true' && steps.apk.outputs.cache-hit != 'true' && steps.build.outcome == 'success' && steps.verify.outcome == 'success'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: .e2e-apk
+          key: ${{ steps.fp.outputs.key }}
+      - name: Save Android NDK
+        if: github.ref == 'refs/heads/main' && steps.fp.outputs.ndk != 'unknown' && steps.ndk.outputs.cache-hit != 'true' && steps.build.outcome == 'success'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: /usr/local/lib/android/sdk/ndk/${{ steps.fp.outputs.ndk }}
+          key: android-ndk-${{ steps.fp.outputs.ndk }}-${{ runner.os }}-${{ runner.arch }}
+      - name: Select Maestro flows
+        id: flows
+        env:
+          WP_FLOWS: ${{ github.event_name == 'workflow_dispatch' && inputs.flows || '' }}
+        run: bash scripts/ci/android-e2e-flows.sh
       - name: Install Maestro
         env:
           MAESTRO_VERSION: 2.13.0
@@ -84,4 +140,8 @@ jobs:
         run: tail -80 /tmp/functions.log
       - if: always()
         uses: actions/upload-artifact@v4
-        with: { name: results-android-e2e, path: 'test-results/**', retention-days: 30, if-no-files-found: warn }
+        with:
+          name: results-android-e2e${{ steps.flows.outputs.scope == 'subset' && '-SUBSET' || '' }}
+          path: 'test-results/**'
+          retention-days: 30
+          if-no-files-found: warn

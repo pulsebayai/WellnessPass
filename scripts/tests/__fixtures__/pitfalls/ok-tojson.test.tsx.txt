@@ -1,0 +1,8 @@
+// Fixture for scripts/tests/test-pitfalls.test.ts (c): none may be reported.
+it('uses a cycle-safe replacer or no stringify', () => {
+  const tree = JSON.stringify(screen.toJSON(), safeReplacer());
+  const root = screen.toJSON() as unknown as Node;
+  const plain = JSON.stringify(data);
+  const fn = JSON.stringify(toJSON());
+  walkValue(screen.toJSON());
+});

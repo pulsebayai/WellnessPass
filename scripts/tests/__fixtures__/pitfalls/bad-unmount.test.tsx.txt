@@ -1,0 +1,21 @@
+// Fixture for scripts/tests/test-pitfalls.test.ts (a). Not a test: `.txt` so jest/ESLint/tsc never load it.
+// Every line ending in the EXPECT marker must be reported, and nothing else.
+import { render, act } from '@testing-library/react-native';
+
+it('leaves unmount un-awaited in many shapes', async () => {
+  const view = render(<Thing />);
+  view.unmount(); // EXPECT
+  act(() => view.unmount()); // EXPECT
+  const r = { view };
+  r.view.unmount(); // EXPECT
+  void view.unmount(); // EXPECT
+  const { unmount } = view;
+  unmount(); // EXPECT
+  view . unmount ( ); // EXPECT
+  await view.rerender(<Thing />); view.unmount(); // EXPECT
+  await view.unmount();
+});
+
+function cleanup(screen: Unmountable) {
+  return screen.unmount(); // EXPECT
+}

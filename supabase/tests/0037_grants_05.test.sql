@@ -41,6 +41,13 @@
 --   part 9 (A13; spec M1–M3 grants summary; I-6): private.close_stale_visits(): NO EXECUTE for PUBLIC, anon,
 --     authenticated AND service_role (pg_cron runs it as the owner) and its attributes (returns integer, not setof,
 --     plpgsql, SECURITY DEFINER, search_path '').
+--   part 10 (05 T10 fix T1b, issue #82; t10-fix.md §4, §6, §10; D-24, D-56 amended): the set-returning D-24 helper
+--     private.queue_visit_extras(boolean): EXECUTE for authenticated and service_role, none for anon and PUBLIC;
+--     attributes (result TABLE(visit_id uuid, member_name text, refunded boolean), language sql, STABLE, SECURITY
+--     DEFINER, proconfig exactly search_path '', prorows 200); its body filters centers in the array form
+--     `center_id = any (array(select private.my_center_ids('{staff,center_admin}')))` and never `in (select
+--     private.my_center_ids` (T0 verdict §10); exactly one overload; guard: staff_queue and staff_unserved_visits
+--     keep security_invoker=true after M4's create or replace.
 -- Runs as the migration owner (postgres). No fixture rows needed.
 -- No case aborts the file (tester A-5): every new object is resolved with to_regtype / to_regprocedure, so a
 -- missing object is one not-ok line.
@@ -67,9 +74,12 @@
 -- guard in part 8.
 -- Red before A13 (part 9; CI db): both close_stale_visits lines not ok (to_regprocedure('private.close_stale_visits()')
 -- is null; the attribute line gets null). No guard in part 9.
+-- Red before T2 (part 10, 05-M4 missing; CI db): the 7 queue_visit_extras lines not ok (to_regprocedure null; the
+-- attribute and body lines get null, the overload count is 0) and the part 3 private EXECUTE set (#26: have 9 names,
+-- want 10). Guards (ok before T2): the 2 security_invoker lines.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(67);
+select plan(76);
 
 create function pg_temp.public_execute(p_fn oid) returns boolean language sql stable as $$
   select exists (select 1 from aclexplode(coalesce((select proacl from pg_proc where oid = p_fn),
@@ -197,13 +207,14 @@ select is(
  order by i;
 
 -- private EXECUTE set for authenticated (1): the 04 set + exactly the two helpers (AC-20; D-24 extended)
+-- 05 T10 fix contract change #26 (#82): + queue_visit_extras (05-M4, D-24 extended); still exact.
 select is(
   array(select distinct p.proname::text from pg_proc p
          where p.pronamespace = 'private'::regnamespace and has_function_privilege('authenticated', p.oid, 'EXECUTE')
          order by 1),
   array['can_reset_pin', 'has_center_role', 'is_platform_admin', 'my_center_ids', 'my_member_center_ids',
-        'pin_change_pending', 'queue_member_name', 'visible_profile_ids', 'visit_refunded'],
-  'private EXECUTE set for authenticated = the 04 set + exactly queue_member_name, visit_refunded');
+        'pin_change_pending', 'queue_member_name', 'queue_visit_extras', 'visible_profile_ids', 'visit_refunded'],
+  'private EXECUTE set for authenticated = the 04 set + exactly queue_member_name, visit_refunded, queue_visit_extras');
 
 -- view coverage guard (1): every public view over visits, orders or menu_items has its privileges checked in a
 -- grants file (0028: ledger_history, my_visits; 0037 part 3: staff_queue, staff_unserved_visits, my_visits re-stated)
@@ -431,6 +442,55 @@ select is(
     where p.oid = to_regprocedure('private.close_stale_visits()')),
   'returns=integer setof=false lang=plpgsql secdef=true search_path_empty=true',
   'private.close_stale_visits() returns integer, plpgsql, SECURITY DEFINER, search_path ''''');
+
+-- part 10 (05 T10 fix, #82; 05-M4) ---------------------------------------------------------------------------------
+
+-- private.queue_visit_extras (4): EXECUTE authenticated + service_role (D-24: the security_invoker views call it as
+-- the reader); none for anon and PUBLIC
+select ok(to_regprocedure('private.queue_visit_extras(boolean)') is not null
+          and has_function_privilege(r, to_regprocedure('private.queue_visit_extras(boolean)'), 'EXECUTE'),
+  format('private.queue_visit_extras(boolean) exists; %s has EXECUTE (D-24)', r))
+  from unnest(array['authenticated', 'service_role']) with ordinality as x(r, i)
+ order by i;
+select ok(to_regprocedure('private.queue_visit_extras(boolean)') is not null
+          and not has_function_privilege('anon', to_regprocedure('private.queue_visit_extras(boolean)'), 'EXECUTE'),
+  'private.queue_visit_extras(boolean) exists; anon has no EXECUTE');
+select ok(to_regprocedure('private.queue_visit_extras(boolean)') is not null
+          and not pg_temp.public_execute(to_regprocedure('private.queue_visit_extras(boolean)')),
+  'private.queue_visit_extras(boolean) exists; PUBLIC has no EXECUTE');
+
+-- attributes (1): t10-fix.md §4 (returns table, language sql stable security definer set search_path = '' rows 200)
+select is(
+  (select format('result=%s lang=%s volatile=%s secdef=%s config=%s rows=%s', pg_get_function_result(p.oid), l.lanname,
+                 p.provolatile::text, p.prosecdef::text, coalesce(array_to_string(p.proconfig, ','), '<none>'),
+                 p.prorows::int)
+     from pg_proc p join pg_language l on l.oid = p.prolang
+    where p.oid = to_regprocedure('private.queue_visit_extras(boolean)')),
+  'result=TABLE(visit_id uuid, member_name text, refunded boolean) lang=sql volatile=s secdef=true '
+  'config=search_path="" rows=200',
+  'private.queue_visit_extras(boolean) returns TABLE(visit_id uuid, member_name text, refunded boolean), language sql, '
+  'STABLE, SECURITY DEFINER, only search_path '''', rows 200');
+
+-- body (1): center filter in the array form (InitPlan, once per query; t10-fix.md §10), never `in (select …)`
+select is(
+  (select format('array_form=%s in_select=%s',
+                 (strpos(p.prosrc, 'center_id = any (array(select private.my_center_ids(''{staff,center_admin}'')))') > 0)::text,
+                 (strpos(p.prosrc, 'in (select private.my_center_ids') > 0)::text)
+     from pg_proc p where p.oid = to_regprocedure('private.queue_visit_extras(boolean)')),
+  'array_form=true in_select=false',
+  'private.queue_visit_extras body filters centers with center_id = any (array(select private.my_center_ids(''{staff,center_admin}''))), not in (select …)');
+
+-- one overload (1): a second signature would escape the checks above
+select is((select count(*)::int from pg_proc p
+            where p.pronamespace = 'private'::regnamespace and p.proname = 'queue_visit_extras'), 1,
+  'private.queue_visit_extras: exactly one overload');
+
+-- guard (2): M4's create or replace view restates security_invoker (I-7)
+select ok(coalesce((select c.reloptions @> array['security_invoker=true'] from pg_class c
+                     where c.oid = to_regclass('public.' || v)), false),
+  format('guard: pg_class.reloptions of %s still holds security_invoker=true', v))
+  from unnest(array['staff_queue', 'staff_unserved_visits']) with ordinality as x(v, i)
+ order by i;
 
 select * from finish();
 rollback;

@@ -7,8 +7,9 @@
 #   public.member_check_in, the definitions of credit_ledger_shape, audit_reason_required and orders_queued_time, plus
 #   a whole-catalog fingerprint of schemas public + private (relations, columns, constraints, indexes, triggers,
 #   policies, views, functions, types, grants; extension members excluded);
-# - bring the stack to the 05-up state explicitly: the three 05 files via psql (oldest first, one transaction each)
-#   + `migration repair --status applied` (04 #7 pattern);
+# - bring the stack to the 05-up state explicitly: the 05 files via psql (oldest first, one transaction each)
+#   + `migration repair --status applied` (04 #7 pattern); 05-M4 (T10 fix #82, contract change #27): fingerprint after
+#   M1–M3, then M4; M4 changes the catalog, its down restores the M1–M3 catalog exactly, and it re-applies exactly;
 # - non-vacuity guards: every snapshot is non-empty, and at the 05-up state every replaced object differs from its 04
 #   snapshot (so each "equal after the downs" check is able to fail); the wp-close-stale-visits job exists;
 # - rows written as owner through the real 05 functions, every visit current-day and closed in the same transaction
@@ -20,8 +21,9 @@
 #   are unchanged, each replaced object equals its 04 snapshot (orders_queued_time: the 04 check, NOT VALID, as the
 #   spec says) and the whole catalog equals the 04 fingerprint except that one line; behaviour = 04 (a refund is
 #   reserved again; the restored 04 member_check_in accepts a check-in);
-# - migration repair --status reverted + `supabase db reset` (re-up: all migrations, no data); the 05 objects and
-#   the job are back and the catalog equals the 05-up fingerprint.
+# - migration repair --status reverted + `supabase db reset --version <last 05>` (re-up of 01–05 only, no data); the 05
+#   objects and the job are back and the catalog equals the 05-up fingerprint (compared at the last 05 version, so later
+#   features' migrations do not break it, #27); then a plain `supabase db reset` (all migrations) with an object check.
 # Local ephemeral stack only (CI db job, after 04_down.test.sh). Writes data: refuses any non-local DB before any
 # psql call. Test data: staff +91 90000 05091, member +91 90000 65091 (D-38 pool); the stack is reset after.
 set -euo pipefail
@@ -29,8 +31,10 @@ root="$(cd "$(dirname "$0")/../../.." && pwd)"
 cd "$root"
 
 LAST04=20261206000002
-VERSIONS_05_UP=(20261210000001 20261210000002 20261210000003)     # oldest first
-VERSIONS_05_DOWN=(20261210000003 20261210000002 20261210000001)   # newest first
+LAST05=20261211000001
+VERSIONS_05_UP=(20261210000001 20261210000002 20261210000003 20261211000001)     # oldest first
+VERSIONS_05_DOWN=(20261211000001 20261210000003 20261210000002 20261210000001)   # newest first
+M4=20261211000001
 DOWN_DIR="$root/supabase/migrations/down"
 
 if [ -z "${DB_URL:-}" ]; then
@@ -220,20 +224,49 @@ grep -q '^con public.orders orders_queued_time type=c v=true ' "$tmp/fp04" && [ 
   || fail "04 catalog fingerprint non-empty (incl. orders_queued_time validated)" "$fp_lines lines at $LAST04"
 pass "04 catalog fingerprint non-empty (incl. orders_queued_time validated)"
 
-# --- 2. apply 05 explicitly (the three files, oldest first, one transaction each) ------------------------------------
+# --- 2. apply 05 explicitly (the files, oldest first, one transaction each; M4 after a fingerprint of M1–M3) ---------
 for v in "${VERSIONS_05_UP[@]}"; do
+  [ "$v" != "$M4" ] || continue
   f="$(ls "$root"/supabase/migrations/"$v"_*.sql 2>/dev/null | head -n1 || true)"
-  [ -n "$f" ] || fail "05 up applies M1–M3" "no supabase/migrations/${v}_*.sql"
+  [ -n "$f" ] || fail "05 up applies M1–M4" "no supabase/migrations/${v}_*.sql"
   out="$(psql "$DB_URL" -X -q -v ON_ERROR_STOP=1 -1 -f "$f" 2>&1)" \
-    || fail "05 up applies M1–M3" "psql -f $(basename "$f") failed: $out"
+    || fail "05 up applies M1–M4" "psql -f $(basename "$f") failed: $out"
 done
-out="$(supabase migration repair --local --status applied "${VERSIONS_05_UP[@]}" 2>&1)" \
-  || fail "05 up applies M1–M3" "supabase migration repair --status applied failed: $out"
+fingerprint > "$tmp/fp05m3"
+m4_up="$(ls "$root"/supabase/migrations/"$M4"_*.sql 2>/dev/null | head -n1 || true)"
+[ -n "$m4_up" ] || fail "05 up applies M1–M4" "no supabase/migrations/${M4}_*.sql"
+out="$(psql "$DB_URL" -X -q -v ON_ERROR_STOP=1 -1 -f "$m4_up" 2>&1)" \
+  || fail "05 up applies M1–M4" "psql -f $(basename "$m4_up") failed: $out"
 [ "$(q "select to_regclass('public.staff_queue') is not null and to_regclass('public.platform_settings') is not null
-               and to_regprocedure('private.close_stale_visits()') is not null")" = t ] \
-  || fail "05 up applies M1–M3" "05 objects missing after the 05 up"
-pass "05 up applies M1–M3"
+               and to_regprocedure('private.close_stale_visits()') is not null
+               and to_regprocedure('private.queue_visit_extras(boolean)') is not null")" = t ] \
+  || fail "05 up applies M1–M4" "05 objects missing after the 05 up"
+pass "05 up applies M1–M4"
 fingerprint > "$tmp/fp05"
+
+# 05-M4 (T10 fix #82, #27): M4 changes the catalog; its down restores the M1–M3 catalog exactly; it re-applies exactly.
+! cmp -s "$tmp/fp05m3" "$tmp/fp05" \
+  || fail "M4 changes the catalog" "fingerprint after M4 equals the fingerprint after M1–M3"
+pass "M4 changes the catalog"
+m4_down="$(ls "$DOWN_DIR"/"$M4"_*.down.sql 2>/dev/null | head -n1 || true)"
+[ -n "$m4_down" ] || fail "M4 down restores the M1–M3 catalog exactly" "no $DOWN_DIR/${M4}_*.down.sql"
+out="$(psql "$DB_URL" -X -q -v ON_ERROR_STOP=1 -1 -f "$m4_down" 2>&1)" \
+  || fail "M4 down restores the M1–M3 catalog exactly" "psql -f down/$(basename "$m4_down") failed: $out"
+fingerprint > "$tmp/fp05m4down"
+cmp -s "$tmp/fp05m3" "$tmp/fp05m4down" \
+  || fail "M4 down restores the M1–M3 catalog exactly" \
+          "$(diff "$tmp/fp05m3" "$tmp/fp05m4down" | grep '^[<>]' | cut -c1-240 | head -n 12 | tr '\n' ' ')"
+pass "M4 down restores the M1–M3 catalog exactly"
+out="$(psql "$DB_URL" -X -q -v ON_ERROR_STOP=1 -1 -f "$m4_up" 2>&1)" \
+  || fail "M4 re-applies over its own down" "psql -f $(basename "$m4_up") failed: $out"
+fingerprint > "$tmp/fp05m4reup"
+cmp -s "$tmp/fp05" "$tmp/fp05m4reup" \
+  || fail "M4 re-applies over its own down" \
+          "$(diff "$tmp/fp05" "$tmp/fp05m4reup" | grep '^[<>]' | cut -c1-240 | head -n 12 | tr '\n' ' ')"
+pass "M4 re-applies over its own down"
+out="$(supabase migration repair --local --status applied "${VERSIONS_05_UP[@]}" 2>&1)" \
+  || fail "migration repair marks the 05 versions applied" "supabase migration repair --status applied failed: $out"
+pass "migration repair marks the 05 versions applied"
 
 # Non-vacuity (b): at the 05-up state each replaced object differs from its 04 snapshot.
 for f in "${FUNCS[@]}"; do
@@ -391,6 +424,9 @@ left="$(q "select coalesce(string_agg(s.nspname || '.' || p.proname, ',' order b
                      'queue_refund_visit', 'tv_board'))")"
 [ -z "$left" ] || fail "every 05 object gone: 6 public functions, 8 private functions" "still there: $left"
 pass "every 05 object gone: 6 public functions, 8 private functions"
+[ "$(q "select to_regprocedure('private.queue_visit_extras(boolean)') is null")" = t ] \
+  || fail "every 05 object gone: private.queue_visit_extras(boolean) (05-M4)" "private.queue_visit_extras(boolean) still exists"
+pass "every 05 object gone: private.queue_visit_extras(boolean) (05-M4)"
 
 left="$(q "select coalesce(string_agg(c.relname || '.' || a.attname, ',' order by c.relname || '.' || a.attname collate \"C\"), '')
              from pg_attribute a join pg_class c on c.oid = a.attrelid
@@ -489,10 +525,13 @@ pass "restored 04 member_check_in accepts a check-in (token 4, debit, balance 8)
 out="$(supabase migration repair --local --status reverted "${VERSIONS_05_DOWN[@]}" 2>&1)" \
   || fail "migration repair marks the 05 versions reverted" "$out"
 pass "migration repair marks the 05 versions reverted"
-supabase db reset --local >/dev/null 2>&1 || fail "final supabase db reset re-applies 05" "supabase db reset failed"
+# Re-up compared at the last 05 version (#27), so migrations of later features do not change this fingerprint.
+supabase db reset --local --version "$LAST05" >/dev/null 2>&1 \
+  || fail "final supabase db reset re-applies 05" "supabase db reset --version $LAST05 failed"
 [ "$(q "select to_regclass('public.staff_queue') is not null and to_regclass('public.platform_settings') is not null
                and to_regprocedure('public.queue_cancel_visit(uuid, uuid, text, uuid, text, boolean)') is not null
                and to_regprocedure('private.close_stale_visits()') is not null
+               and to_regprocedure('private.queue_visit_extras(boolean)') is not null
                and (select count(*) from cron.job where jobname = 'wp-close-stale-visits') = 1")" = t ] \
   || fail "final supabase db reset re-applies 05 (objects + job back)" "05 objects or the job missing after the final reset"
 pass "final supabase db reset re-applies 05 (objects + job back)"
@@ -501,4 +540,9 @@ cmp -s "$tmp/fp05" "$tmp/fp_reup" \
   || fail "catalog after the re-up = 05-up fingerprint" \
           "$(diff "$tmp/fp05" "$tmp/fp_reup" | grep '^[<>]' | cut -c1-240 | head -n 12 | tr '\n' ' ')"
 pass "catalog after the re-up = 05-up fingerprint"
+supabase db reset --local >/dev/null 2>&1 || fail "final full reset (all migrations)" "supabase db reset failed"
+[ "$(q "select to_regclass('public.staff_queue') is not null
+               and to_regprocedure('private.queue_visit_extras(boolean)') is not null")" = t ] \
+  || fail "final full reset (all migrations)" "public.staff_queue or private.queue_visit_extras(boolean) missing after the full reset"
+pass "final full reset (all migrations)"
 echo "1..$n"
