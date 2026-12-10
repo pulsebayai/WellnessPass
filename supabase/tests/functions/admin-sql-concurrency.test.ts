@@ -328,7 +328,34 @@ const L = 20; // sampled races (spec Test strategy §3)
 const FORCED = 5; // forced interleavings: the order is fixed by T1, so fewer iterations prove the same thing
 const T04 = { ignore: !LOCAL, sanitizeOps: false, sanitizeResources: false };
 
-const p04 = new Personas(client());
+// #76 guard (owner option A, 10 Dec; t10-fix.md "architect · PR #83 functions red diagnosis"): the A10 and A16
+// clients count their POSTs to /rest/v1/rpc/* by p_request_id, so every forced case can assert that its waiter's key
+// was sent exactly once. A supabase-js builder is a lazy thenable: each .then() sends a new POST, so a harness that
+// both observes (`pending.then`) and awaits the same builder sends the call twice with the same key, and the answer
+// asserted is the second execution's, not the blocked waiter's. Delegates to the global fetch unchanged.
+const rpcSends = new Map<string, number>();
+const countingFetch: typeof fetch = (input, init) => {
+  const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+  const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
+  if (method === 'POST' && new URL(url).pathname.includes('/rest/v1/rpc/') && typeof init?.body === 'string') {
+    let key: unknown = undefined;
+    try {
+      key = (JSON.parse(init.body) as { p_request_id?: unknown }).p_request_id;
+    } catch { /* not JSON: no key, not counted */ }
+    if (typeof key === 'string') rpcSends.set(key, (rpcSends.get(key) ?? 0) + 1);
+  }
+  return fetch(input, init);
+};
+function countingClient(): SupabaseClient {
+  return createClient(URL_, SERVICE, { auth: { persistSession: false }, global: { fetch: countingFetch } });
+}
+/** #76 guard: after a forced call has settled, its key was POSTed exactly once (0 = not counted, 2 = sent twice). */
+function assertSentOnce(key: string, label: string): void {
+  const n = rpcSends.get(key) ?? 0;
+  assertEquals(n, 1, `${label}: HTTP sends for key = ${n} (want 1, #76)`);
+}
+
+const p04 = new Personas(countingClient());
 const a10 = p04.admin;
 let orderSeq04 = 0;
 let fixtureAtStart04: string[] | null = null;
@@ -878,6 +905,7 @@ Deno.test({
         assertEquals(await rpcOn(t1.conn, SET_ACTIVE_SQL, actor, k, h, c.id), { ok: true, centerId: c.id, isActive: false }, `iteration ${i}: T1 deactivates`);
         await t1.commit();
         const r = await pending;
+        assertSentOnce(args.p_request_id, `D1 iteration ${i}`);
         const ev = await waiterProof(await poller(), w, { actor: m.id, key: args.p_request_id }, s0, `D1 iteration ${i}`, r.error ?? r.data);
         proofs04.push(`D1 iteration ${i}: ${ev}`);
         assertEquals([r.error, r.data], [null, { ok: false, code: 'center_inactive' }], `iteration ${i}: refused at step 5 [${ev}]`);
@@ -914,6 +942,7 @@ Deno.test({
         const wt = await waitBlockedOn04(t1.pid, pending, 'second check-in', 'member_check_in');
         await t1.commit();
         const r = await pending;
+        assertSentOnce(a2.p_request_id, `D2 iteration ${i}`);
         const ev = await waiterProof(await poller(), wt, { actor: m.id, key: a2.p_request_id }, s0, `D2 iteration ${i}`, r.error ?? r.data);
         proofs04.push(`D2 iteration ${i}: ${ev}`);
         assertEquals([r.error, r.data], [null, { ok: false, code: 'active_visit_exists', visitId: w.visitId, tokenNo: w.tokenNo, centerName: c.name }], `iteration ${i}: key 2 refused [${ev}]`);
@@ -950,6 +979,7 @@ Deno.test({
         const wa = await waitBlockedOn04(t1.pid, pending, 'pause', 'admin_set_membership_status');
         await t1.commit();
         const p = await pending;
+        assertSentOnce(kp, `D3 iteration ${i} (a)`);
         const ev = await waiterProof(await poller(), wa, { actor, key: kp }, sa, `D3 iteration ${i} (a)`, p.error ?? p.data);
         proofs04.push(`D3 iteration ${i} (a): ${ev}`);
         assertEquals([p.error, p.data], [null, { ok: true, membershipId: ma.ms[ca.id], status: 'paused' }], `iteration ${i} (a): pause after [${ev}]`);
@@ -974,6 +1004,7 @@ Deno.test({
         const wb = await waitBlockedOn04(t2.pid, pending, 'check-in', 'member_check_in');
         await t2.commit();
         const r = await pending;
+        assertSentOnce(args.p_request_id, `D3 iteration ${i} (b)`);
         const ev = await waiterProof(await poller(), wb, { actor: mb.id, key: args.p_request_id }, sb, `D3 iteration ${i} (b)`, r.error ?? r.data);
         proofs04.push(`D3 iteration ${i} (b): ${ev}`);
         assertEquals([r.error, r.data], [null, { ok: false, code: 'membership_paused', centerName: cb.name }], `iteration ${i} (b): refused [${ev}]`);
@@ -1009,6 +1040,7 @@ Deno.test({
         const wa = await waitBlockedOn04(t1.pid, pending, 'void', 'admin_void_entry');
         await t1.commit();
         const v = await pending;
+        assertSentOnce(kv, `D4 iteration ${i} (a)`);
         const ev = await waiterProof(await poller(), wa, { actor, key: kv }, sa, `D4 iteration ${i} (a)`, v.error ?? v.data);
         proofs04.push(`D4 iteration ${i} (a): ${ev}`);
         assertEquals([v.error, v.data], [null, { ok: false, code: 'would_go_negative', balance: 0 }], `iteration ${i} (a): void refused [${ev}]`);
@@ -1034,6 +1066,7 @@ Deno.test({
         const wb = await waitBlockedOn04(t2.pid, pending, 'check-in', 'member_check_in');
         await t2.commit();
         const r = await pending;
+        assertSentOnce(args.p_request_id, `D4 iteration ${i} (b)`);
         const ev = await waiterProof(await poller(), wb, { actor: mb.id, key: args.p_request_id }, sb, `D4 iteration ${i} (b)`, r.error ?? r.data);
         proofs04.push(`D4 iteration ${i} (b): ${ev}`);
         assertEquals([r.error, r.data], [null, { ok: false, code: 'no_credits', centerName: cb.name, balance: 0 }], `iteration ${i} (b): refused [${ev}]`);
@@ -1075,6 +1108,7 @@ Deno.test({
       } finally {
         await t1.close();
       }
+      assertSentOnce(args.p_request_id, `D5 iteration ${i}`);
       const ev = await waiterProof(await poller(), w!, { actor: m.id, key: args.p_request_id }, s0, `D5 iteration ${i}`, r!.error ?? r!.data);
       proofs04.push(`D5 iteration ${i}: ${ev}`);
       assertEquals([r!.error, r!.data], [null, { ok: false, code: 'center_inactive' }], `iteration ${i}: refused with center_inactive, not an error [${ev}]`);
@@ -1146,7 +1180,7 @@ import {
 // key-order-independent JSON (jsonb returns keys in its own order)
 import { canonical } from './test-utils/checkin.ts';
 
-const p05 = new Personas(client());
+const p05 = new Personas(countingClient());
 const a16 = p05.admin;
 const REASON16 = 'E2E A16 race';
 let seq16 = 0;
@@ -1225,6 +1259,7 @@ async function forced16<T>(
   } finally {
     await t1.close();
   }
+  assertSentOnce(claimOf(second).key, label);
   const ev = await waiterProof(await poller05(), w, claimOf(second), s0, label, r.error ?? r.data);
   proofs16.push(`${label}: ${ev}`);
   return { t1: b1, r, ev };
