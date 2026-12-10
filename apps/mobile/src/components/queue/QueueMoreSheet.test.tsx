@@ -78,6 +78,7 @@ import type { MyMembership } from '../../lib/supabase';
 import { secureStorage } from '../../lib/secureStorage';
 import { HomeScreen } from '../HomeScreen';
 import { QueueMoreSheet } from './QueueMoreSheet';
+import * as ExpoRouterB7 from 'expo-router'; // B7 append: the More sheet pushes `/queue/not-served`
 
 type HostNode = { type: string; props: Record<string, unknown>; parent: HostNode | null; children: Array<HostNode | string> };
 
@@ -318,5 +319,75 @@ describe('QueueMoreSheet — in place on the staff home (HomeScreen; UX-AC-1, UX
     await screen.findByRole('header', { name: 'More' });
     expect(screen.queryByText(HINT)).toBeNull();
     expect(screen.queryByText(OLD_HINT)).toBeNull();
+  });
+});
+
+// 05 B7 append (plan B7; UX §2h, §5 Entry; D-51). Contract pinned here: the first row "Not served (refunds)" (one
+// button element, ≥ 56 dp) closes the sheet (`onClose` once) and pushes the no-params route itself:
+// `router.push('/queue/not-served')` (a string, or `{ pathname: '/queue/not-served' }` with no `params`), once. The
+// row is always present (staff and center admins); it needs no new prop.
+describe('QueueMoreSheet — B7 "Not served (refunds)"', () => {
+  const pushedNotServed = () => {
+    const calls = jest.mocked(ExpoRouterB7.router.push).mock.calls;
+    return calls.filter(([href]) => {
+      if (href === '/queue/not-served') return true;
+      if (href && typeof href === 'object') {
+        const h = href as { pathname?: unknown; params?: unknown };
+        return h.pathname === '/queue/not-served' && (h.params === undefined || Object.keys(h.params as object).length === 0);
+      }
+      return false;
+    }).length;
+  };
+
+  it('"Not served (refunds)" first, then "Member view", "Sign out"', async () => {
+    const onClose = jest.fn();
+    const view = await render(
+      <QueueMoreSheet visible onClose={onClose} onSignOut={jest.fn()} onMemberView={jest.fn()} isCenterAdmin={false} />,
+    );
+    const title = screen.getByRole('header', { name: 'More' });
+    const notServed = screen.getByRole('button', { name: 'Not served (refunds)' });
+    const memberView = screen.getByRole('button', { name: 'Member view' });
+    const signOut = screen.getByRole('button', { name: 'Sign out' });
+    expect(within(notServed).getByText('Not served (refunds)')).toBeOnTheScreen();
+    expect(minHeight(notServed)).toBeGreaterThanOrEqual(56);
+    const modal = modalOf(title);
+    expect(ancestors(notServed)).toContain(modal);
+    const ord = orderIn(modal!);
+    expect(ord(notServed)).toBeLessThan(ord(memberView));
+    expect(ord(memberView)).toBeLessThan(ord(signOut));
+
+    await fireEvent.press(notServed);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(pushedNotServed()).toBe(1);
+    expect(ExpoRouterB7.router.push).toHaveBeenCalledTimes(1);
+    await view.unmount();
+
+    // Without memberships (no Member view) and for center admins the row is still first.
+    await render(<QueueMoreSheet visible onClose={jest.fn()} onSignOut={jest.fn()} isCenterAdmin />);
+    const ns = screen.getByRole('button', { name: 'Not served (refunds)' });
+    const so = screen.getByRole('button', { name: 'Sign out' });
+    const ord2 = orderIn(modalOf(ns)!);
+    expect(ord2(ns)).toBeLessThan(ord2(so));
+  });
+
+  it('in place: Queue → More → "Not served (refunds)" pushes `/queue/not-served` with no params; the sheet closes', async () => {
+    await render(
+      <HomeScreen
+        displayName="E2E Staff"
+        mode="staff"
+        centers={[STAFF_AT_A]}
+        userId={USER}
+        memberships={[MEMBERSHIP_A]}
+        onRefresh={jest.fn()}
+        onSignOut={jest.fn()}
+      />,
+    );
+    await screen.findByTestId('queue-tab-tea');
+    await fireEvent.press(screen.getByRole('button', { name: 'More options' }));
+    await fireEvent.press(await screen.findByRole('button', { name: 'Not served (refunds)' }));
+    await waitFor(() => expect(screen.queryByRole('header', { name: 'More' })).toBeNull());
+    expect(pushedNotServed()).toBe(1);
+    expect(ExpoRouterB7.router.push).toHaveBeenCalledTimes(1);
+    expect(mockDb.otherTables).toEqual([]);
   });
 });

@@ -112,3 +112,92 @@ describe('05 B5 — /queue guard route (UX-AC-27)', () => {
     expect(secureStorage.setItem).not.toHaveBeenCalled();
   });
 });
+
+// 05 B7 append — `/queue/not-served` (plan B7; spec API "Mobile routes", UX §0 10, §5 Entry; D-51; tester A-9).
+// Contract: `src/app/queue/not-served.tsx` (default export) takes NO params: it calls neither
+// `useLocalSearchParams` nor `useGlobalSearchParams`, renders no param text, picks its center from its own reads
+// (session + `my_role_assignments` + the `wp_staff_center:<userId>` preference, as the staff home), invokes no function
+// and writes nothing to the device because of a link. The module is loaded inside the case (`jest.requireActual`), so a
+// missing module fails only this case, never the B5 guard case above.
+import type { ComponentType } from 'react';
+import { supabase } from './lib/supabase';
+describe('05 B7 — /queue/not-served takes no params (D-51)', () => {
+  it('`/queue/not-served?anything` → no param rendered, 0 invokes', async () => {
+    const USER = 'aaaaaaaa-0000-4000-8000-000000000001';
+    const CENTER_A = 'aaaaaaaa-0000-4000-8000-00000000000a';
+    const eqCalls: unknown[][] = [];
+    const builder = (table: string) => {
+      const run = async () => {
+        if (table === 'my_role_assignments') {
+          return {
+            data: [
+              {
+                id: 'aaaaaaaa-0000-4000-8000-000000000011',
+                role: 'staff',
+                center_id: CENTER_A,
+                center_name: 'E2E Center',
+                center_slug: 'e2e-center',
+                center_location: null,
+                center_timezone: 'Asia/Kolkata',
+              },
+            ],
+            error: null,
+          };
+        }
+        if (table === 'profiles') return { data: { display_name: 'E2E Staff' }, error: null };
+        if (table === 'platform_settings') return { data: { staff_poll_interval_ms: 2000 }, error: null };
+        return { data: [], error: null };
+      };
+      const b: Record<string, unknown> = {};
+      for (const m of ['select', 'neq', 'in', 'is', 'order', 'range', 'limit', 'filter', 'match', 'gte', 'lte', 'gt', 'lt']) {
+        b[m] = () => b;
+      }
+      b.eq = (...a: unknown[]) => {
+        eqCalls.push([table, ...a]);
+        return b;
+      };
+      b.maybeSingle = () => run();
+      b.single = () => run();
+      b.then = (res: (v: unknown) => unknown, rej?: (e: unknown) => unknown) => run().then(res, rej);
+      return b;
+    };
+    mockFrom.mockImplementation((table: string) => builder(table));
+    mockParams.current = {
+      centerId: OTHER_CENTER,
+      token: '012',
+      notice: 'Refund done for E2E Hacker',
+      name: 'E2E Hacker',
+      visitId: 'cccccccc-0000-4000-8000-00000000000c',
+    };
+    const auth = supabase.auth as unknown as Record<string, unknown>;
+    const saved = { ...auth };
+    const session = { access_token: 'a.b.c', user: { id: USER } };
+    auth.getSession = jest.fn(async () => ({ data: { session }, error: null }));
+    auth.getUser = jest.fn(async () => ({ data: { user: session.user }, error: null }));
+    auth.onAuthStateChange = jest.fn(() => ({ data: { subscription: { unsubscribe: jest.fn() } } }));
+    try {
+      // Loaded here, not at the top: a missing module fails only this case (never the B5 guard case above).
+      const NotServedRoute = jest.requireActual<{ default: ComponentType }>('./app/queue/not-served').default;
+      const view = await render(<NotServedRoute />);
+      await settle();
+      await settle();
+      expect(screen.queryByText(/012/)).toBeNull();
+      expect(screen.queryByText(/E2E Hacker/)).toBeNull();
+      expect(screen.queryByText(/Refund done/)).toBeNull();
+      expect(screen.queryByText(new RegExp(OTHER_CENTER))).toBeNull();
+      expect(ExpoRouter.useLocalSearchParams).not.toHaveBeenCalled();
+      expect(ExpoRouter.useGlobalSearchParams).not.toHaveBeenCalled();
+      expect(mockInvoke).not.toHaveBeenCalled();
+      expect(mockRpc).not.toHaveBeenCalled();
+      expect(secureStorage.setItem).not.toHaveBeenCalled();
+      // No read is scoped by a param: nothing filters on the linked center or visit.
+      expect(eqCalls.filter((c) => c.includes(OTHER_CENTER) || c.includes('cccccccc-0000-4000-8000-00000000000c'))).toEqual([]);
+      expect(nav.push).not.toHaveBeenCalled();
+      await view.unmount();
+    } finally {
+      for (const k of Object.keys(auth)) delete auth[k];
+      Object.assign(auth, saved);
+      mockFrom.mockReset();
+    }
+  });
+});
