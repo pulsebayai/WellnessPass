@@ -489,3 +489,9 @@ Owner: "i appove all" (the list presented by the orchestrator at 14:38: the seve
 - Deviations from plan: none. No test path, dependency or lockfile change; no testIDs added; no `next/dynamic`/`import(`.
 - Assumptions: [Certain] the S11 test turned green from `tick()` alone (job log). [Certain] diff = the 2 listed files.
 - Next: verifier (red ci 48781786186 / job 149971994423; green ci 48784240062; diff 0560a2b).
+
+#### verifier · review-nit loop · 2026-12-11 — PASS (recorded by the orchestrator)
+- Red ci 48781786186 (1af5a85), web e2e 149971994423: exactly one failure, `tv-board.spec.ts:217` at its own assertion (expected `stale`, received `live`); 284 passed. Green ci **48784240062** (0560a2b): all 11 jobs; web e2e 285 passed, 0 failed, 0 skipped, no retries; AC-12 max 1917 ms.
+- 1af5a85: nothing loosened or removed (tv.spec anon-key assert is stricter; smoke: comment + annotation only; tv-real: routing by URL, a readable non-JSON body still fails, non-vacuity kept; one new deterministic S11 test). 0560a2b: `tick()` on return to visible, polling unchanged; `tv-labels.ts` comment only. No Android-fingerprint input changed in the feature so far (diff over the inputs vs 285382c is empty).
+- Release checklist note (tester): `SUPABASE_ANON_KEY` must be set as a variable on the staging and prod GitHub environments, or the `@smoke` AC-4b test now fails there instead of skipping.
+- State: reviewer nits 3, 8, 9, 10, 11 closed. Nits 1, 2, 4, 5 → follow-up issue (architect), drafted at close-out. Next: steps 3 and 6 after PR #98 (maint nightly-green) merges and main is merged in (step 0(b)).
