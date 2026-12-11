@@ -354,17 +354,17 @@ What changes:
 ### 0. Design rules for this screen
 1. **One screen, no input.** Nobody touches the board after it opens. It has no button, link or focusable element. The remote's keys do nothing [Certain: owner].
 2. **Read from a distance.** Sizes are set in viewport-height units (`vh`), so the board looks the same physical size on one TV, whether its browser renders at 1920×1080 or 1280×720. Both are 16:9, so the layout and the number of rows are identical at both. Pixel values below are the result at each size [Certain: arithmetic].
-3. **Old-engine safe** [Likely: TV built-in browser, model unknown]:
+3. **Plain, robust rendering** (client = variant R, owner 11 Dec; the TV's engine is still unknown):
+   - the board's styles are **plain, unlayered CSS** in one `<style>` element rendered by the page, not Tailwind utilities (§3), so the server-rendered shell and the fallback text keep their layout, colours and sizes even on an engine that cannot run the client or drops Tailwind's `@layer` output;
    - system fonts only;
    - no CSS animation, transition or transform motion; state changes are instant;
-   - icons are inline SVG, not font glyphs (○ ◐ ● ✓ may be missing from an old TV font and show as boxes);
-   - every `vh` size has a `px` fallback declared before it (`font-size: 58px; font-size: 8vh;`), so an engine without `vh` gets the 720p layout;
-   - no reliance on Tailwind v4 output for the TV page (see Open question Q1).
+   - icons are inline SVG, not font glyphs (○ ◐ ● ✓ may be missing from a TV font and show as boxes);
+   - every `vh` size has a `px` fallback declared before it (`font-size: 58px; font-size: 8vh;`), so an engine without `vh` gets the 720p layout.
 4. **Overscan.** All content sits inside a 5 % safe margin on every side (5vw left/right, 5vh top/bottom). The ink background runs to the screen edge [Likely: covers common TV overscan of 2.5–5 %].
 5. **Never stale as current.** Tokens are shown only while the last good read is ≤ 2 × `tv_poll_interval_ms` old (`pollIsStale`). After that the token rows are removed, not dimmed [Certain: owner].
 6. **No personal data, no center name, no oracle.** The board shows token numbers, counter (column), state text and icon, the clock and the connection line. Nothing else. An unknown or inactive center renders exactly like an open center with an empty queue [Certain: owner, D-47, AC-19].
 7. **Status = text + icon, never colour alone** (architecture accessibility rule). Each state has its own word and its own icon shape.
-8. **English only. No sound. No scrolling or paging at TV sizes** [Certain: owner].
+8. **English only. No sound. No scrolling or paging at TV sizes** [Certain: owner]. **No pixel shift and no automatic page reload** (owner 11 Dec).
 9. The board shows no times other than the clock and the connection line. `queued_at` and `state_changed_at` are not displayed (no wait times on a public screen) [Likely; not requested].
 
 ### 1. Purpose and entry
@@ -385,17 +385,17 @@ What changes:
   2. Open the address bar and type the address exactly as printed.
   3. Save it as a bookmark or home page. Use the browser's full-screen option if it has one.
   4. Check the bottom line reads "Live · updated …" and the seconds change every few seconds.
-  5. Check it is the right center: when the first member checks in, their token must appear under **Tea** within a few seconds, the same as on the staff phone. (A mistyped address shows an empty board, by design; see Conflict 3.)
+  5. Check it is the right center: when the first member checks in, their token must appear under **Tea** within a few seconds, the same as on the staff phone. (A mistyped address shows an empty board, by design; owner 11 Dec, §10 D-3.)
   6. In the TV's settings, switch off auto power-off, sleep timer, screen saver and "no signal/no input" standby, so the TV does not turn off during the day.
   7. Switch the TV off at closing time.
 
 ### 2. Layout
 
 Order top to bottom (also the reading order in the DOM):
-1. **Header** (7vh): left "Wellness Pass" eyebrow (lime) + h1 "Token board" (cream); right the clock (existing `Clock`, Asia/Kolkata, HH:MM).
+1. **Header** (7vh): left "Wellness Pass" eyebrow (lime) + h1 "Token board" (cream); right the clock (`Clock`, IST `HH:MM`, corrected by the server time; §3).
 2. **Two columns**, equal width (43vw each, 4vw gap): **Tea** on the left, **Shake** on the right. Each column:
    - column heading h2 "Tea" / "Shake" (lime, 6.5vh band, 0.4vh lime rule under it);
-   - up to **6 token rows** (10.5vh each);
+   - up to **6 token rows** (10.5vh each; `TV_ROWS_PER_COLUMN` = 6, owner 11 Dec; 5 rows at 10vh only if UX-AC-30 fails);
    - one reserved **overflow line** (5vh): "+N more waiting", or empty. The slot is always reserved so rows never jump.
 3. **Connection line** (4vh), full width at the bottom: icon + "Live · updated 10:42:07" or "Reconnecting… · last updated 10:42:07".
 
@@ -413,13 +413,13 @@ Order top to bottom (also the reading order in the DOM):
 │  │                                                                                   │ 1.5vh
 │  │ Tea                                          Shake                                │ 6.5vh [70]
 │  │ ═══════════════════════════════════          ════════════════════════════════════ │
-│  │   007  ◐  Preparing                            003  ◐  Preparing                  │ 10.5vh [113] each
-│  │   008  ○  Waiting                              005  ○  Waiting                    │
-│  │   009  ○  Waiting                              006  ●✓ Served                     │
+│  │   004  ●✓ Ready – please collect               003  ◐  Preparing                  │ 10.5vh [113] each
+│  │   007  ◐  Preparing                            005  ○  Waiting                    │
+│  │   008  ○  Waiting                              006  ●✓ Served                     │
+│  │   009  ○  Waiting                                                                 │
 │  │   010  ○  Waiting                                                                 │
-│  │   011  ○  Waiting                                                                 │
-│  │   012  ○  Waiting                                                                 │  6 rows = 63vh
-│  │   +4 more waiting                                                                 │ 5vh [54]
+│  │   011  ○  Waiting                                                                 │  6 rows = 63vh
+│  │   +5 more waiting                                                                 │ 5vh [54]
 │  │ (•) Live · updated 10:42:07                                                       │ 4vh [43]
 │  └───────────────────────────────────────────────────────────────────────────────────┘   │
 │  5vh safe margin                                                                         │
@@ -445,14 +445,14 @@ Same picture, same proportions, same 6 rows per column. Pixel values: margins 64
 How chosen:
 - A digit is about 0.7 of the font size, so 8vh type gives digits about 5.6 % of the screen height. On a 43" TV (screen ≈ 54 cm tall) that is ≈ 3.0 cm; on 55" ≈ 3.8 cm; on 32" ≈ 2.2 cm [Certain: arithmetic].
 - A common signage rule of thumb is ≈ 2.5 cm of letter height per 3 m of viewing distance [Uncertain: rule of thumb, not a standard]. So 8vh reads to ≈ 3.5 m on 43" and ≈ 4.5 m on 55".
-- The width check uses the longest label ("Ready – please collect", alternative A2/A3): 4-digit token box + icon + label ≈ 93 % of the column at 4vh. It fits on one line in a typical sans font; a wider TV font wraps to two lines, which the row allows.
+- The width check uses the longest label (`Ready – please collect`, tea served, A3): 4-digit token box + icon + label ≈ 93 % of the column at 4vh. It fits on one line in a typical sans font; a wider TV font wraps to two lines, which the row allows.
 - Rows: 90vh safe height − header, headings, overflow and connection line (34vh) leaves 63vh = 6 rows of 10.5vh.
-- Alternative for a longer distance: 10vh tokens (digit ≈ 3.8 cm on 43", ≈ 4.4 m) with **5 rows** per column. This is one constant pair; the owner picks after the real-TV check (Conflict 2).
+- **Decided (owner 11 Dec): 8vh / 6 rows.** Fallback only if UX-AC-30 fails at the owner's measured queue-line distance: 10vh tokens (digit ≈ 3.8 cm on 43", ≈ 4.4 m) with **5 rows** per column. This is one constant pair (`TV_ROWS_PER_COLUMN` and the token size); rows and the other sizes are recomputed the same way (90vh − 34vh fixed parts ÷ 5 rows).
 - Non-16:9 viewports (browser bars take height, or a 4:3 browser window): sizes follow height, the columns follow width. From 4:3 to wider than 16:9 nothing overflows horizontally: a 4-digit token at 8vh needs ≈ 14 % of the width at 4:3, and the status text wraps if needed [Likely].
 
 **What the owner must check on the real TV** (release gate, O-10):
 1. The browser opens `/tv/<slug>` and the board appears (not the fallback text).
-2. From the farthest point of the queue line, a person reads a 3- and a 4-digit token and its status word. Record the distance in metres and the screen size.
+2. From the farthest point of the queue line, a person reads a 3- and a 4-digit token and its status word (including `Ready – please collect`). Record the distance in metres and the screen size. Pass line: UX-AC-30.
 3. Nothing is cut at the screen edges (overscan): the clock, the "Shake" heading and the connection line are fully visible.
 4. The icons show as shapes, not empty boxes.
 5. The page has no scrollbar and the browser's own bars hide or are acceptable.
@@ -464,41 +464,48 @@ How chosen:
 |---|---|---|---|
 | Page and board background | — | ink `#173b32` | — |
 | Token digits, waiting/preparing status, h1, clock, connection line | cream `#f6f6ef` | ink | **10.96 : 1** [Certain: computed WCAG 2.x] |
-| Column headings, "Wellness Pass" eyebrow, served row (token + status text + icon) | lime `#c8df85` | ink | **8.13 : 1** [Certain] |
+| Column headings, "Wellness Pass" eyebrow, served rows of both kinds (tea `Ready – please collect`, shake `Served`: token + status text + icon) | lime `#c8df85` | ink | **8.13 : 1** [Certain] |
 | Reconnecting / Starting panel | ink `#173b32` | lime `#c8df85` | **8.13 : 1** [Certain] |
 | Fallback text (no JS) | cream | ink | 10.96 : 1 |
 
-Rule: every text on the board is ≥ 7 : 1. `muted`, `green` and `danger` are not used on ink (too low). The served row's lime is an extra cue only; its word and icon already differ.
+Rule: every text on the board is ≥ 7 : 1. `muted`, `green` and `danger` are not used on ink (too low). The served row's lime is an extra cue only; its word and icon already differ. The hex values are written literally in the plain CSS (§3), not as custom properties.
 
 #### 2e. Status icons (inline SVG, `aria-hidden="true"`, `focusable="false"`)
-| State | Shape | Why |
-|---|---|---|
-| queued | hollow ring | "not started" (same idea as 04/05 `○`) |
-| preparing | circle, left half filled | "in progress" (`◐`) |
-| served | filled circle with a check cut out | "done/ready" (`●` + `✓`) |
-| unknown state (defensive) | ring with "i" | matches 04 `Ask at the counter` |
-| connection live | small filled dot | — |
-| connection reconnecting / panel | ring with a gap (static, no spin) | — |
+| State (word, A3) | Shape | `data-icon` | Why |
+|---|---|---|---|
+| queued (`Waiting`, both kinds) | hollow ring | `queued` | "not started" (same idea as 04/05 `○`) |
+| preparing (`Preparing`, both kinds) | circle, left half filled | `preparing` | "in progress" (`◐`) |
+| served (tea `Ready – please collect`, shake `Served`) | filled circle with a check cut out, **the same shape for both kinds** | `served` | "done at the counter" (`●` + `✓`); the word carries the instruction, so members learn three shapes, not four |
+| unknown state (`Ask at the counter`, defensive) | ring with "i" | `unknown` | matches 04 `Ask at the counter` |
+| connection live | small filled dot | — | — |
+| connection reconnecting / panel | ring with a gap (static, no spin) | — | — |
 
 ### 3. Components
 
-**Reused, unchanged in behaviour:**
-- `Clock` (`apps/web/app/tv/[center]/clock.tsx`, `data-testid="tv-clock"`, Asia/Kolkata, updates every 10 s). Only its size class changes to the header size [Certain].
-- *Pending owner decision on the client design (D-61, variant E or R; OQ-12): in variant E the clock and the components live in the ES5 client (Conflicts C-1).*
-- `@wp/domain` (import only, no change, so the Android E2E build stays warm): `formatToken`, `pollIsStale`, `normalizePollInterval`, `DEFAULT_POLL_INTERVAL_MS`, `SETTINGS_REFRESH_MS` [Certain].
-- Colour tokens from `globals.css` [Certain].
-- Root layout `lang="en"` [Certain: `app/layout.tsx`].
+Client design = **variant R** (owner 11 Dec): a standard App Router page with one client component; files exactly as under "Design variant R" (API / interfaces). Variant E stays in the spec as an unbuilt fallback; this UX section applies to both unchanged.
 
-**Not reused:** 05's `ConnectionStatusLine` is React Native (Android). The TV needs a web version. 04/05 `orderStateLabel` / `staffOrderStateLabel` wording is for phones ("In queue", "Being prepared", "Served, drinking"); the TV gets its own short public words (copy table) [Certain: owner, labels in `apps/web/lib`].
+**Page and components (TV-only, not shared, so no overlap with 07/08):**
+- `apps/web/app/tv/[center]/page.tsx` (server component): checks the slug with `isValidCenterSlug` (fails, incl. reserved slugs → `notFound()`, §5 S14); sets the title (§4 `tv.title`); renders the board's `<style>` (below), the `<noscript>` fallback and the inline watchdog (§5a), and `<TvBoard>` with props only: slug, public Supabase URL, anon key, `serverNow` (ISO 8601 UTC), copy from `tv-labels.ts`. It reads no database and passes no token data.
+- `apps/web/app/tv/[center]/tv-board.tsx` (`'use client'`, `TvBoard`): renders the whole `main[data-testid=tv-board]` (header with `Clock`, both columns, the two panels, the hidden fallback block, the connection line) and owns `data-state`. It runs the poller from `tv-board-logic.ts` and **one UI tick every 1000 ms** (polling contract "UI tick") that recomputes the display state, the clock and the connection line; it re-renders only when the shown text changes. Column, row, status icon (inline SVG JSX per §2e), panel and connection line are local components in this file or siblings under `app/tv/[center]/`; names are the builder's choice.
+- `apps/web/app/tv/[center]/clock.tsx` **is reused as the file and the look, and changed in behaviour.** `Clock` becomes presentational: props `nowMs: number | null` (the server-corrected time from `TvBoard`'s 1 s tick); it renders `istTime(nowMs)` as `HH:MM` (UTC + 05:30 by arithmetic, `tv-board-logic.ts`), or `--:--` while `nowMs` is null (server HTML and before the first client tick, so hydration matches). It keeps `data-testid="tv-clock"`; it **loses** its own 10 s `setInterval`, `new Date()` and `toLocaleTimeString` (device clock, uncorrected: would fail UX-AC-2b), and its `text-5xl` class (replaced by the plain-CSS clock class). Effect: the minute flips within 1 s, and a TV with a wrong clock shows IST from the server.
+- `apps/web/lib/tv-board-logic.ts` (pure, no React): `parseRows`, `buildColumns` (row order and overflow, §5), `displayState` (§5, C-8), `requestTimeoutMs`, `istTime`, `createPoller`.
+- `apps/web/lib/tv-labels.ts`: every string of §4; state → `{ label, icon }` per kind (A3, no wording switch); `TV_ROWS_PER_COLUMN = 6`; `TV_START_WATCHDOG_MS = 20000`; `TV_CSS`, the plain-CSS string the page renders. No pixel-shift or reload constant (both cut).
 
-**New, TV-only (not shared, so no overlap with 07/08):**
-- `apps/web/lib/tv-labels.ts`: state → `{ label, icon }` for the TV, plus the copy strings below.
-- Under `apps/web/app/tv/[center]/`: board, column, row, status icon, connection line, panel. Names are the builder's choice.
+**Styles: plain CSS, not Tailwind** (variant R permits Tailwind; this design does not use it for the TV page):
+- one unlayered `<style>{TV_CSS}</style>` rendered by `page.tsx`; class names prefixed `tv-` (builder's choice after the prefix);
+- why: a px-then-vh fallback needs two declarations of one property, which a utility class cannot express; unlayered rules beat the root layout's layered Tailwind preflight without `!important`; and on an engine below the Next 16 / Tailwind v4 floor the server shell and the fallback (§5a) still show ink background, cream/lime text and TV-size type instead of browser defaults;
+- colours are the `globals.css` token hex values written literally (no custom properties); `html, body` get the ink background and margin 0 from `TV_CSS`, so ink reaches the screen edge;
+- includes the `@media (max-width: 639px), (orientation: portrait)` block for §5c and the `[data-state="fallback"]` rules for §5a;
+- the root layout (`<html lang="en">`, `globals.css`) stays as it is.
+
+**Reused unchanged:** `@wp/domain`, imported directly (no change to `packages/**`, so the Android E2E build stays cached): `formatToken`, `pollIsStale`, `normalizePollInterval`, `DEFAULT_POLL_INTERVAL_MS`, `SETTINGS_REFRESH_MS`, `isValidCenterSlug` [Certain]. Colour values from `globals.css` [Certain]. Root layout `lang="en"` [Certain: `app/layout.tsx`].
+
+**Not reused:** 05's `ConnectionStatusLine` is React Native (Android). 04/05 `orderStateLabel` / `staffOrderStateLabel` wording is for phones ("In queue", "Being prepared", "Served, drinking"); the TV has its own public words (§4) [Certain: owner].
 
 **No new shared component is proposed.** Nothing here touches the console, the app or `packages/**`.
 
 ### 4. Copy (every string)
-Dash in the served alternative is the owner's en dash (U+2013) with spaces. "…" is U+2026. "·" is U+00B7.
+The dash in `Ready – please collect` is the en dash U+2013 with one space on each side, as in the owner's own words (intent O-6); see §11 Q6. "…" is U+2026. "·" is U+00B7. Served wording = **A3** (owner 11 Dec). History: options A (`Served` in both columns) and A2 (`Ready – please collect` in both) were offered at the gate and not chosen.
 
 | Key | Text | Where |
 |---|---|---|
@@ -507,9 +514,10 @@ Dash in the served alternative is the owner's en dash (U+2013) with spaces. "…
 | tv.heading | `Token board` | h1 |
 | tv.column.tea | `Tea` | h2 |
 | tv.column.shake | `Shake` | h2 |
-| tv.state.queued | `Waiting` | row |
-| tv.state.preparing | `Preparing` | row |
-| tv.state.served | **Option A (default):** `Served` · **A2:** `Ready – please collect` (both columns) · **A3:** tea `Ready – please collect`, shake `Served` (Conflict 1) | row |
+| tv.state.queued | `Waiting` | row, tea and shake, state `queued` |
+| tv.state.preparing | `Preparing` | row, tea and shake, state `preparing` |
+| tv.state.served.tea | `Ready – please collect` | tea row, state `served` (the "collect" row) |
+| tv.state.served.shake | `Served` | shake row, state `served` |
 | tv.state.unknown | `Ask at the counter` | row, for any state value outside the contract (defensive) |
 | tv.row.srPrefix | `Token ` | visually hidden, before the digits, so a screen reader reads "Token 012, Waiting" |
 | tv.empty | `No tokens waiting` | column body when the column has 0 rows |
@@ -517,7 +525,7 @@ Dash in the served alternative is the owner's en dash (U+2013) with spaces. "…
 | tv.conn.connecting | `Connecting…` | connection line before the first good read |
 | tv.conn.live | `Live · updated {time}` | connection line after a good read |
 | tv.conn.reconnecting | `Reconnecting… · last updated {time}` | after a failed read (and while stale), if there was a good read |
-| tv.conn.reconnectingNoTime | `Reconnecting…` | a read failed and there was never a good read |
+| tv.conn.reconnectingNoTime | `Reconnecting…` | a read failed and there was never a good read (starting after a failure, and stale without a good read; C-8) |
 | tv.panel.starting.title | `Starting the board…` | panel before the first good read |
 | tv.panel.starting.body | `Token numbers will show here in a moment.` | same |
 | tv.panel.stale.title | `Reconnecting…` | panel when stale |
@@ -526,9 +534,11 @@ Dash in the served alternative is the owner's en dash (U+2013) with spaces. "…
 | tv.fallback.title | `The live board can't run in this browser.` | static fallback (no JS, failed or too old) |
 | tv.fallback.body | `Please ask at the counter for your token.` | same |
 | tv.fallback.staff | `Staff: open this page in a newer browser. See the TV set-up sheet.` | same |
-| tv.clock.placeholder | `--:--` | existing, before the clock starts |
+| tv.clock.placeholder | `--:--` | server HTML and before the first client tick |
 
-`{time}` = the time of the last good read, Asia/Kolkata, 24-hour with seconds, `10:42:07` (same clock style as the existing TV clock, which is 24-hour; seconds show that the line is moving every 2 s). Not "am/pm" like 05's phone line, on purpose: the TV clock beside it is 24-hour.
+`{time}` = the time of the last good read, IST (UTC + 05:30 by arithmetic, corrected by the server time), 24-hour with seconds, `10:42:07` (seconds show that the line moves every 2 s). Not "am/pm" like 05's phone line, on purpose: the TV clock beside it is 24-hour. The clock itself is `HH:MM`, 24-hour, hours zero-padded (`09:05`).
+
+The invalid-slug 404 (§5 S14) has no copy of ours: it is Next.js's default not-found page, the same one `/c/<invalid>` shows today (no app `not-found.tsx` exists).
 
 No 05 "Couldn't update" / "Try again": the TV has no button and nobody to press it.
 
@@ -538,45 +548,53 @@ All states keep: header, clock, the two column headings, the connection line. Th
 
 | # | State | When | Columns show | Connection line |
 |---|---|---|---|---|
-| S1 | **First load (starting)** | page loaded, no good read yet, < 2 × interval since start, no failed read | one lime panel across both columns: "Starting the board…" / "Token numbers will show here in a moment." No rows, no "No tokens waiting" (we don't know yet) | `Connecting…` |
+| S1 | **First load (starting)** | page loaded, no good read yet, ≤ 2 × interval since the client started. **A failed read does not end it** (C-8) | one lime panel across both columns: "Starting the board…" / "Token numbers will show here in a moment." No rows, no "No tokens waiting" (we don't know yet), no overflow line | `Connecting…`; after the first failed read `Reconnecting…` (no time) |
 | S2 | **Empty queue** | good read, 0 rows for a column | that column: "No tokens waiting" (cream, 4vh, near the top of the column); overflow slot empty | `Live · updated {time}` |
 | S3 | **Normal** | good read, 1–6 rows in a column | rows in the order below; overflow slot empty | `Live · updated {time}` |
-| S4 | **Overflow** | > 6 rows for a column | first 6 rows; overflow line `+{n} more waiting`, n = the open (waiting/preparing) rows of that column not shown | Live |
-| S5 | **Served linger** | the read returns a served row (server keeps it for `tv_served_linger_s`, default 60 s) | the row in lime with the served icon and the served word (Option A/A2/A3). It leaves at the first read after the linger. The TV does no linger filtering of its own [Certain: 05 Polling contract] | Live |
+| S4 | **Overflow** | > 6 rows for a column | first 6 rows after the row-order rule below; overflow line `+{n} more waiting`, n = the `queued`/`preparing` rows of that column not shown | Live |
+| S5 | **Served linger (A3)** | the read returns a `served` row (the server keeps it for `tv_served_linger_s`, default 60 s) | tea: `Ready – please collect`, moved to the top of the Tea column; shake: `Served`, at its returned position (end of the Shake column). Both in lime with the served icon. The row leaves at the first read that no longer returns it. The TV does no linger filtering of its own [Certain: 05 Polling contract] | Live |
 | S6 | **Reconnecting (not yet stale)** | the latest read failed, the last good read is ≤ 2 × interval old | rows from the last good read stay (still within the freshness rule) | `Reconnecting… · last updated {time}` |
-| S7 | **Stale** | last good read > 2 × interval old (`pollIsStale`), for any reason: network down, server error, browser offline, timers throttled | **all token rows, empty lines and overflow lines are removed from the DOM**; one lime panel across both columns: "Reconnecting…" / "Token numbers will show again when the connection is back." / "Please ask at the counter." | `Reconnecting… · last updated {time}` (or `Reconnecting…` if never updated) |
+| S7 | **Stale** | last good read > 2 × interval old (`pollIsStale`), or never a good read and > 2 × interval since start; for any reason: network down, server error, browser offline, timers throttled | **all token rows, empty lines and overflow lines are removed from the DOM** (C-6); one lime panel across both columns: "Reconnecting…" / "Token numbers will show again when the connection is back." / "Please ask at the counter." | `Reconnecting… · last updated {time}`, or `Reconnecting…` if there was never a good read |
 | S8 | **Back online** | first good read after S6/S7 | panel removed at once; rows rendered from that read only (never the old rows); no fade | `Live · updated {time}` |
-| S9 | **JS disabled, failed or too old (fallback)** | no script runs (`<noscript>`), or the board has not started within 20 s of load | static text only: `tv.fallback.title` (6vh), `.body` (3.5vh), `.staff` (2.8vh); header with "Token board" stays; no rows, no clock time (`--:--` or hidden) | none |
-| S10 | **Unknown or inactive center** | `tv_board` returns 0 rows | **identical to S2**: both columns "No tokens waiting", Live line. Same HTTP status, same title, same DOM apart from times [Certain: owner] | Live |
+| S9 | **Fallback: JS disabled, or the client never started** | JS off (`<noscript>`), or the client has not started within 20 s of load (engine below the Next 16 floor, client chunk failed, hydration threw) | static text only: `tv.fallback.title` (6vh), `.body` (3.5vh), `.staff` (2.8vh); header ("Wellness Pass", "Token board", clock `--:--`) stays; no columns, no rows, no panels. Details §5a | none (hidden) |
+| S10 | **Unknown or inactive center (valid-format slug, C-3)** | `tv_board` returns 0 rows | **identical to S2**: both columns "No tokens waiting", Live line. Same HTTP status (200), same title, same DOM apart from times [Certain: owner] | Live |
 | S11 | **Tab hidden / returned** | browser tab or app hidden (`visibilityState`) | polling pauses. On return: one read at once. If the last good read is older than 2 × interval at return, S7 shows until that read succeeds (normally < 1 s), then S8 | as S6–S8 |
 | S12 | **Very long open** | the page runs all day, every day | see §5b | Live |
-| S13 | **Mobile / narrow** | viewport width < 640 px (someone opens the link on a phone) | see §5c | Live |
+| S13 | **Mobile / narrow** | viewport width < 640 px or portrait (someone opens the link on a phone) | see §5c | Live |
+| S14 | **Invalid-format or reserved slug** | the slug fails `isValidCenterSlug` (e.g. `BAD_`, `a`, 41+ characters, `demo`, `tv`, `admin`) | **HTTP 404, the same page `/c/<invalid>` shows today**: `page.tsx` calls `notFound()` before rendering anything of the board, and the app has no `not-found.tsx`, so it is Next.js's default not-found page. No board, no Supabase request. No copy of ours (owner 11 Dec, OQ-8). This is not an oracle: the format rule is public and says nothing about which centers exist | — |
 
-**Row order inside a column.**
-- Option A: exactly the order the read returns (open rows first by `queued_at`, then served rows) [Certain: AC-19 order].
-- Options A2/A3: "Ready – please collect" rows move to the top of their column (otherwise the returned order is kept), so overflow never hides a "collect" call. Overflow still counts only hidden waiting/preparing rows.
+**Row order inside a column (A3).**
+- **What the server returns** (05 `tv_board`: `order by (o.state = 'served'), o.kind, o.queued_at, v.token_no`, limit 200) [Certain: `20261210000002_queue_functions.sql` l.676]: all open rows (queued and preparing together, by `queued_at`) **before** all served rows; within each group by kind, then `queued_at`, then token.
+- **Shake column:** shown exactly in the returned order. Served shake rows (`Served`) come last, so the overflow can hide them; accepted, because `Served` asks nothing of the member.
+- **Tea column:** the client makes exactly one move: every tea row whose state is `served` (`Ready – please collect`) is placed before all other tea rows. The move is stable: collect rows keep their returned order among themselves, and the other tea rows (queued, preparing, unknown state) keep their returned order. Because the server returns served rows after open rows, without this move a collect row would sit below up to 6 open rows and be hidden by the overflow. No other sorting happens (not by token, not by state).
+- **Then** the first `TV_ROWS_PER_COLUMN` (6) rows of each column show.
+- **Overflow** `+{n} more waiting`: n = rows of that column **not shown** whose state is `queued` or `preparing`. Hidden served rows (a hidden shake `Served`, or a 7th or later tea collect row) and hidden unknown-state rows are not counted and get no copy.
+- **Only within the poll:** the reorder works on the rows of the latest good read alone. The board never keeps, adds or invents a row the latest read did not return; a collect row disappears at the first read without it. If the server's 200-row cap cut served rows (only with > 200 open rows of the day at one center, not reachable in R1 [Likely]), those collect rows are simply not shown.
+- **More than 6 collect rows at once** (7+ teas served within one 60 s linger): the first 6 in returned order show, the rest wait until earlier ones leave; the open tea rows are then all hidden and counted in the overflow. Accepted [Likely rare: usually one staff member serves].
 - A token can be in only one column at a time (the shake joins the queue only when the tea is completed, and completed tea is not returned) [Likely: architecture Order states + AC-19].
 
 **Rows the board does not get.** `locked`, `completed` and `cancelled` orders never arrive (AC-19), so the TV never shows "cancelled". A cancelled token simply leaves the board at the next read.
 
 **200-row cap.** The read returns at most 200 rows. The overflow count is then a lower bound. Not reachable at one center in R1 [Likely]; no extra copy.
 
-#### 5a. Fallback mechanics (S9)
-- The server HTML contains no token data (SSR must not render tokens: with no JS they would never update, so they would be stale as current).
-- The server HTML shows S1's panel by default. If no client script has started the board within 20 s (script failed, engine too old), the text becomes the fallback (S9). With JS disabled, `<noscript>` shows S9 at once.
-- How the 20 s switch is done (old-engine-safe inline ES5 script, or CSS) is the architect's choice (Q1).
+#### 5a. Server shell, no-JS and never-started fallback (S9)
+- **No token data on the server.** The page reads no database; `TvBoard`'s server render is the starting state. Neither the HTML markup nor the RSC payload Next embeds in the page holds a token, a row or a database value (UX-AC-27). Tokens rendered on the server would never update with JS off, so they would be stale data shown as current.
+- **What the server-rendered shell shows** (before hydration, and for as long as the client does not start): header ("Wellness Pass", "Token board", clock `--:--`), the two column headings, the starting panel ("Starting the board…" / "Token numbers will show here in a moment.") and the connection line `Connecting…`; `tv-board` has `data-state="starting"`. It is styled by the plain `TV_CSS` (§3), so it looks the same on any engine that can parse the page.
+- **JS disabled:** a `<noscript>` block rendered by `page.tsx` holds the fallback text (`data-testid="tv-fallback"`) and a `<noscript><style>` that hides the starting panel, the column sections and the connection line. It shows at once, with no timer. `data-state` stays `starting` in this case (nothing can change it); tests check what is visible.
+- **JS on, client never starts:** the shell shows for 20 s (`TV_START_WATCHDOG_MS`). Then an inline watchdog `<script>` rendered by `page.tsx` (written in ES3 syntax, so any engine runs it) sets `data-state="fallback"` on `tv-board` if `window.WpTvBoardStarted` is not `true`. Nothing else: `TV_CSS` rules keyed on `[data-state="fallback"]` hide the panels, the column sections and the connection line and show the hidden fallback block (`tv-fallback`, rendered by `TvBoard`, `display:none` otherwise). This is what variant R can honestly offer on an engine below its floor: a styled "Starting the board…" for 20 s, then a static message for members and staff. Never tokens.
+- **Started flag:** `TvBoard` sets `window.WpTvBoardStarted = true` in an effect after its first client render.
+- **Late start** (the client starts after the watchdog fired, e.g. a very slow TV): the board takes over. React does not repair the attribute the watchdog changed, so `TvBoard` writes `data-state` itself when it starts (any value other than `fallback`); with the CSS rule above the fallback block hides and the board shows (UX-AC-26b). The mechanism is the builder's; the requirement is UX-AC-26b.
 
 #### 5b. Very long open (burn-in, memory)
-- **Pixel shift (proposed, cheap):** every 10 minutes the whole safe-area content moves to the next of 4 positions (offsets 0/0, 6/0, 6/6, 0/6 CSS px), instantly, no animation. It stays inside the 5 % margin. This reduces static image retention of the headings on OLED/plasma panels; LCDs barely need it [Likely]. The owner may drop it (Q3).
-- The clock (every 10 s) and the connection line time (every poll) change anyway.
-- *Pending owner decision on the client design (D-61, variant E or R; OQ-12): variant E ticks the clock every 1 s (Conflicts C-1).*
-- **Daily reload:** see Conflict 4 (owner decides).
+- **No pixel shift and no automatic reload** (owner 11 Dec). A TV keeps the page it loaded until someone reloads it or the TV restarts. After a deploy an open TV keeps running the old client until then (contract stability is under "Backward compatibility").
+- The clock (minute, checked every 1 s) and the connection line time (every good read) change anyway.
+- Memory: the client keeps only the latest read's rows and a few times; nothing grows with run time (no row history, no log, no console output).
 - Out of 06: dimming or blanking the screen on a schedule, any moving screensaver.
 - Release-gate check: the TV's own auto-standby is off (set-up sheet step 6).
 
 #### 5c. Mobile / narrow (< 640 px wide, or portrait)
 - Same data, same copy, no personal data (it is the same public page).
-- Columns stack: Tea above Shake. Each still shows at most 6 rows + overflow line.
+- Columns stack: Tea above Shake (`@media (max-width: 639px), (orientation: portrait)` in `TV_CSS`, C-10). Each still shows at most 6 rows + overflow line, with the same row-order rule.
 - Token digits 40 px, status 18 px, headings 24 px; ≥ 7 : 1 as on the TV.
 - Vertical scrolling is allowed only here; never horizontal scrolling.
 - At ≥ 640 px wide in landscape, the TV layout applies.
@@ -587,61 +605,76 @@ All states keep: header, clock, the two column headings, the connection line. Th
 - **No focusable element** on the board: Tab and the remote's arrow/OK keys do nothing. 48 dp targets: not applicable (no targets).
 - **`cursor: none`** on the board, so a TV pointer does not sit in front of tokens where the browser honours it [Uncertain per TV].
 - **Contrast ≥ 7 : 1** for all text (§2d). Status never by colour alone (§2e).
-- **Motion:** none (state changes are instant; the pixel shift is a jump of ≤ 6 px every 10 min).
+- **Motion:** none (state changes are instant; no pixel shift).
 
 ### 7. UX acceptance criteria (Playwright unless noted)
 Test approach for the tester: Playwright routes the board's poll request (`page.route`) to return chosen rows, an error or no answer, and uses `page.clock` for interval and staleness timing. A real-stack test (seeded center) covers S2/S3 and S10 end to end. Viewports: 1920×1080 and 1280×720 unless stated. "Interval" = the TV poll interval the page uses (default 2000 ms).
 
 - **UX-AC-1 Title and language.** Given `/tv/<slug>` for any valid-format slug (C-3), when the page loads, then `document.title` is exactly `Token board · Wellness Pass` and `<html lang="en">`; the title never contains the slug or the center name.
-- **UX-AC-2 Header.** Given a good read, then the h1 "Token board", the text "Wellness Pass" and `tv-clock` matching `^\d{1,2}:\d{2}$` are visible, and h2 "Tea" is left of h2 "Shake" (bounding box x).
-- **UX-AC-3 Starting state.** Given the poll request never answers, when the page has loaded and < 2 × interval has passed, then `tv-board` has `data-state="starting"`, `tv-panel-starting` shows "Starting the board…" and "Token numbers will show here in a moment.", `tv-connection` reads `Connecting…`, and there is no `tv-row-*`, no `tv-empty-*` element.
-- **UX-AC-4 Status text + icon per state.** Given a read with one tea row in each of `queued`, `preparing`, `served`, then each `tv-row-tea-<token>` contains `tv-token` with the formatted token, `tv-status` with exactly `Waiting` / `Preparing` / the chosen served word (Option A: `Served`), and one `tv-status-icon` that is an `svg` with `aria-hidden="true"` and `data-icon` = `queued` / `preparing` / `served` (three different values). Same for shake rows.
+- **UX-AC-2 Header.** Given a good read, then the h1 "Token board", the text "Wellness Pass" and `tv-clock` matching `^\d{1,2}:\d{2}$` are visible, and h2 "Tea" is left of h2 "Shake" (bounding box x). When the (server-corrected) clock passes a minute boundary, `tv-clock` shows the new minute within 1 s (1 s UI tick; `page.clock`). The raw server HTML has `tv-clock` text `--:--`.
+- **UX-AC-3 Starting state.** Given the poll request never answers, when the page has loaded and less than the request time limit (`requestTimeoutMs(interval)`, 3000 ms at 2000 ms; after it the held read counts as failed, UX-AC-3b) has passed, then `tv-board` has `data-state="starting"`, `tv-panel-starting` shows "Starting the board…" and "Token numbers will show here in a moment.", `tv-connection` reads `Connecting…`, and there is no `tv-row-*`, no `tv-empty-*` and no `tv-overflow-*` element.
+- **UX-AC-3b Failed reads before the first good read (C-8).** Given every board read fails from the start (HTTP 500), when the clock is at start + 1.5 × interval, then `tv-board` has `data-state="starting"`, `tv-panel-starting` still shows its two lines, `tv-connection` reads exactly `Reconnecting…`, and there is no `tv-row-*`, `tv-empty-*` or `tv-overflow-*`. When the clock passes start + 2 × interval + 1 ms (checked within 1 s), then `data-state="stale"`, `tv-panel-starting` is gone, `tv-panel-stale` shows its three lines, and `tv-connection` reads exactly `Reconnecting…` (no "last updated").
+- **UX-AC-4 Status text + icon per kind and state (A3).** Given a read with one tea row and one shake row in each of `queued`, `preparing`, `served`, then each `tv-row-<kind>-<token>` contains `tv-token` with the formatted token, one `tv-status-icon` that is an `svg` with `aria-hidden="true"`, and `tv-status` with exactly (string equality, after trimming):
+  | kind | `queued` | `preparing` | `served` |
+  |---|---|---|---|
+  | tea | `Waiting`, `data-icon="queued"` | `Preparing`, `data-icon="preparing"` | `Ready – please collect` (en dash U+2013, one space each side), `data-icon="served"` |
+  | shake | `Waiting`, `data-icon="queued"` | `Preparing`, `data-icon="preparing"` | `Served`, `data-icon="served"` |
+
+  The text `Served` never appears in the Tea column and the text `collect` never appears in the Shake column.
 - **UX-AC-5 Token format.** Given rows with `token_no` 7, 12, 999, 1000, then `tv-token` texts are `007`, `012`, `999`, `1000`.
 - **UX-AC-6 Unknown state value (defensive).** Given a row with a `state` outside queued/preparing/served, then its row shows `Ask at the counter` with `data-icon="unknown"` and the page shows no error.
 - **UX-AC-7 Empty queue.** Given a read with 0 rows, then `tv-empty-tea` and `tv-empty-shake` each read `No tokens waiting`, `tv-connection` reads `Live · updated HH:MM:SS`, and no overflow text is shown.
 - **UX-AC-8 Unknown / inactive center = empty (no oracle).** Given the real stack, when `/tv/<unknown valid-format slug>` (C-3) and `/tv/<inactive-slug>` and `/tv/<active-slug-with-empty-queue>` are opened, then all three return HTTP 200 and their `tv-board` inner text is identical after replacing times (`\d{1,2}:\d{2}(:\d{2})?`) with a placeholder.
 - **UX-AC-9 Overflow.** Given 9 tea rows (all open) and 6 shake rows, then exactly 6 `tv-row-tea-*` are shown (the first 6 returned), `tv-overflow-tea` reads `+3 more waiting`, and `tv-overflow-shake` is empty. Given 7 tea rows, the text is `+1 more waiting`.
-- **UX-AC-10 Overflow ignores served.** Given 6 open tea rows and 2 served tea rows (Option A), then the 6 open rows are shown and `tv-overflow-tea` is empty (served rows are not "waiting").
-- **UX-AC-11 Served linger row.** Given a read with a served shake row, then the row shows the served word and icon in lime `rgb(200, 223, 133)`; given the next read without it, the row is gone after that read. (If the owner picks A2/A3: the "Ready – please collect" row is the first row of its column even with 6 open rows; then 5 open rows show and the overflow counts the rest.)
-- **UX-AC-12 Order as returned.** Given a read whose tea rows come in the order 010, 008, 009, then the tea column shows 010, 008, 009 (the board does not re-sort; Option A).
+- **UX-AC-10 Overflow ignores served (Shake).** Given 6 open shake rows followed by 2 served shake rows (server order), then the 6 open rows are shown in the returned order, no `Served` row is visible, and `tv-overflow-shake` is empty (served rows are not "waiting").
+- **UX-AC-11 Served linger row.** Given a read with one served shake row and ≤ 5 open shake rows, then that row shows `Served` with `data-icon="served"`, and its `tv-token` and `tv-status` have colour `rgb(200, 223, 133)`; given the next read without it, the row is gone after that read. The same for a served tea row with `Ready – please collect`.
+- **UX-AC-12 No re-sorting of open rows.** Given a read whose tea rows (all open) come in the order 010, 008, 009, then the Tea column shows 010, 008, 009. Given shake rows in the order 005 (queued), 003 (preparing), 006 (served), then the Shake column shows 005, 003, 006. The board never sorts by token or state; its only move is UX-AC-31.
 - **UX-AC-13 Reconnecting, not yet stale.** Given a good read at T and a failed read after it, when the clock is at T + 1.5 × interval, then the rows from T are still shown, `tv-board` `data-state="live"`, and `tv-connection` reads `Reconnecting… · last updated <T as HH:MM:SS>`.
 - **UX-AC-14 Stale hides tokens.** Given a good read at T and every later read failing (error status, network abort, or no answer), when the clock passes T + 2 × interval + 1 ms, then `tv-board` has `data-state="stale"`, there are **0** `tv-row-*`, `tv-empty-*` and `tv-overflow-*` elements in the DOM, `tv-panel-stale` shows "Reconnecting…", "Token numbers will show again when the connection is back." and "Please ask at the counter.", and `tv-connection` reads `Reconnecting… · last updated <T>`. Checked within 2 × interval + 1 s of the cut (intent metric 3).
 - **UX-AC-15 Back online.** Given the stale state, when the next read succeeds with rows R, then within one interval `tv-panel-stale` is gone, exactly rows R are shown (none of the pre-cut rows that R lacks), and `tv-connection` reads `Live · updated <new time>`.
 - **UX-AC-16 Hidden tab.** Given a good read, when `visibilityState` becomes `hidden` for 5 × interval, then no poll request is made while hidden; when it becomes `visible`, then one poll request is made at once; while it is in flight the board shows the stale panel (last read older than 2 × interval), and on success the rows of that read.
 - **UX-AC-17 Connection line always visible.** Given each of starting, live, reconnecting and stale, then `tv-connection` is visible inside the viewport and its text is one of the four copy strings (§4).
-- **UX-AC-18 Contrast.** Given a good read with queued, preparing and served rows, then computed colours are: `tv-board` background `rgb(23, 59, 50)`; `tv-token` of waiting/preparing rows `rgb(246, 246, 239)` (10.96 : 1); served row token and status `rgb(200, 223, 133)` (8.13 : 1); `tv-panel-stale` text `rgb(23, 59, 50)` on `rgb(200, 223, 133)` (8.13 : 1). The test computes the WCAG ratio from the computed values and asserts ≥ 7 : 1 for every token, status, heading, connection and panel text.
+- **UX-AC-18 Contrast.** Given a good read with queued, preparing and served rows, then computed colours are: `tv-board` background `rgb(23, 59, 50)`; `tv-token` of waiting/preparing rows `rgb(246, 246, 239)` (10.96 : 1); served row token and status, tea (`Ready – please collect`) and shake (`Served`), `rgb(200, 223, 133)` (8.13 : 1); `tv-panel-stale` text `rgb(23, 59, 50)` on `rgb(200, 223, 133)` (8.13 : 1). The test computes the WCAG ratio from the computed values and asserts ≥ 7 : 1 for every token, status, heading, connection and panel text.
 - **UX-AC-19 Token size.** Given a good read at 1920×1080 and at 1280×720, then for every `tv-token`, computed `font-size` ÷ `window.innerHeight` ≥ 0.075 (design value 0.08), `font-weight` ≥ 700, and `font-variant-numeric` includes `tabular-nums`; status text `font-size` ÷ `innerHeight` ≥ 0.037.
-- **UX-AC-20 No scrollbars at TV sizes.** Given the worst case (6 rows per column with 4-digit tokens, the longest served word of the chosen option, both overflow lines visible), at 1920×1080 and 1280×720, then `documentElement.scrollWidth ≤ clientWidth` and `scrollHeight ≤ clientHeight`, and every `tv-row-*`, `tv-overflow-*`, `tv-connection` and `tv-clock` bounding box lies inside the 5 % safe area (x ≥ 0.05·W − 1, right ≤ 0.95·W + 1, y ≥ 0.05·H − 1, bottom ≤ 0.95·H + 1; pixel shift off or at offset 0).
+- **UX-AC-20 No scrollbars at TV sizes.** Given the worst case (6 rows per column with 4-digit tokens; the Tea column's 6 rows all `Ready – please collect`, the longest label; both overflow lines showing text), at 1920×1080 and 1280×720, then `documentElement.scrollWidth ≤ clientWidth` and `scrollHeight ≤ clientHeight`, and every `tv-row-*`, `tv-overflow-*`, `tv-connection` and `tv-clock` bounding box lies inside the 5 % safe area (x ≥ 0.05·W − 1, right ≤ 0.95·W + 1, y ≥ 0.05·H − 1, bottom ≤ 0.95·H + 1).
 - **UX-AC-21 No personal data in the DOM.** Given a real-stack center with fixture members who have open orders, when the board shows their tokens, then `document.documentElement.outerHTML` contains no `+91`, no run of 10 digits starting 6–9, no UUID (`[0-9a-f]{8}-[0-9a-f]{4}-…`), no fixture member display name and no center name (the fixture center's `name`); and the visible text of `tv-board` matches only: the copy strings of §4, tokens `\d{3,4}`, and times.
 - **UX-AC-22 No live region, nothing focusable.** Given a good read, then no element inside `tv-board` has `aria-live`, `role="status"`, `role="alert"` or `role="log"`; pressing Tab 3 times leaves `document.activeElement` = `body`; there is no `a`, `button`, `input` or `[tabindex]` inside `tv-board`.
 - **UX-AC-23 Screen reader names.** Given a good read with tea token 12 waiting, then the tea column is a region/section with accessible name `Tea`, and `tv-row-tea-012` has the accessible text `Token 012 Waiting` (whitespace normalised; icon not included).
 - **UX-AC-24 No motion.** Given a good read followed by a changed read, then `document.getAnimations().length === 0` and every `tv-row-*` has computed `transition-duration` `0s`.
-- **UX-AC-25 Fallback without JS.** Given a browser context with JavaScript disabled, when `/tv/<slug>` loads, then `tv-fallback` shows `The live board can't run in this browser.`, `Please ask at the counter for your token.` and `Staff: open this page in a newer browser. See the TV set-up sheet.`, and there is no token digit text on the page.
-- **UX-AC-26 Fallback when the board does not start.** Given JS enabled but the board's client script blocked (`page.route` aborts it), when 20 s pass, then `tv-fallback` is visible with the same text and there are no token rows. Given the script loads normally, then `tv-fallback` is not visible at any time after the board starts.
-- **UX-AC-27 No tokens in server HTML.** Given an active center with open orders, when the raw HTTP response for `/tv/<slug>` is read (no JS), then it contains none of the open tokens' formatted numbers inside any `tv-row-*` element and no `tv-row-` test id at all.
+- **UX-AC-25 Fallback without JS.** Given a browser context with JavaScript disabled, when `/tv/<slug>` loads, then `tv-fallback` shows `The live board can't run in this browser.`, `Please ask at the counter for your token.` and `Staff: open this page in a newer browser. See the TV set-up sheet.`, `tv-panel-starting` and `tv-connection` are not visible, and there is no token digit text on the page.
+- **UX-AC-26 Fallback when the board does not start.** Given JS enabled but the TV page's client chunk(s) blocked (`page.route` aborts requests matching `/_next/static/chunks/app/tv/**`, variant R), then at load + 19 s `tv-panel-starting` is visible and no `tv-fallback` is visible; when load + 20 s has passed (checked within 1 s), then `tv-board` has `data-state="fallback"`, a `tv-fallback` is visible with the three UX-AC-25 lines, `tv-panel-starting` and `tv-connection` are not visible, and there are no token rows. Given the chunks load normally, then no `tv-fallback` is visible at any time after the board starts.
+- **UX-AC-26b Late start takes over.** Given the client chunk(s) held for 25 s and then served, and good reads mocked, when the board starts (after the fallback has shown), then within 2 × interval + 1 s no `tv-fallback` is visible, `data-state` is `live` and the mocked rows show.
+- **UX-AC-27 No tokens in server HTML.** Given an active center with open orders, when the raw HTTP response for `/tv/<slug>` is read (no JS; the whole body, including the RSC payload Next embeds in it), then it contains none of the open tokens' formatted numbers inside any `tv-row-*` element and no `tv-row-` test id at all.
 - **UX-AC-28 Narrow width.** Given a 390×844 viewport and a good read, then Tea is above Shake (bounding box y), `scrollWidth ≤ clientWidth`, `tv-token` font-size ≥ 32 px, and UX-AC-21's privacy checks pass.
-- **UX-AC-29 Pixel shift (if kept, Q3).** Given a good read, when the clock advances 10 min, then the safe-area content's offset changes to the next of (0,0) (6,0) (6,6) (0,6) px, and UX-AC-20's safe-area check still passes at every offset.
-- **UX-AC-30 Real TV (manual, release gate).** Given the staging board on the pilot TV, then the owner records: board starts (not fallback), farthest readable distance for a 4-digit token and its status word, nothing cut by overscan, icons render as shapes, no scrollbar, no auto-standby within 4 h; evidence in `sdlc/releases/R1/`.
-  > *Proposed edit (architect, for the designer and owner; not applied): add a pass line to UX-AC-30: "Pass: a 4-digit token and its status word are read correctly from the owner's measured farthest queue-line distance; otherwise switch to 10vh / 5 rows (Conflict 2) and re-check." The freshness stopwatch is AC-17.*
+- **UX-AC-29 Withdrawn (owner 11 Dec: pixel shift cut).** Id kept so ids stay stable; no test.
+- **UX-AC-30 Real TV (manual, release gate).** Given the staging board on the pilot TV at the default 8vh / 6 rows, then the owner records: the board starts (not the fallback), the screen size, the farthest point of the queue line in metres, whether a 4-digit token and its status word (`Waiting`, `Preparing`, `Ready – please collect`, `Served`) are read correctly from there, nothing cut by overscan (clock, "Shake" heading, connection line fully visible), icons render as shapes, no scrollbar, no auto-standby within 4 h; evidence in `sdlc/releases/R1/`. **Pass:** a 4-digit token and its status word are read correctly from the owner's measured farthest queue-line distance. **Otherwise** switch to 10vh tokens / 5 rows per column (§2c) and re-check; that switch is a constant change, and UX-AC-9/19/20/31/32 then run with 5 rows and token size ≥ 0.095 × `innerHeight`. The freshness stopwatch is AC-17.
+- **UX-AC-31 Collect rows first in the Tea column (A3).** Given one read whose rows come in this order: tea 010 queued, tea 011 preparing, shake 005 queued, tea 004 served, tea 006 served, shake 003 served (open rows first, then served, as the server returns them), then the Tea column shows, top to bottom, exactly `tv-row-tea-004`, `tv-row-tea-006`, `tv-row-tea-010`, `tv-row-tea-011`; rows 004 and 006 each have `tv-status` exactly `Ready – please collect`, `data-icon="served"` and lime token and status; the Shake column shows exactly 005 then 003, with 003 reading `Served` (not moved). Given the next read returns the same rows without tea 004, then 004 is gone and 006 is the first Tea row. The board never shows a row that its latest good read did not return.
+- **UX-AC-32 Overflow with collect rows.** Each case is one mocked read; rows listed in returned order; `O` = open (queued or preparing), `C` = served.
+  - (a) Tea O1…O8 then C1, C2 → Tea shows C1, C2, O1, O2, O3, O4; `tv-overflow-tea` reads `+4 more waiting`.
+  - (b) Tea O1…O6 then C1 → Tea shows C1, O1…O5; `tv-overflow-tea` reads `+1 more waiting`.
+  - (c) Tea O1, O2, O3 then C1…C7 → Tea shows C1…C6; C7 is not in the DOM; `tv-overflow-tea` reads `+3 more waiting` (C7 not counted).
+  - (d) Shake O1…O8 then C1 → Shake shows O1…O6; C1 is not in the DOM; `tv-overflow-shake` reads `+2 more waiting`.
+  - (e) Tea O1…O5 then C1 → Tea shows C1, O1…O5; `tv-overflow-tea` is empty.
+- **UX-AC-33 Invalid-format or reserved slug (S14).** Given `/tv/BAD_`, `/tv/a`, `/tv/demo`, `/tv/tv` and `/tv/admin`, then each returns HTTP 404, its visible body text equals that of `/c/BAD_` (the same Next.js default not-found page), and it has no `tv-board`, no `tv-fallback`, and the page makes no request to the Supabase URL.
 
 ### 8. Test IDs (`data-testid`) the tester will need
 | ID | Element | State(s) |
 |---|---|---|
-| `tv-board` | board root (`main` content); carries `data-state` = `starting` / `live` / `stale` / `fallback` | all |
-| `tv-clock` | clock (existing) | all |
+| `tv-board` | board root (`main`, rendered by `TvBoard`); carries `data-state` = `starting` / `live` / `stale` / `fallback` (`fallback` is set only by the watchdog, §5a; with JS off it stays `starting`) | all |
+| `tv-clock` | clock (`Clock`, driven by `TvBoard`'s 1 s tick; `--:--` in server HTML) | all |
 | `tv-column-tea`, `tv-column-shake` | column section | all but fallback |
 | `tv-row-tea-<token>`, `tv-row-shake-<token>` | one row; `<token>` = formatted token, e.g. `tv-row-tea-012` | live, reconnecting |
 | `tv-token` | digits inside a row | live, reconnecting |
-| `tv-status` | status text inside a row | live, reconnecting |
-| `tv-status-icon` | SVG icon inside a row; carries `data-icon` = `queued` / `preparing` / `served` / `unknown` | live, reconnecting |
+| `tv-status` | status text inside a row (A3 words, §4) | live, reconnecting |
+| `tv-status-icon` | SVG icon inside a row; carries `data-icon` = `queued` / `preparing` / `served` / `unknown`; `served` for both the tea collect row and the shake served row | live, reconnecting |
 | `tv-empty-tea`, `tv-empty-shake` | "No tokens waiting" | live (0 rows in that column) |
-| `tv-overflow-tea`, `tv-overflow-shake` | overflow line (present while live/reconnecting, empty text when no overflow; removed when stale, UX-AC-14, C-6) | live, reconnecting |
+| `tv-overflow-tea`, `tv-overflow-shake` | overflow line: present while live (incl. reconnecting, not yet stale) with empty text when no overflow; absent in starting, stale and fallback (UX-AC-3, UX-AC-14, C-6) | live, reconnecting |
 | `tv-connection` | connection line | starting, live, reconnecting, stale |
 | `tv-panel-starting` | starting panel | starting |
 | `tv-panel-stale` | reconnecting panel | stale |
-| `tv-fallback` | static fallback text | fallback / no JS |
+| `tv-fallback` | static fallback text; in the DOM twice (the hidden block rendered by `TvBoard` and the `<noscript>` block); only one is ever visible, so tests select the visible one | fallback / no JS |
 
-`data-state` and `data-icon` are test hooks, not accessibility props.
+`data-state` and `data-icon` are test hooks, not accessibility props. **No ID changed with variant R or A3**: no new `data-testid`, `data-state` or `data-icon` value; the collect row is told apart by its `tv-status` text and its position (UX-AC-31). The script-level hooks of variant E (`#tv-config`, `window.WpTvBoard`, `tv-icon-*` prototypes, `tv-list-*`) do not exist in variant R; `window.WpTvBoardStarted` stays (watchdog flag, §5a).
 
 ### 9. Proposed ui-reference.md addition
 (For the orchestrator or a later design commit; `ui-reference.md` is not edited in this spec.)
@@ -649,29 +682,30 @@ Test approach for the tester: Playwright routes the board's poll request (`page.
 > ## TV board (from 06)
 > - Background ink to the screen edge; all content inside a 5 % safe margin (overscan).
 > - Sizes in `vh` with a `px` fallback (720p values): token digits 8vh bold tabular (≥ 7 : 1, cream 10.96 : 1 or lime 8.13 : 1 on ink), status 4vh, headings 5vh, connection line 2.8vh.
-> - Status = word + inline-SVG icon (ring = Waiting, half circle = Preparing, filled circle with check = served word); never a font glyph, never colour alone.
-> - No animation, no sound, no focusable element, no live region, no scrolling at TV sizes; `cursor: none`.
+> - Status = word + inline-SVG icon (ring = `Waiting`, half circle = `Preparing`, filled circle with check = tea `Ready – please collect` / shake `Served`); never a font glyph, never colour alone. Tea "collect" rows go to the top of their column so the overflow never hides them.
+> - Styles in plain, unlayered CSS (no Tailwind utilities), so the shell and fallback render on any engine; system fonts.
+> - No animation, no pixel shift, no auto-reload, no sound, no focusable element, no live region, no scrolling at TV sizes; `cursor: none`.
 > - Freshness: connection line always visible ("Live · updated HH:MM:SS" / "Reconnecting… · last updated …"); after 2 × interval the tokens are removed and a lime "Reconnecting…" panel shows.
 > - Unknown or inactive center renders as an empty board. No center name, no personal data.
 > - Narrow screens (< 640 px): columns stack; vertical scroll allowed there only.
 
-### 10. Conflicts for the owner
-1. **Wording for `served` (O-6).** The order states have no "ready" state: staff go queued → preparing → served, and `served` is the last state the TV ever gets (a served tea becomes completed when the member taps "Done with tea" and leaves the board; a served row stays only for the 60 s linger). "Waiting" and "Preparing" are the same in every option.
-   - **A — labels only:** Waiting · Preparing · **Served**. Members see their token go Waiting → Preparing → Served, then disappear. It says exactly what staff tapped, but nobody is told to come and collect.
-   - **A2 — served row reads "Ready – please collect"** in both columns, and the word "Served" never appears. Members see Waiting → Preparing → "Ready – please collect" for about a minute. If staff hand the drink over at the moment they tap "Mark served", the member is already holding it while the TV still says "please collect".
-   - **A3 — like A2 for tea, "Served" for shake.** This matches what the member app already shows (04: tea served = "Ready at the tea counter / Collect your tea"; shake served = "Served"), so phone and TV agree.
-   - **Recommendation: A3**, because it repeats wording members already see in the app and uses both of the owner's phrases without a new state. Choose A if staff hand every drink directly to the member. Risk (A2/A3): "please collect" is wrong for a drink already handed over, but only for the linger (≤ 60 s). In A2/A3 the "collect" rows go to the top of the column so overflow never hides them.
-   - **Option B** (a real "ready" state between preparing and served, set by staff) is out of 06's scope: it changes the 05 state machine, the staff app (one more tap), the member app and the DB. It would be a later feature.
-2. **Token size vs rows per column.** 8vh digits, 6 rows per column (readable to ≈ 3.5 m on 43", ≈ 4.5 m on 55") or 10vh, 5 rows (≈ 4.4 m on 43", ≈ 5.6 m on 55"). **Recommend 8vh / 6 rows**, then confirm at the real-TV check (UX-AC-30) and switch to 10vh / 5 if the queue line is further away. Risk: distance figures are a rule of thumb [Uncertain].
-3. **A mistyped address looks like an empty queue.** This follows the no-oracle rule (owner). Staff could leave the wrong board running and think the queue is empty. **Recommend accepting it** with the set-up sheet's check (step 5: the first check-in of the day must appear on the TV). Alternative: show the slug as typed in the footer. That is not an oracle (shown for any slug), but it puts near-center-name text on the board, which the intent left out. Risk: a wrong board until the first check-in.
-4. **Automatic page reload (O-7, left open).** A board open for weeks may slow down or miss new deploys. Options: (a) no reload; (b) one reload a day at 04:00 IST, only right after a good read; (c) reload after a stale period ends. **Recommend (b).** Risk: if the server is down at the moment of the reload, the TV browser shows its own error page and does not recover by itself; (b) lowers this by reloading only after a good read at a quiet hour. With (a), staff reopen the page if it ever freezes.
+### 10. Decided (owner 11 Dec, spec gate) and resolved conflicts
+- **D-1 Served wording = A3** (was Conflict 1, O-6/OQ-4): tea `served` → `Ready – please collect`, shake `served` → `Served`; queued `Waiting`, preparing `Preparing`; tea collect rows first (§5). No new order state in 06; option B (a real "ready" state) is a possible later feature after pilot feedback. History: A and A2 were offered and not chosen.
+- **D-2 Size = 8vh / 6 rows** (was Conflict 2), confirmed on the real TV by UX-AC-30's pass line; 10vh / 5 rows only if it fails.
+- **D-3 Mistyped valid slug = empty board** (was Conflict 3), caught by set-up sheet step 5.
+- **D-4 No automatic reload in R1** (was Conflict 4; FR-8 cut).
+- **D-5 Pixel shift cut** (was Q3; FR-9 cut, UX-AC-29 withdrawn).
+- **D-6 Client = variant R** (OQ-12); within it, this design uses plain CSS, not Tailwind, on the TV page (§3).
+- **D-7 Invalid-format or reserved slug → 404**, the same Next.js default not-found page as `/c/<invalid>` (OQ-8; S14, UX-AC-33).
+- **D-8 `navigator.onLine` ignored** on the TV (was Q2; OQ-9). Q1 (old-engine build) is closed by D-6 plus §0 rule 3 and §5a.
+- **Architect conflicts C-1…C-10, all adopted:** C-1 React components per variant R, `clock.tsx` reused as file and look, driven by the board's 1 s tick (§3); C-2 clock UTC + 05:30 by arithmetic, corrected by server time (§3, §4); C-3 "valid-format slug" in S10, UX-AC-1, UX-AC-8 (S14 for the rest); C-4 copy and state → label/icon in `tv-labels.ts` (§3); C-5 test IDs as §8, `tv-fallback` twice; C-6 overflow lines removed when stale (S7, §8); C-7 6 rows, overflow counts hidden queued/preparing only, collect rows first in Tea only (§5); C-8 starting for 2 × interval even after a failed read, connection line `Reconnecting…` (S1, UX-AC-3b); C-9 moot (no reload, D-4); C-10 narrow layout by one media block (§5c).
 
-### 11. Open questions
-- **Q1 (architect) Old-engine build.** Tailwind v4 output uses `@layer`, which an old engine ignores entirely (an unstyled board), and Next.js 16's client bundle targets modern browsers. Proposal: the TV page uses plain CSS with `px` + `vh` fallbacks and the architect sets the browser floor. Also, `toLocaleTimeString(…, { timeZone: 'Asia/Kolkata' })` (clock and connection line) may throw on old engines; a fixed +05:30 fallback may be needed. [Likely]
-- **Q2 (architect) `navigator.onLine`.** Old TV engines may misreport it. Proposal: on the TV, keep polling at the interval even when the browser says offline (a failed poll is cheap), so the board recovers by itself. Staleness is by the last good read either way.
-- **Q3 (owner) Pixel shift (§5b).** Keep the 6 px shift every 10 min, or drop it? Recommend keep if the TV is OLED or unknown; it is cheap and invisible at distance.
-- **Q4 (owner) TV model.** Needed before the plan gate (owner decision O-5); it settles Q1, the cursor and the auto-standby behaviour.
-- **Q5 (owner) Set-up sheet.** Who writes and prints it (designer drafts the text at the release checklist, center admin keeps it at the TV)? The final web domain (D-47 open item) must be known first.
+### 11. Open questions (still open, not blocking the plan)
+- **Q4 (owner) TV facts** (OQ-2): brand, model, user-agent, whether it opens the dev URL, screen size and queue-line distance. Decides whether variant R runs on it (else Android TV / Fire TV stick) and feeds UX-AC-30.
+- **Q5 (owner) Set-up sheet and final domain:** who writes and prints the sheet (designer drafts the text with the release checklist; the center admin keeps it at the TV); the final web domain (D-47 open item) must be known first.
+- **Q6 (owner, one word) Dash in `Ready – please collect`:** the owner's own words (intent O-6) use an en dash `–` (U+2013); the spec-gate summary writes an em dash `—` (U+2014). This section uses the owner's en dash; tests assert the exact character, so a change is a one-constant edit in `tv-labels.ts` plus the test strings.
+- **Q7 (owner) Real TV on protected staging** (OQ-3; O-4 "laptop on HDMI" stands until re-ruled). Without the TV's own browser on staging, UX-AC-30 and AC-17 run on prod before go-live or on a laptop.
+- **For the architect / tester (variant-E wording elsewhere in the spec, not mine to edit):** AC-4b expects `renderTvNotFoundHtml()` and "no `<script src`" on the 404, but in variant R the 404 is Next's default not-found page, which carries Next's scripts (UX-AC-33 asserts the R behaviour); AC-3, AC-10, AC-11 and Test strategy §7 (`#tv-config`, `window.WpTvBoard`) are E-only per "Design variant R"; FR-6 "no `Intl`" still holds in R by choice (`istTime`, §3).
 
 ## Test strategy
 Tester draft, 11 Dec 2026. Nothing here is written yet; every test below is written red before its step's code (D-44 fast lane). "Ephemeral" = PR CI on the local stack; "hosted" = `regression.yml` against dev (nightly) or staging (release). "Mocked" = Playwright `page.route` answers the two Supabase calls, so the test needs no data and also runs on hosted dev/staging.
