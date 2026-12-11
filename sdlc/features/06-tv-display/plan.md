@@ -42,6 +42,7 @@ This table is the diff-scope boundary for the verifier. Anything outside it is a
 | `apps/web/e2e/tv.spec.ts` | replaced | change #5 (O-11): `@smoke` on `/tv/zz-smoke-06`: AC-3 (raw GET), AC-4, AC-4b/UX-AC-33, UX-AC-1/2/25, prod-safe parts of UX-AC-21/27 | 4b + 5 (W2) |
 | `apps/web/e2e/tv-protection.spec.ts` | new | AC-14 (`@smoke`; "open" on localhost and prod, "protected" on hosted dev/staging) | 4b + 5 (W2) |
 | `apps/web/e2e/test-utils/tv.ts` | new | shared TV test helper (TvMock, init scripts, clock stepping, UX §4 copy, contrast/IST arithmetic); added by the tester in W2 (reviewer nit 6) | 4b + 5 (W2) |
+| `scripts/tests/__fixtures__/psql-stub/psql` | modified | opt-in per-call reply `<step>.out.<n>` for the T16 re-measure cases; default unchanged (owner ruling R-9) | 6 |
 | `scripts/tests/seed-volume-guard.test.ts` | mod (append + additive stub fields) | T15/T16 stub cases at the end; new optional `TimingStubs` fields, default-pass replies in `runTiming` and a `log06` in `TimingRun` (05 A19 pattern; no existing assertion, default or count changed) (Test strategy §3 #8) | 6 |
 | `scripts/tests/__fixtures__/curl-stub/curl` | mod (additive opt-in kind) | kind `tv-board` for `*/rest/v1/rpc/tv_board*`, logged to `$CURL_STUB_06_LOG` when set, so the existing exact curl counts (92; 40 in `log05`) stay true (Test strategy §3 #8) [tester annotation 11 Dec: row added] | 6 |
 | `scripts/tests/volume-timing.test.sh` | mod (append only) | T15/T16 blocks, constants, self-test lines (Test strategy §3 #7, additive) | 6 |
@@ -554,4 +555,11 @@ Owner: "i appove all" (the list presented by the orchestrator at 14:38: the seve
 - `06_down.test.sh` meets AC-18 and closes step 2's open point (the down restores the exact 05 ACL and catalog). Correction 2f1a94b (standing rule): nothing loosened; the absence check is stricter. Case #12 change equals R-1; cases 1–26 otherwise unchanged; ci.yml +5 lines byte-identical to the spec; Android fingerprint inputs untouched (empty diff vs 285382c and vs main 32bcdd4).
 - Flake (not this step): `console-admin.test.ts` AC-17 l.994/l.1023 `profiles_phone_e164_key` (random pool phone collision in `test-utils/personas.ts`), passed on re-run → follow-up issue with `members-a11y.spec.ts:414`. Nits: plan lists a "guard" TAP line the script does not print; the local-URL guard pattern is unanchored (copied from 05).
 - State: PASS → step 3 ticked.
+
+#### step 6 (T15/T16) record · 2026-12-11 (orchestrator; the side branch did not edit plan.md)
+- Tester session A (side branch `side/06-tv-display-t6`, PR #103): d53e9f7 `test:` 8 new stub tests + additive stub fields (`seed-volume-guard.test.ts`), `tv-board` kind in the curl stub (R-8), opt-in per-call reply in the psql stub (R-9), `tv_board_self_test`. Red ci 48796111198: `scripts volume (2/2)` 150021728017 9 failures (8 new + "no args -> --self-test"), `unit` 150021727919 new self-test cases (plus step 3's then-pending wiring reds from the base).
+- Tester session B (separate session): 560bfd5 `test:` `scripts/tests/volume-timing.test.sh` +149/−0: constants `TV_READ_HTTP_P95_LIMIT_MS=1000`, `TV_READ_HTTP_RUNS=20`, `TV_DB_P95_LIMIT_MS=50`, `T16_VISITS=150`; `tv_board_http_time` (T15, single-shot), `tv_board_db_time` → `db_gate T16 … tv_board_db_measure` (R-3), placed after `reconcile05`. Green ci **48801829402**: all 11 jobs; shard 2/2 30/30.
+- Verifier: **PASS** (red reasons; additions only; existing counts and T10/T14 byte-unchanged; guards before any T15 call or T16 step; key never printed; one rollback, no commit; scope = 4 test-path files; fingerprint inputs untouched). Note: `scripts volume (2/2)` now ≈ 9 min (near the ≤ 10 min PR target) → shard rebalance as a follow-up.
+- Hosted proof (step 7(h), R-4 dispatch after the dev deploy): grep `T15 tv_board anon read:`, `T16 tv_board (anon`, `T16 samples:`, `t16|150`, `RESULT: PASS`.
+- Step 6 is ticked after the full green `ci` run on this merge.
 
