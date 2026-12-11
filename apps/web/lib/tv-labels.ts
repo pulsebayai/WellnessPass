@@ -81,7 +81,8 @@ export function tvConnectionText(c: TvConnection, lastOkIst: string | null): str
  *   tv-board            main root (data-testid tv-board, data-state)
  *   tv-header, tv-brand, tv-eyebrow, tv-heading, tv-clock
  *   tv-columns          wrapper of the two column sections
- *   tv-column           section per column; tv-column-heading (h2); tv-rows (ul); tv-row (li); tv-row-served (lime)
+ *   tv-column           section per column; tv-column-heading (h2); tv-rows (ul); tv-row (li); tv-served (served row, lime; never `tv-row-…`,
+ *                       a prefix the W2 tests forbid anywhere in the served HTML)
  *   tv-token, tv-icon, tv-status, tv-sr (visually hidden "Token " prefix)
  *   tv-empty, tv-overflow
  *   tv-panel            starting / stale panel; tv-panel-title, tv-panel-body
@@ -141,7 +142,7 @@ html, body { margin: 0; padding: 0; background: #173b32; color: #f6f6ef; }
   overflow: hidden;
   height: 76px; height: 10.5vh;
 }
-.tv-row-served { color: #c8df85; }
+.tv-served { color: #c8df85; }
 .tv-token {
   flex: none;
   width: 2.6em;
