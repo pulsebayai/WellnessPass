@@ -1,0 +1,118 @@
+# 05 B8 — one staff member covering both counters (AC-33, UX-AC-7; PRD §11 counter switch; intent metric 8).
+# Ephemeral CI stack only. Five NEW never-deleted pool members (+91 90000 6xxxx–9xxxx, 2 credits each at E2E Center)
+# check in by script, b first, then a1–a4, so the Tea list is longer than the screen. Fixture staff …0002 serves b's
+# tea and b marks it done (scripts/queue.js tea_done, own session), so b's shake is in the shake queue. Then: scroll
+# the Tea tab to a4 and advance it, switch to Shake and advance b's shake, switch back: each tab shows the server
+# state, the Tea tab is still scrolled to a4 (its button is on screen above the tab bar with no new scroll), and the
+# tab badges (accessibility labels) equal the server's counts of each main list (the Shake badge excludes "Waiting for
+# tea", which is spoken in the Shake label only). Every visit started here is ended in onFlowComplete.
+appId: com.pulsebay.wellnesspass
+name: Staff counter switch
+onFlowStart:
+  - setAirplaneMode: disabled
+  - runScript: { file: scripts/checkin.js, env: { ACTION: create_pool, AS: b } }
+  - runScript: { file: scripts/checkin.js, env: { ACTION: attach, PHONE: "${output.bPhone}", CENTER: e2e-center } }
+  - runScript: { file: scripts/checkin.js, env: { ACTION: grant, PHONE: "${output.bPhone}", CENTER: e2e-center, CREDITS: "2" } }
+  - runScript: { file: scripts/checkin.js, env: { ACTION: create_pool, AS: a1 } }
+  - runScript: { file: scripts/checkin.js, env: { ACTION: attach, PHONE: "${output.a1Phone}", CENTER: e2e-center } }
+  - runScript: { file: scripts/checkin.js, env: { ACTION: grant, PHONE: "${output.a1Phone}", CENTER: e2e-center, CREDITS: "2" } }
+  - runScript: { file: scripts/checkin.js, env: { ACTION: create_pool, AS: a2 } }
+  - runScript: { file: scripts/checkin.js, env: { ACTION: attach, PHONE: "${output.a2Phone}", CENTER: e2e-center } }
+  - runScript: { file: scripts/checkin.js, env: { ACTION: grant, PHONE: "${output.a2Phone}", CENTER: e2e-center, CREDITS: "2" } }
+  - runScript: { file: scripts/checkin.js, env: { ACTION: create_pool, AS: a3 } }
+  - runScript: { file: scripts/checkin.js, env: { ACTION: attach, PHONE: "${output.a3Phone}", CENTER: e2e-center } }
+  - runScript: { file: scripts/checkin.js, env: { ACTION: grant, PHONE: "${output.a3Phone}", CENTER: e2e-center, CREDITS: "2" } }
+  - runScript: { file: scripts/checkin.js, env: { ACTION: create_pool, AS: a4 } }
+  - runScript: { file: scripts/checkin.js, env: { ACTION: attach, PHONE: "${output.a4Phone}", CENTER: e2e-center } }
+  - runScript: { file: scripts/checkin.js, env: { ACTION: grant, PHONE: "${output.a4Phone}", CENTER: e2e-center, CREDITS: "2" } }
+  - runScript: { file: scripts/queue.js, env: { ACTION: checkin, PHONE: "${output.bPhone}", CENTER: e2e-center, AS: b } }
+  - runScript: { file: scripts/queue.js, env: { ACTION: checkin, PHONE: "${output.a1Phone}", CENTER: e2e-center, AS: a1 } }
+  - runScript: { file: scripts/queue.js, env: { ACTION: checkin, PHONE: "${output.a2Phone}", CENTER: e2e-center, AS: a2 } }
+  - runScript: { file: scripts/queue.js, env: { ACTION: checkin, PHONE: "${output.a3Phone}", CENTER: e2e-center, AS: a3 } }
+  - runScript: { file: scripts/queue.js, env: { ACTION: checkin, PHONE: "${output.a4Phone}", CENTER: e2e-center, AS: a4 } }
+onFlowComplete:
+  - runScript: { file: scripts/queue.js, env: { ACTION: end, PHONE: "${output.bPhone}", CENTER: e2e-center } }
+  - runScript: { file: scripts/queue.js, env: { ACTION: end, PHONE: "${output.a1Phone}", CENTER: e2e-center } }
+  - runScript: { file: scripts/queue.js, env: { ACTION: end, PHONE: "${output.a2Phone}", CENTER: e2e-center } }
+  - runScript: { file: scripts/queue.js, env: { ACTION: end, PHONE: "${output.a3Phone}", CENTER: e2e-center } }
+  - runScript: { file: scripts/queue.js, env: { ACTION: end, PHONE: "${output.a4Phone}", CENTER: e2e-center } }
+---
+- clearState
+- runScript: scripts/settle.js
+- launchApp
+# Cold start (#28, #33): 60 s, as the other flows.
+- extendedWaitUntil:
+    visible: { id: "phone-input" }
+    timeout: 60000
+- tapOn: { id: "phone-input" }
+- inputText: "9000000002"
+- tapOn: { id: "pin-input" }
+- inputText: ${FIXTURE_PIN}
+- hideKeyboard
+- tapOn: { id: "signin-button" }
+- extendedWaitUntil:
+    visible: { id: "queue-tab-tea" }
+    timeout: 20000
+
+# Setup on screen: b's tea preparing → served, then b marks it done (own session) → b's shake is in the shake queue.
+- scrollUntilVisible: { element: { id: "queue-action-tea-${output.bToken}" }, direction: DOWN, centerElement: true, timeout: 20000 }
+- tapOn: { id: "queue-action-tea-${output.bToken}" }
+- extendedWaitUntil:
+    visible: { id: "queue-action-tea-${output.bToken}", text: "Mark served, token ${output.bTokenSpoken}" }
+    timeout: 10000
+- tapOn: { id: "queue-action-tea-${output.bToken}" }
+- extendedWaitUntil:
+    visible: { id: "queue-action-tea-${output.bToken}", text: "Tea done, token ${output.bTokenSpoken}" }
+    timeout: 10000
+- runScript: { file: scripts/queue.js, env: { ACTION: tea_done, PHONE: "${output.bPhone}", CENTER: e2e-center } }
+- extendedWaitUntil:
+    notVisible: { id: "queue-card-tea-${output.bToken}" }
+    timeout: 6000
+
+# Advance a tea far down the list (a4, last by queued_at): the Tea tab is now scrolled.
+- scrollUntilVisible: { element: { id: "queue-action-tea-${output.a4Token}" }, direction: DOWN, centerElement: true, timeout: 20000 }
+- tapOn: { id: "queue-action-tea-${output.a4Token}" }
+- extendedWaitUntil:
+    visible: { id: "queue-action-tea-${output.a4Token}", text: "Mark served, token ${output.a4TokenSpoken}" }
+    timeout: 10000
+- assertVisible: "Token ${output.a4TokenSpoken}, .+, Ginger, hot, preparing, waiting .+\\."
+- assertVisible:
+    id: "queue-action-tea-${output.a4Token}"
+    above: { id: "queue-tab-tea" }
+
+# Switch to Shake, advance b's shake (server state shown).
+- tapOn: { id: "queue-tab-shake" }
+- extendedWaitUntil:
+    visible: { id: "queue-tab-shake", selected: true }
+    timeout: 10000
+- scrollUntilVisible: { element: { id: "queue-action-shake-${output.bToken}" }, direction: DOWN, centerElement: true, timeout: 10000 }
+- assertVisible: { id: "queue-action-shake-${output.bToken}", text: "Start preparing, token ${output.bTokenSpoken}" }
+- tapOn: { id: "queue-action-shake-${output.bToken}" }
+- extendedWaitUntil:
+    visible: { id: "queue-action-shake-${output.bToken}", text: "Mark served, token ${output.bTokenSpoken}" }
+    timeout: 10000
+- assertVisible: "Token ${output.bTokenSpoken}, .+, Vanilla, preparing, waiting .+\\."
+# a1–a4 wait for tea on the Shake tab (Waiting for tea section), never in the shake queue.
+- assertNotVisible: { id: "queue-card-shake-${output.a4Token}" }
+# Badges = the server's main-list counts (Shake excludes Waiting for tea; spoken in its label only).
+- runScript: { file: scripts/queue.js, env: { ACTION: counts, CENTER: e2e-center } }
+- extendedWaitUntil:
+    visible: { id: "queue-tab-shake", text: "Shake counter, ${output.shakeCount} orders${output.waitingPart}" }
+    timeout: 10000
+- assertVisible: { id: "queue-tab-tea", text: "Tea counter, ${output.teaCount} orders" }
+
+# Switch back: Tea still scrolled to a4 (no scroll command in between), a4 still "preparing" (server state).
+- tapOn: { id: "queue-tab-tea" }
+- extendedWaitUntil:
+    visible: { id: "queue-tab-tea", selected: true }
+    timeout: 10000
+- assertVisible:
+    id: "queue-action-tea-${output.a4Token}"
+    text: "Mark served, token ${output.a4TokenSpoken}"
+    above: { id: "queue-tab-tea" }
+- assertVisible: "Token ${output.a4TokenSpoken}, .+, Ginger, hot, preparing, waiting .+\\."
+- runScript: { file: scripts/queue.js, env: { ACTION: expect_visit, PHONE: "${output.a4Phone}", CENTER: e2e-center, TOKEN: "${output.a4Token}", STATUS: active, TEA: preparing, SHAKE: locked } }
+- runScript: { file: scripts/queue.js, env: { ACTION: expect_visit, PHONE: "${output.bPhone}", CENTER: e2e-center, TOKEN: "${output.bToken}", STATUS: active, TEA: completed, SHAKE: preparing } }
+- runScript: { file: scripts/queue.js, env: { ACTION: counts, CENTER: e2e-center } }
+- assertVisible: { id: "queue-tab-tea", text: "Tea counter, ${output.teaCount} orders" }
+- assertVisible: { id: "queue-tab-shake", text: "Shake counter, ${output.shakeCount} orders${output.waitingPart}" }

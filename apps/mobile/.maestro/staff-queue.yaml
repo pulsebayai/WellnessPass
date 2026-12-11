@@ -1,0 +1,91 @@
+# 05 B8 — staff queue tap count (AC-33, UX-AC-2, UX-AC-3, UX-AC-8; intent metric 1; spec Test strategy §5).
+# Ephemeral CI stack only (scripts/checkin.js and scripts/queue.js refuse anything but localhost). A NEW never-deleted
+# pool member "E2E Tmp Maestro Member <n>" (+91 90000 6xxxx–9xxxx, fixture PIN, 2 credits at E2E Center) checks in by
+# script (its own session); fixture staff …0002 E2E Staff (staff @ E2E Center, one center → Queue in place) serves it
+# with exactly 6 taps between `# taps:start` and `# taps:end` (5 state changes + 1 counter switch; counted statically
+# by scripts/tests/maestro-taps.test.sh). After every tap the flow waits for the server-confirmed next state (the
+# card changes only on the server's answer, after the 800 ms beat), so a tap can never double-advance. The visit
+# ends completed (read from my_visits as the member). No fixture wallet is written.
+# Cards are addressed only by the UX §2d testIDs: queue-action-<kind>-<token>, queue-card-<kind>-<token>,
+# waiting-card-<token>, queue-tab-*. A primary button is one element labelled "<action>, token 0 1 2"; a card summary
+# is one element labelled "Token 0 1 2, <name>, <drinks>, <state>[, waiting …]." (UX §2c a11y).
+appId: com.pulsebay.wellnesspass
+name: Staff queue, 6 taps per visit
+onFlowStart:
+  - setAirplaneMode: disabled
+  - runScript: { file: scripts/checkin.js, env: { ACTION: create_pool, AS: m } }
+  - runScript: { file: scripts/checkin.js, env: { ACTION: attach, PHONE: "${output.mPhone}", CENTER: e2e-center } }
+  - runScript: { file: scripts/checkin.js, env: { ACTION: grant, PHONE: "${output.mPhone}", CENTER: e2e-center, CREDITS: "2" } }
+  - runScript: { file: scripts/queue.js, env: { ACTION: checkin, PHONE: "${output.mPhone}", CENTER: e2e-center } }
+onFlowComplete:
+  # Every visit a 05 flow starts is ended (docs/test-data.md); a completed visit is left as is.
+  - runScript: { file: scripts/queue.js, env: { ACTION: end, PHONE: "${output.mPhone}", CENTER: e2e-center } }
+---
+- clearState
+- runScript: scripts/settle.js
+- launchApp
+# Cold start (#28, #33): 60 s, as the other flows.
+- extendedWaitUntil:
+    visible: { id: "phone-input" }
+    timeout: 60000
+- tapOn: { id: "phone-input" }
+- inputText: "9000000002"
+- tapOn: { id: "pin-input" }
+- inputText: ${FIXTURE_PIN}
+- hideKeyboard
+- tapOn: { id: "signin-button" }
+- extendedWaitUntil:
+    visible: { id: "queue-tab-tea" }
+    timeout: 20000
+- assertVisible: "E2E Center"
+# The member's tea card (FIFO: after any earlier visit of today), its one primary "Start preparing".
+- scrollUntilVisible: { element: { id: "queue-action-tea-${output.token}" }, direction: DOWN, centerElement: true, timeout: 20000 }
+- assertVisible: { id: "queue-action-tea-${output.token}", text: "Start preparing, token ${output.tokenSpoken}" }
+- assertVisible: "Token ${output.tokenSpoken}, .+, Ginger, hot, in queue, waiting .+\\."
+# No phone number or balance on the card (UX-AC-2).
+- assertNotVisible: ".*\\+91.*"
+- assertNotVisible: ".*shakes left.*"
+
+# taps:start
+- tapOn: { id: "queue-action-tea-${output.token}" }
+- extendedWaitUntil:
+    visible: { id: "queue-action-tea-${output.token}", text: "Mark served, token ${output.tokenSpoken}" }
+    timeout: 10000
+- assertVisible: "Token ${output.tokenSpoken}, .+, Ginger, hot, preparing, waiting .+\\."
+- tapOn: { id: "queue-action-tea-${output.token}" }
+- extendedWaitUntil:
+    visible: { id: "queue-action-tea-${output.token}", text: "Tea done, token ${output.tokenSpoken}" }
+    timeout: 10000
+- assertVisible: "Token ${output.tokenSpoken}, .+, Ginger, hot, served, drinking\\."
+- tapOn: { id: "queue-action-tea-${output.token}" }
+- extendedWaitUntil:
+    notVisible: { id: "queue-card-tea-${output.token}" }
+    timeout: 10000
+- tapOn: { id: "queue-tab-shake" }
+- extendedWaitUntil:
+    visible: { id: "queue-tab-shake", selected: true }
+    timeout: 10000
+- scrollUntilVisible: { element: { id: "queue-action-shake-${output.token}" }, direction: DOWN, centerElement: true, timeout: 20000 }
+- assertVisible: { id: "queue-action-shake-${output.token}", text: "Start preparing, token ${output.tokenSpoken}" }
+- assertVisible: "Token ${output.tokenSpoken}, .+, Vanilla, in queue, waiting .+\\."
+- assertNotVisible: { id: "waiting-card-${output.token}" }
+- tapOn: { id: "queue-action-shake-${output.token}" }
+- extendedWaitUntil:
+    visible: { id: "queue-action-shake-${output.token}", text: "Mark served, token ${output.tokenSpoken}" }
+    timeout: 10000
+- assertVisible: "Token ${output.tokenSpoken}, .+, Vanilla, preparing, waiting .+\\."
+- tapOn: { id: "queue-action-shake-${output.token}" }
+- extendedWaitUntil:
+    notVisible: { id: "queue-card-shake-${output.token}" }
+    timeout: 10000
+# taps:end
+
+- evalScript: "${console.log('taps per visit: 5 staff + 1 switch')}"
+# The visit appears in neither tab, and the server says it is completed (tea completed, shake served).
+- assertNotVisible: { id: "waiting-card-${output.token}" }
+- tapOn: { id: "queue-tab-tea" }
+- extendedWaitUntil:
+    visible: { id: "queue-tab-tea", selected: true }
+    timeout: 10000
+- assertNotVisible: { id: "queue-card-tea-${output.token}" }
+- runScript: { file: scripts/queue.js, env: { ACTION: expect_visit, PHONE: "${output.mPhone}", CENTER: e2e-center, TOKEN: "${output.token}", STATUS: completed, TEA: completed, SHAKE: served } }

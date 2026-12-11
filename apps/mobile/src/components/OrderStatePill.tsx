@@ -10,10 +10,10 @@ type Props = {
 };
 
 // Order state pill (04 UX §0): text + glyph (glyph hidden from TalkBack), never colour alone. Ink on mint, or ink on
-// line for "Waiting for tea" (shake `locked`); never muted on line (4.35:1, R-8).
+// line for "Waiting for tea" (shake `locked`) and "Cancelled" (05, designer P-12); never muted on line (4.35:1, R-8).
 export function OrderStatePill({ kind, state, stale = false }: Props) {
   const { label, glyph } = orderStateLabel(kind, state);
-  const fill = stale ? null : kind === 'shake' && state === 'locked' ? s.line : s.mint;
+  const fill = stale ? null : (kind === 'shake' && state === 'locked') || state === 'cancelled' ? s.line : s.mint;
   const ink = stale ? s.muted : s.ink;
   return (
     <View style={[s.pill, fill]}>

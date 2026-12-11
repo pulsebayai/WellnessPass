@@ -9,6 +9,8 @@ import { colors, radius } from '../lib/theme';
 export function ActiveVisitRow({ visit }: { visit: MyVisit }) {
   // One push per press until the wallet regains focus (B10b I-2; the home route's guard when provided).
   const nav = useNavGuard();
+  // 05 (AC-32): an active visit of an earlier service day is treated as ended (the next check-in closes it).
+  if (visit.is_current_day === false) return null;
   return (
     <Pressable
       accessibilityRole="button"

@@ -45,13 +45,16 @@ jest.mock('./supabase', () => {
   return { supabase, SUPABASE_URL: 'http://fake.test', SUPABASE_ANON_KEY: 'anon' };
 });
 
-import { fetchActiveVisit } from './visits';
+// 05 B6 #10 (C-1): `fetchVisitById` is the read for every later status-screen read (any status).
+import { fetchActiveVisit, fetchVisitById } from './visits';
 
 const CENTER_A = 'aaaaaaaa-0000-4000-8000-00000000000a';
-// The 13 `my_visits` columns (spec M1 views).
+// The `my_visits` columns (spec M1 views): the 13 of 04 + the 4 appended in 05 (#10, AC-18: end_reason, ended_at,
+// is_current_day, refunded).
 const MY_VISITS_COLUMNS = [
   'visit_id', 'center_id', 'center_name', 'token_no', 'service_day', 'status', 'accepted_at',
   'tea_state', 'tea_label', 'temperature_label', 'surprise', 'shake_state', 'shake_label',
+  'end_reason', 'ended_at', 'is_current_day', 'refunded',
 ];
 const VISIT = {
   visit_id: '22222222-0000-4000-8000-000000000001',
@@ -67,6 +70,10 @@ const VISIT = {
   surprise: false,
   shake_state: 'locked',
   shake_label: 'Vanilla',
+  end_reason: null,
+  ended_at: null,
+  is_current_day: true,
+  refunded: false,
 };
 
 const columns = (arg: unknown) => String(arg).split(',').map((c) => c.trim()).filter(Boolean).sort();
@@ -105,7 +112,7 @@ it('own my_visits, status=eq.active, optional center filter', async () => {
   const selects = opsNamed(call, 'select');
   expect(selects).toHaveLength(1);
   const sel = String(selects[0]![0]).trim();
-  // `select=*` (spec) or exactly the 13 view columns; never anything else.
+  // `select=*` (spec) or exactly the 17 view columns (#10); never anything else.
   if (sel !== '*') expect(columns(sel)).toEqual([...MY_VISITS_COLUMNS].sort());
   expect(filters(call)).toEqual([
     ['center_id', 'eq', CENTER_A],
@@ -169,5 +176,48 @@ describe('fetchActiveVisit — required center (B10b, N-1)', () => {
     ]);
     // Never the status filter alone (that would read the active visit at any center).
     expect(filters(call).some(([c]) => c === 'center_id')).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// 05 B6 — #10 (owner-approved; spec AC-32, AC-18, UX §3 C-1, API "Reads (RLS)"): the status screen's first read stays
+// `fetchActiveVisit(centerId)` (above, unchanged); every later read on that screen is
+//   my_visits?select=*&visit_id=eq.<id>   → 0 or 1 row, ANY status (active, completed, cancelled)
+// `fetchVisitById(visitId: string): Promise<MyVisit | null>`: the visit_id filter is the only filter (no status, no
+// center, no user filter: the view and RLS decide whose rows these are); a failed read rejects.
+// ---------------------------------------------------------------------------------------------
+describe('fetchVisitById — later status reads by visit_id (05 B6, #10)', () => {
+  const VISIT_ID = VISIT.visit_id;
+  const COMPLETED = { ...VISIT, status: 'completed', end_reason: 'served', ended_at: '2026-12-07T05:30:00.000+00:00', tea_state: 'completed', shake_state: 'served' };
+  const CANCELLED = { ...VISIT, status: 'cancelled', end_reason: 'staff_cancelled', ended_at: '2026-12-07T05:20:00.000+00:00', tea_state: 'cancelled', shake_state: 'cancelled', refunded: true };
+
+  it('my_visits, visit_id=eq.<id> only (no status, no center filter), any status, null when absent, rejects on error', async () => {
+    expect(typeof fetchVisitById).toBe('function');
+    for (const row of [VISIT, COMPLETED, CANCELLED]) {
+      mockState.calls = [];
+      mockState.rows = [row];
+      await expect(fetchVisitById(VISIT_ID)).resolves.toEqual(row);
+      const call = onlyCall();
+      expect(call.table).toBe('my_visits');
+      const selects = opsNamed(call, 'select');
+      expect(selects).toHaveLength(1);
+      const sel = String(selects[0]![0]).trim();
+      if (sel !== '*') expect(columns(sel)).toEqual([...MY_VISITS_COLUMNS].sort());
+      expect(String(sel)).not.toMatch(/user_id|reason|actor|phone/i);
+      // One row: `.maybeSingle()` (or `.single()`), never a list.
+      expect(call.ops.some(([n]) => n === 'maybeSingle' || n === 'single')).toBe(true);
+      // Exactly the visit_id filter: never status=eq.active (the screen must see completed/cancelled), never a center.
+      expect(filters(call)).toEqual([['visit_id', 'eq', VISIT_ID]]);
+    }
+
+    // Not readable (another member's id, RLS) → null, not undefined or [].
+    mockState.calls = [];
+    mockState.rows = [];
+    await expect(fetchVisitById(VISIT_ID)).resolves.toBeNull();
+    expect(filters(onlyCall())).toEqual([['visit_id', 'eq', VISIT_ID]]);
+
+    // A failed read rejects: the screen keeps its last read and shows "Couldn't update", never "ended".
+    mockState.error = { message: 'network down' };
+    await expect(fetchVisitById(VISIT_ID)).rejects.toBeDefined();
   });
 });

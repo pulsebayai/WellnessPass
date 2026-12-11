@@ -186,6 +186,14 @@ const foreground = async () => {
   });
 };
 const callsTo = (table: string) => mockDb.calls.filter((t) => t === table).length;
+// 05 B5, owner-approved #17 (designer §2 translated by architect ruling F2 (a)): the staff branch of the home route
+// renders the center chooser (two centers, nothing stored) or the Queue (one center) IN PLACE; "Your centers", the
+// center cards and the Member view card are gone (Member view → the chooser row or More). Two-center fixture where
+// the staff UI must render; the table-keyed fake answers `staff_queue` ([]) and `platform_settings` (no row → 2000).
+const B5Q_CENTER_B_ROW = (): Row => assignment('staff', CENTER_B, 'E2E Center B', 'e2e-center-b');
+const B5Q_CHOOSER = 'Choose your center';
+const B5Q_INTRO = "Pick the center where you're working now. You can change it at any time.";
+const b5qNothingStored = () => jest.spyOn(secureStorage, 'getItem').mockResolvedValue(null);
 
 describe('mobile mode + staff home (02 step 14)', () => {
   beforeEach(() => {
@@ -227,10 +235,16 @@ describe('mobile mode + staff home (02 step 14)', () => {
   });
 
   it('staff assignment → Staff home listing E2E Center', async () => {
+    // #17: two-center fixture → the chooser lists E2E Center.
+    mockDb.tables.my_role_assignments = { rows: [STAFF_AT_A, B5Q_CENTER_B_ROW()] };
+    b5qNothingStored();
     await render(<Index />);
-    expect(await screen.findByText('Your centers')).toBeOnTheScreen();
+    expect(await screen.findByText(B5Q_CHOOSER)).toBeOnTheScreen();
+    expect(screen.getByText(B5Q_INTRO)).toBeOnTheScreen();
     expect(screen.getByText('Hello, E2E Staff')).toBeOnTheScreen();
-    expect(screen.getByLabelText('E2E Center, Staff, Active')).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeOnTheScreen();
+    expect(screen.getByLabelText('E2E Center, Staff')).toBeOnTheScreen();
+    expect(screen.queryByText(/Queues arrive soon/)).toBeNull();
     expect(screen.queryByText('No center yet')).toBeNull();
     expect(screen.queryByText('No center assigned')).toBeNull();
   });
@@ -242,13 +256,15 @@ describe('mobile mode + staff home (02 step 14)', () => {
     await render(<Index />);
     expect(await screen.findByText('Hello, E2E Platform Admin')).toBeOnTheScreen();
     expect(screen.getByText('No center yet')).toBeOnTheScreen();
-    expect(screen.queryByText('Your centers')).toBeNull();
+    // #17: neither the chooser nor the Queue.
+    expect(screen.queryByText(B5Q_CHOOSER)).toBeNull();
+    expect(screen.queryByTestId('queue-tab-tea')).toBeNull();
     expect(screen.queryByText(ENDED)).toBeNull();
   });
 
   it('AppState active re-reads profiles and my_role_assignments', async () => {
     await render(<Index />);
-    await screen.findByText('Hello, E2E Staff');
+    await screen.findByTestId('queue-tab-tea'); // #17: one center → the Queue in place
     await waitFor(() => expect(callsTo('my_role_assignments')).toBeGreaterThan(0));
     const before = { p: callsTo('profiles'), r: callsTo('my_role_assignments') };
     await foreground();
@@ -259,8 +275,11 @@ describe('mobile mode + staff home (02 step 14)', () => {
   });
 
   it('assignments drop to none on foreground → Member home + "Your staff access has ended…" once', async () => {
+    // #17: two-center fixture → the chooser first.
+    mockDb.tables.my_role_assignments = { rows: [STAFF_AT_A, B5Q_CENTER_B_ROW()] };
+    b5qNothingStored();
     await render(<Index />);
-    expect(await screen.findByText('Your centers')).toBeOnTheScreen();
+    expect(await screen.findByText(B5Q_CHOOSER)).toBeOnTheScreen();
 
     // Role removed (or the center deactivated: the view then returns no row, AC-4c) while signed in.
     mockDb.tables.my_role_assignments = { rows: [] };
@@ -268,8 +287,9 @@ describe('mobile mode + staff home (02 step 14)', () => {
     expect(await screen.findByText(ENDED)).toBeOnTheScreen();
     expect(screen.getByText('Hello, E2E Staff')).toBeOnTheScreen();
     expect(screen.getByText('No center yet')).toBeOnTheScreen();
-    expect(screen.queryByText('Your centers')).toBeNull();
-    expect(screen.queryByLabelText('E2E Center, Staff, Active')).toBeNull();
+    expect(screen.queryByText(B5Q_CHOOSER)).toBeNull();
+    expect(screen.queryByLabelText('E2E Center, Staff')).toBeNull();
+    expect(screen.queryByTestId('queue-tab-tea')).toBeNull();
 
     // Another foreground does not duplicate it; once dismissed it does not come back in this run.
     await foreground();
@@ -293,8 +313,12 @@ describe('mobile mode + staff home (02 step 14)', () => {
   });
 
   it('offline after load → last centers + "Offline: showing last known centers"', async () => {
+    // #17: two-center fixture → the chooser rows.
+    mockDb.tables.my_role_assignments = { rows: [STAFF_AT_A, B5Q_CENTER_B_ROW()] };
+    b5qNothingStored();
     await render(<Index />);
-    expect(await screen.findByLabelText('E2E Center, Staff, Active')).toBeOnTheScreen();
+    expect(await screen.findByLabelText('E2E Center, Staff')).toBeOnTheScreen();
+    expect(screen.getByLabelText('E2E Center B, Staff')).toBeOnTheScreen();
 
     // Connection lost: every read now fails; a foreground re-read must not drop the last loaded centers.
     mockDb.tables.profiles = { error: { message: 'Network request failed' } };
@@ -304,7 +328,8 @@ describe('mobile mode + staff home (02 step 14)', () => {
     await foreground();
     expect(await screen.findByText('Offline: showing last known centers')).toBeOnTheScreen();
     expect(screen.getByText('No connection')).toBeOnTheScreen();
-    expect(screen.getByLabelText('E2E Center, Staff, Active')).toBeOnTheScreen();
+    expect(screen.getByLabelText('E2E Center, Staff')).toBeOnTheScreen();
+    expect(screen.getByLabelText('E2E Center B, Staff')).toBeOnTheScreen();
     expect(screen.queryByText("We couldn't load your account.")).toBeNull();
     expect(auth.signOut).not.toHaveBeenCalled();
   });
@@ -319,21 +344,27 @@ describe('mobile mode + staff home (02 step 14)', () => {
     };
     mockDb.tables.my_role_assignments = { rows: [assignment('center_admin', CENTER_A, 'E2E Center', 'e2e-center')] };
     await render(<Index />);
-    expect(await screen.findByText('Hello, E2E Admin')).toBeOnTheScreen();
+    // #17: one center (center admin) → the Queue in place; the console hint is in More (new copy, #9).
+    expect(await screen.findByTestId('queue-tab-tea')).toBeOnTheScreen();
     expect(eqCalls).toContainEqual(['profiles', 'id', USER_ID]);
-    expect(screen.getByLabelText('E2E Center, Center admin, Active')).toBeOnTheScreen();
-    expect(screen.getByText('Manage staff on the web console.')).toBeOnTheScreen();
+    expect(screen.getByRole('header', { name: 'E2E Center' })).toBeOnTheScreen();
+    await fireEvent.press(screen.getByRole('button', { name: 'More options' }));
+    expect(await screen.findByText('Manage staff and members on the web console.')).toBeOnTheScreen();
   });
 
   it('second center appears and disappears with the assignments (UX-AC-23, unit level)', async () => {
     mockDb.tables.my_role_assignments = { rows: [assignment('staff', CENTER_B, 'E2E Center B', 'e2e-center-b'), STAFF_AT_A] };
+    b5qNothingStored(); // #17: two centers, nothing stored → the chooser rows
     await render(<Index />);
-    expect(await screen.findByLabelText('E2E Center B, Staff, Active')).toBeOnTheScreen();
-    expect(screen.getByLabelText('E2E Center, Staff, Active')).toBeOnTheScreen();
+    expect(await screen.findByLabelText('E2E Center B, Staff')).toBeOnTheScreen();
+    expect(screen.getByLabelText('E2E Center, Staff')).toBeOnTheScreen();
     mockDb.tables.my_role_assignments = { rows: [STAFF_AT_A] };
     await foreground();
-    await waitFor(() => expect(screen.queryByLabelText('E2E Center B, Staff, Active')).toBeNull());
-    expect(screen.getByLabelText('E2E Center, Staff, Active')).toBeOnTheScreen();
+    await waitFor(() => expect(screen.queryByLabelText('E2E Center B, Staff')).toBeNull());
+    // #17: one center left → the Queue for E2E Center in place.
+    expect(await screen.findByTestId('queue-tab-tea')).toBeOnTheScreen();
+    expect(screen.getByRole('header', { name: 'E2E Center' })).toBeOnTheScreen();
+    expect(screen.queryByText('E2E Center B')).toBeNull();
     expect(screen.queryByText(ENDED)).toBeNull();
   });
 });
@@ -384,8 +415,11 @@ describe('session no longer works: token refresh fails (02 step 30 follow-up, UX
   });
 
   it('foreground, refresh rejected → supabase emits SIGNED_OUT → SignIn with "Your access changed. Please sign in again.", no home', async () => {
+    // #17: two-center fixture → the chooser.
+    mockDb.tables.my_role_assignments = { rows: [STAFF_AT_A, B5Q_CENTER_B_ROW()] };
+    b5qNothingStored();
     await render(<Index />);
-    expect(await screen.findByText('Your centers')).toBeOnTheScreen();
+    expect(await screen.findByText(B5Q_CHOOSER)).toBeOnTheScreen();
 
     // PIN reset revoked the refresh sessions: the expired access token makes reads fail, and supabase-js's
     // refresh on foreground is rejected, so it removes the stored session and emits SIGNED_OUT on its own.
@@ -400,14 +434,18 @@ describe('session no longer works: token refresh fails (02 step 30 follow-up, UX
     expect(await screen.findByText(ACCESS_CHANGED)).toBeOnTheScreen();
     expect(screen.getByLabelText('Phone number')).toBeOnTheScreen();
     expect(screen.getByRole('button', { name: 'Sign in' })).toBeOnTheScreen();
-    expect(screen.queryByText('Your centers')).toBeNull();
+    expect(screen.queryByText(B5Q_CHOOSER)).toBeNull();
+    expect(screen.queryByTestId('queue-tab-tea')).toBeNull();
     expect(screen.queryByText(/^Hello,/)).toBeNull();
     expect(screen.queryByText("We couldn't load your account.")).toBeNull();
   });
 
   it('guard: user taps Sign out → plain SignIn, no "Your access changed" info', async () => {
+    // #17: two-center fixture → "Sign out" in the chooser header.
+    mockDb.tables.my_role_assignments = { rows: [STAFF_AT_A, B5Q_CENTER_B_ROW()] };
+    b5qNothingStored();
     await render(<Index />);
-    expect(await screen.findByText('Your centers')).toBeOnTheScreen();
+    expect(await screen.findByText(B5Q_CHOOSER)).toBeOnTheScreen();
     await fireEvent.press(screen.getByRole('button', { name: 'Sign out' }));
     expect(await screen.findByLabelText('Phone number')).toBeOnTheScreen();
     expect(auth.signOut).toHaveBeenCalledWith({ scope: 'local' });
@@ -500,7 +538,8 @@ describe('routing + Member view (03 B5)', () => {
     expect(screen.getByLabelText('Carried over from your old card, 3 December 2026, 10 credits added')).toBeOnTheScreen();
     expect(eqCalls).toContainEqual(['ledger_history', 'center_id', B5_CENTER_A]);
     expect(screen.queryByText('No center yet')).toBeNull();
-    expect(screen.queryByText('Your centers')).toBeNull();
+    expect(screen.queryByText(B5Q_CHOOSER)).toBeNull(); // #17: re-pointed from "Your centers"
+    expect(screen.queryByTestId('queue-tab-tea')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Staff view' })).toBeNull();
   });
 
@@ -517,12 +556,12 @@ describe('routing + Member view (03 B5)', () => {
 
   it('staff with ≥ 1 membership → Staff home + Member view card; tap → wallet with pill + Staff view', async () => {
     mockDb.tables.profiles = { rows: [{ id: USER_ID, display_name: 'E2E Staff' }] };
-    mockDb.tables.my_role_assignments = { rows: [B5_STAFF_AT_A] };
+    mockDb.tables.my_role_assignments = { rows: [B5_STAFF_AT_A, B5Q_CENTER_B_ROW()] }; // #17: two-center fixture
     mockDb.tables.my_memberships = { rows: [membershipRow(3)] };
     mockDb.tables.ledger_history = { rows: [openingRow(3)] };
     await render(<Index />);
-    expect(await screen.findByText('Your centers')).toBeOnTheScreen();
-    expect(screen.getByLabelText('E2E Center, Staff, Active')).toBeOnTheScreen();
+    expect(await screen.findByText(B5Q_CHOOSER)).toBeOnTheScreen();
+    expect(screen.getByLabelText('E2E Center, Staff')).toBeOnTheScreen();
     const card = await screen.findByRole('button', { name: MEMBER_VIEW_CARD });
     expect(screen.queryAllByLabelText(/shakes? left at /)).toHaveLength(0);
 
@@ -530,18 +569,18 @@ describe('routing + Member view (03 B5)', () => {
     expect(await screen.findByLabelText('3 shakes left at E2E Center')).toBeOnTheScreen();
     expect(screen.getByText('Member view')).toBeOnTheScreen(); // header pill
     expect(screen.getByText('E2E Center')).toBeOnTheScreen();
-    expect(screen.queryByText('Your centers')).toBeNull();
+    expect(screen.queryByText(B5Q_CHOOSER)).toBeNull();
     expect(screen.queryByRole('button', { name: /Change center/ })).toBeNull();
 
     await fireEvent.press(screen.getByRole('button', { name: 'Staff view' }));
-    expect(await screen.findByText('Your centers')).toBeOnTheScreen();
+    expect(await screen.findByText(B5Q_CHOOSER)).toBeOnTheScreen();
     expect(screen.getByRole('button', { name: MEMBER_VIEW_CARD })).toBeOnTheScreen();
     expect(screen.queryByRole('button', { name: 'Staff view' })).toBeNull();
   });
 
   it('staff mode default on each launch', async () => {
     mockDb.tables.profiles = { rows: [{ id: USER_ID, display_name: 'E2E Staff' }] };
-    mockDb.tables.my_role_assignments = { rows: [B5_STAFF_AT_A] };
+    mockDb.tables.my_role_assignments = { rows: [B5_STAFF_AT_A, B5Q_CENTER_B_ROW()] }; // #17: two-center fixture
     mockDb.tables.my_memberships = { rows: [membershipRow(3)] };
     mockDb.tables.ledger_history = { rows: [openingRow(3)] };
 
@@ -554,7 +593,7 @@ describe('routing + Member view (03 B5)', () => {
 
     // Launch 2 (app restart, same session): Staff home again, not the wallet.
     await render(<Index />);
-    expect(await screen.findByText('Your centers')).toBeOnTheScreen();
+    expect(await screen.findByText(B5Q_CHOOSER)).toBeOnTheScreen();
     expect(await screen.findByRole('button', { name: MEMBER_VIEW_CARD })).toBeOnTheScreen();
     expect(screen.queryByRole('button', { name: 'Staff view' })).toBeNull();
     expect(screen.queryAllByLabelText(/shakes? left at /)).toHaveLength(0);
@@ -564,10 +603,10 @@ describe('routing + Member view (03 B5)', () => {
 
   it('staff with 0 memberships → no card', async () => {
     mockDb.tables.profiles = { rows: [{ id: USER_ID, display_name: 'E2E Staff' }] };
-    mockDb.tables.my_role_assignments = { rows: [B5_STAFF_AT_A] };
+    mockDb.tables.my_role_assignments = { rows: [B5_STAFF_AT_A, B5Q_CENTER_B_ROW()] }; // #17: two-center fixture
     mockDb.tables.my_memberships = { rows: [] };
     await render(<Index />);
-    expect(await screen.findByText('Your centers')).toBeOnTheScreen();
+    expect(await screen.findByText(B5Q_CHOOSER)).toBeOnTheScreen();
     // Non-vacuous: the memberships were read and came back empty.
     await waitFor(() => expect(callsTo('my_memberships')).toBeGreaterThan(0));
     expect(screen.queryByRole('button', { name: MEMBER_VIEW_CARD })).toBeNull();
@@ -631,8 +670,9 @@ describe('routing + Member view (03 B5) — access ended with a membership', () 
   });
 
   it('staff role removed, membership kept → wallet + "Your staff access has ended…" once, dismissible; not on the next launch', async () => {
+    mockDb.tables.my_role_assignments = { rows: [B5_STAFF_AT_A, B5Q_CENTER_B_ROW()] }; // #17: two-center fixture
     const first = await render(<Index />);
-    expect(await screen.findByText('Your centers')).toBeOnTheScreen();
+    expect(await screen.findByText(B5Q_CHOOSER)).toBeOnTheScreen();
 
     // Role removed while signed in; the membership at E2E Center stays.
     mockDb.tables.my_role_assignments = { rows: [] };
@@ -647,7 +687,8 @@ describe('routing + Member view (03 B5) — access ended with a membership', () 
     while (live && live.props.accessibilityLiveRegion === undefined) live = live.parent;
     expect(live?.props.accessibilityLiveRegion).toBe('polite');
     expect(screen.queryByText('No center yet')).toBeNull();
-    expect(screen.queryByText('Your centers')).toBeNull();
+    expect(screen.queryByText(B5Q_CHOOSER)).toBeNull();
+    expect(screen.queryByTestId('queue-tab-tea')).toBeNull();
     // No staff role left: no way back to a staff home.
     expect(screen.queryByRole('button', { name: 'Staff view' })).toBeNull();
     expect(screen.queryByRole('button', { name: MEMBER_VIEW_CARD })).toBeNull();
@@ -806,13 +847,13 @@ describe('routing + Member view (03 B5 fix 1) — foreground history, membership
 
   it('first load: staff whose memberships read fails → Staff home without the Member view card, no error screen; the card appears after a good read', async () => {
     mockDb.tables.profiles = { rows: [{ id: USER_ID, display_name: 'E2E Staff' }] };
-    mockDb.tables.my_role_assignments = { rows: [B5_STAFF_AT_A] };
+    mockDb.tables.my_role_assignments = { rows: [B5_STAFF_AT_A, B5Q_CENTER_B_ROW()] }; // #17: two-center fixture
     mockDb.tables.my_memberships = MEMBERSHIPS_DOWN;
     mockDb.tables.ledger_history = { rows: [openingRow(3)] };
     await render(<Index />);
-    expect(await screen.findByText('Your centers')).toBeOnTheScreen();
+    expect(await screen.findByText(B5Q_CHOOSER)).toBeOnTheScreen();
     expect(screen.getByText('Hello, E2E Staff')).toBeOnTheScreen();
-    expect(screen.getByLabelText('E2E Center, Staff, Active')).toBeOnTheScreen();
+    expect(screen.getByLabelText('E2E Center, Staff')).toBeOnTheScreen();
     expect(screen.queryByRole('button', { name: MEMBER_VIEW_CARD })).toBeNull();
     expect(screen.queryByText(ACCOUNT_ERROR)).toBeNull();
     expect(screen.queryByText(CREDITS_ERROR)).toBeNull();
@@ -821,7 +862,8 @@ describe('routing + Member view (03 B5 fix 1) — foreground history, membership
     mockDb.tables.my_memberships = { rows: [membershipRow(3)] };
     await foreground();
     expect(await screen.findByRole('button', { name: MEMBER_VIEW_CARD })).toBeOnTheScreen();
-    expect(screen.getByText('Your centers')).toBeOnTheScreen();
+    expect(screen.getByText(B5Q_CHOOSER)).toBeOnTheScreen();
+    expect(screen.getByLabelText('E2E Center, Staff')).toBeOnTheScreen();
   });
 
   // 03 B5 fix 2 (verifier FAIL on fix 1, 5 Dec). Additions only.
@@ -1375,8 +1417,9 @@ describe('routing — 04 B8 active visit → status screen', () => {
     mockDb.tables.profiles = { rows: [{ id: USER_ID, display_name: 'E2E Staff' }] };
     mockDb.tables.my_role_assignments = { rows: [B5_STAFF_AT_A] };
     await render(<Index />);
-    expect(await screen.findByText('Your centers')).toBeOnTheScreen();
-    await screen.findByRole('button', { name: MEMBER_VIEW_CARD });
+    // #17: one center → the Queue in place; the memberships were read (Member view now sits in More).
+    expect(await screen.findByTestId('queue-tab-tea')).toBeOnTheScreen();
+    await waitFor(() => expect(callsTo('my_memberships')).toBeGreaterThan(0));
     await b8Settle();
     await foreground();
     await b8Settle();
@@ -1727,9 +1770,9 @@ describe('routing — 04 B9b wallet re-read on return from the check-in flow', (
 
   it('staff in Member view: return → one re-read, still the Member view with the new row (no switch to Staff home)', async () => {
     mockDb.tables.profiles = { rows: [{ id: USER_ID, display_name: 'E2E Staff' }] };
-    mockDb.tables.my_role_assignments = { rows: [B5_STAFF_AT_A] };
+    mockDb.tables.my_role_assignments = { rows: [B5_STAFF_AT_A, B5Q_CENTER_B_ROW()] }; // #17: two-center fixture
     const view = await render(<Index />);
-    expect(await screen.findByText('Your centers')).toBeOnTheScreen();
+    expect(await screen.findByText(B5Q_CHOOSER)).toBeOnTheScreen();
     await fireEvent.press(await screen.findByRole('button', { name: MEMBER_VIEW_CARD }));
     expect(await screen.findByLabelText('10 shakes left at E2E Center')).toBeOnTheScreen();
     expect(screen.getByText('Member view')).toBeOnTheScreen();
@@ -1744,7 +1787,7 @@ describe('routing — 04 B9b wallet re-read on return from the check-in flow', (
     expect(screen.getByRole('button', { name: ROW })).toBeOnTheScreen();
     expect(screen.getByText('Member view')).toBeOnTheScreen();
     expect(screen.getByRole('button', { name: 'Staff view' })).toBeOnTheScreen();
-    expect(screen.queryByText('Your centers')).toBeNull();
+    expect(screen.queryByText(B5Q_CHOOSER)).toBeNull();
     // Staff (and Member view) never auto-open /visit.
     expect(b8Opened()).toEqual([]);
   });
@@ -2069,5 +2112,235 @@ describe('routing — 04 B10d no wallet re-read on going offline (A-48)', () => 
     expect(callsTo('profiles')).toBe(before + 1);
     expect(screen.queryByText('No connection')).toBeNull();
     expect(screen.getByLabelText('10 shakes left at E2E Center')).toBeOnTheScreen();
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// 05 B5 — staff entry in place (AC-27, UX-AC-1, UX-AC-17 Index part; UX §1, §2h; D-29; architect ruling F2 (a), plan
+// Deviation D-8). Additions only. Same fake, router double and setup as the 04 B8 block. These cases render only
+// `app/index` (no module new in 05-B is imported here; tester A-9 placement).
+// Contract (plan B5): the staff branch of the home route renders, IN PLACE (no navigation, `app/index.tsx` unchanged):
+// one center → the Queue for it (`queue-tab-tea`, header center name), nothing read from or written to the device;
+// two or more → the stored `wp_staff_center:<userId>` center's Queue when it is still assigned, else the chooser
+// ("Choose your center"; rows "{name}, {role}"), with "You no longer have access to {name}. Choose a center." when the
+// stored center was seen earlier in this run. A row tap stores the key and shows that Queue. Member view is reachable
+// from the chooser row or the Queue's More ("Member view"), in memory only; "Staff view" returns to the Queue or the
+// chooser. Index keeps its 02/03 duties while the Queue is shown (role re-read → ENDED once; unsolicited SIGNED_OUT →
+// sign-in with the access-changed info). No router call with a `/queue` path ever.
+// ---------------------------------------------------------------------------------------------
+describe('routing — 05 B5 staff entry in place', () => {
+  let currentStateDesc: PropertyDescriptor | undefined;
+  const CENTER_C = 'cccccccc-0000-4000-8000-00000000000c';
+  const ROW_B = (): Row => assignment('staff', B8_CENTER_B, 'E2E Center B', 'e2e-center-b');
+  const ROW_C = (): Row => assignment('staff', CENTER_C, 'E2E Center C', 'e2e-center-c');
+  const KEY = `wp_staff_center:${USER_ID}`;
+  const staffKeyWrites = () => jest.mocked(secureStorage.setItem).mock.calls.filter(([k]) => String(k).startsWith('wp_staff_center:'));
+  const queueNavigations = () =>
+    [...b8Nav.push.mock.calls, ...b8Nav.navigate.mock.calls, ...b8Nav.replace.mock.calls]
+      .map(([to]) => (typeof to === 'string' ? to : String((to as { pathname?: string })?.pathname ?? '')))
+      .filter((path) => path.startsWith('/queue'));
+
+  beforeEach(() => {
+    eqCalls = [];
+    authCallback = null;
+    appStateHandlers = [];
+    mockB8Params.current = {};
+    mockDb.session = SESSION;
+    useOnline.mockReturnValue(true);
+    supabase.from.mockImplementation(richFrom);
+    auth.onAuthStateChange!.mockImplementation((cb: (event: string, session: unknown) => void) => {
+      authCallback = cb;
+      return { data: { subscription: { unsubscribe: jest.fn() } } };
+    });
+    auth.signOut!.mockImplementation(async () => {
+      mockDb.session = null;
+      authCallback?.('SIGNED_OUT', null);
+      return { error: null };
+    });
+    jest.spyOn(AppState, 'addEventListener').mockImplementation((type: string, handler: (s: AppStateStatus) => void) => {
+      if (type === 'change') appStateHandlers.push(handler);
+      return {
+        remove: () => {
+          appStateHandlers = appStateHandlers.filter((h) => h !== handler);
+        },
+      } as ReturnType<typeof AppState.addEventListener>;
+    });
+    currentStateDesc = Object.getOwnPropertyDescriptor(AppState, 'currentState');
+    Object.defineProperty(AppState, 'currentState', { value: 'active', configurable: true, writable: true });
+    jest.spyOn(secureStorage, 'setItem').mockResolvedValue(undefined);
+    jest.spyOn(secureStorage, 'getItem').mockResolvedValue(null);
+    mockDb.tables = {
+      profiles: { rows: [{ id: USER_ID, display_name: 'E2E Staff' }] },
+      my_role_assignments: { rows: [B5_STAFF_AT_A] },
+      my_memberships: { rows: [membershipRow(3)] },
+      ledger_history: { rows: [openingRow(3)] },
+      my_visits: { rows: [] },
+      staff_queue: { rows: [] },
+    };
+  });
+
+  afterEach(() => {
+    if (currentStateDesc) Object.defineProperty(AppState, 'currentState', currentStateDesc);
+    supabase.from.mockImplementation(originalFrom);
+    auth.onAuthStateChange!.mockImplementation(originalOnAuth);
+    auth.signOut!.mockImplementation(originalSignOut);
+    useOnline.mockReturnValue(true);
+    jest.restoreAllMocks();
+  });
+
+  it('one center → Queue in place (`queue-tab-tea`, header "E2E Center"), no chooser, no `wp_staff_center:` setItem', async () => {
+    await render(<Index />);
+    expect(await screen.findByTestId('queue-tab-tea')).toBeOnTheScreen();
+    expect(screen.getByRole('header', { name: 'E2E Center' })).toBeOnTheScreen();
+    expect(screen.queryByText(B5Q_CHOOSER)).toBeNull();
+    expect(screen.queryByText(/Queues arrive soon/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Change center' })).toBeNull();
+    await waitFor(() => expect(callsTo('staff_queue')).toBeGreaterThan(0));
+    expect(eqCalls).toContainEqual(['staff_queue', 'center_id', B5_CENTER_A]);
+    await b8Settle();
+    expect(staffKeyWrites()).toEqual([]);
+    expect(queueNavigations()).toEqual([]);
+  });
+
+  it('two centers → chooser; stored valid → Queue in place; stale → chooser + lost-center info line', async () => {
+    mockDb.tables.my_role_assignments = { rows: [B5_STAFF_AT_A, ROW_B()] };
+    // Nothing stored → the chooser, no Queue read.
+    const first = await render(<Index />);
+    expect(await screen.findByText(B5Q_CHOOSER)).toBeOnTheScreen();
+    expect(screen.getByLabelText('E2E Center, Staff')).toBeOnTheScreen();
+    expect(screen.getByLabelText('E2E Center B, Staff')).toBeOnTheScreen();
+    expect(screen.queryByTestId('queue-tab-tea')).toBeNull();
+    expect(screen.queryByText(/You no longer have access to/)).toBeNull();
+    expect(callsTo('staff_queue')).toBe(0);
+    expect(secureStorage.getItem).toHaveBeenCalledWith(KEY);
+    await first.unmount();
+
+    // Stored E2E Center B (still assigned) → its Queue directly (restart).
+    jest.mocked(secureStorage.getItem).mockImplementation(async (k: string) => (k === KEY ? B8_CENTER_B : null));
+    await render(<Index />);
+    expect(await screen.findByTestId('queue-tab-tea')).toBeOnTheScreen();
+    expect(screen.getByRole('header', { name: 'E2E Center B' })).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'Change center' })).toBeOnTheScreen();
+    expect(screen.queryByText(B5Q_CHOOSER)).toBeNull();
+
+    // E2E Center B's assignment is removed (two centers remain): the chooser with the info line, no ENDED.
+    mockDb.tables.my_role_assignments = { rows: [B5_STAFF_AT_A, ROW_C()] };
+    await foreground();
+    expect(await screen.findByText('You no longer have access to E2E Center B. Choose a center.')).toBeOnTheScreen();
+    expect(screen.getByText(B5Q_CHOOSER)).toBeOnTheScreen();
+    expect(screen.getByLabelText('E2E Center C, Staff')).toBeOnTheScreen();
+    expect(screen.queryByLabelText('E2E Center B, Staff')).toBeNull();
+    expect(screen.queryByTestId('queue-tab-tea')).toBeNull();
+    expect(screen.queryByText(ENDED)).toBeNull();
+    expect(staffKeyWrites()).toEqual([]);
+    expect(queueNavigations()).toEqual([]);
+  });
+
+  it('choosing a chooser row stores the key, then `queue-tab-tea` and header "E2E Center B" in place', async () => {
+    mockDb.tables.my_role_assignments = { rows: [B5_STAFF_AT_A, ROW_B()] };
+    await render(<Index />);
+    await fireEvent.press(await screen.findByRole('radio', { name: 'E2E Center B, Staff' }));
+    expect(await screen.findByTestId('queue-tab-tea')).toBeOnTheScreen();
+    expect(screen.getByRole('header', { name: 'E2E Center B' })).toBeOnTheScreen();
+    expect(screen.queryByText(B5Q_CHOOSER)).toBeNull();
+    expect(staffKeyWrites()).toEqual([[KEY, B8_CENTER_B]]);
+    await waitFor(() => expect(eqCalls).toContainEqual(['staff_queue', 'center_id', B8_CENTER_B]));
+    expect(eqCalls.filter(([t, c, v]) => t === 'staff_queue' && c === 'center_id' && v !== B8_CENTER_B)).toEqual([]);
+    // Still the home route: Index stays mounted (the greeting-less Queue, no sign-in), nothing navigated.
+    expect(screen.queryByLabelText('Phone number')).toBeNull();
+    expect(queueNavigations()).toEqual([]);
+    expect(b8Nav.push).not.toHaveBeenCalled();
+    expect(b8Nav.replace).not.toHaveBeenCalled();
+  });
+
+  it('one center: Queue → More → Member view → wallet pill; "Staff view" → Queue in place; Member view in memory only', async () => {
+    const first = await render(<Index />);
+    expect(await screen.findByTestId('queue-tab-tea')).toBeOnTheScreen();
+    await fireEvent.press(screen.getByRole('button', { name: 'More options' }));
+    await fireEvent.press(await screen.findByRole('button', { name: 'Member view' }));
+    expect(await screen.findByLabelText('3 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(screen.getByText('Member view')).toBeOnTheScreen(); // header pill
+    expect(screen.queryByTestId('queue-tab-tea')).toBeNull();
+
+    await fireEvent.press(screen.getByRole('button', { name: 'Staff view' }));
+    expect(await screen.findByTestId('queue-tab-tea')).toBeOnTheScreen();
+    expect(screen.getByRole('header', { name: 'E2E Center' })).toBeOnTheScreen();
+    expect(screen.queryAllByLabelText(/shakes? left at /)).toHaveLength(0);
+
+    // Member view again, then a restart: the Queue, not the wallet; nothing about it was written.
+    await fireEvent.press(screen.getByRole('button', { name: 'More options' }));
+    await fireEvent.press(await screen.findByRole('button', { name: 'Member view' }));
+    expect(await screen.findByLabelText('3 shakes left at E2E Center')).toBeOnTheScreen();
+    await first.unmount();
+    await render(<Index />);
+    expect(await screen.findByTestId('queue-tab-tea')).toBeOnTheScreen();
+    expect(screen.queryByRole('button', { name: 'Staff view' })).toBeNull();
+    expect(jest.mocked(secureStorage.setItem).mock.calls.filter(([k]) => !String(k).startsWith('wp_member_center:'))).toEqual([]);
+    expect(queueNavigations()).toEqual([]);
+  });
+
+  it('two centers, nothing stored: "Staff view" from Member view → chooser', async () => {
+    mockDb.tables.my_role_assignments = { rows: [B5_STAFF_AT_A, ROW_B()] };
+    await render(<Index />);
+    expect(await screen.findByText(B5Q_CHOOSER)).toBeOnTheScreen();
+    await fireEvent.press(await screen.findByRole('button', { name: MEMBER_VIEW_CARD }));
+    expect(await screen.findByLabelText('3 shakes left at E2E Center')).toBeOnTheScreen();
+    await fireEvent.press(screen.getByRole('button', { name: 'Staff view' }));
+    expect(await screen.findByText(B5Q_CHOOSER)).toBeOnTheScreen();
+    expect(screen.getByLabelText('E2E Center, Staff')).toBeOnTheScreen();
+    expect(screen.queryByTestId('queue-tab-tea')).toBeNull();
+    expect(staffKeyWrites()).toEqual([]);
+  });
+
+  it('while the Queue is shown, a foreground re-read with no staff assignment → Member home + ENDED notice once (Index still mounted)', async () => {
+    await render(<Index />);
+    expect(await screen.findByTestId('queue-tab-tea')).toBeOnTheScreen();
+    mockDb.tables.my_role_assignments = { rows: [] };
+    await foreground();
+    expect(await screen.findByText(ENDED)).toBeOnTheScreen();
+    expect(await screen.findByLabelText('3 shakes left at E2E Center')).toBeOnTheScreen();
+    expect(screen.queryByTestId('queue-tab-tea')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Staff view' })).toBeNull();
+    await foreground();
+    await waitFor(() => expect(callsTo('my_role_assignments')).toBeGreaterThan(2));
+    expect(screen.getAllByText(ENDED)).toHaveLength(1);
+    expect(auth.signOut).not.toHaveBeenCalled();
+    expect(queueNavigations()).toEqual([]);
+  });
+
+  it('while the Queue is shown, an unsolicited SIGNED_OUT → sign-in with "Your access changed. Please sign in again."', async () => {
+    await render(<Index />);
+    expect(await screen.findByTestId('queue-tab-tea')).toBeOnTheScreen();
+    await act(async () => {
+      mockDb.session = null;
+      authCallback?.('SIGNED_OUT', null);
+    });
+    expect(await screen.findByText(ACCESS_CHANGED)).toBeOnTheScreen();
+    expect(screen.getByLabelText('Phone number')).toBeOnTheScreen();
+    expect(screen.queryByTestId('queue-tab-tea')).toBeNull();
+    expect(queueNavigations()).toEqual([]);
+  });
+
+  it('no `router.replace`/`push`/`navigate` with a `/queue` path on any staff start', async () => {
+    // One center.
+    let view = await render(<Index />);
+    await screen.findByTestId('queue-tab-tea');
+    await b8Settle();
+    await foreground();
+    await b8Settle();
+    await view.unmount();
+    // Two centers, nothing stored.
+    mockDb.tables.my_role_assignments = { rows: [B5_STAFF_AT_A, ROW_B()] };
+    view = await render(<Index />);
+    await screen.findByText(B5Q_CHOOSER);
+    await b8Settle();
+    await view.unmount();
+    // Two centers, stored B.
+    jest.mocked(secureStorage.getItem).mockImplementation(async (k: string) => (k === KEY ? B8_CENTER_B : null));
+    await render(<Index />);
+    await screen.findByTestId('queue-tab-tea');
+    await b8Settle();
+    expect(queueNavigations()).toEqual([]);
+    expect(b8Opened()).toEqual([]);
   });
 });

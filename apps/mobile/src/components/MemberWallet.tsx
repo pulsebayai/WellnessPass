@@ -73,7 +73,7 @@ export function MemberWallet({
   const centerId = selected?.center_id ?? null;
   const centerName = selected?.center_name ?? '';
   // 04 UX §1: one row for the active visit at the selected center (a visit elsewhere shows when that center is selected).
-  const activeVisit = centerId ? (activeVisits.find((v) => v.center_id === centerId) ?? null) : null;
+  const activeVisit = centerId ? (activeVisits.find((v) => v.center_id === centerId && v.is_current_day !== false) ?? null) : null;
 
   const [history, setHistory] = useState<History>({ state: 'loading' });
   const [reload, setReload] = useState(0);

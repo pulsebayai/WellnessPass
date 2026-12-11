@@ -1,0 +1,299 @@
+// 05 B8 — Maestro runScript helper (test-only) for the staff queue flows (spec Test strategy §5, AC-33, UX-AC-3/7/9/12/14).
+// EPHEMERAL CI stack only: the same globals and the same localhost guard as checkin.js / member-wallet.js /
+// fixture-role.js. Pool accounts are made, attached and granted with checkin.js (create_pool / attach / grant); this
+// script never creates an account and never deletes anything.
+// Data hygiene (docs/test-data.md "Queue actions (05)", D-38, O-5):
+//   - every member it acts for is a MEMBER-POOL account (+91 90000 6xxxx–9xxxx, "E2E Tmp Maestro Member <n>"); any
+//     other phone is refused, so a fixture wallet (…0001/…0002) is never checked in, cancelled or refunded;
+//   - a check-in, `tea_done` and every `my_visits` read run with the pool member's OWN session (pin-login +
+//     FIXTURE_PIN), never the service key; that session is signed out afterwards (scope local, so the app's session
+//     on the emulator is untouched);
+//   - `end` (flow clean-up) ends a pool member's still-active visit at CENTER through queue_cancel_visit, no refund,
+//     actor = the fixture staff of that center, so every visit a 05 flow starts is ended and the pool stays reusable.
+// M-4 (04 B10b): a failure names what failed, the HTTP status and at most a string `code` / `error_code`; a response
+// body, a phone, a name, a PIN or a token is never printed.
+// Inputs (runScript env): ACTION and
+//   checkin       PHONE, CENTER [, AS]  → O-5 guard (no active visit anywhere), then pin-login + member-checkin
+//                                         (Ginger, Hot, Vanilla). Sets output.token ("012"), output.tokenSpoken
+//                                         ("0 1 2"), output.visitId; with AS also output.<AS>Token, <AS>TokenSpoken,
+//                                         <AS>VisitId.
+//   tea_done      PHONE, CENTER         → as the member: reads its active visit at CENTER from my_visits (tea must be
+//                                         `served`), then queue-action {action:'tea_done'}; must answer ok:true.
+//   expect_visit  PHONE, CENTER, TOKEN, STATUS [, TEA, SHAKE, REFUNDED] → as the member: exactly one my_visits row at
+//                                         CENTER with that token today; its status (and tea_state / shake_state /
+//                                         refunded when given) must equal the inputs. Sets output.visitId.
+//   counts        CENTER                → the counts the Queue should show for CENTER today (active visits of the
+//                                         current IST service day, as staff_queue): output.teaCount (tea queued/
+//                                         preparing/served), output.shakeCount (shake queued/preparing),
+//                                         output.waitingCount (shake locked, tea open), output.waitingPart
+//                                         (", <n> waiting for tea" or "").
+//   end           PHONE, CENTER         → clean-up: the pool member's active visits at CENTER are cancelled without
+//                                         refund (reason "Maestro clean-up"); none → nothing. Never fails on "none".
+/* global http, output, SUPABASE_URL, SERVICE_ROLE_KEY, FIXTURE_PIN, ACTION, AS, PHONE, CENTER, TOKEN, STATUS, TEA, SHAKE, REFUNDED */
+if (typeof SUPABASE_URL === 'undefined' || typeof SERVICE_ROLE_KEY === 'undefined' || !SUPABASE_URL || !SERVICE_ROLE_KEY) {
+  throw new Error('queue.js needs maestro -e SUPABASE_URL=... -e SERVICE_ROLE_KEY=... (android-e2e.yml)');
+}
+if (!/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(SUPABASE_URL)) {
+  throw new Error('queue.js runs only against the local ephemeral stack');
+}
+
+var POOL_PHONE = /^\+9190000[6-9]\d{4}$/;
+var POOL_NAME_PREFIX = 'E2E Tmp Maestro Member ';
+// Fixture staff per fixture center (docs/test-data.md): the actor of a clean-up cancel.
+var STAFF = { 'e2e-center': '+919000000002', 'e2e-center-b': '+919000000005' };
+// Fixture centers are Asia/Kolkata (UTC+05:30, no DST): the service day staff_queue shows.
+var IST_OFFSET_MS = 330 * 60 * 1000;
+// Seeded placeholder menu (scripts/menu-default.ts) used by a script check-in.
+var ORDER_CODES = { tea_flavor: 'ginger', tea_temperature: 'hot', shake: 'vanilla' };
+var VISIT_STATUSES = ['active', 'completed', 'cancelled'];
+var ORDER_STATES = ['locked', 'queued', 'preparing', 'served', 'completed', 'cancelled'];
+
+var service = {
+  apikey: SERVICE_ROLE_KEY,
+  Authorization: 'Bearer ' + SERVICE_ROLE_KEY,
+  'Content-Type': 'application/json',
+};
+var rest = SUPABASE_URL + '/rest/v1/';
+var functions = SUPABASE_URL + '/functions/v1/';
+
+function must(r, okStatuses, what) {
+  if (okStatuses.indexOf(r.status) < 0) {
+    var code = '';
+    try {
+      var b = JSON.parse(r.body);
+      if (b && typeof b.code === 'string') code = ' ' + b.code;
+      else if (b && typeof b.error_code === 'string') code = ' ' + b.error_code;
+    } catch (notJson) {
+      // Not JSON: status only (the parse error text may quote the body, so it is never used).
+      void notJson;
+      code = '';
+    }
+    throw new Error('queue.js: ' + what + ' failed ' + r.status + code);
+  }
+  return r;
+}
+function parse(r, what) {
+  try {
+    return JSON.parse(r.body);
+  } catch (notJson) {
+    void notJson;
+    throw new Error('queue.js: ' + what + ' answered non-JSON');
+  }
+}
+function rows(path, what, headers) {
+  var list = parse(must(http.get(rest + path, { headers: headers || service }), [200], what), what);
+  if (!Array.isArray(list)) throw new Error('queue.js: ' + what + ' answered no list');
+  return list;
+}
+function one(path, what, headers) {
+  var list = rows(path, what, headers);
+  if (list.length !== 1) throw new Error('queue.js: expected 1 ' + what + ', got ' + list.length);
+  return list[0];
+}
+function hex(n) {
+  var s = '';
+  for (var i = 0; i < n; i++) s += Math.floor(Math.random() * 16).toString(16);
+  return s;
+}
+function uuid() {
+  var h = hex(32);
+  return h.slice(0, 8) + '-' + h.slice(8, 12) + '-4' + h.slice(13, 16) + '-a' + h.slice(17, 20) + '-' + h.slice(20, 32);
+}
+function poolPhone() {
+  if (typeof PHONE === 'undefined' || !POOL_PHONE.test(PHONE)) {
+    throw new Error('queue.js: PHONE must be a +91 90000 6xxxx–9xxxx pool number (never a fixture)');
+  }
+  return PHONE;
+}
+function centerSlug() {
+  if (typeof CENTER === 'undefined' || !STAFF[CENTER]) throw new Error('queue.js: CENTER must be a fixture center slug');
+  return CENTER;
+}
+function centerId() {
+  return one('centers?select=id&slug=eq.' + encodeURIComponent(centerSlug()), 'center').id;
+}
+/** Pool profile of PHONE; refuses anything not named "E2E Tmp Maestro Member …". */
+function poolProfile() {
+  var p = one('profiles?select=id,display_name&phone_e164=eq.' + encodeURIComponent(poolPhone()), 'pool profile');
+  if (String(p.display_name).indexOf(POOL_NAME_PREFIX) !== 0) throw new Error('queue.js: not a Maestro pool account');
+  return p;
+}
+/** The pool account's membership at CENTER (re-checks the pool phone on the membership row itself). */
+function poolMembership(userId, cid) {
+  var m = one('center_memberships?select=id,phone_e164&user_id=eq.' + userId + '&center_id=eq.' + cid, 'pool membership');
+  if (!POOL_PHONE.test(String(m.phone_e164))) throw new Error('queue.js: queue writes accept member-pool memberships only');
+  return m.id;
+}
+function istToday() {
+  return new Date(Date.now() + IST_OFFSET_MS).toISOString().slice(0, 10);
+}
+function setToken(tokenNo, visitId) {
+  if (!(tokenNo >= 1 && tokenNo <= 9999)) throw new Error('queue.js: token out of range ' + tokenNo);
+  var t = String(tokenNo);
+  while (t.length < 3) t = '0' + t;
+  var spoken = t.split('').join(' ');
+  output.token = t;
+  output.tokenSpoken = spoken;
+  output.visitId = visitId;
+  if (typeof AS !== 'undefined' && AS) {
+    if (!/^[a-z][a-zA-Z0-9]{0,15}$/.test(AS)) throw new Error('queue.js: bad AS');
+    output[AS + 'Token'] = t;
+    output[AS + 'TokenSpoken'] = spoken;
+    output[AS + 'VisitId'] = visitId;
+  }
+}
+
+/** Runs fn(userHeaders) with the pool member's own session, then signs that session out (scope local). */
+function asMember(fn) {
+  if (typeof FIXTURE_PIN === 'undefined' || !/^\d{6}$/.test(String(FIXTURE_PIN))) throw new Error('queue.js: needs FIXTURE_PIN');
+  var login = must(http.post(functions + 'pin-login', {
+    headers: { apikey: SERVICE_ROLE_KEY, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ phone: poolPhone().slice(3), pin: String(FIXTURE_PIN) }),
+  }), [200], 'pin-login');
+  var session = parse(login, 'pin-login');
+  if (!session || typeof session.access_token !== 'string') throw new Error('queue.js: pin-login returned no session');
+  var user = {
+    apikey: SERVICE_ROLE_KEY,
+    Authorization: 'Bearer ' + session.access_token,
+    'Content-Type': 'application/json',
+  };
+  try {
+    return fn(user);
+  } finally {
+    http.post(SUPABASE_URL + '/auth/v1/logout?scope=local', { headers: user, body: '{}' });
+  }
+}
+/** A queue-action / member-checkin answer: 200 with ok:true, else a failure naming the status and the code only. */
+function accepted(r, what) {
+  must(r, [200], what);
+  var body = parse(r, what);
+  if (!body || body.ok !== true) {
+    throw new Error('queue.js: ' + what + ' refused' + (body && typeof body.code === 'string' ? ' ' + body.code : ''));
+  }
+  return body;
+}
+function noActiveVisit(userId) {
+  var active = rows('visits?select=id&status=eq.active&user_id=eq.' + userId, 'active visits');
+  if (active.length !== 0) throw new Error('queue.js: O-5 leftover: pool member already has ' + active.length + ' active visit(s)');
+}
+
+if (ACTION === 'checkin') {
+  var member = poolProfile();
+  var ccid = centerId();
+  poolMembership(member.id, ccid);
+  noActiveVisit(member.id);
+  var items = {};
+  var menu = rows('menu_items?select=id,kind,code&is_active=eq.true&center_id=eq.' + ccid, 'menu');
+  for (var i = 0; i < menu.length; i++) {
+    if (ORDER_CODES[menu[i].kind] === menu[i].code) items[menu[i].kind] = menu[i].id;
+  }
+  if (!items.tea_flavor || !items.tea_temperature || !items.shake) throw new Error('queue.js: seeded menu items missing');
+  var placed = asMember(function (user) {
+    return accepted(http.post(functions + 'member-checkin', {
+      headers: user,
+      body: JSON.stringify({
+        idempotencyKey: uuid(),
+        centerSlug: centerSlug(),
+        teaFlavorId: items.tea_flavor,
+        surprise: false,
+        temperatureId: items.tea_temperature,
+        shakeId: items.shake,
+      }),
+    }), 'member-checkin');
+  });
+  if (typeof placed.tokenNo !== 'number' || typeof placed.visitId !== 'string') throw new Error('queue.js: member-checkin answer has no token');
+  setToken(placed.tokenNo, placed.visitId);
+} else if (ACTION === 'tea_done') {
+  var tm = poolProfile();
+  var tcid = centerId();
+  poolMembership(tm.id, tcid);
+  asMember(function (user) {
+    var v = one('my_visits?select=visit_id,tea_state&status=eq.active&center_id=eq.' + tcid, 'active my_visits row', user);
+    if (v.tea_state !== 'served') throw new Error('queue.js: tea_done needs tea served, is ' + String(v.tea_state));
+    accepted(http.post(functions + 'queue-action', {
+      headers: user,
+      body: JSON.stringify({ action: 'tea_done', idempotencyKey: uuid(), visitId: v.visit_id }),
+    }), 'queue-action tea_done');
+  });
+} else if (ACTION === 'expect_visit') {
+  var em = poolProfile();
+  var ecid = centerId();
+  poolMembership(em.id, ecid);
+  var tokenNo = parseInt(String(TOKEN), 10);
+  if (!(tokenNo >= 1 && tokenNo <= 9999)) throw new Error('queue.js: TOKEN must be 1–9999');
+  if (VISIT_STATUSES.indexOf(String(STATUS)) < 0) throw new Error('queue.js: STATUS must be active, completed or cancelled');
+  var row = asMember(function (user) {
+    return one('my_visits?select=visit_id,status,tea_state,shake_state,refunded,is_current_day&center_id=eq.' + ecid +
+      '&token_no=eq.' + tokenNo + '&is_current_day=is.true', 'my_visits row for the token', user);
+  });
+  var problems = [];
+  if (row.status !== STATUS) problems.push('status ' + String(row.status) + ' (want ' + STATUS + ')');
+  if (typeof TEA !== 'undefined' && TEA) {
+    if (ORDER_STATES.indexOf(String(TEA)) < 0) throw new Error('queue.js: bad TEA');
+    if (row.tea_state !== TEA) problems.push('tea ' + String(row.tea_state) + ' (want ' + TEA + ')');
+  }
+  if (typeof SHAKE !== 'undefined' && SHAKE) {
+    if (ORDER_STATES.indexOf(String(SHAKE)) < 0) throw new Error('queue.js: bad SHAKE');
+    if (row.shake_state !== SHAKE) problems.push('shake ' + String(row.shake_state) + ' (want ' + SHAKE + ')');
+  }
+  if (typeof REFUNDED !== 'undefined' && REFUNDED) {
+    if (REFUNDED !== 'true' && REFUNDED !== 'false') throw new Error('queue.js: REFUNDED must be true or false');
+    if (String(row.refunded) !== REFUNDED) problems.push('refunded ' + String(row.refunded) + ' (want ' + REFUNDED + ')');
+  }
+  if (problems.length) throw new Error('queue.js: visit ' + tokenNo + ': ' + problems.join(', '));
+  output.visitId = row.visit_id;
+} else if (ACTION === 'counts') {
+  var qcid = centerId();
+  var visits = rows('visits?select=id&status=eq.active&center_id=eq.' + qcid + '&service_day=eq.' + istToday(), 'active visits today');
+  var tea = 0;
+  var shake = 0;
+  var waiting = 0;
+  if (visits.length) {
+    var ids = visits.map(function (v) { return v.id; }).join(',');
+    var orders = rows('orders?select=visit_id,kind,state&visit_id=in.(' + ids + ')', 'orders');
+    var byVisit = {};
+    for (var o = 0; o < orders.length; o++) {
+      byVisit[orders[o].visit_id] = byVisit[orders[o].visit_id] || {};
+      byVisit[orders[o].visit_id][orders[o].kind] = orders[o].state;
+    }
+    for (var k = 0; k < visits.length; k++) {
+      var st = byVisit[visits[k].id] || {};
+      var teaOpen = st.tea === 'queued' || st.tea === 'preparing' || st.tea === 'served';
+      if (teaOpen) tea++;
+      if (st.shake === 'queued' || st.shake === 'preparing') shake++;
+      if (st.shake === 'locked' && teaOpen) waiting++;
+    }
+  }
+  output.teaCount = String(tea);
+  output.shakeCount = String(shake);
+  output.waitingCount = String(waiting);
+  output.waitingPart = waiting > 0 ? ', ' + waiting + ' waiting for tea' : '';
+} else if (ACTION === 'end') {
+  var xm = poolProfile();
+  var xcid = centerId();
+  poolMembership(xm.id, xcid);
+  var open = rows('visits?select=id&status=eq.active&user_id=eq.' + xm.id + '&center_id=eq.' + xcid, 'active visits');
+  if (open.length) {
+    var actor = one('profiles?select=id&phone_e164=eq.' + encodeURIComponent(STAFF[centerSlug()]), 'fixture staff').id;
+    for (var x = 0; x < open.length; x++) {
+      var res = parse(must(http.post(rest + 'rpc/queue_cancel_visit', {
+        headers: service,
+        body: JSON.stringify({
+          p_actor: actor,
+          p_request_id: uuid(),
+          p_request_hash: hex(64),
+          p_visit_id: open[x].id,
+          p_reason: 'Maestro clean-up',
+          p_refund: false,
+        }),
+      }), [200], 'queue_cancel_visit'), 'queue_cancel_visit');
+      if (!res || res.ok !== true) {
+        throw new Error('queue.js: clean-up cancel refused' + (res && typeof res.code === 'string' ? ' ' + res.code : ''));
+      }
+    }
+  }
+  output.ended = String(open.length);
+} else {
+  throw new Error('queue.js: ACTION must be checkin, tea_done, expect_visit, counts or end');
+}
+output.queue = ACTION + ' ok';

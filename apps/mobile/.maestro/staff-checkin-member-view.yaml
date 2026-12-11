@@ -4,6 +4,7 @@
 # never checked in: its wallet is read-only). Staff mode (the default) has no Check in and never opens an active visit
 # by itself; in Member view Check in is there and the check-in debits the staff member's own membership.
 # Scanner entry (plan B10 F3): the link is opened from the running Member view wallet, never on cold start.
+# 05 B5 (#9): staff mode opens the Queue in place (one center: `queue-tab-tea`); Member view is in the Queue's More.
 appId: com.pulsebay.wellnesspass
 name: Staff check-in in Member view
 onFlowStart:
@@ -31,12 +32,15 @@ onFlowComplete:
 - hideKeyboard
 - tapOn: { id: "signin-button" }
 - extendedWaitUntil:
-    visible: "Your centers"
+    visible: { id: "queue-tab-tea" }
     timeout: 20000
 # Staff mode: no Check in.
 - assertNotVisible: "Check in.*"
-- assertVisible: "Member view, see your credits as a member"
-- tapOn: "Member view, see your credits as a member"
+- tapOn: "More options"
+- extendedWaitUntil:
+    visible: "Member view.*"
+    timeout: 10000
+- tapOn: "Member view.*"
 - extendedWaitUntil:
     visible: "2 shakes left at E2E Center"
     timeout: 20000
@@ -75,14 +79,18 @@ onFlowComplete:
 - stopApp
 - launchApp
 - extendedWaitUntil:
-    visible: "Your centers"
+    visible: { id: "queue-tab-tea" }
     timeout: 60000
 - waitForAnimationToEnd:
     timeout: 5000
 - assertNotVisible: "Your token is .*"
 - assertNotVisible: "Check in.*"
 # Member view (fresh read): the row with the same token and the balance 1 lower; no auto-open in Member view either.
-- tapOn: "Member view, see your credits as a member"
+- tapOn: "More options"
+- extendedWaitUntil:
+    visible: "Member view.*"
+    timeout: 10000
+- tapOn: "Member view.*"
 - extendedWaitUntil:
     visible: "1 shake left at E2E Center"
     timeout: 20000

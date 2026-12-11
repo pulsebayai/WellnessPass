@@ -1,0 +1,165 @@
+# 05 B8 — staff cancel + refund and Not served (AC-30, AC-31, UX-AC-12, UX-AC-14, UX-AC-20).
+# Ephemeral CI stack only. A NEW never-deleted pool member "E2E Tmp Maestro Member <n>" (+91 90000 6xxxx–9xxxx, 3
+# credits at E2E Center) checks in by script (own session). Fixture staff …0002 (staff @ E2E Center; the visit is not
+# their own) cancels it with "Member left" + Refund: exactly 5 taps between `# taps:start` and `# taps:end` (UX §2d,
+# counted statically by scripts/tests/maestro-taps.test.sh), one toast "Token <t> cancelled. 1 credit refunded.", the
+# card leaves; the server says cancelled + refunded. The member checks in again (the first visit has ended); staff
+# cancel it WITHOUT refund ("Token <t> cancelled."), then More → "Not served (refunds)" lists it (token, Today, name,
+# Cancelled, "Refund 1 credit…"); refunding it with a reason shows "✓ Refunded" on the row and no second refund. The
+# member then signs in: the wallet is back at 3 (3 − 1 + 1 − 1 + 1) and the history shows each "Refund · Token <t> +1"
+# above its "Shake · Token <t> −1". No fixture wallet is written (the staff's own wallet is never touched).
+# A history row is one element labelled "<Refund|Shake>, token 0 1 2, <date>, 1 credit <added|removed>" (LedgerList).
+appId: com.pulsebay.wellnesspass
+name: Staff cancel, refund and Not served
+onFlowStart:
+  - setAirplaneMode: disabled
+  - runScript: { file: scripts/checkin.js, env: { ACTION: create_pool, AS: m } }
+  - runScript: { file: scripts/checkin.js, env: { ACTION: attach, PHONE: "${output.mPhone}", CENTER: e2e-center } }
+  - runScript: { file: scripts/checkin.js, env: { ACTION: grant, PHONE: "${output.mPhone}", CENTER: e2e-center, CREDITS: "3" } }
+  - runScript: { file: scripts/queue.js, env: { ACTION: checkin, PHONE: "${output.mPhone}", CENTER: e2e-center, AS: v1 } }
+onFlowComplete:
+  - runScript: { file: scripts/queue.js, env: { ACTION: end, PHONE: "${output.mPhone}", CENTER: e2e-center } }
+---
+- clearState
+- runScript: scripts/settle.js
+- launchApp
+# Cold start (#28, #33): 60 s, as the other flows.
+- extendedWaitUntil:
+    visible: { id: "phone-input" }
+    timeout: 60000
+- tapOn: { id: "phone-input" }
+- inputText: "9000000002"
+- tapOn: { id: "pin-input" }
+- inputText: ${FIXTURE_PIN}
+- hideKeyboard
+- tapOn: { id: "signin-button" }
+- extendedWaitUntil:
+    visible: { id: "queue-tab-tea" }
+    timeout: 20000
+- scrollUntilVisible: { element: { id: "queue-more-tea-${output.v1Token}" }, direction: DOWN, centerElement: true, timeout: 20000 }
+- assertVisible: { id: "queue-action-tea-${output.v1Token}", text: "Start preparing, token ${output.v1TokenSpoken}" }
+
+# UX-AC-12: cancel + refund = 5 taps.
+# taps:start
+- tapOn: { id: "queue-more-tea-${output.v1Token}" }
+- extendedWaitUntil:
+    visible: "Cancel visit…"
+    timeout: 10000
+- tapOn: "Cancel visit…"
+- extendedWaitUntil:
+    visible: "Cancel token ${output.v1Token}\\?"
+    timeout: 10000
+- tapOn: "Member left"
+- extendedWaitUntil:
+    visible: { text: "Member left", checked: true }
+    timeout: 10000
+- tapOn: "Refund 1 shake credit to .+"
+- extendedWaitUntil:
+    visible: "Cancel visit and refund 1 credit"
+    timeout: 10000
+- tapOn: "Cancel visit and refund 1 credit"
+- extendedWaitUntil:
+    visible: "Token ${output.v1Token} cancelled\\. 1 credit refunded\\."
+    timeout: 15000
+# taps:end
+
+- extendedWaitUntil:
+    notVisible: { id: "queue-card-tea-${output.v1Token}" }
+    timeout: 10000
+- runScript: { file: scripts/queue.js, env: { ACTION: expect_visit, PHONE: "${output.mPhone}", CENTER: e2e-center, TOKEN: "${output.v1Token}", STATUS: cancelled, TEA: cancelled, SHAKE: cancelled, REFUNDED: "true" } }
+
+# Second visit, cancelled without refund (4 taps), then refunded from Not served (UX-AC-14).
+- runScript: { file: scripts/queue.js, env: { ACTION: checkin, PHONE: "${output.mPhone}", CENTER: e2e-center, AS: v2 } }
+- scrollUntilVisible: { element: { id: "queue-more-tea-${output.v2Token}" }, direction: DOWN, centerElement: true, timeout: 20000 }
+- tapOn: { id: "queue-more-tea-${output.v2Token}" }
+- extendedWaitUntil:
+    visible: "Cancel visit…"
+    timeout: 10000
+- tapOn: "Cancel visit…"
+- extendedWaitUntil:
+    visible: "Cancel token ${output.v2Token}\\?"
+    timeout: 10000
+- assertVisible: "Refund 1 shake credit to .+"
+- tapOn: "Member left"
+- extendedWaitUntil:
+    visible: { text: "Member left", checked: true }
+    timeout: 10000
+- tapOn: "Cancel visit"
+- extendedWaitUntil:
+    visible: "Token ${output.v2Token} cancelled\\."
+    timeout: 15000
+- extendedWaitUntil:
+    notVisible: { id: "queue-card-tea-${output.v2Token}" }
+    timeout: 10000
+- runScript: { file: scripts/queue.js, env: { ACTION: expect_visit, PHONE: "${output.mPhone}", CENTER: e2e-center, TOKEN: "${output.v2Token}", STATUS: cancelled, TEA: cancelled, SHAKE: cancelled, REFUNDED: "false" } }
+
+- tapOn: "More options"
+- extendedWaitUntil:
+    visible: "Not served \\(refunds\\)"
+    timeout: 10000
+- tapOn: "Not served \\(refunds\\)"
+- extendedWaitUntil:
+    visible: "Visits at E2E Center from the last 7 days where the shake was not served\\. Refund only if the member should get the credit back\\."
+    timeout: 20000
+- scrollUntilVisible: { element: { id: "not-served-row-${output.v2VisitId}" }, direction: DOWN, centerElement: true, timeout: 20000 }
+# "Today" against the DEVICE date (serviceDayText); the CI emulator clock may be UTC, so from 18:30 UTC the IST
+# service day is shown as its date ("Thu 10 Dec") instead. Either is the same row of today's service day.
+- assertVisible: "Token ${output.v2TokenSpoken}, (Today|[A-Z][a-z][a-z] [0-9][0-9]? [A-Z][a-z][a-z]), .+, Cancelled\\."
+- assertVisible: "Refund 1 credit, token ${output.v2TokenSpoken}"
+- tapOn: "Refund 1 credit, token ${output.v2TokenSpoken}"
+- extendedWaitUntil:
+    visible: "Refund token ${output.v2Token}\\?"
+    timeout: 10000
+- tapOn: "Member left"
+- extendedWaitUntil:
+    visible: { text: "Member left", checked: true }
+    timeout: 10000
+- tapOn: "Refund 1 credit"
+- extendedWaitUntil:
+    visible: { id: "not-served-refunded-${output.v2VisitId}", text: "Refunded" }
+    timeout: 15000
+- assertNotVisible: "Refund 1 credit, token ${output.v2TokenSpoken}"
+- runScript: { file: scripts/queue.js, env: { ACTION: expect_visit, PHONE: "${output.mPhone}", CENTER: e2e-center, TOKEN: "${output.v2Token}", STATUS: cancelled, REFUNDED: "true" } }
+# The first visit (cancelled with refund) is listed as refunded too, with no refund offered.
+- scrollUntilVisible: { element: { id: "not-served-row-${output.v1VisitId}" }, direction: DOWN, centerElement: true, timeout: 10000 }
+- assertVisible: { id: "not-served-refunded-${output.v1VisitId}", text: "Refunded" }
+- assertNotVisible: "Refund 1 credit, token ${output.v1TokenSpoken}"
+
+# The member's wallet: back to 3; each refund above its debit.
+- tapOn: "Back"
+- extendedWaitUntil:
+    visible: { id: "queue-tab-tea" }
+    timeout: 10000
+- tapOn: "More options"
+- extendedWaitUntil:
+    visible: "Sign out"
+    timeout: 10000
+- tapOn: "Sign out"
+- extendedWaitUntil:
+    visible: { id: "signin-button" }
+    timeout: 10000
+- tapOn: { id: "phone-input" }
+- inputText: ${output.mLocal}
+- tapOn: { id: "pin-input" }
+- inputText: ${FIXTURE_PIN}
+- hideKeyboard
+- tapOn: { id: "signin-button" }
+- extendedWaitUntil:
+    visible: "Hello, ${output.mName}"
+    timeout: 20000
+- extendedWaitUntil:
+    visible: "3 shakes left at E2E Center"
+    timeout: 20000
+- scrollUntilVisible: { element: "Shake, token ${output.v1TokenSpoken}, .+, 1 credit removed", direction: DOWN, timeout: 10000 }
+- assertVisible:
+    text: "Refund, token ${output.v1TokenSpoken}, .+, 1 credit added"
+    above: { text: "Shake, token ${output.v1TokenSpoken}, .+, 1 credit removed" }
+- assertVisible:
+    text: "Refund, token ${output.v2TokenSpoken}, .+, 1 credit added"
+    above: { text: "Shake, token ${output.v2TokenSpoken}, .+, 1 credit removed" }
+- assertVisible:
+    text: "Shake, token ${output.v2TokenSpoken}, .+, 1 credit removed"
+    above: { text: "Refund, token ${output.v1TokenSpoken}, .+, 1 credit added" }
+# No reason or actor in the member's history (D-36).
+- assertNotVisible: ".*Member left.*"
+- assertNotVisible: ".*E2E Staff.*"

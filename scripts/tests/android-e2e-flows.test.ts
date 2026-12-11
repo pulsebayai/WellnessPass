@@ -2,7 +2,7 @@
 // scripts/ci/android-e2e-flows.sh — `workflow_dispatch` input `flows` (via env WP_FLOWS only) selects a subset of Maestro
 // flows by deleting the other top-level flow files on the runner; empty = all flows.
 // Contract pinned here (design §5):
-// - Flow set = top-level apps/mobile/.maestro/*.yaml minus config.yaml (16 today).
+// - Flow set = top-level apps/mobile/.maestro/*.yaml minus config.yaml (21 from 05; owner decision 6).
 // - WP_FLOWS empty or whitespace → nothing changes; `scope=full` to $GITHUB_OUTPUT;
 //   summary `### Android e2e scope: FULL (all <N> flows)`.
 // - Else split on `,`, trim; each name matches ^[a-z0-9][a-z0-9-]*$, is not `config`, exists as <name>.yaml; an empty
@@ -76,8 +76,11 @@ test('S4 script exists and never names the scan-hook build variable', () => {
   assert.ok(!fs.readFileSync(script, 'utf8').includes(SCAN_HOOK_VAR));
 });
 
-test('S4 the real flow set is 16 flows plus config.yaml and scripts/', () => {
-  assert.equal(N, 16);
+// Owner decision 6 (05 B9, 10 Dec): 05 adds 5 flows (16 → 21), named here so the count cannot drift silently.
+const FLOWS_05 = ['staff-queue', 'member-done-tea', 'staff-counter-switch', 'staff-cancel-refund', 'staff-center-chooser'];
+test('S4 the real flow set is 21 flows (16 + the 5 from 05) plus config.yaml and scripts/', () => {
+  assert.equal(N, 21);
+  for (const f of FLOWS_05) assert.ok(ALL.includes(`${f}.yaml`), `05 flow missing: ${f}.yaml`);
   assert.ok(ALL.includes('config.yaml') && ALL.includes('scripts/'));
 });
 

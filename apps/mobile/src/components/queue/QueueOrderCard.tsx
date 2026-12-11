@@ -1,0 +1,506 @@
+import {
+  errorCopy,
+  formatToken,
+  nextStaffState,
+  staffOrderStateLabel,
+  type OrderState,
+} from '@wp/domain';
+import { useCallback, useEffect, useRef, useState, type ComponentRef, type Ref } from 'react';
+import { AccessibilityInfo, ActivityIndicator, Pressable, StyleSheet, Text, Vibration, View } from 'react-native';
+import type { StaffQueueRow } from '../../lib/supabase';
+import { colors, radius } from '../../lib/theme';
+import type { QueueActionOutcome, QueueActions } from '../../lib/useQueueAction';
+import { TryAgain } from '../TryAgain';
+
+// Staff queue order card (05 UX §0 2–6, §2c, §2e, §2g). One primary per card from `staffOrderStateLabel`; the card
+// changes only on the server's answer (no optimistic state). A confirmed answer shows the 800 ms beat ("✓ …",
+// disabled, presses ignored), vibrates once and keeps the card in place; a state that leaves the tab collapses the
+// card after the beat. No answer → danger line + Try again (same key/body); `state_changed` → info line from the
+// reply; any other refusal → `onRefusal` (the screen decides). Focus moves to a line this card shows after a tap
+// (focus or announce, never both).
+
+export type QueueCardKind = 'tea' | 'shake';
+
+const BEAT_MS = 800;
+const OFFLINE_REASON = 'Connect to the internet to update orders.';
+const ORDER_STATES: readonly OrderState[] = ['locked', 'queued', 'preparing', 'served', 'completed', 'cancelled'];
+
+const isOrderState = (v: unknown): v is OrderState => typeof v === 'string' && (ORDER_STATES as readonly string[]).includes(v);
+
+/** Token digits for TalkBack: "012" → "0 1 2" (04 §0: tokens are read digit by digit). */
+export function tokenDigits(tokenNo: number): string {
+  return formatToken(tokenNo).split('').join(' ');
+}
+
+/** Whole minutes since `queuedAt` on the device clock: "Waiting 4 min" / "Waiting under 1 min" (owner Q-4). */
+function waitingMinutes(queuedAt: string | null, now: number): number | null {
+  if (!queuedAt) return null;
+  const t = Date.parse(queuedAt);
+  if (Number.isNaN(t)) return null;
+  return Math.max(0, Math.floor((now - t) / 60_000));
+}
+
+/** Re-render every 15 s so "Waiting n min" keeps up between reads. */
+function useMinuteClock(active: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!active) return;
+    setNow(Date.now());
+    const t = setInterval(() => setNow(Date.now()), 15_000);
+    return () => clearInterval(t);
+  }, [active]);
+  return active ? now : Date.now();
+}
+
+type Line = { tone: 'error' | 'info'; text: string; expected: OrderState };
+type Beat = { from: OrderState; label: string | null };
+
+type CardActionArgs = {
+  cardKey: string;
+  orderId: string;
+  rowState: OrderState;
+  online: boolean;
+  queueAction: QueueActions;
+  /** True while `state` keeps the card on its list (false → the card collapses after a beat). */
+  stays: (state: OrderState) => boolean;
+  /** `state_changed` info copy for a state that stays: the staff pill label. */
+  stateLabel: (state: OrderState) => string | undefined;
+  onRefusal(code: string, body: unknown): void;
+  onConfirmed(): void;
+};
+
+/**
+ * Per-card action state shared by `QueueOrderCard` and `WaitingForTeaCard`: sends `advance` from the shown state
+ * through the screen's `useQueueAction`, keeps the server-confirmed state until the next read changes the row,
+ * runs the beat and owns the card's error/info line and its focus move.
+ */
+export function useCardAction(args: CardActionArgs) {
+  const { cardKey, orderId, rowState, online, queueAction, stays, stateLabel, onRefusal, onConfirmed } = args;
+  const [override, setOverride] = useState<{ state: OrderState; base: OrderState } | null>(null);
+  const [beat, setBeat] = useState<Beat | null>(null);
+  const [line, setLine] = useState<Line | null>(null);
+  const [sending, setSending] = useState(false);
+  const busyRef = useRef(false);
+  const beatRef = useRef(false);
+  const mounted = useRef(true);
+  const beatTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rowStateRef = useRef(rowState);
+  rowStateRef.current = rowState;
+  const lineRef = useRef<ComponentRef<typeof Text> | null>(null);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      if (beatTimer.current) clearTimeout(beatTimer.current);
+    };
+  }, []);
+
+  // The server-confirmed state holds until a read changes the row; the row then wins.
+  const state = override && override.base === rowState ? override.state : rowState;
+
+  // A read that moved the order away from the state a no-answer error was for clears it and drops the frozen key
+  // (no beat, no vibration: nothing was confirmed to this phone). An info line is about the old row; it goes too.
+  const prevRow = useRef(rowState);
+  useEffect(() => {
+    if (prevRow.current === rowState) return;
+    prevRow.current = rowState;
+    setOverride(null);
+    if (!line) return;
+    if (line.tone === 'error') {
+      if (line.expected === rowState) return;
+      queueAction.drop(cardKey);
+    }
+    setLine(null);
+  }, [rowState, line, queueAction, cardKey]);
+
+  // Focus on a line this card just showed (focus-only: the line is not a live region and nothing is announced).
+  useEffect(() => {
+    if (!line) return;
+    const node = lineRef.current;
+    if (node) AccessibilityInfo.sendAccessibilityEvent(node, 'focus');
+  }, [line]);
+
+  const startBeat = useCallback((b: Beat) => {
+    beatRef.current = true;
+    setBeat(b);
+    if (beatTimer.current) clearTimeout(beatTimer.current);
+    beatTimer.current = setTimeout(() => {
+      beatTimer.current = null;
+      beatRef.current = false;
+      if (mounted.current) setBeat(null);
+    }, BEAT_MS);
+  }, []);
+
+  const handle = useCallback(
+    (outcome: QueueActionOutcome, expected: OrderState) => {
+      if (!mounted.current) return;
+      const base = rowStateRef.current;
+      switch (outcome.kind) {
+        case 'ok': {
+          const body = (outcome.body ?? {}) as { state?: unknown };
+          const next = isOrderState(body.state) ? body.state : nextStaffState(kindOf(cardKey), expected);
+          if (next) setOverride({ state: next, base });
+          startBeat({ from: expected, label: confirmedLabel(cardKey, expected) });
+          Vibration.vibrate(40);
+          onConfirmed();
+          return;
+        }
+        case 'refused': {
+          if (outcome.code !== 'state_changed') {
+            onRefusal(outcome.code, outcome.body);
+            return;
+          }
+          const current = (outcome.body as { currentState?: unknown } | null)?.currentState;
+          if (!isOrderState(current)) {
+            setLine({ tone: 'info', text: errorCopy('state_changed', { surface: 'queue' }), expected });
+            return;
+          }
+          setOverride({ state: current, base });
+          if (stays(current)) {
+            setLine({ tone: 'info', text: errorCopy('state_changed', { surface: 'queue', state: stateLabel(current) }), expected });
+          } else {
+            setLine({ tone: 'info', text: errorCopy('state_changed', { surface: 'queue' }), expected });
+            startBeat({ from: expected, label: null });
+          }
+          return;
+        }
+        case 'no_answer':
+          setLine({ tone: 'error', text: errorCopy('error', { surface: 'queue' }), expected });
+          return;
+        case 'idle':
+          return;
+      }
+    },
+    [cardKey, onConfirmed, onRefusal, startBeat, stateLabel, stays],
+  );
+
+  const run = useCallback(
+    async (expected: OrderState, retry: boolean) => {
+      if (!online || busyRef.current || beatRef.current || queueAction.pending(cardKey)) return;
+      busyRef.current = true;
+      setSending(true);
+      setLine(null);
+      try {
+        const outcome = retry
+          ? await queueAction.retry(cardKey)
+          : await queueAction.send(cardKey, { action: 'advance', orderId, expectedState: expected });
+        handle(outcome, expected);
+      } finally {
+        busyRef.current = false;
+        if (mounted.current) setSending(false);
+      }
+    },
+    [cardKey, handle, online, orderId, queueAction],
+  );
+
+  const press = useCallback(() => void run(state, false), [run, state]);
+  const retry = useCallback(() => {
+    if (line?.tone === 'error') void run(line.expected, true);
+  }, [line, run]);
+
+  const busy = sending || queueAction.pending(cardKey);
+  const leaving = !stays(state);
+  return {
+    /** State to show: the beat's starting state while a leaving card holds its place, else the current state. */
+    shown: leaving && beat ? beat.from : state,
+    state,
+    beat,
+    line,
+    lineRef,
+    busy,
+    /** Nothing to render: the order left the list and its beat is over. */
+    gone: leaving && !beat,
+    disabled: !online || busy || beat !== null,
+    press,
+    retry,
+  };
+}
+
+// cardKey = "<kind>:<orderId>"; the kind picks the confirmed label of the edge that was sent.
+const kindOf = (cardKey: string): QueueCardKind => (cardKey.startsWith('shake:') ? 'shake' : 'tea');
+const confirmedLabel = (cardKey: string, from: OrderState) => staffOrderStateLabel(kindOf(cardKey), from)?.confirmed ?? null;
+
+/** "✓ Preparing" as two Texts: the glyph hidden from TalkBack, so the label never reads "✓". */
+export function GlyphLabel({ text, style }: { text: string; style: object }) {
+  const space = text.indexOf(' ');
+  const glyph = text.startsWith('✓') && space > 0 ? text.slice(0, space) : null;
+  const rest = glyph ? text.slice(space + 1) : text;
+  return (
+    <View style={s.labelRow}>
+      {glyph ? (
+        <Text style={style} importantForAccessibility="no">
+          {glyph}
+        </Text>
+      ) : null}
+      <Text style={style}>{rest}</Text>
+    </View>
+  );
+}
+
+type PrimaryProps = {
+  testID: string;
+  action: string;
+  busyLabel: string | null;
+  digits: string;
+  busy: boolean;
+  beatLabel: string | null;
+  disabled: boolean;
+  onPress: () => void;
+};
+
+/** Full-width primary (≥ 56 dp): next action, busy label + hidden spinner, or the "✓" beat (mint, ink). */
+export function QueuePrimary({ testID, action, busyLabel, digits, busy, beatLabel, disabled, onPress }: PrimaryProps) {
+  const text = beatLabel ?? (busy && busyLabel ? busyLabel : action);
+  const spoken = beatLabel ? beatLabel.replace(/^✓\s*/, '') : text;
+  const tone = beatLabel ? s.beat : disabled ? s.disabled : s.enabled;
+  const ink = beatLabel || disabled ? s.inkText : s.paperText;
+  return (
+    <Pressable
+      testID={testID}
+      accessibilityRole="button"
+      accessibilityLabel={`${spoken}, token ${digits}`}
+      accessibilityState={{ disabled, busy }}
+      disabled={disabled}
+      onPress={onPress}
+      style={[s.primary, tone]}
+    >
+      {busy && !beatLabel ? (
+        <ActivityIndicator
+          color={colors.ink}
+          importantForAccessibility="no-hide-descendants"
+          accessibilityElementsHidden
+        />
+      ) : null}
+      <GlyphLabel text={text} style={[s.primaryText, ink]} />
+    </Pressable>
+  );
+}
+
+/** Card line under the primary: danger "!" for no answer (with Try again), info "i" for state_changed. */
+export function CardLine({ line, lineRef, onRetry }: { line: Line; lineRef: ReturnType<typeof useCardAction>['lineRef']; onRetry: () => void }) {
+  if (line.tone === 'error') {
+    return (
+      <View style={s.lineBlock}>
+        <View style={s.infoRow}>
+          <Text style={s.errorGlyph} importantForAccessibility="no">
+            !
+          </Text>
+          <Text ref={lineRef} style={s.errorText}>
+            {line.text}
+          </Text>
+        </View>
+        <TryAgain onPress={onRetry} />
+      </View>
+    );
+  }
+  return (
+    <View style={s.infoRow}>
+      <Text style={s.infoGlyph} importantForAccessibility="no">
+        i
+      </Text>
+      <Text ref={lineRef} style={s.infoText}>
+        {line.text}
+      </Text>
+    </View>
+  );
+}
+
+/** "⋯" overflow (48 × 48, top right of the card, away from the bottom primary). */
+export function MoreButton({
+  testID,
+  digits,
+  disabled,
+  onPress,
+  buttonRef,
+}: {
+  testID: string;
+  digits: string;
+  disabled: boolean;
+  onPress: () => void;
+  buttonRef?: Ref<ComponentRef<typeof View>>;
+}) {
+  return (
+    <Pressable
+      ref={buttonRef}
+      testID={testID}
+      accessibilityRole="button"
+      accessibilityLabel={`More for token ${digits}`}
+      accessibilityState={{ disabled }}
+      disabled={disabled}
+      onPress={onPress}
+      style={s.more}
+    >
+      <Text style={[s.moreText, disabled ? s.mutedText : null]}>⋯</Text>
+    </Pressable>
+  );
+}
+
+type Props = {
+  row: StaffQueueRow;
+  kind: QueueCardKind;
+  online: boolean;
+  queueAction: QueueActions;
+  onMore(row: StaffQueueRow, kind: QueueCardKind): void;
+  onRefusal(code: string, body: unknown): void;
+  onConfirmed(): void;
+  /** Optional (B4b): the card summary element, so the screen can move focus to it when the card above collapses. */
+  summaryRef?: Ref<ComponentRef<typeof View>>;
+  /** Optional (B7): the "⋯" button, so focus can return to it when the cancel sheet closes. */
+  moreRef?: Ref<ComponentRef<typeof View>>;
+  /** Optional (B7): the visit was just cancelled; the card holds its place with this beat label (e.g. "✓ Cancelled"). */
+  endedLabel?: string;
+};
+
+const staysOnQueue = (kind: QueueCardKind) => (state: OrderState) => staffOrderStateLabel(kind, state)?.action != null;
+const pillLabel = (kind: QueueCardKind) => (state: OrderState) => staffOrderStateLabel(kind, state)?.label;
+const STAYS = { tea: staysOnQueue('tea'), shake: staysOnQueue('shake') } as const;
+const LABEL = { tea: pillLabel('tea'), shake: pillLabel('shake') } as const;
+
+export function QueueOrderCard({
+  row,
+  kind,
+  online,
+  queueAction,
+  onMore,
+  onRefusal,
+  onConfirmed,
+  summaryRef,
+  moreRef,
+  endedLabel,
+}: Props) {
+  const orderId = kind === 'tea' ? row.tea_order_id : row.shake_order_id;
+  const rowState = kind === 'tea' ? row.tea_state : row.shake_state;
+  const card = useCardAction({
+    cardKey: `${kind}:${orderId}`,
+    orderId,
+    rowState,
+    online,
+    queueAction,
+    stays: STAYS[kind],
+    stateLabel: LABEL[kind],
+    onRefusal,
+    onConfirmed,
+  });
+  const labels = staffOrderStateLabel(kind, card.shown);
+  const showWaiting = labels !== null && card.shown !== 'served';
+  const now = useMinuteClock(showWaiting);
+  if (card.gone || !labels) return null;
+
+  const token = formatToken(row.token_no);
+  const digits = tokenDigits(row.token_no);
+  const drinks =
+    kind === 'tea'
+      ? [row.tea_label, row.temperature_label, row.surprise ? 'surprise' : null].filter(Boolean).join(' · ')
+      : row.shake_label;
+  const spokenDrinks =
+    kind === 'tea'
+      ? [row.tea_label, row.temperature_label.toLowerCase(), row.surprise ? 'surprise' : null].filter(Boolean).join(', ')
+      : row.shake_label;
+  const minutes = showWaiting ? waitingMinutes(kind === 'tea' ? row.tea_queued_at : row.shake_queued_at, now) : null;
+  const waitingText = minutes === null ? null : minutes < 1 ? 'Waiting under 1 min' : `Waiting ${minutes} min`;
+  const spokenWaiting =
+    minutes === null ? null : minutes < 1 ? 'waiting under 1 minute' : `waiting ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}`;
+  const summary = `${[`Token ${digits}`, row.member_name, spokenDrinks, labels.label.toLowerCase(), spokenWaiting]
+    .filter(Boolean)
+    .join(', ')}.`;
+  const infoLeaving = card.beat !== null && card.beat.label === null;
+
+  return (
+    <View testID={`queue-card-${kind}-${token}`} style={s.card}>
+      <View ref={summaryRef} accessible accessibilityLabel={summary} style={s.summary}>
+        <View style={s.row1}>
+          <Text style={s.token} maxFontSizeMultiplier={1.5}>
+            {token}
+          </Text>
+          <StaffPill glyph={labels.glyph} label={labels.label} waiting={kind === 'shake' && card.shown === 'locked'} stale={!online} />
+        </View>
+        {row.member_name ? <Text style={s.name}>{row.member_name}</Text> : null}
+        <Text style={s.drinks}>{drinks}</Text>
+        {waitingText ? <Text style={s.muted}>{waitingText}</Text> : null}
+      </View>
+      <View style={s.actions}>
+        {endedLabel ? (
+          <QueuePrimary
+            testID={`queue-action-${kind}-${token}`}
+            action={labels.action ?? ''}
+            busyLabel={null}
+            digits={digits}
+            busy={false}
+            beatLabel={endedLabel}
+            disabled
+            onPress={() => undefined}
+          />
+        ) : labels.action && !infoLeaving ? (
+          <QueuePrimary
+            testID={`queue-action-${kind}-${token}`}
+            action={labels.action}
+            busyLabel={labels.busy}
+            digits={digits}
+            busy={card.busy}
+            beatLabel={card.beat?.label ?? null}
+            disabled={card.disabled}
+            onPress={card.press}
+          />
+        ) : null}
+        {!online && !endedLabel ? <Text style={s.reason}>{OFFLINE_REASON}</Text> : null}
+        {card.line && !endedLabel ? <CardLine line={card.line} lineRef={card.lineRef} onRetry={card.retry} /> : null}
+      </View>
+      <MoreButton
+        testID={`queue-more-${kind}-${token}`}
+        buttonRef={moreRef}
+        digits={digits}
+        disabled={card.disabled || Boolean(endedLabel)}
+        onPress={() => onMore(row, kind)}
+      />
+    </View>
+  );
+}
+
+/** Staff pill (§0 2): ink on mint, ink on line for "Waiting for tea"; offline: no fill, muted text, glyph kept. */
+export function StaffPill({ glyph, label, waiting = false, stale = false }: { glyph: string; label: string; waiting?: boolean; stale?: boolean }) {
+  const fill = stale ? null : waiting ? s.lineFill : s.mintFill;
+  const ink = stale ? s.mutedText : s.inkText;
+  return (
+    <View style={[s.pill, fill]}>
+      <Text style={[s.pillGlyph, ink]} importantForAccessibility="no">
+        {glyph}
+      </Text>
+      <Text style={[s.pillText, ink]}>{label}</Text>
+    </View>
+  );
+}
+
+const s = StyleSheet.create({
+  card: { backgroundColor: colors.paper, borderRadius: radius.card, borderWidth: 1, borderColor: colors.line, padding: 16, gap: 12 },
+  summary: { gap: 4, paddingRight: 48 },
+  row1: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 12 },
+  token: { fontSize: 36, fontWeight: '700', color: colors.ink, fontVariant: ['tabular-nums'] },
+  name: { fontSize: 18, fontWeight: '600', color: colors.ink },
+  drinks: { fontSize: 16, color: colors.ink },
+  muted: { fontSize: 14, color: colors.muted },
+  actions: { gap: 8 },
+  reason: { fontSize: 14, color: colors.muted },
+  more: { position: 'absolute', top: 8, right: 8, minWidth: 48, minHeight: 48, alignItems: 'center', justifyContent: 'center' },
+  moreText: { fontSize: 24, fontWeight: '700', color: colors.ink },
+  primary: { minHeight: 56, borderRadius: radius.input, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 8, paddingHorizontal: 16, paddingVertical: 8 },
+  enabled: { backgroundColor: colors.green },
+  disabled: { backgroundColor: colors.line },
+  beat: { backgroundColor: colors.mint },
+  labelRow: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 6 },
+  primaryText: { fontSize: 18, fontWeight: '700', textAlign: 'center' },
+  paperText: { color: colors.paper },
+  inkText: { color: colors.ink },
+  mutedText: { color: colors.muted },
+  lineBlock: { gap: 8 },
+  infoRow: { flexDirection: 'row', gap: 8 },
+  errorGlyph: { color: colors.danger, fontWeight: '700' },
+  errorText: { flex: 1, color: colors.danger, fontSize: 16, fontWeight: '600' },
+  infoGlyph: { color: colors.ink, fontWeight: '700' },
+  infoText: { flex: 1, color: colors.ink, fontSize: 16, fontWeight: '600' },
+  pill: { flexDirection: 'row', alignItems: 'center', gap: 6, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 4 },
+  mintFill: { backgroundColor: colors.mint },
+  lineFill: { backgroundColor: colors.line },
+  pillGlyph: { fontSize: 14, fontWeight: '700' },
+  pillText: { fontSize: 14, fontWeight: '600' },
+});

@@ -97,3 +97,24 @@ describe('ActiveVisitRow — single navigation (B10b, I-2)', () => {
     expect(nav.replace).not.toHaveBeenCalled();
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// 05 B6 (spec AC-32, AC-14 lazy close; #10 C-1): `my_visits` gains `is_current_day`. An `active` visit with
+// `is_current_day = false` (an earlier service day, not yet closed) is treated as ended: no "View your order" row.
+// `is_current_day` true (or a 04 row without the field) keeps the row. Additions only.
+// ---------------------------------------------------------------------------------------------
+describe('ActiveVisitRow — earlier service day (05 B6)', () => {
+  it('is_current_day false → no row (nothing rendered, no button); true → the row', async () => {
+    const stale = { ...VISIT_A, end_reason: null, ended_at: null, is_current_day: false, refunded: false } as MyVisit;
+    const view = await render(<ActiveVisitRow visit={stale} />);
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(screen.queryByText(/View your order/, { includeHiddenElements: true })).toBeNull();
+    expect(screen.queryByLabelText(/View your order/, { includeHiddenElements: true })).toBeNull();
+    await view.unmount();
+
+    const today = { ...stale, is_current_day: true } as MyVisit;
+    await render(<ActiveVisitRow visit={today} />);
+    expect(screen.getByRole('button', { name: 'View your order, token 0 1 2' })).toBeOnTheScreen();
+    expect(nav.push).not.toHaveBeenCalled();
+  });
+});

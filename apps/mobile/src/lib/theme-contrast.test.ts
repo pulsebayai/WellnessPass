@@ -92,3 +92,37 @@ describe('theme contrast (UX-AC-22)', () => {
     expect(objects).toBeGreaterThan(40);
   });
 });
+
+// 05 B3 (batch WB1; spec UX §9a, UX-AC-23; designer B3 tokens, 10 Dec, architect N-11). Exactly one new token,
+// `dangerSoft: '#f7e8df'`; every other 05-B colour reuses a 04 token, whose values stay unchanged.
+describe('theme contrast 05 (UX-AC-23)', () => {
+  // [text, background, where, ratio quoted in spec §9a]
+  const PAIRS_05: Array<[Token, Token, string, number]> = [
+    ['paper', 'green', 'queue primary buttons, selected counter tab', 7.71],
+    ['ink', 'mint', 'staff pills, confirmation beat, notice slot, cancelled token block', 9.96],
+    ['ink', 'line', '"Waiting for tea" pill', 9.87],
+    ['muted', 'paper', 'greyed pill offline (fill removed), "Waiting 4 min", "Tea isn\'t served yet."', 5.37],
+    ['muted', 'cream', 'status line, offline reasons, center-admin hint', 4.99],
+    ['danger', 'dangerSoft', '"Cancel visit…" row, cancel/refund primary button', 6.33],
+  ];
+
+  it('new token dangerSoft is exactly #f7e8df; 04 tokens unchanged', () => {
+    expect(colors).toHaveProperty('dangerSoft', '#f7e8df');
+    expect(colors).toMatchObject({
+      cream: '#f6f6ef', paper: '#fffefa', ink: '#173b32', green: '#245c48', lime: '#c8df85',
+      mint: '#dcebe1', muted: '#5c6e65', line: '#e3e8de', danger: '#9b2c1f',
+    });
+  });
+
+  it('every new pair ≥ 4.5:1 (paper on green, ink on mint, ink on line, muted on paper/cream, danger on dangerSoft, greyed pill muted on paper)', () => {
+    for (const [fg, bg, where, quoted] of PAIRS_05) {
+      const ratio = contrast(colors[fg], colors[bg]);
+      if (ratio < 4.5) throw new Error(`${fg} on ${bg} (${where}) is ${ratio.toFixed(2)}:1`);
+      expect(ratio).toBeGreaterThanOrEqual(4.5);
+      expect(ratio).toBeCloseTo(quoted, 1);
+    }
+    expect(contrast(colors.danger, colors.dangerSoft)).toBeCloseTo(6.33, 1);
+    // Still banned (R-8): muted text on a line fill.
+    expect(contrast(colors.muted, colors.line)).toBeLessThan(4.5);
+  });
+});

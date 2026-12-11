@@ -135,4 +135,36 @@ describe('LedgerList', () => {
     const tree = JSON.stringify(screen.toJSON());
     expect(tree).not.toMatch(/Token|token|Order /);
   });
+
+  // 05 B6 (UX-AC-20, UX §3 History, §8 `ledger.refund.secondary`; AC-18: ledger_history.visit_token_no is filled for
+  // the member's own refund rows). A refund with a token shows the secondary line "Token 012" and reads the token digit
+  // by digit; no reason, no actor (D-36). The A2 null-token refund case above stays unedited and green.
+  it('refund row with a non-null visit_token_no → "Refund", "Token 012", "+1", label "Refund, token 0 1 2, 3 December 2026, 1 credit added"', async () => {
+    const REFUND = entry({
+      id: 'eeeeeeee-0000-4000-8000-000000000008',
+      entry_type: 'refund',
+      quantity: 1,
+      visit_token_no: 12,
+    });
+    const DEBIT = entry({ id: 'eeeeeeee-0000-4000-8000-000000000009', entry_type: 'debit', quantity: -1, visit_token_no: 12 });
+    await render(<LedgerList rows={[REFUND, DEBIT, GRANT]} hasMore={false} onShowMore={jest.fn()} />);
+    const row = screen.getByLabelText('Refund, token 0 1 2, 3 December 2026, 1 credit added');
+    expect(row.props.accessible).toBe(true);
+    expect(screen.getByText('Refund')).toBeOnTheScreen();
+    expect(screen.getByText('+1')).toBeOnTheScreen();
+    // One token line on the refund row and one on its debit; the plan row keeps its order line, no token.
+    expect(screen.getAllByText('Token 012')).toHaveLength(2);
+    expect(screen.getByLabelText('Shake, token 0 1 2, 3 December 2026, 1 credit removed')).toBeOnTheScreen();
+    expect(screen.getByLabelText('Plan added, order E2E-FIX-B-0001, 3 December 2026, 5 credits added')).toBeOnTheScreen();
+    // 4-digit tokens after 999, digit by digit.
+    await render(<LedgerList rows={[{ ...REFUND, visit_token_no: 1234 }]} hasMore={false} onShowMore={jest.fn()} />);
+    expect(screen.getByLabelText('Refund, token 1 2 3 4, 3 December 2026, 1 credit added')).toBeOnTheScreen();
+    expect(screen.getByText('Token 1234')).toBeOnTheScreen();
+    // Cycle-safe serialisation (owner decision 6): React elements held in props are skipped.
+    const safeTree = JSON.stringify(screen.toJSON(), (_key, v: unknown) => {
+      const tag = v && typeof v === 'object' ? (v as { $$typeof?: unknown }).$$typeof : undefined;
+      return tag !== undefined && tag !== Symbol.for('react.test.json') ? undefined : v;
+    });
+    expect(safeTree).not.toMatch(/Reason|reason|actor/);
+  });
 });

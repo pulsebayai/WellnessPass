@@ -45,7 +45,8 @@ jest.mock('expo-router', () => {
     router: nav,
   };
 });
-jest.mock('../lib/visits', () => ({ fetchActiveVisit: jest.fn() }));
+// 05 B6 #10 (C-1): the first read is `fetchActiveVisit(centerId)`, every later read `fetchVisitById(visit_id)`.
+jest.mock('../lib/visits', () => ({ fetchActiveVisit: jest.fn(), fetchVisitById: jest.fn() }));
 const mockOnline = { current: true };
 jest.mock('../lib/useOnline', () => ({ useOnline: jest.fn(() => mockOnline.current) }));
 jest.mock('../lib/secureStorage', () => ({
@@ -81,10 +82,16 @@ import VisitRoute from '../app/visit';
 import { secureStorage } from '../lib/secureStorage';
 import { supabase, type MyVisit } from '../lib/supabase';
 import { colors } from '../lib/theme';
-import { fetchActiveVisit } from '../lib/visits';
+import { fetchActiveVisit, fetchVisitById } from '../lib/visits';
 import { VisitStatusScreen } from './VisitStatusScreen';
 
-const mockFetch = jest.mocked(fetchActiveVisit);
+// 05 B6 #10 (C-1): `mockFetch` is the visit SOURCE (what `my_visits` holds for this member); the cases set what the
+// next read returns, whichever read the screen makes. `fetchActiveVisit(centerId)` answers like PostgREST with
+// `status=eq.active`: a row that is no longer active reads as null. `fetchVisitById(id)` answers in any status.
+// `reads()` counts both.
+const mockFetch = jest.fn<Promise<MyVisit | null>, [string]>();
+const mockActive = jest.mocked(fetchActiveVisit);
+const mockById = jest.mocked(fetchVisitById);
 const nav = router as unknown as { push: jest.Mock; replace: jest.Mock; navigate: jest.Mock; back: jest.Mock; canGoBack: jest.Mock };
 
 const CENTER_A = 'aaaaaaaa-0000-4000-8000-00000000000a';
@@ -230,6 +237,14 @@ beforeEach(() => {
   mockParams.current = {};
   mockFetch.mockReset();
   mockFetch.mockResolvedValue(VISIT_A);
+  // #10: both reads answer from the one source (see mockFetch).
+  mockActive.mockReset();
+  mockActive.mockImplementation(async (centerId: string) => {
+    const v = await mockFetch(centerId);
+    return v && v.status !== 'active' ? null : v;
+  });
+  mockById.mockReset();
+  mockById.mockImplementation((visitId: string) => mockFetch(visitId));
   appStateHandlers = [];
   // The jest-expo AppState mock has no string `currentState`; the app starts in the foreground.
   currentStateDesc = Object.getOwnPropertyDescriptor(AppState, 'currentState');
@@ -255,7 +270,9 @@ afterEach(async () => {
   jest.useRealTimers();
   jest.restoreAllMocks();
   // The status screen reads only through lib/visits (my_visits), always for its own center, and never writes.
-  for (const call of mockFetch.mock.calls) expect(call[0]).toBe(CENTER_A);
+  // #10: the first read is by its own center; later reads are by the visit_id that read returned (VISIT_A's).
+  for (const call of mockActive.mock.calls) expect(call[0]).toBe(CENTER_A);
+  for (const call of mockById.mock.calls) expect(call[0]).toBe(VISIT_A.visit_id);
   expect(jest.mocked(supabase.from)).not.toHaveBeenCalled();
   expect(jest.mocked(supabase.rpc)).not.toHaveBeenCalled();
   expect(jest.mocked(supabase.functions.invoke)).not.toHaveBeenCalled();
@@ -266,6 +283,9 @@ describe('VisitStatusScreen (UX §8)', () => {
     const { props, view } = await renderStatus();
     expect(screen.getByLabelText(TOKEN_LABEL)).toBeOnTheScreen();
     expect(reads()).toBe(1);
+    // #10 (C-1): the first read finds the active visit at the center (04, unchanged).
+    expect(mockActive.mock.calls).toEqual([[CENTER_A]]);
+    expect(mockById).not.toHaveBeenCalled();
 
     // Focused, foreground, online: one read every 10 s, not before.
     await advance(REFRESH_MS - 1);
@@ -274,6 +294,9 @@ describe('VisitStatusScreen (UX §8)', () => {
     expect(reads()).toBe(2);
     await advance(REFRESH_MS);
     expect(reads()).toBe(3);
+    // #10 (C-1): every later read is by that visit_id (any status), never status=eq.active again.
+    expect(mockActive).toHaveBeenCalledTimes(1);
+    expect(mockById.mock.calls).toEqual([[VISIT_A.visit_id], [VISIT_A.visit_id]]);
 
     // Unfocused (another screen on top): no read at all.
     mockFocused.current = false;
@@ -306,6 +329,9 @@ describe('VisitStatusScreen (UX §8)', () => {
     // Leaving the screen stops the timer.
     mockOnline.current = true;
     await rerenderStatus(view, props);
+    // #10: across refocus, foreground and reconnect the screen never went back to the center read.
+    expect(mockActive).toHaveBeenCalledTimes(1);
+    expect(mockById).toHaveBeenCalledTimes(reads() - 1);
     await view.unmount();
     const unmounted = reads();
     await advance(3 * REFRESH_MS);
@@ -1323,6 +1349,8 @@ describe('VisitStatusScreen — D-51 untrusted route params (B10b, I-1)', () => 
       for (const call of mockFetch.mock.calls) expect(call[0]).toBe(DL_CENTER_B);
     } finally {
       mockFetch.mockClear();
+      // #10: the file-level afterEach checks the center read's argument on `mockActive`.
+      mockActive.mockClear();
     }
   });
 });
@@ -1355,5 +1383,495 @@ describe('useVisitStatus — inactive (B10b, N-2)', () => {
     expect(reads()).toBe(1);
     await advance(REFRESH_MS);
     expect(reads()).toBe(2);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// 05 B6 — member "Done with tea", ended states, member vibration (owner-approved #10; spec AC-32, UX §3, §7 checkin
+// rows, §8 `status.doneTea`, `status.cancelled`; UX-AC-9, UX-AC-10; owner Q-2; designer P-12; architect P-5; D-51).
+// Appended; the only edits above are the #10 harness lines (visits double, afterEach read check, '10 s poll', DL-11).
+// Contract (tester, B6):
+//   - Reads (#10, C-1): first read `fetchActiveVisit(centerId)`; every later read `fetchVisitById(visit_id)` in any
+//     status; polling stops once the visit is not active (completed, cancelled) or the shake is served.
+//   - "Done with tea": shown only when `tea_state = 'served'` and `status = 'active'`; under the cards, above
+//     "1 shake credit used at {center}."; visible "Done with tea", sub-line "Tap when you've finished your tea. Your
+//     shake then joins the shake queue."; accessibilityRole button, label "Done with tea, your shake then joins the
+//     shake queue"; minHeight ≥ 52. A press → `invokeQueueAction({ action: 'tea_done', idempotencyKey, visitId })`
+//     (lib/queue; exactly those keys). While in flight: "Saving…", disabled, a second press sends nothing.
+//     Success (`{kind:'ok'}`, incl. body `noop: true`) → one immediate re-read (no 10 s wait); the 04 change
+//     announcement plays once ("Tea: done. Shake: in queue."); no error, no vibration from the action itself.
+//     No answer → error line "We couldn't confirm. Try again to check." ("!" hidden) + "Try again", focus moved to the
+//     line (not announced, no live region); "Try again" resends the same body with the SAME key. A definite answer
+//     drops the key: the next press uses a new one. `state_changed` / `visit_not_active` → silent re-read, no error.
+//     Offline → disabled, "Connect to the internet to tell the counter." under it; a press sends nothing.
+//   - Completed (next read `status: 'completed'`): "Enjoy your shake!" (h1), "Your visit at E2E Center is complete.";
+//     the only announcement is "Shake: served. Visit complete."; never "This visit has ended…".
+//   - Cancelled: h1 "Your visit was cancelled", "Token 012 at E2E Center was cancelled at the counter.", then
+//     refunded → "1 shake credit was returned to your balance at E2E Center." / not → "Ask at the counter if you
+//     have a question about your credit."; the only announcement is "Your visit was cancelled."; token block mint;
+//     no reason (nor `end_reason`) ever rendered.
+//   - Pill `cancelled` (tea and shake): "Cancelled" + "✕" (hidden), ink text on `line` fill (P-12; not danger, not
+//     mint, not muted).
+//   - Vibration (Q-2): exactly one `Vibration.vibrate` per change of tea or shake to `served` seen between two reads
+//     on this screen; none on the first read, on unchanged reads or other changes, none because of a route param.
+// ---------------------------------------------------------------------------------------------
+let mockB6Uuid = 0;
+jest.mock('expo', () => ({
+  ...jest.requireActual('expo'),
+  uuid: {
+    v4: () => {
+      mockB6Uuid += 1;
+      return `66666666-0000-4000-8000-${String(mockB6Uuid).padStart(12, '0')}`;
+    },
+  },
+}));
+jest.mock('../lib/queue', () => ({ ...jest.requireActual('../lib/queue'), invokeQueueAction: jest.fn() }));
+import { invokeQueueAction, type QueueInvokeResult } from '../lib/queue';
+import { OrderStatePill } from './OrderStatePill';
+
+const mockInvoke = jest.mocked(invokeQueueAction);
+const B6_DONE = 'Done with tea';
+const B6_DONE_LABEL = 'Done with tea, your shake then joins the shake queue';
+const B6_SUB = "Tap when you've finished your tea. Your shake then joins the shake queue.";
+const B6_SAVING = 'Saving…';
+const B6_NO_ANSWER = "We couldn't confirm. Try again to check.";
+const B6_OFFLINE = 'Connect to the internet to tell the counter.';
+const B6_COMPLETE_SAY = 'Shake: served. Visit complete.';
+const B6_CANCELLED_H1 = 'Your visit was cancelled';
+const B6_CANCELLED_BODY = 'Token 012 at E2E Center was cancelled at the counter.';
+const B6_REFUNDED = '1 shake credit was returned to your balance at E2E Center.';
+const B6_NOT_REFUNDED = 'Ask at the counter if you have a question about your credit.';
+const B6_CANCELLED_SAY = 'Your visit was cancelled.';
+const B6_REASON = 'E2E Tmp member left reason';
+const B6_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** A 05 `my_visits` row (+ the 4 appended columns, AC-18). */
+const b6 = (over: Record<string, unknown> = {}): MyVisit =>
+  visit({ end_reason: null, ended_at: null, is_current_day: true, refunded: false, ...over } as Partial<MyVisit>);
+const B6_SERVED = b6({ tea_state: 'served' });
+const B6_SHAKE_QUEUED = b6({ tea_state: 'completed', shake_state: 'queued' });
+const b6Completed = () =>
+  b6({ status: 'completed', end_reason: 'served', ended_at: '2026-12-07T05:40:00.000+00:00', tea_state: 'completed', shake_state: 'served' });
+const b6Cancelled = (refunded: boolean) =>
+  b6({
+    status: 'cancelled',
+    end_reason: 'staff_cancelled',
+    ended_at: '2026-12-07T05:30:00.000+00:00',
+    tea_state: 'cancelled',
+    shake_state: 'cancelled',
+    refunded,
+    // A field the view never has; if a row ever carried it, it must not show (D-36 analogue).
+    reason: B6_REASON,
+  });
+
+const b6Done = () => screen.queryByRole('button', { name: B6_DONE_LABEL });
+/** The Done with tea button; fails with RNTL's "Unable to find …" when it is absent. */
+const b6DoneButton = () => screen.getByRole('button', { name: B6_DONE_LABEL });
+/** The host tree as JSON text, in render order (every string child and prop). React elements held in props (the
+ *  ScrollView `refreshControl`, whose `_owner` fiber is circular) are skipped, as in the D-51 `everything()` walk. */
+const b6Tree = () =>
+  JSON.stringify(screen.toJSON(), (_key, v: unknown) => {
+    const tag = v && typeof v === 'object' ? (v as { $$typeof?: unknown }).$$typeof : undefined;
+    return tag !== undefined && tag !== Symbol.for('react.test.json') ? undefined : v;
+  });
+const b6Disabled = (el: { props: Record<string, unknown> }) =>
+  (el.props.accessibilityState as { disabled?: boolean } | undefined)?.disabled === true ||
+  el.props['aria-disabled'] === true;
+type B6Body = { action: string; idempotencyKey: string; visitId: string };
+const b6Body = (n: number) => mockInvoke.mock.calls[n]![0] as unknown as B6Body;
+const b6Answer = async (d: Deferred<QueueInvokeResult>, r: QueueInvokeResult) => {
+  await act(async () => {
+    d.resolve(r);
+    await d.promise;
+  });
+  await flush();
+  await flush();
+};
+const b6Press = async (el: Parameters<typeof fireEvent.press>[0]) => {
+  await fireEvent.press(el);
+  await flush();
+  await flush();
+};
+
+describe('VisitStatusScreen — Done with tea, ended states, vibration (05 B6, #10)', () => {
+  let a11y: ReturnType<typeof b9SpyA11y>;
+  let vibrate: jest.SpyInstance;
+  let setParams: jest.Mock;
+  const routerDouble = nav as unknown as Record<string, unknown>;
+
+  beforeEach(() => {
+    a11y = b9SpyA11y();
+    vibrate = jest.spyOn(ReactNative.Vibration, 'vibrate').mockImplementation(() => undefined);
+    mockInvoke.mockReset();
+    mockInvoke.mockResolvedValue({ kind: 'ok', body: { ok: true } });
+    setParams = jest.fn();
+    routerDouble.setParams = setParams;
+  });
+
+  afterEach(() => {
+    delete routerDouble.setParams;
+  });
+
+  it('Done with tea only at tea served and visit active (hidden otherwise); ≥ 52 dp; a11y label exact; sub-line; placed above "1 shake credit used"', async () => {
+    // Not served: no button, no sub-line.
+    for (const v of [b6({ tea_state: 'queued' }), b6({ tea_state: 'preparing' }), B6_SHAKE_QUEUED, b6({ tea_state: 'completed', shake_state: 'preparing' })]) {
+      mockFetch.mockResolvedValue(v);
+      const { view } = await renderStatus();
+      expect(screen.getByLabelText(TOKEN_LABEL)).toBeOnTheScreen();
+      expect(b6Done()).toBeNull();
+      expect(screen.queryByText(B6_DONE)).toBeNull();
+      expect(screen.queryByText(B6_SUB)).toBeNull();
+      await view.unmount();
+    }
+
+    // Tea served, visit active: the button, its sub-line, ≥ 52 dp, enabled.
+    mockFetch.mockResolvedValue(B6_SERVED);
+    await renderStatus();
+    const button = b6DoneButton();
+    expect(within(button!).getByText(B6_DONE)).toBeOnTheScreen();
+    expect(screen.getByText(B6_SUB)).toBeOnTheScreen();
+    expect(b9MinHeight(button!)).toBeGreaterThanOrEqual(52);
+    expect(b6Disabled(button!)).toBe(false);
+    expect(mockInvoke).not.toHaveBeenCalled();
+    // Under the cards, above "1 shake credit used at E2E Center.".
+    const tree = b6Tree();
+    expect(tree.indexOf('Shake, ')).toBeGreaterThanOrEqual(0);
+    expect(tree.indexOf('Shake, ')).toBeLessThan(tree.indexOf(B6_SUB));
+    expect(tree.indexOf(B6_SUB)).toBeLessThan(tree.indexOf(USED));
+
+    // The next read (by visit_id) shows the visit cancelled with its tea still served: the button goes.
+    mockFetch.mockResolvedValue(b6({ ...b6Cancelled(false), tea_state: 'served' }));
+    await advance(REFRESH_MS);
+    expect(b6Done()).toBeNull();
+    expect(screen.queryByText(B6_DONE)).toBeNull();
+    expect(mockInvoke).not.toHaveBeenCalled();
+  });
+
+  it('press → tea_done body exact, "Saving…" disabled, no second send; success (and noop) → immediate re-read by visit_id, "Tea: done. Shake: in queue." once, button gone, no error, no vibration', async () => {
+    for (const okBody of [{ ok: true }, { ok: true, noop: true }]) {
+      mockFetch.mockResolvedValue(B6_SERVED);
+      const { view } = await renderStatus();
+      a11y.clear();
+      mockInvoke.mockReset();
+      const d = deferred<QueueInvokeResult>();
+      mockInvoke.mockImplementationOnce(() => d.promise);
+
+      await b6Press(b6DoneButton());
+      expect(mockInvoke).toHaveBeenCalledTimes(1);
+      const body = b6Body(0);
+      expect(Object.keys(body).sort()).toEqual(['action', 'idempotencyKey', 'visitId']);
+      expect(body.action).toBe('tea_done');
+      expect(body.visitId).toBe(VISIT_A.visit_id);
+      expect(body.idempotencyKey).toMatch(B6_UUID);
+
+      // In flight: "Saving…" on a disabled button; a second press sends nothing.
+      expect(screen.getByText(B6_SAVING)).toBeOnTheScreen();
+      const busy = screen.getByRole('button', { name: /^(Saving…|Done with tea)/ });
+      expect(b6Disabled(busy)).toBe(true);
+      await b6Press(busy);
+      expect(mockInvoke).toHaveBeenCalledTimes(1);
+
+      // The server confirms: one read at once (no 10 s wait), by visit_id.
+      mockFetch.mockResolvedValue(B6_SHAKE_QUEUED);
+      const before = reads();
+      const byIdBefore = mockById.mock.calls.length;
+      await b6Answer(d, { kind: 'ok', body: okBody });
+      expect(reads()).toBe(before + 1);
+      expect(mockById.mock.calls.length).toBe(byIdBefore + 1);
+      expect(within(shakeCard()).getByText('In queue')).toBeOnTheScreen();
+      expect(a11y.announced().filter((m) => /^(Tea|Shake): /.test(m))).toEqual(['Tea: done. Shake: in queue.']);
+      expect(b6Done()).toBeNull();
+      expect(screen.queryByText(B6_SAVING)).toBeNull();
+      expect(screen.queryByText(B6_NO_ANSWER)).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+      expect(vibrate).not.toHaveBeenCalled();
+      await view.unmount();
+    }
+  });
+
+  it('offline: Done with tea disabled + "Connect to the internet to tell the counter."; a press sends nothing; online again → enabled', async () => {
+    mockFetch.mockResolvedValue(B6_SERVED);
+    const { props, view } = await renderStatus();
+    expect(screen.queryByText(B6_OFFLINE)).toBeNull();
+
+    mockOnline.current = false;
+    await rerenderStatus(view, props);
+    const off = b6DoneButton();
+    expect(b6Disabled(off!)).toBe(true);
+    expect(screen.getByText(B6_OFFLINE)).toBeOnTheScreen();
+    await b6Press(off!);
+    expect(mockInvoke).not.toHaveBeenCalled();
+
+    mockOnline.current = true;
+    await rerenderStatus(view, props);
+    expect(b6Disabled(b6Done()!)).toBe(false);
+    expect(screen.queryByText(B6_OFFLINE)).toBeNull();
+  });
+
+  it('no answer → "! We couldn\'t confirm. Try again to check." + Try again, focus to the line (not announced); Try again → same body, same key; ok → re-read, line gone', async () => {
+    mockFetch.mockResolvedValue(B6_SERVED);
+    await renderStatus();
+    await advance(600);
+    a11y.clear();
+    mockInvoke.mockReset();
+    mockInvoke.mockResolvedValueOnce({ kind: 'no_answer' });
+
+    await b6Press(b6DoneButton());
+    await advance(600);
+    expect(screen.getByText(B6_NO_ANSWER)).toBeOnTheScreen();
+    b9GlyphsHidden();
+    expect(screen.getAllByText('!', { includeHiddenElements: true }).length).toBeGreaterThan(0);
+    const tryAgain = screen.getByRole('button', { name: 'Try again' });
+    expect(a11y.focused().filter((t) => t.includes(B6_NO_ANSWER))).toHaveLength(1);
+    const { calls, live } = b9AnnouncedOrLive(B6_NO_ANSWER, a11y.announced());
+    expect(calls).toBe(0);
+    expect(live).toBe(false);
+
+    // Try again: the same request with the same key (no answer = maybe applied, D-48).
+    mockInvoke.mockResolvedValueOnce({ kind: 'ok', body: { ok: true } });
+    mockFetch.mockResolvedValue(B6_SHAKE_QUEUED);
+    const before = reads();
+    await b6Press(tryAgain);
+    expect(mockInvoke).toHaveBeenCalledTimes(2);
+    expect(b6Body(1)).toEqual(b6Body(0));
+    expect(b6Body(1).idempotencyKey).toMatch(B6_UUID);
+    expect(reads()).toBe(before + 1);
+    expect(screen.queryByText(B6_NO_ANSWER)).toBeNull();
+    expect(within(shakeCard()).getByText('In queue')).toBeOnTheScreen();
+    expect(b6Done()).toBeNull();
+  });
+
+  it('state_changed / visit_not_active → silent re-read, no error; a definite answer drops the key (next press = new key)', async () => {
+    mockFetch.mockResolvedValue(B6_SERVED);
+    await renderStatus();
+    mockInvoke.mockReset();
+    mockInvoke.mockResolvedValueOnce({
+      kind: 'refused',
+      status: 409,
+      code: 'state_changed',
+      body: { ok: false, code: 'state_changed', currentState: 'completed', tokenNo: 12 },
+    });
+    let before = reads();
+    await b6Press(b6DoneButton());
+    expect(reads()).toBe(before + 1);
+    expect(screen.queryByText(B6_NO_ANSWER)).toBeNull();
+    expect(screen.queryByText(/Something went wrong|Already updated|couldn't/i)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+
+    // The read still says served (as the double returns): pressing again is a new request with a new key.
+    mockInvoke.mockResolvedValueOnce({
+      kind: 'refused',
+      status: 409,
+      code: 'visit_not_active',
+      body: { ok: false, code: 'visit_not_active' },
+    });
+    before = reads();
+    await b6Press(b6DoneButton());
+    expect(mockInvoke).toHaveBeenCalledTimes(2);
+    expect(b6Body(1).idempotencyKey).toMatch(B6_UUID);
+    expect(b6Body(1).idempotencyKey).not.toBe(b6Body(0).idempotencyKey);
+    expect(reads()).toBe(before + 1);
+    expect(screen.queryByText(B6_NO_ANSWER)).toBeNull();
+    expect(screen.queryByText(/This visit has already ended|Something went wrong/i)).toBeNull();
+  });
+
+  it('next read completed → "Enjoy your shake!", announcement "Shake: served. Visit complete." only, polling stops', async () => {
+    mockFetch.mockResolvedValue(b6({ tea_state: 'completed', shake_state: 'preparing' }));
+    await renderStatus();
+    await advance(600);
+    a11y.clear();
+
+    mockFetch.mockResolvedValue(b6Completed());
+    await advance(REFRESH_MS);
+    expect(mockById).toHaveBeenLastCalledWith(VISIT_A.visit_id);
+    expect(screen.getByRole('header', { name: B9_ENDED_H1 })).toBeOnTheScreen();
+    expect(screen.getByText(B9_ENDED_BODY)).toBeOnTheScreen();
+    expect(screen.queryByText(B9_NOT_FOUND)).toBeNull();
+    expect(screen.getByLabelText(TOKEN_LABEL)).toBeOnTheScreen();
+    expect(a11y.announced()).toEqual([B6_COMPLETE_SAY]);
+    expect(b6Done()).toBeNull();
+    const n = reads();
+    await advance(3 * REFRESH_MS);
+    expect(reads()).toBe(n);
+    expect(a11y.announced()).toEqual([B6_COMPLETE_SAY]);
+  });
+
+  it('cancelled → announcement "Your visit was cancelled." only; refunded / not refunded copy; token block mint; reason never rendered; polling stops', async () => {
+    for (const refunded of [true, false]) {
+      mockFetch.mockResolvedValue(b6({}));
+      const { view } = await renderStatus();
+      await advance(600);
+      a11y.clear();
+
+      mockFetch.mockResolvedValue(b6Cancelled(refunded));
+      await advance(REFRESH_MS);
+      expect(mockById).toHaveBeenLastCalledWith(VISIT_A.visit_id);
+      expect(screen.getByRole('header', { name: B6_CANCELLED_H1 })).toBeOnTheScreen();
+      expect(screen.getByText(B6_CANCELLED_BODY)).toBeOnTheScreen();
+      if (refunded) {
+        expect(screen.getByText(B6_REFUNDED)).toBeOnTheScreen();
+        expect(screen.queryByText(B6_NOT_REFUNDED)).toBeNull();
+      } else {
+        expect(screen.getByText(B6_NOT_REFUNDED)).toBeOnTheScreen();
+        expect(screen.queryByText(B6_REFUNDED)).toBeNull();
+      }
+      expect(screen.queryByText(B9_NOT_FOUND)).toBeNull();
+      expect(screen.queryByText(B9_ENDED_H1)).toBeNull();
+      expect(b9Flat(screen.getByLabelText(TOKEN_LABEL)).backgroundColor).toBe(colors.mint);
+      expect(screen.getAllByRole('button', { name: BACK_HOME }).length).toBeGreaterThan(0);
+      expect(b6Done()).toBeNull();
+      // Exactly one announcement for the transition, no "Tea: cancelled." / "Shake: cancelled." parts.
+      expect(a11y.announced()).toEqual([B6_CANCELLED_SAY]);
+      // The reason (and the raw end_reason) never reach the screen, not even hidden.
+      const tree = b6Tree();
+      expect(tree).not.toContain(B6_REASON);
+      expect(tree).not.toMatch(/staff_cancelled|day_closed|Member left/);
+      const n = reads();
+      await advance(3 * REFRESH_MS);
+      expect(reads()).toBe(n);
+      await view.unmount();
+    }
+  });
+
+  it('pill `cancelled` (tea and shake): "Cancelled" + hidden "✕", ink on line (P-12; not danger, not mint, not muted)', async () => {
+    for (const kind of ['tea', 'shake'] as const) {
+      const view = await render(
+        <ReactNative.View accessible accessibilityLabel={`${kind} pill`}>
+          <OrderStatePill kind={kind} state="cancelled" />
+        </ReactNative.View>,
+      );
+      const holder = screen.getByLabelText(`${kind} pill`);
+      expect(within(holder).getByText('Cancelled')).toBeOnTheScreen();
+      expect(within(holder).getAllByText('✕', { includeHiddenElements: true }).length).toBeGreaterThan(0);
+      b9GlyphsHidden();
+      const glyph = within(holder).getByText('✕', { includeHiddenElements: true });
+      expect(glyph.props.importantForAccessibility === 'no' || glyph.props.accessibilityElementsHidden === true).toBe(true);
+      const look = pillLook(holder, 'Cancelled');
+      expect(look.color).toBe(colors.ink);
+      expect(look.fills).toContain(colors.line);
+      expect(look.fills).not.toContain(colors.mint);
+      expect(look.fills).not.toContain(colors.danger);
+      expect(look.fills).not.toContain(colors.dangerSoft);
+      expect(look.color).not.toBe(colors.muted);
+      expect(look.color).not.toBe(colors.danger);
+      await view.unmount();
+    }
+  });
+
+  it('tea or shake → served between two reads while focused → Vibration ×1 each; none on the first read, none on unchanged reads, none from a route param', async () => {
+    // First read already served: no vibration; unchanged reads: none.
+    mockFetch.mockResolvedValue(B6_SERVED);
+    let { view } = await renderStatus();
+    await advance(2 * REFRESH_MS);
+    expect(vibrate).not.toHaveBeenCalled();
+    await view.unmount();
+
+    // Tea queued → served between two reads: exactly one.
+    mockFetch.mockResolvedValue(b6({ tea_state: 'queued' }));
+    ({ view } = await renderStatus());
+    expect(vibrate).not.toHaveBeenCalled();
+    mockFetch.mockResolvedValue(b6({ tea_state: 'preparing' }));
+    await advance(REFRESH_MS);
+    expect(vibrate).not.toHaveBeenCalled();
+    mockFetch.mockResolvedValue(B6_SERVED);
+    await advance(REFRESH_MS);
+    expect(vibrate).toHaveBeenCalledTimes(1);
+    await advance(2 * REFRESH_MS);
+    expect(vibrate).toHaveBeenCalledTimes(1);
+    // Tea done + shake queued, then preparing: no vibration.
+    mockFetch.mockResolvedValue(B6_SHAKE_QUEUED);
+    await advance(REFRESH_MS);
+    mockFetch.mockResolvedValue(b6({ tea_state: 'completed', shake_state: 'preparing' }));
+    await advance(REFRESH_MS);
+    expect(vibrate).toHaveBeenCalledTimes(1);
+    // Shake served (visit complete): one more.
+    mockFetch.mockResolvedValue(b6Completed());
+    await advance(REFRESH_MS);
+    expect(vibrate).toHaveBeenCalledTimes(2);
+    await advance(2 * REFRESH_MS);
+    expect(vibrate).toHaveBeenCalledTimes(2);
+    await view.unmount();
+
+    // A route that carries made-up params (D-51) and a first read with tea served: nothing vibrates.
+    vibrate.mockClear();
+    mockFetch.mockResolvedValue(B6_SERVED);
+    mockParams.current = { centerId: CENTER_A, placed: '7', served: '1', tea_state: 'served', vibrate: '1' };
+    const route = await render(<VisitRoute />);
+    await flush();
+    await advance(600);
+    expect(screen.getByLabelText(TOKEN_LABEL)).toBeOnTheScreen();
+    await advance(2 * REFRESH_MS);
+    expect(vibrate).not.toHaveBeenCalled();
+    await route.unmount();
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// 05 B9 (d) — designer ruling, 10 Dec (spec UX §3 Done-with-tea refusals): with the tea served, every definite
+// refusal other than `state_changed` / `visit_not_active` (silent, B6), `rate_limited` (02 copy) and
+// `unauthorized` / `pin_change_required` (session) shows "! We couldn't update your tea. Ask at the counter." with
+// no "Try again", focus moved to that line (not announced), then exactly one re-read. Check-in copy never appears.
+// ---------------------------------------------------------------------------------------------
+describe('VisitStatusScreen — Done with tea other refusals (05 B9 d)', () => {
+  const B9D_COPY = "We couldn't update your tea. Ask at the counter.";
+  const B9D_RATE = 'Too many changes in a short time. Wait a minute and try again.';
+  const B9D_NEVER = [/Reload the page/, /Center not found\./, /isn't taking check-ins/, /We couldn't confirm your order/];
+  let a11y: ReturnType<typeof b9SpyA11y>;
+
+  beforeEach(() => {
+    a11y = b9SpyA11y();
+    jest.spyOn(ReactNative.Vibration, 'vibrate').mockImplementation(() => undefined);
+    mockInvoke.mockReset();
+  });
+
+  const expectNoCheckinCopy = () => {
+    const tree = b6Tree();
+    for (const re of B9D_NEVER) expect(tree).not.toMatch(re);
+  };
+
+  for (const [code, status] of [
+    ['forbidden', 403],
+    ['not_found', 404],
+    ['center_inactive', 409],
+    ['invalid_transition', 409],
+    ['error', 500],
+  ] as Array<[string, number]>) {
+    it(`${code} → "! ${B9D_COPY}", no Try again, focus on the line (not announced), exactly one re-read`, async () => {
+      mockFetch.mockResolvedValue(B6_SERVED);
+      await renderStatus();
+      await advance(600);
+      a11y.clear();
+      mockInvoke.mockResolvedValueOnce({ kind: 'refused', status, code, body: { ok: false, code } } as QueueInvokeResult);
+
+      const before = reads();
+      await b6Press(b6DoneButton());
+      await advance(600);
+      expect(mockInvoke).toHaveBeenCalledTimes(1);
+      expect(screen.getByText(B9D_COPY)).toBeOnTheScreen();
+      expect(screen.getAllByText('!', { includeHiddenElements: true }).length).toBeGreaterThan(0);
+      b9GlyphsHidden();
+      expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+      expect(a11y.focused().filter((t) => t.includes(B9D_COPY))).toHaveLength(1);
+      expect(a11y.announced().filter((m) => m.includes(B9D_COPY))).toHaveLength(0);
+      expect(reads()).toBe(before + 1);
+      expectNoCheckinCopy();
+    });
+  }
+
+  it('rate_limited → the 02 copy "Too many changes in a short time. Wait a minute and try again."; no check-in copy', async () => {
+    mockFetch.mockResolvedValue(B6_SERVED);
+    await renderStatus();
+    await advance(600);
+    mockInvoke.mockResolvedValueOnce({
+      kind: 'refused',
+      status: 429,
+      code: 'rate_limited',
+      body: { ok: false, code: 'rate_limited' },
+    } as QueueInvokeResult);
+    await b6Press(b6DoneButton());
+    await advance(600);
+    expect(screen.getByText(B9D_RATE)).toBeOnTheScreen();
+    expect(screen.queryByText(B9D_COPY)).toBeNull();
+    expectNoCheckinCopy();
   });
 });
