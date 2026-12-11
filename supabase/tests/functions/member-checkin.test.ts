@@ -34,7 +34,7 @@ import {
   type CheckinCenter, type CheckInMember, checkinRequestHash, diffCounts, fixtureWallets, freshCheckInMember,
   IDEM_ONLY, localDay, menuRow, pauseMembership, reconcile, type Res, rowCounts, setCenterActive, SETUP_REASON, sha256Hex, ZERO,
 } from './test-utils/checkin.ts';
-import { restartOnGateway, throwIfGateway } from './test-utils/gateway.ts';
+import { gatewayTest, restartOnGateway, throwIfGateway } from './test-utils/gateway.ts';
 
 const URL_ = Deno.env.get('SUPABASE_URL') ?? '';
 const ANON = Deno.env.get('SUPABASE_ANON_KEY') ?? '';
@@ -50,6 +50,11 @@ const MIN_ACCEPTED = 14;
 
 /** A case that creates data or checks in: ignored unless WRITES. */
 function wtest(name: string, fn: () => Promise<void>): void {
+  gatewayTest({ name, ignore: !WRITES, fn });
+}
+/** As wtest, without the hosted platform-5xx restart (maint nightly-green decision 5): for the burst case that runs
+ * its own restartOnGateway budget, so it never gets more than MAX_GATEWAY_RESTARTS restarts. */
+function wtestOwnRestart(name: string, fn: () => Promise<void>): void {
   Deno.test({ name, ignore: !WRITES, fn });
 }
 
@@ -166,7 +171,7 @@ function mvCtx(): Promise<MV> {
 // ---------------------------------------------------------------------------------------------------------------
 // Self-checks and start snapshot
 
-Deno.test('self-check (no network): request hash ignores idempotencyKey and scanToSubmitMs, key order; local day', async () => {
+gatewayTest('self-check (no network): request hash ignores idempotencyKey and scanToSubmitMs, key order; local day', async () => {
   const base = { centerSlug: 'e2e-x', teaFlavorId: null, surprise: true, temperatureId: 'a', shakeId: 'b' };
   const h1 = await checkinRequestHash({ idempotencyKey: crypto.randomUUID(), scanToSubmitMs: 10, ...base });
   const h2 = await checkinRequestHash({ shakeId: 'b', temperatureId: 'a', surprise: true, teaFlavorId: null, centerSlug: 'e2e-x', scanToSubmitMs: 99 });
@@ -177,7 +182,7 @@ Deno.test('self-check (no network): request hash ignores idempotencyKey and scan
   assertEquals(localDay('2026-12-06T18:30:00Z'), '2026-12-07');
 });
 
-Deno.test('AC-12 token-less parity (any target, writes nothing; AC-14 smoke row): POST without Authorization → 401 {ok:false, code:"unauthorized"}; GET without Authorization → 405 {ok:false, code:"method_not_allowed"}; no CORS header on hosted', async () => {
+gatewayTest('AC-12 token-less parity (any target, writes nothing; AC-14 smoke row): POST without Authorization → 401 {ok:false, code:"unauthorized"}; GET without Authorization → 405 {ok:false, code:"method_not_allowed"}; no CORS header on hosted', async () => {
   const body = { idempotencyKey: crypto.randomUUID(), centerSlug: 'e2e-center', teaFlavorId: null, surprise: true, temperatureId: null, shakeId: null };
   const post = await callCheckin(null, body);
   assertUnauthorized(post, 'POST without bearer');
@@ -429,7 +434,7 @@ async function forge(header: Record<string, unknown>, payload: Record<string, un
   return `${signing}.${b64url(new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(signing))))}`;
 }
 
-Deno.test({
+gatewayTest({
   name: 'AC-12 expired bearer → 401 unauthorized, nothing written (local stack only: re-signed copy of a live token with exp in the past; control: the same copy with a future exp passes auth → 400 invalid_request)',
   ignore: !LOCAL,
   fn: async () => {
@@ -507,7 +512,7 @@ wtest('AC-12 PIN change pending (session issued before the flag) → 403 pin_cha
 // already committed a visit, that orphan visit (unknowable, never in `accepted`) sits only at the abandoned attempt's
 // center, outside the AC-2 reconciliation scope, and cannot fail it. A completed attempt proves its center has no
 // visit at all. personas.cleanup() still deactivates these centers (it matches every e2e-tmp-<runId>-% slug; D-25).
-wtest('AC-12 rate limit: one pool member, calls 1–30 with invalid bodies → 400 (none limited); the 31st within the minute (a valid check-in) → 429 rate_limited, nothing written', async () => {
+wtestOwnRestart('AC-12 rate limit: one pool member, calls 1–30 with invalid bodies → 400 (none limited); the 31st within the minute (a valid check-in) → 429 rate_limited, nothing written', async () => {
   await restartOnGateway('member-checkin AC-12 rate limit', async () => {
     const x = await checkinCenter(personas, true);
     const m = await member([{ center: x, credits: 2 }]);
@@ -552,7 +557,7 @@ wtest('AC-12 / O-9: one pool member who is staff at S and center_admin at C chec
   }
 });
 
-Deno.test({
+gatewayTest({
   name: 'AC-12 / O-9: platform admin checks in on own membership → 200, audit actor_role self (local stack only: takes the single platform_admin slot for a pool member, then restores the fixture platform admin with seed-fixtures)',
   ignore: !LOCAL,
   fn: async () => {
@@ -688,7 +693,7 @@ const strip = (text: string) =>
 const holds = (stripped: string, digits: string) => new RegExp(`(?<!\\d)${digits}(?!\\d)`).test(stripped);
 const phoneRe = (national: string) => `(?:\\+?91|0091|0)?${national}`;
 
-Deno.test({
+gatewayTest({
   name: 'AC-17 own pool phones/names absent from /tmp/functions.log — every pool member of this file, phone in any form (E.164, 91-, 0091-, trunk-0, national) and display name (local stack only; needs this file\'s accepted check-ins)',
   ignore: !LOCAL,
   fn: async () => {

@@ -536,5 +536,175 @@ check 'run.sh: each shard is non-empty on seed-volume-guard.test.ts (>= 1 top-le
     process.exit(names.length > 0 && hit >= 1 && names.length - hit >= 1 ? 0 : 1);
   " "$2" "$re"' _ "$RUNSH" "$VGUARD"
 
+# regression.yml (maint nightly-green T1 (c); sdlc/maint/nightly-green.md §6.1 E, §6.6, §8, §16 R4; owner 11 Dec 2026,
+# decisions 2, 7, 8). Numbered after 21 (cases 17-21 were taken by 05 A19b). New cases only; 1-21 unchanged.
+# 22. drift step (a): exactly one step runs `bash scripts/ci/migration-history-check.sh test-results/migrations.txt`; it
+#     is the step that runs `supabase migration list --remote` (check after the list) and still runs
+#     `supabase db diff --remote` after the check; the old inline awk (`gsub(/ /,"",l)`) is gone; the check line writes
+#     to test-results/drift.txt and holds no ${{ }}; the check swallows nothing (no || true/:/exit 0 on its line, no
+#     set +e or continue-on-error in the step; the existing report-only `grep … || true` lines are untouched); a pipe on
+#     the check line needs `set -o pipefail` in the step or `PIPESTATUS[0]` on the line, because Actions runs
+#     `bash -e` without pipefail.
+# 23. both notify steps call `node scripts/ci/nightly-issue.ts` (contract: scripts/tests/nightly-issue.test.ts):
+#     suite: exactly one step, `--job regression --result …`, `if:` has always() and TARGET == 'dev' (comments on green
+#     nights too; the tracking titles are dev's); notify-android: job `needs: android`, job `if:` has always(),
+#     actions/checkout and actions/setup-node (node-version 22: the script is .ts) before exactly one step running it
+#     with `--job android --result …`. Each node line holds no ${{ }} (values come through env). Each notify step gets
+#     GH_TOKEN from github.token and nothing else secret: no SUPABASE_SERVICE_ROLE_KEY, FIXTURE_PIN, DEV_DB_URL or
+#     `secrets.` in the step (R4), and the notify-android job has none at all.
+# 24. no step creates issues directly any more: no `gh api …/issues … -f title=` and no `gh issue create` in
+#     regression.yml.
+# 25. dev growth report (§6.1 E): exactly one step runs `bash scripts/ci/dev-growth-report.sh`, named "dev growth
+#     report" (case-insensitive substring), `if: always() && env.TARGET == 'dev'`, after the Web e2e step and not between
+#     the two "(b) Query timing" steps (§11 (iii)); it gets SUPABASE_SERVICE_ROLE_KEY (dev-gated or plain secret) and
+#     nothing prints it; its run line holds no ${{ }}. The script (behaviour, curl stub on PATH): for a target outside
+#     scripts/assert-dev-ref.sh's allow-list (look-alike host, other project, empty) it exits non-zero, sends no curl
+#     and never prints the key; statically, its first non-comment `assert-dev-ref.sh` line comes before its first
+#     non-comment `curl` line.
+NOTIFY_RE='node[[:space:]]+scripts/ci/nightly-issue\.ts'
+MHC_RE='bash[[:space:]]+scripts/ci/migration-history-check\.sh[[:space:]]+test-results/migrations\.txt'
+GROWTH_RE='bash[[:space:]]+scripts/ci/dev-growth-report\.sh'
+
+echo "# 22. maint nightly-green: drift step uses scripts/ci/migration-history-check.sh"
+mhc_step="$(steps_matching "$MHC_RE")"
+if [ -z "$mhc_step" ]; then
+  bad 'regression-wiring: no step runs bash scripts/ci/migration-history-check.sh test-results/migrations.txt'
+else
+  check 'exactly one step runs bash scripts/ci/migration-history-check.sh test-results/migrations.txt' test "$(count_steps "$MHC_RE")" = 1
+  check 'the check runs in the step that lists migrations (supabase migration list --remote), after the list' bash -c '
+    s="$1"
+    l="$(grep -En "supabase[[:space:]]+migration[[:space:]]+list[[:space:]]+--remote" <<<"$s" | head -n 1 | cut -d: -f1)"
+    c="$(grep -En "$2" <<<"$s" | head -n 1 | cut -d: -f1)"
+    [ -n "$l" ] && [ -n "$c" ] && [ "$c" -gt "$l" ]' _ "$mhc_step" "$MHC_RE"
+  check 'the same step still runs supabase db diff --remote after the history check (schema half kept)' bash -c '
+    s="$1"
+    c="$(grep -En "$2" <<<"$s" | head -n 1 | cut -d: -f1)"
+    d="$(grep -En "supabase[[:space:]]+db[[:space:]]+diff[[:space:]]+--remote" <<<"$s" | head -n 1 | cut -d: -f1)"
+    [ -n "$c" ] && [ -n "$d" ] && [ "$d" -gt "$c" ]' _ "$mhc_step" "$MHC_RE"
+  check 'the old inline awk (gsub(/ /,"",l)) is gone from regression.yml' bash -c '! grep -Fq "gsub(/ /,\"\",l)" "$1"' _ "$WF"
+  check 'the check line writes to test-results/drift.txt and holds no ${{ }}' bash -c '
+    line="$(grep -E "$1" <<<"$2" | head -n 1)"
+    grep -Fq "test-results/drift.txt" <<<"$line" && ! grep -Fq "\${{" <<<"$line"' _ "$MHC_RE" "$mhc_step"
+  # The step's existing `grep … > default-privileges.sql || true` lines (report-only, unchanged) stay allowed; the check
+  # line itself and the step as a whole may not swallow a failure.
+  check 'the history check swallows nothing (no || true/:/exit 0 on its line; no set +e or continue-on-error: true in the step)' bash -c '
+    line="$(grep -E "$2" <<<"$3" | head -n 1)"
+    ! grep -Eq "$1" <<<"$line" && ! grep -Eq "set[[:space:]]+\+e|continue-on-error:[[:space:]]*true" <<<"$3"' _ "$LOOSE_RE" "$MHC_RE" "$mhc_step"
+  check 'a pipe on the check line keeps its exit code (set -o pipefail in the step, or PIPESTATUS[0] on the line)' bash -c '
+    line="$(grep -E "$1" <<<"$2" | head -n 1)"
+    rest="${line#*migration-history-check.sh}"
+    grep -Fq "|" <<<"$rest" || exit 0
+    grep -Eq "set[[:space:]]+-[a-z]*o[[:space:]]+pipefail|set[[:space:]]+-o[[:space:]]+pipefail" <<<"$2" || grep -Fq "PIPESTATUS[0]" <<<"$line"' _ "$MHC_RE" "$mhc_step"
+fi
+
+echo "# 23. maint nightly-green: notify steps call scripts/ci/nightly-issue.ts (GH_TOKEN only)"
+NO_SECRET_RE='SUPABASE_SERVICE_ROLE_KEY|FIXTURE_PIN|DEV_DB_URL|secrets\.'
+GH_TOKEN_RE='^[[:space:]]+GH_TOKEN:[[:space:]]*\$\{\{[[:space:]]*github\.token[[:space:]]*\}\}[[:space:]]*$'
+suite_job="$(job_of "$WF" suite)"
+mapfile -d $'\036' -t suite_steps < <(all_steps <<<"$suite_job")
+n_sn=0; sn_step=''
+for s in "${suite_steps[@]}"; do
+  if grep -Eq "$NOTIFY_RE" <<<"$s"; then n_sn=$((n_sn + 1)); sn_step="$s"; fi
+done
+if [ "$n_sn" = 0 ]; then
+  bad 'regression-wiring: suite job: no step runs node scripts/ci/nightly-issue.ts'
+else
+  check 'suite job: exactly one step runs node scripts/ci/nightly-issue.ts' test "$n_sn" = 1
+  check 'suite notify line: --job regression and --result, no ${{ }} on the line' bash -c '
+    line="$(grep -E "$1" <<<"$2" | head -n 1)"
+    grep -Eq "\-\-job[[:space:]]+regression([[:space:]]|$)" <<<"$line" && grep -Eq "\-\-result[[:space:]]" <<<"$line" &&
+    ! grep -Fq "\${{" <<<"$line"' _ "$NOTIFY_RE" "$sn_step"
+  check "suite notify step: if: has always() and TARGET == 'dev' (green nights comment too)" bash -c '
+    f="$(grep -E "^ +(- )?if:" <<<"$1" | head -n 1)"
+    grep -Fq "always()" <<<"$f" && grep -Eq "TARGET[[:space:]]*==[[:space:]]*.dev." <<<"$f"' _ "$sn_step"
+  check 'suite notify step: GH_TOKEN: ${{ github.token }}' grep -Eq "$GH_TOKEN_RE" <<<"$sn_step"
+  check 'suite notify step: no SUPABASE_SERVICE_ROLE_KEY, FIXTURE_PIN, DEV_DB_URL or secrets. (R4)' \
+    bash -c '! grep -Eq "$1" <<<"$2"' _ "$NO_SECRET_RE" "$sn_step"
+fi
+na_job="$(job_of "$WF" notify-android)"
+mapfile -d $'\036' -t na_steps < <(all_steps <<<"$na_job")
+n_na=0; na_i=-1; co_i=-1; sn_i=-1; na_step=''
+for i in "${!na_steps[@]}"; do
+  s="${na_steps[$i]}"
+  if grep -Eq "$NOTIFY_RE" <<<"$s"; then n_na=$((n_na + 1)); na_i=$i; na_step="$s"; fi
+  if [ "$co_i" -lt 0 ] && grep -Eq 'uses:[[:space:]]*actions/checkout@' <<<"$s"; then co_i=$i; fi
+  if [ "$sn_i" -lt 0 ] && grep -Eq 'uses:[[:space:]]*actions/setup-node@' <<<"$s" && grep -Eq 'node-version:[[:space:]]*'"'"'?22' <<<"$s"; then sn_i=$i; fi
+done
+if [ "$n_na" = 0 ]; then
+  bad 'regression-wiring: notify-android job: no step runs node scripts/ci/nightly-issue.ts'
+else
+  check 'notify-android: exactly one step runs node scripts/ci/nightly-issue.ts' test "$n_na" = 1
+  check 'notify-android: needs: android' grep -Eq '^    needs:[[:space:]]*\[?[[:space:]]*android[[:space:]]*\]?[[:space:]]*$' <<<"$na_job"
+  check 'notify-android: job if: has always() (green nights comment too)' \
+    bash -c 'grep -E "^    if:" <<<"$1" | head -n 1 | grep -Fq "always()"' _ "$na_job"
+  check 'notify-android: actions/checkout and actions/setup-node (node-version 22) come before the node step' \
+    test "$co_i" -ge 0 -a "$sn_i" -ge 0 -a "$na_i" -gt "$co_i" -a "$na_i" -gt "$sn_i"
+  check 'notify-android line: --job android and --result, no ${{ }} on the line' bash -c '
+    line="$(grep -E "$1" <<<"$2" | head -n 1)"
+    grep -Eq "\-\-job[[:space:]]+android([[:space:]]|$)" <<<"$line" && grep -Eq "\-\-result[[:space:]]" <<<"$line" &&
+    ! grep -Fq "\${{" <<<"$line"' _ "$NOTIFY_RE" "$na_step"
+  check 'notify-android step: GH_TOKEN: ${{ github.token }}' grep -Eq "$GH_TOKEN_RE" <<<"$na_step"
+  check 'notify-android job: no SUPABASE_SERVICE_ROLE_KEY, FIXTURE_PIN, DEV_DB_URL or secrets. anywhere (R4)' \
+    bash -c '! grep -Eq "$1" <<<"$2"' _ "$NO_SECRET_RE" "$na_job"
+fi
+
+echo "# 24. maint nightly-green: no step opens a per-night issue directly"
+check 'regression.yml has no gh api …/issues … -f title= line' bash -c '! grep -E "gh[[:space:]]+api[^#]*issues" "$1" | grep -Eq "(-f|--raw-field|-F|--field)[[:space:]]+\"?title="' _ "$WF"
+check 'regression.yml has no gh issue create' bash -c '! grep -Eq "gh[[:space:]]+issue[[:space:]]+create" "$1"' _ "$WF"
+
+echo "# 25. maint nightly-green: dev growth report step (counts only, guarded)"
+growth_step="$(steps_matching "$GROWTH_RE")"
+GROWTH_SH="$(cd "$(dirname "$0")/../.." && pwd)/scripts/ci/dev-growth-report.sh"
+if [ -z "$growth_step" ]; then
+  bad 'regression-wiring: no step runs bash scripts/ci/dev-growth-report.sh'
+else
+  check 'exactly one step runs bash scripts/ci/dev-growth-report.sh' test "$(count_steps "$GROWTH_RE")" = 1
+  check 'the growth step is named "dev growth report"' bash -c 'grep -Ei "^ +(- )?name:.*dev growth report" <<<"$1" >/dev/null' _ "$growth_step"
+  check "the growth step runs if: always() && env.TARGET == 'dev'" \
+    grep -Eq "^ +(- )?if:[[:space:]]*always\(\)[[:space:]]*&&[[:space:]]*env\.TARGET[[:space:]]*==[[:space:]]*'dev'[[:space:]]*$" <<<"$growth_step"
+  check 'the growth step gets SUPABASE_SERVICE_ROLE_KEY' grep -Eq '^[[:space:]]+SUPABASE_SERVICE_ROLE_KEY:[[:space:]]*\$\{\{' <<<"$growth_step"
+  check 'the growth step never prints the key and its run line holds no ${{ }}' bash -c '
+    ! grep -E "(echo|printf|tee)" <<<"$1" | grep -Eq "SUPABASE_SERVICE_ROLE_KEY" &&
+    ! grep -E "$2" <<<"$1" | grep -Fq "\${{"' _ "$growth_step" "$GROWTH_RE"
+  web_line="$(grep -En 'name:[[:space:]]+Web e2e' "$WF" | head -n 1 | cut -d: -f1)"
+  g_line="$(grep -En "$GROWTH_RE" "$WF" | head -n 1 | cut -d: -f1)"
+  t1_line="$(grep -En 'name:[[:space:]]+\(b\) Query timing on seeded volume' "$WF" | head -n 1 | cut -d: -f1)"
+  t2_line="$(grep -En 'name:[[:space:]]+\(b\) Query timing \(staging/prod\)' "$WF" | head -n 1 | cut -d: -f1)"
+  check 'the growth step comes after the Web e2e step' test "${web_line:-0}" -gt 0 -a "${g_line:-0}" -gt "${web_line:-0}"
+  check 'the growth step is not between the two (b) Query timing steps (§11 (iii))' \
+    bash -c '[ "$2" -gt 0 ] && [ "$3" -gt 0 ] && ! { [ "$1" -gt "$2" ] && [ "$1" -lt "$3" ]; }' _ "${g_line:-0}" "${t1_line:-0}" "${t2_line:-0}"
+fi
+if [ ! -f "$GROWTH_SH" ]; then
+  bad 'regression-wiring: scripts/ci/dev-growth-report.sh missing'
+else
+  check 'dev-growth-report.sh: the first assert-dev-ref.sh line comes before the first curl line (comments ignored)' bash -c '
+    code="$(grep -nEv "^[[:space:]]*#" "$1")"
+    a="$(grep -E "assert-dev-ref\.sh" <<<"$code" | head -n 1 | cut -d: -f1)"
+    c="$(grep -E "(^|[^A-Za-z_-])curl([[:space:]]|$)" <<<"$code" | head -n 1 | cut -d: -f1)"
+    [ -n "$a" ] && [ -n "$c" ] && [ "$a" -lt "$c" ]' _ "$GROWTH_SH"
+  GTMP="$(mktemp -d)"
+  mkdir -p "$GTMP/bin"
+  printf '#!/usr/bin/env bash\necho "curl $*" >> "%s/curl.log"\nexit 0\n' "$GTMP" > "$GTMP/bin/curl"
+  chmod +x "$GTMP/bin/curl"
+  PLANT='growth-planted-key-not-a-secret-7f3a'
+  for tgt in 'https://ywubiirafqprhipoihak.supabase.co.evil.example' 'https://abcdefghijklmnopqrst.supabase.co' 'https://example.com' ''; do
+    rm -f "$GTMP/curl.log"
+    gout="$(cd "$GTMP" && env PATH="$GTMP/bin:$PATH" SUPABASE_URL="$tgt" SUPABASE_SERVICE_ROLE_KEY="$PLANT" bash "$GROWTH_SH" 2>&1)"; grc=$?
+    check "dev-growth-report.sh refuses target '${tgt:-<empty>}': exit non-zero, no curl, key never printed" \
+      bash -c '[ "$1" != 0 ] && [ ! -s "$2/curl.log" ] && ! grep -Fq "$3" <<<"$4"' _ "$grc" "$GTMP" "$PLANT" "$gout"
+  done
+  rm -rf "$GTMP"
+fi
+
+echo "# 26. maint nightly-green review-fix N-1: the suite notify step blanks the Vercel bypass secret (job-level env)"
+# The suite job's env holds VERCEL_AUTOMATION_BYPASS_SECRET for Playwright; the step that runs nightly-issue.ts needs
+# no secret (R4), so its own env must override it with an empty string ('' or "").
+if [ -z "${sn_step:-}" ]; then
+  bad 'regression-wiring 26: suite job: no step runs node scripts/ci/nightly-issue.ts'
+else
+  check "suite notify step env: VERCEL_AUTOMATION_BYPASS_SECRET: '' (empty string)" \
+    grep -Eq "^[[:space:]]+VERCEL_AUTOMATION_BYPASS_SECRET:[[:space:]]*(''|\"\")[[:space:]]*$" <<<"$sn_step"
+fi
+
 if [ "$fail" = 0 ]; then echo "regression-wiring: all cases pass"; else echo "regression-wiring: FAILURES"; fi
 exit "$fail"

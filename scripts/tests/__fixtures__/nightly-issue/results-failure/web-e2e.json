@@ -1,0 +1,81 @@
+{
+  "config": { "rootDir": "/home/runner/work/WellnessPass/WellnessPass/apps/web/e2e" },
+  "suites": [
+    {
+      "title": "console-a11y.spec.ts",
+      "file": "console-a11y.spec.ts",
+      "line": 0,
+      "column": 0,
+      "specs": [],
+      "suites": [
+        {
+          "title": "center admin pages",
+          "file": "console-a11y.spec.ts",
+          "line": 17,
+          "column": 6,
+          "specs": [
+            {
+              "title": "/console (Staff landing) has no serious or critical axe violations",
+              "ok": true,
+              "tags": [],
+              "file": "console-a11y.spec.ts",
+              "line": 20,
+              "column": 7,
+              "tests": [
+                { "projectName": "chromium", "expectedStatus": "passed", "status": "expected",
+                  "results": [ { "status": "passed", "duration": 2100, "errors": [] } ] }
+              ]
+            }
+          ]
+        },
+        {
+          "title": "platform admin pages",
+          "file": "console-a11y.spec.ts",
+          "line": 34,
+          "column": 6,
+          "specs": [
+            {
+              "title": "/console/centers (PA) has no serious or critical axe violations; status badges carry text + icon",
+              "ok": false,
+              "tags": [],
+              "file": "console-a11y.spec.ts",
+              "line": 37,
+              "column": 7,
+              "tests": [
+                { "projectName": "chromium", "expectedStatus": "passed", "status": "unexpected",
+                  "results": [ { "status": "timedOut", "duration": 45400,
+                    "error": { "message": "Test timeout of 30000ms exceeded. SECRET-PAGE-SNAPSHOT 9000001234" },
+                    "errors": [ { "message": "Test timeout of 30000ms exceeded. SECRET-PAGE-SNAPSHOT 9000001234" } ] } ] }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "members.spec.ts",
+      "file": "members.spec.ts",
+      "line": 0,
+      "column": 0,
+      "specs": [
+        {
+          "title": "UX-AC-3 search finds +91 90000 01234 by name",
+          "ok": false,
+          "tags": [],
+          "file": "members.spec.ts",
+          "line": 162,
+          "column": 5,
+          "tests": [
+            { "projectName": "chromium", "expectedStatus": "passed", "status": "unexpected",
+              "results": [ { "status": "failed", "duration": 30100,
+                "error": { "message": "SECRET-PAGE-SNAPSHOT locator resolved to 3 rows" },
+                "errors": [ { "message": "SECRET-PAGE-SNAPSHOT locator resolved to 3 rows" } ] } ] }
+          ]
+        }
+      ],
+      "suites": []
+    }
+  ],
+  "errors": [],
+  "stats": { "expected": 1, "unexpected": 2, "flaky": 0, "skipped": 0 }
+}

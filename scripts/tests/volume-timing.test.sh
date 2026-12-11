@@ -40,6 +40,10 @@
 #     5h. catalog: psql step `catalog` (read-only): wp-close-stale-visits present and every wp-* cron job active.
 #     5i. reconciliation parts 2–5: psql step `reconcile05` (read-only, all of dev): refunds, refunds per center,
 #        visit/order states, stale active visits (20-min grace after center-local midnight).
+#     5j. maint nightly-green (owner decision 6, 11 Dec): the DB gates T1–T5, T7, T10 and T11 log their distribution
+#        (`distribution`) and are re-measured once on a breach (`confirm_on_breach`); a gate fails only if both p95s
+#        breach. No limit raised, no median gate; the HTTP gates T6, T8, T12, T14 are unchanged. Distribution and
+#        confirm lines go to stdout and $TIMING_RESULTS_DIR/timing-samples.txt; timing.txt keeps one line per gate.
 #     6. Result lines in $TIMING_RESULTS_DIR/timing.txt (default <repo>/test-results/timing.txt). Any breach → exit 1.
 # Env (--full): DEV_DB_URL, SUPABASE_URL, SUPABASE_ANON_KEY, FIXTURE_PIN. No service key is used.
 # Never prints DEV_DB_URL (it holds the DB password), a PIN, a token, a phone or a name. psql output is never echoed
@@ -110,6 +114,66 @@ verdict() {
   if within "$1" "$2"; then echo PASS; return 0; fi
   echo FAIL
   return 1
+}
+
+# maint nightly-green (§6.3 A, owner decision 6): one line describing the samples on stdin (one per line, blank lines
+# ignored): `<gate> samples: min <a> / median <b> / p95 <c> / max <d> ms, <k> of <n> over limit`, k = samples strictly
+# above limit $2 (equal is not over, as `within`). Numbers only. Exit 1 and no line when there are no samples.
+distribution() {
+  local gate="$1" limit="$2" s mn mx md p k n
+  s="$(awk 'NF { print $1 }')"
+  [ -n "$s" ] || return 1
+  mn="$(sort -g <<<"$s" | head -n 1)"
+  mx="$(sort -g <<<"$s" | tail -n 1)"
+  md="$(median <<<"$s")" || return 1
+  p="$(p95 <<<"$s")" || return 1
+  read -r k n < <(awk -v l="$limit" '{ n++; if (($1 + 0) > (l + 0)) k++ } END { print k + 0, n + 0 }' <<<"$s")
+  echo "$gate samples: min $mn / median $md / p95 $p / max $mx ms, $k of $n over limit"
+}
+
+# maint nightly-green (§6.3 B, owner decision 6 (b)): confirm_on_breach <gate> <limit_ms> <measure_fn>.
+# `<measure_fn> <attempt>` prints detail lines and, last, its p95 (exit non-zero on a failed measurement). The detail
+# lines are re-printed unchanged; the verdict line is the last line (formats in nightly_green_self_test's header). A
+# p95 over the limit is re-measured exactly once and fails only if the second p95 is over too; a failed measurement is
+# never re-measured. The limit is never changed. Prints to stdout only (the caller decides what goes to timing.txt).
+confirm_on_breach() {
+  local gate="$1" limit="$2" fn="$3" out rc p1 p2 num='^[0-9]+(\.[0-9]+)?$'
+  out="$("$fn" 1)"; rc=$?
+  p1="$(cob_last "$out")"
+  if [ "$rc" -ne 0 ] || ! [[ "$p1" =~ $num ]]; then
+    [ -n "$out" ] && printf '%s\n' "$out"
+    echo "$gate confirm-on-breach: measurement 1 failed FAIL"
+    return 1
+  fi
+  cob_details "$out"
+  if within "$p1" "$limit"; then
+    echo "$gate confirm-on-breach: p95 $p1 ms (limit $limit ms) PASS"
+    return 0
+  fi
+  out="$("$fn" 2)"; rc=$?
+  p2="$(cob_last "$out")"
+  if [ "$rc" -ne 0 ] || ! [[ "$p2" =~ $num ]]; then
+    [ -n "$out" ] && printf '%s\n' "$out"
+    echo "::warning::$gate p95 $p1 ms over limit $limit ms; re-measured once: measurement failed"
+    echo "$gate confirm-on-breach: p95 $p1 ms, re-measure failed FAIL"
+    return 1
+  fi
+  cob_details "$out"
+  echo "::warning::$gate p95 $p1 ms over limit $limit ms; re-measured once: p95 $p2 ms"
+  if within "$p2" "$limit"; then
+    echo "$gate confirm-on-breach: p95 $p1 ms, re-measured $p2 ms (limit $limit ms) PASS"
+    return 0
+  fi
+  echo "$gate confirm-on-breach: p95 $p1 ms, re-measured $p2 ms (limit $limit ms) FAIL"
+  return 1
+}
+
+# The last non-empty line of $1 / every line of $1 except that one.
+cob_last() {
+  awk 'NF { l = $0 } END { print l }' <<<"$1"
+}
+cob_details() {
+  awk '{ v[NR] = $0; if (NF) last = NR } END { for (i = 1; i <= NR; i++) if (i != last) print v[i] }' <<<"$1"
 }
 
 # Prints the x-sb-edge-region of the last reply in curl -D header file $1 (header name case-insensitive, CR dropped,
@@ -206,8 +270,98 @@ self_test() {
   done
   eq 'pinned region is ap-south-1 (D-43 amended)' ap-south-1 "$PINNED_REGION"
 
+  nightly_green_self_test
+
   if [ "$fail" = 0 ]; then echo "volume-timing self-test: all cases pass"; else echo "volume-timing self-test: FAILURES"; fi
   return "$fail"
+}
+
+# maint nightly-green T1 (d) (sdlc/maint/nightly-green.md §6.3 A + B; owner ruling 11 Dec 2026, decision 6 (b)).
+# Called from self_test (dynamic scope: uses its `eq` and sets its `fail`). Pins two new pure helpers that live next to
+# p95/median/verdict, so 06's tv_board gate can reuse them (§11 (ii)):
+#   distribution <gate> <limit_ms>   samples on stdin (one per line, blank lines ignored) → one line
+#       `<gate> samples: min <a> / median <b> / p95 <c> / max <d> ms, <k> of <n> over limit`
+#     numbers as p95/median print them; k = samples strictly above the limit (a sample equal to the limit is not over,
+#     as `within`); exit 1 and no line when there are no samples.
+#   confirm_on_breach <gate> <limit_ms> <measure_fn>   (DB gates T1–T5, T7, T10, T11 in --full; HTTP gates unchanged)
+#     calls `<measure_fn> 1`; its last non-empty stdout line is the p95, earlier stdout lines are re-printed unchanged.
+#     - p95₁ ≤ limit → `<gate> confirm-on-breach: p95 <p1> ms (limit <L> ms) PASS`, exit 0, no re-measure.
+#     - p95₁ > limit → `::warning::<gate> p95 <p1> ms over limit <L> ms; re-measured once: p95 <p2> ms` after calling
+#       `<measure_fn> 2` once, then
+#         p95₂ ≤ limit → `<gate> confirm-on-breach: p95 <p1> ms, re-measured <p2> ms (limit <L> ms) PASS`, exit 0;
+#         p95₂ > limit → `<gate> confirm-on-breach: p95 <p1> ms, re-measured <p2> ms (limit <L> ms) FAIL`, exit 1.
+#     - a measurement that exits non-zero or whose last line is not a number → a line ending ` FAIL`, exit 1; a failed
+#       first measurement is never re-measured (a failed call is a correctness failure, not a slow sample).
+#     Never more than 2 measurements; the limit is never changed.
+nightly_green_self_test() {
+  local d got rc calls
+  echo "# self-test (maint nightly-green, decision 6): distribution line and confirm-on-breach verdicts"
+  got="$(printf '%s\n' 17 3 30 1 22 9 14 28 5 26 11 19 2 24 7 29 13 21 4 16 27 8 25 10 20 6 23 12 18 15 | distribution T7 25 2>/dev/null)"
+  eq 'distribution of 1..30 (shuffled), limit 25' 'T7 samples: min 1 / median 15.5 / p95 29 / max 30 ms, 5 of 30 over limit' "$got"
+  got="$(printf '%s\n' 12.5 201.834 3.25 | distribution T11 50 2>/dev/null)"
+  eq 'distribution compares numerically (3.25 < 12.5 < 201.834), 1 of 3 over 50' 'T11 samples: min 3.25 / median 12.5 / p95 201.834 / max 201.834 ms, 1 of 3 over limit' "$got"
+  got="$(printf '%s\n' 50 50.0 49.9 50.1 '' | distribution T1 50 2>/dev/null)"
+  eq 'distribution: a sample equal to the limit is not over (50, 50.0 ≤ 50; 50.1 over); blank line ignored' 'T1 samples: min 49.9 / median 50 / p95 50.1 / max 50.1 ms, 1 of 4 over limit' "$got"
+  got="$( { for _ in $(seq 1 28); do echo 12; done; echo 400; echo 401; } | distribution T7 50 2>/dev/null)"
+  eq 'distribution: two stalls in 30 (the R7-style breach shape)' 'T7 samples: min 12 / median 12 / p95 400 / max 401 ms, 2 of 30 over limit' "$got"
+  got="$(printf '' | distribution T7 50 2>/dev/null)"; rc=$?
+  eq 'distribution of no samples → exit 1, no line' 'rc=1 out=' "rc=$rc out=$got"
+
+  d="$(mktemp -d)" || { eq 'confirm-on-breach temp dir' ok 'mktemp failed'; return; }
+  # Fake measurement: attempt N prints line N of $d/values ("fail" → exit 1; "junk" → a non-number) after one detail
+  # line, and logs N to $d/calls, so the test sees how often and in which order the gate re-measured.
+  fake_measure() {
+    echo "$1" >> "$d/calls"
+    local v; v="$(sed -n "${1}p" "$d/values")"
+    echo "detail line of attempt $1"
+    [ "$v" = fail ] && return 1
+    echo "$v"
+  }
+  cob() { # values (space separated) → got (stdout), rc, calls (comma-joined attempt numbers)
+    printf '%s\n' $1 > "$d/values"; : > "$d/calls"
+    local OUT="$d/timing.txt"   # in case the helper reports through say()
+    got="$(confirm_on_breach T7 50 fake_measure 2>/dev/null)"; rc=$?
+    calls="$(paste -sd, "$d/calls")"
+  }
+
+  cob '42'
+  eq 'confirm: first p95 42 ≤ 50 → exit 0, measured once' 'rc=0 calls=1' "rc=$rc calls=$calls"
+  eq 'confirm: PASS line without re-measure' 'T7 confirm-on-breach: p95 42 ms (limit 50 ms) PASS' "$(tail -n 1 <<<"$got")"
+  eq 'confirm: detail lines of the measurement are re-printed' yes "$(grep -Fxq 'detail line of attempt 1' <<<"$got" && echo yes || echo no)"
+  eq 'confirm: no warning when the first p95 passes' no "$(grep -q '::warning::' <<<"$got" && echo yes || echo no)"
+
+  cob '50.0'
+  eq 'confirm: first p95 50.0 = limit → PASS, measured once' 'rc=0 calls=1' "rc=$rc calls=$calls"
+
+  cob '52.326 40.1'
+  eq 'confirm: first 52.326 > 50, second 40.1 ≤ 50 → exit 0, measured twice (1 then 2)' 'rc=0 calls=1,2' "rc=$rc calls=$calls"
+  eq 'confirm: warning names the first breach and the re-measure' yes \
+    "$(grep -Fxq '::warning::T7 p95 52.326 ms over limit 50 ms; re-measured once: p95 40.1 ms' <<<"$got" && echo yes || echo no)"
+  eq 'confirm: PASS line prints both p95s' 'T7 confirm-on-breach: p95 52.326 ms, re-measured 40.1 ms (limit 50 ms) PASS' "$(tail -n 1 <<<"$got")"
+
+  cob '50.1 50.1'
+  eq 'confirm: both 50.1 > 50 → exit 1, measured twice' 'rc=1 calls=1,2' "rc=$rc calls=$calls"
+  eq 'confirm: FAIL line prints both p95s' 'T7 confirm-on-breach: p95 50.1 ms, re-measured 50.1 ms (limit 50 ms) FAIL' "$(tail -n 1 <<<"$got")"
+  eq 'confirm: warning on the first breach also when both breach' yes \
+    "$(grep -Fxq '::warning::T7 p95 50.1 ms over limit 50 ms; re-measured once: p95 50.1 ms' <<<"$got" && echo yes || echo no)"
+
+  cob '201.834 299.001 12'
+  eq 'confirm: never a third measurement (both breach → FAIL after 2)' 'rc=1 calls=1,2' "rc=$rc calls=$calls"
+
+  cob 'fail 12'
+  eq 'confirm: a failed first measurement → exit 1, never re-measured' 'rc=1 calls=1' "rc=$rc calls=$calls"
+  eq 'confirm: a failed first measurement prints a FAIL line' yes "$(tail -n 1 <<<"$got" | grep -Eq ' FAIL$' && echo yes || echo no)"
+
+  cob 'junk 12'
+  eq 'confirm: a non-number first p95 → exit 1, never re-measured' 'rc=1 calls=1' "rc=$rc calls=$calls"
+
+  cob '60 fail'
+  eq 'confirm: a failed re-measure → exit 1 (2 measurements)' 'rc=1 calls=1,2' "rc=$rc calls=$calls"
+  eq 'confirm: a failed re-measure prints a FAIL line' yes "$(tail -n 1 <<<"$got" | grep -Eq ' FAIL$' && echo yes || echo no)"
+
+  eq 'confirm-on-breach leaves the DB limits unchanged (decision 6: no limit raised)' '50 50 50' \
+    "$DB_P95_LIMIT_MS $CHECKIN_DB_P95_LIMIT_MS $QUEUE_DB_P95_LIMIT_MS"
+  rm -rf "$d"
 }
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -222,6 +376,9 @@ full() {
   mkdir -p "$out_dir" || { echo "volume-timing: cannot create the results directory" >&2; exit 2; }
   OUT="$out_dir/timing.txt"
   : > "$OUT"
+  # maint nightly-green: DB gate distributions and confirm-on-breach lines (also in the job log; never in timing.txt).
+  SAMPLES_OUT="$out_dir/timing-samples.txt"
+  : > "$SAMPLES_OUT"
 
   # 0. P-9 as ruled: missing secret → warn and pass. Only this path exits 0 without a timed run.
   if [ -z "${DEV_DB_URL:-}" ]; then
@@ -363,6 +520,7 @@ run_psql() {
       > "$TMP/$step.out" 2> "$TMP/$step.err"; then
     say "FAIL: psql ($step) failed"
     head -n 5 "$TMP/$step.err" | mask >&2
+    : > "$TMP/psql.failed"   # inside a confirm-on-breach measurement (a subshell): db_gate stops the run, as before
     exit 1
   fi
 }
@@ -403,11 +561,54 @@ body_code() {
   [ -n "$c" ] && echo "code $c"
 }
 
-# db_time <T> <who> <label> <query>: 3 warm-ups + 30 EXPLAIN ANALYZE as authenticated with <who>'s claims.
+# maint nightly-green (owner decision 6): db_gate <gate> <label> <limit> <measure_fn> runs a DB gate (T1–T5, T7, T10,
+# T11) through confirm_on_breach. Its output (the measurement's distribution line, a ::warning:: on a first breach,
+# the confirm-on-breach verdict) goes to stdout (job log) and $SAMPLES_OUT, never to timing.txt, which keeps exactly
+# one gate line in its existing format: `<gate> <label>: db p95 <p> ms (limit <L> ms) PASS|FAIL`, with
+# `, re-measured <p2> ms` after the p95 only when the first p95 breached; a failed measurement writes its own FAIL line
+# (the text it wrote to $TMP/<gate>.fail). A psql error still stops the run (exit 1), as before.
+db_gate() {
+  local gate="$1" label="$2" limit="$3" fn="$4" res rc last
+  local once='confirm-on-breach: p95 ([0-9.]+) ms \(limit' twice='confirm-on-breach: p95 ([0-9.]+) ms, re-measured ([0-9.]+) ms \(limit'
+  rm -f "$TMP/$gate.fail" "$TMP/psql.failed"
+  res="$(confirm_on_breach "$gate" "$limit" "$fn")"; rc=$?
+  printf '%s\n' "$res" | tee -a "$SAMPLES_OUT"
+  [ -f "$TMP/psql.failed" ] && exit 1
+  last="$(cob_last "$res")"
+  if [ "$rc" -eq 0 ] && [[ "$last" =~ $once ]]; then
+    say "$gate $label: db p95 ${BASH_REMATCH[1]} ms (limit $limit ms) PASS"
+    return 0
+  fi
+  if [[ "$last" =~ $twice ]]; then
+    if [ "$rc" -eq 0 ]; then
+      say "$gate $label: db p95 ${BASH_REMATCH[1]} ms, re-measured ${BASH_REMATCH[2]} ms (limit $limit ms) PASS"
+      return 0
+    fi
+    say "$gate $label: db p95 ${BASH_REMATCH[1]} ms, re-measured ${BASH_REMATCH[2]} ms (limit $limit ms) FAIL"
+    return 1
+  fi
+  if [ -s "$TMP/$gate.fail" ]; then say "$(head -n 1 "$TMP/$gate.fail")"; else say "$gate $label: FAIL (no measurement)"; fi
+  return 1
+}
+
+# measure_fail <gate> <line>: a failed measurement: records <line> for db_gate's timing.txt line, prints it, exit 1.
+measure_fail() {
+  printf '%s\n' "$2" > "$TMP/$1.fail"
+  printf '%s\n' "$2"
+  return 1
+}
+
+# db_time <T> <who> <label> <query>: 3 warm-ups + 30 EXPLAIN ANALYZE as authenticated with <who>'s claims; one
+# measurement = db_time_measure (arguments passed through M_*), gated by db_gate (confirm-on-breach).
 db_time() {
-  local t="$1" who="$2" label="$3" query="$4" claims i p
+  M_T="$1" M_WHO="$2" M_LABEL="$3" M_QUERY="$4"
+  db_gate "$1" "$3" "$DB_P95_LIMIT_MS" db_time_measure
+}
+
+db_time_measure() {
+  local t="$M_T" who="$M_WHO" label="$M_LABEL" query="$M_QUERY" claims i p
   claims="$(cat "$TMP/$who.claims")"
-  case "$claims" in *'$wpclaims$'*) say "FAIL: $t claims cannot be quoted"; return 1 ;; esac
+  case "$claims" in *'$wpclaims$'*) measure_fail "$t" "FAIL: $t claims cannot be quoted"; return 1 ;; esac
   {
     for i in $(seq 1 $((WARMUPS + DB_RUNS))); do
       echo 'begin;'
@@ -420,16 +621,11 @@ db_time() {
   run_psql "$t" "$TMP/$t.sql" -v "vol_a=$vol_a" -v "heavy=$heavy"
   if ! grep -oE '"Execution Time":[[:space:]]*[0-9.]+' "$TMP/$t.out" | awk '{ print $NF }' \
       | drop_warmups "$DB_RUNS" > "$TMP/$t.samples"; then
-    say "$t $label: FAIL (expected $((WARMUPS + DB_RUNS)) EXPLAIN results)"
+    measure_fail "$t" "$t $label: FAIL (expected $((WARMUPS + DB_RUNS)) EXPLAIN results)"
     return 1
   fi
-  p="$(p95 < "$TMP/$t.samples")"
-  if within "$p" "$DB_P95_LIMIT_MS"; then
-    say "$t $label: db p95 $p ms (limit $DB_P95_LIMIT_MS ms) PASS"
-    return 0
-  fi
-  say "$t $label: db p95 $p ms (limit $DB_P95_LIMIT_MS ms) FAIL"
-  return 1
+  distribution "$t" "$DB_P95_LIMIT_MS" < "$TMP/$t.samples"
+  p95 < "$TMP/$t.samples"
 }
 
 # http_time <T> <who> <path>: HTTP round trips through PostgREST as <who>; reported only, never gated.
@@ -488,7 +684,11 @@ menu_id_sql() {
 # `\;`-joined request per call, so both clock readings are server-side and the deferred visits_complete check
 # (`set constraints all immediate`) is inside the window (I-3); the rollback is a separate statement, outside it.
 checkin_db_time() {
-  local label="member_check_in (owner, $CHECKIN_DB_RUNS calls, rolled back)" n line code ms i=0 p
+  db_gate T7 "member_check_in (owner, $CHECKIN_DB_RUNS calls, rolled back)" "$CHECKIN_DB_P95_LIMIT_MS" checkin_db_measure
+}
+
+checkin_db_measure() {
+  local label="member_check_in (owner, $CHECKIN_DB_RUNS calls, rolled back)" n line code ms i=0
   local -a lines
   {
     for n in $(seq 2 $((CHECKIN_DB_RUNS + 1))); do
@@ -505,7 +705,7 @@ checkin_db_time() {
   run_psql T7 "$TMP/T7.sql"
   mapfile -t lines < <(grep -E '^t7\|' "$TMP/T7.out")
   if [ "${#lines[@]}" -ne "$CHECKIN_DB_RUNS" ]; then
-    say "T7 $label: FAIL (expected $CHECKIN_DB_RUNS results, got ${#lines[@]})"
+    measure_fail T7 "T7 $label: FAIL (expected $CHECKIN_DB_RUNS results, got ${#lines[@]})"
     return 1
   fi
   : > "$TMP/T7.samples"
@@ -514,22 +714,17 @@ checkin_db_time() {
     IFS='|' read -r _ code ms <<< "$line"
     code="$(printf '%s' "$code" | tr -cd 'a-z_')"
     if [ "$code" != ok ]; then
-      say "T7 $label: call $i code ${code:-none}, want ok FAIL"
+      measure_fail T7 "T7 $label: call $i code ${code:-none}, want ok FAIL"
       return 1
     fi
     if ! [[ "$ms" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
-      say "T7 $label: call $i returned no time FAIL"
+      measure_fail T7 "T7 $label: call $i returned no time FAIL"
       return 1
     fi
     echo "$ms" >> "$TMP/T7.samples"
   done
-  p="$(p95 < "$TMP/T7.samples")"
-  if within "$p" "$CHECKIN_DB_P95_LIMIT_MS"; then
-    say "T7 $label: db p95 $p ms (limit $CHECKIN_DB_P95_LIMIT_MS ms) PASS"
-    return 0
-  fi
-  say "T7 $label: db p95 $p ms (limit $CHECKIN_DB_P95_LIMIT_MS ms) FAIL"
-  return 1
+  distribution T7 "$CHECKIN_DB_P95_LIMIT_MS" < "$TMP/T7.samples"
+  p95 < "$TMP/T7.samples"
 }
 
 # checkin_http_time: T8, 20 × member-checkin as member 0001 (existing sign-in), pinned to $PINNED_REGION. A reply
@@ -630,11 +825,15 @@ admin_sub() {
 # 25 other teas → completed via queue_advance_order (probe admin), the `t10|…` line, then 3 warm-ups + 30 EXPLAIN
 # ANALYZE of staff_queue as authenticated with the probe admin's claims; the single rollback comes last.
 queue_db_time() {
-  local label="staff_queue ($T10_VISITS-visit queue, rolled back)" claims admin n phones='' line p
+  db_gate T10 "staff_queue ($T10_VISITS-visit queue, rolled back)" "$QUEUE_DB_P95_LIMIT_MS" queue_db_measure
+}
+
+queue_db_measure() {
+  local label="staff_queue ($T10_VISITS-visit queue, rolled back)" claims admin n phones='' line
   admin="$(admin_sub)"
   claims="$(cat "$TMP/admin.claims")"
-  if [ -z "$admin" ]; then say "T10 $label: FAIL (probe admin sign-in has no user id)"; return 1; fi
-  case "$claims" in *'$wpclaims$'*) say "T10 $label: FAIL (claims cannot be quoted)"; return 1 ;; esac
+  if [ -z "$admin" ]; then measure_fail T10 "T10 $label: FAIL (probe admin sign-in has no user id)"; return 1; fi
+  case "$claims" in *'$wpclaims$'*) measure_fail T10 "T10 $label: FAIL (claims cannot be quoted)"; return 1 ;; esac
   for n in $(seq 32 $((32 + T10_VISITS - 1))); do
     phones="${phones:+$phones, }'+91900002$(printf '%04d' $((n - 1)))'"
   done
@@ -694,30 +893,29 @@ SQL
   run_psql T10 "$TMP/T10.sql" -v "vol_a=$vol_a" -v "admin=$admin"
   line="$(grep -m 1 -E '^t10\|' "$TMP/T10.out" | tr -cd '0-9t|')"
   if [ "$line" != "t10|$T10_VISITS|$T10_PREPARING|$T10_COMPLETED" ]; then
-    say "T10 $label: FAIL (queue not built: want t10|$T10_VISITS|$T10_PREPARING|$T10_COMPLETED, got ${line:-no line})"
+    measure_fail T10 "T10 $label: FAIL (queue not built: want t10|$T10_VISITS|$T10_PREPARING|$T10_COMPLETED, got ${line:-no line})"
     return 1
   fi
   if ! grep -oE '"Execution Time":[[:space:]]*[0-9.]+' "$TMP/T10.out" | awk '{ print $NF }' \
       | drop_warmups "$DB_RUNS" > "$TMP/T10.samples"; then
-    say "T10 $label: FAIL (expected $((WARMUPS + DB_RUNS)) EXPLAIN results)"
+    measure_fail T10 "T10 $label: FAIL (expected $((WARMUPS + DB_RUNS)) EXPLAIN results)"
     return 1
   fi
-  p="$(p95 < "$TMP/T10.samples")"
-  if within "$p" "$QUEUE_DB_P95_LIMIT_MS"; then
-    say "T10 $label: db p95 $p ms (limit $QUEUE_DB_P95_LIMIT_MS ms) PASS"
-    return 0
-  fi
-  say "T10 $label: db p95 $p ms (limit $QUEUE_DB_P95_LIMIT_MS ms) FAIL"
-  return 1
+  distribution T10 "$QUEUE_DB_P95_LIMIT_MS" < "$TMP/T10.samples"
+  p95 < "$TMP/T10.samples"
 }
 
 # advance_db_time: T11, 30 × (check-in of member n, then the timed queue_advance_order of its tea 'queued' →
 # preparing as the probe admin, deferred checks inside the window), each rolled back; members 0182–0211, as owner.
 advance_db_time() {
-  local label="queue_advance_order (owner, $QUEUE_ADVANCE_DB_RUNS calls, rolled back)" admin n line code ms i=0 p
+  db_gate T11 "queue_advance_order (owner, $QUEUE_ADVANCE_DB_RUNS calls, rolled back)" "$QUEUE_DB_P95_LIMIT_MS" advance_db_measure
+}
+
+advance_db_measure() {
+  local label="queue_advance_order (owner, $QUEUE_ADVANCE_DB_RUNS calls, rolled back)" admin n line code ms i=0
   local -a lines
   admin="$(admin_sub)"
-  if [ -z "$admin" ]; then say "T11 $label: FAIL (probe admin sign-in has no user id)"; return 1; fi
+  if [ -z "$admin" ]; then measure_fail T11 "T11 $label: FAIL (probe admin sign-in has no user id)"; return 1; fi
   {
     for n in $(seq 182 $((182 + QUEUE_ADVANCE_DB_RUNS - 1))); do
       echo 'begin \;'
@@ -735,7 +933,7 @@ advance_db_time() {
   run_psql T11 "$TMP/T11.sql" -v "admin=$admin"
   mapfile -t lines < <(grep -E '^t11\|' "$TMP/T11.out")
   if [ "${#lines[@]}" -ne "$QUEUE_ADVANCE_DB_RUNS" ]; then
-    say "T11 $label: FAIL (expected $QUEUE_ADVANCE_DB_RUNS results, got ${#lines[@]})"
+    measure_fail T11 "T11 $label: FAIL (expected $QUEUE_ADVANCE_DB_RUNS results, got ${#lines[@]})"
     return 1
   fi
   : > "$TMP/T11.samples"
@@ -744,22 +942,17 @@ advance_db_time() {
     IFS='|' read -r _ code ms <<< "$line"
     code="$(printf '%s' "$code" | tr -cd 'a-z_')"
     if [ "$code" != ok ]; then
-      say "T11 $label: call $i code ${code:-none}, want ok FAIL"
+      measure_fail T11 "T11 $label: call $i code ${code:-none}, want ok FAIL"
       return 1
     fi
     if ! [[ "$ms" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
-      say "T11 $label: call $i returned no time FAIL"
+      measure_fail T11 "T11 $label: call $i returned no time FAIL"
       return 1
     fi
     echo "$ms" >> "$TMP/T11.samples"
   done
-  p="$(p95 < "$TMP/T11.samples")"
-  if within "$p" "$QUEUE_DB_P95_LIMIT_MS"; then
-    say "T11 $label: db p95 $p ms (limit $QUEUE_DB_P95_LIMIT_MS ms) PASS"
-    return 0
-  fi
-  say "T11 $label: db p95 $p ms (limit $QUEUE_DB_P95_LIMIT_MS ms) FAIL"
-  return 1
+  distribution T11 "$QUEUE_DB_P95_LIMIT_MS" < "$TMP/T11.samples"
+  p95 < "$TMP/T11.samples"
 }
 
 # A fresh random UUID (idempotency keys, T12 order ids).

@@ -36,7 +36,7 @@ import { sessionFor, type TestSession } from './test-utils/session.ts';
 import {
   ActorPacer, callCheckin, checkinBody, checkinCenter, type CheckinCenter, fixtureWallets, type Res, setCenterActive, sha256Hex,
 } from './test-utils/checkin.ts';
-import { restartOnGateway, throwIfGateway } from './test-utils/gateway.ts';
+import { gatewayTest, restartOnGateway, throwIfGateway } from './test-utils/gateway.ts';
 import {
   type Actor, advanceBody, balanceOfMembership, callQueue, cancelBody, checkInPoolMember, deactivateReusableCenter, diffWrites,
   endVisit, ensureMembership, ensureRole, grant, IDEM, leftoverGuard, NONE, poolUser, queueCenter, type QueueMember,
@@ -60,6 +60,11 @@ const CANCEL_KEYS = ['endReason', 'ok', 'refundEntryId', 'shakeState', 'teaState
 const REFUND_KEYS = ['entryId', 'ok', 'tokenNo', 'visitId'];
 
 function wtest(name: string, fn: () => Promise<void>): void {
+  gatewayTest({ name, ignore: !WRITES, fn });
+}
+/** As wtest, without the hosted platform-5xx restart (maint nightly-green decision 5): for the burst case that runs
+ * its own restartOnGateway budget, so it never gets more than MAX_GATEWAY_RESTARTS restarts. */
+function wtestOwnRestart(name: string, fn: () => Promise<void>): void {
   Deno.test({ name, ignore: !WRITES, fn });
 }
 function ltest(name: string, fn: () => Promise<void>): void {
@@ -189,7 +194,7 @@ function tamper(jwt: string): string {
 // ---------------------------------------------------------------------------------------------------------------
 // Self-check, parity, snapshot
 
-Deno.test('self-check (no network): request hash = SHA-256 of the canonical body without idempotencyKey (key order and key value ignored; reason and refund change it)', async () => {
+gatewayTest('self-check (no network): request hash = SHA-256 of the canonical body without idempotencyKey (key order and key value ignored; reason and refund change it)', async () => {
   const base = { action: 'cancel', visitId: '00000000-0000-4000-8000-000000000001', reason: 'Member left', refund: true };
   const h1 = await queueRequestHash({ idempotencyKey: crypto.randomUUID(), ...base });
   const h2 = await queueRequestHash({ refund: true, reason: 'Member left', visitId: base.visitId, action: 'cancel', idempotencyKey: crypto.randomUUID() });
@@ -200,7 +205,7 @@ Deno.test('self-check (no network): request hash = SHA-256 of the canonical body
   assertNotEquals(h1, await queueRequestHash({ ...base, reason: 'Member left ' }));
 });
 
-Deno.test('AC-7 token-less parity (any target, writes nothing; prod smoke row): POST without Authorization → 401 {ok:false, code:"unauthorized"}; GET and PUT without Authorization → 405 {ok:false, code:"method_not_allowed"}; no CORS header on hosted', async () => {
+gatewayTest('AC-7 token-less parity (any target, writes nothing; prod smoke row): POST without Authorization → 401 {ok:false, code:"unauthorized"}; GET and PUT without Authorization → 405 {ok:false, code:"method_not_allowed"}; no CORS header on hosted', async () => {
   const body = advanceBody(crypto.randomUUID(), 'queued');
   const post = await callQueue(null, body);
   assertUnauthorized(post, 'POST without bearer');
@@ -469,7 +474,7 @@ wtest('AC-7 PIN change pending (session issued before the flag) → 403 pin_chan
 });
 
 // Gateway 5xx (issue #40; owner 7 Dec): a platform-made 5xx restarts the whole case with a fresh actor, max 2.
-wtest('AC-7 rate limit: one fresh actor, calls 1–120 with invalid bodies → 400 (none limited); the 121st within the minute → 429 rate_limited, nothing written', async () => {
+wtestOwnRestart('AC-7 rate limit: one fresh actor, calls 1–120 with invalid bodies → 400 (none limited); the 121st within the minute → 429 rate_limited, nothing written', async () => {
   await restartOnGateway('queue-action AC-7 rate limit', async () => {
     const u = await personas.user();
     const s = await sessionFor(u.id, admin);

@@ -12,6 +12,7 @@ import { assert, assertEquals } from 'jsr:@std/assert@1';
 import bcrypt from 'npm:bcryptjs@3.0.3';
 import { IpBudget, type OpenWindow } from './test-utils/ip-budget.ts';
 import { Personas } from './test-utils/personas.ts';
+import { gatewayTest } from './test-utils/gateway.ts';
 
 const URL_ = Deno.env.get('SUPABASE_URL') ?? '';
 const ANON = Deno.env.get('SUPABASE_ANON_KEY') ?? '';
@@ -74,7 +75,7 @@ async function pinRow(userId: string) {
   return data as { pin_hash: string; failed_attempts: number; locked_until: string | null; must_change_pin: boolean };
 }
 
-Deno.test('AC-13: correct temporary PIN → 403 pin_change_required, no tokens, failed_attempts reset to 0', async () => {
+gatewayTest('AC-13: correct temporary PIN → 403 pin_change_required, no tokens, failed_attempts reset to 0', async () => {
   const u = await personas.user({ mustChangePin: true, pinHash: bcrypt.hashSync(PIN, 8) });
   const pre = await admin.from('auth_pins').update({ failed_attempts: 3 }).eq('user_id', u.id);
   if (pre.error) throw pre.error;
@@ -91,7 +92,7 @@ Deno.test('AC-13: correct temporary PIN → 403 pin_change_required, no tokens, 
   assertEquals(after.must_change_pin, true, 'still pending: only pin-change clears the flag');
 });
 
-Deno.test('AC-13: wrong PIN on a pending account → 401 invalid and counted (1)', async () => {
+gatewayTest('AC-13: wrong PIN on a pending account → 401 invalid and counted (1)', async () => {
   const u = await personas.user({ mustChangePin: true, pinHash: bcrypt.hashSync(PIN, 8) });
   const before = await pinRow(u.id);
   assertEquals(before.failed_attempts, 0, 'precondition: no failed attempts');
@@ -106,7 +107,7 @@ Deno.test('AC-13: wrong PIN on a pending account → 401 invalid and counted (1)
   assertEquals(after.pin_hash, before.pin_hash, 'hash untouched');
 });
 
-Deno.test('AC-13 / D-26: a pending account\'s cost-10 hash is not rehashed on a correct PIN', async () => {
+gatewayTest('AC-13 / D-26: a pending account\'s cost-10 hash is not rehashed on a correct PIN', async () => {
   const h10 = bcrypt.hashSync(PIN, 10);
   const u = await personas.user({ mustChangePin: true, pinHash: h10 });
   assert(/^\$2[ab]\$10\$/.test((await pinRow(u.id)).pin_hash), 'precondition: cost-10 hash');
@@ -124,6 +125,6 @@ Deno.test('AC-13 / D-26: a pending account\'s cost-10 hash is not rehashed on a 
   assertEquals(after.must_change_pin, true, 'still pending');
 });
 
-Deno.test('cleanup: delete this run\'s users', async () => {
+gatewayTest('cleanup: delete this run\'s users', async () => {
   assertEquals(await personas.cleanup(), []);
 });

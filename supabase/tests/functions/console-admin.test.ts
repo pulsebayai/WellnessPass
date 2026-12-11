@@ -12,7 +12,7 @@ import bcrypt from 'npm:bcryptjs@3.0.3';
 import { BCRYPT_COST, suggestPin } from '../../functions/_shared/pin.ts';
 import { Personas, type Persona, type TmpCenter } from './test-utils/personas.ts';
 import { sessionFor, syntheticEmail, type TestSession, userClient } from './test-utils/session.ts';
-import { restartOnGateway, throwIfGateway } from './test-utils/gateway.ts';
+import { gatewayTest, restartOnGateway, throwIfGateway } from './test-utils/gateway.ts';
 
 const URL_ = Deno.env.get('SUPABASE_URL') ?? '';
 const ANON = Deno.env.get('SUPABASE_ANON_KEY') ?? '';
@@ -128,14 +128,14 @@ function tamper(jwt: string): string {
 // ---------------------------------------------------------------------------------------------------------------
 // Authentication and transport
 
-Deno.test('no Authorization header → 401 unauthorized, nothing written', async () => {
+gatewayTest('no Authorization header → 401 unauthorized, nothing written', async () => {
   const ids = personas.nextCenterIds();
   const r = await call(null, createBody(ids));
   assertUnauthorized(r, 'no Authorization');
   assertEquals(await count('centers', { slug: ids.slug }), 0, 'no center created');
 });
 
-Deno.test('bad JWT (garbage, tampered signature, anon key without a user, non-Bearer scheme, oversized) → 401, nothing written', async () => {
+gatewayTest('bad JWT (garbage, tampered signature, anon key without a user, non-Bearer scheme, oversized) → 401, nothing written', async () => {
   const c = await ctx();
   const seg = (n: number) => 'A'.repeat(n);
   const oversized = `${seg(1365)}.${seg(1365)}.${seg(1365)}`; // three base64url segments, 4097 chars (A-35: ≤ 4096)
@@ -154,14 +154,14 @@ Deno.test('bad JWT (garbage, tampered signature, anon key without a user, non-Be
   }
 });
 
-Deno.test('GET → 405 method_not_allowed', async () => {
+gatewayTest('GET → 405 method_not_allowed', async () => {
   const c = await ctx();
   const r = await call(c.pa.s.accessToken, null, { method: 'GET' });
   assertEquals(r.status, 405, r.text.slice(0, 200));
   assertEquals(r.body, { ok: false, code: 'method_not_allowed' });
 });
 
-Deno.test('malformed body, unknown action, missing or non-uuid idempotencyKey → 400 invalid_request, nothing written', async () => {
+gatewayTest('malformed body, unknown action, missing or non-uuid idempotencyKey → 400 invalid_request, nothing written', async () => {
   const c = await ctx();
   const ids = personas.nextCenterIds();
   const good = createBody(ids);
@@ -185,7 +185,7 @@ Deno.test('malformed body, unknown action, missing or non-uuid idempotencyKey �
 // ---------------------------------------------------------------------------------------------------------------
 // AC-5 / AC-16: who may call center actions
 
-Deno.test('AC-5: center admin, staff and member → 403 forbidden for center.create / deactivate / reactivate; nothing written', async () => {
+gatewayTest('AC-5: center admin, staff and member → 403 forbidden for center.create / deactivate / reactivate; nothing written', async () => {
   const c = await ctx();
   for (const [label, p] of [['center_admin', c.ca], ['staff', c.st], ['member', c.m]] as const) {
     const ids = personas.nextCenterIds();
@@ -213,7 +213,7 @@ Deno.test('AC-5: center admin, staff and member → 403 forbidden for center.cre
   }
 });
 
-Deno.test('AC-16: pending-PIN actor (session issued before the flag) → 403 pin_change_required, nothing written', async () => {
+gatewayTest('AC-16: pending-PIN actor (session issued before the flag) → 403 pin_change_required, nothing written', async () => {
   const c = await ctx();
   const ids = personas.nextCenterIds();
   const create = await call(c.t.s.accessToken, createBody(ids));
@@ -233,7 +233,7 @@ Deno.test('AC-16: pending-PIN actor (session issued before the flag) → 403 pin
 // ---------------------------------------------------------------------------------------------------------------
 // AC-1: center.create
 
-Deno.test('AC-1: center.create happy path → 200 {ok,centerId,slug}, active + listed, 1 center.created row, A-5 hash stored', async () => {
+gatewayTest('AC-1: center.create happy path → 200 {ok,centerId,slug}, active + listed, 1 center.created row, A-5 hash stored', async () => {
   const c = await ctx();
   const ids = personas.nextCenterIds();
   const body = createBody(ids, { location: 'E2E Lawspet' });
@@ -268,7 +268,7 @@ Deno.test('AC-1: center.create happy path → 200 {ok,centerId,slug}, active + l
   assertEquals(idem.data![0].response, r.body, 'stored response = returned body');
 });
 
-Deno.test('AC-1: invalid_slug is rejected (reserved demo, uppercase/underscore, too short) → 400, nothing written', async () => {
+gatewayTest('AC-1: invalid_slug is rejected (reserved demo, uppercase/underscore, too short) → 400, nothing written', async () => {
   const c = await ctx();
   for (const slug of ['demo', 'Bad_Slug', 'ab']) {
     const body = createBody({ slug, name: personas.nextCenterIds().name });
@@ -281,7 +281,7 @@ Deno.test('AC-1: invalid_slug is rejected (reserved demo, uppercase/underscore, 
   assertEquals(await count('centers', { slug: 'demo' }), 0, 'demo never exists');
 });
 
-Deno.test('AC-1: slug_taken / name_taken → 409; invalid_name / invalid_timezone → 400; nothing written', async () => {
+gatewayTest('AC-1: slug_taken / name_taken → 409; invalid_name / invalid_timezone → 400; nothing written', async () => {
   const c = await ctx();
   const cases: [string, Record<string, unknown>, number, string][] = [
     ['slug_taken', { slug: c.x.slug, name: personas.nextCenterIds().name }, 409, 'slug_taken'],
@@ -302,7 +302,7 @@ Deno.test('AC-1: slug_taken / name_taken → 409; invalid_name / invalid_timezon
 // ---------------------------------------------------------------------------------------------------------------
 // AC-2: center.deactivate / center.reactivate
 
-Deno.test('AC-2: deactivate / reactivate happy, reason_required, no_change, not_found', async () => {
+gatewayTest('AC-2: deactivate / reactivate happy, reason_required, no_change, not_found', async () => {
   const c = await ctx();
   const ids = personas.nextCenterIds();
   const created = await call(c.pa.s.accessToken, createBody(ids));
@@ -352,7 +352,7 @@ Deno.test('AC-2: deactivate / reactivate happy, reason_required, no_change, not_
 // ---------------------------------------------------------------------------------------------------------------
 // AC-12 / A-5 / A-31: idempotency
 
-Deno.test('AC-12: replay with the same key + body (any key order) → identical 200 body, still 1 center and 1 audit row', async () => {
+gatewayTest('AC-12: replay with the same key + body (any key order) → identical 200 body, still 1 center and 1 audit row', async () => {
   const c = await ctx();
   const ids = personas.nextCenterIds();
   const body = createBody(ids, { location: 'E2E Replay' });
@@ -368,7 +368,7 @@ Deno.test('AC-12: replay with the same key + body (any key order) → identical 
   assertEquals(await count('audit_events', { object_id: first.body.centerId }), 1, '1 audit row');
 });
 
-Deno.test('AC-12: same key, different body → 409 idempotency_conflict, nothing written', async () => {
+gatewayTest('AC-12: same key, different body → 409 idempotency_conflict, nothing written', async () => {
   const c = await ctx();
   const ids = personas.nextCenterIds();
   const body = createBody(ids);
@@ -382,7 +382,7 @@ Deno.test('AC-12: same key, different body → 409 idempotency_conflict, nothing
   assertEquals(await count('audit_events', { request_id: body.idempotencyKey }), 1, 'still 1 audit row for the key');
 });
 
-Deno.test('A-31: same key, same params, different action (deactivate then reactivate) → 409 idempotency_conflict, 0 extra audit rows', async () => {
+gatewayTest('A-31: same key, same params, different action (deactivate then reactivate) → 409 idempotency_conflict, 0 extra audit rows', async () => {
   const c = await ctx();
   const created = await call(c.pa.s.accessToken, createBody(personas.nextCenterIds()));
   assertEquals(created.status, 200, created.text.slice(0, 200));
@@ -399,7 +399,7 @@ Deno.test('A-31: same key, same params, different action (deactivate then reacti
   assertEquals(auditBefore, 2, 'created + deactivated');
 });
 
-Deno.test('AC-12: two concurrent identical center.create calls → identical 200 bodies, 1 center, 1 audit row (3 iterations)', async () => {
+gatewayTest('AC-12: two concurrent identical center.create calls → identical 200 bodies, 1 center, 1 audit row (3 iterations)', async () => {
   const c = await ctx();
   for (let i = 0; i < 3; i++) {
     const ids = personas.nextCenterIds();
@@ -415,7 +415,7 @@ Deno.test('AC-12: two concurrent identical center.create calls → identical 200
 // ---------------------------------------------------------------------------------------------------------------
 // Transport guards
 
-Deno.test('responses carry no permissive CORS (A-36)', async () => {
+gatewayTest('responses carry no permissive CORS (A-36)', async () => {
   const c = await ctx();
   const ORIGIN = 'https://evil.example';
   const headers = { origin: ORIGIN };
@@ -442,7 +442,7 @@ Deno.test('responses carry no permissive CORS (A-36)', async () => {
   if (!LOCAL) assert(opt.status < 200 || opt.status >= 300, `hosted OPTIONS must not succeed (got ${opt.status})`);
 });
 
-Deno.test('/rest/v1/rpc/my_center_ids → 404 (schema private is not exposed by the Data API)', async () => {
+gatewayTest('/rest/v1/rpc/my_center_ids → 404 (schema private is not exposed by the Data API)', async () => {
   const c = await ctx();
   const res = await fetch(`${URL_}/rest/v1/rpc/my_center_ids`, {
     method: 'POST',
@@ -550,7 +550,7 @@ function assertNoPersonalData(text: string, s: { pin?: string; phone?: string; n
 // ---------------------------------------------------------------------------------------------------------------
 // AC-6 / AC-7 / AC-12: account.create_or_attach happy paths
 
-Deno.test('AC-6: center admin adds staff with a new phone → 200; GoTrue user, bcrypt hash at BCRYPT_COST, must_change_pin, staff row, 1 account.created row without PIN / phone / name', async () => {
+gatewayTest('AC-6: center admin adds staff with a new phone → 200; GoTrue user, bcrypt hash at BCRYPT_COST, must_change_pin, staff row, 1 account.created row without PIN / phone / name', async () => {
   const c = await ctx();
   const phone = await freshPhone();
   const displayName = personas.nextCenterIds().name;
@@ -602,7 +602,7 @@ Deno.test('AC-6: center admin adds staff with a new phone → 200; GoTrue user, 
   assertNoPersonalData(JSON.stringify(idem.data![0].response), { pin: tempPin }, 'stored response');
 });
 
-Deno.test('AC-8 / AC-12: platform admin adds a center_admin (new phone); replay → identical body; same key with another tempPin → stored response (tempPin not hashed); same key, other name → 409 idempotency_conflict; 1 GoTrue user, 1 audit row', async () => {
+gatewayTest('AC-8 / AC-12: platform admin adds a center_admin (new phone); replay → identical body; same key with another tempPin → stored response (tempPin not hashed); same key, other name → 409 idempotency_conflict; 1 GoTrue user, 1 audit row', async () => {
   const c = await ctx();
   const phone = await freshPhone();
   const displayName = personas.nextCenterIds().name;
@@ -630,7 +630,7 @@ Deno.test('AC-8 / AC-12: platform admin adds a center_admin (new phone); replay 
   assert(bcrypt.compareSync(body.tempPin, pins.pin_hash), 'the first request\'s temporary PIN is the stored one');
 });
 
-Deno.test('AC-7: existing phone → attach; PIN, name and must_change_pin unchanged (old PIN still verifies), existingAccount:true, 1 role.assigned row, no new GoTrue user', async () => {
+gatewayTest('AC-7: existing phone → attach; PIN, name and must_change_pin unchanged (old PIN still verifies), existingAccount:true, 1 role.assigned row, no new GoTrue user', async () => {
   const c = await ctx();
   const OLD_PIN = newPin();
   const u = await personas.user({ pinHash: bcrypt.hashSync(OLD_PIN, BCRYPT_COST) });
@@ -663,7 +663,7 @@ Deno.test('AC-7: existing phone → attach; PIN, name and must_change_pin unchan
 // ---------------------------------------------------------------------------------------------------------------
 // create_or_attach refusals: nothing written, no GoTrue user
 
-Deno.test('weak_pin: tempPin 123456 / 111111 → 400 for a new phone and for an existing phone; no GoTrue user, no role, nothing written', async () => {
+gatewayTest('weak_pin: tempPin 123456 / 111111 → 400 for a new phone and for an existing phone; no GoTrue user, no role, nothing written', async () => {
   const c = await ctx();
   for (const weak of ['123456', '111111']) {
     const phone = await freshPhone();
@@ -686,7 +686,7 @@ Deno.test('weak_pin: tempPin 123456 / 111111 → 400 for a new phone and for an 
   }
 });
 
-Deno.test('invalid_role (unknown string, platform_admin), invalid_phone, non-uuid centerId → 400 before any account is created; nothing written', async () => {
+gatewayTest('invalid_role (unknown string, platform_admin), invalid_phone, non-uuid centerId → 400 before any account is created; nothing written', async () => {
   const c = await ctx();
   const cases: [string, string, Record<string, unknown>, string][] = [
     ['role "owner" (unknown string, rejected before the RPC)', c.pa.s.accessToken, { role: 'owner' }, 'invalid_role'],
@@ -707,7 +707,7 @@ Deno.test('invalid_role (unknown string, platform_admin), invalid_phone, non-uui
   }
 });
 
-Deno.test('AC-8 / AC-4(d): forbidden, pin_change_required, center_inactive, not_found → no GoTrue user (count by phone), nothing written; platform admin → staff at another active center ok', async () => {
+gatewayTest('AC-8 / AC-4(d): forbidden, pin_change_required, center_inactive, not_found → no GoTrue user (count by phone), nothing written; platform admin → staff at another active center ok', async () => {
   const c = await ctx();
   const y = await personas.center(true);
   const cases: [string, string, string, string, number, string][] = [
@@ -737,7 +737,7 @@ Deno.test('AC-8 / AC-4(d): forbidden, pin_change_required, center_inactive, not_
   assertEquals((await activeRoles(ok.body.userId)).map((x) => [x.role, x.center_id]), [['staff', y.id]]);
 });
 
-Deno.test('AC-9: second role at the same center → 409 already_assigned + currentRole, nothing written', async () => {
+gatewayTest('AC-9: second role at the same center → 409 already_assigned + currentRole, nothing written', async () => {
   const c = await ctx();
   const body = attachBody({ centerId: c.x.id, role: 'center_admin', displayName: personas.nextCenterIds().name, phone: c.st.phone, tempPin: newPin() });
   const r = await post(c.pa.s.accessToken, body);
@@ -751,7 +751,7 @@ Deno.test('AC-9: second role at the same center → 409 already_assigned + curre
 // ---------------------------------------------------------------------------------------------------------------
 // GoTrue compensation and orphans (spec API → console-admin "Compensation")
 
-Deno.test('compensation: SQL not-ok after GoTrue create → the GoTrue user is deleted (new phone + invalid_name)', async () => {
+gatewayTest('compensation: SQL not-ok after GoTrue create → the GoTrue user is deleted (new phone + invalid_name)', async () => {
   const c = await ctx();
   for (const [label, displayName] of [['1-char name', 'x'], ['81-char name', 'n'.repeat(81)], ['blank name', '   ']] as const) {
     const phone = await freshPhone();
@@ -765,7 +765,7 @@ Deno.test('compensation: SQL not-ok after GoTrue create → the GoTrue user is d
   }
 });
 
-Deno.test('compensation: SQL answers existingAccount:true or already_assigned for a phone GoTrue did not know → no GoTrue user is left for it; the existing account is untouched', async () => {
+gatewayTest('compensation: SQL answers existingAccount:true or already_assigned for a phone GoTrue did not know → no GoTrue user is left for it; the existing account is untouched', async () => {
   const c = await ctx();
   // A profile whose phone differs from its GoTrue user's phone: GoTrue has no user with the profile phone, so a
   // GoTrue-first implementation creates one, and SQL then attaches to the existing profile instead.
@@ -793,7 +793,7 @@ Deno.test('compensation: SQL answers existingAccount:true or already_assigned fo
   assertEquals(await count('audit_events', { request_id: b2.idempotencyKey }), 0, 'no audit row');
 });
 
-Deno.test('orphan GoTrue user with the phone but no profile → 409 account_conflict; the orphan is kept (not ours to delete), nothing written', async () => {
+gatewayTest('orphan GoTrue user with the phone but no profile → 409 account_conflict; the orphan is kept (not ours to delete), nothing written', async () => {
   const c = await ctx();
   const po = await freshPhone();
   const orphan = await admin.auth.admin.createUser({ phone: po, phone_confirm: true });
@@ -814,7 +814,7 @@ Deno.test('orphan GoTrue user with the phone but no profile → 409 account_conf
 // winner's SQL has committed the profile; the bounded profile re-read must route it to the existing-phone path.
 // The race is not hit on every run, so these may pass before the fix; they are kept as guards (3 iterations each).
 
-Deno.test('A-40: two concurrent identical create_or_attach (new phone, same idempotencyKey) → both 200 with identical body; 1 GoTrue user, 1 profile, 1 audit row (3 iterations)', async () => {
+gatewayTest('A-40: two concurrent identical create_or_attach (new phone, same idempotencyKey) → both 200 with identical body; 1 GoTrue user, 1 profile, 1 audit row (3 iterations)', async () => {
   const c = await ctx();
   for (let i = 0; i < 3; i++) {
     const phone = await freshPhone();
@@ -832,7 +832,7 @@ Deno.test('A-40: two concurrent identical create_or_attach (new phone, same idem
   }
 });
 
-Deno.test('A-40: two concurrent creates of one new phone, different keys, same center + role → one 200, the other 409 already_assigned (never account_conflict); 1 GoTrue user, 1 audit row (3 iterations)', async () => {
+gatewayTest('A-40: two concurrent creates of one new phone, different keys, same center + role → one 200, the other 409 already_assigned (never account_conflict); 1 GoTrue user, 1 audit row (3 iterations)', async () => {
   const c = await ctx();
   for (let i = 0; i < 3; i++) {
     const phone = await freshPhone();
@@ -860,7 +860,7 @@ Deno.test('A-40: two concurrent creates of one new phone, different keys, same c
 // ---------------------------------------------------------------------------------------------------------------
 // AC-10 / AC-11: role.remove
 
-Deno.test('AC-10 / AC-11: role.remove → row kept with revoked_at/revoked_by, 1 role.removed row; the removed user\'s same access token reads no active role, no my_role_assignments row and not the center', async () => {
+gatewayTest('AC-10 / AC-11: role.remove → row kept with revoked_at/revoked_by, 1 role.removed row; the removed user\'s same access token reads no active role, no my_role_assignments row and not the center', async () => {
   const c = await ctx();
   const r = await personas.user({ role: 'staff', centerId: c.x.id });
   const s = await sessionFor(r.id, admin);
@@ -910,7 +910,7 @@ Deno.test('AC-10 / AC-11: role.remove → row kept with revoked_at/revoked_by, 1
   assertEquals(await count('audit_events', { object_id: asg.id }), 1, 'exactly 1 role.removed row for the assignment');
 });
 
-Deno.test('AC-10: remove matrix — own assignment → cannot_remove_self (center admin, platform admin); center admin removing a center_admin or acting as staff → forbidden; non-uuid id → invalid_request; platform admin removes a center_admin → ok', async () => {
+gatewayTest('AC-10: remove matrix — own assignment → cannot_remove_self (center admin, platform admin); center admin removing a center_admin or acting as staff → forbidden; non-uuid id → invalid_request; platform admin removes a center_admin → ok', async () => {
   const c = await ctx();
   const [caOwn] = (await activeRoles(c.ca.id)).filter((x) => x.center_id === c.x.id);
   const [paOwn] = (await activeRoles(c.pa.id)).filter((x) => x.role === 'platform_admin');
@@ -939,7 +939,7 @@ Deno.test('AC-10: remove matrix — own assignment → cannot_remove_self (cente
   assertEquals(await activeRoles(ca2.id), [], 'platform admin removed the center_admin');
 });
 
-Deno.test({
+gatewayTest({
   name: 'D-25: platform admin attaches a center role to own account (existing phone, PIN unchanged); that role is then cannot_remove_self for them (local stack only: never touches the fixture platform admin)',
   ignore: !LOCAL,
   fn: async () => {
@@ -991,7 +991,7 @@ function resetOnce(): Promise<ResetRun> {
   return resetP;
 }
 
-Deno.test('AC-17: account.reset_pin → 200 {ok,userId}; new temporary hash at BCRYPT_COST, must_change_pin, lockout cleared, 1 account.pin_reset row; AC-16: the old access token reads nothing', async () => {
+gatewayTest('AC-17: account.reset_pin → 200 {ok,userId}; new temporary hash at BCRYPT_COST, must_change_pin, lockout cleared, 1 account.pin_reset row; AC-16: the old access token reads nothing', async () => {
   const c = await ctx();
   const { target, oldPin, tempPin, key, r } = await resetOnce();
   assertEquals(r.status, 200, r.text.slice(0, 200));
@@ -1020,7 +1020,7 @@ Deno.test('AC-17: account.reset_pin → 200 {ok,userId}; new temporary hash at B
   assertEquals([my.error, my.data], [null, []], 'old token: no my_role_assignments row');
 });
 
-Deno.test('AC-17 [Uncertain, spec Risks; step-9 fallback rule]: after account.reset_pin the target\'s old refresh token no longer works', async () => {
+gatewayTest('AC-17 [Uncertain, spec Risks; step-9 fallback rule]: after account.reset_pin the target\'s old refresh token no longer works', async () => {
   const { target, r } = await resetOnce();
   assertEquals(r.status, 200, r.text.slice(0, 200));
   const res = await fetch(`${URL_}/auth/v1/token?grant_type=refresh_token`, {
@@ -1033,7 +1033,7 @@ Deno.test('AC-17 [Uncertain, spec Risks; step-9 fallback rule]: after account.re
   assert(!text.includes('access_token'), 'no new session issued');
 });
 
-Deno.test('AC-17 matrix: own PIN → forbidden; center admin → center_admin target → forbidden; target without a role at the center → not_found; reason_required; weak_pin; non-uuid userId → invalid_request; nothing changes; platform admin → center_admin target ok', async () => {
+gatewayTest('AC-17 matrix: own PIN → forbidden; center admin → center_admin target → forbidden; target without a role at the center → not_found; reason_required; weak_pin; non-uuid userId → invalid_request; nothing changes; platform admin → center_admin target ok', async () => {
   const c = await ctx();
   const ca2 = await personas.user({ role: 'center_admin', centerId: c.x.id });
   const stBefore = await pinRow(c.st.id);
@@ -1070,7 +1070,7 @@ Deno.test('AC-17 matrix: own PIN → forbidden; center admin → center_admin ta
 // ---------------------------------------------------------------------------------------------------------------
 // AC-33: the temporary PIN is shown once and stored nowhere
 
-Deno.test('AC-33: no temporary PIN in any part-2 response body, idempotency_keys row or audit_events row', async () => {
+gatewayTest('AC-33: no temporary PIN in any part-2 response body, idempotency_keys row or audit_events row', async () => {
   assert(secretPins.size >= 10, `expected the part-2 tests to have sent temporary PINs (got ${secretPins.size})`);
   assert(part2Texts.length >= 20, `expected part-2 responses (got ${part2Texts.length})`);
   for (const [i, text] of part2Texts.entries()) {
@@ -1093,7 +1093,7 @@ Deno.test('AC-33: no temporary PIN in any part-2 response body, idempotency_keys
   }
 });
 
-Deno.test({
+gatewayTest({
   name: 'AC-33: temporary PINs and phones never reach the local functions log (/tmp/functions.log, written by ci.yml; local stack only, fails if the file is missing)',
   ignore: !LOCAL,
   fn: async () => {
@@ -1121,7 +1121,7 @@ Deno.test({
   },
 });
 
-Deno.test('part 2 teardown: register every GoTrue user holding a phone this part sent (deleted by the cleanup test)', async () => {
+gatewayTest('part 2 teardown: register every GoTrue user holding a phone this part sent (deleted by the cleanup test)', async () => {
   for (const phone of apiPhones) for (const id of await authIdsByPhone(phone)) personas.track(id);
 });
 
@@ -1163,7 +1163,7 @@ async function psRestore(token: string): Promise<void> {
   if (r.status !== 200) console.error(`platform.settings restore: status ${r.status} ${r.text.slice(0, 120)}`);
 }
 
-Deno.test({
+gatewayTest({
   name: 'AC-19b: platform.settings as platform admin → 200 {ok, noop:false, values}; row stored, updated_by = actor; 1 platform.settings_changed row; A-5 hash stored; replay → identical body, still 1 row (local only, H-6)',
   ignore: !LOCAL,
   fn: async () => {
@@ -1195,7 +1195,7 @@ Deno.test({
   },
 });
 
-Deno.test({
+gatewayTest({
   name: 'AC-19b: platform.settings as center admin or member → 403 forbidden; nothing written (local only, H-6)',
   ignore: !LOCAL,
   fn: async () => {
@@ -1219,7 +1219,7 @@ Deno.test({
   },
 });
 
-Deno.test({
+gatewayTest({
   name: 'AC-19b: platform.settings out of bounds / non-integer → 400 invalid_value; no audit row, not claimed, row unchanged (local only, H-6)',
   ignore: !LOCAL,
   fn: async () => {
@@ -1255,7 +1255,7 @@ Deno.test({
 });
 
 // Runs hosted (nightly) too: identical values change nothing (H-6).
-Deno.test('AC-19b: platform.settings with the current (identical) values → 200 {ok, noop:true, values}; no audit row, row unchanged', async () => {
+gatewayTest('AC-19b: platform.settings with the current (identical) values → 200 {ok, noop:true, values}; no audit row, row unchanged', async () => {
   const c = await ctx();
   const before = await psRead();
   // A failed read (e.g. the table is missing) falls back to the defaults so the case fails on the call's answer;
@@ -1305,7 +1305,7 @@ Deno.test({
 
 // ---------------------------------------------------------------------------------------------------------------
 
-Deno.test('cleanup: deactivate this run\'s e2e-tmp centers, delete this run\'s users', async () => {
+gatewayTest('cleanup: deactivate this run\'s e2e-tmp centers, delete this run\'s users', async () => {
   const problems = await personas.cleanup();
   assertEquals(problems, []);
   const active = await admin.from('centers').select('slug').like('slug', `e2e-tmp-${personas.runId}-%`).eq('is_active', true);
