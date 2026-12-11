@@ -138,69 +138,69 @@ Ranked by impact × likelihood.
 | 13 | Old client on a running TV after later deploys (no auto-reload) | stale UI until reload | the `tv_board`/`tv_settings` contract is frozen (spec Backward compatibility) | reload the TV |
 
 ## Proof of done (AC → test → result)
-Runs: PR CI … (last commit) · post-merge `regression.yml` dev … · first nightly T15/T16 … · P1 … · P2 … · fingerprint keys … · verifier … · reviewer …
+Runs: PR CI **48804216860** on ba8396f (last code commit; head ea5a641 docs-only: 48806255566) · post-merge `regression.yml` dev … · first nightly T15/T16 … · P1 … · P2 … · fingerprint keys … · verifier … · reviewer …
 Level: pg · vt · pw (L = ephemeral only, N = also hosted dev, S = `@smoke`/prod) · sh · M = manual. Test files follow spec "Test strategy" §1 (and §3 for changed tests). Result: filled by the verifier (run id + pass/fail), never by the author. **54 live ACs, one row each** (19 technical incl. AC-4b, AC-5b; 35 UX incl. UX-AC-2b, 3b, 26b; AC-10, AC-11, UX-AC-29 withdrawn), checked by the tester against spec "Test strategy" §1 on 11 Dec.
 | AC | Level | Test file(s) | Step | Result |
 |---|---|---|---|---|
-| AC-1 grants (+ anon sweep, guard ok before and after) | pg | new `0040`; changed `0009` (#1), `0037` (#2) | 2 | |
-| AC-2 anon behaviour | pg; pw S | new `0040`; changed `0030` p6 (#3); changed `smoke.spec.ts` (#4) | 2 | |
-| AC-3 server HTML | vt; pw S | `tv-labels.test.ts` (constants half); `tv.spec.ts` (raw GET) | 4a, 5 | |
-| AC-4 headers | pw S | `tv.spec.ts` | 5 | |
-| AC-4b invalid / reserved slug → 404 | pw S | `tv.spec.ts` | 5 | |
-| AC-5 poll request | vt; pw | `tv-board-logic.test.ts`; `tv-board.spec.ts` | 4a, 4b | |
-| AC-5b settings | vt | `tv-board-logic.test.ts` | 4a | |
-| AC-6 one in flight, cadence | vt | `tv-board-logic.test.ts` | 4a | |
-| AC-7 hidden | vt; pw | `tv-board-logic.test.ts`; `tv-board.spec.ts` | 4a, 4b | |
-| AC-8 offline flag ignored | vt | `tv-board-logic.test.ts` | 4a | |
-| AC-9 errors, no backoff | vt | `tv-board-logic.test.ts` | 4a | |
+| AC-1 grants (+ anon sweep, guard ok before and after) | pg | new `0040`; changed `0009` (#1), `0037` (#2) | 2 | PASS (ci 48804216860) |
+| AC-2 anon behaviour | pg; pw S | new `0040`; changed `0030` p6 (#3); changed `smoke.spec.ts` (#4) | 2 | PASS (ci 48804216860) |
+| AC-3 server HTML | vt; pw S | `tv-labels.test.ts` (constants half); `tv.spec.ts` (raw GET) | 4a, 5 | PASS (ci 48804216860) |
+| AC-4 headers | pw S | `tv.spec.ts` | 5 | PASS (ci 48804216860) |
+| AC-4b invalid / reserved slug → 404 | pw S | `tv.spec.ts` | 5 | PASS (ci 48804216860) |
+| AC-5 poll request | vt; pw | `tv-board-logic.test.ts`; `tv-board.spec.ts` | 4a, 4b | PASS (ci 48804216860) |
+| AC-5b settings | vt | `tv-board-logic.test.ts` | 4a | PASS (ci 48804216860) |
+| AC-6 one in flight, cadence | vt | `tv-board-logic.test.ts` | 4a | PASS (ci 48804216860) |
+| AC-7 hidden | vt; pw | `tv-board-logic.test.ts`; `tv-board.spec.ts` | 4a, 4b | PASS (ci 48804216860) |
+| AC-8 offline flag ignored | vt | `tv-board-logic.test.ts` | 4a | PASS (ci 48804216860) |
+| AC-9 errors, no backoff | vt | `tv-board-logic.test.ts` | 4a | PASS (ci 48804216860) |
 | AC-10, AC-11 | — | withdrawn (variant E) | — | n/a |
-| AC-12 CI visibility | pw L | `tv-visibility.spec.ts` | 4b | |
-| AC-13 privacy on the wire | pw L, N | `tv-real.spec.ts` | 4b, 7(h) | |
-| AC-14 Vercel protection | pw S, N | `tv-protection.spec.ts` ("open" on PR; "protected" on dev) | 5, 7(h) | |
-| AC-15 T15/T16 | sh; nightly dev | `seed-volume-guard.test.ts` + `__fixtures__/curl-stub/curl`; `volume-timing.test.sh` | 6, 7(h) | |
-| AC-16 isolation (anon) | pg | changed `0030` p6 (#3, additive cells) | 2 | |
-| AC-17 staging TV stopwatch | M | `sdlc/releases/R1/` | release gate | |
-| AC-18 down migration | sh (CI `db`) | `06_down.test.sh` (no red; TAP read on the green run) | 3 | |
-| AC-19 down wiring | sh (CI `unit`) | changed `regression-wiring.test.sh` #12 (#6, R-1) + 2 new cases | 3 | |
-| UX-AC-1 title, lang | pw S | `tv.spec.ts` | 5 | |
-| UX-AC-2 header, minute flip | pw S; pw | `tv.spec.ts` (header); `tv-board.spec.ts` (flip) | 5, 4b | |
-| UX-AC-2b clock corrected | vt; pw | `tv-board-logic.test.ts` (`clockOffsetMs`); `tv-board.spec.ts` | 4a, 4b | |
-| UX-AC-3 starting | pw | `tv-board.spec.ts` | 4b | |
-| UX-AC-3b failed reads before first good read | pw | `tv-board.spec.ts` | 4b | |
-| UX-AC-4 status text + icon | pw | `tv-board.spec.ts` | 4b | |
-| UX-AC-5 token format | pw | `tv-board.spec.ts` | 4b | |
-| UX-AC-6 unknown state | pw | `tv-board.spec.ts` | 4b | |
-| UX-AC-7 empty queue | pw | `tv-board.spec.ts` | 4b | |
-| UX-AC-8 no oracle | pw L, N | `tv-real.spec.ts` | 4b, 7(h) | |
-| UX-AC-9 overflow | pw; vt | `tv-board.spec.ts`; `tv-board-logic.test.ts` (`buildColumns`) | 4b, 4a | |
-| UX-AC-10 overflow ignores served | pw; vt | `tv-board.spec.ts`; `tv-board-logic.test.ts` | 4b, 4a | |
-| UX-AC-11 served linger row | pw | `tv-board.spec.ts` | 4b | |
-| UX-AC-12 no re-sorting | pw; vt | `tv-board.spec.ts`; `tv-board-logic.test.ts` | 4b, 4a | |
-| UX-AC-13 reconnecting | pw | `tv-board.spec.ts` | 4b | |
-| UX-AC-14 stale hides tokens | pw | `tv-board.spec.ts` | 4b | |
-| UX-AC-15 back online | pw | `tv-board.spec.ts` | 4b | |
-| UX-AC-16 hidden tab | pw | `tv-board.spec.ts` | 4b | |
-| UX-AC-17 connection line | pw | `tv-board.spec.ts` | 4b | |
-| UX-AC-18 contrast | pw | `tv-board.spec.ts` | 4b | |
-| UX-AC-19 token size | pw | `tv-board.spec.ts` | 4b | |
-| UX-AC-20 no scrollbars | pw | `tv-board.spec.ts` | 4b | |
-| UX-AC-21 no personal data | pw L, N (+ S partial) | `tv-real.spec.ts`; `tv.spec.ts` (prod-safe part) | 4b, 5, 7(h) | |
-| UX-AC-22 no live region, nothing focusable | pw | `tv-board.spec.ts` | 4b | |
-| UX-AC-23 screen reader names | pw | `tv-board.spec.ts` | 4b | |
-| UX-AC-24 no motion | pw | `tv-board.spec.ts` | 4b | |
-| UX-AC-25 no-JS fallback | pw S | `tv.spec.ts` | 5 | |
-| UX-AC-26 watchdog fallback | pw | `tv-board.spec.ts` | 4b | |
-| UX-AC-26b late start | pw | `tv-board.spec.ts` | 4b | |
-| UX-AC-27 no tokens in server HTML | pw L, N (+ S partial) | `tv-real.spec.ts`; `tv.spec.ts` (prod-safe part) | 4b, 5, 7(h) | |
-| UX-AC-28 narrow | pw | `tv-board.spec.ts` | 4b | |
+| AC-12 CI visibility | pw L | `tv-visibility.spec.ts` | 4b | PASS (ci 48804216860) |
+| AC-13 privacy on the wire | pw L, N | `tv-real.spec.ts` | 4b, 7(h) | PASS on the CI stack; hosted proof pending (step 7(h)) |
+| AC-14 Vercel protection | pw S, N | `tv-protection.spec.ts` ("open" on PR; "protected" on dev) | 5, 7(h) | PASS "open" branch; hosted "protected" branch pending (step 7(h)) |
+| AC-15 T15/T16 | sh; nightly dev | `seed-volume-guard.test.ts` + `__fixtures__/curl-stub/curl`; `volume-timing.test.sh` | 6, 7(h) | PASS on stubs; real hosted p95s pending (step 7(h) dispatch + nightly) |
+| AC-16 isolation (anon) | pg | changed `0030` p6 (#3, additive cells) | 2 | PASS (ci 48804216860) |
+| AC-17 staging TV stopwatch | M | `sdlc/releases/R1/` | release gate | MANUAL, pending (release gate) |
+| AC-18 down migration | sh (CI `db`) | `06_down.test.sh` (no red; TAP read on the green run) | 3 | PASS (ci 48804216860) |
+| AC-19 down wiring | sh (CI `unit`) | changed `regression-wiring.test.sh` #12 (#6, R-1) + 2 new cases | 3 | PASS (ci 48804216860) |
+| UX-AC-1 title, lang | pw S | `tv.spec.ts` | 5 | PASS (ci 48804216860) |
+| UX-AC-2 header, minute flip | pw S; pw | `tv.spec.ts` (header); `tv-board.spec.ts` (flip) | 5, 4b | PASS (ci 48804216860) |
+| UX-AC-2b clock corrected | vt; pw | `tv-board-logic.test.ts` (`clockOffsetMs`); `tv-board.spec.ts` | 4a, 4b | PASS (ci 48804216860) |
+| UX-AC-3 starting | pw | `tv-board.spec.ts` | 4b | PASS (ci 48804216860) |
+| UX-AC-3b failed reads before first good read | pw | `tv-board.spec.ts` | 4b | PASS (ci 48804216860) |
+| UX-AC-4 status text + icon | pw | `tv-board.spec.ts` | 4b | PASS (ci 48804216860) |
+| UX-AC-5 token format | pw | `tv-board.spec.ts` | 4b | PASS (ci 48804216860) |
+| UX-AC-6 unknown state | pw | `tv-board.spec.ts` | 4b | PASS (ci 48804216860) |
+| UX-AC-7 empty queue | pw | `tv-board.spec.ts` | 4b | PASS (ci 48804216860) |
+| UX-AC-8 no oracle | pw L, N | `tv-real.spec.ts` | 4b, 7(h) | PASS on the CI stack; hosted proof pending (step 7(h)) |
+| UX-AC-9 overflow | pw; vt | `tv-board.spec.ts`; `tv-board-logic.test.ts` (`buildColumns`) | 4b, 4a | PASS (ci 48804216860) |
+| UX-AC-10 overflow ignores served | pw; vt | `tv-board.spec.ts`; `tv-board-logic.test.ts` | 4b, 4a | PASS (ci 48804216860) |
+| UX-AC-11 served linger row | pw | `tv-board.spec.ts` | 4b | PASS (ci 48804216860) |
+| UX-AC-12 no re-sorting | pw; vt | `tv-board.spec.ts`; `tv-board-logic.test.ts` | 4b, 4a | PASS (ci 48804216860) |
+| UX-AC-13 reconnecting | pw | `tv-board.spec.ts` | 4b | PASS (ci 48804216860) |
+| UX-AC-14 stale hides tokens | pw | `tv-board.spec.ts` | 4b | PASS (ci 48804216860) |
+| UX-AC-15 back online | pw | `tv-board.spec.ts` | 4b | PASS (ci 48804216860) |
+| UX-AC-16 hidden tab | pw | `tv-board.spec.ts` | 4b | PASS (ci 48804216860) |
+| UX-AC-17 connection line | pw | `tv-board.spec.ts` | 4b | PASS (ci 48804216860) |
+| UX-AC-18 contrast | pw | `tv-board.spec.ts` | 4b | PASS (ci 48804216860) |
+| UX-AC-19 token size | pw | `tv-board.spec.ts` | 4b | PASS (ci 48804216860) |
+| UX-AC-20 no scrollbars | pw | `tv-board.spec.ts` | 4b | PASS (ci 48804216860) |
+| UX-AC-21 no personal data | pw L, N (+ S partial) | `tv-real.spec.ts`; `tv.spec.ts` (prod-safe part) | 4b, 5, 7(h) | PASS on the CI stack; hosted proof pending (step 7(h)) |
+| UX-AC-22 no live region, nothing focusable | pw | `tv-board.spec.ts` | 4b | PASS (ci 48804216860) |
+| UX-AC-23 screen reader names | pw | `tv-board.spec.ts` | 4b | PASS (ci 48804216860) |
+| UX-AC-24 no motion | pw | `tv-board.spec.ts` | 4b | PASS (ci 48804216860) |
+| UX-AC-25 no-JS fallback | pw S | `tv.spec.ts` | 5 | PASS (ci 48804216860) |
+| UX-AC-26 watchdog fallback | pw | `tv-board.spec.ts` | 4b | PASS (ci 48804216860) |
+| UX-AC-26b late start | pw | `tv-board.spec.ts` | 4b | PASS (ci 48804216860) |
+| UX-AC-27 no tokens in server HTML | pw L, N (+ S partial) | `tv-real.spec.ts`; `tv.spec.ts` (prod-safe part) | 4b, 5, 7(h) | PASS on the CI stack; hosted proof pending (step 7(h)) |
+| UX-AC-28 narrow | pw | `tv-board.spec.ts` | 4b | PASS (ci 48804216860) |
 | UX-AC-29 | — | withdrawn | — | n/a |
-| UX-AC-30 real TV | M | `sdlc/releases/R1/` | release gate | |
-| UX-AC-31 collect rows first | pw; vt | `tv-board.spec.ts`; `tv-board-logic.test.ts` | 4b, 4a | |
-| UX-AC-32 overflow with collect rows | pw; vt | `tv-board.spec.ts`; `tv-board-logic.test.ts` | 4b, 4a | |
-| UX-AC-33 invalid slug 404 | pw S | `tv.spec.ts` | 5 | |
-| Full regression | all jobs | the whole suite on the last commit, incl. db, functions, web e2e | 7(b) | |
-| **Android fingerprint unchanged** | sh (local) | command below | 7(c) | |
-| **Existing behaviour unchanged** | pg; fn; pw | `0038` (tv_board columns, rows, linger, order as owner/service role), `0035`/`0033`/`0036` (queue transitions, cancel/refund, visit end), `0030` p6 (11 authenticated personas still 42501), `0037` l.417–424 (tv_board attributes), `0039` + `0037` l.235–261 + `0030` p2 (`platform_settings` anon none), `05_down.test.sh`, `queue-action.test.ts` + `queue-visibility.test.ts` (functions), `smoke.spec.ts` l.111–175 (anon staff views refused), `console-token.spec.ts`, `checkin-landing.spec.ts` (`/c/<slug>`, compared by UX-AC-33) | 7(b) | |
+| UX-AC-30 real TV | M | `sdlc/releases/R1/` | release gate | MANUAL, pending (release gate) |
+| UX-AC-31 collect rows first | pw; vt | `tv-board.spec.ts`; `tv-board-logic.test.ts` | 4b, 4a | PASS (ci 48804216860) |
+| UX-AC-32 overflow with collect rows | pw; vt | `tv-board.spec.ts`; `tv-board-logic.test.ts` | 4b, 4a | PASS (ci 48804216860) |
+| UX-AC-33 invalid slug 404 | pw S | `tv.spec.ts` | 5 | PASS (ci 48804216860) |
+| Full regression | all jobs | the whole suite on the last commit, incl. db, functions, web e2e | 7(b) | PASS (ci 48804216860); head run 48806255566 |
+| **Android fingerprint unchanged** | sh (local) | command below | 7(c) | PASS (ci 48804216860) |
+| **Existing behaviour unchanged** | pg; fn; pw | `0038` (tv_board columns, rows, linger, order as owner/service role), `0035`/`0033`/`0036` (queue transitions, cancel/refund, visit end), `0030` p6 (11 authenticated personas still 42501), `0037` l.417–424 (tv_board attributes), `0039` + `0037` l.235–261 + `0030` p2 (`platform_settings` anon none), `05_down.test.sh`, `queue-action.test.ts` + `queue-visibility.test.ts` (functions), `smoke.spec.ts` l.111–175 (anon staff views refused), `console-token.spec.ts`, `checkin-landing.spec.ts` (`/c/<slug>`, compared by UX-AC-33) | 7(b) | PASS (ci 48804216860) |
 
 **Android fingerprint proof (7(c); tightened per A-3).** The manifest holds the index blob SHAs of the INPUTS paths, hashes of every `EXPO_*`/`WP_*`/`SENTRY_*`/`EAS_*`/`NODE_ENV` variable of the calling shell, the node and java versions, the NDK (`unknown` without `node_modules`) and `ImageOS` (`local` outside Actions). So a key computed in Claude's workspace **never** equals a CI key; the comparison is valid only between two runs **in the same shell, with no env change between them, on clean worktrees**. Run the block twice: `MAIN=$MAIN_APK` (the cache-source claim) and `MAIN=$MAIN_06` (the "06 changes no input" claim); one run if the SHAs are equal.
 ```bash
@@ -569,4 +569,11 @@ Owner: "i appove all" (the list presented by the orchestrator at 14:38: the seve
 - **Android fingerprint proof (A-3), clean detached checkouts, same shell and env (`env -i PATH HOME`):** `scripts/ci/android-e2e-fingerprint.sh` on main 285382c (MAIN_APK), main 32bcdd4 (merged at 0(b)) and the branch head ba8396f: `manifest.txt` byte-identical on all three (102 lines), same key, same `status` (`ok`), `cacheable=true`. CI side: scheduled regression 48768366898 on main 285382c — android job log: "Cache not found" → "E2E APK: built and stored (wp-e2e-apk-v1-c23892cc…)" → "Cache saved". Main has no commit on the fingerprint inputs since. The local key is not compared with the CI key (different env); the CI-side proof is the first `E2E APK: cache hit` on main after the merge.
 - **Follow-up issues to file at close-out (owner OK):** (1) early-review nits 1, 2, 5 (wall clock for scheduling and the TV clock; shortened interval shows a false "Reconnecting…"; no `served_at` index); (2) flakes `members-a11y.spec.ts:414` and `console-admin.test.ts` AC-17 pool-phone collision (`test-utils/personas.ts`); (3) `scripts volume (2/2)` ≈ 9 min, rebalance the shard regex; (4) unanchored local-DB guard in 03–06 `_down.test.sh`; (5) anon/authenticated `MAINTAIN` on `profiles` (PG 17 default privilege; revoke migration under a later schema lock); (6) `SUPABASE_ANON_KEY` variable on the staging and prod GitHub environments, and smoke failing on hosted targets when it is missing; (7) Vercel: branch preview deployments switched off by the owner (11 Dec 19:15) after the 100/day limit refused the dev deploy for PR #98 (deploy 48790747612); the EAS-after-Vercel ordering fix stays its own maint item.
 - **Open at merge:** step 1's keyed POST (recorded after merge by the hosted smoke); step 7(h) hosted proof (R-4 dispatch after the dev deploy: T15/T16 real p95s, `tv-real`, `tv-protection` "protected" branch, P2 no Sentry trace headers); the real-TV check (owner; TV model still unknown, D-61 risk); Vercel's daily limit may refuse the dev web deploy if the merge happens before the rolling window clears (fails closed: the placeholder page reads nothing; re-run the deploy).
+
+#### verifier · merge checkpoint (step 7(b)–(d)) · 2026-12-11 — PASS (recorded by the orchestrator)
+- Evidence run ci 48804216860 (ba8396f) and head run 48806255566 (ea5a641): 11/11 jobs each. db Files=39 Tests=4381 PASS; migration tests 02 `1..29`, 03 `1..22`, 04 `1..36`, 05 `1..73`, 06 `1..26`; functions 473/0; unit: domain 2242 (+1 pre-existing skip), web 407, mobile 513, scripts 149, wiring 1–28, volume-timing self-test; scripts volume 6/6 and 30/30; web e2e 285 passed, 0 failed/skipped/flaky (TV: tv-board 33, tv.spec 7, tv-real 4, tv-visibility 1, tv-protection 1); AC-12 max 1958 ms (head run 1997 ms).
+- Scope: feature diff vs main = 27 files, all in "Files that change"; fingerprint-input diff empty; commit prefixes per role (known exceptions 56eb5a7, 9bc1691); no test weakened. Existing behaviour: 05 pgTAP 0030/0033/0035/0036/0037/0038/0039 ok, 05 downs 1..73, queue-action 33/0, queue-visibility 15/0, console specs green.
+- Proof of done table filled above from the verifier's per-AC results: no AC "not proven"; hosted proof pending for AC-13, AC-14 ("protected"), AC-15 (real p95s), UX-AC-8/21/27; manual pending AC-17, UX-AC-30.
+- Flakes today (not 06): `console-admin.test.ts` AC-17 pool-phone collision twice (48792874193 attempt 1; 48785881783), `members-a11y.spec.ts:414` once (48754609036).
+- PR #99: title set per 7(f), body carries the evidence and the AC table, marked ready for review; `mergeable_state: clean`. Waiting for the owner's merge (step 7(f)); then 7(g)–(h).
 
