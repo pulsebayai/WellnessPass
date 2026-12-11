@@ -36,11 +36,12 @@ test.describe('platform admin pages', () => {
 
   test('/console/centers (PA) has no serious or critical axe violations; status badges carry text + icon', async ({ page }) => {
     // maint nightly-green decision 3 (owner 11 Dec 2026): hosted only, the growing dev center list (centers are never
-    // deleted, D-25) makes axe slower than the test timeout, so the test is marked slow there and records how many rows
-    // it scanned. Local/PR runs (same condition as playwright.config.ts `local`) are unchanged. Temporary: the 08
-    // proposal (centers list active-by-default or paged) is meant to replace it.
+    // deleted, D-25) makes axe slower than the test timeout, so the test gets a fixed 90 s limit there (owner ruling
+    // 11 Dec 2026 14:38 IST: 90 s, not test.slow(), which with the hosted 60 s timeout gave 3 × 60 = 180 s) and records
+    // how many rows it scanned. Local/PR runs (same condition as playwright.config.ts `local`) are unchanged (default
+    // 30 s). Temporary: the 08 proposal (centers list active-by-default or paged) is meant to replace it.
     const hosted = !(process.env.WP_BASE_URL ?? 'http://localhost:3000').startsWith('http://localhost');
-    test.slow(hosted, 'hosted dev: the centers list grows every run (nightly-green decision 3)');
+    if (hosted) test.setTimeout(90_000);
     await page.goto('/console/centers');
     await expect(page.getByRole('heading', { level: 1, name: 'Centers', exact: true })).toBeVisible();
     await expect(row(page, 'E2E Center B')).toContainText(/●\s*Active/);
