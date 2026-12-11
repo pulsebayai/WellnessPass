@@ -736,7 +736,8 @@ select is(pg_temp.q06('anon', pg_temp.board06_sql('e2e-iso3-a')), pg_temp.q06('o
 -- owner guard (1): A and B each have rows today and no (token_no, kind, state) row in common
 select is(
   pg_temp.q06('owner', format(
-    $q$ select format('a_ge1=%%s b_ge1=%%s disjoint=%%s', cardinality(a) >= 1, cardinality(b) >= 1, not (a && b))
+    $q$ select format('a_ge1=%%s b_ge1=%%s disjoint=%%s', (cardinality(a) >= 1)::text, (cardinality(b) >= 1)::text,
+                   (not (a && b))::text)
           from (select (%s)::text[] as a, (%s)::text[] as b) x $q$,
     pg_temp.tks06_sql('e2e-iso3-a'), pg_temp.tks06_sql('e2e-iso3-b'))),
   'a_ge1=true b_ge1=true disjoint=true',
