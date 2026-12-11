@@ -1,5 +1,5 @@
 # Spec: Center TV token board
-Intent: ./intent.md · Status: draft · Date: 2026-12-11
+Intent: ./intent.md · Status: approved (owner, 11 Dec 2026, 13:53 IST) · Date: 2026-12-11
 Merged by the orchestrator from the architect's technical sections (768e9a8) and the designer's UX section; the tester adds "Test strategy". Role preambles: architect l.1–6 and designer l.1–6 of the part files (git history).
 
 ## Summary of the design
@@ -907,3 +907,13 @@ The tests need no ID beyond spec.ux.md §8 and C-5 (`tv-board` with `data-state`
 - **C-8 Reconnecting vs starting before any good read.** UX S1 says "starting" until 2 × interval with no failed read; this design shows `starting` until 2 × interval whether or not a read failed, with the connection line switching to `Reconnecting…` after the first failure, then `stale` after 2 × interval (UX S7 "or `Reconnecting…` if never updated"). UX-AC-3 is unaffected (it holds the request without an answer).
 - **C-9 Daily reload.** UX Conflict 4 recommends (b) daily 04:00 after a good read; this spec recommends (c) = (b) plus reload on a new release, both only after a successful `HEAD /tv/<slug>` (OQ-5).
 - **C-10 Narrow width (UX §5c).** Supported by a `@media (max-width: 639px), (orientation: portrait)` block in the inline CSS; no conflict.
+
+## Owner decisions (11 Dec 2026, 13:53 IST; spec gate)
+Owner: "I approve the spec with your recommendation" (orchestrator's recommendations as presented at the gate).
+1. **Client design: variant R (standard React client page), D-61 in its R form.** The owner does not know the TV brand yet ("assume it has a browser to run with a wifi connection"). Accepted risk [Likely]: an old built-in TV browser may not run the page (engine below the Next.js 16 floor, or an outdated TLS root store, which variant E would not fix either). Mitigation: the owner opens the dev URL on the real TV as soon as it is known (before the release gate at the latest); if it fails, the fallback is an Android TV / Fire TV stick with a current browser; variant E stays in this spec as a documented fallback design, not built.
+2. **Served wording: A3.** Tea `served` → "Ready — please collect"; shake `served` → "Served"; queued "Waiting"; preparing "Preparing". Labels only; no new order state in 06 (option B is a possible later feature after pilot feedback).
+3. **Existing tests (OQ-1): approved** as the tester specified: 0009 l.65–72 (anon EXECUTE set exactly `tv_board(text)`, `tv_settings()`; PUBLIC/authenticated none), 0037 l.410–416, 0030 l.656–684 (anon cell + AC-16 cells). O-11 already covers smoke.spec.ts and tv.spec.ts. No other existing test may change.
+4. **OQ-11 down test: add** `06_down.test.sh` with one ci.yml db-job step (single step, never batched).
+5. **As recommended:** no auto-reload in R1 (FR-8 cut); pixel shift cut (FR-9, UX-AC-29); T16 kept (own rolled-back transaction); invalid-format or reserved slug → 404 (OQ-8); the TV keeps polling when `navigator.onLine` is false (OQ-9); 8vh / 6 rows, confirmed on the real TV (UX-AC-30 pass line); a mistyped valid slug shows an empty board (set-up sheet step); anon exposure accepted for the pilot with revoke as the emergency control (OQ-7, D-60).
+6. **Still open (not blocking the plan):** OQ-3 real TV on protected staging (O-4 "laptop on HDMI" stands until the owner re-rules); OQ-6 prod not behind Vercel protection (fact check before release); TV facts (OQ-2); set-up sheet owner and final domain (Q5).
+
