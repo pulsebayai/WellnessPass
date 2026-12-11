@@ -1,5 +1,5 @@
 # Plan: Center TV token board
-Spec: ./spec.md (approved, owner 11 Dec 2026 13:53 IST; variant R normative; the appendix variant E is **not** built) · Intent: ./intent.md (approved, owner 11 Dec 2026 13:17 IST) · Status: **draft** · Holds: schema lock + architecture lock (roadmap PR #97 merged on main, 285382c; merged into `feat/06-tv-display` at 62254f9 [Certain: git log])
+Spec: ./spec.md (approved, owner 11 Dec 2026 13:53 IST; variant R normative; the appendix variant E is **not** built) · Intent: ./intent.md (approved, owner 11 Dec 2026 13:17 IST) · Status: approved (owner, 11 Dec 2026, 14:38 IST)· Holds: schema lock + architecture lock (roadmap PR #97 merged on main, 285382c; merged into `feat/06-tv-display` at 62254f9 [Certain: git log])
 Drafted by planner · checked by architect (architecture/schema compliance) and tester (tests first, exact cases and red reasons) · owner approves at the plan gate.
 
 **Step loop: D-44 fast lane** (CLAUDE.md): tester writes the named tests, pushes, confirms red in CI and records run id + failing test names + one-line reason each → builder → verifier once on the full green run → tick. "CI `<job>`" = GitHub Actions job on the branch (`unit`, `scripts volume (1/2)`/`(2/2)`, `db`, `functions`, `web e2e`). pgTAP, Deno and Playwright never run locally (D-08); Vitest and shell tests run locally with `pnpm test` before the push. Every step that touches code also ends with `pnpm lint && pnpm typecheck && pnpm test && pnpm build` green locally. Builder never edits test paths; tester never edits source; max 3 builder fix attempts per step, then `Blocked - needs <role>`. **Lane** per step: *trivial* (one role + verifier check), *fast* (batched, see Fast-lane batches) or *never batched* (D-44 list: migrations, grants, CI workflow changes, scripts that receive DB URLs or service keys, merge checkpoints).
@@ -332,6 +332,17 @@ Comparing nightly-green §11 with this plan's "Files that change" [Certain: both
 - **O-C (contingency):** if nightly-green is not merged by Mon 14 Dec, decide whether 06 may merge first (reversing O-12; nightly-green then rebases onto 06's `architecture.md`/`regression-wiring` changes).
 
 ## Deviations from plan
+
+## Owner rulings (11 Dec 2026, 14:38 IST; plan gate)
+Owner: "i appove all" (the list presented by the orchestrator at 14:38: the seven plan rulings, two nightly-repair points, and the plan itself on condition that the tester's annotations raise no new existing-test change).
+- **R-1 yes:** `scripts/tests/regression-wiring.test.sh` case #12 (l.251–255, header l.199–203): 4 → 5 migration-test steps (`06_down`), 5 → 6 cron switch-off steps. Step 3 is unblocked by this ruling (it still waits for the nightly-green merge, step 0(b)).
+- **R-2 (d):** real TV on staging: staging protection off for the test session, off/on times recorded (replaces O-4 "laptop on HDMI").
+- **R-3 yes:** T16 uses nightly-green's confirm-on-breach helper, called as T10 does; T15 single-shot.
+- **R-4 yes:** one `regression.yml` dispatch on main after the 06 dev deploy.
+- **R-5 yes:** day 1 Fri 11 Dec; checkpoint Sun 13 Dec; escalation Mon 14 Dec; tripwire Wed 16 Dec.
+- **R-6 yes:** an emergency anon revoke on prod may ship with the exact inverse of 06's test changes without a new ruling during the incident.
+- **R-7:** decided only if nightly-green has not merged by Mon 14 Dec; default stays nightly-green first.
+- **Plan:** approved. The tester's annotation pass (d7fc040) raised one item that the approval does not cover: **R-8 (open)** step 6 adds fields to `scripts/tests/seed-volume-guard.test.ts` (`TimingStubs`, `runTiming`, `TimingRun`) and a `tv-board` kind to `scripts/tests/__fixtures__/curl-stub/curl`; additive, no existing assertion changes (05 A19 pattern). Step 6 does not start until the owner rules on R-8. Steps 1, 2, 4a, 4b, 5 are not affected.
 
 ## Session log
 ### 2026-12-11
