@@ -83,8 +83,13 @@ export function TvBoard({ slug, restUrl, apikey, serverNow }: TvBoardProps): Rea
     poller.start();
     current = poller.snapshot();
     // 5. visibility
+    // On return, recompute the view at once (stale if the last good read is older than 2 × interval, UX S11),
+    // not at the next 1 s tick; polling is unchanged (one read on return, AC-7).
     const onVisibility = (): void => {
-      if (document.hidden !== true) poller.onVisible();
+      if (document.hidden !== true) {
+        poller.onVisible();
+        tick();
+      }
     };
     document.addEventListener('visibilitychange', onVisibility);
     // 6. online (navigator.onLine itself is never read)

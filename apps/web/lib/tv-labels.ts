@@ -2,8 +2,8 @@ import type { TvConnection, TvKind } from './tv-board-logic';
 
 /**
  * TV board copy, state → label/icon, CSS and watchdog text (06, variant R; spec "API / interfaces → tv-labels.ts",
- * "UX flows & screens" §2–§5c). Every string is verbatim UX §4. Special characters are written as escapes so no editor
- * or font can swap them: – EN DASH, … HORIZONTAL ELLIPSIS, · MIDDLE DOT.
+ * "UX flows & screens" §2–§5c). Every string is verbatim UX §4. Special characters are literal characters in the source
+ * (not escapes); keep exactly these code points: – U+2013 EN DASH, … U+2026 HORIZONTAL ELLIPSIS, · U+00B7 MIDDLE DOT.
  */
 
 export const TV_ROWS_PER_COLUMN = 6; // owner 11 Dec; 5 only if UX-AC-30 fails (with the 10vh token size in TV_CSS)
