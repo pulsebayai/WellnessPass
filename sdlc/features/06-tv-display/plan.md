@@ -480,3 +480,12 @@ Owner: "i appove all" (the list presented by the orchestrator at 14:38: the seve
 - Testability IDs: none.
 - Contract for the builder (one `build:` commit): (nit 3) `apps/web/app/tv/[center]/tv-board.tsx` l.86–88: on return to visible, call `tick()` after `poller.onVisible()` so the view is recomputed at once from the current snapshot and `Date.now()`; (nit 11) `apps/web/lib/tv-labels.ts` l.5–6 header comment: the special characters are literals in the source, not escapes. No test path edits.
 - Next: builder (nits 3 + 11) → full green `ci` → verifier (red run 48781786186 / job 149971994423; diff of 1af5a85 under the 15:35 standing rule: nothing loosened).
+
+#### builder · review-nit loop (nits 3, 11) · 2026-12-11
+- Read: CLAUDE.md; `.claude/agents/sdlc-builder.md`; reviewer early-review record (nits 3, 11); tester review-nit loop handoff and contract; `tv-board.spec.ts:217` (new S11 test); `tv-board.tsx`; `tv-board-logic.ts` `displayState`; `tv-labels.ts` header.
+- Produced: **0560a2b** `build: 06 review nits — recompute the view on return to visible; tv-labels header comment` (2 files, +8 −3). (nit 3) `apps/web/app/tv/[center]/tv-board.tsx` visibility handler: on return to visible calls `poller.onVisible()` then `tick()`, so the view is recomputed at once from the current snapshot and `Date.now()` (stale when the last good read is older than 2 × interval); polling unchanged (one read on return, AC-7). (nit 11) `apps/web/lib/tv-labels.ts` l.5–6 header comment now says the special characters are literal characters in the source (not escapes) and names their code points; comment only, no code or string change.
+- Local: `pnpm lint` 0, `pnpm typecheck` 0, web Vitest 407/407, `pnpm build` rc 0 (placeholder env as CI), `bash scripts/tests/run.sh fast` 116/116.
+- State: green. ci **48784240062** on 0560a2b, all jobs success: what changed 149980560397, lint 149980676581, typecheck 149980676535, unit 149980676473, build 149980676761, db 149980676495, functions 149980676604, scripts volume 1/2 149980676767, 2/2 149980677235, web e2e 149980676559 (**285 passed**, 0 failed; `tv-board.spec.ts:217` S11 ✓), evidence summary 149984674500. Fix attempts used: 0.
+- Deviations from plan: none. No test path, dependency or lockfile change; no testIDs added; no `next/dynamic`/`import(`.
+- Assumptions: [Certain] the S11 test turned green from `tick()` alone (job log). [Certain] diff = the 2 listed files.
+- Next: verifier (red ci 48781786186 / job 149971994423; green ci 48784240062; diff 0560a2b).
