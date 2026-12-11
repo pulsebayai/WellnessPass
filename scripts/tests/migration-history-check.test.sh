@@ -104,6 +104,17 @@ run
 check 'no argument → exit 2, never "in sync"' \
   bash -c '[ "$1" = 2 ] && ! grep -Fq "migration history in sync" <<<"$2"' _ "$RC" "$OUT"
 
+echo "# review-fix N-2: no data row also prints a drift line on STDOUT (so drift.txt and the tracking comment name it)"
+# Contract: for CLI output with no data row (header only, empty, an error line) the script prints, on stdout, a line
+# exactly `MIGRATION HISTORY DRIFT (no rows in CLI output)` and still exits 2 (never "in sync").
+for f in header-only empty error; do
+  if [ ! -f "$SCRIPT" ]; then bad "N-2 $f: script missing"; continue; fi
+  SOUT="$(bash "$SCRIPT" "$TMP/$f.txt" 2>/dev/null)"; SRC=$?
+  OUT="stdout: $SOUT"; RC=$SRC
+  check "N-2 $f output → exit 2 and stdout line \"MIGRATION HISTORY DRIFT (no rows in CLI output)\"" \
+    bash -c '[ "$1" = 2 ] && grep -Fxq "MIGRATION HISTORY DRIFT (no rows in CLI output)" <<<"$2" && ! grep -Fq "migration history in sync" <<<"$2"' _ "$SRC" "$SOUT"
+done
+
 echo "# the old awk is not a valid check (documents the R14 defect; green on arrival)"
 OLD_AWK='NR>2 && NF>=2 { l=$1; r=$2; gsub(/ /,"",l); gsub(/ /,"",r); if (l=="" || r=="") bad=1 } END { exit bad }'
 if awk -F'|' "$OLD_AWK" "$FIX/remote-only.txt"; then ok 'the replaced inline awk wrongly passes the R14 table (why the script exists)'; else bad 'the R14 fixture no longer reproduces the awk defect'; fi

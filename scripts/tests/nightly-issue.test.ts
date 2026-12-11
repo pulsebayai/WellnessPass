@@ -38,6 +38,22 @@
 //      (message or body) containing `DNS resolution error` → `external outage`. The text itself is never posted.
 //   9. Never closes, edits, locks or deletes an issue (no PATCH/PUT/DELETE, no state=closed).
 //  10. A gh failure → exit 1.
+// Review-fix contract (reviewer T4, 11 Dec 2026; the repo is public, so anyone can comment on the tracking issue):
+//  11. (I-1) Only comments with `user.login === 'github-actions[bot]'` AND `user.type === 'Bot'` are script comments,
+//      both for the streak (item 5) and for "a script line for this date already exists" (not counted). Any other
+//      author (a human, a look-alike login, a `Bot` with another login, no `user`) is ignored, whatever its first line.
+//  12. (I-2) NIGHTLY_ISSUE_TITLE, when set and non-empty, must end with ` (maint test)` and must not equal any
+//      canonical title (either job's); otherwise exit 2 before any gh call, on any ref. An empty value = unset.
+//  13. (I-4) On every result (green included) timing.txt lines (from --results) that contain `re-measured` and end in
+//      ` PASS` are listed, masked like names, in a block: a line exactly `Excused (confirm-on-breach):`, then a line
+//      exactly "```text", the lines, then "```". No such line → no `Excused` text at all. The first line is unchanged
+//      (a green night with an excused gate is still `green (<n>/5)`, §7).
+//  14. (I-5) The failing-names list holds at most 50 names (first 50 in collection order) and then, inside the same
+//      fence, a final line exactly `… and <N> more` (U+2026, N = names not listed). The comment body stays under
+//      30 000 characters whatever the names' lengths (the listed count may then be below 50; N stays exact).
+//  15. (I-5) Each gh call that fails with an HTTP 5xx (stderr matches /HTTP 5\d\d/, as gh prints `gh: <msg> (HTTP 502)`) or a secondary rate limit (stderr
+//      contains `secondary rate limit`, any case) is retried once, after NIGHTLY_ISSUE_RETRY_DELAY_MS milliseconds
+//      (tests set 0; the default is the builder's). Any other failure is not retried. A failure that remains → exit 1.
 // Red at the test commit: the script does not exist → every case fails with "nightly-issue script missing".
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -97,14 +113,19 @@ type Call = {
   title?: string;
   labels?: string[];
   unsupported?: boolean;
+  failed?: string;
 };
 type Issue = { number: number; title: string; state: string; labels: { name: string }[]; pull_request?: object };
+type User = { login: string; type: string };
+type Comment = { body: string; user?: User };
+type FailPlan = { method: string; route: string; kind: '5xx' | '503' | 'secondary' | '422'; times: number }[];
 type RunOpts = {
   args: string[];
   issues?: Issue[];
-  comments?: Record<number, { body: string }[]>;
+  comments?: Record<number, Comment[]>;
   env?: Record<string, string | undefined>;
   failPost?: boolean;
+  failPlan?: FailPlan;
 };
 type RunOut = { status: number | null; stdout: string; stderr: string; calls: Call[] };
 
@@ -120,6 +141,7 @@ function run(o: RunOpts): RunOut {
     fs.writeFileSync(path.join(stub, `comments-${n}.json`), JSON.stringify(list));
   }
   if (o.failPost) fs.writeFileSync(path.join(stub, 'fail-post'), '');
+  if (o.failPlan) fs.writeFileSync(path.join(stub, 'fail-plan.json'), JSON.stringify(o.failPlan));
   const cwd = mkTmp('wp-nightly-cwd-');
   const env: Record<string, string> = {
     PATH: `${STUB_BIN}${path.delimiter}${process.env.PATH ?? ''}`,
@@ -132,6 +154,7 @@ function run(o: RunOpts): RunOut {
     GITHUB_SHA: SHA,
     GITHUB_REF: 'refs/heads/main',
     WP_DATE: DATE,
+    NIGHTLY_ISSUE_RETRY_DELAY_MS: '0',
   };
   for (const [k, v] of Object.entries(o.env ?? {})) {
     if (v === undefined) delete env[k];
@@ -167,6 +190,10 @@ function assertNeverCloses(r: RunOut): void {
 }
 
 const openReg = (n = 77): Issue => ({ number: n, title: T_REG, state: 'open', labels: [LABEL] });
+// Review-fix I-1: the script counts only comments by the Actions bot; every fixture comment that stands for a script
+// comment is authored by BOT, human comments by HUMAN.
+const BOT: User = { login: 'github-actions[bot]', type: 'Bot' };
+const HUMAN: User = { login: 'example-owner', type: 'User' };
 
 const failArgs = ['--job', 'regression', '--result', 'failure', '--results', RESULTS_FAIL];
 const greenArgs = ['--job', 'regression', '--result', 'success', '--results', RESULTS_EMPTY];
@@ -290,11 +317,11 @@ test('nightly-issue: green run → "green (n/5)" with n read from the latest cou
     issues: [openReg(77)],
     comments: {
       77: [
-        { body: 'nightly 2026-12-08 failure\nRun: x' },
-        { body: 'nightly 2026-12-09 green (1/5)\nRun: x' },
-        { body: 'nightly 2026-12-09 not counted (success, not the first run of the day)\nRun: x' },
-        { body: 'nightly 2026-12-10 green (2/5)\nRun: x' },
-        { body: 'Owner: looked at this, fine.\nnightly 2026-12-10 failure' },
+        { body: 'nightly 2026-12-08 failure\nRun: x', user: BOT },
+        { body: 'nightly 2026-12-09 green (1/5)\nRun: x', user: BOT },
+        { body: 'nightly 2026-12-09 not counted (success, not the first run of the day)\nRun: x', user: BOT },
+        { body: 'nightly 2026-12-10 green (2/5)\nRun: x', user: BOT },
+        { body: 'Owner: looked at this, fine.\nnightly 2026-12-10 failure', user: HUMAN },
       ],
     },
   });
@@ -309,7 +336,7 @@ test('nightly-issue: green after a failure, and green on a fresh issue, start at
   const a = run({
     args: greenArgs,
     issues: [openReg(77)],
-    comments: { 77: [{ body: 'nightly 2026-12-09 green (4/5)' }, { body: 'nightly 2026-12-10 failure\nT7 …' }] },
+    comments: { 77: [{ body: 'nightly 2026-12-09 green (4/5)', user: BOT }, { body: 'nightly 2026-12-10 failure\nT7 …', user: BOT }] },
   });
   assert.equal(a.status, 0, desc(a));
   assert.equal(firstLine(onlyComment(a).body as string), `nightly ${DATE} green (1/5)`);
@@ -326,7 +353,7 @@ test('nightly-issue: a second run on the same date is "not counted" (first compl
     const r = run({
       args: ['--job', 'regression', '--result', result, '--results', result === 'success' ? RESULTS_EMPTY : RESULTS_FAIL],
       issues: [openReg(77)],
-      comments: { 77: [{ body: 'nightly 2026-12-10 green (2/5)' }, { body: `nightly ${DATE} green (3/5)` }] },
+      comments: { 77: [{ body: 'nightly 2026-12-10 green (2/5)', user: BOT }, { body: `nightly ${DATE} green (3/5)`, user: BOT }] },
     });
     assert.equal(r.status, 0, desc(r));
     const fl = firstLine(onlyComment(r).body as string);
@@ -400,4 +427,303 @@ test('nightly-issue: usage errors exit 2 before any gh call', () => {
 test('nightly-issue: a failing gh call exits 1', () => {
   const r = run({ args: failArgs, issues: [openReg(77)], failPost: true });
   assert.equal(r.status, 1, desc(r));
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Review-fix round (reviewer T4, 11 Dec 2026): contract items 11–15 in the header. Red until scripts/ci/nightly-issue.ts
+// implements them.
+
+/** The fenced block that follows a line exactly `header` ("```text" … "```"); null when the header line is absent. */
+function fencedBlock(body: string, header: string): string[] | null {
+  const ls = body.split('\n');
+  const i = ls.indexOf(header);
+  if (i < 0) return null;
+  assert.equal(ls[i + 1], '```text', `"${header}" is followed by a \`\`\`text fence`);
+  const end = ls.indexOf('```', i + 2);
+  assert.ok(end > i + 1, `"${header}" block is closed by \`\`\``);
+  return ls.slice(i + 2, end);
+}
+const okCalls = (r: RunOut) => r.calls.filter((c) => !c.failed);
+const okCommentPosts = (r: RunOut) => commentPosts(r).filter((c) => !c.failed);
+
+test('nightly-issue (I-1): a non-bot "green (4/5)" comment is ignored for the streak; bot comments decide', () => {
+  const spoofs: (User | undefined)[] = [
+    HUMAN,
+    { login: 'github-actions[bot]', type: 'User' },
+    { login: 'github-actions', type: 'Bot' },
+    { login: 'evil-actions[bot]', type: 'Bot' },
+    undefined,
+  ];
+  for (const u of spoofs) {
+    const r = run({
+      args: greenArgs,
+      issues: [openReg(77)],
+      comments: {
+        77: [
+          { body: 'nightly 2026-12-09 green (1/5)\nRun: x', user: BOT },
+          { body: 'nightly 2026-12-10 green (2/5)\nRun: x', user: BOT },
+          u === undefined ? { body: 'nightly 2026-12-10 green (4/5)' } : { body: 'nightly 2026-12-10 green (4/5)', user: u },
+        ],
+      },
+    });
+    assert.equal(r.status, 0, desc(r));
+    assert.equal(firstLine(onlyComment(r).body as string), `nightly ${DATE} green (3/5)`, `author ${JSON.stringify(u ?? null)}`);
+  }
+});
+
+test('nightly-issue (I-1): a non-bot "failure" comment after a bot green does not reset the streak', () => {
+  const r = run({
+    args: greenArgs,
+    issues: [openReg(77)],
+    comments: {
+      77: [
+        { body: 'nightly 2026-12-10 green (2/5)\nRun: x', user: BOT },
+        { body: 'nightly 2026-12-10 failure\nRun: x', user: HUMAN },
+      ],
+    },
+  });
+  assert.equal(r.status, 0, desc(r));
+  assert.equal(firstLine(onlyComment(r).body as string), `nightly ${DATE} green (3/5)`);
+});
+
+test('nightly-issue (I-1): a non-bot comment for today ("nightly <today> failure") does not make the run "not counted"', () => {
+  for (const result of ['success', 'failure']) {
+    const r = run({
+      args: ['--job', 'regression', '--result', result, '--results', result === 'success' ? RESULTS_EMPTY : RESULTS_FAIL],
+      issues: [openReg(77)],
+      comments: {
+        77: [
+          { body: 'nightly 2026-12-10 green (2/5)', user: BOT },
+          { body: `nightly ${DATE} failure`, user: HUMAN },
+          { body: `nightly ${DATE} green (3/5)`, user: { login: 'github-actions[bot]', type: 'User' } },
+        ],
+      },
+    });
+    assert.equal(r.status, 0, desc(r));
+    const fl = firstLine(onlyComment(r).body as string);
+    assert.doesNotMatch(fl, /not counted/, `${result}: ${fl}`);
+    assert.equal(fl.startsWith(result === 'success' ? `nightly ${DATE} green (3/5)` : `nightly ${DATE} failure`), true, `${result}: ${fl}`);
+  }
+});
+
+test('nightly-issue (I-1): a bot comment for today still makes the run "not counted"', () => {
+  const r = run({
+    args: greenArgs,
+    issues: [openReg(77)],
+    comments: { 77: [{ body: `nightly ${DATE} failure`, user: BOT }] },
+  });
+  assert.equal(r.status, 0, desc(r));
+  assert.match(firstLine(onlyComment(r).body as string), new RegExp(`^nightly ${DATE} not counted`));
+});
+
+test('nightly-issue (I-2): NIGHTLY_ISSUE_TITLE equal to a canonical title → exit 2, no gh call (any ref, either job)', () => {
+  for (const t of [T_REG, T_AND]) {
+    for (const ref of ['refs/heads/maint/nightly-green', 'refs/heads/main']) {
+      for (const jobName of ['regression', 'android']) {
+        const r = run({
+          args: ['--job', jobName, '--result', 'failure', '--results', RESULTS_FAIL],
+          issues: [openReg(77)],
+          env: { GITHUB_REF: ref, NIGHTLY_ISSUE_TITLE: t },
+        });
+        assert.equal(r.status, 2, `${t} on ${ref} (${jobName}): ${desc(r)}`);
+        assert.equal(r.calls.length, 0, `${t} on ${ref} (${jobName}): no gh call`);
+      }
+    }
+  }
+});
+
+test('nightly-issue (I-2): NIGHTLY_ISSUE_TITLE without the " (maint test)" suffix → exit 2, no gh call', () => {
+  for (const t of ['my test issue', `${T_REG} test`, `${T_REG} (maint test) `, `${T_REG} (maint-test)`, '(maint test) first']) {
+    const r = run({ args: failArgs, issues: [openReg(77)], env: { GITHUB_REF: 'refs/heads/maint/nightly-green', NIGHTLY_ISSUE_TITLE: t } });
+    assert.equal(r.status, 2, `${JSON.stringify(t)}: ${desc(r)}`);
+    assert.equal(r.calls.length, 0, `${JSON.stringify(t)}: no gh call`);
+  }
+});
+
+test('nightly-issue (I-2): a valid override posts to it on any ref; an empty override is unset (main posts to the canonical issue)', () => {
+  const t = `${T_AND} (maint test)`;
+  const v = run({
+    args: ['--job', 'android', '--result', 'success'],
+    issues: [openReg(77), { number: 88, title: T_AND, state: 'open', labels: [LABEL] }],
+    env: { GITHUB_REF: 'refs/heads/maint/nightly-green', NIGHTLY_ISSUE_TITLE: t },
+  });
+  assert.equal(v.status, 0, desc(v));
+  assert.equal(issueCreates(v)[0]?.title, t);
+  assert.equal(onlyComment(v).path, `repos/${REPO}/issues/501/comments`, 'never the canonical #88');
+  const e = run({ args: failArgs, issues: [openReg(77)], env: { NIGHTLY_ISSUE_TITLE: '' } });
+  assert.equal(e.status, 0, desc(e));
+  assert.equal(onlyComment(e).path, `repos/${REPO}/issues/77/comments`, 'empty override on main → canonical issue');
+});
+
+const EXCUSED_T7 =
+  'T7 member_check_in (owner, 30 calls, rolled back): db p95 201.834 ms, re-measured 40.1 ms (limit 50 ms) PASS';
+function timingResults(lines: string[]): string {
+  const d = mkTmp('wp-nightly-timing-');
+  fs.writeFileSync(path.join(d, 'timing.txt'), lines.join('\n') + '\n');
+  return d;
+}
+
+test('nightly-issue (I-4): green run with a "re-measured … PASS" gate → green (n/5) and an Excused block listing it', () => {
+  const results = timingResults([
+    'volume timing (D-43): target dev, run 48689007194-1',
+    'T1 member wallet: my_memberships + first 20 history rows: db p95 3.2 ms (limit 50 ms) PASS',
+    EXCUSED_T7,
+    'T8 member-checkin: p95 812 ms over 20 calls (limit 1500 ms; region ap-south-1 on all) PASS',
+    'RESULT: PASS',
+  ]);
+  const r = run({
+    args: ['--job', 'regression', '--result', 'success', '--results', results],
+    issues: [openReg(77)],
+    comments: { 77: [{ body: 'nightly 2026-12-10 green (1/5)', user: BOT }] },
+  });
+  assert.equal(r.status, 0, desc(r));
+  const body = onlyComment(r).body as string;
+  assert.equal(firstLine(body), `nightly ${DATE} green (2/5)`);
+  const ex = fencedBlock(body, 'Excused (confirm-on-breach):');
+  assert.ok(ex, `Excused block present; body: ${body.slice(0, 600)}`);
+  assert.deepEqual(ex, [EXCUSED_T7]);
+  assert.ok(!body.includes('T1 member wallet'), 'plain PASS gates are not listed');
+  assert.ok(!body.includes('T8 member-checkin'), 'plain PASS gates are not listed');
+});
+
+test('nightly-issue (I-4): green run without a re-measured gate → no Excused block', () => {
+  for (const results of [
+    RESULTS_EMPTY,
+    timingResults(['T7 member_check_in (owner, 30 calls, rolled back): db p95 12.1 ms (limit 50 ms) PASS', 'RESULT: PASS']),
+  ]) {
+    const r = run({ args: ['--job', 'regression', '--result', 'success', '--results', results], issues: [openReg(77)] });
+    assert.equal(r.status, 0, desc(r));
+    const body = onlyComment(r).body as string;
+    assert.equal(firstLine(body), `nightly ${DATE} green (1/5)`);
+    assert.ok(!body.includes('Excused'), `no Excused text; body: ${body.slice(0, 400)}`);
+  }
+});
+
+test('nightly-issue (I-4): a failure run lists excused gates too; a re-measured FAIL is failing, not excused; masked like names', () => {
+  const t11Fail = 'T11 queue_advance_order (owner, 30 calls, rolled back): db p95 60.2 ms, re-measured 58.0 ms (limit 50 ms) FAIL';
+  const results = timingResults([
+    `${EXCUSED_T7.replace('40.1 ms', '40.1 ms run 135790')}`,
+    t11Fail,
+  ]);
+  const r = run({
+    args: ['--job', 'regression', '--result', 'failure', '--results', results],
+    issues: [openReg(77)],
+    env: { FIXTURE_PIN: undefined },
+  });
+  assert.equal(r.status, 0, desc(r));
+  const body = onlyComment(r).body as string;
+  assert.match(firstLine(body), new RegExp(`^nightly ${DATE} failure`));
+  const ex = fencedBlock(body, 'Excused (confirm-on-breach):');
+  assert.ok(ex, 'Excused block present on a failure run');
+  assert.equal(ex.length, 1, `one excused line: ${JSON.stringify(ex)}`);
+  assert.ok(ex[0].startsWith('T7 member_check_in'), ex[0]);
+  assert.ok(!ex[0].includes('135790'), 'excused lines are masked like names (standalone 6-digit run)');
+  assert.ok(!ex.some((l) => l.includes('T11')), 'a re-measured FAIL is not excused');
+  assert.ok(body.includes('T11 queue_advance_order'), 'the re-measured FAIL is listed as failing');
+});
+
+function junitWith(names: string[]): string {
+  const d = mkTmp('wp-nightly-many-');
+  const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+  const cases = names.map((n) => `<testcase name="${esc(n)}" classname="x" time="0.1"><failure message="m">b</failure></testcase>`);
+  fs.writeFileSync(path.join(d, 'junit-functions.xml'),
+    `<?xml version="1.0" encoding="UTF-8"?>\n<testsuites><testsuite name="x" tests="${names.length}" failures="${names.length}">` +
+    cases.join('') + '</testsuite></testsuites>\n');
+  return d;
+}
+const failingBlock = (body: string) => {
+  const b = fencedBlock(body, 'Failing:');
+  assert.ok(b, `Failing block present; body starts: ${body.slice(0, 300)}`);
+  return b;
+};
+const caseName = (i: number) => `bulk case ${String(i).padStart(3, '0')} stays listed in order`;
+
+test('nightly-issue (I-5): 120 failing names → the first 50, then "… and 70 more" inside the fence', () => {
+  const names = Array.from({ length: 120 }, (_, i) => caseName(i + 1));
+  const r = run({ args: ['--job', 'regression', '--result', 'failure', '--results', junitWith(names)], issues: [openReg(77)] });
+  assert.equal(r.status, 0, desc(r));
+  const body = onlyComment(r).body as string;
+  const b = failingBlock(body);
+  assert.equal(b.length, 51, `50 names + 1 more-line, got ${b.length}`);
+  assert.deepEqual(b.slice(0, 50), names.slice(0, 50));
+  assert.equal(b[50], '… and 70 more');
+  assert.ok(body.length < 30_000, `body ${body.length} chars`);
+});
+
+test('nightly-issue (I-5): exactly 50 names → all listed, no "… and" line', () => {
+  const names = Array.from({ length: 50 }, (_, i) => caseName(i + 1));
+  const r = run({ args: ['--job', 'regression', '--result', 'failure', '--results', junitWith(names)], issues: [openReg(77)] });
+  assert.equal(r.status, 0, desc(r));
+  const b = failingBlock(onlyComment(r).body as string);
+  assert.deepEqual(b, names);
+});
+
+test('nightly-issue (I-5): very long names keep the body under 30 000 characters with an exact "… and N more"', () => {
+  const total = 80;
+  const names = Array.from({ length: total }, (_, i) => `${caseName(i + 1)} ${'x'.repeat(1_500)}`);
+  const r = run({ args: ['--job', 'regression', '--result', 'failure', '--results', junitWith(names)], issues: [openReg(77)] });
+  assert.equal(r.status, 0, desc(r));
+  const body = onlyComment(r).body as string;
+  assert.ok(body.length < 30_000, `body ${body.length} chars`);
+  const b = failingBlock(body);
+  const more = b[b.length - 1] ?? '';
+  const m = more.match(/^… and (\d+) more$/);
+  assert.ok(m, `last line of the Failing block is "… and N more": ${more.slice(0, 80)}`);
+  const listed = b.length - 1;
+  assert.ok(listed >= 1 && listed <= 50, `listed ${listed}`);
+  assert.equal(Number(m[1]), total - listed, 'N = names not listed');
+  for (let i = 0; i < listed; i++) {
+    assert.ok((b[i] ?? '').startsWith(caseName(i + 1)), `listed name ${i + 1} is the ${i + 1}th failing name, in order`);
+  }
+});
+
+test('nightly-issue (I-5): a 5xx on the first gh call is retried once, then the run completes', () => {
+  const r = run({
+    args: failArgs,
+    issues: [openReg(77)],
+    failPlan: [{ method: 'GET', route: '^repos/[^/]+/[^/]+/issues$', kind: '5xx', times: 1 }],
+  });
+  assert.equal(r.status, 0, desc(r));
+  assert.equal(r.calls[0]?.failed, '5xx', 'the first call failed');
+  const lists = r.calls.filter((c) => c.method === 'GET' && /\/issues$/.test(c.path ?? ''));
+  assert.ok(lists.length >= 2 && lists[1]?.failed === undefined, 'the same list call was retried and succeeded');
+  assert.equal(okCommentPosts(r).length, 1, 'one comment posted');
+  assert.equal(okCommentPosts(r)[0]?.path, `repos/${REPO}/issues/77/comments`);
+});
+
+test('nightly-issue (I-5): a secondary rate limit (HTTP 403) or a 503 on the comment POST is retried once', () => {
+  for (const kind of ['secondary', '503'] as const) {
+    const r = run({
+      args: failArgs,
+      issues: [openReg(77)],
+      failPlan: [{ method: 'POST', route: '/comments$', kind, times: 1 }],
+    });
+    assert.equal(r.status, 0, `${kind}: ${desc(r)}`);
+    const cps = commentPosts(r);
+    assert.equal(cps.length, 2, `${kind}: two comment attempts`);
+    assert.equal(cps[0]?.failed, kind);
+    assert.equal(cps[1]?.failed, undefined);
+    assert.equal(cps[1]?.body, cps[0]?.body, `${kind}: the retry sends the same body`);
+  }
+});
+
+test('nightly-issue (I-5): a gh failure that remains after the one retry → exit 1 (two attempts, no third)', () => {
+  const r = run({
+    args: failArgs,
+    issues: [openReg(77)],
+    failPlan: [{ method: 'POST', route: '/comments$', kind: '5xx', times: 5 }],
+  });
+  assert.equal(r.status, 1, desc(r));
+  assert.equal(commentPosts(r).length, 2, 'exactly one retry');
+  assert.equal(okCalls(r).filter((c) => c.method === 'POST').length, 0, 'nothing posted');
+});
+
+test('nightly-issue (I-5): a client error (HTTP 422) is not retried → exit 1 after one attempt', () => {
+  const r = run({
+    args: failArgs,
+    issues: [openReg(77)],
+    failPlan: [{ method: 'POST', route: '/comments$', kind: '422', times: 5 }],
+  });
+  assert.equal(r.status, 1, desc(r));
+  assert.equal(commentPosts(r).length, 1, 'no retry on a 4xx that is not a secondary rate limit');
 });

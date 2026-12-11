@@ -11,6 +11,17 @@
 //                         ?labels=a,b (every label must be on the issue), like GitHub; pull requests are returned too.
 //   comments-<n>.json     array of {body} for issue <n> (GET …/issues/<n>/comments), default [].
 //   fail-post             if present, every POST exits 1 ("gh-stub: HTTP 502").
+//   fail-plan.json        (review-fix I-5) optional array of planned failures
+//                         [{method, route (a JS regex source matched against the path without query), kind, times}].
+//                         A call takes the FIRST entry whose method and route match and whose times > 0, decrements
+//                         times (the file is rewritten) and fails like the real gh on an HTTP error: the GitHub error
+//                         JSON on stdout, `gh: <message> (HTTP <status>)` on stderr, exit 1. Kinds:
+//                           5xx        502 "Bad Gateway"
+//                           503        503 "Service Unavailable"
+//                           secondary  403 "You have exceeded a secondary rate limit. Please wait a few minutes …"
+//                           422        422 "Validation Failed" (a client error: must not be retried)
+//                         Such a call is logged with `failed: <kind>`, so tests can tell attempts from successes.
+//   Comments may carry any extra keys (e.g. `user: {login, type}`); they are returned unchanged.
 // Answers: POST …/issues → {"number":501,…}; POST …/issues/<n>/comments → {"id":9001}; PATCH/PUT/DELETE → {} (logged,
 // so a test can prove they never happen). Unknown paths exit 1.
 // Every call appends one JSON line to $GH_STUB_DIR/calls.jsonl:
@@ -106,13 +117,38 @@ const labels = [
   ...fields.filter(([k]) => k === 'labels[]' || k === 'labels').map(([, v]) => v),
   ...(inputJson && Array.isArray(inputJson.labels) ? inputJson.labels.map((l) => (typeof l === 'string' ? l : l && l.name)) : []),
 ];
-log({ argv, method, path: route, query: Object.fromEntries(query), fields, input, body, title, labels });
-
 const readJson = (name, dflt) => {
   const p = path.join(dir, name);
   return fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, 'utf8')) : dflt;
 };
 const out = (v) => { process.stdout.write(JSON.stringify(v) + '\n'); process.exit(0); };
+
+const FAIL_KINDS = {
+  '5xx': [502, 'Bad Gateway'],
+  '503': [503, 'Service Unavailable'],
+  secondary: [403, 'You have exceeded a secondary rate limit. Please wait a few minutes before you try again.'],
+  '422': [422, 'Validation Failed'],
+};
+const planFile = path.join(dir, 'fail-plan.json');
+let planned = null;
+if (fs.existsSync(planFile)) {
+  const plan = JSON.parse(fs.readFileSync(planFile, 'utf8'));
+  const hit = plan.find((p) => p.times > 0 && p.method === method && new RegExp(p.route).test(route));
+  if (hit) {
+    hit.times -= 1;
+    fs.writeFileSync(planFile, JSON.stringify(plan));
+    planned = hit.kind;
+  }
+}
+const rec = { argv, method, path: route, query: Object.fromEntries(query), fields, input, body, title, labels };
+if (planned !== null) {
+  const [status, message] = FAIL_KINDS[planned] ?? [500, 'Internal Server Error'];
+  log({ ...rec, failed: planned });
+  process.stdout.write(JSON.stringify({ message, documentation_url: 'https://docs.github.com/rest' }) + '\n');
+  process.stderr.write(`gh: ${message} (HTTP ${status})\n`);
+  process.exit(1);
+}
+log(rec);
 
 if (method === 'POST' && fs.existsSync(path.join(dir, 'fail-post'))) {
   process.stderr.write('gh-stub: HTTP 502\n');

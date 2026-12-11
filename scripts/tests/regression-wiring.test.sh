@@ -696,5 +696,15 @@ else
   rm -rf "$GTMP"
 fi
 
+echo "# 26. maint nightly-green review-fix N-1: the suite notify step blanks the Vercel bypass secret (job-level env)"
+# The suite job's env holds VERCEL_AUTOMATION_BYPASS_SECRET for Playwright; the step that runs nightly-issue.ts needs
+# no secret (R4), so its own env must override it with an empty string ('' or "").
+if [ -z "${sn_step:-}" ]; then
+  bad 'regression-wiring 26: suite job: no step runs node scripts/ci/nightly-issue.ts'
+else
+  check "suite notify step env: VERCEL_AUTOMATION_BYPASS_SECRET: '' (empty string)" \
+    grep -Eq "^[[:space:]]+VERCEL_AUTOMATION_BYPASS_SECRET:[[:space:]]*(''|\"\")[[:space:]]*$" <<<"$sn_step"
+fi
+
 if [ "$fail" = 0 ]; then echo "regression-wiring: all cases pass"; else echo "regression-wiring: FAILURES"; fi
 exit "$fail"

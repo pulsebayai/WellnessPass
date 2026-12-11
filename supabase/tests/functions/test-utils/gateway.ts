@@ -83,9 +83,13 @@ export async function restartOnGateway(
 //
 // HOSTED is true only when SUPABASE_URL is a hosted project URL (https://<20-char ref>.supabase.co). Otherwise (PR CI,
 // the local/ephemeral stack) `gatewayTest` IS `Deno.test` and fetch is not observed: the PR path is unchanged.
-// On hosted, every response from SUPABASE_URL with status 500–599 is classified by its body; a body that is not the
-// functions' JSON error shape (empty, HTML, non-JSON, or JSON without {ok:false, code}) is a platform response. Our own
-// `{ok:false, code:'error'}` 500 is never one, so it never restarts. A case registered with `gatewayTest` restarts
+// On hosted, every response from SUPABASE_URL with status 500–599 is classified by its raw body text
+// (`isPlatformResponse`, narrowed by the reviewer T4 I-3 fix to the ruling's wording "5xx with an empty or non-JSON
+// body, or Cloudflare HTML"): a platform response is a 5xx whose body is empty/whitespace or does not parse as JSON
+// (HTML included), or exactly one of the edge runtime's own limit answers in RUNTIME_LIMIT_ANSWERS. ANY other JSON is
+// never a platform response: our `{ok:false, code:'error'}` 500, a PostgREST-shaped `{code, message, details, hint}`
+// 500, a GoTrue-shaped `{code, msg}` 500, a runtime `WORKER_ERROR` 500 (our own function crashed) and any unknown JSON
+// fail the case at once. A case registered with `gatewayTest` restarts
 // (the whole case, at most MAX_GATEWAY_RESTARTS times) only when an attempt FAILED and that attempt saw a platform
 // response; any other failure propagates unchanged. Each restart logs one line
 // `gateway-restart <status> <case name>: attempt <n>, sb-request-id <id>, x-sb-edge-region <region>; restarting the case`
@@ -105,9 +109,38 @@ export function isHostedTarget(url: string): boolean {
 /** True for this run's target when it is hosted (the nightly against dev); false locally and in PR CI. */
 export const HOSTED: boolean = isHostedTarget(TARGET);
 
-/** A platform-made 5xx: any status 500–599 with a body the functions would never send. */
-export function isPlatformResponse(status: number, body: unknown): boolean {
-  return status >= 500 && status <= 599 && !isFunctionErrorBody(body);
+/** The edge runtime's own limit answers, counted as platform responses on hosted. Shape as recorded by the #40/#57
+ * rule above (the runtime answers with JSON `{code, message}`, no `ok` key: BOOT_ERROR 503, WORKER_LIMIT 546; the
+ * 546 body `{code:'WORKER_LIMIT', message:'Function failed due to not having enough compute resources'}` is also the
+ * fixture of apps/web/lib/pin-change-network.test.ts). Matched exactly: that status, that code, a string message and
+ * no other key. WORKER_ERROR 500 ("Function exited due to an error") is deliberately absent: it is our function
+ * crashing, a product defect, not a platform limit. */
+export const RUNTIME_LIMIT_ANSWERS: readonly { readonly status: number; readonly code: string }[] = [
+  { status: 546, code: 'WORKER_LIMIT' },
+  { status: 503, code: 'BOOT_ERROR' },
+];
+
+/** True when the parsed JSON `body` is exactly one of RUNTIME_LIMIT_ANSWERS for `status`. */
+export function isRuntimeLimitAnswer(status: number, body: unknown): boolean {
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) return false;
+  const keys = Object.keys(body).sort();
+  if (keys.length !== 2 || keys[0] !== 'code' || keys[1] !== 'message') return false;
+  const o = body as Record<string, unknown>;
+  return typeof o.message === 'string' && RUNTIME_LIMIT_ANSWERS.some((a) => a.status === status && a.code === o.code);
+}
+
+/** A platform-made 5xx on hosted, decided from the raw body text: status 500–599 and the body is empty/whitespace,
+ * not JSON (HTML included), or exactly a runtime limit answer. Any other JSON body → false (never restarts). */
+export function isPlatformResponse(status: number, text: string): boolean {
+  if (status < 500 || status > 599) return false;
+  if (text.trim() === '') return true;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return true;
+  }
+  return isRuntimeLimitAnswer(status, parsed);
 }
 
 type PlatformHit = { status: number; requestId: string; region: string };
@@ -127,13 +160,7 @@ function observeTargetFetch(): void {
     } catch {
       text = '';
     }
-    let body: unknown = text;
-    try {
-      body = JSON.parse(text);
-    } catch {
-      body = text;
-    }
-    if (isPlatformResponse(res.status, body)) {
+    if (isPlatformResponse(res.status, text)) {
       platformHits.push({
         status: res.status,
         requestId: res.headers.get('sb-request-id') ?? '-',
@@ -148,6 +175,9 @@ if (HOSTED) observeTargetFetch();
 
 type CaseFn = (t: Deno.TestContext) => void | Promise<void>;
 
+// Known limitation (reviewer T4, recorded for the owner, not redesigned): once an attempt has seen one platform
+// response, ANY failure of that attempt restarts the case, so an intermittent product race that fails in the same
+// attempt as a platform blip is excused (at most MAX_GATEWAY_RESTARTS times; each restart is logged).
 function withPlatformRestart(name: string, fn: CaseFn): CaseFn {
   return async (t: Deno.TestContext) => {
     for (let n = 1; ; n++) {
