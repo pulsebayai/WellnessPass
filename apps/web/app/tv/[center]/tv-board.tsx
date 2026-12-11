@@ -183,7 +183,7 @@ function Row({ row }: { row: TvRow }): React.JSX.Element {
   const token = formatToken(row.token);
   const { label, icon } = tvStateDisplay(row.kind, row.state);
   return (
-    <li data-testid={`tv-row-${row.kind}-${token}`} className={icon === 'served' ? 'tv-row tv-row-served' : 'tv-row'}>
+    <li data-testid={`tv-row-${row.kind}-${token}`} className={icon === 'served' ? 'tv-row tv-served' : 'tv-row'}>
       <span className="tv-sr">{TV_COPY.srPrefix}</span>
       <span data-testid="tv-token" className="tv-token">
         {token}
