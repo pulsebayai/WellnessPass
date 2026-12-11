@@ -1,5 +1,5 @@
 # Intent: Center TV token board
-Author: Sid Krishnaraj (drafted by planner) · Status: draft · Date: 2026-12-11
+Author: Sid Krishnaraj (drafted by planner) · Status: approved (owner, 11 Dec 2026) · Date: 2026-12-11
 Roadmap item: 06-tv-display · Release: R1 · Moves product metric: none directly. Roadmap says "Queue transparency", which is not a product.md metric (O-1). Proposed: commit → visible on the TV ≤ interval + 1 s (p95), as a supporting measure for "peak wait time".
 
 ## Problem
@@ -54,3 +54,13 @@ Realtime (D-57) · sound or chime (recommended out, O-6) · center name or logo 
 - **O-12 Carried from the 05 close-out.**
   - (a) deploy.yml runs the EAS Update after the Vercel step, so a Vercel daily-limit failure skips the phone update. **Recommend a separate maint item** (CI change, never batched; 06 has no mobile change).
   - (b) The hosted-dev nightly is red most nights. It was deferred "until 05 is feature-complete", so it is now due, and it must be green before R1. **Recommend a maint item run beside 06 that merges first**: 06 adds hosted checks (`tv_board` read timing, Vercel protection) that a red nightly cannot prove. Both touch `regression.yml`, so 06 rebases after it.
+
+## Owner decisions (11 Dec 2026, 13:17 IST; intent gate)
+- **O-1:** metric replaced in the roadmap (PR #97): staff action → visible on the TV ≤ interval + 1 s p95; supports peak wait.
+- **O-2: (b).** The TV browser calls `tv_board` as anon. Migration under 06's schema lock, D-59 amended; the architect designs the mechanics, including how the TV reads its poll interval.
+- **O-5: the TV's own built-in browser.** Brand, model and year not yet given. Material risk for the spec: built-in TV browsers often run old engines, below what Next.js 16 supports by default [Likely]. The architect sets a conservative browser floor and a no-JS-feature-surprise build; the owner names the model before the plan gate.
+- **O-6 wording:** owner: "Before serving and ready it should be 'Ready – please collect' and for served it should be 'Served'". The order states have no "ready" state between `preparing` and `served` (architecture.md Order states). **Open for the spec gate:** which existing state shows "Ready — please collect" (see spec conflicts). No new order state is assumed in 06.
+- **O-11:** yes. 06 may replace the 01 placeholder `@smoke` test and change the anon `rpc/tv_board` refusal test to "anon gets only token, counter, state and times" (tester proposes the exact change; this ruling covers those two tests only).
+- **O-12:** (a) EAS-after-Vercel ordering: separate maint item. (b) Nightly repair: separate maint item beside 06, merges first.
+- **O-3, O-4, O-7, O-8, O-9, O-10 and the rest of O-6:** as recommended (public URL, no display key; hide stale tokens; English only; no chime; "+N more waiting"; labels in `apps/web/lib`; one PR; three release-gate additions).
+
