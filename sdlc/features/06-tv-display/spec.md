@@ -638,7 +638,149 @@ Test approach for the tester: Playwright routes the board's poll request (`page.
 - **Q5 (owner) Set-up sheet.** Who writes and prints it (designer drafts the text at the release checklist, center admin keeps it at the TV)? The final web domain (D-47 open item) must be known first.
 
 ## Test strategy
-_To be written by the tester._
+Tester draft, 11 Dec 2026. Nothing here is written yet; every test below is written red before its step's code (D-44 fast lane). "Ephemeral" = PR CI on the local stack; "hosted" = `regression.yml` against dev (nightly) or staging (release). "Mocked" = Playwright `page.route` answers the two Supabase calls, so the test needs no data and also runs on hosted dev/staging.
+
+### 1. AC → test map
+Files: **new** unless marked (append) or (change). "Regr." = joins the regression suite (runs on every PR and in `regression.yml`). "Prod" = also safe for the prod smoke (`--grep @smoke --no-deps`: read-only, no sign-in, no service key).
+
+| AC | Type | File | Regr. | Prod |
+|---|---|---|---|---|
+| AC-1 Grants | pgTAP | `supabase/tests/0040_tv_anon_06.test.sql`; (change) 0009, 0037 (§2) | yes | no (DB) |
+| AC-2 Anon behaviour | pgTAP + Playwright | 0040; (change) 0030 part 6; (change) `apps/web/e2e/smoke.spec.ts` (anon REST rows) | yes | smoke rows only: yes |
+| AC-3 HTML | Vitest | `apps/web/lib/tv-page.test.ts` | yes | — |
+| AC-4 Headers | Vitest + Playwright ephemeral | `tv-page.test.ts` (`tvHeaders`); `apps/web/e2e/tv.spec.ts` (replaced) | yes | yes |
+| AC-5 Poll request | Playwright mocked + Vitest | `apps/web/e2e/tv-board.spec.ts`; `apps/web/lib/tv-board.test.ts` | yes | no |
+| AC-6 One in flight, cadence | Vitest (injected timers/XHR) + Playwright mocked | `tv-board.test.ts`; `tv-board.spec.ts` | yes | no |
+| AC-7 Hidden | Vitest + Playwright mocked | `tv-board.test.ts`; `tv-board.spec.ts` (with UX-AC-16) | yes | no |
+| AC-8 Offline flag ignored | Vitest | `tv-board.test.ts` | yes | — |
+| AC-9 Errors, no backoff | Vitest | `tv-board.test.ts` | yes | — |
+| AC-10 ES5 baseline | Vitest (AST + stripped-globals run) | `apps/web/lib/tv-board-es5.test.ts` | yes | — |
+| AC-11 Parity | Vitest | `apps/web/lib/tv-board-parity.test.ts` | yes | — |
+| AC-12 CI visibility | Playwright ephemeral, real stack, real clock | `apps/web/e2e/tv-visibility.spec.ts` | yes (skips on hosted) | no (writes) |
+| AC-13 Privacy on the wire | Playwright ephemeral, real stack | `apps/web/e2e/tv-real.spec.ts` | yes (service key: local + dev) | no |
+| AC-14 Vercel protection | Playwright hosted nightly + prod smoke | `apps/web/e2e/tv-protection.spec.ts` (`@smoke`; "open" on PR CI) | yes | yes |
+| AC-15 T15/T16 | timing gate (nightly, dev) + stub guards | (append) `scripts/tests/volume-timing.test.sh`; (append) `scripts/tests/seed-volume-guard.test.ts` | yes | no (dev only) |
+| UX-AC-1 Title, lang | Playwright ephemeral, real page | `tv.spec.ts` `@smoke` | yes | yes |
+| UX-AC-2 Header | Playwright, real page (unknown valid slug → `[]` = good read) | `tv.spec.ts` `@smoke` | yes | yes |
+| UX-AC-3 Starting | Playwright mocked (held response) | `tv-board.spec.ts` | yes | no |
+| UX-AC-4 Text + icon | Playwright mocked | `tv-board.spec.ts` | yes | no |
+| UX-AC-5 Token format | Playwright mocked | `tv-board.spec.ts` | yes | no |
+| UX-AC-6 Unknown state | Playwright mocked | `tv-board.spec.ts` | yes | no |
+| UX-AC-7 Empty | Playwright mocked | `tv-board.spec.ts` | yes | no |
+| UX-AC-8 No oracle | Playwright ephemeral, real stack | `tv-real.spec.ts` | yes (local + dev) | no |
+| UX-AC-9 Overflow | Playwright mocked | `tv-board.spec.ts` | yes | no |
+| UX-AC-10 Overflow ignores served | Playwright mocked | `tv-board.spec.ts` | yes | no |
+| UX-AC-11 Served linger | Playwright mocked | `tv-board.spec.ts` | yes | no |
+| UX-AC-12 Order as returned | Playwright mocked | `tv-board.spec.ts` | yes | no |
+| UX-AC-13 Reconnecting | Playwright mocked + `page.clock` | `tv-board.spec.ts` | yes | no |
+| UX-AC-14 Stale hides | Playwright mocked + `page.clock` (3 cut kinds) | `tv-board.spec.ts` | yes | no |
+| UX-AC-15 Back online | Playwright mocked + `page.clock` | `tv-board.spec.ts` | yes | no |
+| UX-AC-16 Hidden tab | Playwright mocked + `page.clock` | `tv-board.spec.ts` | yes | no |
+| UX-AC-17 Connection line | Playwright mocked | `tv-board.spec.ts` | yes | no |
+| UX-AC-18 Contrast | Playwright mocked | `tv-board.spec.ts` | yes | no |
+| UX-AC-19 Token size | Playwright mocked, 2 viewports | `tv-board.spec.ts` | yes | no |
+| UX-AC-20 No scrollbars | Playwright mocked, 2 viewports | `tv-board.spec.ts` | yes | no |
+| UX-AC-21 No personal data | Playwright ephemeral, real stack; prod: same regexes on an unknown slug | `tv-real.spec.ts`; `tv.spec.ts` `@smoke` (partial) | yes | partial |
+| UX-AC-22 No live region, no focus | Playwright mocked | `tv-board.spec.ts` | yes | no |
+| UX-AC-23 Screen reader names | Playwright mocked (`ariaSnapshot`) | `tv-board.spec.ts` | yes | no |
+| UX-AC-24 No motion | Playwright mocked | `tv-board.spec.ts` | yes | no |
+| UX-AC-25 No-JS fallback | Playwright, `javaScriptEnabled: false` | `tv.spec.ts` `@smoke` | yes | yes |
+| UX-AC-26 Watchdog fallback | Playwright, script aborted + `page.clock` 20 s | `tv-board.spec.ts` | yes | no |
+| UX-AC-27 No tokens in server HTML | Vitest + Playwright real stack (raw GET); prod: raw GET of an unknown slug | `tv-page.test.ts`; `tv-real.spec.ts`; `tv.spec.ts` `@smoke` (partial) | yes | partial |
+| UX-AC-28 Narrow | Playwright mocked, 390×844 | `tv-board.spec.ts` | yes | no |
+| UX-AC-29 Pixel shift (if kept) | Playwright mocked + `page.clock` 10 min | `tv-board.spec.ts` | yes | no |
+| UX-AC-30 Real TV | manual, release gate | `sdlc/releases/R1/` evidence | release | — |
+
+**Count by primary type (45 ACs):** Vitest 7 (AC-3, 6, 7, 8, 9, 10, 11) · pgTAP 2 (AC-1, 2) · Playwright ephemeral 33 (AC-4, 5, 12, 13 + UX-AC-1–29; 24 of them mocked) · Playwright hosted/protection 1 (AC-14) · timing gate 1 (AC-15) · manual real TV 1 (UX-AC-30). Also in the prod smoke: AC-2 (anon rows), AC-4, AC-14, UX-AC-1, 2, 25, and parts of UX-AC-21 and 27.
+
+**Test details that the ACs leave open (tester choices):**
+- 0040 uses `test-utils/isolation_prelude_05.psql` + `pg_temp.seed05()` (rows at `e2e-iso3-a` today; +91 90000 030xx; rolled back). Anon = `set local role anon` + `request.jwt.claims` `{"role":"anon"}`. Every call goes through a null-safe wrapper (05 `q05` pattern), so before the migration each line is one not-ok line, never a file abort. AC-2 "same as owner" compares `array_agg(row(t.*)::text order by ordinality)`, with an owner-side guard that the result has ≥ 1 row. `tv_settings()` 3000 case: the setting is changed in the test transaction the 0039 way. Authenticated personas calling `tv_settings()` → 42501 is added to 0040 (0030 covers `tv_board`).
+- AC-4: the `/tv/<slug>` response must carry every security header that `/c/<slug>` carries, with the same value (no hard-coded CSP copy), plus the four `tvHeaders` values. `HEAD` → same status and headers, empty body. Invalid slug (`/tv/BAD_`, `/tv/demo`) → 404, no `<script src`.
+- AC-6/7/8/9 in Vitest: `tv-board.js` is read with `fs` and run in `node:vm` with test doubles for `env` (fake `now`, timers, `createXhr`, `document`). This pins exact cadence (`max(t, start + interval)`), the `requestTimeoutMs` abort, and FR-4 (first settings failure → 2000, later failure keeps the last good value). No jsdom (not installed; no new dependency).
+- Mocked Playwright: `page.route('**/rest/v1/rpc/tv_board**')` and `'**/rest/v1/rpc/tv_settings'` fulfil with `access-control-allow-origin: *` (and answer `OPTIONS`), or hold the route (no answer), or `route.abort()`. Timing uses `page.clock.install()` before `goto`, then `runFor`/`fastForward`. The hidden tab is simulated by an init script that makes `document.hidden`/`visibilityState` settable, then dispatches `visibilitychange`.
+- AC-12: one MutationObserver (init script) records `Date.now()` per `tv-status` text change and per row add/remove. The test runs 2 check-ins at a throwaway center × 5 advances (tea → preparing → served → completed (tea row leaves, shake row joins) → shake preparing → served) = 10 samples, at random 0–2000 ms offsets. Delay = DOM time − Node time when `postQueueAction` answered (same host clock). Every sample is printed. Gate: p95 (nearest rank, = max at n = 10) ≤ 3000 ms. Ephemeral only (`test.skip` unless `WP_BASE_URL` is localhost).
+- Privacy regexes (UX-AC-21): `\+91`, `\b[6-9]\d{9}\b`, UUID `\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`, the throwaway center `name` and every pool member display name created by the test. The visible-text check uses a whitelist: the §4 copy strings, `\d{3,4}` tokens, `\d{2}:\d{2}(:\d{2})?` times.
+
+### 2. Existing tests that must change
+None of these is a deletion. Each replacement keeps every other assertion and pins the new state exactly. "Have" = owner ruling exists; "needed" = must be ruled before the tester commits the change.
+
+| # | File:line | Current assertion | Proposed assertion (exact) | Why not a weakening | Ruling |
+|---|---|---|---|---|---|
+| 1 | `supabase/tests/0009_grants_02.test.sql:65–72` (+ section count "(3)" → "(4)", `plan(67)` → `plan(68)`) | `is_empty`: no public SECURITY DEFINER function (extension members excluded) has EXECUTE for PUBLIC, anon or authenticated | (a) the same `is_empty` with the predicate `pg_temp.public_execute(p.oid) or has_function_privilege('authenticated', p.oid, 'EXECUTE')`, label "… no EXECUTE for public, authenticated"; (b) `is(array(select format('public.%s(%s)', p.proname, oidvectortypes(p.proargtypes)) from pg_proc p where p.pronamespace = 'public'::regnamespace and p.prosecdef and <same extension filter> and has_function_privilege('anon', p.oid, 'EXECUTE') order by 1), array['public.tv_board(text)', 'public.tv_settings()'], 'public definers EXECUTE for anon = exactly {tv_board(text), tv_settings()} (D-60)')` | PUBLIC and authenticated stay "none" for every definer. anon goes from "none" to an exact two-item set: a third anon definer, a missing one or an overload fails. Since (a) proves PUBLIC holds nothing, (b) counts only direct anon grants | **needed** (OQ-1) |
+| 2 | `supabase/tests/0037_grants_05.test.sql:410–416` (+ header l.38–40, comment l.408) | `tv_board(text)` exists; EXECUTE service_role only; none for PUBLIC, anon, authenticated | Same `ok`, with `and has_function_privilege('anon', …, 'EXECUTE')` in place of `and not has_function_privilege('anon', …)`; label "public.tv_board(text) exists; EXECUTE for service_role and anon only (none for PUBLIC, authenticated; 06 D-60)". l.417–424 (attributes) unchanged | Exists, service_role, PUBLIC-none and authenticated-none are still asserted. The anon flip is the decided design (O-2 (b)) and is pinned exactly in #1 | **needed** (OQ-1) |
+| 3 | `supabase/tests/0030_isolation_05.test.sql:656–684` (+ header l.33–36, red note l.76–77; plan "+ 13" → "+ 14") | 12 cells: every client persona, anon included, `select count(*) from tv_board('e2e-iso3-a')` → 42501 | Loop filter `p.persona not in ('service_role', 'anon')`: **11** authenticated cells → 42501 (unchanged). Plus 2 lines: (i) owner guard `ok(count(*) from tv_board('e2e-iso3-a') >= 1)` (non-vacuity); (ii) as anon, `is(<row array as anon>, <row array as owner>)`, label "anon EXECUTE tv_board(e2e-iso3-a) = owner result (D-60)". Guard l.661–665 unchanged | Every authenticated persona is still refused. The anon cell moves from "refused" to "exactly the owner's rows", a stronger check than a status. The guard makes it fail if the prelude has no rows | **needed** (OQ-1) |
+| 4 | `apps/web/e2e/smoke.spec.ts:177–213` | one test: anon `rpc/tv_board` and `rpc/admin_set_platform_settings` → 4xx (< 500), no array, code 42501/PGRST202 | Split in two. (i) `@smoke anon rpc/admin_set_platform_settings → refused, no rows`: the same body, for that function only. (ii) `@smoke anon rpc/tv_board and rpc/tv_settings → TV columns only`: `tv_board` with `p_center_slug: 'zz-smoke-06'` (valid, unknown) and `?select=token_no,kind,state` → 200 and body exactly `[]`; with no `select` and slug `e2e-center` → 200, an array, every row's keys exactly `token_no, kind, queued_at, state, state_changed_at` (`[]` on prod); `?select=<c>` for each `c` of `id, visit_id, center_id, membership_id, member_name, display_name, phone, balance, label` → 4xx (< 500), no array; `tv_settings` with `{}` → 200, body one integer, 1000–30000 | The admin function's refusal is untouched. `tv_board` goes from "refused" to "only the five TV columns, never an id or personal column", proved without data, so it stays prod-safe. `tv_settings` is a new prod row | have (O-11) |
+| 5 | `apps/web/e2e/tv.spec.ts:5–15` | `/tv/demo`: heading "Token board", "Wellness Pass", `tv-clock` `^\d{1,2}:\d{2}`, body has no `+91` / `\b[6-9]\d{9}\b`, no console errors | Replaced by `@smoke` tests on `/tv/zz-smoke-06`: every old assertion kept (heading, "Wellness Pass", `tv-clock` `^\d{2}:\d{2}$` once started, the same phone regex on `outerHTML`, which is stricter than body text, no console errors), plus UX-AC-1, UX-AC-2, `data-state="live"` within 2 × 2000 + 1000 ms, UX-AC-25 and the prod-safe parts of UX-AC-21/27. `/tv/demo` → 404 (reserved slug, OQ-8) | Each old assertion still holds on a valid slug. `demo` can no longer be a TV slug (`RESERVED_SLUGS`), so asserting its 404 replaces asserting its placeholder | have (O-11); the `/tv/demo` → 404 line follows OQ-8 |
+| 6 | `scripts/tests/volume-timing.test.sh` (append only) | T1–T14, reconciliation | New 5j T15 and 5k T16 blocks, constants and `--self-test` verdict lines. No existing line changes. T16 runs in its own `T16` psql step (see "ACs needing a spec change" #6), so T10's stdout contract and the existing stub tests stay as they are | Additive | none needed (append) |
+| 7 | `scripts/tests/seed-volume-guard.test.ts` (append only) | stub harness for T10–T14 | New stub replies for T15 (anon POST) and `T16.out`, defaulting to pass; new tests appended at the end. The defaults keep every existing test green | Additive. The new test names do not match `VOLUME_SHARD_RE` (`T1[0-4]\|catalog`), so they run in shard 2; `run.sh` is not changed | none needed |
+
+**Checked and unchanged:** 0001 l.47; 0004 (tables only); 0009 l.73–77 (service_role on every public definer: `tv_settings` grants it), l.98–103, l.138; 0010/0011/0014/0015/0022/0028 anon checks (each names its own functions, never `tv_board`/`tv_settings`); 0037 l.235–261 (`platform_settings`, anon none) and l.417–424; 0030 part 2; 0038 l.397–413 and every row test; 0039; smoke.spec.ts l.111–175; `supabase/tests/migrations/05_down.test.sh` l.416–424 (it runs at the 05 versions; its final full `db reset` only checks 05 objects exist); Deno function tests (none calls `tv_board`; `rpc/` cases are about `private`). No test enumerates routes under `apps/web/app` or files under `apps/web/public` [Certain: grep].
+
+### 3. Tests-first order
+Plan steps are the planner's. Proposed shape, with the red each test commit must show:
+
+| Step | Kind | Tests written first | Job read for red | Red for the expected reason |
+|---|---|---|---|---|
+| P1 probe | trivial, no test | — | — | — |
+| M1 migration | **single, never batched** | 0040; changes #1–#3; smoke.spec #4 | `db` (~2 min); then `web e2e` for #4 | 0040: `tv_settings` lines not ok with 42883 "function public.tv_settings() does not exist"; anon `tv_board` lines not ok with 42501. 0009 (b): got `{}`, want the two names. 0037: the anon line not ok. 0030: the anon cell gets 42501, not rows. smoke #4: `tv_board` 401/42501 (not 200 `[]`), `tv_settings` 404 PGRST202. Every other line in these files stays ok |
+| M1b down test (only if ruled, §8 #9) | single (CI change) | `supabase/tests/migrations/06_down.test.sh`; regression-wiring case | `db` | "no down file for 20261211000002" |
+| W web | **batchable** (one red run; W1 + W2 together or split by the planner) | W1 Vitest: `tv-page.test.ts`, `tv-board.test.ts`, `tv-board-es5.test.ts`, `tv-board-parity.test.ts`. W2 Playwright: `tv.spec.ts` (replaced), `tv-board.spec.ts`, `tv-real.spec.ts`, `tv-visibility.spec.ts`, `tv-protection.spec.ts` | `unit` (~1 min) for W1; `web e2e` for W2 | W1: every test fails on its own load: `ENOENT …/apps/web/public/tv-board.js`, or "Failed to load url ./tv-page" (lazy `await import` inside each test, so it is one failure per test, not a file abort). The `typecheck` job is also red with TS2307 for `./tv-page` and `./tv-labels`; that is expected and recorded. W2: each test's **first** assertion is the guard `expect(res.headers()['x-wp-release'], '06 TV route not built').toBeTruthy()` or `getByTestId('tv-board')` attached. Today `/tv/<slug>` is the React placeholder: 200, no `x-wp-release`, no `tv-board`, and `/tv/demo` is 200, not 404. Any other first failure is a wrong-reason red |
+| T timing | **single** (the script receives `DEV_DB_URL`; D-44) | seed-volume-guard tests (#7), then the volume-timing blocks (#6) | `scripts volume` shard 2 | Stub run: `timing.txt` has no `T15 …` / `T16 …` line; T15 sends no POST to `rpc/tv_board`. The T15/T16 code is itself a tester-owned test path (as T10–T14 in 05). The verifier checks it |
+
+**ES5 check (AC-10), feasible with what is installed:** `typescript` is already a devDependency of `apps/web` (`~5.9.3`) and of the root [Certain: package.json files]. `ts.createSourceFile(path, text, ts.ScriptTarget.ES5, true, ts.ScriptKind.JS)` gives a full syntax tree with no new package. The test:
+1. `parseDiagnostics` is empty, and `new vm.Script(text)` compiles (sloppy-script parse, so the file is not a module: no `import`/`export`).
+2. It walks every node and fails on the deny list, with line:col: arrow functions, classes, template literals, `let`/`const` (`NodeFlags.Let|Const`), destructuring patterns, spread/rest, default parameters, `for…of`, computed or shorthand properties, method shorthand, get/set accessors in literals, `async`/`await`, generators, `**`, `?.`, `??`, BigInt, numeric separators, `0b`/`0o` literals, regex flags `u`/`y`/`s`, and trailing commas in call arguments.
+3. It fails on any identifier or property access named in the "Browser floor" deny list (`fetch`, `Promise`, `Map`, …, `classList`, `dataset`, `.timeout`).
+4. It runs the script in a `vm` context where those globals and prototype methods are **deleted** (`Promise`, `Map`, `Set`, `Symbol`, `Proxy`, `Reflect`, `Intl`, `fetch`, `Array.prototype.includes/find/findIndex`, `String.prototype.padStart/padEnd/startsWith/endsWith/repeat`, `Object.assign/entries/values`, `Array.from/of`, `toLocale*`). Then it calls `start()` with doubles for one full read cycle, so a use that slips past the static scan throws.
+- It cannot prove how an old engine behaves (CSS, XHR quirks, TLS). Only UX-AC-30 does.
+
+**Parity (AC-11):** a fixed table run through both `window.WpTvBoard` (from the `vm` run) and `@wp/domain` (already imported by other `apps/web/lib` tests). Inputs for `normalizePollInterval`: 999, 1000, 1500, 30000, 30001, 2000.5, `'2000'`, `null`, `undefined`, `NaN`, `Infinity`, −1. For `pollIsStale`: interval 2000 at deltas 3999, 4000, 4001, and a negative delta. For `formatToken`: every integer 1–9999 must give the same string; 0, 10000, 1.5, `NaN` and `'12'` give `''` in the script and a throw in the domain.
+
+### 4. Fixtures and data hygiene
+- **Mocked tests** use slug `e2e-center`. No request reaches Supabase (every board and settings call is routed). Row data is test-made tokens only.
+- **Real-stack tests** (`tv-real`, `tv-visibility`) use only the existing helpers. `checkinCenter()` makes throwaway centers `e2e-tmp-<runId>-<n>` with the test menu, which are deactivated in `afterAll`. `freshCheckInMember()` uses pool members +91 90000 6xxxx–9xxxx (D-38, never deleted) with their own grant. `freshPoolStaff()` + `postQueueAction()` do the advances. Fixture `E2E Center` and the fixture wallets (10/5/3) are never checked in or written (04 H-1/H-3; `fixture-wallets.test.ts` still guards them). UX-AC-8 uses three throwaway centers: active with an empty queue, deactivated (`setCenterActive(false)`), and an unknown valid slug `zz-none-<runId>`.
+- **Service key:** real-stack tests `test.skip(!hasServiceKey())`, so they run on the local stack and hosted dev only, never on staging or prod (admin-db `assertSafeTarget`).
+- **Prod:** only `@smoke` tests in `tv.spec.ts`, `tv-protection.spec.ts` and the smoke.spec rows run there. They are GET/HEAD of `/tv/<unknown slug>` and anon RPC reads with unknown slugs or `{}`. They need no sign-in and write nothing.
+- **Hosted dev lanes:** Playwright runs `workers: 1`. Each real-stack test owns its throwaway center, so the nightly and a manual dev run cannot see each other's tokens. No test reads `e2e-center`'s live board on hosted dev.
+- **pgTAP:** everything runs in one transaction that is rolled back (+91 90000 030xx from the 05 prelude). T16 builds its queue in a rolled-back transaction (vol members 0032–0181, as T10).
+- Pitfalls that apply here: wrap any reused postgrest builder in `Promise.resolve(builder)` once; never call `JSON.stringify` on a DOM or tree without a replacer. The RNTL and Maestro items do not apply (no mobile test).
+
+### 5. Hosted, nightly and release
+- **T15/T16** go in `volume-timing.test.sh --full`. regression.yml step (b) already runs it on dev, so no workflow change [Certain: regression.yml l.126–130]. T15: 20 × the TV's exact POST (anon key only) for `vol-a`, every reply 200 + JSON array, p95 ≤ 1000 ms, median reported. T16: its own `T16` psql step: build the 150-visit queue as T10 does, `t16|<rows>` line (must be 150, so the run is not vacuous), 3 warm-ups + 30 × `set local role anon; explain (analyze, format json) select * from public.tv_board('vol-a'); reset role;`, p95 ≤ 50 ms, then rollback.
+- **Vercel protection:** `tv-protection.spec.ts` (`@smoke`) as specified under Security. Each request uses `request.newContext({ storageState: { cookies: [], origins: [] }, maxRedirects: 0 })`, so the global bypass cookie is not used. `TARGET` is unset in `ci.yml`, so a localhost base URL → "open". The bypass header goes only on the dev/staging second request. The secret is never printed or put in an assertion message.
+- **Prod smoke rows (read-only):** `/tv/zz-smoke-06` → 200, the board marker, no personal data, the AC-4 headers; `/tv/BAD_` → 404; no-JS fallback (UX-AC-25); smoke.spec #4 rows (`tv_board` → `[]` and the column set, `tv_settings` → integer); `admin_set_platform_settings` still refused; `tv-protection` → "open" on prod (this also answers OQ-6 on every release smoke).
+- **Manual release gate (UX-AC-30, OQ-3, O-10):** on the pilot TV, the board starts (not the fallback); the farthest distance at which a person reads a 4-digit token and its word, in metres, with the screen size; no overscan cut; icons show as shapes; no scrollbar; no auto-standby within 4 h. TV stopwatch: ≥ 20 samples of staff tap → TV change, p95 ≤ interval + 1 s (≤ 3 s at 2000 ms), raw samples in the evidence. Egress: dashboard reading before and after a run with a TV on. Protection off/on times if OQ-3 (d) is chosen. Evidence goes in `sdlc/releases/R1/`.
+- **Rebase on maint `nightly-green`:** that item merges first and edits `regression.yml`, `volume-timing.test.sh` and `regression-wiring.test.sh`. 06 edits neither workflow nor `regression-wiring.test.sh` (unless #9 below is ruled in). In `volume-timing.test.sh`, 06 adds only new lines: header items 5j/5k after 5i, a constants block after the 05 block, self-test lines after the T14 lines, and the T15/T16 run blocks after the `reconcile05` step. In `seed-volume-guard.test.ts`, 06 appends at the end of the file. The tester writes T (§3) only after the maint merge, so the rebase is plain appends.
+
+### 6. Android
+- 06 test paths: `supabase/tests/0040_tv_anon_06.test.sql`, 0009/0030/0037 (changes), `apps/web/lib/tv-*.test.ts` (4), `apps/web/e2e/tv*.spec.ts` (5) + `smoke.spec.ts`, `scripts/tests/volume-timing.test.sh`, `scripts/tests/seed-volume-guard.test.ts`, and if ruled `supabase/tests/migrations/06_down.test.sh` + `scripts/tests/regression-wiring.test.sh`. **None is under `apps/mobile/.maestro/**` or `packages/**`, and none is an input of `android-e2e-fingerprint.sh`** [Certain: INPUTS list]. No fixture is added under `packages/**`.
+- Under D-07 the 06 PR does **not** need the `mobile-e2e` label: no mobile code, no native change, no fingerprint input. `mobile-native-unchanged` still runs in `unit`. If the owner wants the full regression before merge anyway, add the label: the APK cache hits, so the run is warm (~17 min, not ~40).
+
+### 7. Testability IDs
+The tests need no ID beyond spec.ux.md §8 and C-5 (`tv-board` with `data-state`, `tv-clock`, `tv-column-*`, `tv-row-<kind>-<token>`, `tv-token`, `tv-status`, `tv-status-icon` with `data-icon`, `tv-empty-*`, `tv-overflow-*`, `tv-connection`, `tv-panel-starting`, `tv-panel-stale`, `tv-fallback`). The tests also read `window.WpTvBoard`, `window.WpTvBoardStarted`, `#tv-config` and the `x-wp-release` header, all part of the spec contract. If the builder names any of these differently, the tests win (they quote the spec).
+
+### 8. ACs needing a spec change (tester cannot test them as written)
+1. **AC-1 "anon privileges on every table and view are unchanged"** has no baseline that a test can compare against. Proposed: "anon holds no table, column or sequence privilege in schemas `public` and `private`". This is an invariant 0040 can assert. [Uncertain whether it holds today; if not, the red run shows it before the migration.]
+2. **AC-3 "No `class` value from Tailwind"** cannot be enumerated. Proposed: "every class name used in the HTML is defined by a selector in the inline `<style>`, and the HTML references no `/_next/` URL and no `<link rel="stylesheet">`".
+3. **UX-AC-8** must say "valid-format unknown slug" (C-3), or it contradicts FR-2's 404.
+4. **FR-2 invalid slug → 404 and `HEAD`**, **FR-4 settings fallback** and **FR-6 clock corrected by server time** have no AC. Proposed: AC-4b (invalid slug or `demo` → 404 with no script; `HEAD` = same status and headers, empty body); AC-5b (first settings failure → 2000; a later failure keeps the last good value; every value normalised); UX-AC-2b (device clock 3 h off → the clock shows IST from `serverNow`). The tests above already cover them; the ACs make them gate items.
+5. **Owner choices left open block exact copy and conditional tests:** OQ-4 served word (UX-AC-4, 11, 20), Q3 pixel shift (UX-AC-29), OQ-5 reload (**FR-8 has no AC at all**; if yes, add: `HEAD` 200 with a new `x-wp-release` → one reload; `HEAD` failed → no reload; at most one 04:00 IST reload per IST date). Tests are written only after these rulings, never against a placeholder.
+6. **AC-15 / T16 "inside T10's existing transaction":** proposed "in its own rolled-back `T16` transaction that builds the same 150-visit queue". This changes neither T10's stdout contract nor the existing stub tests in `seed-volume-guard.test.ts`, at a cost of ≈ 5–10 s per night.
+7. **UX-AC-14 vs §8** overflow lines: read as "present while live or reconnecting, removed when stale" (C-6). The AC text should say so.
+8. **AC-12 "p95 and max"** with 10 samples: the nearest-rank p95 equals the max, so one gate is enough. The AC should say "10 samples, max ≤ 3000 ms".
+9. **The down script has no AC and no CI test.** 03–05 each have a `migrations/0N_down.test.sh` step in the `db` job; adding `06_down.test.sh` needs one `ci.yml` step (a CI change, single, never batched), which "No workflow file changes" excludes. Options: (a) add the AC, the script and the ci.yml step; (b) accept the down untested (grants only, no data). The architect or owner decides.
+
+### 9. Risks and gaps in testability
+1. **Old-engine behaviour is unprovable in CI** (CSS floor, XHR quirks, TLS roots). The AST and stripped-globals checks only stop drift. [Certain] UX-AC-30 is the only proof.
+2. **Wrong-reason red in the W batch:** many Playwright tests fail the same way before the route exists. Each starts with a named guard assertion, so the verifier can check one line per test. [Likely]
+3. **AC-12 on a shared runner:** the real clock, a 2 s interval and max ≤ 3 s leave ≈ 1 s of headroom. A slow runner tick could flake it. Every sample is printed, so a flake is visible. [Likely low]
+4. **Hosted proof comes late.** T15, T16 and the dev/staging protection branch first run on the first nightly after 06 deploys to dev (merge to main), and only once maint `nightly-green` makes the nightly reliable. Before merge, only the stubs and self-tests prove them. [Certain]
+5. **Mocked CORS:** fulfilled cross-origin routes must carry `access-control-allow-origin` and answer the preflight, or Chromium blocks them. The helper sets this once. [Uncertain until the first W run]
+6. **T15 times an empty board on dev** (vol-a has no open orders outside the rolled-back T10/T16 transactions). It measures the network and the gateway, not row volume; T16 covers DB cost at 150 rows. [Likely acceptable]
+7. **Owner rulings pending** (OQ-1 for changes #1–#3, OQ-4, Q3, OQ-5, OQ-8): the M1 tests and the affected UX tests cannot be committed before them. [Certain]
+8. **The `typecheck` job is red on the W test commit** (TS2307 for modules not built yet), as well as the step's own jobs. This is expected and recorded in the handoff. [Likely]
+9. **Staging has no service key**, so the real-stack tests skip there. Staging coverage = mocked tests + `@smoke` + the manual gate. [Certain]
+10. **The privacy regex vs the anon key in the HTML:** a JWT could hold a digit run. `\b` boundaries and base64 letters around it make a false hit unlikely; the local anon key is fixed, so any hit would be deterministic, not a flake. [Likely]
 
 ## Existing tests contradicted
 "Ruling needed" = a test assertion changes; CLAUDE.md requires an owner ruling. The owner has ruled only on `tv.spec.ts` and the `tv_board` half of the smoke test (O-11).
