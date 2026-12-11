@@ -1,0 +1,280 @@
+// 06 tv-display, plan step 4a (batch W1): TV copy, state → label/icon, constants, CSS and watchdog text
+// (spec "API / interfaces → tv-labels.ts", "UX flows & screens" §2–§5a, §4 copy table; AC-3 constants half,
+// UX-AC-4 / UX-AC-6 wording, A3 served wording with the en dash U+2013).
+// Every expected string is typed here from UX §4, never imported from the module. Special characters are written as
+// escapes so no editor or font can swap them: EN DASH U+2013, HORIZONTAL ELLIPSIS U+2026, MIDDLE DOT U+00B7.
+//
+// Loading (05 precedent, centers-query.test.ts): non-literal specifier + local type, so `typecheck` and `next build`
+// stay green before the module exists; every test calls `load()` itself and fails alone with Vitest's missing-module
+// error naming `tv-labels` until the builder's pass.
+import vm from 'node:vm';
+import { describe, expect, it } from 'vitest';
+
+type TvKind = 'tea' | 'shake';
+type TvConnection = 'connecting' | 'live' | 'reconnecting' | 'reconnectingNoTime';
+type TvIcon = 'queued' | 'preparing' | 'served' | 'unknown';
+type LabelsModule = {
+  TV_ROWS_PER_COLUMN: number;
+  TV_START_WATCHDOG_MS: number;
+  TV_SERVED_TEA_LABEL: string;
+  TV_COPY: Record<string, string>;
+  tvStateDisplay(kind: TvKind, state: string): { label: string; icon: TvIcon };
+  tvOverflowText(n: number): string;
+  tvConnectionText(c: TvConnection, lastOkIst: string | null): string;
+  TV_CSS: string;
+  TV_NOSCRIPT_CSS: string;
+  TV_WATCHDOG_JS: string;
+};
+const LABELS_MODULE: string = '@/lib/tv-labels';
+async function load(): Promise<LabelsModule> {
+  return (await import(/* @vite-ignore */ LABELS_MODULE)) as LabelsModule;
+}
+
+const EN_DASH = '–';
+const ELLIPSIS = '…';
+const MIDDOT = '·';
+const SERVED_TEA = `Ready ${EN_DASH} please collect`;
+
+// UX §4, key by key (spec TV_COPY type lists exactly these keys).
+const EXPECTED_COPY: Record<string, string> = {
+  title: `Token board ${MIDDOT} Wellness Pass`,
+  eyebrow: 'Wellness Pass',
+  heading: 'Token board',
+  columnTea: 'Tea',
+  columnShake: 'Shake',
+  stateQueued: 'Waiting',
+  statePreparing: 'Preparing',
+  stateServedTea: SERVED_TEA,
+  stateServedShake: 'Served',
+  stateUnknown: 'Ask at the counter',
+  srPrefix: 'Token ',
+  empty: 'No tokens waiting',
+  connConnecting: `Connecting${ELLIPSIS}`,
+  connReconnectingNoTime: `Reconnecting${ELLIPSIS}`,
+  panelStartingTitle: `Starting the board${ELLIPSIS}`,
+  panelStartingBody: 'Token numbers will show here in a moment.',
+  panelStaleTitle: `Reconnecting${ELLIPSIS}`,
+  panelStaleBody: 'Token numbers will show again when the connection is back.',
+  panelStaleHelp: 'Please ask at the counter.',
+  fallbackTitle: "The live board can't run in this browser.",
+  fallbackBody: 'Please ask at the counter for your token.',
+  fallbackStaff: 'Staff: open this page in a newer browser. See the TV set-up sheet.',
+  clockPlaceholder: '--:--',
+};
+
+const EXPECTED_WATCHDOG =
+  '(function(){setTimeout(function(){if(window.WpTvBoardStarted!==true){var b=document.getElementById("tv-board");' +
+  'if(b){b.setAttribute("data-state","fallback");}}},20000);})();';
+
+// ---- tiny CSS reader (enough for a plain stylesheet: rules, one level of @media) ----
+function stripComments(css: string): string {
+  return css.replace(/\/\*[\s\S]*?\*\//g, '');
+}
+/** Selector / at-rule preludes: the text before every `{`. */
+function preludes(css: string): string[] {
+  return [...stripComments(css).matchAll(/([^{}]+)\{/g)].map((m) => m[1]!.trim());
+}
+/** Declaration blocks: innermost `{ … }` bodies. */
+function blocks(css: string): string[] {
+  return [...stripComments(css).matchAll(/\{([^{}]*)\}/g)].map((m) => m[1]!);
+}
+function declarations(block: string): { prop: string; value: string }[] {
+  return block
+    .split(';')
+    .map((d) => d.trim())
+    .filter((d) => d.includes(':'))
+    .map((d) => {
+      const i = d.indexOf(':');
+      return { prop: d.slice(0, i).trim().toLowerCase(), value: d.slice(i + 1).trim() };
+    });
+}
+function classSelectors(css: string): string[] {
+  return preludes(css)
+    .filter((p) => !p.startsWith('@'))
+    .flatMap((p) => [...p.matchAll(/\.(-?[A-Za-z_][\w-]*)/g)].map((m) => m[1]!));
+}
+
+describe('tv-labels: copy and constants', () => {
+  it('TV_COPY: every string equals UX §4', async () => {
+    const { TV_COPY } = await load();
+    expect(Object.keys(TV_COPY).sort()).toStrictEqual(Object.keys(EXPECTED_COPY).sort());
+    for (const [k, v] of Object.entries(EXPECTED_COPY)) expect(TV_COPY[k], k).toBe(v);
+  });
+
+  it('TV_SERVED_TEA_LABEL: U+2013 at index 5, one space each side', async () => {
+    const { TV_SERVED_TEA_LABEL, TV_COPY } = await load();
+    expect(TV_SERVED_TEA_LABEL).toBe(SERVED_TEA);
+    expect(TV_SERVED_TEA_LABEL.codePointAt(5)).toBe(0x2013);
+    expect(TV_SERVED_TEA_LABEL[4]).toBe(' ');
+    expect(TV_SERVED_TEA_LABEL[6]).toBe(' ');
+    expect(TV_SERVED_TEA_LABEL).not.toContain('—'); // not the em dash
+    expect(TV_SERVED_TEA_LABEL).not.toContain('-');
+    expect(TV_COPY.stateServedTea).toBe(TV_SERVED_TEA_LABEL);
+  });
+
+  it('TV_ROWS_PER_COLUMN = 6; TV_START_WATCHDOG_MS = 20000', async () => {
+    const { TV_ROWS_PER_COLUMN, TV_START_WATCHDOG_MS } = await load();
+    expect(TV_ROWS_PER_COLUMN).toBe(6);
+    expect(TV_START_WATCHDOG_MS).toBe(20000);
+  });
+
+  it("tvStateDisplay: tea and shake × queued, preparing, served, '', 'cancelled'", async () => {
+    const { tvStateDisplay } = await load();
+    const unknown = { label: 'Ask at the counter', icon: 'unknown' };
+    expect(tvStateDisplay('tea', 'queued')).toStrictEqual({ label: 'Waiting', icon: 'queued' });
+    expect(tvStateDisplay('tea', 'preparing')).toStrictEqual({ label: 'Preparing', icon: 'preparing' });
+    expect(tvStateDisplay('tea', 'served')).toStrictEqual({ label: SERVED_TEA, icon: 'served' });
+    expect(tvStateDisplay('tea', '')).toStrictEqual(unknown);
+    expect(tvStateDisplay('tea', 'cancelled')).toStrictEqual(unknown);
+    expect(tvStateDisplay('shake', 'queued')).toStrictEqual({ label: 'Waiting', icon: 'queued' });
+    expect(tvStateDisplay('shake', 'preparing')).toStrictEqual({ label: 'Preparing', icon: 'preparing' });
+    expect(tvStateDisplay('shake', 'served')).toStrictEqual({ label: 'Served', icon: 'served' });
+    expect(tvStateDisplay('shake', '')).toStrictEqual(unknown);
+    expect(tvStateDisplay('shake', 'cancelled')).toStrictEqual(unknown);
+    // any other value (case differs, locked, completed, injected text) is unknown and never echoed
+    for (const s of ['Served', 'QUEUED', 'locked', 'completed', '<b>x</b>']) {
+      expect(tvStateDisplay('tea', s), s).toStrictEqual(unknown);
+      expect(tvStateDisplay('shake', s), s).toStrictEqual(unknown);
+    }
+  });
+
+  it('tvOverflowText(1) and (3)', async () => {
+    const { tvOverflowText } = await load();
+    expect(tvOverflowText(1)).toBe('+1 more waiting');
+    expect(tvOverflowText(3)).toBe('+3 more waiting');
+  });
+
+  it('tvConnectionText: 4 connections, with and without a time', async () => {
+    const { tvConnectionText } = await load();
+    const t = '10:42:07';
+    expect(tvConnectionText('connecting', null)).toBe(`Connecting${ELLIPSIS}`);
+    expect(tvConnectionText('connecting', t)).toBe(`Connecting${ELLIPSIS}`);
+    expect(tvConnectionText('live', t)).toBe(`Live ${MIDDOT} updated 10:42:07`);
+    expect(tvConnectionText('reconnecting', t)).toBe(`Reconnecting${ELLIPSIS} ${MIDDOT} last updated 10:42:07`);
+    expect(tvConnectionText('reconnecting', null)).toBe(`Reconnecting${ELLIPSIS}`);
+    expect(tvConnectionText('reconnectingNoTime', null)).toBe(`Reconnecting${ELLIPSIS}`);
+    expect(tvConnectionText('reconnectingNoTime', t)).toBe(`Reconnecting${ELLIPSIS}`);
+  });
+});
+
+describe('tv-labels: watchdog', () => {
+  it('TV_WATCHDOG_JS: exact text; no =>, const, let, class, backtick, classList, dataset; compiles (vm.Script)', async () => {
+    const { TV_WATCHDOG_JS } = await load();
+    expect(TV_WATCHDOG_JS).toBe(EXPECTED_WATCHDOG);
+    for (const banned of ['=>', 'const ', 'let ', 'class ', '`', 'classList', 'dataset', '</']) {
+      expect(TV_WATCHDOG_JS, banned).not.toContain(banned);
+    }
+    expect(() => new vm.Script(TV_WATCHDOG_JS)).not.toThrow();
+  });
+
+  it('TV_WATCHDOG_JS in vm: data-state="fallback" only after 20000 ms and only if WpTvBoardStarted !== true', async () => {
+    const { TV_WATCHDOG_JS } = await load();
+    type Ctx = Record<string, unknown> & { window?: Record<string, unknown> };
+    function run(started: unknown, hasBoard = true) {
+      const timers: { fn: () => void; ms: number }[] = [];
+      const attrs: [string, string][] = [];
+      const lookups: string[] = [];
+      const board = { setAttribute: (k: string, v: string) => attrs.push([k, v]) };
+      const ctx: Ctx = {
+        setTimeout: (fn: () => void, ms: number) => {
+          timers.push({ fn, ms });
+          return 1;
+        },
+        document: {
+          getElementById: (id: string) => {
+            lookups.push(id);
+            return hasBoard ? board : null;
+          },
+        },
+      };
+      ctx.window = ctx;
+      if (started !== undefined) ctx.WpTvBoardStarted = started;
+      vm.runInNewContext(TV_WATCHDOG_JS, ctx);
+      return { timers, attrs, lookups, ctx };
+    }
+    // not started: nothing at load; one 20000 ms timer; when it fires → data-state="fallback" on #tv-board
+    const a = run(undefined);
+    expect(a.attrs).toStrictEqual([]);
+    expect(a.timers.map((t) => t.ms)).toStrictEqual([20000]);
+    a.timers[0]!.fn();
+    expect(a.lookups).toStrictEqual(['tv-board']);
+    expect(a.attrs).toStrictEqual([['data-state', 'fallback']]);
+    // started (flag true) before the timer fires → nothing changes
+    const b = run(undefined);
+    b.ctx.WpTvBoardStarted = true;
+    b.timers[0]!.fn();
+    expect(b.attrs).toStrictEqual([]);
+    // started from the beginning → nothing
+    const c = run(true);
+    c.timers[0]!.fn();
+    expect(c.attrs).toStrictEqual([]);
+    // a truthy but non-true flag does not count as started
+    const d = run('yes');
+    d.timers[0]!.fn();
+    expect(d.attrs).toStrictEqual([['data-state', 'fallback']]);
+    // no #tv-board element → no throw, nothing set
+    const e = run(undefined, false);
+    expect(() => e.timers[0]!.fn()).not.toThrow();
+    expect(e.attrs).toStrictEqual([]);
+  });
+});
+
+describe('tv-labels: CSS constants (AC-3 constants half)', () => {
+  it('TV_CSS: no @layer, @import, animation or transition (except none/0s); px before every vh; fallback rules; narrow @media; class selectors start tv-', async () => {
+    const { TV_CSS } = await load();
+    expect(typeof TV_CSS).toBe('string');
+    const css = stripComments(TV_CSS);
+    expect(css.trim().length).toBeGreaterThan(0);
+    expect(css).not.toMatch(/@layer/i);
+    expect(css).not.toMatch(/@import/i);
+    expect(css).not.toMatch(/@keyframes/i);
+    expect(css).not.toContain('</'); // cannot close its <style> element
+
+    // animation / transition: only none or 0s
+    for (const block of blocks(css)) {
+      for (const { prop, value } of declarations(block)) {
+        if (/^(animation|transition)(-|$)/.test(prop)) {
+          expect(['none', '0s'], `${prop}: ${value}`).toContain(value.toLowerCase());
+        }
+      }
+    }
+
+    // every declaration using vh has a px declaration of the same property just before it
+    let vhCount = 0;
+    for (const block of blocks(css)) {
+      const decls = declarations(block);
+      decls.forEach((d, i) => {
+        if (/(^|[\s(,])-?\d*\.?\d+vh\b/.test(d.value)) {
+          vhCount++;
+          const prev = decls[i - 1];
+          expect(prev?.prop, `px fallback before "${d.prop}: ${d.value}"`).toBe(d.prop);
+          expect(prev?.value ?? '', `px fallback before "${d.prop}: ${d.value}"`).toMatch(/\d(\.\d+)?px\b/);
+          expect(prev?.value ?? '', `px fallback before "${d.prop}: ${d.value}"`).not.toMatch(/vh\b/);
+        }
+      });
+    }
+    expect(vhCount, 'TV sizes are in vh (UX §0 rule 2)').toBeGreaterThan(0);
+
+    // [data-state="fallback"] rules (watchdog fallback, UX §5a)
+    expect(preludes(css).some((p) => /\[data-state=(["']?)fallback\1\]/.test(p))).toBe(true);
+    // the narrow / portrait block (UX §5c)
+    expect(css).toMatch(/@media\s*\(\s*max-width\s*:\s*639px\s*\)\s*,\s*\(\s*orientation\s*:\s*portrait\s*\)\s*\{/);
+
+    // class selectors are all tv- prefixed
+    const classes = classSelectors(css);
+    expect(classes.length).toBeGreaterThan(0);
+    for (const c of classes) expect(c, `class selector .${c}`).toMatch(/^tv-/);
+  });
+
+  it('TV_NOSCRIPT_CSS: class selectors start tv-', async () => {
+    const { TV_NOSCRIPT_CSS } = await load();
+    expect(typeof TV_NOSCRIPT_CSS).toBe('string');
+    const css = stripComments(TV_NOSCRIPT_CSS);
+    expect(css.trim().length).toBeGreaterThan(0);
+    expect(css).not.toMatch(/@layer|@import/i);
+    expect(css).not.toContain('</');
+    const classes = classSelectors(css);
+    expect(classes.length).toBeGreaterThan(0);
+    for (const c of classes) expect(c, `class selector .${c}`).toMatch(/^tv-/);
+  });
+});
