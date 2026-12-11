@@ -4,7 +4,7 @@
 -- Runs as the migration owner (postgres) unless a case switches role. No fixture rows needed.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(67);
+select plan(68);
 
 -- table privileges, exact (17) ------------------------------------------------------------------------------
 select table_privs_are('public', 'centers', 'anon', '{}'::text[], 'anon holds nothing on centers');
@@ -56,7 +56,11 @@ select throws_ok($$ select updated_at from public.auth_pins $$, '42501', null, '
 select throws_ok($$ select * from public.auth_pins $$, '42501', null, 'AC-35: select * from auth_pins as authenticated → 42501');
 reset role;
 
--- SECURITY DEFINER functions in public (3) -----------------------------------------------------------------
+-- SECURITY DEFINER functions in public (4) -----------------------------------------------------------------
+-- 06 (existing-test change #1, owner 11 Dec decision 3; D-60): the former single "no EXECUTE for public, anon,
+-- authenticated" line is split: (a) PUBLIC and authenticated still none on every public definer; (b) the public
+-- definers with anon EXECUTE are exactly {public.tv_board(text), public.tv_settings()} (sorted array equality, so a
+-- third function, a missing one or an overload fails). Red before 06-M1: (b) has {}.
 create function pg_temp.public_execute(p_fn oid) returns boolean language sql stable as $$
   select exists (select 1 from aclexplode(coalesce((select proacl from pg_proc where oid = p_fn),
                                                     acldefault('f', (select proowner from pg_proc where oid = p_fn)))) a
@@ -67,9 +71,16 @@ select is_empty($$
    where p.pronamespace = 'public'::regnamespace and p.prosecdef
      and not exists (select 1 from pg_depend d where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e')
      and (pg_temp.public_execute(p.oid)
-          or has_function_privilege('anon', p.oid, 'EXECUTE')
           or has_function_privilege('authenticated', p.oid, 'EXECUTE'))
-$$, 'every SECURITY DEFINER function in public: no EXECUTE for public, anon, authenticated');
+$$, 'every SECURITY DEFINER function in public: no EXECUTE for public, authenticated');
+select is(
+  (select coalesce(array_agg(f.sig order by f.sig collate "C"), '{}')
+     from (select format('public.%s(%s)', p.proname, oidvectortypes(p.proargtypes)) as sig from pg_proc p
+            where p.pronamespace = 'public'::regnamespace and p.prosecdef
+              and not exists (select 1 from pg_depend d where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e')
+              and has_function_privilege('anon', p.oid, 'EXECUTE')) f),
+  array['public.tv_board(text)', 'public.tv_settings()']::text[],
+  'public definers with anon EXECUTE = exactly {public.tv_board(text), public.tv_settings()} (06, D-60)');
 select is_empty($$
   select p.oid::regprocedure::text from pg_proc p
    where p.pronamespace = 'public'::regnamespace and p.prosecdef
