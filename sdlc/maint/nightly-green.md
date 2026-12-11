@@ -1,0 +1,224 @@
+# Maint: nightly-green (repair the hosted-dev nightly)
+Branch `maint/nightly-green` (from main 285382c) · Owner approved 11 Dec 2026 (separate maint item beside 06; merges before 06, both touch `.github/workflows/regression.yml`) · Planner design 11 Dec · Status: **draft, awaiting owner decisions §13**
+
+## 1. Context and owner decision
+- `regression.yml` (nightly, architecture.md release policy 2) has not had a full green run on main since 6 Dec (47598265690, a late scheduled run). Since then **15 of 15** runs on main failed at least one job (§3).
+- Owner 9 Dec (roadmap "Nightly"): fixing was deferred until 05 was feature-complete; risk accepted that the nightly cannot flag new hosted regressions meanwhile; **must be green before the R1 release gate**.
+- Owner 10 Dec (#87): T7 timing failures tracked as dev noise; fix or formally accept before R1.
+- Owner 11 Dec: repair now as maint item `nightly-green`, beside 06, merged before 06.
+- This pass: investigation and design only. No code, test or workflow edited.
+
+## 2. Method and what the evidence cannot show
+- Source: `gh api …/actions/workflows/regression.yml/runs` (25 newest runs on main, 3–11 Dec), the jobs API for failed steps, and **job logs** (`…/actions/jobs/<id>/logs`, grepped for the Playwright `✘`/numbered failures, Deno `<failure message`, timing `T<n> … FAIL`, Maestro `[Failed]`, `#44 summary`). Issues #33–#94 (`nightly-failure`), #87, #92, #44, #24 and their comments.
+- **Cannot show** [Certain]: artifacts (screenshots, `error-context.md`, JUnit files) are not downloadable here; the timing script prints only p95 per gate, not the 30 samples, so the shape of a T7 breach (two stalls vs a general slowdown) is unknown; hosted Supabase function/DB logs are not readable from CI logs, so a hosted 500/`code:"error"` cannot be split into "platform" vs "our SQL"; the Actions cache list (`/actions/caches`) is blocked by this workspace's proxy (403), so cache presence is read from job logs only.
+- Correction to the brief: `adb: device offline` / "adb failed with exit code 1" appears **in every Android job, green ones included** (e.g. 149521512734, green, 2 occurrences). It is the emulator runner's boot poll, not a failure. The real failure in 48689007194 is a Maestro assertion (§3 R1).
+
+## 3. Failure table (every failed run on main, 3–11 Dec)
+Job: **H** = `regression (dev)` (hosted), **A** = `android e2e` (ephemeral stack). Class: 1 hosted-dev latency/5xx (1a) or dev data growth (1b) · 2 timing gate at the edge · 3 external outage · 4 runner/emulator · 5 real product or test defect. Confidence in brackets.
+
+| # | Run (date UTC, trigger) | Issue | Job | Failing test / gate | Error line (from log) | Class |
+|---|---|---|---|---|---|---|
+| R1 | 48689007194 (11 Dec 01:18, dispatch, b12d25e) | #94, #93 | H | `console-a11y.spec.ts:37` /console/centers (PA) axe | `page.evaluate: Test timeout of 30000ms exceeded` in `AxeBuilder.analyze` (45.4 s) | 1b [Likely] |
+| | | | H | T11 `queue_advance_order` | `db p95 52.326 ms (limit 50 ms) FAIL` | 2 [Likely] |
+| | | | A | `staff-cancel-refund` | `Assertion is false: "Start preparing, token 0 0 6", id: queue-action-tea-006 is visible`; hierarchy: card 006 is the last card, its button below the list viewport | 5 test fault [Certain]; fixed on main by 34f0bbe (owner 11 Dec) |
+| R2 | 48649719250 (10 Dec 21:17, dispatch) | #92 (closed) | H | `queue-action.test.ts` case; `members-errors.spec.ts:350` UX-AC-11 | body `<title>DNS resolution error \| …supabase.co \| Cloudflare</title>` | 3 [Certain] |
+| | | | H | console-a11y centers axe | same 30 s timeout (40.8 s) | 1b [Likely] |
+| R3 | 48527137957 (10 Dec 10:38, dispatch) | #86 | H | console-a11y centers axe | 30 s timeout (41.3 s) | 1b [Likely] |
+| | | | H | T7 `member_check_in` | `db p95 201.834 ms (limit 50 ms) FAIL` | 2 [Likely] |
+| R4 | 48518186712 (10 Dec 09:47, schedule) | #85 | H | console-a11y centers axe | 30 s timeout (39.1 s) | 1b [Likely] |
+| R5 | 48514323777 (10 Dec 09:25, dispatch) | #84 | H | console-a11y centers axe | 30 s timeout (39.3 s) | 1b [Likely] |
+| | | | H | `console-shell.spec.ts:140` UX-AC-6 (PIN reset → `/login?notice=access_changed`) | `Received string: ".../login"` (no notice) after 15 s | 1a or 5 [Uncertain] |
+| | | | H | `console-admin-members` AC-16 ledger.void 5× concurrent | all five `{"ok":false,"code":"error"}` (function's generic 500) | 1a or 5 [Uncertain] |
+| | | | H | T7 | `db p95 84.524 ms FAIL` | 2 [Likely] |
+| R6 | 48471332193 (10 Dec 04:21, dispatch) | #81 | H | `member-detail.spec.ts:534` UX-AC-16 | `page.goto: Test timeout of 30000ms exceeded` | 1a [Likely] |
+| | | | H | T10 `staff_queue` | `db p95 299.001 ms FAIL` | 5 product [Certain]; fixed by #83 (D-56 amended) |
+| R7 | 48407502371 (9 Dec 21:17, dispatch) | #77 | H | T7 | `db p95 164.420 ms FAIL` | 2 [Likely] |
+| R8 | 48239625562 (9 Dec 05:54, schedule) | #75 | H | `centers.spec.ts:281` UX-AC-21 (inactive detail → reactivate) | `Test timeout of 30000ms exceeded` (30.5 s) | 1b [Likely] |
+| R9 | 48163558591 (8 Dec 21:17, dispatch) | #73 | H | console-a11y centers axe | 30 s timeout (32.2 s) | 1b [Likely] |
+| R10 | 48008188272 (8 Dec 07:09, schedule) | #67 | H | `members-own.spec.ts:58` UX-AC-33 | `Test timeout of 30000ms exceeded` + `browserContext.close: Protocol error` | 1a [Likely] |
+| | | | H | T7 | `db p95 234.631 ms FAIL` | 2 [Likely] |
+| R11 | 47921246002 (7 Dec 21:17, dispatch) | #61, #60 | H | `pin-login-pending.test.ts` AC-13 correct temp PIN | status **504**, empty body (gateway) | 1a [Certain: platform 504] |
+| | | | A | "Offline sign-in is blocked" | `id: phone-input is visible` false | 4 (#44) [Certain] |
+| R12 | 47894705939 (7 Dec 18:47, dispatch) | #59 | A | "Session restore and sign out", "Staff access ended" | `phone-input` not visible (1m 2s each) | 4 (#44) [Certain] |
+| R13 | 47737679224 (7 Dec 02:44, dispatch) | #55 | H | `member-checkin` AC-12 rate limit | one call **503** among 30 × 400 | 1a [Certain: platform 503] |
+| | | | H | `centers.spec.ts:197` create, `:259` deactivate | new row `E2E Tmp …` not in list (0 rows, 15 s) | 5 product [Certain]: list capped at PostgREST `max_rows` 1000; fixed 7 Dec dee47f0/9d7d4f8 |
+| R14 | 47737156518 (7 Dec 02:40, schedule) | #54 | H | (a) drift; `console-admin-members` AC-21 `ledger_history` columns | `SCHEMA DRIFT: … DROP VIEW "public"."ledger_history" … CREATE TABLE "public"."menu_items"`; history listed remote-only `20261206000001/2` | 5 process [Certain]: dev carried 04-A migrations deployed from a branch before main had them |
+| | | | H | centers create/deactivate | as R13 | 5 product [Certain], fixed |
+| R15 | 47702995735 (6 Dec 21:17, dispatch) | #52 | A | "Session restore and sign out" | `phone-input` not visible | 4 (#44) [Certain] |
+| R16 | 47570387860 (5 Dec 21:18, dispatch) | #50, #49 | H | `members.spec.ts:162` UX-AC-3 search | 30 s test timeout (3 searches × reload) | 1a [Likely]; test split approved (#36, PR #51) |
+| | | | H | T1 wallet | `db p95 189.733 ms FAIL` | 2 [Likely] |
+| | | | A | "Member wallet offline", "Staff with two centers" | `phone-input` not visible | 4 (#44) [Certain] |
+| R17 | 47495417676 (5 Dec 07:42, dispatch) | #39 | H | T2 roster | `db p95 60.020 ms FAIL` | 2 [Likely] |
+| | | | H | T6 grant HTTP | `p95 2083.2 ms … FAIL` (unpinned region) | 5 test design [Certain]; fixed by D-43 amendment |
+| R18 | 47470416587 (5 Dec 02:56, schedule) | #37 | H | `members-errors.spec.ts:438` UX-AC-19 "nothing sent" | watcher counted a Sentry ingest POST | 5 test fault [Certain]; fixed 4921a30/7efc62f |
+| R19 | 47318264931 (4 Dec) | #35 | A | "Member signs in" | `phone-input` not visible | 4 (#44) [Certain] |
+| R20 | 47202331745 (3 Dec) | #33 | A | "Offline sign-in is blocked" | `"No connection" is visible` false (17 s) | 4 [Uncertain]; pre-#44-diagnostics |
+
+Not failures: 47598265690 (6 Dec, green), 47503190036 / 47476813350 (5 Dec, green), 47470449539 (cancelled).
+
+**New finding from R14 [Certain, from the log]:** the migration-history half of check (a) is broken. It printed `migration history in sync` although two rows were remote-only. The awk strips spaces from the column but the CLI prints an empty column as `` ` ` `` (backticks), so `l==""` is never true. Only the schema diff caught the drift. It is a real check defect (class 5), unfixed.
+
+## 4. Tally
+Per failure item (one item = one failing test or gate in one run; R5's two Uncertain items counted under 1a):
+
+| Class | Items | Runs touched | Still occurring on current main? |
+|---|---|---|---|
+| 1b dev data growth (centers page) | 7 (console-a11y ×6, centers UX-AC-21 ×1) | R1–R5, R8, R9 | **yes**: 6 of the last 7 hosted runs |
+| 1a hosted latency / platform 5xx | 7 (page/test timeouts ×3, gateway 504/503 ×2, R5 Uncertain ×2) | R5, R6, R10, R11, R13, R16 | yes, ≈ 1 every 2–3 runs |
+| 2 timing gate at the edge | 7 (T7 ×4, T11, T1, T2) | R1, R3, R5, R7, R10, R16, R17 | yes: T7 in 4 of the last 9 runs |
+| 3 external outage | 2 (one event) | R2 | no (one-off) |
+| 4 runner / emulator (#44) | 6 runs (8 flows) | R11, R12, R15, R16, R19, R20 | **no**: last hit 7 Dec 21:17. 9 nightly Android jobs since 8 Dec all `phone_input=0 crash_anr=0` |
+| 5 real defect | 8 (T10, centers > 1000 ×2, dev ahead of main, T6 topology, Sentry watcher, staff-cancel-refund flow, migration-history awk) | R1, R6, R13, R14, R17, R18 | all fixed except **the awk check** (new) and the process cause of R14 (branch deploys to dev) |
+
+Per test (≥ 2 failures): console-a11y /console/centers 6 · T7 4 · centers.spec (create/deactivate/UX-AC-21) 5 items in 3 runs · #44 phone-input 7 flows in 5 runs.
+By job (R1–R20): H failed in 16 of 20 runs. A failed in 7 runs: 6 × #44 (all before 8 Dec), 1 × test fault (already fixed).
+
+## 5. Root-cause hypotheses
+1. **Dev data growth makes /console/centers slow to scan [Likely].** Centers are never deleted (D-25). Every hosted Playwright run creates throwaway `e2e-tmp-<runId>-<n>` centers and deactivates them in teardown. Evidence: by 7 Dec the list exceeded PostgREST `max_rows` 1000 (R13 product fix dee47f0 "pages past PostgREST max_rows" [Certain]). From 8 Dec, after that fix, the page renders every center, and axe-core's `analyze()` on it times out. Its duration rose from 32.2 s (8 Dec) to 39–45 s (10–11 Dec) against Playwright's 30 s test timeout, so the problem will get worse, not flake away. PR CI (fresh stack, few centers) stays green. Inference: this is "the test is wrong for an ever-growing dev DB", not "the product is slow for a pilot" (R1 has 1–2 centers). But the page has **no paging or filter**, which is a latent product limit for a large network [Likely]. The exact center count on dev is not visible in logs.
+2. **Single-sample p95 DB timing gates on shared free-tier compute [Likely].** p95 of 30 is the 29th value, so two slow calls out of 30 fail the gate. T7 and T11 have **no warm-ups** (T1–T5 and T10 have 3). They time `clock_timestamp()` around a write plus `set constraints all immediate`, which includes I/O and lock waits. The breaches (84–235 ms) occur on 04 code as well as 05 code and do not trend with volume (#87). Same-run HTTP gates (T8 0.6–1.1 s against 1.5 s) stay healthy. The samples are not logged, so "two stalls" against "general slowdown" is **[Uncertain]**. T10's 299 ms was a real plan defect (fixed #83), which shows the gate does catch real regressions.
+3. **Hosted latency and platform 5xx on free-tier dev [Likely].** Gateway 504/503 with empty or HTML bodies come from the platform, not our function, which always answers JSON [Certain for R11/R13]. Page and test timeouts at 30 s (R6, R10, R16) are consistent with Vercel cold starts plus Mumbai round trips, but logs cannot separate them [Likely]. The R5 pair (`code:"error"` on all 5 concurrent voids; missing `notice=access_changed`) could be either the platform or our code. That needs the Supabase function log of that night, which cannot be read here **[Uncertain]**, so they stay listed as open suspects, not dismissed.
+4. **#44 emulator cold start [Certain] — fixed.** The settle/relaunch fix (D-52 amended 9 Dec) holds: 9 consecutive nightly Android jobs since 8 Dec have `phone_input=0 crash_anr=0`, and the relaunch path has never fired.
+5. **Process: dev ahead of main [Certain for R14].** `deploy.yml` allows `target: dev` from any ref (`if: inputs.target != 'prod' || github.ref == 'refs/heads/main'`). The 04-A branch was deployed to dev before merge, and main's tests then failed against dev's newer schema. This is expected during hosted proofs but produces misleading red nights.
+6. **Two runs per day [Certain].** A 21:17 UTC `workflow_dispatch` from the repo owner account runs every day, and GitHub's own `schedule` arrives 2–12 h late (02:40, 05:54, 07:09, 09:47 UTC). Each failing run opens two issues (H and A). What sends the 21:17 dispatch is not visible here **[Uncertain]**.
+
+## 6. Options per class and recommendation
+Rules applied: no existing test is edited, weakened, retried or quarantined without an owner ruling (each such option is an owner decision in §13 with its risk). Prefer waiting for state over racing. Keep the nightly able to catch real hosted regressions. No secrets in logs. CI workflow changes are never batched.
+
+### 6.1 Class 1b — /console/centers on a growing dev DB
+| Option | What | Catches real regressions? | Trade-off |
+|---|---|---|---|
+| A. Per-test timeout for the centers axe test on hosted (e.g. `test.slow()` = 90 s, hosted only) + annotate the row count it scanned | Test edit (owner) | Yes, the a11y verdict is unchanged | Buys time only. Growth is linear, so it breaks again at roughly 3× today's rows; the annotation makes that visible early |
+| B. Product: the centers list shows active centers by default with an "Include inactive (n)" toggle, or pages at 50 | Designer + builder; UX change; `centers.spec` UX-AC-21 and the a11y test read inactive rows, so tests change too | Yes, and it fixes the latent scale limit | Scope beyond a maint item. Fits 08 ops-config (center config) |
+| C. Scope axe to the first N rows (`exclude` the rest) | Test edit | Partly: rows beyond N are unscanned (identical markup) | Weakens coverage; not recommended |
+| D. Quarantine the test on hosted only (`@hosted-skip`) | Test edit | No for this page on hosted (PR CI still runs it locally) | Hides the signal; not recommended |
+| E. Additive: a nightly "dev growth" report step (service key, counts only: centers active/inactive, `e2e-tmp-*`, memberships at E2E Center) | Workflow + script | n/a (report, not a gate) | Makes growth measurable; no test change |
+
+**Recommendation:** E now (no ruling needed), plus **A** (owner ruling, decision 3). Return **B** to the orchestrator as a roadmap proposal for 08, so A becomes temporary.
+
+### 6.2 Class 1a — hosted latency and platform 5xx
+| Option | What | Risk |
+|---|---|---|
+| A. Extend the existing #57 helper (`supabase/tests/functions/test-utils/gateway.ts`: `restartOnGateway`, `MAX_GATEWAY_RESTARTS = 2`) to every hosted Deno case. A case restarts only when the response is **platform-originated** (5xx with an empty or non-JSON body, or Cloudflare HTML; `isFunctionErrorBody` = our JSON never restarts), at most 2 restarts, and each restart is logged `gateway-restart <status> <case>` | Owner ruling (decision 5); test edit across files. A platform outage that lasts the whole case still fails. Our own 500 (`{"ok":false,"code":"error"}`) never restarts, so R5's void failure would still be red |
+| B. Hosted-only Playwright test timeout 30 → 60 s (`timeout: local ? 30_000 : 60_000` in `playwright.config.ts`); `expect` stays 15 s; local and PR CI unchanged | Owner ruling (decision 4). A page that takes 30–60 s on hosted passes. Mitigation: the HTTP gates T1–T5 (reported), T6/T8/T12 (1.5 s) and T14 (1 s) still measure API latency, and the Playwright JSON keeps per-test durations |
+| C. Playwright `retries: 1` on hosted | Retry into green; contradicts D-52 spirit and "never retry to pass". **Not recommended** |
+| D. Accept: the 20-run window shows 1a in ≈ 1 of 3 runs, which alone blocks "N consecutive green" | n/a |
+
+**Recommendation:** A + B. Also, for R5's two Uncertain items: if they recur after A/B, the next failing night's Supabase function log (dashboard, owner) decides whether it is our defect. Recorded under Risks, not dismissed.
+
+### 6.3 Class 2 — DB timing gates on free-tier dev
+"The gate is wrong for a free-tier dev DB" differs from "the product is slow". Prod is Pro with dedicated compute, and no timing runs there (data writes are forbidden on prod; T7/T11 roll back but still run as owner). Staging is also free tier. So the gate's job on dev is to catch **plan and regression changes** (as T10 did), not to certify absolute latency.
+| Option | What | Effect on real-regression detection | Ruling? |
+|---|---|---|---|
+| A. Print the distribution per DB gate: `T<n> samples: min / median / p95 / max ms, k of 30 over limit` (numbers only) | none (additive) | Shows whether a breach is 2 stalls or a shift | **No ruling** (no verdict change) |
+| B. Confirm on breach: if a DB gate's p95 > limit, re-measure that gate once (a fresh 30 calls); FAIL only if the second p95 also > limit; both p95s printed; a `::warning` names the first breach | A real plan regression (T10's 299 ms) breaches both and still fails; a 2-stall batch is excused once | **Owner** (gate semantics, decision 6) |
+| C. Add 3 warm-ups to T7 and T11 (as T1–T5, T10) | Loses cold-path signal for the first call (cold path still covered by T8 HTTP) | Owner |
+| D. Gate on median instead of p95 | Hides tail regressions | Owner; not recommended |
+| E. Raise the limit (e.g. 100 ms) | Weakens; a 2× regression slips | Owner; not recommended |
+
+**Recommendation:** A (now) + B. C only if A shows the breaches are the first calls of a batch. HTTP gates (T6, T8, T12, T14) unchanged; none breached after the D-43 fix.
+
+### 6.4 Class 3 — external outage
+No product change. Recommendation: the tracking-issue comment (§8) recognises Cloudflare/DNS HTML bodies in the failure text and tags the night `external outage (evidence: <line>)`. Such a night is **not** counted as green and **does not reset** the green streak unless the owner says so (decision 1). The owner can rule on it, and no auto-pass applies.
+
+### 6.5 Class 4 — emulator
+Nothing to fix now. #44 is quiet for 9 nightly runs (8 Dec – 11 Dec). D-52 lets the owner promote the crash gate after ≥ 5 clean runs. That is now possible, but it is **out of scope here** (it changes `android-e2e-run.sh` exit semantics, a separate maint item). It is listed as decision 11 for the owner's information. #24 (port 54324) has not recurred in this window. Its mitigation (ephemeral port range + one restart) is in `android-e2e.yml`.
+
+### 6.6 Class 5 — open defects
+- **Migration-history check (new, unfixed):** move the inline awk into `scripts/ci/migration-history-check.sh` (builder) that treats `` ` ` `` / empty / whitespace-only cells as missing. Tested with fixture tables copied from R14's log shape (tester). This strengthens a check, so no weakening ruling is needed, but it is a CI workflow change (single, never batched).
+- **Dev ahead of main (process):** options: (a) keep branch deploys to dev (needed for hosted proofs) and make the nightly name the cause. When the remote history has versions that main lacks, the drift step fails first with `DEV AHEAD OF MAIN: <versions>` and the tracking comment says so; the night does not count as green. (b) Forbid branch deploys to dev (proofs then need staging). **Recommend (a)** (decision 8).
+
+## 7. Definition of "green" for the R1 gate (proposal, decision 1)
+**5 consecutive canonical nightly runs on main** (one per calendar day, the canonical trigger of decision 9) in which **both** jobs (`regression (dev)` and `android e2e`, full flow set, not SUBSET) conclude `success` on the first attempt. No "re-run failed jobs" counts. A night with a class-3 external outage, proven by a log line, is neither green nor a reset if the owner rules so in the tracking issue. A confirmed-on-breach timing pass (§6.3 B) counts as green but is listed in the streak record. The streak and its run ids go into the R1 release record (`sdlc/releases/R1.md`) as evidence.
+Why 5: it matches the D-52 acceptance rule (5 consecutive runs). With today's ≈ 1-in-3 1a rate, the 1a fixes are needed before 5 is reachable.
+
+## 8. Issue handling (proposal, decision 2)
+- Replace "one new `nightly-failure` issue per failing job per run" with **one rolling tracking issue per job**: `Nightly regression (dev) — tracking` and `Nightly android e2e — tracking` (label `nightly-failure`). New script `scripts/ci/nightly-issue.ts` (builder), called by the two notify steps:
+  - finds the open tracking issue by exact title and label (creates it if none). It **comments** on failure with: date, run link, SHA, and the failing test/gate names read from `test-results/junit-*.xml` / `web-e2e.json` / timing lines. It prints names and verdict lines only, never bodies, env or PIN (`FIXTURE_PIN` value and `+91` phone patterns are masked before posting, as `android-e2e-diag.ts` masks digit runs).
+  - Known signatures get a tag in the comment (`#87 T7`, `external outage`, `#44`). Tags are matched on fixed strings only, never used to pass a run.
+  - On a **green** canonical run it comments `green (<streak>/5)`. It never closes the issue itself; the owner or orchestrator closes it when §7 is met.
+- The 20 open per-night issues (#33 … #94) are closed by the orchestrator with one comment each linking the tracking issue and this doc's §3 row, **after the owner agrees**. #87 and #44 stay open as cause issues until their decisions land.
+
+## 9. Constraints from existing tests (no contract change needed if kept)
+- `scripts/tests/regression-wiring.test.sh` cases 1–8, 11, 15 assert `regression.yml`'s DEV_DB_URL wiring, the volume seed/timing steps, timing.txt in the evidence, and the hosted Deno list; cases 12 and after 12 assert the `android` job's `uses: ./.github/workflows/android-e2e.yml` and that the hosted suite has no cron step and no `supabase start`. **No existing case reads the notify steps or the drift step** [Certain, grep]. So §10 changes leave them green without edits. New cases are added, never edited.
+- `scripts/tests/volume-timing.test.sh` is a test path (tester-owned). Its `--self-test` cases pin `p95`, the verdict at 50.0/50.1 and the limits. §6.3 A/B add new cases and must keep every existing one unchanged.
+- `android-e2e.yml` is **not changed** (APK cache contract, `android-e2e-speed.md` §3).
+
+## 10. Steps
+CI workflow change: one tester → builder → verifier loop, never batched (D-44). Proof runs: `gh workflow run regression.yml --ref maint/nightly-green -f target=dev` (hosted dev, branch code; writes only throwaway test data as the nightly does).
+- [ ] **T0 owner** rules §13 decisions 1–10. Each test edit below exists only if its decision says yes.
+- [ ] **T1 tester (red).**
+  - (a) New `scripts/tests/migration-history-check.test.sh`: fixture tables `scripts/tests/__fixtures__/migration-history/{in-sync,remote-only,local-only,empty-cells}.txt` copied in shape from R14 (backtick cells). Expects exit 0 / 1 / 1 / 1 and the `DEV AHEAD OF MAIN: 20261206000001 20261206000002` line for remote-only (if decision 8 = a). Red: script missing.
+  - (b) New `scripts/tests/nightly-issue.test.ts` (node:test) against a fake `gh` on PATH that records calls. Cases: creates the tracking issue when none is open; comments (never creates) when one is open; the comment lists failing names from fixture JUnit/JSON/timing text; masks a planted `FIXTURE_PIN` value and `+91 90000 0xxxx`; tags fixed signatures; green run → `green (n/5)` with n read from the previous comments; never calls close. Red: script missing.
+  - (c) `regression-wiring.test.sh` **new** cases 17+: the drift step calls `bash scripts/ci/migration-history-check.sh` and swallows nothing; both notify steps call `node scripts/ci/nightly-issue.ts` with `GH_TOKEN` only (no service key, no `FIXTURE_PIN` in their env); no notify step uses `gh api …/issues -f title=` directly any more; a `dev growth report` step exists, `if: always() && env.TARGET == 'dev'`, gets the service key and calls `scripts/assert-dev-ref.sh` before any curl. Red: steps missing.
+  - (d) `volume-timing.test.sh` **new** self-test cases: distribution line format; confirm-on-breach verdicts (first ≤ limit → PASS without re-measure; first > and second ≤ → PASS + warning; both > → FAIL) if decision 6 = B. Existing cases untouched. Red: functions missing.
+  - (e) Only if decisions 3/4/5 say yes, the owner-ruled test edits: `console-a11y.spec.ts` centers case hosted `test.slow()` + row-count annotation; `playwright.config.ts` hosted timeout; `gateway.ts` + the hosted Deno cases wrapped in `restartOnGateway`. These are relaxations with no red. Proof = §12 P3, and the verifier checks each edit against the ruling's exact text.
+  - Run `bash scripts/tests/run.sh fast` locally. Commit `test: maint nightly-green — migration history, tracking issue, wiring, timing distribution (red)`. Push and read the `ci` **unit** job. The handoff records the run id, failing test names and a one-line reason each.
+- [ ] **T2 builder.** `scripts/ci/migration-history-check.sh`, `scripts/ci/nightly-issue.ts`, `scripts/ci/dev-growth-report.sh` (calls `assert-dev-ref.sh "$SUPABASE_URL"` first; `Prefer: count=exact` HEAD requests; prints counts only), and the `regression.yml` edits: the drift step uses the script; a new `dev growth report` step after `Web e2e`; both notify steps → `nightly-issue.ts`; `notify-android` gets `actions/checkout` + node for the script. No change to the Deno list, the timing steps' wiring, the `android` job or `android-e2e.yml`. Unit job green, then full `ci` green, then the proof runs (§12). Commit `build: maint nightly-green — migration-history check, tracking issue, dev growth report`.
+- [ ] **T3 verifier.** Red run reason (`gh run view <id> --log-failed`), green `ci`, diff ⊆ §11, no existing test case edited except the ruled ones (diff of each against its ruling), no `${{ }}` inside new `run:` lines, no secret or PIN in the proof-run logs (grep the job log for the fixture PIN pattern and `+91`), and the tracking-issue comment on the branch proof run (posted to a **test issue**, see §12 P2) carries names only.
+- [ ] **T4 reviewer + PR.** Review. After owner confirmation, the release-policy item 2 sentence (decision 10) is added as a separate `arch:` commit. PR with the §12 proof table. Merge **before 06** (owner). After merge, the orchestrator closes the old issues (§8, with owner OK) and starts the §7 streak count.
+
+## 11. Files that change
+- New (builder): `scripts/ci/migration-history-check.sh`, `scripts/ci/nightly-issue.ts`, `scripts/ci/dev-growth-report.sh`
+- Changed (builder): `.github/workflows/regression.yml`: drift step (a), new `dev growth report` step, notify steps in `suite` and `notify-android`
+- New (tester): `scripts/tests/migration-history-check.test.sh`, `scripts/tests/nightly-issue.test.ts`, `scripts/tests/__fixtures__/migration-history/**`, `scripts/tests/__fixtures__/nightly-issue/**`
+- Changed (tester, new cases only): `scripts/tests/regression-wiring.test.sh`, `scripts/tests/volume-timing.test.sh` (plus the distribution and confirm logic it owns)
+- Changed (tester, only if ruled): `apps/web/e2e/console-a11y.spec.ts`, `apps/web/playwright.config.ts`, `supabase/tests/functions/test-utils/gateway.ts` and the hosted Deno test files that adopt it (`pin-login.test.ts`, `pin-login-pending.test.ts`, `pin-change.test.ts`, `console-admin.test.ts`, `console-admin-members.test.ts`, `member-checkin.test.ts`, `queue-action.test.ts`, `auth-settings.test.ts`)
+- After owner confirmation: `sdlc/product/architecture.md` (release policy item 2 sentence only; architecture lock is 06's, as for android-e2e-speed)
+- Docs: `sdlc/maint/nightly-green.md`
+- Not changed: `.github/workflows/android-e2e.yml`, `ci.yml`, `deploy.yml`, `scripts/ci/android-e2e-*`, any product code, any migration.
+- **Overlap with 06:** 06 will add a `tv_board` anon timing gate (most likely a new block in `scripts/tests/volume-timing.test.sh` and its wiring in `regression.yml`) and a Vercel-protection check step in `regression.yml`. Both files are in this list, so 06 rebases onto this branch after merge. To keep the rebase small, this item (i) does not reorder or rename existing `regression.yml` steps, (ii) adds its `volume-timing.test.sh` helpers as new functions next to `p95`/`verdict`, so 06's new gate can call the confirm-on-breach helper, and (iii) adds no step between `(b) Query timing on seeded volume` and `(b) Query timing (staging/prod)`.
+
+## 12. Proof of done
+| # | Run | Must show |
+|---|---|---|
+| P1 | `ci` on the last commit | full green; unit log shows the new tests passing and `regression-wiring` cases 1–16 unchanged and passing |
+| P2 | `regression.yml` dispatch on the branch, `-f target=dev` | drift step prints `migration history in sync` via the script (or `DEV AHEAD OF MAIN` if dev is ahead, which is then the expected red); `dev growth report` prints counts only; timing lines show the distribution; the notify step, pointed at a **test issue title** (`Nightly … — tracking (maint test)`, env override used only in this proof), posts a names-only comment. The test issue is closed after the proof |
+| P3 | Same dispatch (or a second one), if decisions 3–5 are yes | the ruled tests pass on hosted; any `gateway-restart` lines are listed in the PR |
+| P4 | After merge: the §7 streak | 5 canonical green nightlies recorded in the tracking issue (owner closes it) |
+
+## 13. Owner decisions needed
+1. **Definition of green:** (a) 5 consecutive canonical nightlies, both jobs, first attempt, no re-runs (outage nights neither count nor reset if you rule so); (b) 3 consecutive; (c) 7 of 7 days. **Recommend (a).**
+2. **Issue handling:** (a) one rolling tracking issue per job, a comment per failure, the orchestrator closes #33–#94 as duplicates now; (b) keep one issue per night. **Recommend (a).**
+3. **/console/centers axe on growing dev:** (a) hosted-only `test.slow()` on that one test + row-count annotation, plus a roadmap proposal to 08 for an "active by default / include inactive" or paged centers list; (b) the product change now in this item (designer + spec; out of maint scope); (c) quarantine on hosted. **Recommend (a).** Risk: temporary; it buys roughly 3× growth headroom.
+4. **Hosted Playwright test timeout 30 → 60 s (hosted only; expects stay 15 s):** yes / no. **Recommend yes.** Risk: a page taking 30–60 s on hosted passes; API latency stays gated by T6/T8/T12/T14.
+5. **Gateway-5xx restart for all hosted Deno cases** (platform-originated responses only, max 2, logged; our JSON errors never restart): yes / no. **Recommend yes.** Risk: a short platform blip is excused; a sustained outage still fails.
+6. **DB timing gates (T1–T5, T7, T10, T11):** (a) distribution logging only; (b) (a) + confirm-on-breach (re-measure once, fail if both breach); (c) (b) + warm-ups for T7/T11; (d) median gate; (e) raise the limit. **Recommend (b)**, which also closes #87 as "fixed by confirm-on-breach" once 5 green nights pass. Risk: a gate that breaches half the time is excused on those nights; any consistent regression still fails.
+7. **Migration-history check fix:** approve the stricter check (it may turn nights red that were silently "in sync"). **Recommend yes.**
+8. **Dev ahead of main:** (a) keep branch deploys to dev; the nightly fails first with a named `DEV AHEAD OF MAIN` cause and that night does not count; (b) forbid branch deploys to dev. **Recommend (a).**
+9. **Canonical nightly trigger:** a 21:17 UTC `workflow_dispatch` from the repo owner account runs daily, and GitHub's `schedule` fires 2–12 h late, so there are two runs per day. (a) Keep the dispatch as canonical (please confirm its source) and remove the `schedule:` trigger; (b) keep `schedule` only; (c) keep both and count only the first completed run per day. **Recommend (c)** until you confirm the dispatch source, then (a).
+10. **architecture.md release policy item 2** (06 holds the lock): replace "a failure opens a `nightly-failure` issue" with "a failure comments on the job's rolling `nightly-failure` tracking issue" plus, if 6(b), "DB timing gates re-measure once on a breach and fail only if both p95s breach". Minimal edit, separate `arch:` commit. **Recommend yes.**
+11. (Information, not in this item) #44 crash gate: 9 consecutive clean nightly Android runs (`phone_input=0 crash_anr=0`) meet the D-52 "≥ 5" bar. Promoting it is a separate maint item if you want it.
+
+## 14. Separate item (noted, not designed here)
+`deploy.yml` runs "Mobile JS update (EAS Update)" (step at line 110) **after** "Web (Vercel)" (line 71) in the same job. A Vercel failure (e.g. the daily deployment limit) therefore skips the phone update, although the two are independent. It is already listed as its own maint item (roadmap, owner 11 Dec). Not touched here; `deploy.yml` is out of this item's files.
+
+## 15. E2E APK cache: will tonight's nightly seed main's cache?
+- **Order and conditions [Certain, android-e2e.yml]:** `Save E2E APK` is step 20, **before** `Run Maestro on emulator` (step 25). Its `if:` is `steps.fp.outputs.cacheable == 'true' && steps.apk.outputs.cache-hit != 'true' && steps.build.outcome == 'success' && steps.verify.outcome == 'success'`, with the implicit `success()` of all earlier steps and `continue-on-error: true`. A later Maestro, emulator or `adb` failure **does not prevent the save**. Any earlier failure does prevent it: `supabase start`, seed, `pnpm install`, fingerprint, NDK install, Gradle build, or verify.
+- **Evidence [Certain]:** nightly 48689007194 (b12d25e) logged `Cache not found … wp-e2e-apk-v1-774ff831…`, `E2E APK: built and stored (wp-e2e-apk-v1-774ff831…)`, `Cache saved with key: wp-e2e-apk-v1-774ff831…`, and only then Maestro failed. `Save Android NDK` was skipped because the NDK cache already hit on main (`Cache hit for: android-ndk-27.1.12297006-Linux-X64`).
+- **Tonight [Likely]:** main has changed fingerprint inputs since b12d25e (72319af, `apps/mobile` safe-area inset; 34f0bbe touched only `.maestro`, which is excluded). So tonight is a miss, the APK is built (~21 min), then verified and saved under a new key in the `refs/heads/main` scope. That holds if the build succeeds and no setup step before it fails.
+- **Reuse by feature branches [Likely]:** branch runs may restore caches from the default branch, but only on an **exact** key match. The branch must have identical app inputs (`apps/mobile` minus tests and flows, `packages/`, lockfile, root config, `android-e2e.yml`, the fingerprint script), identical build env (incl. the local anon key, stable so far), and the same Node/Java versions and runner image. Caveats: `setup-node` `22` and Temurin `17` float, so a new Node 22.x or Java 17.x release between the nightly and the PR run changes the key and forces a rebuild (fail-safe, only slower). Any edit to `android-e2e.yml` changes the key too. Unused entries are evicted after 7 days (10 GB LRU). 06 (web + SQL, no `apps/mobile` change) should hit if it is rebased onto the main commit the nightly built. The cache list itself is not readable from this workspace (proxy 403), so a hit is confirmed only by a branch run's `E2E APK: cache hit` line.
+- Side note: `android-e2e.yml` uses `concurrency: android-e2e-${{ github.ref }}, cancel-in-progress: true`. A manual `android-e2e` dispatch on main while the nightly's Android job is still building would cancel it before the save. The two daily `regression` runs do not collide (`regression-dev` group, no cancel).
+
+## 16. Risks
+- R1 Excused real regressions: confirm-on-breach (6b) and hosted timeouts (4) can excuse an intermittent real slowdown. Mitigated by printed distributions, the `::warning` on first breach, and the tracking issue listing every excused night.
+- R2 R5 suspects (`code:"error"` on concurrent voids; missing `access_changed` notice) may be product defects. If either recurs after T2, the owner pulls that night's Supabase function log, and the planner opens a defect item. They are not closed by this item.
+- R3 Growth continues (1b): §6.1 A is temporary; without the 08 proposal the axe test breaks again.
+- R4 Tracking-issue script receives `GH_TOKEN` only; it must never get the service key or `FIXTURE_PIN` (wiring case in T1 c).
+- R5 Rebase friction with 06 on `regression.yml` / `volume-timing.test.sh`; mitigated by §11 rules and merge order.
+
+## Session log
+### 2026-12-11 · planner
+- **Read:** CLAUDE.md, architecture.md (release policy 1–2, D-08, D-43, D-52), roadmap.md (Nightly 9 Dec, 06 start 11 Dec, R1 gate list), `sdlc/maint/android-e2e-speed.md`, `.github/workflows/regression.yml`, `android-e2e.yml`, `deploy.yml` (step order only), `scripts/tests/regression-wiring.test.sh` (header + cases 15–16), `scripts/tests/volume-timing.test.sh` (header, p95/verdict), `apps/web/playwright.config.ts`, `apps/web/e2e/console-a11y.spec.ts`, `apps/web/lib/centers-query.ts`, `supabase/tests/functions/test-utils/gateway.ts` (exports). Via `gh` REST: 25 `regression` runs on main (3–11 Dec), the jobs of 20 failed runs, 23 job logs (grepped), issues #24, #33–#94 (`nightly-failure`), #87, #92, comments on #50, #61, #92.
+- **Produced:** this design doc (commit in the handoff).
+- **State:** design draft. No code, test or workflow edited. Waiting on owner decisions §13.
+- **Assumptions:**
+  - [Certain] `adb: device offline` is present in green Android jobs and is not a failure cause.
+  - [Certain] The migration-history awk misses backtick-empty cells (R14 log).
+  - [Certain] #44 has not hit in 9 nightly Android jobs since 8 Dec.
+  - [Certain] The APK save precedes Maestro and does not depend on it (48689007194).
+  - [Likely] The console-a11y timeouts come from center-list growth (the count on dev is not visible).
+  - [Likely] The T7/T11/T1/T2 breaches are free-tier stalls (samples not logged).
+  - [Likely] Tonight's nightly misses the APK cache and saves a new key.
+  - [Uncertain] The R5 pair is a platform issue rather than our code.
+  - [Uncertain] The source of the daily 21:17 dispatch.
+- **Next:** the orchestrator takes §13 to the owner. The 08 roadmap proposal (centers list default filter or paging) goes to the orchestrator. After the rulings, tester T1.
