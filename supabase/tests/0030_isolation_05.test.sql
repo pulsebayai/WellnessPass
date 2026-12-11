@@ -726,7 +726,7 @@ begin
   if v_anon not like '{%' or v_other not like '{%' then
     return ok(false, p_desc) || E'\n' || diag(format('    call failed: anon %s; owner %s', v_anon, v_other));
   end if;
-  return is(array(select x from unnest(v_anon::text[]) x where x = any (v_other::text[]) order by 1 collate "C"),
+  return is(array(select x from unnest(v_anon::text[]) x where x = any (v_other::text[]) order by x collate "C"),
             '{}'::text[], p_desc);
 end $$;
 
