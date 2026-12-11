@@ -495,3 +495,9 @@ Owner: "i appove all" (the list presented by the orchestrator at 14:38: the seve
 - 1af5a85: nothing loosened or removed (tv.spec anon-key assert is stricter; smoke: comment + annotation only; tv-real: routing by URL, a readable non-JSON body still fails, non-vacuity kept; one new deterministic S11 test). 0560a2b: `tick()` on return to visible, polling unchanged; `tv-labels.ts` comment only. No Android-fingerprint input changed in the feature so far (diff over the inputs vs 285382c is empty).
 - Release checklist note (tester): `SUPABASE_ANON_KEY` must be set as a variable on the staging and prod GitHub environments, or the `@smoke` AC-4b test now fails there instead of skipping.
 - State: reviewer nits 3, 8, 9, 10, 11 closed. Nits 1, 2, 4, 5 → follow-up issue (architect), drafted at close-out. Next: steps 3 and 6 after PR #98 (maint nightly-green) merges and main is merged in (step 0(b)).
+
+#### orchestrator · step 0(b) merge-in · 2026-12-11
+- Owner 18:45 IST: "merge 98 and also close test issues". PR #98 (maint nightly-green) merged to main at **32bcdd4** after ci 48789502926 (head 15af256) was green; hosted proof runs 48756899482 and 48771310910 (second: full success). Test issue #101 closed.
+- main merged into `feat/06-tv-display` at df24810. One conflict, `sdlc/product/architecture.md` (3 hunks), resolved mechanically as the architect specified (A-9; nightly-green handoff): header keeps both clauses; release-policy item 2 keeps 06's wording with the D-62 clause swapped in, followed by the Nightly policy paragraph; decision log D-59 (as amended by 06), D-60, D-61, D-62. `bash scripts/tests/run.sh fast` green locally after the merge.
+- Steps 3 and 6 are unblocked (R-1, R-3, R-8 approved). Wiring-case numbers on main now end at 26: step 3 takes 27–28; step 6 takes 29 onwards if it needs any.
+- Step 0(c) (APK key from the first main nightly after this merge) is recorded before step 7.
