@@ -154,7 +154,10 @@ test('@smoke AC-4b/UX-AC-33 invalid or reserved slug → 404 like /c/BAD_', asyn
     if (/\/(rest|auth|functions|realtime|storage)\/v1\//.test(new URL(r.url()).pathname)) supabase.push(r.url());
   });
   const visible = async (p: Page) => (await p.locator('body').innerText()).replace(/\s+/g, ' ').trim();
-  const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? process.env.SUPABASE_ANON_KEY;
+  // The anon key is set for every run of this spec (ci.yml web e2e: "Export local keys"; regression.yml: job env
+  // SUPABASE_ANON_KEY for dev, staging and prod smoke), so a missing key is a set-up error, never a silent skip.
+  const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY;
+  expect(anonKey, 'SUPABASE_ANON_KEY (or NEXT_PUBLIC_SUPABASE_ANON_KEY) must be set: the "anon key not in the 404 body" check needs it').toBeTruthy();
   const reference = await page.goto('/c/BAD_');
   const referenceStatus = reference?.status();
   const referenceText = await visible(page);
@@ -168,7 +171,7 @@ test('@smoke AC-4b/UX-AC-33 invalid or reserved slug → 404 like /c/BAD_', asyn
     await expect(page.getByTestId('tv-fallback'), `/tv/${slug.slice(0, 12)}…: no tv-fallback`).toHaveCount(0);
     const raw = await request.get(`/tv/${slug}`, { headers: { accept: 'text/html' } });
     expect(raw.status(), `/tv/${slug.slice(0, 12)}… raw GET: 404`).toBe(404);
-    if (anonKey) expect((await raw.text()).includes(anonKey), `/tv/${slug.slice(0, 12)}…: anon key not in the body`).toBe(false);
+    expect((await raw.text()).includes(anonKey!),`/tv/${slug.slice(0, 12)}…: anon key not in the body`).toBe(false);
   }
   await page.waitForTimeout(500);
   expect(supabase, 'no request to the Supabase API').toEqual([]);

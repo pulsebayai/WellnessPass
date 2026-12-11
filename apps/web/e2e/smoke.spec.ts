@@ -240,12 +240,26 @@ test('@smoke anon rpc/tv_board: 200 [] for an unknown slug with the TV columns; 
   expect(tv.status(), `06 anon tv_board read path not built (got ${tv.status()} ${tvBody.slice(0, 200)})`).toBe(200);
   expect(parseJson(tvBody), 'unknown slug: an empty array').toEqual([]);
 
-  // no select, e2e-center → 200 and an array whose rows (if any) have exactly the tv_board columns
+  // no select, e2e-center → 200 and an array whose rows (if any) have exactly the tv_board columns.
+  // Usually VACUOUS for the row keys: e2e-center rarely has orders today, and a smoke test never writes data to make
+  // one (prod-safe, read-only; on prod e2e-center is unknown, so always 0 rows). What this part proves on its own: anon
+  // gets 200 and a JSON array without a select. The row shape is proven elsewhere: pgTAP 0038 (tv_board result columns
+  // exactly token_no, kind, state, queued_at, state_changed_at), pgTAP 0040 (anon tv_board = owner rows on a seeded
+  // center) and tv-real.spec.ts "AC-13 privacy on the wire" (the TV's own responses carry rows, ≥ 2, keys checked).
+  // The row count is recorded as an annotation, so a report shows whether the key loop checked anything.
   const all = await request.post(`${url}/rest/v1/rpc/tv_board`, { headers, data: { p_center_slug: 'e2e-center' } });
   const allParsed = parseJson(await all.text());
   expect(all.status(), 'e2e-center without select: status').toBe(200);
   expect(Array.isArray(allParsed), 'e2e-center without select: an array').toBe(true);
-  for (const row of allParsed as Record<string, unknown>[]) {
+  const allRows = allParsed as Record<string, unknown>[];
+  test.info().annotations.push({
+    type: 'tv_board row keys',
+    description:
+      allRows.length === 0
+        ? 'vacuous: e2e-center returned 0 rows, so no row keys were checked here (row shape: pgTAP 0038, 0040; tv-real.spec.ts AC-13)'
+        : `checked ${allRows.length} row(s) of e2e-center`,
+  });
+  for (const row of allRows) {
     expect(Object.keys(row).sort(), 'row keys exactly token_no, kind, state, queued_at, state_changed_at').toEqual(TV_ROW_KEYS);
   }
 

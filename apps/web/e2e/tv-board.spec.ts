@@ -208,6 +208,50 @@ test('UX-AC-16 hidden tab: stale panel while the return read is in flight, then 
   noOtherSupabaseCall(mock);
 });
 
+// Review nit 3 (UX §5 S11, AC-7, FR-3): on return the board recomputes its view at once. Unlike UX-AC-16 (which steps
+// the clock while hidden, so the 1 s UI tick turns the board stale before the return), here no timer runs while hidden
+// (a hidden TV tab's timers are throttled): the paused page clock's wall time jumps 5 × interval with
+// page.clock.setSystemTime, which fires no timer. Both return reads are held, so no answer can trigger a recompute
+// either; only the visibility return itself can. Expected: S7 (stale panel, no rows) immediately, not the old rows as
+// live until the next tick or answer.
+test('UX S11 return to visible: stale at once, before the next 1 s tick or any answer (last good read > 2 × interval old)', async ({ page }) => {
+  const before = [row(1, 'tea'), row(2, 'tea')];
+  const mock = new TvMock({ boardDefault: rows(before) });
+  await open(page, mock, { clock: {}, hidden: true });
+  await guardBoard(page);
+  await routeHit(mock);
+  await live(page);
+  await pauseNow(page);
+  await settle(page, mock);
+  await expectColumn(page, 'tea', ids('tea', [1, 2]), 'before hiding');
+
+  const b0 = mock.board.length;
+  const s0 = mock.settings.length;
+  await setHidden(page, true);
+  const t0 = await pageNow(page);
+  const back = t0 + 5 * INTERVAL;
+  await page.clock.setSystemTime(back);
+  expect(await pageNow(page), 'test precondition: page wall time moved 5 × interval').toBe(back);
+  await page.waitForTimeout(300); // real time; the paused clock fires nothing
+  await expect(board(page), 'test precondition: no UI tick while hidden (paused clock), still live').toHaveAttribute('data-state', 'live');
+  await expect(anyRows(page), 'test precondition: the old rows are still in the DOM while hidden').toHaveCount(2);
+  expect(mock.board.length, 'no board request while hidden').toBe(b0);
+  expect(mock.settings.length, 'no settings request while hidden').toBe(s0);
+
+  mock.boardQueue.push(HOLD);
+  mock.settingsReply = HOLD;
+  await setHidden(page, false);
+  await expect.poll(() => mock.board.length, { message: 'one board read at once on visible (held)' }).toBe(b0 + 1);
+  await expect.poll(() => mock.settings.length, { message: 'one settings read at once on visible (held)' }).toBe(s0 + 1);
+  expect(await pageNow(page), 'test precondition: clock still paused at the return time (no tick can have run)').toBe(back);
+
+  await expect(board(page), 'return to visible recomputes at once: stale, not the old rows as live').toHaveAttribute('data-state', 'stale');
+  await expect(page.getByTestId('tv-panel-stale'), 'return to visible: stale panel at once').toBeVisible();
+  await expect(anyRows(page), 'return to visible: no token rows at once').toHaveCount(0);
+  expect(await pageNow(page), 'still before the next 1 s tick (clock paused)').toBe(back);
+  noOtherSupabaseCall(mock);
+});
+
 // ------------------------------------------------------------------------------------------------------------------
 // Clock (UX-AC-2 flip, UX-AC-2b)
 // ------------------------------------------------------------------------------------------------------------------

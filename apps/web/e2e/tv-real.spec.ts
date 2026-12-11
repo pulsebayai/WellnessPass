@@ -52,21 +52,34 @@ test('AC-13 privacy on the wire: rows exactly token_no, kind, state; settings on
   test.setTimeout(90_000);
   const busy = await busyCenter();
   const supabaseRequests: Request[] = [];
-  const boardBodies: unknown[] = [];
+  // Raw body text of every finished board / settings POST, routed by URL to its own list. Board bodies are parsed at
+  // assertion time, so a readable body that is not JSON still fails "a JSON array". Ignored, never pushed: requests
+  // that failed (aborted by the poller's time limit or by page close: `requestfailed`, never `requestfinished`) and
+  // bodies that cannot be read because the page has closed. A board body unreadable while the page is open is
+  // recorded and fails the test on its own line.
+  const boardBodies: string[] = [];
   const settingsBodies: string[] = [];
+  const boardReadErrors: string[] = [];
   const supa = (u: string) => /\/(rest|auth|functions|realtime|storage)\/v1\//.test(new URL(u).pathname);
   page.on('request', (r) => {
     if (supa(r.url())) supabaseRequests.push(r);
   });
-  page.on('response', async (res) => {
-    const u = new URL(res.url());
-    if (res.request().method() !== 'POST') return;
+  page.on('requestfinished', async (req) => {
+    if (req.method() !== 'POST') return;
+    const path = new URL(req.url()).pathname;
+    const list = path.endsWith('/rest/v1/rpc/tv_board') ? boardBodies : path.endsWith('/rest/v1/rpc/tv_settings') ? settingsBodies : null;
+    if (list === null) return;
+    let text: string;
     try {
-      if (u.pathname.endsWith('/rest/v1/rpc/tv_board')) boardBodies.push(await res.json());
-      else if (u.pathname.endsWith('/rest/v1/rpc/tv_settings')) settingsBodies.push(await res.text());
-    } catch {
-      boardBodies.push('<unreadable body>');
+      const res = await req.response();
+      if (res === null) throw new Error('no response');
+      text = await res.text();
+    } catch (e) {
+      if (page.isClosed()) return; // cut off by page close: not a body the page used
+      if (list === boardBodies) boardReadErrors.push(e instanceof Error ? e.message.slice(0, 200) : String(e));
+      return;
     }
+    list.push(text);
   });
 
   await page.goto(`/tv/${busy.center.slug}`);
@@ -77,7 +90,15 @@ test('AC-13 privacy on the wire: rows exactly token_no, kind, state; settings on
   await expect.poll(() => settingsBodies.length, { message: 'at least 1 settings response' }).toBeGreaterThanOrEqual(1);
 
   let rowsSeen = 0;
-  for (const [i, body] of boardBodies.entries()) {
+  expect(boardReadErrors, 'no board response body unreadable while the page was open').toEqual([]);
+  const parse = (t: string): unknown => {
+    try {
+      return JSON.parse(t);
+    } catch {
+      return `<not JSON: ${t.slice(0, 80)}>`;
+    }
+  };
+  for (const [i, body] of boardBodies.map(parse).entries()) {
     expect(Array.isArray(body), `board response ${i}: a JSON array`).toBe(true);
     for (const r of body as Record<string, unknown>[]) {
       expect(Object.keys(r).sort(), `board response ${i}: row keys exactly token_no, kind, state`).toEqual(['kind', 'state', 'token_no']);
