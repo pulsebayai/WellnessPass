@@ -6,7 +6,8 @@
 #   in sync                → "migration history in sync", exit 0
 #   remote-only versions   → "DEV AHEAD OF MAIN: <v> …", exit 1
 #   local-only / mismatch  → "MIGRATION HISTORY DRIFT …", exit 1
-#   no arg / no file / no data row → exit 2 (an empty or garbled answer is not proof of sync)
+#   no data row            → "MIGRATION HISTORY DRIFT (no rows in CLI output)", exit 2
+#   no arg / no file       → exit 2 (an empty or garbled answer is not proof of sync)
 # Reads only the file: no network, no env.
 set -uo pipefail
 export LC_ALL=C
@@ -33,7 +34,7 @@ awk -F'|' '
   }
   END {
     if (rows == 0) {
-      print "migration-history-check: no migration rows found (CLI output empty or not a table)" > "/dev/stderr"
+      print "MIGRATION HISTORY DRIFT (no rows in CLI output)"
       exit 2
     }
     bad = 0

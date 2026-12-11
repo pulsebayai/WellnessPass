@@ -159,6 +159,8 @@ jobs:
         if: always() && env.TARGET == 'dev'
         env:
           GH_TOKEN: ${{ github.token }}
+          # The job-level bypass secret is for Playwright; this step needs no secret (R4).
+          VERCEL_AUTOMATION_BYPASS_SECRET: ''
           JOB_RESULT: ${{ job.status }}
           NIGHTLY_ISSUE_TITLE: ${{ inputs.issue_title }}
         run: node scripts/ci/nightly-issue.ts --job regression --result "$JOB_RESULT" --results test-results

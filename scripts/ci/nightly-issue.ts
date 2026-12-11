@@ -9,6 +9,13 @@
 // The comment carries the run link, the SHA and failing names only (JUnit testcase names, Playwright spec titles,
 // timing ` FAIL` lines, drift cause lines), never a failure message or body. Name lines are masked (PIN, phones,
 // standalone 6-digit runs) and posted in a code block (no @-mentions, no markdown from test names).
+// Review fixes (reviewer T4): only comments by the Actions bot (login github-actions[bot], type Bot) count for the
+// streak and for "already today"; NIGHTLY_ISSUE_TITLE must end with " (maint test)" and never equal a canonical
+// title; timing lines excused by confirm-on-breach ("re-measured … PASS") are listed on every result; the Failing
+// list holds at most 50 names and the body stays under 30 000 characters; a gh call that fails with HTTP 5xx or a
+// secondary rate limit is retried once after NIGHTLY_ISSUE_RETRY_DELAY_MS (default 5000) ms. Before retrying the
+// comment POST the script re-reads the comments and skips the retry when a bot comment with the same first line and
+// run link already exists (GitHub may have accepted a POST that answered 5xx).
 // Exit codes: 0 posted or nothing to do · 1 gh call failed · 2 usage error (before any gh call).
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -24,6 +31,12 @@ const SCRIPT_LINE = /^nightly (\d{4}-\d{2}-\d{2}) (green \((\d+)\/5\)|failure|no
 const OUTAGE_SIGNATURE = 'DNS resolution error';
 const PER_PAGE = 100;
 const MAX_PAGES = 20;
+const OVERRIDE_SUFFIX = ' (maint test)';
+const BOT_LOGIN = 'github-actions[bot]';
+const MAX_NAMES = 50;
+const BODY_BUDGET = 29_000; // < 30 000 (GitHub's comment limit is 65 536) with room for PIN masking
+const MAX_LINE = 2_000; // one listed line never exceeds this (keeps the budget meaningful)
+const DEFAULT_RETRY_DELAY_MS = 5_000;
 
 function usage(msg: string): never {
   process.stderr.write(`nightly-issue: ${msg}\n`);
@@ -70,6 +83,14 @@ if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) usage('GITHUB_REPOSITORY m
 const date = env.WP_DATE || new Date().toISOString().slice(0, 10);
 if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) usage('WP_DATE must be YYYY-MM-DD');
 const override = env.NIGHTLY_ISSUE_TITLE || '';
+if (override && (!override.endsWith(OVERRIDE_SUFFIX) || Object.values(TITLES).includes(override))) {
+  usage(`NIGHTLY_ISSUE_TITLE must end with "${OVERRIDE_SUFFIX}" and must not be a canonical tracking title`);
+}
+const retryDelayRaw = env.NIGHTLY_ISSUE_RETRY_DELAY_MS;
+const retryDelayMs = retryDelayRaw === undefined || retryDelayRaw === '' ? DEFAULT_RETRY_DELAY_MS : Number(retryDelayRaw);
+if (!Number.isInteger(retryDelayMs) || retryDelayMs < 0 || retryDelayMs > 120_000) {
+  usage('NIGHTLY_ISSUE_RETRY_DELAY_MS must be an integer number of ms (0–120000)');
+}
 const title = override || (TITLES[job] as string);
 
 if (result === 'skipped') {
@@ -93,6 +114,7 @@ const decode = (s: string): string =>
     .replace(/&amp;/g, '&');
 
 const names: string[] = [];
+const excused: string[] = [];
 const tags = new Set<string>();
 const addName = (n: string) => {
   const clean = n.replace(/\s+/g, ' ').trim();
@@ -148,6 +170,12 @@ function fromPlaywright(json: string): void {
   for (const e of report.errors ?? []) noteText(e.message ?? '');
 }
 
+// Confirm-on-breach passes (§6.3 B) are listed on every result, so excused nights stay visible (§16 R1).
+const timingText = fs.existsSync(resultsDir) ? readIf(path.join(resultsDir, 'timing.txt')) : null;
+for (const line of (timingText ?? '').split('\n').map((l) => l.trimEnd())) {
+  if (line.includes('re-measured') && / PASS$/.test(line)) excused.push(line.replace(/\s+/g, ' ').trim());
+}
+
 if (result !== 'success' && fs.existsSync(resultsDir)) {
   const files = fs.readdirSync(resultsDir).sort();
   const hasPwJson = files.includes('web-e2e.json');
@@ -159,8 +187,7 @@ if (result !== 'success' && fs.existsSync(resultsDir)) {
   }
   const pw = hasPwJson ? readIf(path.join(resultsDir, 'web-e2e.json')) : null;
   if (pw) fromPlaywright(pw);
-  const timing = readIf(path.join(resultsDir, 'timing.txt'));
-  for (const line of (timing ?? '').split('\n').map((l) => l.trimEnd())) {
+  for (const line of (timingText ?? '').split('\n').map((l) => l.trimEnd())) {
     if (!/ FAIL$/.test(line)) continue;
     addName(line);
     if (/^T7\b/.test(line)) tags.add('#87 T7');
@@ -174,26 +201,43 @@ if (result !== 'success' && fs.existsSync(resultsDir)) {
 // ---------- masking ----------
 const pin = env.FIXTURE_PIN || '';
 const maskPin = (s: string): string => (pin ? s.split(pin).join('[masked]') : s);
+const clip = (s: string): string => (s.length > MAX_LINE ? `${s.slice(0, MAX_LINE - 1)}…` : s);
 const maskName = (s: string): string =>
-  maskPin(s)
+  clip(maskPin(s))
     .replace(/\+91[\s-]*(?:\d[\s-]*){9}\d/g, '[phone]')
     .replace(/(?<!\d)[6-9]\d{9}(?!\d)/g, '[phone]')
     .replace(/(?<!\d)\d{6}(?!\d)/g, '[masked]')
     .replace(/`/g, "'");
 
 // ---------- gh ----------
-function gh(args: string[], input?: unknown): unknown {
+const sleep = (ms: number) => {
+  if (ms > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+};
+const transient = (stderr: string) => /HTTP 5\d\d/.test(stderr) || /secondary rate limit/i.test(stderr);
+type GhRun = { ok: boolean; stdout: string; stderr: string; status: number | null };
+function ghOnce(args: string[], input?: unknown): GhRun {
   const r = spawnSync('gh', ['api', ...args], {
     encoding: 'utf8',
     input: input === undefined ? undefined : JSON.stringify(input),
     maxBuffer: 64 * 1024 * 1024,
   });
-  if (r.error || r.status !== 0) {
-    const first = (r.stderr ?? '').split('\n')[0]?.slice(0, 200) ?? '';
-    process.stderr.write(`nightly-issue: gh api ${args[0]} failed (exit ${r.status ?? 'none'}) ${first}\n`);
+  return { ok: !r.error && r.status === 0, stdout: r.stdout ?? '', stderr: r.stderr ?? '', status: r.status };
+}
+const firstErr = (r: GhRun) => r.stderr.split('\n')[0]?.slice(0, 200) ?? '';
+// beforeRetry: called once before the retry; returning false means "do not resend" (the call counts as done).
+function gh(args: string[], input?: unknown, beforeRetry?: () => boolean): unknown {
+  let r = ghOnce(args, input);
+  if (!r.ok && transient(r.stderr)) {
+    process.stderr.write(`nightly-issue: gh api ${args[0]} failed (${firstErr(r)}); retrying once in ${retryDelayMs} ms\n`);
+    sleep(retryDelayMs);
+    if (beforeRetry && !beforeRetry()) return null;
+    r = ghOnce(args, input);
+  }
+  if (!r.ok) {
+    process.stderr.write(`nightly-issue: gh api ${args[0]} failed (exit ${r.status ?? 'none'}) ${firstErr(r)}\n`);
     process.exit(1);
   }
-  const out = (r.stdout ?? '').trim();
+  const out = r.stdout.trim();
   if (!out) return null;
   try {
     return JSON.parse(out);
@@ -221,11 +265,13 @@ const open = listAll<Issue>(`repos/${repo}/issues?state=open&labels=${LABEL}`)
   .sort((a, b) => a.number - b.number);
 
 let issueNo: number;
-let comments: { body?: string }[] = [];
+type Comment = { body?: string; user?: { login?: string; type?: string } | null };
+const byBot = (c: Comment) => c?.user?.login === BOT_LOGIN && c?.user?.type === 'Bot';
+let comments: Comment[] = [];
 const found = open[0];
 if (found) {
   issueNo = found.number;
-  comments = listAll<{ body?: string }>(`repos/${repo}/issues/${issueNo}/comments`);
+  comments = listAll<Comment>(`repos/${repo}/issues/${issueNo}/comments`);
 } else {
   const created = gh([`repos/${repo}/issues`, '-X', 'POST', '--input', '-'], { title, labels: [LABEL] }) as Issue | null;
   if (!created || typeof created.number !== 'number') {
@@ -238,6 +284,7 @@ if (found) {
 
 // ---------- first line: counted or not, streak ----------
 const scriptLines = comments
+  .filter(byBot)
   .map((c) => (c.body ?? '').split('\n')[0] ?? '')
   .map((l) => l.match(SCRIPT_LINE))
   .filter((m): m is RegExpMatchArray => m !== null);
@@ -256,15 +303,57 @@ if (alreadyToday) {
 
 const runUrl = `${server}/${repo}/actions/runs/${runId}`;
 const lines = [head, '', `Job: ${job} · Run: ${runUrl} · SHA: ${sha}`];
+if (result !== 'success' && tags.size > 0) lines.push(`Tags: ${[...tags].join(', ')}`);
+if (excused.length > 0) {
+  lines.push('', 'Excused (confirm-on-breach):', '```text', ...excused.slice(0, MAX_NAMES).map(maskName), '```');
+}
 if (result !== 'success') {
-  if (tags.size > 0) lines.push(`Tags: ${[...tags].join(', ')}`);
   if (names.length > 0) {
-    lines.push('', 'Failing:', '```text', ...names.map(maskName), '```');
+    // At most MAX_NAMES names, and only as many as keep the whole body under BODY_BUDGET; then "… and N more".
+    const masked = names.map(maskName);
+    const used = lines.join('\n').length + '\n\nFailing:\n```text\n```'.length;
+    const moreReserve = `\n… and ${masked.length} more`.length;
+    const listed: string[] = [];
+    let size = used;
+    for (const n of masked) {
+      if (listed.length >= MAX_NAMES) break;
+      const add = n.length + 1;
+      const rest = masked.length - listed.length - 1;
+      if (size + add + (rest > 0 ? moreReserve : 0) > BODY_BUDGET) break;
+      listed.push(n);
+      size += add;
+    }
+    const more = masked.length - listed.length;
+    lines.push('', 'Failing:', '```text', ...listed, ...(more > 0 ? [`… and ${more} more`] : []), '```');
   } else {
     lines.push('', 'Failing: no failing test names in the result files (see the run log).');
   }
 }
 const body = maskPin(lines.join('\n'));
 
-gh([`repos/${repo}/issues/${issueNo}/comments`, '-X', 'POST', '--input', '-'], { body });
+const commentsPath = `repos/${repo}/issues/${issueNo}/comments`;
+// A POST answered with 5xx may still have been stored: re-read before resending, so a retry never duplicates it.
+let storedAfterAll = false;
+const alreadyPosted = (): boolean => {
+  for (let page = 1; page <= MAX_PAGES; page++) {
+    const r = ghOnce([`${commentsPath}?per_page=${PER_PAGE}&page=${page}`]);
+    if (!r.ok) return false; // cannot tell: resend (a possible duplicate is better than a lost night)
+    let list: Comment[];
+    try {
+      list = JSON.parse(r.stdout) as Comment[];
+    } catch {
+      return false;
+    }
+    if (!Array.isArray(list)) return false;
+    const hit = list.some((c) => byBot(c) && (c.body ?? '').split('\n')[0] === head && (c.body ?? '').includes(runUrl));
+    if (hit) return true;
+    if (list.length < PER_PAGE) return false;
+  }
+  return false;
+};
+gh([commentsPath, '-X', 'POST', '--input', '-'], { body }, () => {
+  storedAfterAll = alreadyPosted();
+  return !storedAfterAll;
+});
+if (storedAfterAll) console.log('nightly-issue: the failed comment POST was stored after all; not resent');
 console.log(`nightly-issue: commented on #${issueNo}: ${head}`);
