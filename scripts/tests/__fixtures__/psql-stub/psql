@@ -6,6 +6,10 @@
 # A17: if $PSQL_STUB_RESPONSES is a directory and the call carries `-v wp_step=<name>` (volume-timing.test.sh tags
 # every psql call that way), the stub prints $PSQL_STUB_RESPONSES/<name>.out to stdout when that file exists.
 # Without $PSQL_STUB_RESPONSES it behaves exactly as in A16 (no output, exit 0).
+# 06 step 6 (AC-15 T16 confirm-on-breach), opt-in: the stub counts each step's calls (one line per call in
+# $PSQL_STUB_RESPONSES/.step-calls) and, when $PSQL_STUB_RESPONSES/<name>.out.<n> exists (n = 1-based count of this
+# step's calls), prints that file instead of <name>.out, so a re-measured step can get a different reply. No existing
+# case writes a `.out.<n>` file, so their output is unchanged.
 if [ -z "${PSQL_STUB_LOG:-}" ]; then
   echo "psql-stub: PSQL_STUB_LOG is not set" >&2
   exit 1
@@ -17,7 +21,10 @@ if [ -n "${PSQL_STUB_RESPONSES:-}" ] && [ -d "$PSQL_STUB_RESPONSES" ]; then
       wp_step=*)
         step="${a#wp_step=}"
         case "$step" in *[!A-Za-z0-9_-]*|'') continue ;; esac
-        [ -f "$PSQL_STUB_RESPONSES/$step.out" ] && cat "$PSQL_STUB_RESPONSES/$step.out"
+        printf '%s\n' "$step" >> "$PSQL_STUB_RESPONSES/.step-calls"
+        nth="$(grep -cx -- "$step" "$PSQL_STUB_RESPONSES/.step-calls")"
+        if [ -f "$PSQL_STUB_RESPONSES/$step.out.$nth" ]; then cat "$PSQL_STUB_RESPONSES/$step.out.$nth"
+        elif [ -f "$PSQL_STUB_RESPONSES/$step.out" ]; then cat "$PSQL_STUB_RESPONSES/$step.out"; fi
         ;;
     esac
   done
