@@ -342,3 +342,22 @@ CI workflow change: one tester → builder → verifier loop, never batched (D-4
   - [Uncertain] Retrying a POST after a 5xx can, in principle, post a duplicate comment if GitHub had accepted the first one. The reviewer asked for a retry on every call, and I kept that.
 - **No testIDs needed.**
 - **Next:** builder fixes I-1, I-2, I-4, I-5, N-1 and N-2 in `scripts/ci/*` and `regression.yml` against the contracts above. Then a full green `ci`, then verifier (red run 48767586915 + the fixture-edit list above).
+
+### 2026-12-11 · builder · review-fix round
+- **Read:** the tester's review-fix handoff above ("Contracts for the builder"), `scripts/tests/nightly-issue.test.ts` header items 11–15 and cases 17–33, the `bin/gh` fail-plan, the `migration-history-check.test.sh` N-2 block, `regression-wiring.test.sh` case 26.
+- **Produced:** **ef4e372** `build: maint nightly-green — review fixes: bot-only streak, override guard, excused block, name cap + retry, drift line, bypass secret blanked`. Only these files changed: `scripts/ci/nightly-issue.ts`, `scripts/ci/migration-history-check.sh`, `.github/workflows/regression.yml`.
+  - **I-1:** a comment counts for the streak or for "already today" only if `user.login === 'github-actions[bot]' && user.type === 'Bot'`.
+  - **I-2:** a non-empty `NIGHTLY_ISSUE_TITLE` must end with ` (maint test)` and must not equal a canonical title; otherwise exit 2 before any gh call. A new `NIGHTLY_ISSUE_RETRY_DELAY_MS` is validated as an integer from 0 to 120000 ms (default 5000); otherwise exit 2.
+  - **I-4:** on every result, `timing.txt` lines that contain `re-measured` and end with ` PASS` go into an `Excused (confirm-on-breach):` block, masked like names.
+  - **I-5:** the Failing list holds at most 50 names, then `… and <N> more`. The body budget is 29 000 characters, leaving margin under 30 000 for PIN masking. Each listed line is clipped to 2 000 characters as a safety net. A gh call is retried once when stderr matches `/HTTP 5\d\d/` or `secondary rate limit` (any case), after the delay.
+  - **N-2:** when the CLI output has no data row, the script prints `MIGRATION HISTORY DRIFT (no rows in CLI output)` to stdout and still exits 2.
+  - **N-1:** the suite notify step's env gains `VERCEL_AUTOMATION_BYPASS_SECRET: ''`.
+- **Duplicate-comment risk:** before resending a comment POST that failed transiently, the script re-reads the issue's comments with paged GETs. It does not resend if a bot comment already has the same first line and the same run link. The tests count only POSTs: the retry cases still show exactly 2 POST attempts, because the fake gh never stores a failed POST. If that re-read fails, the script resends, because a possible duplicate is better than a lost night. A local check against the stub (POST 502 once, matching bot comment present) showed 1 POST and "stored after all; not resent". What remains is a narrow window where GitHub stores the comment after the re-read; the result would be one duplicate comment, which the streak logic tolerates (it would read as "not counted").
+- **Deviations:** the 2 000-character clip per listed line and the validation of the retry-delay variable. The contracts say nothing about either; both only tighten behaviour.
+- **Local:** `bash scripts/tests/run.sh fast` is green: all `*.test.sh` pass, node 149/149. `pnpm lint` 0, `pnpm typecheck` 0, and `tsc --strict` on `nightly-issue.ts` is clean.
+- **CI:** run **48769878682** on ef4e372 is **all green**: what changed, lint, typecheck, unit, build, db, functions, web e2e, scripts volume 1/2 and 2/2, evidence summary.
+- **State:** review fixes are done. No box ticked.
+- **Assumptions:**
+  - [Likely] real `gh api` prints `(HTTP 5xx)` on stderr, as the tester's stub models.
+  - [Likely] a comment that GitHub stored is visible to an immediate re-read after the retry delay.
+- **Next:** verifier (red run 48767586915 plus the green run 48769878682).
