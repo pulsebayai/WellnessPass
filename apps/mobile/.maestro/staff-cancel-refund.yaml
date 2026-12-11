@@ -36,7 +36,7 @@ onFlowComplete:
 - extendedWaitUntil:
     visible: { id: "queue-tab-tea" }
     timeout: 20000
-- scrollUntilVisible: { element: { id: "queue-more-tea-${output.v1Token}" }, direction: DOWN, centerElement: true, timeout: 20000 }
+- scrollUntilVisible: { element: { id: "queue-action-tea-${output.v1Token}" }, direction: DOWN, centerElement: true, timeout: 20000 }
 - assertVisible: { id: "queue-action-tea-${output.v1Token}", text: "Start preparing, token ${output.v1TokenSpoken}" }
 
 # UX-AC-12: cancel + refund = 5 taps.
