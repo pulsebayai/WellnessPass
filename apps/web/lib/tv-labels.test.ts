@@ -101,12 +101,12 @@ describe('tv-labels: copy and constants', () => {
     for (const [k, v] of Object.entries(EXPECTED_COPY)) expect(TV_COPY[k], k).toBe(v);
   });
 
-  it('TV_SERVED_TEA_LABEL: U+2013 at index 5, one space each side', async () => {
+  it('TV_SERVED_TEA_LABEL: U+2013 at index 6, one space each side', async () => {
     const { TV_SERVED_TEA_LABEL, TV_COPY } = await load();
     expect(TV_SERVED_TEA_LABEL).toBe(SERVED_TEA);
-    expect(TV_SERVED_TEA_LABEL.codePointAt(5)).toBe(0x2013);
-    expect(TV_SERVED_TEA_LABEL[4]).toBe(' ');
-    expect(TV_SERVED_TEA_LABEL[6]).toBe(' ');
+    expect(TV_SERVED_TEA_LABEL.codePointAt(6)).toBe(0x2013);
+    expect(TV_SERVED_TEA_LABEL[5]).toBe(' ');
+    expect(TV_SERVED_TEA_LABEL[7]).toBe(' ');
     expect(TV_SERVED_TEA_LABEL).not.toContain('—'); // not the em dash
     expect(TV_SERVED_TEA_LABEL).not.toContain('-');
     expect(TV_COPY.stateServedTea).toBe(TV_SERVED_TEA_LABEL);

@@ -692,9 +692,11 @@ describe('tv-board-logic: createPoller', () => {
     const t1 = second.at - T0;
     await at(t1 + 4999);
     expect(second.init.signal?.aborted).toBe(false);
+    const n2 = h2.changes.length;
     await at(t1 + 5000);
     expect(second.init.signal?.aborted).toBe(true);
-    expect(h2.poller.snapshot().lastAttemptFailed).toBe(true);
+    // the first onChange after the abort is the failed read (the follow-up read then starts at once and succeeds)
+    expect(h2.changes[n2]?.lastAttemptFailed).toBe(true);
   });
 
   it('AC-7: hidden → no request; visible → one board + one settings read at once, none if one is in flight', async () => {
@@ -812,10 +814,14 @@ describe('tv-board-logic: createPoller', () => {
     const start = Date.now();
     const h = track(harness(mod, { board: (n) => (n === 1 ? { hold: 'abortable' } : OK_EMPTY) }));
     h.poller.start();
-    await vi.advanceTimersByTimeAsync(5000);
+    await vi.advanceTimersByTimeAsync(4999);
     await flush();
-    expect(h.poller.snapshot().lastAttemptFailed).toBe(true);
-    expect(h.poller.snapshot().lastOkAt).toBe(start);
+    const n = h.changes.length;
+    await vi.advanceTimersByTimeAsync(1);
+    await flush();
+    // the first onChange after the abort is the failed read (the follow-up read then starts at once and succeeds)
+    expect(h.changes[n]?.lastAttemptFailed).toBe(true);
+    expect(h.changes[n]?.lastOkAt).toBe(start);
     await vi.advanceTimersByTimeAsync(2000);
     await flush();
     expect(h.board().map((c) => c.at - start)).toStrictEqual([0, 2000, 5000, 7000]);
