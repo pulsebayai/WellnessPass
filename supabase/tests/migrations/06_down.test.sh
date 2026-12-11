@@ -148,6 +148,12 @@ fingerprint() {
      ) f order by line collate \"C\""
 }
 fp_diff() { diff "$1" "$2" | grep '^[<>]' | cut -c1-240 | head -n 12 | tr '\n' ' '; }
+# The fingerprint names a function by `p.oid::regprocedure::text`, which drops the schema of a function visible on the
+# session's search_path (public), so `public.tv_board(text)` prints as `tv_board(text)`. fn_prefix prints the exact
+# line prefix the fingerprint uses for an existing function, rendered by the same cast in a session with the same
+# settings; has_prefix tests whether a file has a line starting with that literal text.
+fn_prefix() { q "select 'fn ' || to_regprocedure('$1')::regprocedure::text || ' -> '"; }
+has_prefix() { awk -v p="$1" 'index($0, p) == 1 { f = 1 } END { exit !f }' "$2"; }
 
 # --- 2. the 05 state ----------------------------------------------------------------------------------------------
 out="$(supabase db reset --local --version "$LAST05" 2>&1)" || fail "reset to $LAST05 (last 05 migration)" "supabase db reset --version $LAST05 failed: $out"
@@ -165,7 +171,10 @@ pass "at $LAST05 tv_settings() does not exist"
 pass "at $LAST05 anon has no EXECUTE on tv_board(text)"
 fingerprint > "$tmp/f05"
 fp_lines="$(wc -l < "$tmp/f05")"
-grep -q '^fn public\.tv_board(text) -> ' "$tmp/f05" && ! grep -q '^fn public\.tv_settings() ' "$tmp/f05" && [ "$fp_lines" -gt 200 ] \
+P_TVB="$(fn_prefix "$TVB")"
+[ "$P_TVB" = 'fn tv_board(text) -> ' ] || [ "$P_TVB" = 'fn public.tv_board(text) -> ' ] \
+  || fail "F05 catalog fingerprint non-empty (incl. tv_board, no tv_settings)" "unexpected fingerprint prefix for tv_board: '$P_TVB'"
+has_prefix "$P_TVB" "$tmp/f05" && ! grep -Eq '^fn (public\.)?tv_settings\(\) ' "$tmp/f05" && [ "$fp_lines" -gt 200 ] \
   || fail "F05 catalog fingerprint non-empty (incl. tv_board, no tv_settings)" "$fp_lines lines at $LAST05"
 pass "F05 catalog fingerprint non-empty (incl. tv_board, no tv_settings)"
 
@@ -207,7 +216,10 @@ pass "as anon (rolled back) select public.tv_settings() = 2000"
 [ "$(anon_exec_tvb)" = t ] || fail "after the up anon has EXECUTE on tv_board(text) (non-vacuity: the up was applied)" "has_function_privilege(anon) is false after the up"
 pass "after the up anon has EXECUTE on tv_board(text) (non-vacuity: the up was applied)"
 fingerprint > "$tmp/f06"
-grep -q '^fn public\.tv_settings() -> integer ' "$tmp/f06" && ! cmp -s "$tmp/f05" "$tmp/f06" \
+P_TVS="$(fn_prefix "$TVS")"
+[ "$P_TVS" = 'fn tv_settings() -> ' ] || [ "$P_TVS" = 'fn public.tv_settings() -> ' ] \
+  || fail "F06 differs from F05 and holds tv_settings() (non-vacuity)" "unexpected fingerprint prefix for tv_settings: '$P_TVS'"
+has_prefix "${P_TVS}integer " "$tmp/f06" && ! cmp -s "$tmp/f05" "$tmp/f06" \
   || fail "F06 differs from F05 and holds tv_settings() (non-vacuity)" "fingerprint after the up equals F05 or lacks tv_settings()"
 pass "F06 differs from F05 and holds tv_settings() (non-vacuity)"
 
