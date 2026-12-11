@@ -153,3 +153,45 @@ describe('BottomSheet (UX §4, UX-AC-25)', () => {
     await waitFor(() => expect(textOfTarget(focusTargets().at(-1))).toBe('Card summary'));
   });
 });
+
+// fix/05-bottom-inset (owner B9(g), Android 3-button navigation; #68 class): the sheet slides up to the bottom edge of
+// an edge-to-edge window, so its last buttons ("Keep visit", "Sign out") sat under the system navigation bar.
+// Contract: the sheet's content keeps its own bottom padding (32) AND adds `useSafeAreaInsets().bottom` below it
+// (react-native-safe-area-context; dynamic: ~48 dp with buttons, 0 with gestures). Measured with `bottomClearance`
+// (test-utils/bottomInset) on the last child: its marginBottom + paddingBottom/marginBottom of every ancestor
+// (incl. the ScrollView's contentContainerStyle; a `SafeAreaView` with a bottom edge counts insets.bottom).
+// Inset 48 → ≥ 32 + 48; inset 0 → ≤ 32 (no gap beyond today's design on gesture phones).
+// Harness (appended; hoisted by babel-jest): the library's own jest mock, as in NotServedScreen.test.tsx.
+jest.mock('react-native-safe-area-context', () => jest.requireActual('react-native-safe-area-context/jest/mock').default);
+import { bottomClearance as b9gClearance, NAV_BAR_DP as B9G_NAV, withInsets as b9gWithInsets } from '../test-utils/bottomInset';
+describe('BottomSheet — content clears the Android navigation bar (owner B9(g), #68)', () => {
+  const CONTENT_BASE = 32; // the sheet content's own paddingBottom before the fix
+  const last = () => screen.getByTestId('b9g-last');
+  const sheetWith = (bottom: number) =>
+    b9gWithInsets(
+      <Sheet onClose={jest.fn()}>
+        <Text>Cancel visit…</Text>
+        <Text testID="b9g-last">Keep visit</Text>
+      </Sheet>,
+      bottom,
+    );
+
+  it('3-button navigation (insets.bottom = 48): the last child sits ≥ 32 + 48 above the bottom edge', async () => {
+    await render(sheetWith(B9G_NAV));
+    expect(b9gClearance(last(), B9G_NAV)).toBeGreaterThanOrEqual(CONTENT_BASE + B9G_NAV);
+  });
+
+  it('gesture navigation (insets.bottom = 0): no gap beyond the design padding (≤ 32)', async () => {
+    await render(sheetWith(0));
+    expect(b9gClearance(last(), 0)).toBeLessThanOrEqual(CONTENT_BASE);
+    expect(b9gClearance(last(), 0)).toBeGreaterThanOrEqual(CONTENT_BASE);
+  });
+
+  it('the clearance follows the inset (dynamic, not a fixed number): 48 → +48 over 0', async () => {
+    const view = await render(sheetWith(B9G_NAV));
+    const with48 = b9gClearance(last(), B9G_NAV);
+    await view.rerender(sheetWith(0));
+    const with0 = b9gClearance(last(), 0);
+    expect(with48 - with0).toBeGreaterThanOrEqual(B9G_NAV);
+  });
+});

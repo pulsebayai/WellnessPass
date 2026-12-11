@@ -1848,3 +1848,39 @@ describe('OrderScreen — navigation never waits on storage (B10b, M-3)', () => 
     expect(nav.navigate).not.toHaveBeenCalled();
   });
 });
+
+// fix/05-bottom-inset (owner B9(g) find on Android 3-button navigation; #68 class): "Place order" is the last control
+// of the member's order screen; scrolled to the end in an edge-to-edge window it sat under the system navigation bar.
+// Contract (test-utils/bottomInset `bottomClearance`, dynamic `useSafeAreaInsets().bottom`): "Place order" keeps the
+// clearance it has today (PLACE_BASE: content and wrapper bottom padding) plus insets.bottom: inset 48 → ≥ base + 48;
+// inset 0 → ≤ base.
+jest.mock('react-native-safe-area-context', () => jest.requireActual('react-native-safe-area-context/jest/mock').default);
+import { bottomClearance as b9gClearance, NAV_BAR_DP as B9G_NAV, withInsets as b9gWithInsets } from '../../test-utils/bottomInset';
+describe('OrderScreen — "Place order" above the Android navigation bar (owner B9(g), #68)', () => {
+  const PLACE_BASE = 24; // the content paddingBottom before the fix
+  const renderInset = async (bottom: number) => {
+    const props = {
+      userId: USER,
+      membership: A,
+      memberships: [A, B],
+      menu: FULL_MENU,
+      scannedAt: Date.now() - 4321,
+      onBack: jest.fn(),
+      onClose: jest.fn(),
+      onScanAgain: jest.fn(),
+    } as unknown as Props;
+    await render(b9gWithInsets(<OrderScreen {...props} />, bottom));
+    await screen.findByRole('header', { name: H1 });
+    return screen.getByRole('button', { name: PLACE });
+  };
+
+  it('3-button navigation (insets.bottom = 48): "Place order" sits ≥ base + 48 above the bottom edge', async () => {
+    const place = await renderInset(B9G_NAV);
+    expect(b9gClearance(place, B9G_NAV)).toBeGreaterThanOrEqual(PLACE_BASE + B9G_NAV);
+  });
+
+  it('gesture navigation (insets.bottom = 0): no gap beyond the design (≤ base)', async () => {
+    const place = await renderInset(0);
+    expect(b9gClearance(place, 0)).toBeLessThanOrEqual(PLACE_BASE);
+  });
+});

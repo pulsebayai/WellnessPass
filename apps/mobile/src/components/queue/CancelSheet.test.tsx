@@ -912,3 +912,30 @@ describe('CancelSheet — B9 (a) no reason moves focus to the Reason group (UX �
     expect(announced()).toEqual([]);
   });
 });
+
+// fix/05-bottom-inset (owner B9(g), Android 3-button navigation; #68 class): "Keep visit" is the sheet's last button
+// and sat under the system navigation bar. Same contract as the BottomSheet case: bottom clearance of "Keep visit"
+// (test-utils/bottomInset `bottomClearance`) ≥ KEEP_BASE + insets.bottom with insets.bottom = 48, and ≤ KEEP_BASE with
+// 0 (KEEP_BASE = the clearance measured before the fix). Dynamic `useSafeAreaInsets().bottom`, not a fixed number.
+jest.mock('react-native-safe-area-context', () => jest.requireActual('react-native-safe-area-context/jest/mock').default);
+import { bottomClearance as b9gClearance, NAV_BAR_DP as B9G_NAV, withInsets as b9gWithInsets } from '../../test-utils/bottomInset';
+describe('CancelSheet — "Keep visit" above the Android navigation bar (owner B9(g), #68)', () => {
+  const KEEP_BASE = 32; // the BottomSheet content paddingBottom; "Keep visit" has no own marginBottom
+  const keep = () => screen.getByRole('button', { name: 'Keep visit' });
+
+  it('3-button navigation (insets.bottom = 48): "Keep visit" (cancel) and "Keep as is" (refund) sit ≥ base + 48 above the edge', async () => {
+    const view = await render(b9gWithInsets(sheet(R12, 'cancel'), B9G_NAV));
+    await flush();
+    expect(b9gClearance(keep(), B9G_NAV)).toBeGreaterThanOrEqual(KEEP_BASE + B9G_NAV);
+    await view.rerender(b9gWithInsets(sheet(R12, 'refund'), B9G_NAV));
+    await flush();
+    // Refund mode (Not served): the last button reads "Keep as is".
+    expect(b9gClearance(screen.getByRole('button', { name: 'Keep as is' }), B9G_NAV)).toBeGreaterThanOrEqual(KEEP_BASE + B9G_NAV);
+  });
+
+  it('gesture navigation (insets.bottom = 0): no gap beyond the design (≤ base)', async () => {
+    await render(b9gWithInsets(sheet(R12, 'cancel'), 0));
+    await flush();
+    expect(b9gClearance(keep(), 0)).toBeLessThanOrEqual(KEEP_BASE);
+  });
+});

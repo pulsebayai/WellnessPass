@@ -857,3 +857,28 @@ describe('ScannerScreen — accessibility (B9, §0 item 9)', () => {
     }
   });
 });
+
+// fix/05-bottom-inset (owner B9(g), #68 class): the scanner's bottom panel (the instruction under the camera frame) is
+// anchored to the bottom of an edge-to-edge window, so on Android 3-button navigation its text sat under the system
+// navigation bar. Contract (test-utils/bottomInset `bottomClearance`, dynamic `useSafeAreaInsets().bottom`): the
+// instruction keeps the panel's own bottom padding (24) plus insets.bottom: inset 48 → ≥ 24 + 48; inset 0 → ≤ 24.
+jest.mock('react-native-safe-area-context', () => jest.requireActual('react-native-safe-area-context/jest/mock').default);
+import { bottomClearance as b9gClearance, NAV_BAR_DP as B9G_NAV, withInsets as b9gWithInsets } from '../../test-utils/bottomInset';
+describe('ScannerScreen — bottom panel above the Android navigation bar (owner B9(g), #68)', () => {
+  const PANEL_BASE = 24; // the bottom panel's own padding before the fix
+  const renderInset = async (bottom: number) => {
+    await render(b9gWithInsets(<ScannerScreen onClose={jest.fn()} />, bottom));
+    await waitFor(() => expect(typeof handler()).toBe('function'));
+    return screen.getByText(INSTRUCTION);
+  };
+
+  it('3-button navigation (insets.bottom = 48): the instruction sits ≥ 24 + 48 above the bottom edge', async () => {
+    const line = await renderInset(B9G_NAV);
+    expect(b9gClearance(line, B9G_NAV)).toBeGreaterThanOrEqual(PANEL_BASE + B9G_NAV);
+  });
+
+  it('gesture navigation (insets.bottom = 0): no gap beyond the design (≤ 24)', async () => {
+    const line = await renderInset(0);
+    expect(b9gClearance(line, 0)).toBeLessThanOrEqual(PANEL_BASE);
+  });
+});
