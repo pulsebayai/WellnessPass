@@ -1,5 +1,5 @@
 # Maint: nightly-green (repair the hosted-dev nightly)
-Branch `maint/nightly-green` (from main 285382c) · Owner approved 11 Dec 2026 (separate maint item beside 06; merges before 06, both touch `.github/workflows/regression.yml`) · Planner design 11 Dec · Status: **draft, awaiting owner decisions §13**
+Branch `maint/nightly-green` (from main 285382c) · Owner approved 11 Dec 2026 (separate maint item beside 06; merges before 06, both touch `.github/workflows/regression.yml`) · Planner design 11 Dec · Status: **approved (owner, 11 Dec 2026, 13:53 IST): every §13 decision as recommended**
 
 ## 1. Context and owner decision
 - `regression.yml` (nightly, architecture.md release policy 2) has not had a full green run on main since 6 Dec (47598265690, a late scheduled run). Since then **15 of 15** runs on main failed at least one job (§3).
@@ -188,6 +188,8 @@ CI workflow change: one tester → builder → verifier loop, never batched (D-4
 9. **Canonical nightly trigger:** a 21:17 UTC `workflow_dispatch` from the repo owner account runs daily, and GitHub's `schedule` fires 2–12 h late, so there are two runs per day. (a) Keep the dispatch as canonical (please confirm its source) and remove the `schedule:` trigger; (b) keep `schedule` only; (c) keep both and count only the first completed run per day. **Recommend (c)** until you confirm the dispatch source, then (a).
 10. **architecture.md release policy item 2** (06 holds the lock): replace "a failure opens a `nightly-failure` issue" with "a failure comments on the job's rolling `nightly-failure` tracking issue" plus, if 6(b), "DB timing gates re-measure once on a breach and fail only if both p95s breach". Minimal edit, separate `arch:` commit. **Recommend yes.**
 11. (Information, not in this item) #44 crash gate: 9 consecutive clean nightly Android runs (`phone_input=0 crash_anr=0`) meet the D-52 "≥ 5" bar. Promoting it is a separate maint item if you want it.
+
+**Owner ruling (11 Dec 2026, 13:53 IST): "nightly repair I will [go] with your recommendation".** Decisions 1–10 are approved as recommended above, including the three that change existing test behaviour: (3) hosted-only `test.slow()` + row-count annotation on the `/console/centers` axe test, with a roadmap proposal to 08; (4) hosted-only Playwright test timeout 30 → 60 s, assertions stay 15 s; (6) timing gates log the distribution and re-measure once on a breach, failing only if both breach; no limit raised, no median gate. The ruling covers exactly the test changes named in this document; any other change to an existing test needs a new ruling. Decision 11 (#44 crash gate) is information only. The 21:17 UTC dispatch sender is still unknown (decision 9 applies: count the first completed run per day).
 
 ## 14. Separate item (noted, not designed here)
 `deploy.yml` runs "Mobile JS update (EAS Update)" (step at line 110) **after** "Web (Vercel)" (line 71) in the same job. A Vercel failure (e.g. the daily deployment limit) therefore skips the phone update, although the two are independent. It is already listed as its own maint item (roadmap, owner 11 Dec). Not touched here; `deploy.yml` is out of this item's files.
