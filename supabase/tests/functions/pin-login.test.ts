@@ -3,6 +3,7 @@
 import { assert, assertEquals } from 'jsr:@std/assert@1';
 import { createClient } from 'npm:@supabase/supabase-js@2.119.2';
 import bcrypt from 'npm:bcryptjs@3.0.3';
+import { gatewayTest } from './test-utils/gateway.ts';
 
 const URL_ = Deno.env.get('SUPABASE_URL')!;
 const ANON = Deno.env.get('SUPABASE_ANON_KEY')!;
@@ -49,7 +50,7 @@ async function mailCount(): Promise<number> {
   return j.total ?? j.messages_count ?? 0;
 }
 
-Deno.test('correct PIN returns a session usable for reading own profile', async () => {
+gatewayTest('correct PIN returns a session usable for reading own profile', async () => {
   const u = await makeUser();
   const r = await login(u.local, PIN);
   assertEquals(r.status, 200);
@@ -65,20 +66,20 @@ Deno.test('correct PIN returns a session usable for reading own profile', async 
 });
 
 // Mail capture exists only on the local stack: hosted runs report this test as ignored, never as passed.
-Deno.test({ name: 'session minting sends no email (local stack only)', ignore: !MAILPIT, fn: async () => {
+gatewayTest({ name: 'session minting sends no email (local stack only)', ignore: !MAILPIT, fn: async () => {
   const u = await makeUser();
   const before = await mailCount();
   assertEquals((await login(u.local, PIN)).status, 200);
   assertEquals(await mailCount(), before, 'no email sent during session minting');
 } });
 
-Deno.test('phone formats are normalised (+91 prefix, spaces)', async () => {
+gatewayTest('phone formats are normalised (+91 prefix, spaces)', async () => {
   const u = await makeUser('staff');
   const r = await login(`+91 ${u.local.slice(0, 5)} ${u.local.slice(5)}`, PIN);
   assertEquals(r.status, 200);
 });
 
-Deno.test('5 wrong PINs lock the account; correct PIN during lock is rejected', async () => {
+gatewayTest('5 wrong PINs lock the account; correct PIN during lock is rejected', async () => {
   const u = await makeUser();
   for (let i = 0; i < 5; i++) assertEquals((await login(u.local, '907316')).status, 401);
   const sixth = await login(u.local, PIN);
@@ -87,7 +88,7 @@ Deno.test('5 wrong PINs lock the account; correct PIN during lock is rejected', 
   assertEquals(sixth.status, 423);
 });
 
-Deno.test('after the lock expires the correct PIN succeeds and resets the counter', async () => {
+gatewayTest('after the lock expires the correct PIN succeeds and resets the counter', async () => {
   const u = await makeUser();
   await admin.from('auth_pins').update({ failed_attempts: 5, locked_until: new Date(Date.now() - 1000).toISOString() }).eq('user_id', u.id);
   assertEquals((await login(u.local, PIN)).status, 200);
@@ -95,7 +96,7 @@ Deno.test('after the lock expires the correct PIN succeeds and resets the counte
   assertEquals(data, { failed_attempts: 0, locked_until: null });
 });
 
-Deno.test('a concurrent burst of wrong PINs cannot exceed the attempt limit', async () => {
+gatewayTest('a concurrent burst of wrong PINs cannot exceed the attempt limit', async () => {
   const u = await makeUser();
   const burst = await Promise.all(Array.from({ length: 20 }, () => login(u.local, '907316')));
   const invalid = burst.filter((r) => r.status === 401).length;
@@ -106,7 +107,7 @@ Deno.test('a concurrent burst of wrong PINs cannot exceed the attempt limit', as
   assertEquals(after.status, 423, 'correct PIN is rejected once locked');
 });
 
-Deno.test('spoofed X-Forwarded-For prefixes do not create fresh rate-limit buckets', async () => {
+gatewayTest('spoofed X-Forwarded-For prefixes do not create fresh rate-limit buckets', async () => {
   const { count: before } = await admin.from('auth_rate_limits').select('*', { count: 'exact', head: true });
   for (let i = 0; i < 5; i++) {
     const res = await fetch(`${URL_}/functions/v1/pin-login`, {
@@ -197,7 +198,7 @@ const isFunctionJson = (body: string) => {
   }
 };
 
-Deno.test('T1a: one client maps to one rate-limit bucket whatever x-forwarded-for / x-real-ip / x-wp-client-ip it sends', async () => {
+gatewayTest('T1a: one client maps to one rate-limit bucket whatever x-forwarded-for / x-real-ip / x-wp-client-ip it sends', async () => {
   const since = Date.now();
   const before = await pinLoginBuckets(since);
   const responses: { status: number; body: string }[] = [];
@@ -225,7 +226,7 @@ Deno.test('T1a: one client maps to one rate-limit bucket whatever x-forwarded-fo
   );
 });
 
-Deno.test('T1b: a spoofed cf-connecting-ip is rejected by the platform or lands in the caller\'s own bucket, never a spoofed one', async () => {
+gatewayTest('T1b: a spoofed cf-connecting-ip is rejected by the platform or lands in the caller\'s own bucket, never a spoofed one', async () => {
   const since = Date.now();
   const before = await pinLoginBuckets(since);
   const responses: { status: number; body: string }[] = [];
@@ -255,7 +256,7 @@ Deno.test('T1b: a spoofed cf-connecting-ip is rejected by the platform or lands 
 
 // Hosted only: the local stack sees no public client IP. MAILPIT_URL is set only for the local stack, so local
 // runs report this test as ignored, never as passed.
-Deno.test({ name: 'hosted: the bucket key is the caller\'s public IP (D-19)', ignore: !!MAILPIT, fn: async () => {
+gatewayTest({ name: 'hosted: the bucket key is the caller\'s public IP (D-19)', ignore: !!MAILPIT, fn: async () => {
   const ipRes = await fetch('https://checkip.amazonaws.com');
   const ip = (await ipRes.text()).trim();
   assert(/^\d{1,3}(\.\d{1,3}){3}$/.test(ip), `could not determine runner public IPv4 (got ${JSON.stringify(maskKey(ip))})`);
@@ -275,7 +276,7 @@ Deno.test({ name: 'hosted: the bucket key is the caller\'s public IP (D-19)', ig
   );
 } });
 
-Deno.test('unknown phone and wrong PIN give the same 401 body', async () => {
+gatewayTest('unknown phone and wrong PIN give the same 401 body', async () => {
   const u = await makeUser();
   const wrong = await login(u.local, '907316');
   const unknown = await login('9000099999', PIN);
@@ -285,12 +286,12 @@ Deno.test('unknown phone and wrong PIN give the same 401 body', async () => {
   assertEquals(unknown.body, { code: 'invalid' });
 });
 
-Deno.test('malformed input returns 400 invalid_request', async () => {
+gatewayTest('malformed input returns 400 invalid_request', async () => {
   assertEquals((await login('12', PIN)).status, 400);
   assertEquals((await login('9000000001', '12')).status, 400);
 });
 
-Deno.test('Supabase password grant cannot be used to bypass the lockout', async () => {
+gatewayTest('Supabase password grant cannot be used to bypass the lockout', async () => {
   const u = await makeUser();
   for (const password of [PIN, '', 'anything']) {
     const res = await fetch(`${URL_}/auth/v1/token?grant_type=password`, {
@@ -309,7 +310,7 @@ const COST_8 = /^\$2[ab]\$08\$/;
 const pinHashOf = async (id: string) =>
   (await admin.from('auth_pins').select('pin_hash').eq('user_id', id).single()).data!.pin_hash as string;
 
-Deno.test('D-26: correct PIN rehashes a cost-10 hash to cost 8; the PIN still works', async () => {
+gatewayTest('D-26: correct PIN rehashes a cost-10 hash to cost 8; the PIN still works', async () => {
   const u = await makeUser(); // makeUser stores a cost-10 hash
   assert(/^\$2[ab]\$10\$/.test(await pinHashOf(u.id)), 'precondition: cost-10 hash');
   assertEquals((await login(u.local, PIN)).status, 200);
@@ -319,14 +320,14 @@ Deno.test('D-26: correct PIN rehashes a cost-10 hash to cost 8; the PIN still wo
   assertEquals((await login(u.local, PIN)).status, 200, 'login still succeeds with the rehashed PIN');
 });
 
-Deno.test('D-26: a wrong PIN never changes the stored hash', async () => {
+gatewayTest('D-26: a wrong PIN never changes the stored hash', async () => {
   const u = await makeUser();
   const before = await pinHashOf(u.id);
   assertEquals((await login(u.local, '907316')).status, 401);
   assertEquals(await pinHashOf(u.id), before, 'hash untouched after a failed attempt');
 });
 
-Deno.test('D-26: a correct PIN on a cost-8 hash leaves the hash as is (no needless rehash)', async () => {
+gatewayTest('D-26: a correct PIN on a cost-8 hash leaves the hash as is (no needless rehash)', async () => {
   const u = await makeUser();
   const h8 = bcrypt.hashSync(PIN, 8);
   const up = await admin.from('auth_pins').update({ pin_hash: h8 }).eq('user_id', u.id);
@@ -341,7 +342,7 @@ Deno.test('D-26: a correct PIN on a cost-8 hash leaves the hash as is (no needle
 // about 42 pin-login calls, and after issue #5 the whole hosted suite shares one bucket (the runner's IP), so
 // 30 more could pass the limit and turn into 429s. This test therefore stays last before cleanup and first
 // waits 61 s with no pin-login calls, so any open window has expired and the burst starts a fresh one.
-Deno.test({
+gatewayTest({
   name: 'D-26: a 30-request wrong-PIN burst gives only 401/423, at most 5 evaluated (hosted only)',
   ignore: !!MAILPIT,
   fn: async () => {
@@ -367,7 +368,7 @@ Deno.test({
   },
 });
 
-Deno.test({
+gatewayTest({
   name: 'cleanup: delete users created by this run',
   sanitizeResources: false,
   fn: async () => {

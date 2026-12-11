@@ -206,8 +206,98 @@ self_test() {
   done
   eq 'pinned region is ap-south-1 (D-43 amended)' ap-south-1 "$PINNED_REGION"
 
+  nightly_green_self_test
+
   if [ "$fail" = 0 ]; then echo "volume-timing self-test: all cases pass"; else echo "volume-timing self-test: FAILURES"; fi
   return "$fail"
+}
+
+# maint nightly-green T1 (d) (sdlc/maint/nightly-green.md §6.3 A + B; owner ruling 11 Dec 2026, decision 6 (b)).
+# Called from self_test (dynamic scope: uses its `eq` and sets its `fail`). Pins two new pure helpers that live next to
+# p95/median/verdict, so 06's tv_board gate can reuse them (§11 (ii)):
+#   distribution <gate> <limit_ms>   samples on stdin (one per line, blank lines ignored) → one line
+#       `<gate> samples: min <a> / median <b> / p95 <c> / max <d> ms, <k> of <n> over limit`
+#     numbers as p95/median print them; k = samples strictly above the limit (a sample equal to the limit is not over,
+#     as `within`); exit 1 and no line when there are no samples.
+#   confirm_on_breach <gate> <limit_ms> <measure_fn>   (DB gates T1–T5, T7, T10, T11 in --full; HTTP gates unchanged)
+#     calls `<measure_fn> 1`; its last non-empty stdout line is the p95, earlier stdout lines are re-printed unchanged.
+#     - p95₁ ≤ limit → `<gate> confirm-on-breach: p95 <p1> ms (limit <L> ms) PASS`, exit 0, no re-measure.
+#     - p95₁ > limit → `::warning::<gate> p95 <p1> ms over limit <L> ms; re-measured once: p95 <p2> ms` after calling
+#       `<measure_fn> 2` once, then
+#         p95₂ ≤ limit → `<gate> confirm-on-breach: p95 <p1> ms, re-measured <p2> ms (limit <L> ms) PASS`, exit 0;
+#         p95₂ > limit → `<gate> confirm-on-breach: p95 <p1> ms, re-measured <p2> ms (limit <L> ms) FAIL`, exit 1.
+#     - a measurement that exits non-zero or whose last line is not a number → a line ending ` FAIL`, exit 1; a failed
+#       first measurement is never re-measured (a failed call is a correctness failure, not a slow sample).
+#     Never more than 2 measurements; the limit is never changed.
+nightly_green_self_test() {
+  local d got rc calls
+  echo "# self-test (maint nightly-green, decision 6): distribution line and confirm-on-breach verdicts"
+  got="$(printf '%s\n' 17 3 30 1 22 9 14 28 5 26 11 19 2 24 7 29 13 21 4 16 27 8 25 10 20 6 23 12 18 15 | distribution T7 25 2>/dev/null)"
+  eq 'distribution of 1..30 (shuffled), limit 25' 'T7 samples: min 1 / median 15.5 / p95 29 / max 30 ms, 5 of 30 over limit' "$got"
+  got="$(printf '%s\n' 12.5 201.834 3.25 | distribution T11 50 2>/dev/null)"
+  eq 'distribution compares numerically (3.25 < 12.5 < 201.834), 1 of 3 over 50' 'T11 samples: min 3.25 / median 12.5 / p95 201.834 / max 201.834 ms, 1 of 3 over limit' "$got"
+  got="$(printf '%s\n' 50 50.0 49.9 50.1 '' | distribution T1 50 2>/dev/null)"
+  eq 'distribution: a sample equal to the limit is not over (50, 50.0 ≤ 50; 50.1 over); blank line ignored' 'T1 samples: min 49.9 / median 50 / p95 50.1 / max 50.1 ms, 1 of 4 over limit' "$got"
+  got="$( { for _ in $(seq 1 28); do echo 12; done; echo 400; echo 401; } | distribution T7 50 2>/dev/null)"
+  eq 'distribution: two stalls in 30 (the R7-style breach shape)' 'T7 samples: min 12 / median 12 / p95 400 / max 401 ms, 2 of 30 over limit' "$got"
+  got="$(printf '' | distribution T7 50 2>/dev/null)"; rc=$?
+  eq 'distribution of no samples → exit 1, no line' 'rc=1 out=' "rc=$rc out=$got"
+
+  d="$(mktemp -d)" || { eq 'confirm-on-breach temp dir' ok 'mktemp failed'; return; }
+  # Fake measurement: attempt N prints line N of $d/values ("fail" → exit 1; "junk" → a non-number) after one detail
+  # line, and logs N to $d/calls, so the test sees how often and in which order the gate re-measured.
+  fake_measure() {
+    echo "$1" >> "$d/calls"
+    local v; v="$(sed -n "${1}p" "$d/values")"
+    echo "detail line of attempt $1"
+    [ "$v" = fail ] && return 1
+    echo "$v"
+  }
+  cob() { # values (space separated) → got (stdout), rc, calls (comma-joined attempt numbers)
+    printf '%s\n' $1 > "$d/values"; : > "$d/calls"
+    local OUT="$d/timing.txt"   # in case the helper reports through say()
+    got="$(confirm_on_breach T7 50 fake_measure 2>/dev/null)"; rc=$?
+    calls="$(paste -sd, "$d/calls")"
+  }
+
+  cob '42'
+  eq 'confirm: first p95 42 ≤ 50 → exit 0, measured once' 'rc=0 calls=1' "rc=$rc calls=$calls"
+  eq 'confirm: PASS line without re-measure' 'T7 confirm-on-breach: p95 42 ms (limit 50 ms) PASS' "$(tail -n 1 <<<"$got")"
+  eq 'confirm: detail lines of the measurement are re-printed' yes "$(grep -Fxq 'detail line of attempt 1' <<<"$got" && echo yes || echo no)"
+  eq 'confirm: no warning when the first p95 passes' no "$(grep -q '::warning::' <<<"$got" && echo yes || echo no)"
+
+  cob '50.0'
+  eq 'confirm: first p95 50.0 = limit → PASS, measured once' 'rc=0 calls=1' "rc=$rc calls=$calls"
+
+  cob '52.326 40.1'
+  eq 'confirm: first 52.326 > 50, second 40.1 ≤ 50 → exit 0, measured twice (1 then 2)' 'rc=0 calls=1,2' "rc=$rc calls=$calls"
+  eq 'confirm: warning names the first breach and the re-measure' yes \
+    "$(grep -Fxq '::warning::T7 p95 52.326 ms over limit 50 ms; re-measured once: p95 40.1 ms' <<<"$got" && echo yes || echo no)"
+  eq 'confirm: PASS line prints both p95s' 'T7 confirm-on-breach: p95 52.326 ms, re-measured 40.1 ms (limit 50 ms) PASS' "$(tail -n 1 <<<"$got")"
+
+  cob '50.1 50.1'
+  eq 'confirm: both 50.1 > 50 → exit 1, measured twice' 'rc=1 calls=1,2' "rc=$rc calls=$calls"
+  eq 'confirm: FAIL line prints both p95s' 'T7 confirm-on-breach: p95 50.1 ms, re-measured 50.1 ms (limit 50 ms) FAIL' "$(tail -n 1 <<<"$got")"
+  eq 'confirm: warning on the first breach also when both breach' yes \
+    "$(grep -Fxq '::warning::T7 p95 50.1 ms over limit 50 ms; re-measured once: p95 50.1 ms' <<<"$got" && echo yes || echo no)"
+
+  cob '201.834 299.001 12'
+  eq 'confirm: never a third measurement (both breach → FAIL after 2)' 'rc=1 calls=1,2' "rc=$rc calls=$calls"
+
+  cob 'fail 12'
+  eq 'confirm: a failed first measurement → exit 1, never re-measured' 'rc=1 calls=1' "rc=$rc calls=$calls"
+  eq 'confirm: a failed first measurement prints a FAIL line' yes "$(tail -n 1 <<<"$got" | grep -Eq ' FAIL$' && echo yes || echo no)"
+
+  cob 'junk 12'
+  eq 'confirm: a non-number first p95 → exit 1, never re-measured' 'rc=1 calls=1' "rc=$rc calls=$calls"
+
+  cob '60 fail'
+  eq 'confirm: a failed re-measure → exit 1 (2 measurements)' 'rc=1 calls=1,2' "rc=$rc calls=$calls"
+  eq 'confirm: a failed re-measure prints a FAIL line' yes "$(tail -n 1 <<<"$got" | grep -Eq ' FAIL$' && echo yes || echo no)"
+
+  eq 'confirm-on-breach leaves the DB limits unchanged (decision 6: no limit raised)' '50 50 50' \
+    "$DB_P95_LIMIT_MS $CHECKIN_DB_P95_LIMIT_MS $QUEUE_DB_P95_LIMIT_MS"
+  rm -rf "$d"
 }
 
 # ---------------------------------------------------------------------------------------------------------------

@@ -35,9 +35,20 @@ test.describe('platform admin pages', () => {
   test.use({ storageState: storageFor('pa') });
 
   test('/console/centers (PA) has no serious or critical axe violations; status badges carry text + icon', async ({ page }) => {
+    // maint nightly-green decision 3 (owner 11 Dec 2026): hosted only, the growing dev center list (centers are never
+    // deleted, D-25) makes axe slower than the test timeout, so the test is marked slow there and records how many rows
+    // it scanned. Local/PR runs (same condition as playwright.config.ts `local`) are unchanged. Temporary: the 08
+    // proposal (centers list active-by-default or paged) is meant to replace it.
+    const hosted = !(process.env.WP_BASE_URL ?? 'http://localhost:3000').startsWith('http://localhost');
+    test.slow(hosted, 'hosted dev: the centers list grows every run (nightly-green decision 3)');
     await page.goto('/console/centers');
     await expect(page.getByRole('heading', { level: 1, name: 'Centers', exact: true })).toBeVisible();
     await expect(row(page, 'E2E Center B')).toContainText(/●\s*Active/);
+    if (hosted) {
+      const rows = await page.getByRole('main').getByRole('row').count();
+      test.info().annotations.push({ type: 'centers rows scanned', description: String(rows) });
+      console.log(`console-a11y /console/centers: ${rows} rows scanned by axe`);
+    }
     await expectNoSeriousAxeViolations(page);
   });
 });

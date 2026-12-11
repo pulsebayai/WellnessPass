@@ -1,0 +1,8 @@
+volume timing (D-43): target dev, run 48689007194-1
+counts: vol ledger rows 61234 (min 50000), vol members 2000 (min 2000), active vol centers 2 (want 2)
+T1 member wallet: my_memberships + first 20 history rows: db p95 3.2 ms (limit 50 ms) PASS
+T7 samples: min 9.1 / median 12.4 / p95 201.834 / max 240.2 ms, 3 of 30 over limit
+T7 member_check_in (owner, 30 calls, rolled back): db p95 201.834 ms (limit 50 ms) FAIL
+T8 member-checkin: p95 812 ms over 20 calls (limit 1500 ms; region ap-south-1 on all) PASS
+T11 queue_advance_order (owner, 30 calls, rolled back): db p95 52.326 ms (limit 50 ms) FAIL
+RESULT: FAIL (2 gate(s) breached)
