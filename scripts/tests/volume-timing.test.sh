@@ -271,6 +271,7 @@ self_test() {
   eq 'pinned region is ap-south-1 (D-43 amended)' ap-south-1 "$PINNED_REGION"
 
   nightly_green_self_test
+  tv_board_self_test
 
   if [ "$fail" = 0 ]; then echo "volume-timing self-test: all cases pass"; else echo "volume-timing self-test: FAILURES"; fi
   return "$fail"
@@ -362,6 +363,51 @@ nightly_green_self_test() {
   eq 'confirm-on-breach leaves the DB limits unchanged (decision 6: no limit raised)' '50 50 50' \
     "$DB_P95_LIMIT_MS $CHECKIN_DB_P95_LIMIT_MS $QUEUE_DB_P95_LIMIT_MS"
   rm -rf "$d"
+}
+
+# 06 step 6 (AC-15; spec NFR Performance T15/T16; plan R-3 yes). Called from self_test (dynamic scope: uses its `eq`
+# and sets its `fail`). Pins the T15/T16 constants that the --full blocks use (written by tester session B):
+#   TV_READ_HTTP_P95_LIMIT_MS=1000  TV_READ_HTTP_RUNS=20     T15: 20 anon POSTs of the TV's board request, p95 ≤ 1 s
+#   TV_DB_P95_LIMIT_MS=50           T16_VISITS=150           T16: 3 + 30 anon EXPLAIN over a 150-visit queue, p95 ≤ 50 ms
+# and the T16 confirm-on-breach verdicts (R-3: T16 goes through confirm_on_breach exactly as T10; T15 is single-shot).
+# Unset constants read as `unset`, so these cases fail (not error) until the constants exist.
+tv_board_self_test() {
+  local got rc calls td
+  echo "# self-test verdict (06 step 6, AC-15): T15 1000 ms pass / 1001 fail, 20 calls; T16 50.0 ms pass / 50.1 fail, 3 + 30 EXPLAIN over 150 visits, confirm-on-breach"
+  eq 'T15 limit 1000 ms, 20 calls (AC-15)' '1000 20' "${TV_READ_HTTP_P95_LIMIT_MS:-unset} ${TV_READ_HTTP_RUNS:-unset}"
+  eq 'T16 limit 50 ms, 150-visit queue, 3 + 30 EXPLAIN (AC-15)' '50 150 3 30' "${TV_DB_P95_LIMIT_MS:-unset} ${T16_VISITS:-unset} $WARMUPS $DB_RUNS"
+  got="$(verdict 1000 "${TV_READ_HTTP_P95_LIMIT_MS:-unset}")"; eq 'T15 tv_board anon read p95 1000 ms → PASS' PASS "$got"
+  got="$(verdict 1001 "${TV_READ_HTTP_P95_LIMIT_MS:-unset}")"; eq 'T15 tv_board anon read p95 1001 ms → FAIL (limit 1000)' 'FAIL 1000' "$got ${TV_READ_HTTP_P95_LIMIT_MS:-unset}"
+  got="$(verdict 50.0 "${TV_DB_P95_LIMIT_MS:-unset}")"; eq 'T16 tv_board p95 50.0 ms → PASS' PASS "$got"
+  got="$(verdict 50.1 "${TV_DB_P95_LIMIT_MS:-unset}")"; eq 'T16 tv_board p95 50.1 ms → FAIL (limit 50)' 'FAIL 50' "$got ${TV_DB_P95_LIMIT_MS:-unset}"
+  eq 'T15 p95 of 19 × 300 + 1 × 1001 = 300 (one slow read in 20 is tolerated)' 300 "$( { for _ in $(seq 1 19); do echo 300; done; echo 1001; } | p95)"
+  eq 'T15 p95 of 18 × 300 + 2 × 1001 = 1001 (two slow reads in 20 are not)' 1001 "$( { for _ in $(seq 1 18); do echo 300; done; echo 1001; echo 1001; } | p95)"
+
+  td="$(mktemp -d)" || { eq 'T16 confirm-on-breach temp dir' ok 'mktemp failed'; return; }
+  # Fake T16 measurement: attempt N prints a `t16|150` detail line and line N of $td/values as its p95; logs N.
+  tv_fake_measure() {
+    echo "$1" >> "$td/calls"
+    echo "t16|150"
+    sed -n "${1}p" "$td/values"
+  }
+  tv_cob() { # values (space separated) → got, rc, calls
+    printf '%s\n' $1 > "$td/values"; : > "$td/calls"
+    got="$(confirm_on_breach T16 "${TV_DB_P95_LIMIT_MS:-unset}" tv_fake_measure 2>/dev/null)"; rc=$?
+    calls="$(paste -sd, "$td/calls")"
+  }
+  tv_cob '50.0'
+  eq 'T16 confirm: first p95 50.0 = limit → PASS, measured once' 'rc=0 calls=1' "rc=$rc calls=$calls"
+  eq 'T16 confirm: PASS line without re-measure' 'T16 confirm-on-breach: p95 50.0 ms (limit 50 ms) PASS' "$(tail -n 1 <<<"$got")"
+  tv_cob '50.1 12.5'
+  eq 'T16 confirm: first 50.1 breach, re-measure 12.5 → PASS, measured twice' 'rc=0 calls=1,2' "rc=$rc calls=$calls"
+  eq 'T16 confirm: warning names the first breach and the re-measure' yes \
+    "$(grep -Fxq '::warning::T16 p95 50.1 ms over limit 50 ms; re-measured once: p95 12.5 ms' <<<"$got" && echo yes || echo no)"
+  eq 'T16 confirm: PASS line prints both p95s' 'T16 confirm-on-breach: p95 50.1 ms, re-measured 12.5 ms (limit 50 ms) PASS' "$(tail -n 1 <<<"$got")"
+  eq 'T16 confirm: each measurement keeps its own t16|150 line' 2 "$(grep -cx 't16|150' <<<"$got")"
+  tv_cob '50.1 50.1'
+  eq 'T16 confirm: both 50.1 → FAIL, measured twice' 'rc=1 calls=1,2' "rc=$rc calls=$calls"
+  eq 'T16 confirm: FAIL line prints both p95s' 'T16 confirm-on-breach: p95 50.1 ms, re-measured 50.1 ms (limit 50 ms) FAIL' "$(tail -n 1 <<<"$got")"
+  rm -rf "$td"
 }
 
 # ---------------------------------------------------------------------------------------------------------------
