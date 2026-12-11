@@ -1,7 +1,8 @@
 import { errorCopy, formatToken, normalizeScanToSubmitMs, validateOrderSelection, type ErrorCode } from '@wp/domain';
 import { useRouter } from 'expo-router';
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import { AccessibilityInfo, ActivityIndicator, BackHandler, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import { signOutLocal } from '../../lib/auth';
 import { createCheckInAttempt, type CheckInPayload, type CheckInResult } from '../../lib/checkin';
 import { fetchMenu } from '../../lib/menu';
@@ -70,6 +71,7 @@ function inlineCopy(code: ErrorCode): string {
 
 // react-native's exports are lazy getters: resolving these at module load keeps the first render light.
 const Scroll = ScrollView;
+const CONTENT_PADDING = 24;
 const Spinner = ActivityIndicator;
 
 /** The id of the only item of `kind`, else null. */
@@ -81,6 +83,9 @@ function onlyId(menu: readonly MenuItem[], kind: MenuItem['kind']): string | nul
 type Blocked = { reason: CheckInBlockedReason; centerName?: string };
 
 export function OrderScreen({ userId, membership, memberships, menu: initialMenu, scannedAt, onBack, onClose, onScanAgain }: Props) {
+  // Edge-to-edge: clear the Android nav bar by the dynamic bottom inset (0 with gesture navigation; owner B9(g), #68).
+  // The provider is ExpoRoot's SafeAreaProvider; without one (bare component renders) the inset is 0.
+  const bottomInset = useContext(SafeAreaInsetsContext)?.bottom ?? 0;
   const router = useRouter();
   const online = useOnline();
   const { select } = useMemberCenter(userId, memberships);
@@ -457,7 +462,7 @@ export function OrderScreen({ userId, membership, memberships, menu: initialMenu
   }
 
   return (
-    <Scroll style={s.screen} contentContainerStyle={s.content}>
+    <Scroll style={s.screen} contentContainerStyle={[s.content, { paddingBottom: CONTENT_PADDING + bottomInset }]}>
       {!online ? <OfflineBanner /> : null}
       <View style={s.header}>
         <Pressable
@@ -499,7 +504,7 @@ export function OrderScreen({ userId, membership, memberships, menu: initialMenu
 
 const s = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.cream },
-  content: { padding: 24, paddingTop: 48, gap: 16 },
+  content: { padding: CONTENT_PADDING, paddingTop: 48, gap: 16 },
   header: { flexDirection: 'row' },
   headerButton: { minHeight: 48, minWidth: 48, justifyContent: 'center' },
   headerText: { color: colors.green, fontWeight: '600', fontSize: 16 },

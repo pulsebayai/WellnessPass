@@ -1,7 +1,7 @@
 import { parseCenterQr } from '@wp/domain';
 import { CameraView, type BarcodeScanningResult } from 'expo-camera';
 import { useRouter } from 'expo-router';
-import { useEffect, useRef, useState, type ComponentRef } from 'react';
+import { useContext, useEffect, useRef, useState, type ComponentRef } from 'react';
 import {
   AccessibilityInfo,
   ActivityIndicator,
@@ -13,6 +13,7 @@ import {
   Vibration,
   View,
 } from 'react-native';
+import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import { onScanned, registerScanner } from '../../lib/checkin';
 import { useOnline } from '../../lib/useOnline';
 import { OfflineBanner } from '../OfflineBanner';
@@ -36,6 +37,9 @@ const VIBRATE_MS = 60;
 const FOCUS_DELAY_MS = 300;
 
 export function ScannerScreen({ onClose }: Props) {
+  // Edge-to-edge: clear the Android nav bar by the dynamic bottom inset (0 with gesture navigation; owner B9(g), #68).
+  // The provider is ExpoRoot's SafeAreaProvider; without one (bare component renders) the inset is 0.
+  const bottomInset = useContext(SafeAreaInsetsContext)?.bottom ?? 0;
   const router = useRouter();
   const [scanning, setScanning] = useState(true);
   const [invalid, setInvalid] = useState(false);
@@ -205,7 +209,7 @@ export function ScannerScreen({ onClose }: Props) {
             </View>
           )}
         </View>
-        <View style={s.bottomPanel}>
+        <View style={[s.bottomPanel, { paddingBottom: PANEL_PADDING + bottomInset }]}>
           <Text style={s.instruction}>{INSTRUCTION}</Text>
           {invalid && (
             <View style={s.invalid}>
@@ -222,6 +226,7 @@ export function ScannerScreen({ onClose }: Props) {
 }
 
 const CORNER = 28;
+const PANEL_PADDING = 24;
 
 const s = StyleSheet.create({
   screen: { flex: 1, backgroundColor: '#000' },
@@ -274,7 +279,7 @@ const s = StyleSheet.create({
     backgroundColor: colors.ink,
     borderTopLeftRadius: radius.card,
     borderTopRightRadius: radius.card,
-    padding: 24,
+    padding: PANEL_PADDING,
     gap: 12,
   },
   instruction: { color: colors.paper, fontSize: 16, lineHeight: 24 },

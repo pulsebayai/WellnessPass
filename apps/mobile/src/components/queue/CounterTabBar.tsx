@@ -1,4 +1,6 @@
+import { useContext } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import { colors } from '../../lib/theme';
 
 // Counter tab bar (05 UX §2a 7, §2b, §0 8): fixed at the bottom of the Queue, two half-width tabs ≥ 64 dp that grow
@@ -25,9 +27,13 @@ export function CounterTabBar({ selected, teaCount, shakeCount, waitingCount = 0
     : waitingCount > 0
       ? `Shake counter, ${shakeCount} orders, ${waitingCount} waiting for tea`
       : `Shake counter, ${shakeCount} orders`;
+  // Edge-to-edge: on Android 3-button navigation the system nav bar covers the window bottom (owner B9(g), #68). The bar
+  // pads itself by the dynamic bottom inset (0 with gesture navigation), so the tabs keep their own size above it.
+  // The provider is ExpoRoot's SafeAreaProvider; without one (bare component renders) the inset is 0.
+  const bottomInset = useContext(SafeAreaInsetsContext)?.bottom ?? 0;
   return (
     // `accessible` makes the bar an accessibility element so its tablist role is exposed; the tabs stay focusable.
-    <View accessible accessibilityRole="tablist" style={s.bar}>
+    <View accessible accessibilityRole="tablist" style={[s.bar, { paddingBottom: bottomInset }]}>
       <Tab
         kind="tea"
         selected={selected === 'tea'}

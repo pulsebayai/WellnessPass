@@ -1,6 +1,7 @@
 import { errorCopy, formatToken, orderStateLabel, type ErrorCode } from '@wp/domain';
-import { useCallback, useEffect, useRef, useState, type ComponentRef, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import { AccessibilityInfo, Pressable, RefreshControl, ScrollView, StyleSheet, Text, Vibration, View } from 'react-native';
+import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import { useQueueAction, type QueueActionOutcome } from '../lib/useQueueAction';
 import type { MyVisit } from '../lib/supabase';
 import { colors, radius } from '../lib/theme';
@@ -23,6 +24,7 @@ type Props = {
 
 // react-native's exports are lazy getters: resolving them at module load keeps the first render light (B5 lesson).
 const Scroll = ScrollView;
+const CONTENT_PADDING = 24;
 const Refresh = RefreshControl;
 const FOCUS_DELAY_MS = 100;
 
@@ -224,6 +226,9 @@ function DoneWithTea({ visit, online, reread }: DoneTeaProps) {
 // Visit status (04 UX §8): the screen the member shows at the counter. Reads through `useVisitStatus` only; the last
 // read stays in memory, never on the device. No balance here.
 export function VisitStatusScreen({ centerId, notice, placed: placedProp, onClose }: Props) {
+  // Edge-to-edge: clear the Android nav bar by the dynamic bottom inset (0 with gesture navigation; owner B9(g), #68).
+  // The provider is ExpoRoot's SafeAreaProvider; without one (bare component renders) the inset is 0.
+  const bottomInset = useContext(SafeAreaInsetsContext)?.bottom ?? 0;
   const { visit, failed, updatedAt, online, refreshing, refresh, reread } = useVisitStatus(centerId);
   // Route params are pending from mount (D-51); later prop changes are ignored. Nothing from them shows before the first
   // successful read, which decides once (open, Try again, periodic refresh or reconnect); then they are discarded.
@@ -363,7 +368,7 @@ export function VisitStatusScreen({ centerId, notice, placed: placedProp, onClos
   return (
     <Scroll
       style={s.screen}
-      contentContainerStyle={s.content}
+      contentContainerStyle={[s.content, { paddingBottom: CONTENT_PADDING + bottomInset }]}
       refreshControl={
         <Refresh
           refreshing={refreshing}
@@ -406,7 +411,7 @@ export function VisitStatusScreen({ centerId, notice, placed: placedProp, onClos
 
 const s = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.cream },
-  content: { padding: 24, paddingTop: 56, gap: 16 },
+  content: { padding: CONTENT_PADDING, paddingTop: 56, gap: 16 },
   header: { flexDirection: 'row', alignItems: 'center' },
   back: { minHeight: 48, minWidth: 48, justifyContent: 'center' },
   backText: { color: colors.green, fontWeight: '600', fontSize: 16 },
