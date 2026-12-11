@@ -1,5 +1,5 @@
 # Roadmap: Wellness Pass
-Updated: 2026-12-10 · Architecture lock: 06 · Schema lock: 06
+Updated: 2026-12-11 · Architecture lock: 06 · Schema lock: 06
 
 | # | Feature slug | One-line intent | Product metric | Depends on | Touches (entities / screens / shared code) | Arch change? | Batch | Release | Status |
 |---|---|---|---|---|---|---|---|---|---|
@@ -7,7 +7,7 @@ Updated: 2026-12-10 · Architecture lock: 06 · Schema lock: 06
 | 02 | tenancy-roles | Centers, center-scoped roles, RLS isolation, platform admin, audit events | Credit accuracy | 01 | center, role, audit, RLS | yes | Seq-1 | R1 | shipped (dev, 3 Dec: A #19, B #25) |
 | 03 | members-wallet | Admin create/search members (temporary PIN, reuses 02), external subscription with order ID → capped credit grant + void, opening balances, manual pause (D-17); member sees per-center balance + history, switches center (MEM-02, ADM-01/02). Milestones A: schema + console · B: member app | Credit accuracy | 02 | membership, subscription, ledger, member home, admin members | yes | Seq-2 | R1 | shipped (dev, 5 Dec: A #36, AC-30 fix #41, B #43) |
 | 04 | checkin-order | QR scan → confirm center → combined tea+shake order, tokens, 1-credit debit, duplicate/wrong-center guards (CHK-01/02, QUE-01, CRD-01) | Check-in < 60 s | 03 | visit, order, ledger, member check-in screens | yes (D-45..D-50: visits/orders/menu, first debit path, QR link, token rules) | Seq-3 | R1 | shipped (dev, 8 Dec: A #48, B #53) |
-| 05 | staff-queue | Staff tea/shake queues, ≤2-tap transitions, member "Done with tea", shake unlock, single-staff counter switch, staff cancel + manual refund with reason (QUE-02/03) | Taps ≤ 2; peak wait | 04 | order states, staff screens, ledger refund, visit end, staff reads of visits/orders (D-49), staff active center (D-29), TV-safe view for 06 | yes (refund (D-45), order/visit transitions, staff RLS reads, visit end) | A | R1 | in-progress (05-A merged to dev, 10 Dec: #78) |
+| 05 | staff-queue | Staff tea/shake queues, ≤2-tap transitions, member "Done with tea", shake unlock, single-staff counter switch, staff cancel + manual refund with reason (QUE-02/03) | Taps ≤ 2; peak wait | 04 | order states, staff screens, ledger refund, visit end, staff reads of visits/orders (D-49), staff active center (D-29), TV-safe view for 06 | yes (refund (D-45), order/visit transitions, staff RLS reads, visit end) | A | R1 | shipped (dev, 11 Dec: A #78, T10 fix #83, B #80, nav-bar fix #95) |
 | 06 | tv-display | Center TV token board, polling `tv_board` at the platform interval (D-57), no personal data (DSP-01) | Queue transparency | 05 | tv route, `tv_board` read path (05) | no | A | R1 | planned |
 | 07 | admin-override-guest | Guest/single visit; override with permission + reason; audit view (ADM-03/04) | Credit accuracy | 03 | ledger, audit, admin screens | no | B | R1 | planned |
 | 08 | ops-config | Queue monitor + daily counts; center config for flavors, counters, plan templates (OPS-01/02) | Adoption | 05 | center config, admin dashboard | no | B | R1 | planned |
