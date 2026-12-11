@@ -391,3 +391,25 @@ describe('QueueMoreSheet — B7 "Not served (refunds)"', () => {
     expect(mockDb.otherTables).toEqual([]);
   });
 });
+
+// fix/05-bottom-inset (owner B9(g), Android 3-button navigation; #68 class): "Sign out" is the More sheet's last row
+// for staff and sat under the system navigation bar. Contract (test-utils/bottomInset `bottomClearance`, dynamic
+// `useSafeAreaInsets().bottom`): insets.bottom = 48 → "Sign out" ≥ SIGN_OUT_BASE + 48 above the bottom edge;
+// insets.bottom = 0 → ≤ SIGN_OUT_BASE (the clearance measured before the fix: the sheet content's paddingBottom 32).
+jest.mock('react-native-safe-area-context', () => jest.requireActual('react-native-safe-area-context/jest/mock').default);
+import { bottomClearance as b9gClearance, NAV_BAR_DP as B9G_NAV, withInsets as b9gWithInsets } from '../../test-utils/bottomInset';
+describe('QueueMoreSheet — "Sign out" above the Android navigation bar (owner B9(g), #68)', () => {
+  const SIGN_OUT_BASE = 32;
+  const more = (bottom: number) =>
+    b9gWithInsets(<QueueMoreSheet visible onClose={jest.fn()} onSignOut={jest.fn()} onMemberView={jest.fn()} isCenterAdmin={false} />, bottom);
+
+  it('3-button navigation (insets.bottom = 48): "Sign out" sits ≥ base + 48 above the bottom edge', async () => {
+    await render(more(B9G_NAV));
+    expect(b9gClearance(screen.getByRole('button', { name: 'Sign out' }), B9G_NAV)).toBeGreaterThanOrEqual(SIGN_OUT_BASE + B9G_NAV);
+  });
+
+  it('gesture navigation (insets.bottom = 0): no gap beyond the design (≤ base)', async () => {
+    await render(more(0));
+    expect(b9gClearance(screen.getByRole('button', { name: 'Sign out' }), 0)).toBeLessThanOrEqual(SIGN_OUT_BASE);
+  });
+});

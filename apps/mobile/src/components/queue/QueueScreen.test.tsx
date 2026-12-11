@@ -1452,3 +1452,51 @@ describe('QueueScreen — header and offline banner clear of the status bar (B9 
     expect(topClearance(screen.getByLabelText('More options'))).toBeGreaterThanOrEqual(need);
   });
 });
+
+// fix/05-bottom-inset (owner B9(g), real phone with Android 3-button navigation; #68 class): the app is edge-to-edge,
+// and the counter tab bar ("Tea · n" / "Shake · n") was drawn under the system navigation bar, so the Shake tab could
+// not be tapped and its label was unreadable. The CI emulator uses gesture navigation (bottom inset ≈ 0), so Maestro
+// passed. Contract: each tab's pressable area lies fully above `useSafeAreaInsets().bottom` (react-native-safe-area-
+// context; dynamic, because the nav bar is ~48 dp with buttons and 0 with gestures). Measured with
+// `bottomClearance` (test-utils/bottomInset): the tab's own marginBottom + paddingBottom/marginBottom of every
+// ancestor up to the render root (a `SafeAreaView` with a bottom edge counts insets.bottom); the tab's OWN padding
+// does not count (an inset inside the tab would put its touch area under the nav bar). The padding must live in
+// QueueScreen or CounterTabBar (not only in the route), because the screen is rendered here without the route.
+// Inset 48 → clearance ≥ 48; inset 0 → no gap beyond today's design (≤ TAB_BASE, the value measured before the fix).
+import { bottomClearance as b9gClearance, NAV_BAR_DP as B9G_NAV, withInsets as b9gWithInsets } from '../../test-utils/bottomInset';
+describe('QueueScreen — counter tab bar above the Android navigation bar (owner B9(g), #68)', () => {
+  const TAB_BASE = 0; // bottom clearance of the tabs before the fix (nothing below the bar)
+  const mountInset = async (bottom: number) => {
+    mockDb.rows = FULL;
+    await render(b9gWithInsets(element(), bottom));
+    await flush();
+  };
+
+  it('3-button navigation (insets.bottom = 48): both tabs sit fully above the nav bar, and Shake still selects', async () => {
+    await mountInset(B9G_NAV);
+    for (const kind of ['tea', 'shake'] as const) {
+      expect(b9gClearance(tab(kind), B9G_NAV)).toBeGreaterThanOrEqual(B9G_NAV);
+      // The tab keeps its own design (≥ 64 dp, 8 dp vertical padding): the inset is not added inside the touch area.
+      expect(size(tab(kind), 'Height')).toBeGreaterThanOrEqual(64);
+      expect(Number(flat(tab(kind)).paddingBottom ?? flat(tab(kind)).paddingVertical ?? flat(tab(kind)).padding ?? 0)).toBeLessThanOrEqual(8);
+    }
+    await press(tab('shake'));
+    expect(tab('shake').props.accessibilityState).toEqual(expect.objectContaining({ selected: true }));
+  });
+
+  it('gesture navigation (insets.bottom = 0): no extra gap below the tab bar', async () => {
+    await mountInset(0);
+    for (const kind of ['tea', 'shake'] as const) {
+      expect(b9gClearance(tab(kind), 0)).toBeLessThanOrEqual(TAB_BASE);
+    }
+  });
+
+  it('the clearance follows the inset (dynamic, not a fixed number): 48 → +48 over 0', async () => {
+    await mountInset(B9G_NAV);
+    const with48 = b9gClearance(tab('shake'), B9G_NAV);
+    await screen.rerender(b9gWithInsets(element(), 0));
+    await flush();
+    const with0 = b9gClearance(tab('shake'), 0);
+    expect(with48 - with0).toBeGreaterThanOrEqual(B9G_NAV);
+  });
+});

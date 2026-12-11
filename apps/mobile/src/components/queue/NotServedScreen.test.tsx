@@ -829,3 +829,29 @@ describe('NotServedScreen — already_refunded marks the row Refunded (B9 f)', (
     expect(requests()).toBe(1);
   });
 });
+
+// fix/05-bottom-inset (owner B9(g), Android 3-button navigation; #68 class): Not served is a full-height list in an
+// edge-to-edge window (no tab bar below it), so when scrolled to the end the last row and its "Refund 1 credit" button
+// sat under the system navigation bar. Contract (test-utils/bottomInset `bottomClearance`, dynamic
+// `useSafeAreaInsets().bottom`): the last row keeps the list content's own bottom padding (ROW_BASE, measured before
+// the fix) plus insets.bottom: inset 48 → ≥ ROW_BASE + 48; inset 0 → ≤ ROW_BASE.
+import { bottomClearance as b9gClearance, NAV_BAR_DP as B9G_NAV, withInsets as b9gWithInsets } from '../../test-utils/bottomInset';
+describe('NotServedScreen — list end above the Android navigation bar (owner B9(g), #68)', () => {
+  const ROW_BASE = 32; // the list content paddingBottom before the fix
+  const mountInset = async (bottom: number) => {
+    mockDb.rows = [ended(12), ended(11)];
+    await render(b9gWithInsets(element(true), bottom));
+    await flush();
+    return rowEl(mockDb.rows[1]!);
+  };
+
+  it('3-button navigation (insets.bottom = 48): the last row sits ≥ base + 48 above the bottom edge', async () => {
+    const last = await mountInset(B9G_NAV);
+    expect(b9gClearance(last, B9G_NAV)).toBeGreaterThanOrEqual(ROW_BASE + B9G_NAV);
+  });
+
+  it('gesture navigation (insets.bottom = 0): no gap beyond the design (≤ base)', async () => {
+    const last = await mountInset(0);
+    expect(b9gClearance(last, 0)).toBeLessThanOrEqual(ROW_BASE);
+  });
+});

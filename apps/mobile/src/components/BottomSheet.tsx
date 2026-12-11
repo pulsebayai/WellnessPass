@@ -1,5 +1,6 @@
-import { useEffect, useRef, type ComponentRef, type ReactNode } from 'react';
+import { useContext, useEffect, useRef, type ComponentRef, type ReactNode } from 'react';
 import { AccessibilityInfo, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import { colors, radius } from '../lib/theme';
 
 /** Where focus goes when the sheet closes, resolved at close time: a ref, or a getter (e.g. trigger ?? fallback). */
@@ -19,6 +20,7 @@ type Props = {
 // scrolls; title (header) + "Close" (48 dp); focus moves to the title on open and stays inside the sheet
 // (accessibilityViewIsModal); on close it returns to `returnFocusTo`. Hardware back = Close.
 const FOCUS_DELAY_MS = 150;
+const CONTENT_PADDING_BOTTOM = 32;
 
 const resolve = (target: FocusTarget | undefined): unknown => {
   if (!target) return null;
@@ -45,6 +47,11 @@ export function BottomSheet({ visible, title, onClose, busy = false, returnFocus
     wasVisible.current = visible;
     return () => clearTimeout(timer);
   }, [visible]);
+
+  // Edge-to-edge: the sheet reaches the window bottom, so its last rows clear the Android nav bar by the dynamic bottom
+  // inset on top of the design padding (owner B9(g), #68; 0 with gesture navigation).
+  // The provider is ExpoRoot's SafeAreaProvider; without one (bare component renders) the inset is 0.
+  const bottomInset = useContext(SafeAreaInsetsContext)?.bottom ?? 0;
 
   const close = () => {
     if (!busy) onClose();
@@ -77,7 +84,7 @@ export function BottomSheet({ visible, title, onClose, busy = false, returnFocus
                 <Text style={[s.closeText, busy && s.closeTextBusy]}>Close</Text>
               </Pressable>
             </View>
-            <ScrollView contentContainerStyle={s.content}>{children}</ScrollView>
+            <ScrollView contentContainerStyle={[s.content, { paddingBottom: CONTENT_PADDING_BOTTOM + bottomInset }]}>{children}</ScrollView>
           </View>
         </View>
       </View>
@@ -98,5 +105,5 @@ const s = StyleSheet.create({
   close: { minHeight: 48, minWidth: 48, justifyContent: 'center', paddingHorizontal: 12 },
   closeText: { color: colors.green, fontWeight: '600', fontSize: 16 },
   closeTextBusy: { color: colors.muted },
-  content: { paddingHorizontal: 24, paddingTop: 8, paddingBottom: 32 },
+  content: { paddingHorizontal: 24, paddingTop: 8, paddingBottom: CONTENT_PADDING_BOTTOM },
 });

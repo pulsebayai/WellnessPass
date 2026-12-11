@@ -1,5 +1,5 @@
 import { errorCopy, formatToken } from '@wp/domain';
-import { useCallback, useEffect, useRef, useState, type ComponentRef } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState, type ComponentRef } from 'react';
 import {
   AccessibilityInfo,
   Pressable,
@@ -9,6 +9,7 @@ import {
   Text,
   View,
 } from 'react-native';
+import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import { fetchUnservedVisits, UNSERVED_PAGE_SIZE } from '../../lib/queue';
 import type { StaffQueueRow } from '../../lib/supabase';
 import { colors, radius } from '../../lib/theme';
@@ -40,6 +41,9 @@ type Load = { status: 'loading' | 'ok' | 'error'; rows: StaffQueueRow[]; hasMore
 type Toast = { text: string; n: number };
 
 export function NotServedScreen({ centerId, centerName, online, onBack, onAccessChanged }: Props) {
+  // Edge-to-edge: clear the Android nav bar by the dynamic bottom inset (0 with gesture navigation; owner B9(g), #68).
+  // The provider is ExpoRoot's SafeAreaProvider; without one (bare component renders) the inset is 0.
+  const bottomInset = useContext(SafeAreaInsetsContext)?.bottom ?? 0;
   const [load, setLoad] = useState<Load>({ status: 'loading', rows: [], hasMore: false });
   const [refreshing, setRefreshing] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -183,7 +187,7 @@ export function NotServedScreen({ centerId, centerName, online, onBack, onAccess
         </Pressable>
       </View>
       <ScrollView
-        contentContainerStyle={s.content}
+        contentContainerStyle={[s.content, { paddingBottom: CONTENT_PADDING_BOTTOM + bottomInset }]}
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
@@ -365,10 +369,12 @@ function AccessScreen({ title, body, onOk }: { title: string; body: string; onOk
   );
 }
 
+const CONTENT_PADDING_BOTTOM = 32;
+
 const s = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.cream },
   header: { paddingTop: 48, paddingHorizontal: 16 },
-  content: { padding: 16, paddingBottom: 32, gap: 12 },
+  content: { padding: 16, paddingBottom: CONTENT_PADDING_BOTTOM, gap: 12 },
   back: { minHeight: 48, minWidth: 48, justifyContent: 'center', alignSelf: 'flex-start' },
   backText: { color: colors.green, fontSize: 16, fontWeight: '600' },
   h1: { color: colors.ink, fontSize: 24, fontWeight: '700' },

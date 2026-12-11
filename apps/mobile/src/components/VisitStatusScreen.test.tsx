@@ -1875,3 +1875,30 @@ describe('VisitStatusScreen — Done with tea other refusals (05 B9 d)', () => {
     expectNoCheckinCopy();
   });
 });
+
+// fix/05-bottom-inset (#68; owner B9(g) find, same class): the app is edge-to-edge, so on Android 3-button navigation
+// the status screen's last line ("Updated h:mm am") sat under the system navigation bar. Contract (test-utils/
+// bottomInset `bottomClearance`: own marginBottom + paddingBottom/marginBottom of every ancestor incl. the
+// ScrollView's contentContainerStyle; a `SafeAreaView` with a bottom edge counts insets.bottom): the line keeps the
+// content's own bottom padding (24) plus the dynamic `useSafeAreaInsets().bottom`: inset 48 → ≥ 24 + 48; inset 0 →
+// ≤ 24 (no gap beyond the design on gesture phones).
+jest.mock('react-native-safe-area-context', () => jest.requireActual('react-native-safe-area-context/jest/mock').default);
+import { bottomClearance as b9gClearance, NAV_BAR_DP as B9G_NAV, withInsets as b9gWithInsets } from '../test-utils/bottomInset';
+describe('VisitStatusScreen — "Updated" footer above the Android navigation bar (#68, owner B9(g))', () => {
+  const FOOTER_BASE = 24; // the content's own paddingBottom before the fix
+  const renderInset = async (bottom: number) => {
+    await render(b9gWithInsets(<VisitStatusScreen centerId={CENTER_A} onClose={jest.fn()} />, bottom));
+    await flush();
+    return screen.getByText(UPDATED);
+  };
+
+  it('3-button navigation (insets.bottom = 48): "Updated …" sits ≥ 24 + 48 above the bottom edge', async () => {
+    const updated = await renderInset(B9G_NAV);
+    expect(b9gClearance(updated, B9G_NAV)).toBeGreaterThanOrEqual(FOOTER_BASE + B9G_NAV);
+  });
+
+  it('gesture navigation (insets.bottom = 0): no gap beyond the design (≤ 24)', async () => {
+    const updated = await renderInset(0);
+    expect(b9gClearance(updated, 0)).toBeLessThanOrEqual(FOOTER_BASE);
+  });
+});
