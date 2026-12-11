@@ -74,7 +74,7 @@ Merged by the orchestrator from the architect's technical sections (768e9a8) and
 - **T15 (new, nightly (b), dev, gated):** 20 × the TV's exact board request from the runner: POST `rpc/tv_board?select=token_no,kind,state`, anon key only, no sign-in, slug `vol-a`. Every reply must be 200 and a JSON array. Gate **p95 ≤ 1 s**, median reported. This is the read half of "interval + 1 s", as T14 is for staff; the US runner makes it pessimistic for an Indian TV. The timed call has no preflight (curl sends none). Preflight cost is covered by P1 and the real-TV stopwatch.
 - **T16 (new, nightly (b), dev, gated):** runs in its **own** rolled-back psql step `T16`:
   1. Build the same 150-visit queue at vol-a as T10 (volume members 0032–0181).
-  2. Print `t16|<rows>`, which must be 150 so the run is not vacuous.
+  2. Print `t16|<active visits>` (the count of active visits built), which must be `t16|150` so the run is not vacuous.
   3. Run 3 warm-ups, then 30 × `set local role anon; explain (analyze, format json) select * from public.tv_board('vol-a'); reset role;`.
 
   Gate: "Execution Time" **p95 ≤ 50 ms** (D-43 convention). The definer function is not inlined, so the plan shows one Function Scan; Execution Time still covers the whole call [Likely]. T10's output contract and its stub tests stay unchanged. Cost ≈ 5–10 s per night, no seed change.
@@ -396,12 +396,12 @@ export type TvBoardProps = { slug: string; restUrl: string; apikey: string; serv
 export function TvBoard(props: TvBoardProps): React.JSX.Element;
 ```
 - **Copy** comes from importing `tv-labels.ts` directly (a plain module, bundled into the client), not from props. The props stay four short values, and the RSC payload carries no copy twice.
-- **Mount effect** (one `useEffect`, empty deps), in this order:
+- **Mount effect** (one `useEffect`, deps `[slug, restUrl, apikey, serverNow]`; equivalent to running once, because the props are fixed per page load and never change while the page is open), in this order:
   1. `window.WpTvBoardStarted = true`;
   2. `offsetRef.current = clockOffsetMs(serverNow, Date.now())`;
   3. create the poller: `createPoller({ restUrl, apikey, slug }, { now: () => Date.now(), setTimeout: (f, ms) => window.setTimeout(f, ms), clearTimeout: (h) => window.clearTimeout(h as number), fetch: (u, i) => window.fetch(u, i), isHidden: () => document.hidden === true }, onSnapshot)`, where `onSnapshot` stores the snapshot in state;
   4. `poller.start()`;
-  5. `document.addEventListener('visibilitychange', h)` with `h = () => { if (document.hidden !== true) poller.onVisible(); }`;
+  5. `document.addEventListener('visibilitychange', h)` with `h = () => { if (document.hidden !== true) { poller.onVisible(); tick(); } }` (the view is recomputed at once on return, so a board whose last good read is older than 2 × interval shows stale without waiting for the next 1 s tick, UX S11; polling is unchanged, AC-7);
   6. `window.addEventListener('online', () => poller.onOnline())`;
   7. start the UI tick `window.setInterval(tick, 1000)` and call `tick()` once at once.
 
@@ -1151,6 +1151,8 @@ No Deno function test calls `tv_board` [Certain: grep].
 10. **Running TVs keep an old client** until reloaded (no auto-reload). Any change to `tv_board`/`tv_settings` must stay compatible (Backward compatibility).
 11. **Future nonce-based CSP** would block the inline watchdog and style until they get the nonce.
 12. **Hosted nightly is red** until the maint repair merges. Before that, T15/T16 and the protection check cannot be proven green on hosted dev.
+13. **Accepted note: T15 always times an empty board on dev.** vol-a has no committed orders, so every T15 reply is `[]`; the full payload is capped at ≈ 10 KB (200 rows), and T16 covers the DB side over a 150-visit queue.
+14. **Accepted note: builder deviations W1/W2 (accepted by the verifier) that differ from the text above.** A board read that is already due starts directly, not through a 0 ms timer; an answer that arrives after the read's own abort counts as failed; the served-row class is `tv-served`.
 
 ## Open questions for the owner (still open; none blocks the plan)
 1. **OQ-2 TV facts:** brand, model, year, TV OS version, the browser's user-agent text, whether it opens the dev URL without a certificate error, screen size and queue-line distance. They decide whether variant R runs on it (else a streaming stick) and feed UX-AC-30. Needed before the release gate at the latest.
