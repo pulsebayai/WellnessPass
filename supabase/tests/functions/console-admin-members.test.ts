@@ -23,6 +23,7 @@ import { PRIVACY_NOTICE_VERSION } from '../../functions/_shared/members.ts';
 import { BCRYPT_COST, isValidPin } from '../../functions/_shared/pin.ts';
 import { freshPoolPhone, Personas, POOL_FIRST, POOL_LAST, type Persona, type TmpCenter } from './test-utils/personas.ts';
 import { sessionFor, syntheticEmail, type TestSession, userClient } from './test-utils/session.ts';
+import { gatewayTest } from './test-utils/gateway.ts';
 
 const URL_ = Deno.env.get('SUPABASE_URL') ?? '';
 const ANON = Deno.env.get('SUPABASE_ANON_KEY') ?? '';
@@ -260,7 +261,7 @@ function assertCode(r: Res, status: number, body: Record<string, unknown>, label
 
 // ---------------------------------------------------------------------------------------------------------------
 
-Deno.test('self-check (no network): TEMP_PINS and OLD_PIN pass isValidPin, WEAK_PINS do not; pool bounds', () => {
+gatewayTest('self-check (no network): TEMP_PINS and OLD_PIN pass isValidPin, WEAK_PINS do not; pool bounds', () => {
   for (const p of [...TEMP_PINS, OLD_PIN]) assert(isValidPin(p), `${p} must be a valid PIN`);
   for (const p of WEAK_PINS) assert(!isValidPin(p), `${p} must be weak`);
   assertEquals([POOL_FIRST, POOL_LAST], ['+919000060000', '+919000099999']);
@@ -270,7 +271,7 @@ Deno.test('self-check (no network): TEMP_PINS and OLD_PIN pass isValidPin, WEAK_
 // ---------------------------------------------------------------------------------------------------------------
 // AC-1 / AC-2: member.create_or_attach happy paths
 
-Deno.test('AC-1 create: GoTrue user + BCRYPT_COST hash — CA adds a new pool phone → 200 {ok,userId,membershipId,existingAccount:false}; must_change_pin; membership with consent (time, actor, role, PRIVACY_NOTICE_VERSION); 1 member.created row without PIN/phone/name; A-5 hash (tempPin excluded, consent included); replay with another tempPin → stored body, still 1 GoTrue user', async () => {
+gatewayTest('AC-1 create: GoTrue user + BCRYPT_COST hash — CA adds a new pool phone → 200 {ok,userId,membershipId,existingAccount:false}; must_change_pin; membership with consent (time, actor, role, PRIVACY_NOTICE_VERSION); 1 member.created row without PIN/phone/name; A-5 hash (tempPin excluded, consent included); replay with another tempPin → stored body, still 1 GoTrue user', async () => {
   const c = await ctx();
   const phone = await freshPhone();
   const displayName = memberName();
@@ -338,7 +339,7 @@ Deno.test('AC-1 create: GoTrue user + BCRYPT_COST hash — CA adds a new pool ph
   assert(bcrypt.compareSync(pin, (await pinRow(userId)).pin_hash), 'the first request\'s temporary PIN is the stored one');
 });
 
-Deno.test('AC-2 attach: no GoTrue user — existing account (pool user, staff at Y, own PIN, 2 failed attempts) → membership at X with the typed name; profile name, PIN, must_change_pin and lockout unchanged; existingAccount:true and nothing about Y; 1 member.attached row', async () => {
+gatewayTest('AC-2 attach: no GoTrue user — existing account (pool user, staff at Y, own PIN, 2 failed attempts) → membership at X with the typed name; profile name, PIN, must_change_pin and lockout unchanged; existingAccount:true and nothing about Y; 1 member.attached row', async () => {
   const c = await ctx();
   const u = await personas.poolMember({ role: 'staff', centerId: c.y.id, pinHash: bcrypt.hashSync(OLD_PIN, BCRYPT_COST) });
   const lock = await admin.from('auth_pins').update({ failed_attempts: 2 }).eq('user_id', u.id);
@@ -383,7 +384,7 @@ Deno.test('AC-2 attach: no GoTrue user — existing account (pool user, staff at
 // ---------------------------------------------------------------------------------------------------------------
 // member.create_or_attach refusals: nothing written, no GoTrue user
 
-Deno.test('weak_pin on attach (and on create): tempPin 123456 / 111111 → 400 weak_pin; new phone: no GoTrue user, no profile; existing account: no membership; nothing written', async () => {
+gatewayTest('weak_pin on attach (and on create): tempPin 123456 / 111111 → 400 weak_pin; new phone: no GoTrue user, no profile; existing account: no membership; nothing written', async () => {
   const c = await ctx();
   const existing = await personas.poolMember();
   for (const weak of WEAK_PINS) {
@@ -402,7 +403,7 @@ Deno.test('weak_pin on attach (and on create): tempPin 123456 / 111111 → 400 w
   }
 });
 
-Deno.test('AC-3 consent false/missing → 400, 0 GoTrue users — consent false, missing, "true", 1, null → 400 consent_required before any SQL or GoTrue call; new phone: no GoTrue user, no profile; existing account: no membership; no audit or idempotency row', async () => {
+gatewayTest('AC-3 consent false/missing → 400, 0 GoTrue users — consent false, missing, "true", 1, null → 400 consent_required before any SQL or GoTrue call; new phone: no GoTrue user, no profile; existing account: no membership; no audit or idempotency row', async () => {
   const c = await ctx();
   const variants: [string, Record<string, unknown>][] = [
     ['false', { consent: false }], ['"true" (string)', { consent: 'true' }], ['1', { consent: 1 }], ['null', { consent: null }],
@@ -425,7 +426,7 @@ Deno.test('AC-3 consent false/missing → 400, 0 GoTrue users — consent false,
   assertEquals(await membershipsOf(existing.id), [], 'existing account: no membership');
 });
 
-Deno.test('AC-5 forbidden → 0 GoTrue users — CA at a center without the role, member → 403 forbidden; PA at an unknown center → 404 not_found; PA at an inactive center → 409 center_inactive; no GoTrue user, no profile, nothing written', async () => {
+gatewayTest('AC-5 forbidden → 0 GoTrue users — CA at a center without the role, member → 403 forbidden; PA at an unknown center → 404 not_found; PA at an inactive center → 409 center_inactive; no GoTrue user, no profile, nothing written', async () => {
   const c = await ctx();
   const off = await personas.center(false);
   const cases: [string, string, string, number, string][] = [
@@ -444,7 +445,7 @@ Deno.test('AC-5 forbidden → 0 GoTrue users — CA at a center without the role
   }
 });
 
-Deno.test('AC-19 center_inactive at throwaway center — after deactivation every 03 write there: platform admin → 409 center_inactive, center admin (role there) → 403 forbidden; nothing written, no GoTrue user', async () => {
+gatewayTest('AC-19 center_inactive at throwaway center — after deactivation every 03 write there: platform admin → 409 center_inactive, center admin (role there) → 403 forbidden; nothing written, no GoTrue user', async () => {
   const c = await ctx();
   const z = await personas.center(true);
   const ra = await admin.from('role_assignments').insert({ user_id: c.ca.id, role: 'center_admin', center_id: z.id });
@@ -482,7 +483,7 @@ Deno.test('AC-19 center_inactive at throwaway center — after deactivation ever
 // ---------------------------------------------------------------------------------------------------------------
 // P-3 condition (4): credits are checked before any SQL call
 
-Deno.test('credits 2.5 / "30" → invalid_quantity, no SQL — and null, missing, 0, 101 (grant), 201 (opening balance), 2147483648 (out of int4) → 400 invalid_quantity, never 500; on an unknown membershipId (SQL would answer not_found), so no SQL call; nothing stored', async () => {
+gatewayTest('credits 2.5 / "30" → invalid_quantity, no SQL — and null, missing, 0, 101 (grant), 201 (opening balance), 2147483648 (out of int4) → 400 invalid_quantity, never 500; on an unknown membershipId (SQL would answer not_found), so no SQL call; nothing stored', async () => {
   const c = await ctx();
   const unknown = crypto.randomUUID();
   const bad: [string, unknown][] = [['2.5', 2.5], ['"30"', '30'], ['null', null], ['2147483648', 2147483648], ['0', 0]];
@@ -505,7 +506,7 @@ Deno.test('credits 2.5 / "30" → invalid_quantity, no SQL — and null, missing
   assertCode(await post(c.ca2.s.accessToken, grantBody(unknown, 5, orderId('Q'))), 404, { ok: false, code: 'not_found' }, 'valid credits, unknown membership');
 });
 
-Deno.test('credits 2147483648 (out of int4) → 400 invalid_quantity, not 500, no SQL call — on a real membership, grant and opening balance; ledger unchanged', async () => {
+gatewayTest('credits 2147483648 (out of int4) → 400 invalid_quantity, not 500, no SQL call — on a real membership, grant and opening balance; ledger unchanged', async () => {
   const c = await ctx();
   const before = await ledger(c.m.membershipId);
   for (const body of [grantBody(c.m.membershipId, 2147483648, orderId('I')), obBody(c.m.membershipId, 2147483648)]) {
@@ -518,7 +519,7 @@ Deno.test('credits 2147483648 (out of int4) → 400 invalid_quantity, not 500, n
 // ---------------------------------------------------------------------------------------------------------------
 // Spec API → Error codes: HTTP status per code
 
-Deno.test('status code per error code (spec API → Error codes): consent_required 400, invalid_quantity 400, invalid_order_id 400, already_member 409 + membershipId, order_id_taken 409 + orderId, opening_balance_exists 409, already_voided 409, not_voidable 409, no_change 409, reason_required 400, invalid_name 400, invalid_request 400, not_found 404, forbidden 403; ok bodies per action', async () => {
+gatewayTest('status code per error code (spec API → Error codes): consent_required 400, invalid_quantity 400, invalid_order_id 400, already_member 409 + membershipId, order_id_taken 409 + orderId, opening_balance_exists 409, already_voided 409, not_voidable 409, no_change 409, reason_required 400, invalid_name 400, invalid_request 400, not_found 404, forbidden 403; ok bodies per action', async () => {
   const c = await ctx();
   const mem = await personas.poolMember();
   const mid = await sqlAttach(c.pa.id, c.x.id, mem);
@@ -590,7 +591,7 @@ async function fiveTimes(token: string, body: Record<string, unknown>, mode: 'se
   return rs[0];
 }
 
-Deno.test('AC-16 5× sequential + 5× concurrent per action: member.create_or_attach (new pool phone) → identical bodies, 1 GoTrue user, 1 profile, 1 membership, 1 audit row', async () => {
+gatewayTest('AC-16 5× sequential + 5× concurrent per action: member.create_or_attach (new pool phone) → identical bodies, 1 GoTrue user, 1 profile, 1 membership, 1 audit row', async () => {
   const c = await ctx();
   for (const mode of ['sequential', 'concurrent'] as const) {
     const phone = await freshPhone();
@@ -602,7 +603,7 @@ Deno.test('AC-16 5× sequential + 5× concurrent per action: member.create_or_at
   }
 });
 
-Deno.test('AC-16 5× sequential + 5× concurrent per action: member.update_name, member.pause, member.resume → identical bodies, 1 audit row per key, 1 status-change row per pause/resume key', async () => {
+gatewayTest('AC-16 5× sequential + 5× concurrent per action: member.update_name, member.pause, member.resume → identical bodies, 1 audit row per key, 1 status-change row per pause/resume key', async () => {
   const c = await ctx();
   const mem = await personas.poolMember();
   const mid = await sqlAttach(c.pa.id, c.x.id, mem);
@@ -621,7 +622,7 @@ Deno.test('AC-16 5× sequential + 5× concurrent per action: member.update_name,
   assertEquals(await ledger(mid), [], 'credits untouched');
 });
 
-Deno.test('AC-16 5× sequential + 5× concurrent per action: ledger.grant, ledger.opening_balance, ledger.void → identical bodies; 1 entry, ≤ 1 subscription, 1 notes row, 1 audit row per key', async () => {
+gatewayTest('AC-16 5× sequential + 5× concurrent per action: ledger.grant, ledger.opening_balance, ledger.void → identical bodies; 1 entry, ≤ 1 subscription, 1 notes row, 1 audit row per key', async () => {
   const c = await ctx();
   const mem = await personas.poolMember();
   const mid = await sqlAttach(c.pa.id, c.x.id, mem);
@@ -660,7 +661,7 @@ Deno.test('AC-16 5× sequential + 5× concurrent per action: ledger.grant, ledge
 // ---------------------------------------------------------------------------------------------------------------
 // AC-18 (D-41): own membership
 
-Deno.test('AC-18 own membership → 403 — CA with a membership at X (attached by PA): grant, opening balance, void, pause, resume, rename on it → forbidden, nothing written; PA on the same membership → ok (guard)', async () => {
+gatewayTest('AC-18 own membership → 403 — CA with a membership at X (attached by PA): grant, opening balance, void, pause, resume, rename on it → forbidden, nothing written; PA on the same membership → ok (guard)', async () => {
   const c = await ctx();
   const own = await sqlAttach(c.pa.id, c.x.id, c.ca);
   const guard = await post(c.pa.s.accessToken, grantBody(own, 5, orderId('OWN')));
@@ -685,7 +686,7 @@ Deno.test('AC-18 own membership → 403 — CA with a membership at X (attached 
 // ---------------------------------------------------------------------------------------------------------------
 // AC-25, AC-21, AC-22: member reads
 
-Deno.test('AC-25 SUM = sum of response deltas — OB 20, grant 10, grant 7, void of the 10 through console-admin: each response balance = running SUM; final SUM = roster balance (CA session) = my_memberships balance (member session)', async () => {
+gatewayTest('AC-25 SUM = sum of response deltas — OB 20, grant 10, grant 7, void of the 10 through console-admin: each response balance = running SUM; final SUM = roster balance (CA session) = my_memberships balance (member session)', async () => {
   const c = await ctx();
   const mid = c.m.membershipId;
   const start = await sum(mid);
@@ -711,7 +712,7 @@ Deno.test('AC-25 SUM = sum of response deltas — OB 20, grant 10, grant 7, void
   assertEquals(mine.data, [{ membership_id: mid, balance: expected }], 'my_memberships.balance (member session)');
 });
 
-Deno.test('AC-21 member REST subscriptions/notes/status_changes → [] — the member\'s wallet has rows in each (service role), the member reads none; ledger_history rows carry no reason/actor column; AC-22: the member reads no other membership', async () => {
+gatewayTest('AC-21 member REST subscriptions/notes/status_changes → [] — the member\'s wallet has rows in each (service role), the member reads none; ledger_history rows carry no reason/actor column; AC-22: the member reads no other membership', async () => {
   const c = await ctx();
   const mid = c.m.membershipId;
   await sqlGrant(c.pa.id, mid, 3);
@@ -736,7 +737,7 @@ Deno.test('AC-21 member REST subscriptions/notes/status_changes → [] — the m
   assertEquals([ms.error, (ms.data ?? []).map((r) => r.id)], [null, [mid]], 'member reads only own membership');
 });
 
-Deno.test('rpc/can_reset_pin → 404 (schema private is not exposed by the Data API), for a center admin and a member', async () => {
+gatewayTest('rpc/can_reset_pin → 404 (schema private is not exposed by the Data API), for a center admin and a member', async () => {
   const c = await ctx();
   for (const [label, s] of [['center admin', c.ca.s], ['member', c.m.s]] as const) {
     const res = await fetch(`${URL_}/rest/v1/rpc/can_reset_pin`, {
@@ -752,7 +753,7 @@ Deno.test('rpc/can_reset_pin → 404 (schema private is not exposed by the Data 
 // ---------------------------------------------------------------------------------------------------------------
 // AC-26 (O-2): member PIN reset through console-admin
 
-Deno.test('AC-26 CA resets member → lockout cleared, sessions gone, must_change_pin — member at X with no role: 200 {ok,userId}; temporary hash at BCRYPT_COST; 1 account.pin_reset row; old access token reads nothing; old refresh token refused', async () => {
+gatewayTest('AC-26 CA resets member → lockout cleared, sessions gone, must_change_pin — member at X with no role: 200 {ok,userId}; temporary hash at BCRYPT_COST; 1 account.pin_reset row; old access token reads nothing; old refresh token refused', async () => {
   const c = await ctx();
   const t = await personas.poolMember({ pinHash: bcrypt.hashSync(OLD_PIN, BCRYPT_COST) });
   const mid = await sqlAttach(c.pa.id, c.x.id, t);
@@ -796,7 +797,7 @@ Deno.test('AC-26 CA resets member → lockout cleared, sessions gone, must_chang
 // ---------------------------------------------------------------------------------------------------------------
 // A-40 member race (architect item 6): concurrent creates of one new pool phone, different keys
 
-Deno.test('A-40 member race: two concurrent member.create_or_attach, different keys, same new pool phone, same center → exactly 1 ok (created) + 1 already_member; GoTrue users with that phone = 1, with a profile (0 orphans) (3 iterations)', async () => {
+gatewayTest('A-40 member race: two concurrent member.create_or_attach, different keys, same new pool phone, same center → exactly 1 ok (created) + 1 already_member; GoTrue users with that phone = 1, with a profile (0 orphans) (3 iterations)', async () => {
   const c = await ctx();
   for (let i = 0; i < 3; i++) {
     const phone = await freshPhone();
@@ -818,7 +819,7 @@ Deno.test('A-40 member race: two concurrent member.create_or_attach, different k
   }
 });
 
-Deno.test('A-40 member race: same race at two centers (CA at X ∥ PA at Y) → 1 created + 1 attached, same user; 0 orphan GoTrue users (3 iterations)', async () => {
+gatewayTest('A-40 member race: same race at two centers (CA at X ∥ PA at Y) → 1 created + 1 attached, same user; 0 orphan GoTrue users (3 iterations)', async () => {
   const c = await ctx();
   for (let i = 0; i < 3; i++) {
     const phone = await freshPhone();
@@ -853,7 +854,7 @@ async function assertConflict(token: string, first: Record<string, unknown>, cha
   assertEquals(await auditCount(first.idempotencyKey as string), 1, `${label}: still exactly 1 audit row for the key`);
 }
 
-Deno.test('AC-16 idempotency_conflict: member.create_or_attach — same key, other displayName → 409; same key, other (new pool) phone → 409, no GoTrue user or profile for it; the first membership and its name unchanged; 1 audit row', async () => {
+gatewayTest('AC-16 idempotency_conflict: member.create_or_attach — same key, other displayName → 409; same key, other (new pool) phone → 409, no GoTrue user or profile for it; the first membership and its name unchanged; 1 audit row', async () => {
   const c = await ctx();
   const phone = await freshPhone();
   const name = memberName();
@@ -872,7 +873,7 @@ Deno.test('AC-16 idempotency_conflict: member.create_or_attach — same key, oth
   assertEquals(ms.map((m) => [m.id, m.display_name]), [[r.body.membershipId, name]], 'first membership and name unchanged');
 });
 
-Deno.test('AC-16 idempotency_conflict: member.update_name, member.pause, member.resume — same key, different request → 409; name/status as after the first call; 1 audit row and 1 status-change row per key', async () => {
+gatewayTest('AC-16 idempotency_conflict: member.update_name, member.pause, member.resume — same key, different request → 409; name/status as after the first call; 1 audit row and 1 status-change row per key', async () => {
   const c = await ctx();
   const mem = await personas.poolMember();
   const mid = await sqlAttach(c.pa.id, c.x.id, mem);
@@ -893,7 +894,7 @@ Deno.test('AC-16 idempotency_conflict: member.update_name, member.pause, member.
   assertEquals(await count('membership_status_changes', { membership_id: mid }), 2, '2 status-change rows in total');
 });
 
-Deno.test('AC-16 idempotency_conflict: ledger.grant, ledger.opening_balance, ledger.void — same key, different request → 409; ledger, subscriptions and notes as after the first call; 1 audit row per key', async () => {
+gatewayTest('AC-16 idempotency_conflict: ledger.grant, ledger.opening_balance, ledger.void — same key, different request → 409; ledger, subscriptions and notes as after the first call; 1 audit row per key', async () => {
   const c = await ctx();
   const mem = await personas.poolMember();
   const mid = await sqlAttach(c.pa.id, c.x.id, mem);
@@ -931,7 +932,7 @@ Deno.test('AC-16 idempotency_conflict: ledger.grant, ledger.opening_balance, led
 // ---------------------------------------------------------------------------------------------------------------
 // invalid_phone on member.create_or_attach (verifier gap, A8): nothing written
 
-Deno.test('invalid_phone: member.create_or_attach with a malformed phone ("12345", "+91 90000 0", "+91 5000060000", "+91 90000 600000", "abc", "+00 90000 00000") → 400 invalid_phone; no GoTrue user, profile, membership, audit or idempotency row; guard: the same body with a new pool phone → 200', async () => {
+gatewayTest('invalid_phone: member.create_or_attach with a malformed phone ("12345", "+91 90000 0", "+91 5000060000", "+91 90000 600000", "abc", "+00 90000 00000") → 400 invalid_phone; no GoTrue user, profile, membership, audit or idempotency row; guard: the same body with a new pool phone → 200', async () => {
   const c = await ctx();
   const bad = ['12345', '+91 90000 0', '+91 5000060000', '+91 90000 600000', 'abc', '+00 90000 00000'];
   const membersAtX = await count('center_memberships', { center_id: c.x.id });
@@ -956,7 +957,7 @@ Deno.test('invalid_phone: member.create_or_attach with a malformed phone ("12345
 // ---------------------------------------------------------------------------------------------------------------
 // Temporary PIN stored nowhere; pool usage
 
-Deno.test('temp PIN absent from response/idempotency_keys/audit — no TEMP_PINS value in any response body, idempotency_keys row or audit_events row of this file', async () => {
+gatewayTest('temp PIN absent from response/idempotency_keys/audit — no TEMP_PINS value in any response body, idempotency_keys row or audit_events row of this file', async () => {
   assert(sentTexts.length >= 40, `expected the cases above to have called console-admin (got ${sentTexts.length})`);
   const pins = [...TEMP_PINS, ...WEAK_PINS];
   for (const [i, text] of sentTexts.entries()) for (const p of pins) assert(!text.includes(p), `response #${i} holds a temporary PIN`);
@@ -978,7 +979,7 @@ Deno.test('temp PIN absent from response/idempotency_keys/audit — no TEMP_PINS
   }
 });
 
-Deno.test('pool count logged, fail ≥ 36,000 — profiles in +91 90000 6xxxx–9xxxx (member pool, never deleted, D-38)', async () => {
+gatewayTest('pool count logged, fail ≥ 36,000 — profiles in +91 90000 6xxxx–9xxxx (member pool, never deleted, D-38)', async () => {
   const { count: n, error } = await admin.from('profiles').select('id', { count: 'exact', head: true })
     .gte('phone_e164', POOL_FIRST).lte('phone_e164', POOL_LAST);
   assertEquals(error, null);
@@ -990,7 +991,7 @@ Deno.test('pool count logged, fail ≥ 36,000 — profiles in +91 90000 6xxxx–
 // ---------------------------------------------------------------------------------------------------------------
 // Change #8: teardown never deletes a user who holds a membership
 
-Deno.test('cleanup: membership hit → D-38 rule break, no delete, no retry — a tracked pool user with a membership is reported and kept; a tracked 5xxxx user without one is still deleted', async () => {
+gatewayTest('cleanup: membership hit → D-38 rule break, no delete, no retry — a tracked pool user with a membership is reported and kept; a tracked 5xxxx user without one is still deleted', async () => {
   const c = await ctx();
   const p2 = new Personas(admin);
   const plain = await p2.user();
@@ -1004,7 +1005,7 @@ Deno.test('cleanup: membership hit → D-38 rule break, no delete, no retry — 
   assertEquals(await p2.cleanup(), [], 'second cleanup has nothing left (no retry list)');
 });
 
-Deno.test('cleanup: deactivate this run\'s e2e-tmp centers, delete this run\'s 5xxxx users (pool members are never deleted)', async () => {
+gatewayTest('cleanup: deactivate this run\'s e2e-tmp centers, delete this run\'s 5xxxx users (pool members are never deleted)', async () => {
   const problems = await personas.cleanup();
   assertEquals(problems, []);
   const active = await admin.from('centers').select('slug').like('slug', `e2e-tmp-${personas.runId}-%`).eq('is_active', true);

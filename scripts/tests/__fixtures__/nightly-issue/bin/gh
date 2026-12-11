@@ -1,0 +1,179 @@
+#!/usr/bin/env node
+// Test stub for the GitHub CLI (maint nightly-green T1 (b), tester-owned). Put this directory first on PATH so
+// scripts/ci/nightly-issue.ts calls this instead of GitHub. It contacts nothing and reads no token.
+// Supported: `gh api <path> [-X|--method M] [-f|--raw-field k=v]… [-F|--field k=v]… [--input <file|->]
+//            [-H|--header h]… [--paginate]`. Anything else (another subcommand, --jq/-q/--template/-t) exits 2 with
+//            "gh-stub: unsupported …", so the script must use REST `gh api` and parse JSON itself.
+// Method: as given, else POST when any field or --input is present, else GET (gh's own rule); a GET's fields are
+// query parameters, as in gh.
+// State in $GH_STUB_DIR (required):
+//   issues.json           array of issues; GET repos/<o>/<r>/issues honours ?state= (default open; all) and
+//                         ?labels=a,b (every label must be on the issue), like GitHub; pull requests are returned too.
+//   comments-<n>.json     array of {body} for issue <n> (GET …/issues/<n>/comments), default [].
+//   fail-post             if present, every POST exits 1 ("gh-stub: HTTP 502").
+//   fail-plan.json        (review-fix I-5) optional array of planned failures
+//                         [{method, route (a JS regex source matched against the path without query), kind, times}].
+//                         A call takes the FIRST entry whose method and route match and whose times > 0, decrements
+//                         times (the file is rewritten) and fails like the real gh on an HTTP error: the GitHub error
+//                         JSON on stdout, `gh: <message> (HTTP <status>)` on stderr, exit 1. Kinds:
+//                           5xx        502 "Bad Gateway"
+//                           503        503 "Service Unavailable"
+//                           secondary  403 "You have exceeded a secondary rate limit. Please wait a few minutes …"
+//                           422        422 "Validation Failed" (a client error: must not be retried)
+//                         Such a call is logged with `failed: <kind>`, so tests can tell attempts from successes.
+//   Comments may carry any extra keys (e.g. `user: {login, type}`); they are returned unchanged.
+// Answers: POST …/issues → {"number":501,…}; POST …/issues/<n>/comments → {"id":9001}; PATCH/PUT/DELETE → {} (logged,
+// so a test can prove they never happen). Unknown paths exit 1.
+// Every call appends one JSON line to $GH_STUB_DIR/calls.jsonl:
+//   {argv, method, path, query, fields: [[k, v]…], input, body, title, labels}
+// where body/title/labels come from the fields or from the --input JSON.
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+
+const dir = process.env.GH_STUB_DIR;
+if (!dir) {
+  process.stderr.write('gh-stub: GH_STUB_DIR is not set\n');
+  process.exit(1);
+}
+const argv = process.argv.slice(2);
+const log = (rec) => fs.appendFileSync(path.join(dir, 'calls.jsonl'), JSON.stringify(rec) + '\n');
+let stdinCache;
+const readStdin = () => {
+  if (stdinCache === undefined) {
+    try { stdinCache = fs.readFileSync(0, 'utf8'); } catch { stdinCache = ''; }
+  }
+  return stdinCache;
+};
+
+if (argv[0] !== 'api') {
+  log({ argv, unsupported: true });
+  process.stderr.write(`gh-stub: unsupported subcommand ${JSON.stringify(argv[0] ?? '')} (use gh api)\n`);
+  process.exit(2);
+}
+
+let method = null;
+let apiPath = null;
+const fields = [];
+let input = null;
+for (let i = 1; i < argv.length; i++) {
+  const a = argv[i];
+  const next = () => {
+    if (i + 1 >= argv.length) { process.stderr.write(`gh-stub: ${a} needs a value\n`); process.exit(2); }
+    return argv[++i];
+  };
+  const splitKv = (kv) => {
+    const eq = kv.indexOf('=');
+    return eq < 0 ? [kv, ''] : [kv.slice(0, eq), kv.slice(eq + 1)];
+  };
+  if (a === '-X' || a === '--method') method = next().toUpperCase();
+  else if (a.startsWith('--method=')) method = a.slice(9).toUpperCase();
+  else if (a === '-f' || a === '--raw-field') fields.push(splitKv(next()));
+  else if (a.startsWith('--raw-field=')) fields.push(splitKv(a.slice(12)));
+  else if (a === '-F' || a === '--field' || a.startsWith('--field=')) {
+    const [k, v0] = splitKv(a.startsWith('--field=') ? a.slice(8) : next());
+    let v = v0;
+    if (v0 === '@-') v = readStdin();
+    else if (v0.startsWith('@')) v = fs.readFileSync(v0.slice(1), 'utf8');
+    fields.push([k, v]);
+  } else if (a === '--input') {
+    const f = next();
+    input = f === '-' ? readStdin() : fs.readFileSync(f, 'utf8');
+  } else if (a.startsWith('--input=')) {
+    const f = a.slice(8);
+    input = f === '-' ? readStdin() : fs.readFileSync(f, 'utf8');
+  } else if (a === '-H' || a === '--header') next();
+  else if (a.startsWith('--header=')) { /* ignored */ }
+  else if (a === '--paginate' || a === '--slurp' || a === '--silent' || a === '-i' || a === '--include') { /* ignored */ }
+  else if (a === '--jq' || a === '-q' || a === '--template' || a === '-t' || a.startsWith('--jq=') || a.startsWith('--template=')) {
+    log({ argv, unsupported: true });
+    process.stderr.write(`gh-stub: unsupported flag ${a} (parse the JSON in the script)\n`);
+    process.exit(2);
+  } else if (a.startsWith('-')) {
+    log({ argv, unsupported: true });
+    process.stderr.write(`gh-stub: unsupported flag ${a}\n`);
+    process.exit(2);
+  } else if (apiPath === null) apiPath = a;
+  else { process.stderr.write(`gh-stub: unexpected argument ${a}\n`); process.exit(2); }
+}
+if (apiPath === null) { process.stderr.write('gh-stub: no path\n'); process.exit(2); }
+if (!method) method = fields.length > 0 || input !== null ? 'POST' : 'GET';
+
+const clean = apiPath.replace(/^\/+/, '');
+const qi = clean.indexOf('?');
+const route = qi < 0 ? clean : clean.slice(0, qi);
+const query = new URLSearchParams(qi < 0 ? '' : clean.slice(qi + 1));
+// gh sends the fields of a GET as query parameters (`gh api -X GET … -f state=open`).
+if (method === 'GET') for (const [k, v] of fields) query.set(k, v);
+let inputJson = null;
+if (input !== null) { try { inputJson = JSON.parse(input); } catch { inputJson = null; } }
+const field = (k) => {
+  const f = fields.find(([fk]) => fk === k);
+  return f ? f[1] : undefined;
+};
+const body = field('body') ?? (inputJson && typeof inputJson.body === 'string' ? inputJson.body : undefined);
+const title = field('title') ?? (inputJson && typeof inputJson.title === 'string' ? inputJson.title : undefined);
+const labels = [
+  ...fields.filter(([k]) => k === 'labels[]' || k === 'labels').map(([, v]) => v),
+  ...(inputJson && Array.isArray(inputJson.labels) ? inputJson.labels.map((l) => (typeof l === 'string' ? l : l && l.name)) : []),
+];
+const readJson = (name, dflt) => {
+  const p = path.join(dir, name);
+  return fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, 'utf8')) : dflt;
+};
+const out = (v) => { process.stdout.write(JSON.stringify(v) + '\n'); process.exit(0); };
+
+const FAIL_KINDS = {
+  '5xx': [502, 'Bad Gateway'],
+  '503': [503, 'Service Unavailable'],
+  secondary: [403, 'You have exceeded a secondary rate limit. Please wait a few minutes before you try again.'],
+  '422': [422, 'Validation Failed'],
+};
+const planFile = path.join(dir, 'fail-plan.json');
+let planned = null;
+if (fs.existsSync(planFile)) {
+  const plan = JSON.parse(fs.readFileSync(planFile, 'utf8'));
+  const hit = plan.find((p) => p.times > 0 && p.method === method && new RegExp(p.route).test(route));
+  if (hit) {
+    hit.times -= 1;
+    fs.writeFileSync(planFile, JSON.stringify(plan));
+    planned = hit.kind;
+  }
+}
+const rec = { argv, method, path: route, query: Object.fromEntries(query), fields, input, body, title, labels };
+if (planned !== null) {
+  const [status, message] = FAIL_KINDS[planned] ?? [500, 'Internal Server Error'];
+  log({ ...rec, failed: planned });
+  process.stdout.write(JSON.stringify({ message, documentation_url: 'https://docs.github.com/rest' }) + '\n');
+  process.stderr.write(`gh: ${message} (HTTP ${status})\n`);
+  process.exit(1);
+}
+log(rec);
+
+if (method === 'POST' && fs.existsSync(path.join(dir, 'fail-post'))) {
+  process.stderr.write('gh-stub: HTTP 502\n');
+  process.exit(1);
+}
+const m = route.match(/^repos\/([^/]+)\/([^/]+)\/issues(?:\/(\d+)(\/comments)?)?$/);
+if (!m) { process.stderr.write(`gh-stub: unexpected path ${route}\n`); process.exit(1); }
+const [, , , num, comments] = m;
+if (method === 'PATCH' || method === 'PUT' || method === 'DELETE') out({});
+if (!num) {
+  if (method === 'GET') {
+    const state = query.get('state') ?? 'open';
+    const want = (query.get('labels') ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+    const list = readJson('issues.json', []).filter((it) => {
+      if (state !== 'all' && it.state !== state) return false;
+      const names = (it.labels ?? []).map((l) => (typeof l === 'string' ? l : l.name));
+      return want.every((w) => names.includes(w));
+    });
+    out(list);
+  }
+  if (method === 'POST') out({ number: 501, title: title ?? null, state: 'open' });
+}
+if (num && comments) {
+  if (method === 'GET') out(readJson(`comments-${num}.json`, []));
+  if (method === 'POST') out({ id: 9001 });
+}
+process.stderr.write(`gh-stub: unexpected call ${method} ${route}\n`);
+process.exit(1);

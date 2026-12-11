@@ -15,6 +15,9 @@ export default defineConfig({
   globalTeardown: './e2e/global-teardown.ts',
   // Hosted runs include cold starts and India↔region latency; assertions get more headroom than locally.
   expect: { timeout: local ? 5_000 : 15_000 },
+  // Test timeout: local (PR CI, the ephemeral stack) keeps Playwright's default 30 s exactly; hosted gets 60 s
+  // (maint nightly-green decision 4, owner 11 Dec 2026; assertions above stay 15 s; API latency stays gated by T6/T8/T12/T14).
+  timeout: local ? 30_000 : 60_000,
   fullyParallel: false,
   workers: 1,
   retries: 0,

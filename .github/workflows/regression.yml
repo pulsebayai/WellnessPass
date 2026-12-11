@@ -14,6 +14,9 @@ on:
       base_url:
         description: Web URL to test (defaults to the environment's WEB_URL variable)
         required: false
+      issue_title:
+        description: Test tracking-issue title for a branch proof run only (maint nightly-green §12 P2); leave empty
+        required: false
 permissions:
   contents: read
   issues: write
@@ -82,6 +85,13 @@ jobs:
           # Service key for test-only data setup (throwaway users), dev only; never staging/prod.
           SUPABASE_SERVICE_ROLE_KEY: ${{ env.TARGET == 'dev' && secrets.SUPABASE_SERVICE_ROLE_KEY || '' }}
         run: pnpm --filter @wp/web exec playwright test
+      # maint nightly-green §6.1 E: counts only (centers, e2e-tmp-*, fixture-center memberships); report, not a gate.
+      # The script runs scripts/assert-dev-ref.sh before any request.
+      - name: dev growth report (counts only)
+        if: always() && env.TARGET == 'dev'
+        env:
+          SUPABASE_SERVICE_ROLE_KEY: ${{ env.TARGET == 'dev' && secrets.SUPABASE_SERVICE_ROLE_KEY || '' }}
+        run: bash scripts/ci/dev-growth-report.sh | tee test-results/dev-growth.txt; test "${PIPESTATUS[0]}" -eq 0
       - uses: supabase/setup-cli@v1
         if: always() && env.TARGET != 'prod'
         with: { version: 3.4.0 }
@@ -93,12 +103,9 @@ jobs:
         run: |
           supabase link --project-ref "${{ vars.SUPABASE_PROJECT_REF }}"
           supabase migration list --remote -p "$SUPABASE_DB_PASSWORD" | tee test-results/migrations.txt
-          # a local-only row means the file exists but is not applied remotely (or vice versa)
-          if awk -F'|' 'NR>2 && NF>=2 { l=$1; r=$2; gsub(/ /,"",l); gsub(/ /,"",r); if (l=="" || r=="") bad=1 } END { exit bad }' test-results/migrations.txt; then
-            echo "migration history in sync" | tee -a test-results/drift.txt
-          else
-            echo "MIGRATION HISTORY DRIFT" | tee -a test-results/drift.txt; exit 1
-          fi
+          # Every version on both sides (maint nightly-green §6.6): remote-only → DEV AHEAD OF MAIN, local-only or
+          # mismatch → MIGRATION HISTORY DRIFT, empty CLI answer → exit 2; backtick-empty cells count as missing.
+          bash scripts/ci/migration-history-check.sh test-results/migrations.txt | tee -a test-results/drift.txt; test "${PIPESTATUS[0]}" -eq 0
           # Live schema vs migration files (catches manual DDL on the hosted project)
           supabase db diff --remote --schema public,private > test-results/schema-diff.sql 2> test-results/schema-diff.log || { cat test-results/schema-diff.log; exit 1; }
           # Platform-managed default privileges differ between hosted and the local shadow; they are not our DDL.
@@ -146,13 +153,17 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v4
         with: { name: 'regression-evidence-${{ env.TARGET }}', path: test-results/, retention-days: 30 }
-      - name: Notify owner on failure
-        if: failure()
+      # maint nightly-green §8 (owner decision 2): one rolling tracking issue per job, one comment per run (green
+      # too, for the §7 streak). Only main runs post, unless the dispatch names a test issue title (§12 P2 proof).
+      - name: Nightly tracking issue
+        if: always() && env.TARGET == 'dev'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          title="Regression failed: ${TARGET} $(date -u +%F)"
-          gh api repos/${{ github.repository }}/issues -f title="$title" -f body="Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" -f "labels[]=nightly-failure"
+          # The job-level bypass secret is for Playwright; this step needs no secret (R4).
+          VERCEL_AUTOMATION_BYPASS_SECRET: ''
+          JOB_RESULT: ${{ job.status }}
+          NIGHTLY_ISSUE_TITLE: ${{ inputs.issue_title }}
+        run: node scripts/ci/nightly-issue.ts --job regression --result "$JOB_RESULT" --results test-results
 
   # Maestro runs the APK against an ephemeral local stack (architect decision: hosted-backend behaviour is
   # covered by the functions + web suites above against the deployed env). Runs nightly and on dev dispatch.
@@ -163,11 +174,14 @@ jobs:
 
   notify-android:
     needs: android
-    if: failure()
+    if: always() && needs.android.result != 'skipped'
     runs-on: ubuntu-latest
     steps:
-      - env:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Nightly tracking issue (android)
+        env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api repos/${{ github.repository }}/issues -f title="Android regression failed: $(date -u +%F)" \
-            -f body="Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }} (artifact results-android-e2e)" -f "labels[]=nightly-failure"
+          ANDROID_RESULT: ${{ needs.android.result }}
+        run: node scripts/ci/nightly-issue.ts --job android --result "$ANDROID_RESULT"

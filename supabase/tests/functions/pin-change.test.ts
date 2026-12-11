@@ -20,6 +20,7 @@ import { BCRYPT_COST } from '../../functions/_shared/pin.ts';
 import { IpBudget, type OpenWindow } from './test-utils/ip-budget.ts';
 import { type Persona, Personas } from './test-utils/personas.ts';
 import { sessionFor, userClient } from './test-utils/session.ts';
+import { gatewayTest } from './test-utils/gateway.ts';
 
 const URL_ = Deno.env.get('SUPABASE_URL') ?? '';
 const ANON = Deno.env.get('SUPABASE_ANON_KEY') ?? '';
@@ -166,7 +167,7 @@ const noTokens = (r: Res, label: string) =>
 // ---------------------------------------------------------------------------------------------------------------
 // 1. AC-14 happy path
 
-Deno.test('AC-14: happy path → 200 tokens; session reads own profile; old PIN 401 and new PIN 200 on pin-login; 1 account.pin_changed row', async () => {
+gatewayTest('AC-14: happy path → 200 tokens; session reads own profile; old PIN 401 and new PIN 200 on pin-login; 1 account.pin_changed row', async () => {
   const u = await pendingUser();
   const pre = await admin.from('auth_pins').update({ failed_attempts: 2 }).eq('user_id', u.id);
   if (pre.error) throw pre.error;
@@ -221,7 +222,7 @@ Deno.test('AC-14: happy path → 200 tokens; session reads own profile; old PIN 
 // ---------------------------------------------------------------------------------------------------------------
 // 2. AC-15 weak_pin / same_as_temporary: before any lookup, never counted
 
-Deno.test('AC-15: weak_pin (123456, 111111) and same_as_temporary → 400, not counted (failed_attempts 0), no user lookup (unknown phone gives the same 400)', async () => {
+gatewayTest('AC-15: weak_pin (123456, 111111) and same_as_temporary → 400, not counted (failed_attempts 0), no user lookup (unknown phone gives the same 400)', async () => {
   const u = await pendingUser();
   const before = await pinRow(u.id);
   const locked = await pendingUser();
@@ -263,7 +264,7 @@ Deno.test('AC-15: weak_pin (123456, 111111) and same_as_temporary → 400, not c
 // ---------------------------------------------------------------------------------------------------------------
 // 3. malformed body
 
-Deno.test('AC-15: malformed body (not JSON, empty object, bad phone, short / non-digit / missing currentPin) → 400 invalid_request, nothing counted or changed', async () => {
+gatewayTest('AC-15: malformed body (not JSON, empty object, bad phone, short / non-digit / missing currentPin) → 400 invalid_request, nothing counted or changed', async () => {
   const u = await pendingUser();
   const before = await pinRow(u.id);
   const national = u.phone.slice(3);
@@ -291,7 +292,7 @@ Deno.test('AC-15: malformed body (not JSON, empty object, bad phone, short / non
 // ---------------------------------------------------------------------------------------------------------------
 // 4. unknown phone = wrong PIN
 
-Deno.test('AC-15: unknown phone → the same 401 body as a wrong PIN (which is counted)', async () => {
+gatewayTest('AC-15: unknown phone → the same 401 body as a wrong PIN (which is counted)', async () => {
   const u = await pendingUser();
   const nobody = await unknownPhone();
 
@@ -313,7 +314,7 @@ Deno.test('AC-15: unknown phone → the same 401 body as a wrong PIN (which is c
 // ---------------------------------------------------------------------------------------------------------------
 // 5. shared lockout with pin-login
 
-Deno.test('AC-15: shared counter — 3 wrong on pin-change + 2 wrong on pin-login → 423 locked (correct PIN refused)', async () => {
+gatewayTest('AC-15: shared counter — 3 wrong on pin-change + 2 wrong on pin-login → 423 locked (correct PIN refused)', async () => {
   const u = await pendingUser();
   const before = await pinRow(u.id);
   for (let i = 1; i <= 3; i++) {
@@ -346,7 +347,7 @@ Deno.test('AC-15: shared counter — 3 wrong on pin-change + 2 wrong on pin-logi
 // ---------------------------------------------------------------------------------------------------------------
 // 6. locked account
 
-Deno.test('AC-15: locked account → 423 locked + retryAfterMin, for the correct and a wrong current PIN; nothing changes', async () => {
+gatewayTest('AC-15: locked account → 423 locked + retryAfterMin, for the correct and a wrong current PIN; nothing changes', async () => {
   const u = await pendingUser();
   await lockFor(u.id, 10);
   const before = await pinRow(u.id);
@@ -372,7 +373,7 @@ Deno.test('AC-15: locked account → 423 locked + retryAfterMin, for the correct
 // ---------------------------------------------------------------------------------------------------------------
 // 7. no pending change
 
-Deno.test('AC-15: no pending change, correct PIN → 409 not_required; hash unchanged, no session, no audit row', async () => {
+gatewayTest('AC-15: no pending change, correct PIN → 409 not_required; hash unchanged, no session, no audit row', async () => {
   const hash = bcrypt.hashSync(TEMP, BCRYPT_COST);
   const u = await personas.user({ mustChangePin: false, pinHash: hash });
 
@@ -391,7 +392,7 @@ Deno.test('AC-15: no pending change, correct PIN → 409 not_required; hash unch
 // ---------------------------------------------------------------------------------------------------------------
 // 8. concurrency
 
-Deno.test('AC-14: two concurrent changes → one 200, the other 409 not_required or 401 invalid; one audit row; the winner\'s PIN signs in', async () => {
+gatewayTest('AC-14: two concurrent changes → one 200, the other 409 not_required or 401 invalid; one audit row; the winner\'s PIN signs in', async () => {
   const u = await pendingUser();
   const [a, b] = await Promise.all([change(u.phone, TEMP, NEW_PIN), change(u.phone, TEMP, NEW_PIN_B)]);
   const results = [{ r: a, pin: NEW_PIN }, { r: b, pin: NEW_PIN_B }];
@@ -438,7 +439,7 @@ async function refreshGrant(refreshToken: string): Promise<{ status: number; tex
   return { status: res.status, text: await res.text() };
 }
 
-Deno.test('A-45: a successful change deletes sessions minted while pending; the returned session works', async () => {
+gatewayTest('A-45: a successful change deletes sessions minted while pending; the returned session works', async () => {
   const u = await pendingUser();
   const r0 = await sessionFor(u.id, admin); // a session minted while the change is pending
   const r = await change(u.phone, TEMP, NEW_PIN);
@@ -451,7 +452,7 @@ Deno.test('A-45: a successful change deletes sessions minted while pending; the 
   assertEquals(fresh.status, 200, `the refresh token returned by pin-change works (got ${fresh.status}: ${fresh.text.slice(0, 200)})`);
 });
 
-Deno.test('A-46: an access token issued before a reset reads nothing after the change completes', async () => {
+gatewayTest('A-46: an access token issued before a reset reads nothing after the change completes', async () => {
   const center = await personas.center();
   const ca = await personas.user({ role: 'center_admin', centerId: center.id });
   const st = await personas.user({ role: 'staff', centerId: center.id });
@@ -478,7 +479,7 @@ Deno.test('A-46: an access token issued before a reset reads nothing after the c
   assertEquals([own.error, own.data], [null, [{ id: st.id }]], 'the token returned by pin-change reads its own profile');
 });
 
-Deno.test('A-46: signing out a session kills its access token at once', async () => {
+gatewayTest('A-46: signing out a session kills its access token at once', async () => {
   const u = await personas.user();
   const t = await sessionFor(u.id, admin);
   const pre = await userClient(t).from('profiles').select('id').eq('id', u.id);
@@ -492,7 +493,7 @@ Deno.test('A-46: signing out a session kills its access token at once', async ()
 // ---------------------------------------------------------------------------------------------------------------
 // 9. per-IP limit (local only, last before cleanup)
 
-Deno.test({
+gatewayTest({
   name: 'per-IP pin-change:<ip> limit → 429 rate_limited before any validation (local stack only)',
   ignore: !LOCAL,
   fn: async () => {
@@ -537,6 +538,6 @@ Deno.test({
 
 // ---------------------------------------------------------------------------------------------------------------
 
-Deno.test('cleanup: delete this run\'s users', async () => {
+gatewayTest('cleanup: delete this run\'s users', async () => {
   assertEquals(await personas.cleanup(), []);
 });

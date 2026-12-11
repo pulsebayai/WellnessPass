@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="deno test" tests="4" failures="2" errors="0" time="12.5">
+  <testsuite name="./supabase/tests/functions/pin-login-pending.test.ts" tests="2" disabled="0" errors="0" failures="1">
+    <testcase name="AC-12: a correct PIN on an active account signs in" classname="./supabase/tests/functions/pin-login-pending.test.ts" time="0.8">
+    </testcase>
+    <testcase name="AC-13 / D-26: a pending account&apos;s correct temp PIN 246813 for +91 90000 01234 returns pin_change_required" classname="./supabase/tests/functions/pin-login-pending.test.ts" time="1.2">
+      <failure message="BODY-MUST-NOT-APPEAR status 504 for +919000001234 with PIN 246813">AssertionError: Values are not equal. BODY-MUST-NOT-APPEAR 9000001234 246813</failure>
+    </testcase>
+  </testsuite>
+  <testsuite name="./supabase/tests/functions/queue-action.test.ts" tests="2" disabled="0" errors="0" failures="1">
+    <testcase name="queue-action: token-less POST → 401 unauthorized" classname="./supabase/tests/functions/queue-action.test.ts" time="0.3">
+    </testcase>
+    <testcase name="queue-action: refusal path for an unknown order" classname="./supabase/tests/functions/queue-action.test.ts" time="0.9">
+      <failure message="expected JSON, got &lt;title&gt;DNS resolution error | ywubiirafqprhipoihak.supabase.co | Cloudflare&lt;/title&gt;">&lt;!DOCTYPE html&gt;&lt;title&gt;DNS resolution error | ywubiirafqprhipoihak.supabase.co | Cloudflare&lt;/title&gt; BODY-MUST-NOT-APPEAR</failure>
+    </testcase>
+  </testsuite>
+</testsuites>

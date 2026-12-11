@@ -5,6 +5,9 @@ import { assert, assertEquals, assertInstanceOf, assertRejects } from 'jsr:@std/
 import {
   GatewayRestart, type HttpRes, isGatewayResponse, MAX_GATEWAY_RESTARTS, restartOnGateway, throwIfGateway,
 } from './test-utils/gateway.ts';
+import {
+  gatewayTest, HOSTED, isHostedTarget, isPlatformResponse, isRuntimeLimitAnswer, RUNTIME_LIMIT_ANSWERS,
+} from './test-utils/gateway.ts';
 
 function res(status: number, body: unknown, headers: Record<string, string> = {}): HttpRes {
   return { status, body, headers: new Headers(headers) };
@@ -152,4 +155,94 @@ Deno.test('gateway: restartOnGateway — a non-GatewayRestart error after one re
     'bug',
   );
   assertEquals(seen, [1, 2]);
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// maint nightly-green review-fix I-3 (reviewer T4, 11 Dec 2026): the hosted platform-5xx classifier
+// `isPlatformResponse(status, text)` follows the owner ruling's wording (decision 5, §6.2 A): a 5xx with an empty or
+// non-JSON body (Cloudflare HTML included), or exactly an edge runtime limit answer; never any other JSON. Pure: no
+// stack, no env, no network (HOSTED is false here, so importing gateway.ts patches nothing).
+
+Deno.test('gateway: isPlatformResponse — 5xx with an empty, whitespace, HTML or plain-text body → true', () => {
+  const html = '<!DOCTYPE html><title>DNS resolution error | example.supabase.co | Cloudflare</title>';
+  for (const s of [500, 502, 503, 504, 520, 546, 599]) {
+    assertEquals(isPlatformResponse(s, ''), true, `${s} empty`);
+    assertEquals(isPlatformResponse(s, '  \n'), true, `${s} whitespace`);
+    assertEquals(isPlatformResponse(s, html), true, `${s} Cloudflare HTML`);
+    assertEquals(isPlatformResponse(s, 'upstream request timeout'), true, `${s} plain text`);
+    assertEquals(isPlatformResponse(s, '{"ok":false,'), true, `${s} truncated JSON`);
+  }
+});
+
+Deno.test('gateway: isPlatformResponse — non-5xx statuses are never platform responses, whatever the body', () => {
+  for (const s of [200, 400, 401, 404, 429, 499, 600]) {
+    for (const t of ['', '<html></html>', '{"code":"WORKER_LIMIT","message":"x"}']) {
+      assertEquals(isPlatformResponse(s, t), false, `${s} ${JSON.stringify(t)}`);
+    }
+  }
+});
+
+Deno.test('gateway: isPlatformResponse — our function error JSON {ok:false,code:"error"} 500 → false (never restarts)', () => {
+  assertEquals(isPlatformResponse(500, JSON.stringify({ ok: false, code: 'error' })), false);
+  assertEquals(isPlatformResponse(503, JSON.stringify({ ok: false, code: 'unavailable' })), false);
+});
+
+Deno.test('gateway: isPlatformResponse — a PostgREST-shaped {code,message,details,hint} 500 → false', () => {
+  const pg = { code: 'XX000', message: 'internal error', details: null, hint: null };
+  assertEquals(isPlatformResponse(500, JSON.stringify(pg)), false);
+  assertEquals(isPlatformResponse(503, JSON.stringify({ ...pg, code: 'PGRST000' })), false);
+});
+
+Deno.test('gateway: isPlatformResponse — a GoTrue-shaped {code,msg} 500 → false', () => {
+  assertEquals(isPlatformResponse(500, JSON.stringify({ code: 500, msg: 'Database error querying schema' })), false);
+  assertEquals(isPlatformResponse(500, JSON.stringify({ code: 'unexpected_failure', msg: 'x', error_code: 'y' })), false);
+});
+
+Deno.test('gateway: isPlatformResponse — runtime WORKER_ERROR 500 (our function crashed) and unknown JSON → false', () => {
+  assertEquals(isPlatformResponse(500, JSON.stringify({ code: 'WORKER_ERROR', message: 'Function exited due to an error' })), false);
+  for (const t of ['{}', '[]', 'null', '"text"', '42', '{"message":"Internal Server Error"}', '{"error":"x"}']) {
+    assertEquals(isPlatformResponse(502, t), false, t);
+  }
+});
+
+Deno.test('gateway: isPlatformResponse — exact runtime limit answers: 546 WORKER_LIMIT and 503 BOOT_ERROR → true', () => {
+  assertEquals(RUNTIME_LIMIT_ANSWERS.length, 2);
+  assertEquals(
+    isPlatformResponse(546, JSON.stringify({ code: 'WORKER_LIMIT', message: 'Function failed due to not having enough compute resources' })),
+    true,
+  );
+  assertEquals(isPlatformResponse(503, JSON.stringify({ code: 'BOOT_ERROR', message: 'Function failed to start' })), true);
+});
+
+Deno.test('gateway: isPlatformResponse — near-misses of a limit answer are not platform responses', () => {
+  const cases: [number, unknown][] = [
+    [500, { code: 'WORKER_LIMIT', message: 'x' }], // right code, wrong status
+    [546, { code: 'BOOT_ERROR', message: 'x' }], // code of another status
+    [503, { code: 'WORKER_LIMIT', message: 'x' }],
+    [546, { code: 'WORKER_LIMIT', message: 'x', ok: false }], // extra key
+    [546, { code: 'WORKER_LIMIT', message: 'x', details: null, hint: null }], // PostgREST-like extra keys
+    [546, { code: 'WORKER_LIMIT' }], // missing message
+    [546, { code: 'WORKER_LIMIT', message: 1 }], // non-string message
+    [546, { code: 'worker_limit', message: 'x' }], // case differs
+    [546, { code: 'WORKER_LIMIT', msg: 'x' }], // GoTrue key name
+    [546, [{ code: 'WORKER_LIMIT', message: 'x' }]], // array
+  ];
+  for (const [s, b] of cases) {
+    assertEquals(isPlatformResponse(s, JSON.stringify(b)), false, `${s} ${JSON.stringify(b)}`);
+  }
+});
+
+Deno.test('gateway: isRuntimeLimitAnswer — matches only the parsed exact shapes', () => {
+  assertEquals(isRuntimeLimitAnswer(546, { code: 'WORKER_LIMIT', message: '' }), true);
+  assertEquals(isRuntimeLimitAnswer(503, { message: 'm', code: 'BOOT_ERROR' }), true, 'key order irrelevant');
+  assertEquals(isRuntimeLimitAnswer(546, null), false);
+  assertEquals(isRuntimeLimitAnswer(546, 'WORKER_LIMIT'), false);
+});
+
+Deno.test('gateway: off hosted (local stack / PR CI), gatewayTest IS Deno.test (local path unchanged)', () => {
+  assertEquals(HOSTED, isHostedTarget(Deno.env.get('SUPABASE_URL') ?? ''), 'HOSTED follows SUPABASE_URL');
+  if (!HOSTED) assert(gatewayTest === Deno.test, 'gatewayTest === Deno.test off hosted');
+  assertEquals(isHostedTarget('https://abcdefghijklmnopqrst.supabase.co'), true);
+  assertEquals(isHostedTarget('http://127.0.0.1:54321'), false);
+  assertEquals(isHostedTarget('https://abcdefghijklmnopqrst.supabase.co.evil.example'), false);
 });
