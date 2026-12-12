@@ -44,6 +44,13 @@
 #        (`distribution`) and are re-measured once on a breach (`confirm_on_breach`); a gate fails only if both p95s
 #        breach. No limit raised, no median gate; the HTTP gates T6, T8, T12, T14 are unchanged. Distribution and
 #        confirm lines go to stdout and $TIMING_RESULTS_DIR/timing-samples.txt; timing.txt keeps one line per gate.
+#     5k. 06 step 6 (AC-15) T15, after reconcile05: 20 × POST rpc/tv_board?select=token_no,kind,state, the TV's exact
+#        board request (headers apikey (anon key), Content-Type, Accept only; no Authorization, no sign-in), body
+#        {"p_center_slug":"vol-a"} → every reply 200 + a JSON array; p95 ≤ 1 s, median reported. HTTP gate: single-shot.
+#     5l. T16: psql step `T16`, ONE transaction as owner per measurement ending in its only rollback: T10's 150-visit
+#        queue at vol-a (members 0032–0181), a `t16|<active>` line (must be t16|150), then 3 warm-ups + 30 × (set local
+#        role anon; EXPLAIN ANALYZE tv_board('vol-a'); reset role), no session claims; p95 ≤ 50 ms through db_gate
+#        (confirm-on-breach, as T10; a re-measure rebuilds the queue in a fresh transaction).
 #     6. Result lines in $TIMING_RESULTS_DIR/timing.txt (default <repo>/test-results/timing.txt). Any breach → exit 1.
 # Env (--full): DEV_DB_URL, SUPABASE_URL, SUPABASE_ANON_KEY, FIXTURE_PIN. No service key is used.
 # Never prints DEV_DB_URL (it holds the DB password), a PIN, a token, a phone or a name. psql output is never echoed
@@ -84,6 +91,12 @@ STALE_GRACE_MIN=20   # reconciliation part 5: 15-min job + 5 min grace after cen
 MIN_LEDGER_ROWS=50000
 MIN_MEMBERS=2000
 WANT_CENTERS=2
+# 06 step 6 (AC-15; spec NFR Performance): T15 tv_board anon HTTP read (20 calls, p95 ≤ 1 s, median reported) and T16
+# tv_board DB time as anon (3 warm-ups + DB_RUNS EXPLAIN over a 150-visit queue built and rolled back, p95 ≤ 50 ms).
+TV_READ_HTTP_P95_LIMIT_MS=1000
+TV_READ_HTTP_RUNS=20
+TV_DB_P95_LIMIT_MS=50
+T16_VISITS=150
 
 # ---------------------------------------------------------------------------------------------------------------
 # Maths (shared by --self-test and --full, so a change here is caught by the self-test)
@@ -271,6 +284,7 @@ self_test() {
   eq 'pinned region is ap-south-1 (D-43 amended)' ap-south-1 "$PINNED_REGION"
 
   nightly_green_self_test
+  tv_board_self_test
 
   if [ "$fail" = 0 ]; then echo "volume-timing self-test: all cases pass"; else echo "volume-timing self-test: FAILURES"; fi
   return "$fail"
@@ -362,6 +376,51 @@ nightly_green_self_test() {
   eq 'confirm-on-breach leaves the DB limits unchanged (decision 6: no limit raised)' '50 50 50' \
     "$DB_P95_LIMIT_MS $CHECKIN_DB_P95_LIMIT_MS $QUEUE_DB_P95_LIMIT_MS"
   rm -rf "$d"
+}
+
+# 06 step 6 (AC-15; spec NFR Performance T15/T16; plan R-3 yes). Called from self_test (dynamic scope: uses its `eq`
+# and sets its `fail`). Pins the T15/T16 constants that the --full blocks use (written by tester session B):
+#   TV_READ_HTTP_P95_LIMIT_MS=1000  TV_READ_HTTP_RUNS=20     T15: 20 anon POSTs of the TV's board request, p95 ≤ 1 s
+#   TV_DB_P95_LIMIT_MS=50           T16_VISITS=150           T16: 3 + 30 anon EXPLAIN over a 150-visit queue, p95 ≤ 50 ms
+# and the T16 confirm-on-breach verdicts (R-3: T16 goes through confirm_on_breach exactly as T10; T15 is single-shot).
+# Unset constants read as `unset`, so these cases fail (not error) until the constants exist.
+tv_board_self_test() {
+  local got rc calls td
+  echo "# self-test verdict (06 step 6, AC-15): T15 1000 ms pass / 1001 fail, 20 calls; T16 50.0 ms pass / 50.1 fail, 3 + 30 EXPLAIN over 150 visits, confirm-on-breach"
+  eq 'T15 limit 1000 ms, 20 calls (AC-15)' '1000 20' "${TV_READ_HTTP_P95_LIMIT_MS:-unset} ${TV_READ_HTTP_RUNS:-unset}"
+  eq 'T16 limit 50 ms, 150-visit queue, 3 + 30 EXPLAIN (AC-15)' '50 150 3 30' "${TV_DB_P95_LIMIT_MS:-unset} ${T16_VISITS:-unset} $WARMUPS $DB_RUNS"
+  got="$(verdict 1000 "${TV_READ_HTTP_P95_LIMIT_MS:-unset}")"; eq 'T15 tv_board anon read p95 1000 ms → PASS' PASS "$got"
+  got="$(verdict 1001 "${TV_READ_HTTP_P95_LIMIT_MS:-unset}")"; eq 'T15 tv_board anon read p95 1001 ms → FAIL (limit 1000)' 'FAIL 1000' "$got ${TV_READ_HTTP_P95_LIMIT_MS:-unset}"
+  got="$(verdict 50.0 "${TV_DB_P95_LIMIT_MS:-unset}")"; eq 'T16 tv_board p95 50.0 ms → PASS' PASS "$got"
+  got="$(verdict 50.1 "${TV_DB_P95_LIMIT_MS:-unset}")"; eq 'T16 tv_board p95 50.1 ms → FAIL (limit 50)' 'FAIL 50' "$got ${TV_DB_P95_LIMIT_MS:-unset}"
+  eq 'T15 p95 of 19 × 300 + 1 × 1001 = 300 (one slow read in 20 is tolerated)' 300 "$( { for _ in $(seq 1 19); do echo 300; done; echo 1001; } | p95)"
+  eq 'T15 p95 of 18 × 300 + 2 × 1001 = 1001 (two slow reads in 20 are not)' 1001 "$( { for _ in $(seq 1 18); do echo 300; done; echo 1001; echo 1001; } | p95)"
+
+  td="$(mktemp -d)" || { eq 'T16 confirm-on-breach temp dir' ok 'mktemp failed'; return; }
+  # Fake T16 measurement: attempt N prints a `t16|150` detail line and line N of $td/values as its p95; logs N.
+  tv_fake_measure() {
+    echo "$1" >> "$td/calls"
+    echo "t16|150"
+    sed -n "${1}p" "$td/values"
+  }
+  tv_cob() { # values (space separated) → got, rc, calls
+    printf '%s\n' $1 > "$td/values"; : > "$td/calls"
+    got="$(confirm_on_breach T16 "${TV_DB_P95_LIMIT_MS:-unset}" tv_fake_measure 2>/dev/null)"; rc=$?
+    calls="$(paste -sd, "$td/calls")"
+  }
+  tv_cob '50.0'
+  eq 'T16 confirm: first p95 50.0 = limit → PASS, measured once' 'rc=0 calls=1' "rc=$rc calls=$calls"
+  eq 'T16 confirm: PASS line without re-measure' 'T16 confirm-on-breach: p95 50.0 ms (limit 50 ms) PASS' "$(tail -n 1 <<<"$got")"
+  tv_cob '50.1 12.5'
+  eq 'T16 confirm: first 50.1 breach, re-measure 12.5 → PASS, measured twice' 'rc=0 calls=1,2' "rc=$rc calls=$calls"
+  eq 'T16 confirm: warning names the first breach and the re-measure' yes \
+    "$(grep -Fxq '::warning::T16 p95 50.1 ms over limit 50 ms; re-measured once: p95 12.5 ms' <<<"$got" && echo yes || echo no)"
+  eq 'T16 confirm: PASS line prints both p95s' 'T16 confirm-on-breach: p95 50.1 ms, re-measured 12.5 ms (limit 50 ms) PASS' "$(tail -n 1 <<<"$got")"
+  eq 'T16 confirm: each measurement keeps its own t16|150 line' 2 "$(grep -cx 't16|150' <<<"$got")"
+  tv_cob '50.1 50.1'
+  eq 'T16 confirm: both 50.1 → FAIL, measured twice' 'rc=1 calls=1,2' "rc=$rc calls=$calls"
+  eq 'T16 confirm: FAIL line prints both p95s' 'T16 confirm-on-breach: p95 50.1 ms, re-measured 50.1 ms (limit 50 ms) FAIL' "$(tail -n 1 <<<"$got")"
+  rm -rf "$td"
 }
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -490,6 +549,10 @@ SQL
   # 5i. 05 A19: reconciliation parts 2–5 (read-only, all of dev); one gate per failing part.
   reconcile05
   fails=$((fails + R05_FAILS))
+
+  # 5k–5l. 06 step 6 (AC-15): T15 tv_board anon HTTP read (single-shot), T16 tv_board anon DB (rolled back).
+  tv_board_http_time || fails=$((fails + 1))
+  tv_board_db_time || fails=$((fails + 1))
 
   if [ "$fails" -eq 0 ]; then
     say "RESULT: PASS"
@@ -1167,6 +1230,138 @@ SQL
          else say "$what: 0 stale PASS"; fi ;;
     esac
   done
+}
+
+# ---------------------------------------------------------------------------------------------------------------
+# 06 step 6 (AC-15; spec NFR Performance T15/T16; plan R-3: T16 through db_gate exactly as T10, T15 single-shot)
+
+# tv_board_http_time: T15, 20 × the TV's board request as anon (D-60): POST rpc/tv_board with the anon key as apikey
+# only (no Authorization, no sign-in, no x-region), body {"p_center_slug":"vol-a"}; every reply 200 and a JSON array.
+tv_board_http_time() {
+  local label="tv_board anon read" n res bad p m code
+  local -a statuses
+  : > "$TMP/T15.samples"
+  for n in $(seq 1 "$TV_READ_HTTP_RUNS"); do
+    res="$(curl -sS -o "$TMP/T15.$n.json" -w '%{http_code} %{time_total}' -X POST \
+      "$API/rest/v1/rpc/tv_board?select=token_no,kind,state" \
+      -H "apikey: $SUPABASE_ANON_KEY" -H 'Content-Type: application/json' -H 'Accept: application/json' \
+      --data-binary '{"p_center_slug":"vol-a"}' 2>/dev/null)"
+    statuses[n]="${res%% *}"
+    awk -v s="${res##* }" 'BEGIN { printf "%.1f\n", s * 1000 }' >> "$TMP/T15.samples"
+  done
+  # The first reply (1-based) whose body is not a JSON array, 0 when all are.
+  bad="$(node -e '
+    const fs = require("fs");
+    const [dir, n] = process.argv.slice(1);
+    for (let i = 1; i <= Number(n); i++) {
+      let ok = false;
+      try { ok = Array.isArray(JSON.parse(fs.readFileSync(`${dir}/T15.${i}.json`, "utf8"))); } catch { ok = false; }
+      if (!ok) { console.log(i); process.exit(0); }
+    }
+    console.log(0);
+  ' "$TMP" "$TV_READ_HTTP_RUNS" 2>/dev/null)"
+  [[ "$bad" =~ ^[0-9]+$ ]] || bad=1
+  for n in $(seq 1 "$TV_READ_HTTP_RUNS"); do
+    if [ "${statuses[n]:-}" != 200 ]; then
+      code="$(body_code "$TMP/T15.$n.json")"
+      say "T15 $label: call $n: HTTP ${statuses[n]:-none}${code:+ $code}; want 200 and a JSON array FAIL"
+      return 1
+    fi
+    if [ "$n" = "$bad" ]; then
+      say "T15 $label: call $n: HTTP 200 but the body is not a JSON array; want 200 and a JSON array FAIL"
+      return 1
+    fi
+  done
+  p="$(p95 < "$TMP/T15.samples")"
+  m="$(median < "$TMP/T15.samples")"
+  if within "$p" "$TV_READ_HTTP_P95_LIMIT_MS"; then
+    say "T15 $label: p95 $p ms, median $m ms over $TV_READ_HTTP_RUNS calls (limit $TV_READ_HTTP_P95_LIMIT_MS ms) PASS"
+    return 0
+  fi
+  say "T15 $label: p95 $p ms, median $m ms over $TV_READ_HTTP_RUNS calls (limit $TV_READ_HTTP_P95_LIMIT_MS ms) FAIL"
+  return 1
+}
+
+# tv_board_db_time: T16. One transaction as owner per measurement: T10's 150-visit queue (check-ins of members
+# 0032–0181 at vol-a, 50 teas → preparing and 25 other teas → completed via queue_advance_order as the probe admin),
+# the `t16|<active visits>` line, then 3 warm-ups + 30 EXPLAIN ANALYZE of tv_board('vol-a') as anon (no claims); the
+# single rollback comes last. A confirm-on-breach re-measure rebuilds the queue in a fresh transaction.
+tv_board_db_time() {
+  db_gate T16 "tv_board (anon, $T16_VISITS-visit queue, rolled back)" "$TV_DB_P95_LIMIT_MS" tv_board_db_measure
+}
+
+tv_board_db_measure() {
+  local label="tv_board (anon, $T16_VISITS-visit queue, rolled back)" admin n phones='' line k
+  admin="$(admin_sub)"
+  if [ -z "$admin" ]; then measure_fail T16 "T16 $label: probe admin sign-in has no user id FAIL"; return 1; fi
+  for n in $(seq 32 $((32 + T16_VISITS - 1))); do
+    phones="${phones:+$phones, }'+91900002$(printf '%04d' $((n - 1)))'"
+  done
+  {
+    echo 'begin;'
+    printf "select set_config('wp.temp', %s, true), set_config('wp.shake', %s, true), set_config('wp.admin', :'admin', true) \\\\g /dev/null\n" \
+      "$(menu_id_sql tea_temperature)" "$(menu_id_sql shake)"
+    cat <<SQL
+do \$wp\$
+declare
+  p text;
+  r jsonb;
+  ids text[] := '{}';
+begin
+  foreach p in array array[$phones] loop
+    r := public.member_check_in(
+           (select m.user_id from public.center_memberships m join public.centers c on c.id = m.center_id
+             where c.slug = 'vol-a' and m.phone_e164 = p),
+           gen_random_uuid(), repeat('0', 64), 'vol-a', null, true,
+           nullif(current_setting('wp.temp'), '')::uuid, nullif(current_setting('wp.shake'), '')::uuid, null);
+    ids := array_append(ids, r ->> 'visitId');
+  end loop;
+  perform set_config('wp.t16', array_to_string(ids, ','), true);
+end
+\$wp\$;
+do \$wp\$
+declare
+  o record;
+  i integer := 0;
+  a uuid := current_setting('wp.admin')::uuid;
+begin
+  for o in select t.id from public.orders t join public.visits v on v.id = t.visit_id
+            where t.kind = 'tea' and v.id = any (string_to_array(nullif(current_setting('wp.t16'), ''), ',')::uuid[])
+            order by v.token_no limit $((T10_PREPARING + T10_COMPLETED)) loop
+    i := i + 1;
+    perform public.queue_advance_order(a, gen_random_uuid(), repeat('0', 64), o.id, 'queued');
+    if i > $T10_PREPARING then
+      perform public.queue_advance_order(a, gen_random_uuid(), repeat('0', 64), o.id, 'preparing');
+      perform public.queue_advance_order(a, gen_random_uuid(), repeat('0', 64), o.id, 'served');
+    end if;
+  end loop;
+end
+\$wp\$;
+select 't16|' || count(*) filter (where v.status = 'active')
+  from public.visits v
+ where v.id = any (string_to_array(nullif(current_setting('wp.t16'), ''), ',')::uuid[]);
+SQL
+    for n in $(seq 1 $((WARMUPS + DB_RUNS))); do
+      echo 'set local role anon;'
+      echo "explain (analyze, format json) select * from public.tv_board('vol-a');"
+      echo 'reset role;'
+    done
+    echo 'rollback;'
+  } > "$TMP/T16.sql"
+  run_psql T16 "$TMP/T16.sql" -v "admin=$admin"
+  line="$(grep -m 1 -E '^t16\|' "$TMP/T16.out" | tr -cd '0-9t|')"
+  if [ "$line" != "t16|$T16_VISITS" ]; then
+    measure_fail T16 "T16 $label: queue not built: want t16|$T16_VISITS, got ${line:-no line} FAIL"
+    return 1
+  fi
+  if ! grep -oE '"Execution Time":[[:space:]]*[0-9.]+' "$TMP/T16.out" | awk '{ print $NF }' \
+      | drop_warmups "$DB_RUNS" > "$TMP/T16.samples"; then
+    k="$(grep -oE '"Execution Time":[[:space:]]*[0-9.]+' "$TMP/T16.out" | wc -l | tr -cd '0-9')"
+    measure_fail T16 "T16 $label: expected $((WARMUPS + DB_RUNS)) EXPLAIN results, got ${k:-0} FAIL"
+    return 1
+  fi
+  distribution T16 "$TV_DB_P95_LIMIT_MS" < "$TMP/T16.samples"
+  p95 < "$TMP/T16.samples"
 }
 
 case "${1:-}" in

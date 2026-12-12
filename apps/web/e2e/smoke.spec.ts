@@ -177,15 +177,16 @@ test('@smoke POST queue-action without bearer → 401', async ({ request }) => {
 
 // 05 step A15 (plan A15 pw smoke append; Owner decision 6): anon RPCs on the service-role-only functions are refused
 // and return no rows; read-only and prod-safe (anon holds no EXECUTE, so nothing runs). Expected green on arrival
-// (tv_board: A11, admin_set_platform_settings: A7): a guard, not the A15 red. Refused = an error status with a
-// PostgREST error body (42501 permission denied, or PGRST202 if the schema cache hides a function anon cannot
-// execute), never a 2xx and never an array of rows.
-test('@smoke anon rpc/tv_board and rpc/admin_set_platform_settings → refused, no rows', async ({ request }) => {
+// (admin_set_platform_settings: A7): a guard, not the A15 red. Refused = an error status with a PostgREST error body
+// (42501 permission denied, or PGRST202 if the schema cache hides a function anon cannot execute), never a 2xx and
+// never an array of rows.
+// 06 step 2 (existing-test change #4, owner O-11): split. tv_board left this test (06-M1 gives anon EXECUTE, D-60; its
+// rows are the next test); the admin_set_platform_settings call and every assertion on it are unchanged.
+test('@smoke anon rpc/admin_set_platform_settings → refused, nothing executed', async ({ request }) => {
   const url = process.env.SUPABASE_URL;
   const key = process.env.SUPABASE_ANON_KEY;
   test.skip(!url || !key, 'SUPABASE_URL / SUPABASE_ANON_KEY not provided');
   const calls: [string, Record<string, unknown>][] = [
-    ['tv_board', { p_center_slug: 'e2e-center' }],
     ['admin_set_platform_settings', {
       p_actor: '00000000-0000-4000-8000-000000000000', p_request_id: '00000000-0000-4000-8000-000000000001',
       p_request_hash: '0'.repeat(64), p_staff_poll_interval_ms: 2000, p_tv_poll_interval_ms: 2000, p_tv_served_linger_s: 60,
@@ -208,4 +209,86 @@ test('@smoke anon rpc/tv_board and rpc/admin_set_platform_settings → refused, 
     expect(Array.isArray(parsed), `${fn}: no rows returned`).toBe(false);
     expect(['42501', 'PGRST202'], `${fn}: permission denied`).toContain((parsed as { code?: string } | null)?.code);
   }
+});
+
+// 06 step 2 (existing-test change #4, owner O-11; AC-2, D-60; spec Test strategy §3 #4): the TV's anon read path.
+// Read-only and prod-safe: no sign-in, no service key, an unknown slug (no data), and e2e-center (a fixture center on
+// dev/PR, unknown on prod). Red before 06-M1: the first assertion (anon has no EXECUTE: 401 / 42501).
+const TV_ROW_KEYS = ['kind', 'queued_at', 'state', 'state_changed_at', 'token_no'];
+const NON_TV_COLUMNS = ['id', 'visit_id', 'center_id', 'membership_id', 'member_name', 'display_name', 'phone', 'balance', 'label'];
+
+function parseJson(body: string): unknown {
+  try {
+    return JSON.parse(body);
+  } catch {
+    return null;
+  }
+}
+
+test('@smoke anon rpc/tv_board: 200 [] for an unknown slug with the TV columns; non-TV columns refused', async ({ request }) => {
+  const url = process.env.SUPABASE_URL;
+  const key = process.env.SUPABASE_ANON_KEY;
+  test.skip(!url || !key, 'SUPABASE_URL / SUPABASE_ANON_KEY not provided');
+  const headers = { apikey: key!, 'content-type': 'application/json' };
+
+  // the TV's exact request: unknown slug, select=token_no,kind,state → 200 []
+  const tv = await request.post(`${url}/rest/v1/rpc/tv_board?select=token_no,kind,state`, {
+    headers,
+    data: { p_center_slug: 'zz-smoke-06' },
+  });
+  const tvBody = await tv.text();
+  expect(tv.status(), `06 anon tv_board read path not built (got ${tv.status()} ${tvBody.slice(0, 200)})`).toBe(200);
+  expect(parseJson(tvBody), 'unknown slug: an empty array').toEqual([]);
+
+  // no select, e2e-center → 200 and an array whose rows (if any) have exactly the tv_board columns.
+  // Usually VACUOUS for the row keys: e2e-center rarely has orders today, and a smoke test never writes data to make
+  // one (prod-safe, read-only; on prod e2e-center is unknown, so always 0 rows). What this part proves on its own: anon
+  // gets 200 and a JSON array without a select. The row shape is proven elsewhere: pgTAP 0038 (tv_board result columns
+  // exactly token_no, kind, state, queued_at, state_changed_at), pgTAP 0040 (anon tv_board = owner rows on a seeded
+  // center) and tv-real.spec.ts "AC-13 privacy on the wire" (the TV's own responses carry rows, ≥ 2, keys checked).
+  // The row count is recorded as an annotation, so a report shows whether the key loop checked anything.
+  const all = await request.post(`${url}/rest/v1/rpc/tv_board`, { headers, data: { p_center_slug: 'e2e-center' } });
+  const allParsed = parseJson(await all.text());
+  expect(all.status(), 'e2e-center without select: status').toBe(200);
+  expect(Array.isArray(allParsed), 'e2e-center without select: an array').toBe(true);
+  const allRows = allParsed as Record<string, unknown>[];
+  test.info().annotations.push({
+    type: 'tv_board row keys',
+    description:
+      allRows.length === 0
+        ? 'vacuous: e2e-center returned 0 rows, so no row keys were checked here (row shape: pgTAP 0038, 0040; tv-real.spec.ts AC-13)'
+        : `checked ${allRows.length} row(s) of e2e-center`,
+  });
+  for (const row of allRows) {
+    expect(Object.keys(row).sort(), 'row keys exactly token_no, kind, state, queued_at, state_changed_at').toEqual(TV_ROW_KEYS);
+  }
+
+  // a non-TV column in select → refused by the API (4xx), never rows
+  for (const c of NON_TV_COLUMNS) {
+    const res = await request.post(`${url}/rest/v1/rpc/tv_board?select=${c}`, {
+      headers,
+      data: { p_center_slug: 'zz-smoke-06' },
+    });
+    const parsed = parseJson(await res.text());
+    expect(res.status(), `select=${c}: refused (error status)`).toBeGreaterThanOrEqual(400);
+    expect(res.status(), `select=${c}: refused by the API, not a server error`).toBeLessThan(500);
+    expect(Array.isArray(parsed), `select=${c}: no rows returned`).toBe(false);
+  }
+});
+
+test('@smoke anon rpc/tv_settings → 200, one integer 1000–30000', async ({ request }) => {
+  const url = process.env.SUPABASE_URL;
+  const key = process.env.SUPABASE_ANON_KEY;
+  test.skip(!url || !key, 'SUPABASE_URL / SUPABASE_ANON_KEY not provided');
+  const res = await request.post(`${url}/rest/v1/rpc/tv_settings`, {
+    headers: { apikey: key!, 'content-type': 'application/json' },
+    data: {},
+  });
+  const body = await res.text();
+  expect(res.status(), `06 anon tv_settings read path not built (got ${res.status()} ${body.slice(0, 200)})`).toBe(200);
+  const v = parseJson(body);
+  expect(typeof v, 'one JSON number').toBe('number');
+  expect(Number.isInteger(v), 'an integer').toBe(true);
+  expect(v as number, 'at least 1000 ms').toBeGreaterThanOrEqual(1000);
+  expect(v as number, 'at most 30000 ms').toBeLessThanOrEqual(30000);
 });

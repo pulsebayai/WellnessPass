@@ -35,9 +35,9 @@
 --     authenticated AND service_role (definer callers and pg_cron run as owner) and its attributes (returns void,
 --     plpgsql, SECURITY DEFINER, search_path ''); public.member_check_in (create-or-replaced in A10, "same signature
 --     and grants"): EXECUTE service_role only (none for PUBLIC, anon, authenticated) and its 04 attributes (guards).
---   part 8 (A11; spec M1–M3 grants summary; AC-19): public.tv_board(text): EXECUTE service_role only (none for
---     PUBLIC, anon, authenticated; 06 picks its own access path) and its attributes (returns SETOF record (TABLE),
---     language sql, STABLE, SECURITY DEFINER, search_path '').
+--   part 8 (A11; spec M1–M3 grants summary; AC-19): public.tv_board(text): EXECUTE service_role and, from 06-M1
+--     (06 existing-test change #2, owner 11 Dec decision 3; D-60), anon (none for PUBLIC, authenticated) and its
+--     attributes (returns SETOF record (TABLE), language sql, STABLE, SECURITY DEFINER, search_path ''; unchanged).
 --   part 9 (A13; spec M1–M3 grants summary; I-6): private.close_stale_visits(): NO EXECUTE for PUBLIC, anon,
 --     authenticated AND service_role (pg_cron runs it as the owner) and its attributes (returns integer, not setof,
 --     plpgsql, SECURITY DEFINER, search_path '').
@@ -405,15 +405,16 @@ select is(
 
 -- part 8 (A11) -----------------------------------------------------------------------------------------------------
 
--- public.tv_board (2): EXECUTE service_role only (AC-19: service_role only in 05); attributes (spec M2: language sql
--- stable security definer; every M2 definer has search_path '')
+-- public.tv_board (2): EXECUTE service_role and anon (AC-19: service_role only in 05; 06-M1 adds anon, D-60, 06
+-- existing-test change #2; red before 06-M1: anon false); attributes (spec M2: language sql stable security definer;
+-- every M2 definer has search_path ''; unchanged)
 select ok(
   to_regprocedure('public.tv_board(text)') is not null
   and has_function_privilege('service_role', to_regprocedure('public.tv_board(text)'), 'EXECUTE')
   and not pg_temp.public_execute(to_regprocedure('public.tv_board(text)'))
-  and not has_function_privilege('anon', to_regprocedure('public.tv_board(text)'), 'EXECUTE')
+  and has_function_privilege('anon', to_regprocedure('public.tv_board(text)'), 'EXECUTE')
   and not has_function_privilege('authenticated', to_regprocedure('public.tv_board(text)'), 'EXECUTE'),
-  'public.tv_board(text) exists; EXECUTE for service_role only (none for PUBLIC, anon, authenticated)');
+  'public.tv_board(text) exists; EXECUTE for service_role and anon (none for PUBLIC, authenticated)');
 select is(
   (select format('returns=%s setof=%s lang=%s volatility=%s secdef=%s search_path_empty=%s', p.prorettype::regtype,
                  p.proretset::text, l.lanname, p.provolatile::text, p.prosecdef::text,

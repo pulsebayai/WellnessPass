@@ -24,17 +24,41 @@
 # no key or token) and "<kind> sub=<JWT sub of the authorization bearer|none>" (the bearer comes from -H or -H @file;
 # only the decoded `sub` UUID is logged, never the token). For every kind, <kind>.time.<n> and <kind>.json.<n>
 # (n = 1-based count of this kind's calls) override <kind>.time and <kind>.json.
+# 06 step 6 (AC-15 T15), opt-in: `*/rest/v1/rpc/tv_board*` is its own kind `tv-board` (was `rest`; no earlier caller
+# used that URL). When $CURL_STUB_06_LOG is set, its "curl call tv-board" line and its detail lines go there, never to
+# $CURL_STUB_LOG / $CURL_STUB_REGION_LOG, so the 03/04 exact-count cases and the 05 log keep counting only their own
+# calls. Detail lines (no key or token value is ever logged): "tv-board method=<-X value, else POST when a body is
+# given, else GET>", "tv-board url=<request URL>", "tv-board headers=<request header names, lower case, sorted, unique,
+# comma-joined, from -H and -H @file; --json adds content-type and accept; `none` when there are none>",
+# "tv-board apikey=<anon|other|none>" (anon = the apikey header value equals $SUPABASE_ANON_KEY; the value itself is
+# never written), "tv-board authorization=<present|none>" and "tv-board body=<request body>" (from -d/--data/
+# --data-binary/--data-raw/--json, `@file` read).
 if [ -z "${CURL_STUB_LOG:-}" ]; then
   echo "curl-stub: CURL_STUB_LOG is not set" >&2
   exit 1
 fi
 out=''; want_w=0; kind=other; hdr_out=''; region=none; url=''; data=''; authline=''
+method=''; hnames=''; apikey_v=''; apikey_seen=0; has_data=0
+# 06 step 6: header name (lower case) and, for apikey, its value, of one "Name: value" header line.
+note_header() {
+  local line="${1%$'\r'}" name
+  case "$line" in *:*) ;; *) return ;; esac
+  name="$(printf '%s' "${line%%:*}" | tr -d ' \t' | tr 'A-Z' 'a-z')"
+  [ -n "$name" ] || return
+  hnames="${hnames}${name}"$'\n'
+  if [ "$name" = apikey ]; then
+    apikey_seen=1
+    apikey_v="$(printf '%s' "${line#*:}" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
+  fi
+}
 while [ "$#" -gt 0 ]; do
   case "$1" in
     -o|--output) out="${2:-}"; shift ;;
     -w|--write-out) want_w=1; shift ;;
     -D|--dump-header) hdr_out="${2:-}"; shift ;;
-    -d|--data|--data-binary|--data-raw) data="${2:-}"; shift ;;
+    -d|--data|--data-binary|--data-raw) data="${2:-}"; has_data=1; shift ;;
+    --json) data="${2:-}"; has_data=1; hnames="${hnames}content-type"$'\n'"accept"$'\n'; shift ;;
+    -X|--request) method="${2:-}"; shift ;;
     -H|--header)
       case "${2:-}" in
         [xX]-[rR][eE][gG][iI][oO][nN]:*)
@@ -45,12 +69,17 @@ while [ "$#" -gt 0 ]; do
         @*) [ -f "${2#@}" ] && authline="$(tr -d '\r' < "${2#@}" | grep -i '^authorization:' | head -n 1)" ;;
         [aA][uU][tT][hH][oO][rR][iI][zZ][aA][tT][iI][oO][nN]:*) authline="${2}" ;;
       esac
+      case "${2:-}" in
+        @*) if [ -f "${2#@}" ]; then while IFS= read -r hl || [ -n "$hl" ]; do note_header "$hl"; done < "${2#@}"; fi ;;
+        *) note_header "${2:-}" ;;
+      esac
       shift ;;
     http://*|https://*)
       url="$1"
       case "$1" in
         */functions/v1/queue-action*) kind=queue-action ;;
         */rest/v1/staff_queue*) kind=staff-queue ;;
+        */rest/v1/rpc/tv_board*) kind=tv-board ;;
         */functions/v1/pin-login*) kind=pin-login ;;
         */functions/v1/console-admin*) kind=console-admin ;;
         */functions/v1/member-checkin*) kind=member-checkin ;;
@@ -61,9 +90,25 @@ while [ "$#" -gt 0 ]; do
 done
 logf="$CURL_STUB_LOG"
 case "$kind" in queue-action|staff-queue) [ -n "${CURL_STUB_05_LOG:-}" ] && logf="$CURL_STUB_05_LOG" ;; esac
+case "$kind" in tv-board) [ -n "${CURL_STUB_06_LOG:-}" ] && logf="$CURL_STUB_06_LOG" ;; esac
 printf 'curl call %s\n' "$kind" >> "$logf"
 nth="$(grep -cx "curl call $kind" "$logf")"
-if [ "$logf" != "$CURL_STUB_LOG" ]; then
+if [ "$kind" = tv-board ]; then
+  if [ "$logf" != "$CURL_STUB_LOG" ]; then
+    if [ -z "$method" ]; then if [ "$has_data" = 1 ]; then method=POST; else method=GET; fi; fi
+    printf 'tv-board method=%s\n' "$method" >> "$logf"
+    printf 'tv-board url=%s\n' "$url" >> "$logf"
+    names="$(printf '%s' "$hnames" | grep -v '^$' | sort -u | paste -sd, -)"
+    printf 'tv-board headers=%s\n' "${names:-none}" >> "$logf"
+    if [ "$apikey_seen" = 0 ]; then ak=none
+    elif [ -n "${SUPABASE_ANON_KEY:-}" ] && [ "$apikey_v" = "$SUPABASE_ANON_KEY" ]; then ak=anon
+    else ak=other; fi
+    printf 'tv-board apikey=%s\n' "$ak" >> "$logf"
+    if [ -n "$authline" ]; then printf 'tv-board authorization=present\n' >> "$logf"; else printf 'tv-board authorization=none\n' >> "$logf"; fi
+    case "$data" in @*) [ -f "${data#@}" ] && data="$(cat "${data#@}")" ;; esac
+    printf 'tv-board body=%s\n' "$(printf '%s' "$data" | tr '\n\r' '  ')" >> "$logf"
+  fi
+elif [ "$logf" != "$CURL_STUB_LOG" ]; then
   printf '%s x-region=%s\n' "$kind" "$region" >> "$logf"
   sub=''
   if [ -n "$authline" ]; then

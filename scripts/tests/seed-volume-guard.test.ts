@@ -169,6 +169,13 @@ type Stubs = {
   catalog?: string;
   /** psql step reconcile05 stdout: `r2|…`, `r3|…`, `r4|…`, `r5|…` lines; default all clean. */
   reconcile05?: string;
+  // 06 step 6 (AC-15, owner R-8): canned replies for T15 and T16 (contract in the 06 step 6 block at the end of this file).
+  /** psql step T16 stdout: `t16|<active visits>` + 3 + 30 EXPLAIN lines; default the 150-visit queue, fast. */
+  t16?: string;
+  /** psql step T16 stdout for its n-th call only (1-based; the confirm-on-breach re-measure is call 2), overriding t16. */
+  t16Nth?: Record<number, string>;
+  /** rpc/tv_board POST (T15) HTTP status / body / seconds; default 200 `[]`, 0.010 s; n-th call overrides (1-based). */
+  tvStatus?: number; tvBody?: string; tvBodyNth?: Record<number, string>; tvTime?: string; tvTimeNth?: Record<number, string>;
 };
 type TimingRun = {
   status: number | null; stdout: string; stderr: string; timing: string | null;
@@ -181,6 +188,10 @@ type TimingRun = {
   sql: string;
   /** 05 A19: the curl stub's CURL_STUB_05_LOG lines (queue-action and staff-queue calls only) */
   log05: string[];
+  /** 06 step 6: the curl stub's CURL_STUB_06_LOG lines (rpc/tv_board calls only) */
+  log06: string[];
+  /** 06 step 6: $TIMING_RESULTS_DIR/timing-samples.txt (maint nightly-green distribution + confirm lines), null if absent */
+  samples: string | null;
 };
 
 /** 3 warm-ups + 30 measured "Execution Time" lines, as psql -At prints EXPLAIN (FORMAT JSON). */
@@ -200,6 +211,8 @@ const t10Out = (measured: number[], queue = 't10|150|50|25') => `${queue}\n${exp
 const t11Out = (measured: number[], code: (i: number) => string = () => 'ok') =>
   measured.map((ms, i) => `t11|${code(i)}|${ms.toFixed(3)}`).join('\n') + '\n';
 const RECONCILE05_CLEAN = 'r2|0|0\nr3|0|2\nr4|0|12\nr5|0|0';
+// 06 step 6: T16 psql stdout = the queue line `t16|<active visits>`, then 3 warm-ups + 30 EXPLAIN lines.
+const t16Out = (measured: number[], queue = 't16|150') => `${queue}\n${explainOut(measured)}`;
 const T8_TEMP = '00000000-0000-4000-8000-0000000a15e1';
 const T8_SHAKE = '00000000-0000-4000-8000-0000000a15e2';
 
@@ -258,6 +271,15 @@ function runTiming(args: string[], env: Record<string, string | undefined>, stub
   fs.writeFileSync(path.join(curlRes, 'staff-queue.status'), String(stubs.sqStatus ?? 200));
   if (stubs.sqTime !== undefined) fs.writeFileSync(path.join(curlRes, 'staff-queue.time'), stubs.sqTime);
   for (const [n, t] of Object.entries(stubs.sqTimeNth ?? {})) fs.writeFileSync(path.join(curlRes, `staff-queue.time.${n}`), t);
+  // 06 step 6 defaults (R-8, additive): the T16 queue built (t16|150) and fast; every T15 read 200 `[]`, 0.010 s.
+  fs.writeFileSync(path.join(psqlRes, 'T16.out'), stubs.t16 ?? t16Out(fast()));
+  for (const [n, o] of Object.entries(stubs.t16Nth ?? {})) fs.writeFileSync(path.join(psqlRes, `T16.out.${n}`), o);
+  fs.writeFileSync(path.join(curlRes, 'tv-board.json'), stubs.tvBody ?? '[]');
+  for (const [n, b] of Object.entries(stubs.tvBodyNth ?? {})) fs.writeFileSync(path.join(curlRes, `tv-board.json.${n}`), b);
+  fs.writeFileSync(path.join(curlRes, 'tv-board.status'), String(stubs.tvStatus ?? 200));
+  if (stubs.tvTime !== undefined) fs.writeFileSync(path.join(curlRes, 'tv-board.time'), stubs.tvTime);
+  for (const [n, t] of Object.entries(stubs.tvTimeNth ?? {})) fs.writeFileSync(path.join(curlRes, `tv-board.time.${n}`), t);
+  const log06 = path.join(dir, 'curl-06.log');
   const log05 = path.join(dir, 'curl-05.log');
   const sqlLog = path.join(dir, 'psql-sql.log');
   const checkinRegionLog = path.join(dir, 'checkin-region.log');
@@ -279,6 +301,7 @@ function runTiming(args: string[], env: Record<string, string | undefined>, stub
         CURL_STUB_REGION_LOG: regionLog,
         CURL_STUB_CHECKIN_REGION_LOG: checkinRegionLog,
         CURL_STUB_05_LOG: log05,
+        CURL_STUB_06_LOG: log06,
         PSQL_STUB_SQL_LOG: sqlLog,
         PSQL_STUB_RESPONSES: psqlRes,
         CURL_STUB_RESPONSES: curlRes,
@@ -301,6 +324,8 @@ function runTiming(args: string[], env: Record<string, string | undefined>, stub
         ? fs.readFileSync(checkinRegionLog, 'utf8').split('\n').filter((l) => l.trim() !== '') : [],
       sql: fs.existsSync(sqlLog) ? fs.readFileSync(sqlLog, 'utf8') : '',
       log05: fs.existsSync(log05) ? fs.readFileSync(log05, 'utf8').split('\n').filter((l) => l.trim() !== '') : [],
+      log06: fs.existsSync(log06) ? fs.readFileSync(log06, 'utf8').split('\n').filter((l) => l.trim() !== '') : [],
+      samples: fs.existsSync(path.join(results, 'timing-samples.txt')) ? fs.readFileSync(path.join(results, 'timing-samples.txt'), 'utf8') : null,
     };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -1181,4 +1206,247 @@ test('volume-timing.test.sh --full: T1–T8 cases unchanged (with T10, T11, T12,
     assert.equal((sqlSegment(r.sql, t).match(/explain \(analyze, format json\)/g) ?? []).length, 33, `${t} SQL no longer has 3 + 30 EXPLAIN ANALYZE`);
   }
   assertNoLeak('all gates', r);
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// 06 step 6 (AC-15; spec NFR Performance T15/T16, Test strategy §3 #7/#8; plan R-3 yes, R-8 yes; architecture.md
+// release policy 2(b)). Session A (tester, tests first): these cases + the additive stub fields above + the curl stub
+// kind `tv-board` (CURL_STUB_06_LOG) + the psql stub's opt-in per-call reply (`<step>.out.<n>`). The --full blocks are
+// written by a separate tester session (session B), so the author is not the checker. volume-timing.test.sh --full adds:
+//   T15 20 × POST <API>/rest/v1/rpc/tv_board?select=token_no,kind,state, the TV's exact request (lib/tv-board-logic.ts
+//       boardRequest): headers exactly `apikey: <SUPABASE_ANON_KEY>`, `Content-Type: application/json`, `Accept:
+//       application/json` (no Authorization, no sign-in, no x-region, no Prefer), body exactly {"p_center_slug":"vol-a"}.
+//       Every reply 200 and a JSON array, else one `T15 …` line naming the call and ending ` FAIL`. Single-shot (HTTP
+//       gate, as T6/T8/T12/T14; never re-measured). Gate p95 ≤ 1000 ms; median reported:
+//       `T15 tv_board anon read: p95 <p> ms, median <m> ms over 20 calls (limit 1000 ms) PASS|FAIL`.
+//   T16 psql step `T16`, as owner, ONE transaction per measurement ending in its only `rollback` (no commit): the T10
+//       150-visit queue at vol-a (volume members 0032–0181; none of 0001–0031 / 0182–0211), then a stdout line
+//       `t16|<active visits built>` (must be `t16|150`, else T16 FAIL: the run would be vacuous), then 3 warm-ups + 30 ×
+//       (`set local role anon;` `explain (analyze, format json) select * from public.tv_board('vol-a');` `reset role;`);
+//       no request.jwt.claims, no `authenticated`. Gate p95 of the 30 "Execution Time" values ≤ 50 ms through
+//       nightly-green's db_gate/confirm_on_breach exactly as T10 (R-3): a breach re-runs the whole step (its own build,
+//       its own `t16|150`, its own rollback) once; fails only if both p95s breach. timing.txt keeps one line:
+//       `T16 tv_board (anon, 150-visit queue, rolled back): db p95 <p> ms[, re-measured <p2> ms] (limit 50 ms) PASS|FAIL`
+//       (a failed measurement: one `T16 …` line ending ` FAIL`); distribution + confirm lines in timing-samples.txt.
+// Each breach is one gate in `RESULT: FAIL (<n> gate(s) breached)`; every earlier gate, the 03/04 curl count (92) and
+// the 05 log (40 calls) are unchanged. Names here avoid `T1[0-4]` and the c-word of VOLUME_SHARD_RE (shard 2).
+// RED before session B: no `T15 …` / `T16 …` line in timing.txt, no `curl call tv-board` in log06, no psql step T16.
+
+const TV_URL = `${API_LOCAL}/rest/v1/rpc/tv_board?select=token_no,kind,state`;
+const T15_LINE = /^T15 tv_board anon read: p95 ([0-9.]+) ms, median ([0-9.]+) ms over 20 calls \(limit 1000 ms\) (PASS|FAIL)$/m;
+const T16_LABEL = 'T16 tv_board (anon, 150-visit queue, rolled back): ';
+const T16_LINE = /^T16 tv_board \(anon, 150-visit queue, rolled back\): db p95 ([0-9.]+) ms(?:, re-measured ([0-9.]+) ms)? \(limit 50 ms\) (PASS|FAIL)$/m;
+const calls06 = (r: TimingRun) => r.log06.filter((l) => l === 'curl call tv-board').length;
+const field06 = (r: TimingRun, key: string) =>
+  r.log06.filter((l) => l.startsWith(`tv-board ${key}=`)).map((l) => l.slice(`tv-board ${key}=`.length));
+/** Each psql call of <step> separately (sqlSegment joins them). */
+const sqlSegments06 = (sql: string, step: string) =>
+  sql.split(/^-- var wp_step=/m).slice(1).filter((p) => p.split('\n', 1)[0].trim() === step);
+const slow06 = () => [...fast().slice(0, 28), 50.1, 50.1];
+const T16_EXPLAIN_RE = /explain\s*\(\s*analyze\s*,\s*format\s+json\s*\)\s*select\s+\*\s+from\s+public\.tv_board\s*\(\s*'vol-a'\s*\)/gi;
+/** Every gate line except <failing> still passes (T15 and T16 included), and exactly one gate is breached. */
+function assertOnlyGate06(label: string, r: TimingRun, failing: string) {
+  for (const g of [...SAMPLE_GATES, 'T15', 'T16', 'catalog', 'reconciliation', 'reconciliation-2', 'reconciliation-3', 'reconciliation-4', 'reconciliation-5']) {
+    if (g === failing) continue;
+    assert.match(r.timing ?? '', new RegExp(`^${esc(g)} .*PASS$`, 'm'), `${label}: ${g} no longer passes`);
+  }
+  assert.match(r.timing ?? '', /RESULT: FAIL \(1 gate/, `${label}: timing.txt lacks RESULT: FAIL (1 gate…)`);
+  assertNoLeak(label, r);
+}
+/** One T16 psql call: one transaction as owner that builds the 150-visit queue, then 3 + 30 anon EXPLAIN, one rollback. */
+function assertT16Call(label: string, seg: string) {
+  const explains = [...seg.matchAll(T16_EXPLAIN_RE)];
+  assert.equal(explains.length, 33, `${label}: want 3 warm-ups + 30 EXPLAIN ANALYZE of public.tv_board('vol-a'), got ${explains.length}`);
+  const firstExplain = explains[0].index ?? 0;
+  const lastExplain = explains[explains.length - 1].index ?? 0;
+  const lastCheckin = seg.lastIndexOf('public.member_check_in');
+  assert.ok(lastCheckin >= 0, `${label}: no public.member_check_in (the 150-visit queue is not built in this call)`);
+  assert.ok(lastCheckin < firstExplain, `${label}: the queue is built after the first EXPLAIN (it must exist before the timed reads)`);
+  const start = seg.search(/\b(begin|start\s+transaction)\b/i);
+  assert.ok(start >= 0 && start < seg.indexOf('member_check_in'), `${label}: the check-ins are not inside an explicit transaction`);
+  const rollbacks = [...seg.matchAll(/\brollback\b/gi)];
+  assert.equal(rollbacks.length, 1, `${label}: must be ONE transaction ending in rollback, got ${rollbacks.length} rollback(s)`);
+  assert.ok((rollbacks[0].index ?? 0) > lastExplain, `${label}: rolls back before the last EXPLAIN (the reads must see the queue)`);
+  assert.doesNotMatch(seg, /\bcommit\b/i, `${label}: commits (the queue must never be kept)`);
+  const roles = [...seg.matchAll(/set\s+local\s+role\s+(\w+)/gi)];
+  assert.equal(roles.length, 33, `${label}: want one \`set local role anon\` per EXPLAIN (33), got ${roles.length}`);
+  for (const m of roles) assert.equal(m[1].toLowerCase(), 'anon', `${label}: EXPLAIN runs as ${m[1]}, not anon`);
+  assert.ok((roles[0].index ?? 0) > lastCheckin, `${label}: the queue build runs as anon (must run as owner, before the first role switch)`);
+  assert.equal([...seg.matchAll(/\breset\s+role\b/gi)].length, 33, `${label}: want one \`reset role\` after each anon EXPLAIN (33)`);
+  assert.doesNotMatch(seg, /request\.jwt\.claims/, `${label}: sets request.jwt.claims (anon has no session)`);
+  assert.doesNotMatch(seg, /staff_queue/, `${label}: reads staff_queue (T16 times tv_board only)`);
+  assert.ok(seg.includes(volPhone(32)) && seg.includes(volPhone(181)), `${label}: does not use volume members 0032 … 0181`);
+  for (const n of [...Array.from({ length: 31 }, (_, i) => i + 1), ...Array.from({ length: 30 }, (_, i) => i + 182)]) {
+    assert.ok(!seg.includes(volPhone(n)), `${label}: uses volume member ${String(n).padStart(4, '0')} (reserved for T7/T8/T11)`);
+  }
+}
+
+test('volume-timing.test.sh --full: T15: 20 × POST rpc/tv_board?select=token_no,kind,state, apikey only, body {"p_center_slug":"vol-a"}; p95 and median in timing.txt', () => {
+  const r = runTiming(['--full'], LOCAL_ENV());
+  assert.equal(calls06(r), 20, `want 20 rpc/tv_board calls (T15), got ${calls06(r)} -- ${shown(r)}`);
+  for (const [i, v] of field06(r, 'method').entries()) assert.equal(v, 'POST', `tv_board call ${i + 1}: method`);
+  for (const [i, v] of field06(r, 'url').entries()) assert.equal(v, TV_URL, `tv_board call ${i + 1}: URL is not the TV's board request`);
+  for (const [i, v] of field06(r, 'headers').entries()) {
+    assert.equal(v, 'accept,apikey,content-type', `tv_board call ${i + 1}: request headers are not exactly apikey, Content-Type, Accept (${v})`);
+  }
+  for (const [i, v] of field06(r, 'apikey').entries()) assert.equal(v, 'anon', `tv_board call ${i + 1}: apikey is not SUPABASE_ANON_KEY`);
+  for (const [i, v] of field06(r, 'authorization').entries()) assert.equal(v, 'none', `tv_board call ${i + 1}: sends Authorization (the TV has no session)`);
+  const bodies = field06(r, 'body');
+  assert.equal(bodies.length, 20, 'want 20 tv_board bodies');
+  for (const [i, b] of bodies.entries()) {
+    let parsed: unknown = null;
+    try { parsed = JSON.parse(b); } catch { parsed = null; }
+    assert.deepEqual(parsed, { p_center_slug: 'vol-a' }, `tv_board call ${i + 1}: body is not exactly {"p_center_slug":"vol-a"}`);
+  }
+  assert.equal(r.curlCalls.filter((c) => c.endsWith('pin-login')).length, 2, 'T15 signs in (want exactly the 2 existing pin-login calls)');
+  assert.equal(r.status, 0, `200 [] replies: want exit 0, got ${r.status} -- ${shown(r)}`);
+  assert.equal(linesOf(r, 'T15 ').length, 1, 'want one T15 line in timing.txt');
+  assert.match(r.timing ?? '', T15_LINE, 'timing.txt has no `T15 tv_board anon read: p95 … ms, median … ms over 20 calls (limit 1000 ms) PASS` line');
+  assert.equal(T15_LINE.exec(r.timing ?? '')?.[3], 'PASS', 'T15 line is not a PASS');
+  const spread = runTiming(['--full'], LOCAL_ENV(), { tvTimeNth: SPREAD });
+  const s = T15_LINE.exec(spread.timing ?? '');
+  assert.ok(s, `spread: no T15 line -- ${shown(spread)}`);
+  assert.match(s[1], /^900(\.0+)?$/, `T15 p95 of the spread is not 900 ms: ${s[0]}`);
+  assert.match(s[2], /^250(\.0+)?$/, `T15 median of the spread is not 250 ms: ${s[0]}`);
+  assert.equal(spread.status, 0, `T15 p95 900 ms: want exit 0, got ${spread.status} -- ${shown(spread)}`);
+  const rows = runTiming(['--full'], LOCAL_ENV(), { tvBody: JSON.stringify([{ token_no: 12, kind: 'tea', state: 'queued' }]) });
+  assert.equal(rows.status, 0, `200 with one row: want exit 0, got ${rows.status} -- ${shown(rows)}`);
+  assertNoLeak('T15 default', r);
+});
+
+test('volume-timing.test.sh --full: T15: a non-200 or non-array reply → T15 FAIL, exit 1', () => {
+  for (const [label, tvStatus, tvBody] of [['401', 401, JSON.stringify({ code: '42501', message: 'x' })],
+    ['404 (function not exposed)', 404, JSON.stringify({ code: 'PGRST202', message: 'x' })], ['500', 500, '{}'], ['206', 206, '[]']] as const) {
+    const x = runTiming(['--full'], LOCAL_ENV(), { tvStatus, tvBody });
+    assert.equal(x.status, 1, `T15 HTTP ${label}: want exit 1, got ${x.status} -- ${shown(x)}`);
+    const line = linesOf(x, 'T15 ');
+    assert.equal(line.length, 1, `T15 HTTP ${label}: want one T15 line, got ${line.length}`);
+    assert.match(line[0], new RegExp(`call 1:.*${tvStatus}.* FAIL$`), `T15 HTTP ${label}: not a T15 line naming call 1 and the status, ending FAIL: ${line[0]}`);
+    assertOnlyGate06(`T15 HTTP ${label}`, x, 'T15');
+  }
+  for (const [label, stubs, call] of [['object body', { tvBody: '{}' }, 1], ['empty body', { tvBody: '' }, 1], ['not JSON', { tvBody: 'nope' }, 1],
+    ['only call 7 of 20 an object', { tvBodyNth: { 7: '{}' } }, 7]] as const) {
+    const x = runTiming(['--full'], LOCAL_ENV(), stubs as Stubs);
+    assert.equal(x.status, 1, `T15 200 with ${label}: want exit 1, got ${x.status} -- ${shown(x)}`);
+    const line = linesOf(x, 'T15 ');
+    assert.equal(line.length, 1, `T15 200 with ${label}: want one T15 line, got ${line.length}`);
+    assert.match(line[0], new RegExp(`call ${call}:.* FAIL$`), `T15 200 with ${label}: not a T15 line naming call ${call}, ending FAIL: ${line[0]}`);
+    assertOnlyGate06(`T15 ${label}`, x, 'T15');
+  }
+});
+
+test('volume-timing.test.sh --full: T15: p95 1000 ms PASS, 1001 ms FAIL (single-shot HTTP gate, never re-measured)', () => {
+  const atLimit = runTiming(['--full'], LOCAL_ENV(), { tvTime: '1.000' });
+  assert.equal(atLimit.status, 0, `T15 p95 1000 ms: want exit 0, got ${atLimit.status} -- ${shown(atLimit)}`);
+  const a = T15_LINE.exec(atLimit.timing ?? '');
+  assert.ok(a && /^1000(\.0+)?$/.test(a[1]) && a[3] === 'PASS', `T15 p95 1000 ms is not a PASS naming its p95: ${a?.[0]}`);
+  const slow = runTiming(['--full'], LOCAL_ENV(), { tvTime: '1.001' });
+  assert.equal(slow.status, 1, `T15 p95 1001 ms: want exit 1, got ${slow.status} -- ${shown(slow)}`);
+  const b = T15_LINE.exec(slow.timing ?? '');
+  assert.ok(b && /^1001(\.0+)?$/.test(b[1]) && b[3] === 'FAIL', `T15 p95 1001 ms is not a FAIL naming its p95: ${b?.[0]}`);
+  assert.equal(calls06(slow), 20, `T15 breach: want exactly 20 calls (no re-measure), got ${calls06(slow)}`);
+  for (const [what, text] of [['stdout', slow.stdout], ['timing-samples.txt', slow.samples ?? '']] as const) {
+    assert.doesNotMatch(text, /T15 confirm-on-breach|::warning::T15 /, `T15 is re-measured (${what}); HTTP gates stay single-shot`);
+  }
+  assertOnlyGate06('T15 slow', slow, 'T15');
+});
+
+test('volume-timing.test.sh --full: T16: own psql step T16, one transaction ending in its only rollback, members 0032–0181, set local role anon, 3 + 30 EXPLAIN of tv_board(\'vol-a\')', () => {
+  const r = runTiming(['--full'], LOCAL_ENV());
+  const segs = sqlSegments06(r.sql, 'T16');
+  assert.equal(segs.length, 1, `want exactly one psql step T16 when the first p95 passes, got ${segs.length} -- ${shown(r)}`);
+  assertT16Call('T16', segs[0]);
+  for (const s of sqlSegments06(r.sql, 'T10')) assert.doesNotMatch(s, /tv_board/, 'T10 SQL holds tv_board statements (T10 contract unchanged)');
+  assert.equal(r.status, 0, `T16 fast, queue built: want exit 0, got ${r.status} -- ${shown(r)}`);
+  assert.equal(linesOf(r, 'T16 ').length, 1, 'want one T16 line in timing.txt');
+  const m = T16_LINE.exec(r.timing ?? '');
+  assert.ok(m && m[3] === 'PASS' && m[2] === undefined, `timing.txt has no \`${T16_LABEL}db p95 … ms (limit 50 ms) PASS\` line`);
+  assert.match(r.samples ?? '', /^T16 samples: min [0-9.]+ \/ median [0-9.]+ \/ p95 [0-9.]+ \/ max [0-9.]+ ms, 0 of 30 over limit$/m,
+    'timing-samples.txt has no T16 distribution line (db_gate)');
+  assert.match(r.samples ?? '', /^T16 confirm-on-breach: p95 [0-9.]+ ms \(limit 50 ms\) PASS$/m, 'timing-samples.txt has no T16 confirm-on-breach line');
+  assert.doesNotMatch(r.timing ?? '', /samples:|confirm-on-breach/, 'timing.txt holds distribution/confirm lines (one line per gate only)');
+  const seed = runTiming(['--full'], LOCAL_ENV(), { counts: `49999|2000|2|${VOL_A}|${HEAVY}|${T6_MID}` });
+  assert.equal(sqlSegment(seed.sql, 'T16'), '', 'T16 ran although the counts check failed (short seed)');
+  assert.equal(calls06(seed), 0, 'T15 ran although the counts check failed (short seed)');
+});
+
+test('volume-timing.test.sh --full: T16: t16|149 or no t16 line → FAIL (not vacuous)', () => {
+  for (const [label, t16] of [['149 visits', t16Out(fast(), 't16|149')], ['0 visits', t16Out(fast(), 't16|0')], ['no queue line', explainOut(fast())],
+    ['32 EXPLAIN results', t16Out(fast()).split('\n').slice(0, -2).join('\n') + '\n']] as const) {
+    const x = runTiming(['--full'], LOCAL_ENV(), { t16 });
+    assert.equal(x.status, 1, `T16 ${label}: want exit 1, got ${x.status} -- ${shown(x)}`);
+    const line = linesOf(x, 'T16 ');
+    assert.equal(line.length, 1, `T16 ${label}: want one T16 line, got ${line.length}`);
+    assert.match(line[0], / FAIL$/, `T16 ${label}: T16 line does not end FAIL: ${line[0]}`);
+    if (label !== '32 EXPLAIN results') assert.ok(line[0].includes('t16|150'), `T16 ${label}: the FAIL line does not name the wanted t16|150: ${line[0]}`);
+    assert.equal(sqlSegments06(x.sql, 'T16').length, 1, `T16 ${label}: a failed measurement was re-measured`);
+    assertOnlyGate06(`T16 ${label}`, x, 'T16');
+  }
+});
+
+test('volume-timing.test.sh --full: T16: p95 50.0 ms PASS, 50.1 ms (both measurements) FAIL', () => {
+  const atLimit = runTiming(['--full'], LOCAL_ENV(), { t16: t16Out([...fast().slice(0, 28), 50, 50]) });
+  assert.equal(atLimit.status, 0, `T16 p95 50.0 ms: want exit 0, got ${atLimit.status} -- ${shown(atLimit)}`);
+  const a = T16_LINE.exec(atLimit.timing ?? '');
+  assert.ok(a && /^50(\.0+)?$/.test(a[1]) && a[2] === undefined && a[3] === 'PASS', `T16 p95 50.0 ms is not a PASS without re-measure: ${a?.[0]}`);
+  assert.equal(sqlSegments06(atLimit.sql, 'T16').length, 1, 'T16 p95 = limit was re-measured');
+  const breach = runTiming(['--full'], LOCAL_ENV(), { t16: t16Out(slow06()) });
+  assert.equal(breach.status, 1, `T16 p95 50.1 ms twice: want exit 1, got ${breach.status} -- ${shown(breach)}`);
+  const b = T16_LINE.exec(breach.timing ?? '');
+  assert.ok(b && /^50\.10*$/.test(b[1]) && /^50\.10*$/.test(b[2] ?? '') && b[3] === 'FAIL', `T16 line does not name both p95s and FAIL: ${b?.[0]}`);
+  const segs = sqlSegments06(breach.sql, 'T16');
+  assert.equal(segs.length, 2, `T16 breach: want exactly 2 measurements (confirm-on-breach), got ${segs.length}`);
+  segs.forEach((s, i) => assertT16Call(`T16 measurement ${i + 1}`, s));
+  assert.match(breach.stdout, /^::warning::T16 p95 50\.10* ms over limit 50 ms; re-measured once: p95 50\.10* ms$/m, 'no ::warning:: for the T16 breach');
+  assertOnlyGate06('T16 breach twice', breach, 'T16');
+});
+
+test('volume-timing.test.sh --full: T16 re-measure: breach then pass → PASS with its own rebuilt queue; a re-measure without its own t16|150 → FAIL', () => {
+  const x = runTiming(['--full'], LOCAL_ENV(), { t16Nth: { 1: t16Out(slow06()), 2: t16Out(fast()) } });
+  assert.equal(x.status, 0, `T16 breach then pass: want exit 0, got ${x.status} -- ${shown(x)}`);
+  const m = T16_LINE.exec(x.timing ?? '');
+  assert.ok(m && /^50\.10*$/.test(m[1]) && m[2] !== undefined && Number(m[2]) <= 50 && m[3] === 'PASS',
+    `T16 line is not \`db p95 50.1 ms, re-measured <p2> ms (limit 50 ms) PASS\`: ${m?.[0]}`);
+  const segs = sqlSegments06(x.sql, 'T16');
+  assert.equal(segs.length, 2, `T16 breach then pass: want 2 psql steps T16 (the re-measure rebuilds the queue in a fresh transaction), got ${segs.length}`);
+  segs.forEach((s, i) => assertT16Call(`T16 measurement ${i + 1}`, s));
+  assert.match(x.stdout, /^::warning::T16 p95 50\.10* ms over limit 50 ms; re-measured once: p95 [0-9.]+ ms$/m, 'no ::warning:: for the excused T16 breach');
+  assert.equal((x.samples ?? '').split('\n').filter((l) => l.startsWith('T16 samples: ')).length, 2, 'timing-samples.txt lacks one T16 distribution line per measurement');
+  assert.match(x.timing ?? '', /RESULT: PASS/, 'T16 excused breach: timing.txt lacks RESULT: PASS');
+  const noQueue = runTiming(['--full'], LOCAL_ENV(), { t16Nth: { 1: t16Out(slow06()), 2: explainOut(fast()) } });
+  assert.equal(noQueue.status, 1, `T16 re-measure without t16|150: want exit 1, got ${noQueue.status} -- ${shown(noQueue)}`);
+  const line = linesOf(noQueue, 'T16 ');
+  assert.equal(line.length, 1, `T16 re-measure without t16|150: want one T16 line, got ${line.length}`);
+  assert.match(line[0], / FAIL$/, `T16 re-measure without t16|150: line does not end FAIL: ${line[0]}`);
+  assert.equal(sqlSegments06(noQueue.sql, 'T16').length, 2, 'T16 re-measure without t16|150: want 2 measurements');
+  assertOnlyGate06('T16 re-measure without its queue', noQueue, 'T16');
+  const firstNoQueue = runTiming(['--full'], LOCAL_ENV(), { t16Nth: { 1: t16Out(fast(), 't16|149'), 2: t16Out(fast()) } });
+  assert.equal(firstNoQueue.status, 1, `T16 first measurement t16|149: want exit 1 (never excused by a re-measure), got ${firstNoQueue.status} -- ${shown(firstNoQueue)}`);
+  assert.equal(sqlSegments06(firstNoQueue.sql, 'T16').length, 1, 'T16 first measurement without its queue was re-measured');
+});
+
+test('volume-timing.test.sh --full: earlier gates unchanged with T15/T16 added; refused targets send no tv_board call and no psql step T16', () => {
+  const r = runTiming(['--full'], LOCAL_ENV());
+  assert.equal(r.status, 0, `all fast and clean: want exit 0, got ${r.status} -- ${shown(r)}`);
+  assert.match(r.timing ?? '', /RESULT: PASS/, 'timing.txt lacks RESULT: PASS');
+  for (const p of [...SAMPLE_GATES, 'T15', 'T16', 'catalog', 'reconciliation', 'reconciliation-2', 'reconciliation-3', 'reconciliation-4', 'reconciliation-5']) {
+    assert.equal(linesOf(r, `${p} `).filter((l) => / PASS$/.test(l)).length, 1, `want one ${p} PASS line`);
+  }
+  assert.equal(r.curlCalls.length, 2 + 50 + 20 + 20, `03/04 curl calls changed: ${r.curlCalls.length}`);
+  assert.ok(!r.curlCalls.some((c) => c.endsWith('tv-board')), 'tv_board calls leaked into CURL_STUB_LOG');
+  assert.equal(r.log05.filter((l) => l.startsWith('curl call ')).length, 40, 'want exactly 20 queue-action + 20 staff_queue calls');
+  assert.equal(calls06(r), 20, `want exactly 20 tv_board calls, got ${calls06(r)}`);
+  assert.equal(sqlSegments06(r.sql, 'T10').length, 1, 'T10 is no longer one psql step');
+  assert.equal(sqlSegments06(r.sql, 'T16').length, 1, 'want one psql step T16');
+  for (const t of ['T1', 'T2', 'T3', 'T4', 'T5', 'T7', 'T11']) assert.doesNotMatch(sqlSegment(r.sql, t), /tv_board/i, `${t} SQL holds T16 statements`);
+  assertNoLeak('all gates with T15/T16', r);
+  for (const [label, db, api] of [['refused DB', DB_OTHER_T, API_LOCAL], ['look-alike DB', DB_LOOKALIKE_T, API_LOCAL], ['refs differ', DB_DEV_POOLER_T, API_LOCAL]] as const) {
+    const x = runTiming(['--full'], { DEV_DB_URL: db, SUPABASE_URL: api });
+    assert.equal(x.status, 3, `${label}: want exit 3, got ${x.status} -- ${shown(x)}`);
+    assert.equal(x.log06.length, 0, `${label}: a tv_board call before refusing`);
+    assert.equal(x.psqlCalls, 0, `${label}: a psql call before refusing`);
+  }
+  const notRun = runTiming(['--full'], { DEV_DB_URL: '', SUPABASE_URL: API_LOCAL });
+  assert.equal(notRun.status, 0, `NOT RUN: want exit 0, got ${notRun.status}`);
+  assert.equal(notRun.log06.length, 0, 'NOT RUN: a tv_board call was made');
 });

@@ -1,0 +1,203 @@
+// 06 TV board on the real stack (plan step 4b, batch W2; spec AC-13, UX-AC-8, UX-AC-21, UX-AC-27; Test strategy §7).
+// The page polls the real local stack (PR) or hosted dev as anon: needs 06-M1 (anon EXECUTE on tv_board, tv_settings).
+// Data: throwaway centers e2e-tmp-<runId>-<n> with the test menu (checkinCenter), deactivated in afterAll; open orders
+// come from fresh member-pool accounts (+91 90000 6xxxx–9xxxx, never deleted, D-38) attached by the fixture platform
+// admin …0004 with their own grant and checked in through the real member-checkin. Fixture E2E Center and the fixture
+// wallets are never checked in or written. UX-AC-8's inactive center is made here (the seed has none): a check-in
+// first (so it holds an open order today), then setCenterActive(false).
+// Service key only (local + hosted dev): skipped on staging/prod. Not @smoke (writes data).
+// Expected first result (RED, CI `web e2e`): each test fails at its named guard (`06 TV board not built`): the page
+// tests on `tv-board` attached, UX-AC-27 on the raw body holding `data-state="starting"`. Set-up (centers, members,
+// check-ins) uses existing helpers and must pass on the red run.
+import { formatToken } from '@wp/domain';
+import { expect, test, type Page, type Request } from '@playwright/test';
+import { PHONES } from './helpers';
+import { deactivateThrowawayCenters, fixtureUserId, hasServiceKey, runId, setCenterActive } from './test-utils/admin-db';
+import { checkIn, checkinCenter, freshCheckInMember, type CheckInCenter, type CheckInMember } from './test-utils/checkin';
+import { COPY, PRIVACY, board, guardBoard, rowId } from './test-utils/tv';
+
+const NEEDS_KEY = 'needs a service key for throwaway centers, pool members and check-ins (local and dev only)';
+const TIME = /\d{1,2}:\d{2}(:\d{2})?/g;
+
+type Busy = { center: CheckInCenter; members: CheckInMember[]; tokens: number[] };
+let busyPromise: Promise<Busy> | null = null;
+/** One active throwaway center with two checked-in pool members (two open tea orders today). */
+function busyCenter(): Promise<Busy> {
+  busyPromise ??= (async () => {
+    const center = await checkinCenter();
+    const actorId = await fixtureUserId(PHONES.platformAdmin);
+    const members: CheckInMember[] = [];
+    const tokens: number[] = [];
+    for (let i = 0; i < 2; i++) {
+      const m = await freshCheckInMember({ center, actorId, credits: 2 });
+      const accepted = await checkIn(m);
+      members.push(m);
+      tokens.push(accepted.tokenNo);
+    }
+    return { center, members, tokens };
+  })();
+  return busyPromise;
+}
+
+test.afterAll(async () => {
+  if (hasServiceKey()) await deactivateThrowawayCenters();
+});
+
+async function waitLive(page: Page, what: string): Promise<void> {
+  await expect(board(page), `${what}: live`).toHaveAttribute('data-state', 'live', { timeout: 15_000 });
+}
+
+test('AC-13 privacy on the wire: rows exactly token_no, kind, state; settings one integer; no other Supabase URL', async ({ page }) => {
+  test.skip(!hasServiceKey(), NEEDS_KEY);
+  test.setTimeout(90_000);
+  const busy = await busyCenter();
+  const supabaseRequests: Request[] = [];
+  // Raw body text of every finished board / settings POST, routed by URL to its own list. Board bodies are parsed at
+  // assertion time, so a readable body that is not JSON still fails "a JSON array". Ignored, never pushed: requests
+  // that failed (aborted by the poller's time limit or by page close: `requestfailed`, never `requestfinished`) and
+  // bodies that cannot be read because the page has closed. A board body unreadable while the page is open is
+  // recorded and fails the test on its own line.
+  const boardBodies: string[] = [];
+  const settingsBodies: string[] = [];
+  const boardReadErrors: string[] = [];
+  const supa = (u: string) => /\/(rest|auth|functions|realtime|storage)\/v1\//.test(new URL(u).pathname);
+  page.on('request', (r) => {
+    if (supa(r.url())) supabaseRequests.push(r);
+  });
+  page.on('requestfinished', async (req) => {
+    if (req.method() !== 'POST') return;
+    const path = new URL(req.url()).pathname;
+    const list = path.endsWith('/rest/v1/rpc/tv_board') ? boardBodies : path.endsWith('/rest/v1/rpc/tv_settings') ? settingsBodies : null;
+    if (list === null) return;
+    let text: string;
+    try {
+      const res = await req.response();
+      if (res === null) throw new Error('no response');
+      text = await res.text();
+    } catch (e) {
+      if (page.isClosed()) return; // cut off by page close: not a body the page used
+      if (list === boardBodies) boardReadErrors.push(e instanceof Error ? e.message.slice(0, 200) : String(e));
+      return;
+    }
+    list.push(text);
+  });
+
+  await page.goto(`/tv/${busy.center.slug}`);
+  await guardBoard(page);
+  await waitLive(page, busy.center.slug);
+  for (const t of busy.tokens) await expect(page.getByTestId(rowId('tea', t)), `token ${formatToken(t)} shown`).toHaveCount(1);
+  await expect.poll(() => boardBodies.length, { message: 'at least 2 board responses', timeout: 15_000 }).toBeGreaterThanOrEqual(2);
+  await expect.poll(() => settingsBodies.length, { message: 'at least 1 settings response' }).toBeGreaterThanOrEqual(1);
+
+  let rowsSeen = 0;
+  expect(boardReadErrors, 'no board response body unreadable while the page was open').toEqual([]);
+  const parse = (t: string): unknown => {
+    try {
+      return JSON.parse(t);
+    } catch {
+      return `<not JSON: ${t.slice(0, 80)}>`;
+    }
+  };
+  for (const [i, body] of boardBodies.map(parse).entries()) {
+    expect(Array.isArray(body), `board response ${i}: a JSON array`).toBe(true);
+    for (const r of body as Record<string, unknown>[]) {
+      expect(Object.keys(r).sort(), `board response ${i}: row keys exactly token_no, kind, state`).toEqual(['kind', 'state', 'token_no']);
+      rowsSeen += 1;
+    }
+  }
+  expect(rowsSeen, 'board responses carried rows (not vacuous)').toBeGreaterThanOrEqual(2);
+  for (const [i, text] of settingsBodies.entries()) {
+    expect(text.trim(), `settings response ${i}: one JSON integer`).toMatch(/^\d+$/);
+    expect(Number.isInteger(JSON.parse(text)), `settings response ${i}: integer`).toBe(true);
+  }
+  const others = supabaseRequests
+    .map((r) => `${r.method()} ${new URL(r.url()).pathname}`)
+    .filter((s) => !/^(POST|OPTIONS) .*\/rest\/v1\/rpc\/tv_(board|settings)$/.test(s));
+  expect(others, 'no other Supabase URL in the page network log').toEqual([]);
+});
+
+test('UX-AC-8 unknown, inactive and empty-queue boards identical', async ({ page }) => {
+  test.skip(!hasServiceKey(), NEEDS_KEY);
+  test.setTimeout(90_000);
+  const actorId = await fixtureUserId(PHONES.platformAdmin);
+  const inactive = await checkinCenter();
+  const m = await freshCheckInMember({ center: inactive, actorId, credits: 2 });
+  await checkIn(m); // an open order today, so the inactive case is not vacuous
+  await setCenterActive(inactive.id, false);
+  const empty = await checkinCenter();
+  const unknown = `zz-none-${runId()}`;
+
+  const texts: string[] = [];
+  for (const [i, slug] of [unknown, inactive.slug, empty.slug].entries()) {
+    const res = await page.goto(`/tv/${slug}`);
+    if (i === 0) await guardBoard(page);
+    expect(res?.status(), `/tv/${slug}: HTTP 200`).toBe(200);
+    await waitLive(page, slug);
+    await expect(page.getByTestId('tv-empty-tea'), `${slug}: empty tea`).toHaveText(COPY.empty);
+    await expect(page.getByTestId('tv-empty-shake'), `${slug}: empty shake`).toHaveText(COPY.empty);
+    texts.push((await board(page).innerText()).replace(TIME, '<time>'));
+  }
+  expect(texts[1], 'inactive center = unknown slug').toBe(texts[0]);
+  expect(texts[2], 'active center with an empty queue = unknown slug').toBe(texts[0]);
+});
+
+test('UX-AC-21 no personal data in the DOM', async ({ page }) => {
+  test.skip(!hasServiceKey(), NEEDS_KEY);
+  test.setTimeout(90_000);
+  const busy = await busyCenter();
+  await page.goto(`/tv/${busy.center.slug}`);
+  await guardBoard(page);
+  await waitLive(page, busy.center.slug);
+  for (const t of busy.tokens) await expect(page.getByTestId(rowId('tea', t)), `token ${formatToken(t)} shown`).toHaveCount(1);
+
+  const html = await page.evaluate(() => document.documentElement.outerHTML);
+  expect(html, 'no +91').not.toMatch(PRIVACY.plus91);
+  expect(html, 'no 10-digit run starting 6–9').not.toMatch(PRIVACY.phone);
+  expect(html, 'no UUID').not.toMatch(PRIVACY.uuid);
+  for (const m of busy.members) {
+    expect(html.includes(m.user.name), 'no member display name').toBe(false);
+    expect(html.includes(m.user.local), 'no member phone digits').toBe(false);
+  }
+  expect(html.includes(busy.center.name), 'no center name').toBe(false);
+
+  // Visible text of tv-board: only §4 copy, tokens and times (text nodes, so CSS text-transform does not matter).
+  const allowed = new Set<string>([
+    COPY.eyebrow, COPY.heading, COPY.tea, COPY.shake, COPY.queued, COPY.preparing, COPY.servedTea, COPY.servedShake,
+    COPY.unknown, COPY.empty, COPY.connecting, COPY.reconnectingNoTime, COPY.startingTitle, COPY.startingBody,
+    COPY.staleTitle, COPY.staleBody, COPY.staleHelp, COPY.fallbackTitle, COPY.fallbackBody, COPY.fallbackStaff,
+    COPY.clockPlaceholder, 'Token',
+  ]);
+  const patterns = [/^\d{3,4}$/, /^\d{2}:\d{2}(:\d{2})?$/, /^Live · updated( \d{2}:\d{2}:\d{2})?$/, /^Reconnecting… · last updated( \d{2}:\d{2}:\d{2})?$/, /^\+\d+ more waiting$/];
+  const nodes = await board(page).evaluate((el) => {
+    const out: string[] = [];
+    const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let n = w.nextNode(); n; n = w.nextNode()) {
+      const t = (n.textContent ?? '').replace(/\s+/g, ' ').trim();
+      if (t) out.push(t);
+    }
+    return out;
+  });
+  expect(nodes.length, 'tv-board has text').toBeGreaterThan(0);
+  const odd = nodes.filter((t) => !allowed.has(t) && !patterns.some((p) => p.test(t)));
+  expect(odd, 'tv-board text is only copy, tokens and times').toEqual([]);
+});
+
+test('UX-AC-27 no tokens in the server HTML', async ({ request }) => {
+  test.skip(!hasServiceKey(), NEEDS_KEY);
+  test.setTimeout(90_000);
+  const busy = await busyCenter();
+  const res = await request.get(`/tv/${busy.center.slug}`, { headers: { accept: 'text/html' } });
+  const body = await res.text();
+  expect(body, '06 TV board not built').toContain('data-state="starting"');
+  expect(res.status(), 'HTTP 200').toBe(200);
+  expect(body, 'no tv-row- test id').not.toContain('tv-row-');
+  expect(body, 'no tv-token test id').not.toContain('data-testid="tv-token"');
+  expect(body, 'no tv-status test id').not.toContain('data-testid="tv-status"');
+  expect(body, 'no token_no (no row data in the RSC payload)').not.toContain('token_no');
+  for (const t of busy.tokens) {
+    const shown = formatToken(t);
+    expect(body, `open token ${shown} not inside a tv-row element`).not.toMatch(new RegExp(`data-testid="tv-row-[a-z]+-${shown}"`));
+  }
+  for (const m of busy.members) expect(body.includes(m.user.name), 'no member display name').toBe(false);
+  expect(body.includes(busy.center.name), 'no center name').toBe(false);
+});

@@ -31,9 +31,15 @@
 --     and authenticated also lack USAGE on schema private, 42501 either way), + 1 guard: the function exists
 --     (to_regprocedure). Kept out of iso5_matrix (guards (c)/(e) unchanged).
 --   part 6 (A11; same spec row, "EXECUTE … tv_board: no for every client persona"; AC-19: service_role only in 05,
---     06 picks its access path): EXECUTE public.tv_board(text) → 42501 for each of the 12 client personas (12 cells,
---     called with the slug of the active center A, which has today's orders, so a granted call would return rows),
---     + 1 guard: the function exists (to_regprocedure). Kept out of iso5_matrix (guards (c)/(e) unchanged).
+--     06 picks its access path): EXECUTE public.tv_board(text) → 42501 for each of the 11 authenticated client
+--     personas (11 cells, called with the slug of the active center A, which has today's orders, so a granted call
+--     would return rows), + 1 guard: the function exists (to_regprocedure). Kept out of iso5_matrix (guards (c)/(e)
+--     unchanged). From 06-M1 (06 existing-test change #3, owner 11 Dec decision 3; D-60; 06 AC-16): the anon cell
+--     is "anon tv_board(A) = the owner's rows" (row-array equality), + 1 owner guard: tv_board(A) and tv_board(B)
+--     are each ≥ 1 row and disjoint as (token_no, kind, state) rows, + 4 AC-16 cells: anon tv_board(B) = owner's B
+--     rows, anon tv_board(B) holds none of A's (token_no, kind, state) rows, and the same two for A vs B. Rows, not
+--     token numbers: seed05 gives A and B the same token numbers today (A: tea 1 preparing, shake 2 queued; B: tea 1
+--     and tea 2 queued). A failed anon call is not ok, never "no overlap".
 --   part 7 (05 T10 fix T1b, issue #82; t10-fix.md §6 "No cross-center leak"): a direct call of the D-24 helper
 --     private.queue_visit_extras(false) (today) and (true) (cancelled, last 7 service days) returns only the caller's
 --     staff-center visits: S, SM, CA → exactly A's (todayA / unservedA), CB → exactly B's (todayB / unservedB);
@@ -76,6 +82,9 @@
 -- Red before A11 (part 6; A10 built; CI db): the part 6 guard (tv_board missing) and all 12 EXECUTE cells (anon
 --   included: anon has USAGE on schema public): 42883 `function public.tv_board(text) does not exist`
 --   (check_refused05 wants 42501 and names the SQLSTATE seen). Parts 1–5 stay green.
+-- Red before 06-M1 (part 6 anon cells; 06 step 2; CI db): the anon cell and the 4 AC-16 cells: anon gets
+--   `42501 permission denied for function tv_board` instead of rows. The 11 authenticated cells, the existence guard
+--   and the 06 owner guard stay green.
 -- Red before T2 (part 7, 05-M4 missing; CI db): the guard (to_regprocedure null) and the 18 authenticated cells:
 --   42883 `function private.queue_visit_extras(boolean) does not exist` (check_rows05 / q05 report it). The 2 anon
 --   cells are green before T2 too (anon has no USAGE on schema private: 42501 either way). Parts 1–6 stay green.
@@ -340,8 +349,9 @@ end $$;
 
 -- plan: every matrix row + 5 guards + 1 seed guard + 4 member_name cells + 17 extra cells + 2 platform_settings
 -- dead-session cells (part 2) + 1 guard and 24 EXECUTE cells (part 3) + 1 guard and 36 EXECUTE cells (part 4)
--- + 1 guard and 12 EXECUTE cells (part 5) + 1 guard and 12 EXECUTE cells (part 6)
-select plan((select count(*)::int from pg_temp.iso5_matrix) + 29 + 25 + 37 + 13 + 13 + 21);
+-- + 1 guard and 12 EXECUTE cells (part 5) + 1 guard and 11 authenticated EXECUTE cells + the anon cell + 1 owner
+-- guard + 4 AC-16 cells (part 6; 06 change #3: 13 → 18)
+select plan((select count(*)::int from pg_temp.iso5_matrix) + 29 + 25 + 37 + 13 + 18 + 21);
 
 -- data (as owner; H-4: seed05 forces every deferred check once and defers again)
 select pg_temp.seed05();
@@ -664,7 +674,8 @@ select is(
   '{}'::text[],
   'part 6 guard: public.tv_board(text) exists; missing listed');
 
--- 12 cells: the 12 client personas (anon … SC), each a call as that persona
+-- 11 cells: the 11 authenticated client personas (M … SC), each a call as that persona (06 change #3: the anon cell
+-- moved below, where anon reads the owner's rows)
 create function pg_temp.run_exec05_a11() returns setof text language plpgsql as $$
 declare r record;
 begin
@@ -672,7 +683,7 @@ begin
     select e.ord, e.fn, e.sql, p.ord as pord, p.persona
       from pg_temp.iso5_exec e
      cross join pg_temp.iso_personas_05 p
-     where p.persona <> 'service_role' and e.ord = 7
+     where p.persona not in ('service_role', 'anon') and e.ord = 7
      order by e.ord, p.ord
   loop
     perform pg_temp.as05(r.persona);
@@ -683,6 +694,61 @@ begin
 end $$;
 select * from pg_temp.run_exec05_a11();
 reset role;
+
+-- 06 (change #3 + AC-16): anon reads exactly the owner's board, per center, and never the other center's rows
+-- q06: pg_temp.q05(sql) as a persona ('owner' or 'anon'), then back to the owner
+create function pg_temp.q06(p_persona text, p_sql text) returns text language plpgsql as $$
+declare v text;
+begin
+  perform pg_temp.as05(p_persona);
+  v := pg_temp.q05(p_sql);
+  perform set_config('role', 'none', true);
+  perform set_config('request.jwt.claims', '', true);
+  return v;
+end $$;
+-- every row of a board (all columns + ordinality) in result order, as one text value; '{}' for 0 rows
+create function pg_temp.board06_sql(p_slug text) returns text language sql immutable as $$
+  select format($q$ select coalesce(array_agg(row(t.*)::text order by t.ordinality)::text, '{}')
+                      from public.tv_board(%L::text) with ordinality as t $q$, p_slug)
+$$;
+-- the board of a slug as its (token_no, kind, state) rows, sorted, as a text[] literal; '{}' for 0 rows
+create function pg_temp.tks06_sql(p_slug text) returns text language sql immutable as $$
+  select format($q$ select coalesce(array_agg(r.k order by r.k collate "C")::text, '{}')
+                      from (select format('%%s:%%s:%%s', t.token_no, t.kind, t.state) as k
+                              from public.tv_board(%L::text) as t) r $q$, p_slug)
+$$;
+-- "anon's board of p_slug holds none of the owner's rows of p_other": not ok when the anon call fails
+create function pg_temp.none_of06(p_slug text, p_other text, p_desc text) returns text language plpgsql as $$
+declare v_anon text; v_other text;
+begin
+  v_anon := pg_temp.q06('anon', pg_temp.tks06_sql(p_slug));
+  v_other := pg_temp.q06('owner', pg_temp.tks06_sql(p_other));
+  if v_anon not like '{%' or v_other not like '{%' then
+    return ok(false, p_desc) || E'\n' || diag(format('    call failed: anon %s; owner %s', v_anon, v_other));
+  end if;
+  return is(array(select x from unnest(v_anon::text[]) x where x = any (v_other::text[]) order by x collate "C"),
+            '{}'::text[], p_desc);
+end $$;
+
+-- the anon cell (1)
+select is(pg_temp.q06('anon', pg_temp.board06_sql('e2e-iso3-a')), pg_temp.q06('owner', pg_temp.board06_sql('e2e-iso3-a')),
+  'anon EXECUTE public.tv_board(text) = owner rows (06)');
+-- owner guard (1): A and B each have rows today and no (token_no, kind, state) row in common
+select is(
+  pg_temp.q06('owner', format(
+    $q$ select format('a_ge1=%%s b_ge1=%%s disjoint=%%s', (cardinality(a) >= 1)::text, (cardinality(b) >= 1)::text,
+                   (not (a && b))::text)
+          from (select (%s)::text[] as a, (%s)::text[] as b) x $q$,
+    pg_temp.tks06_sql('e2e-iso3-a'), pg_temp.tks06_sql('e2e-iso3-b'))),
+  'a_ge1=true b_ge1=true disjoint=true',
+  'part 6 guard (06): owner tv_board(A) and tv_board(B) each ≥ 1 row and disjoint as (token_no, kind, state)');
+-- AC-16 (4): A vs B both ways
+select is(pg_temp.q06('anon', pg_temp.board06_sql('e2e-iso3-b')), pg_temp.q06('owner', pg_temp.board06_sql('e2e-iso3-b')),
+  'AC-16 anon tv_board(B) = owner result for B');
+select pg_temp.none_of06('e2e-iso3-b', 'e2e-iso3-a', 'AC-16 anon tv_board(B) holds none of A''s (token_no, kind, state) rows');
+select is(pg_temp.q06('anon', pg_temp.board06_sql('e2e-iso3-a')), pg_temp.q06('owner', pg_temp.board06_sql('e2e-iso3-a')),
+  'AC-16 anon tv_board(A) = owner result for A');
+select pg_temp.none_of06('e2e-iso3-a', 'e2e-iso3-b', 'AC-16 anon tv_board(A) holds none of B''s (token_no, kind, state) rows');
 
 -- part 7 (05 T10 fix, #82): direct calls of private.queue_visit_extras answer only for the caller's staff centers --
 -- guard (1): it exists, so the cells below are not vacuous
