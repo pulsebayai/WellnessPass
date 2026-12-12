@@ -56,6 +56,9 @@ const STATUS: Record<string, number> = {
   would_go_negative: 409,
   already_voided: 409,
   not_voidable: 409,
+  invalid_visit: 400,
+  not_refundable: 409,
+  already_refunded: 409,
   rate_limited: 429,
   error: 500,
 };
@@ -113,7 +116,7 @@ function setStatus(p: Params, status: 'paused' | 'active'): Plan {
 }
 
 // 02 step 20: center actions. Step 21: account.create_or_attach, role.remove, account.reset_pin. 03 A8: member.*, ledger.*.
-// 05 A7: platform.settings.
+// 05 A7: platform.settings. 07 A3: ledger.adjust.
 const ACTIONS: Record<string, (p: Params) => Plan> = {
   'center.create': (p) => {
     const name = optString(p.name);
@@ -220,6 +223,27 @@ const ACTIONS: Record<string, (p: Params) => Plan> = {
         p_staff_poll_interval_ms: p.staffPollIntervalMs,
         p_tv_poll_interval_ms: p.tvPollIntervalMs,
         p_tv_served_linger_s: p.tvServedLingerS,
+      },
+    };
+  },
+  // 07 step A3 (spec API → console-admin action ledger.adjust; D-30 explicit centerId, D-63). visitId absent/null →
+  // null, else a UUID; quantity a JSON integer within int4, else invalid_quantity before any SQL call (never 500);
+  // the range (±1…100, exactly +1 with a visit), the reason rule and every state code are decided by SQL.
+  'ledger.adjust': (p) => {
+    const reason = optString(p.reason);
+    const visitId = p.visitId === undefined || p.visitId === null ? null : p.visitId;
+    if (!isUuid(p.centerId) || !isUuid(p.membershipId) || (visitId !== null && !isUuid(visitId)) || reason === BAD) {
+      return { code: 'invalid_request' };
+    }
+    if (!isInt4(p.quantity)) return { code: 'invalid_quantity' };
+    return {
+      fn: 'admin_adjust_credits',
+      args: {
+        p_center_id: p.centerId,
+        p_membership_id: p.membershipId,
+        p_quantity: p.quantity,
+        p_reason: reason,
+        p_visit_id: visitId,
       },
     };
   },

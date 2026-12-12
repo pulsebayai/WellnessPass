@@ -5,7 +5,7 @@
 -- sequence grant is assumed for service_role. Test data only: +91 90000 007xx numbers (docs/test-data.md).
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(71);
+select plan(72);
 
 -- fixture: one audit row (owner insert) that the append-only cases try to change
 insert into public.audit_events (actor_id, actor_role, action, object_type, object_id, center_id, reason, after, request_id) values
@@ -13,11 +13,14 @@ insert into public.audit_events (actor_id, actor_role, action, object_type, obje
    '00000000-0000-4000-8000-0000000c0701', '00000000-0000-4000-8000-0000000c0701', 'E2E fixture reason',
    '{"is_active": false}', '00000000-0000-4000-8000-0000000e0701');
 
--- RLS on both tables, no policies (spec M2)
+-- RLS on both tables (spec M2). Policies: idempotency_keys has none; audit_events has exactly the 07-M3 read policy
+-- (07 spec Test strategy §9 #2, ruled by the owner 12 Dec 11:32: was "both have no policies"; still exact).
 select ok((select relrowsecurity from pg_class where oid = 'public.audit_events'::regclass), 'RLS enabled on audit_events');
 select ok((select relrowsecurity from pg_class where oid = 'public.idempotency_keys'::regclass), 'RLS enabled on idempotency_keys');
-select is((select count(*)::int from pg_policies where schemaname = 'public' and tablename in ('audit_events', 'idempotency_keys')),
-  0, 'audit_events and idempotency_keys have no policies');
+select is((select count(*)::int from pg_policies where schemaname = 'public' and tablename = 'idempotency_keys'),
+  0, 'idempotency_keys has no policies');
+select policies_are('public', 'audit_events', array['audit_events_select_admin'],
+  'audit_events policies = exactly {audit_events_select_admin} (07-M3, D-64)');
 
 -- AC-18 / AC-23: anon and authenticated: every op on audit_events → 42501 (no grant)
 set local role anon;
