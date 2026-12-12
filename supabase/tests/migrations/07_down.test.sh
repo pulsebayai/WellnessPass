@@ -51,10 +51,11 @@ if [ -z "${DB_URL:-}" ]; then
   DB_URL="$(supabase status -o env 2>/dev/null | sed -n 's/^DB_URL="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p')"
 fi
 DB_URL="${DB_URL:-postgresql://postgres:postgres@127.0.0.1:54322/postgres}"
-case "$DB_URL" in
-  *@127.0.0.1:*|*@localhost:*) ;;
-  *) echo "FAIL: 07_down.test.sh writes data and runs only against the local stack (got a non-local DB_URL)"; exit 1 ;;
-esac
+# Host-anchored (verifier note, A6): the authority's host must be 127.0.0.1 or localhost, so a URL that merely
+# contains "@127.0.0.1:" later (query string, password, path) is refused.
+if ! [[ "$DB_URL" =~ ^postgres(ql)?://[^@/?#]*@(127\.0\.0\.1|localhost):[0-9]+(/|$) ]]; then
+  echo "FAIL: 07_down.test.sh writes data and runs only against the local stack (got a non-local DB_URL)"; exit 1
+fi
 
 echo "1..$PLAN"
 tmp="$(mktemp -d)"

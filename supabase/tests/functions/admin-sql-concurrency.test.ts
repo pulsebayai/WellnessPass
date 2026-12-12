@@ -2333,3 +2333,867 @@ Deno.test({
     }
   },
 });
+
+// ===============================================================================================================
+// 07 step A7 (appended): races on admin_adjust_credits (AC-6; spec Test strategy §4 (a)–(g); L only). Written after
+// the A3/A4 code: GREEN ON ARRIVAL under owner ruling R-2 (plan gate 12 Dec 11:49) = the 05 owner decision 4
+// conditions, plus the tester's own condition:
+//   - every forced case asserts the waiter is in T1's pg_blocking_pids, past its idempotency claim (05 A16h
+//     WAITER_SQL), before T1 is released, and afterwards that the stored idempotency row's xmin is the waiter's xid
+//     (waiterProof);
+//   - every forced case also asserts WHICH row the blocked call waits on (pg_locks, waitedOn07): exactly one ungranted
+//     lock (the transactionid of T1's xid, or the tuple lock), exactly one tuple lock, whose relation and ctid resolve
+//     to the expected row (the membership for every lock-order case; the center row when T1 is an uncommitted
+//     deactivation);
+//   - exact outcome sets and row deltas (never "no error"); forced cases 5 iterations per order, sampled 20;
+//   - after every iteration the reconciliation of parts 1–6 over the case's center returns 0 mismatches (parts 1–4 =
+//     reconcile05; part 5 = no stale active visit; part 6 = PART6_SQL, spec NFR 6a–6d) and no RPC error (no 40P01);
+//   - each case prints "A7 iterations: <case>: sampled=<n> forced=<n>; waiter … ; outcomes=…" as a t.step name.
+// Harness: as A16 (each RPC on its own PostgREST connection; T1 = a transaction held open on a direct local Postgres
+// connection). The A16 end case has closed A16's connections and deactivated its centers, so A7 has its own Personas
+// run, poller and connection set, and its own end case. Data (spec Test strategy §10, D-38): throwaway centers
+// e2e-tmp-<runId>-<n> with the test menu; every member, staff and center admin is a member-pool user (+91 90000
+// 6xxxx–9xxxx, never deleted); adjustments only on pool members at these throwaway centers; reasons carry the run
+// marker "E2E adjust <runId>"; fixture wallets never touched (checked unchanged at the end).
+
+const p07 = new Personas(countingClient());
+const a07 = p07.admin;
+const REASON07 = `E2E adjust ${p07.runId}`;
+let seq07 = 0;
+const all07: Q7[] = [];
+
+// --- direct Postgres (own set; local only) ----------------------------------------------------------------------
+const opened07 = new Set<Client>();
+async function conn07(): Promise<Client> {
+  const c = await connect04();
+  opened04.delete(c); // owned by A7
+  opened07.add(c);
+  return c;
+}
+async function disconnect07(c: Client): Promise<void> {
+  opened07.delete(c);
+  await c.end().catch(() => {});
+}
+let poll07: Promise<Client> | null = null;
+const poller07 = () => (poll07 ??= conn07());
+
+/** As waitBlocked05, on the A7 poller (WAITER_SQL: in T1's pg_blocking_pids, row-lock wait, past its claim). */
+async function waitBlocked07(pid: number, pending: Promise<unknown>, label: string, fn: string): Promise<Waiter> {
+  if (!/^[a-z_][a-z0-9_]*$/.test(fn)) throw new Error(`harness: bad function name for waitBlocked07 (${label})`);
+  const settled: { done: boolean; v?: unknown } = { done: false };
+  pending.then((v) => { settled.done = true; settled.v = v; }, (e) => { settled.done = true; settled.v = e; });
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
+    if (settled.done) throw new Error(`harness: call never blocked on T1 (${label} finished first: ${JSON.stringify(settled.v)?.slice(0, 200)})`);
+    const w = await matchWaiter(await poller07(), pid, fn);
+    if (w) {
+      console.log(`waitBlocked07 ${label} (${fn}): pid ${w.pid} xid ${w.xid} in pg_blocking_pids of T1 ${pid}, wait_event ${w.waitEvent}${w.more > 0 ? ` (+${w.more} more)` : ''}`);
+      return w;
+    }
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  throw new Error(`harness: call never blocked on T1 (${label}: no ${fn} session past its claim in a row-lock wait on T1 within 5 s)`);
+}
+
+/** Relations a forced waiter may be found waiting on; the name is interpolated only from this allow-list. */
+const REL07: Record<string, string> = {
+  'public.center_memberships': 'public.center_memberships',
+  'public.centers': 'public.centers',
+  'public.visits': 'public.visits',
+  'public.orders': 'public.orders',
+  'public.credit_ledger': 'public.credit_ledger',
+  'public.subscriptions': 'public.subscriptions',
+};
+type Expect07 = { rel: string; rowId: string };
+
+/** Tester's condition (plan AC-6 row, 12 Dec): while T1 still holds, the waiter's pg_locks show exactly one
+ * ungranted lock — the transactionid of one of T1's own xids (or, behind another waiter, the tuple lock itself) — and exactly
+ * one tuple lock (heap_lock_tuple / heap_update take it before waiting on the xmax), whose relation and ctid resolve
+ * to `expect` (the row the lock order says the call must wait on). Returns the evidence line. */
+async function waitedOn07(w: Waiter, t1pid: number, expect: Expect07, label: string): Promise<string> {
+  const conn = await poller07();
+  // T1's own transaction ids: its top-level xid and any subtransaction xids (a plpgsql exception block) whose row
+  // locks it holds; each has a granted transactionid lock of T1's pid.
+  const t1x = (await q04<{ xid: string }>(conn,
+    "select transactionid::text as xid from pg_locks where pid = $1::int and locktype = 'transactionid' and granted", t1pid)).map((r) => r.xid);
+  const locks = await q04<{ locktype: string; rel: string | null; page: number | null; tuple: number | null; txid: string | null; granted: boolean }>(conn,
+    `select l.locktype, case when l.relation is null then null else n.nspname || '.' || c.relname end as rel,
+            l.page, l.tuple::int as tuple, l.transactionid::text as txid, l.granted
+       from pg_locks l
+       left join pg_class c on c.oid = l.relation
+       left join pg_namespace n on n.oid = c.relnamespace
+      where l.pid = $1::int and (l.locktype = 'tuple' or not l.granted)`, w.pid);
+  const desc = JSON.stringify(locks);
+  const waiting = locks.filter((l) => !l.granted);
+  const tuples = locks.filter((l) => l.locktype === 'tuple');
+  assertEquals(waiting.length, 1, `${label}: the waiter waits on exactly one lock (${desc})`);
+  assertEquals(tuples.length, 1, `${label}: the waiter holds or awaits exactly one tuple lock (${desc})`);
+  const wl = waiting[0];
+  if (wl.locktype === 'transactionid') {
+    assert(wl.txid !== null && t1x.includes(wl.txid), `${label}: the awaited transaction ${wl.txid} is T1's (T1 holds ${JSON.stringify(t1x)}; ${desc})`);
+  } else {
+    assertEquals(wl.locktype, 'tuple', `${label}: the ungranted lock is a transactionid or a tuple lock (${desc})`);
+  }
+  const tl = tuples[0];
+  const relName = REL07[tl.rel ?? ''];
+  assert(relName, `${label}: the waited row is in a known relation (got ${tl.rel}; ${desc})`);
+  const rows = await q04<{ id: string }>(conn, `select id::text as id from ${relName} where ctid = $1::tid`, `(${tl.page},${tl.tuple})`);
+  const rowId = rows[0]?.id ?? 'none';
+  const line = `pg_locks: waits on ${tl.rel} row ${rowId} (ctid (${tl.page},${tl.tuple}); ungranted ${wl.locktype}` +
+    `${wl.locktype === 'transactionid' ? ` = T1 xid ${wl.txid}` : ''}; T1 xids ${t1x.join(',')})`;
+  console.log(`waitedOn07 ${label}: ${line}`);
+  assertEquals([tl.rel, rowId], [expect.rel, expect.rowId], `${label}: the blocked call waits on the expected row [${line}]`);
+  return line;
+}
+
+// --- calls --------------------------------------------------------------------------------------------------------
+/** admin_adjust_credits as console-admin calls it (request hash over the canonical body; any 64-hex hash is valid). */
+async function adj07(actor: string, centerId: string, membershipId: string, quantity: number, visitId: string | null, key: string = crypto.randomUUID()): Promise<QCall> {
+  const h = await sha256Hex(canonical({ action: 'ledger.adjust', centerId, membershipId, quantity, reason: REASON07, visitId }));
+  return {
+    fn: 'admin_adjust_credits', key,
+    rpc: { p_actor: actor, p_request_id: key, p_request_hash: h, p_center_id: centerId, p_membership_id: membershipId, p_quantity: quantity, p_reason: REASON07, p_visit_id: visitId },
+    sql: 'select public.admin_adjust_credits($1::uuid, $2::uuid, $3::text, $4::uuid, $5::uuid, $6::integer, $7::text, $8::uuid) as r',
+    params: [actor, key, h, centerId, membershipId, quantity, REASON07, visitId],
+  };
+}
+// #76: real Promises, each sent once.
+const via07 = (c: QCall): Promise<Rpc> => Promise.resolve(a07.rpc(c.fn, c.rpc)) as Promise<Rpc>;
+const checkIn07 = (a: CheckInArgs): Promise<Rpc> => Promise.resolve(a07.rpc('member_check_in', a)) as Promise<Rpc>;
+
+const adjOk = (entryId: string, balance: number, visitId: string | null) => ({ ok: true, entryId, balance, visitId });
+const ALREADY = (entryId: string) => ({ ok: false, code: 'already_refunded', entryId });
+const NOT_REFUNDABLE_ACTIVE = { ok: false, code: 'not_refundable', visitStatus: 'active' };
+const NEG = (balance: number) => ({ ok: false, code: 'would_go_negative', balance });
+
+/** Forced order (A16 forced16 + the pg_locks relation check): T1 runs `first` (uncommitted); `second` (PostgREST) must
+ * be seen in T1's pg_blocking_pids past its claim, and waiting on `expect`, before T1 commits. */
+async function forced07<T>(
+  label: string,
+  first: (t1: Client) => Promise<T>,
+  second: QCall | CheckInArgs,
+  fn: string,
+  expect: Expect07,
+  between?: (t1: Client) => Promise<void>,
+): Promise<{ t1: T; r: Rpc; ev: string }> {
+  const s0 = await dbStats(await poller07());
+  const t1 = await openT1();
+  let b1!: T;
+  let r!: Rpc;
+  let w!: Waiter;
+  let on!: string;
+  try {
+    b1 = await first(t1.conn);
+    const pending = isQCall(second) ? via07(second) : checkIn07(second);
+    w = await waitBlocked07(t1.pid, pending, label, fn);
+    on = await waitedOn07(w, t1.pid, expect, label);
+    waiters07++;
+    if (between) await between(t1.conn);
+    await t1.commit();
+    r = await pending;
+  } finally {
+    await t1.close();
+  }
+  assertSentOnce(claimOf(second).key, label);
+  const ev = `${await waiterProof(await poller07(), w, claimOf(second), s0, label, r.error ?? r.data)}; ${on}`;
+  proofs07.push(`${label}: ${ev}`);
+  return { t1: b1, r, ev };
+}
+
+// --- data -----------------------------------------------------------------------------------------------------------
+type Q7 = { c: CheckinCenter; s1: string; s2: string; ca: string; visits: string[]; refunds: number; adjustments: number; linked: number };
+
+async function q7Center(tz?: string): Promise<Q7> {
+  const c = await checkinCenter(p07);
+  if (tz) {
+    const u = await a07.from('centers').update({ timezone: tz }).eq('id', c.id);
+    assertEquals(u.error, null, `setup: timezone ${tz}`);
+  }
+  const s1 = (await p07.poolMember({ role: 'staff', centerId: c.id })).id;
+  const s2 = (await p07.poolMember({ role: 'staff', centerId: c.id })).id;
+  const ca = (await p07.poolMember({ role: 'center_admin', centerId: c.id })).id;
+  const q: Q7 = { c, s1, s2, ca, visits: [], refunds: 0, adjustments: 0, linked: 0 };
+  all07.push(q);
+  return q;
+}
+
+/** Fresh pool member with a membership + own grant (credits 0 = none) at q, no visit. */
+async function m07(pa: string, q: Q7, credits: number): Promise<{ userId: string; membershipId: string; grantId: string | null }> {
+  const u = await p07.poolMember();
+  const r = await rpc03(a07, 'admin_create_or_attach_member', pa, {
+    p_center_id: q.c.id, p_phone_e164: u.phone, p_display_name: u.displayName, p_consent: true,
+    p_notice_version: PRIVACY_NOTICE_VERSION, p_new_user_id: null, p_temp_pin_hash: null,
+  });
+  assertEquals([r.error, r.data?.ok], [null, true], 'setup: pool member attached');
+  const ms = r.data.membershipId as string;
+  let grantId: string | null = null;
+  if (credits > 0) {
+    const g = await grant03(a07, pa, ms, credits, `E2E-A7-${p07.runId}-${++seq07}`);
+    assertEquals([g.error, g.data?.ok], [null, true], 'setup: own grant');
+    grantId = g.data.entryId as string;
+  }
+  await assertNoActiveVisit(a07, u.id, q.c.id); // H-2 / O-5
+  return { userId: u.id, membershipId: ms, grantId };
+}
+
+/** Fresh pool member checked in at q (real member_check_in): tea queued, shake locked. */
+async function v07(pa: string, q: Q7, credits = 1): Promise<QV> {
+  const m = await m07(pa, q, credits);
+  const b = okBody(await checkIn07(await ciArgs(m.userId, q.c)), 'setup check-in');
+  q.visits.push(b.visitId);
+  return { visitId: b.visitId, teaId: b.tea.orderId, shakeId: b.shake.orderId, tokenNo: b.tokenNo, userId: m.userId, membershipId: m.membershipId };
+}
+async function cancel07(staff: string, v: QV): Promise<void> {
+  const r = await via07(await cancel16(staff, v.visitId, false));
+  assertEquals([r.error, r.data?.ok], [null, true], 'setup: staff cancel (no refund)');
+}
+
+type Snap7 = {
+  adjustments: number; linked: number; adjusted: number; refunds: number; refunded: number; cancelled: number; dayClosed: number;
+  notes: number; visits: number; grants: number; voids: number; idem: number;
+};
+const ZERO7: Snap7 = { adjustments: 0, linked: 0, adjusted: 0, refunds: 0, refunded: 0, cancelled: 0, dayClosed: 0, notes: 0, visits: 0, grants: 0, voids: 0, idem: 0 };
+async function snap07(centerId: string, actors: string[]): Promise<Snap7> {
+  const [s] = await q04<Snap7>(await poller07(), `select
+      (select count(*) from public.credit_ledger where center_id = $1::uuid and entry_type = 'adjustment')::int as adjustments,
+      (select count(*) from public.credit_ledger where center_id = $1::uuid and entry_type = 'adjustment' and visit_id is not null)::int as linked,
+      (select count(*) from public.audit_events where center_id = $1::uuid and action = 'credit.adjusted')::int as adjusted,
+      (select count(*) from public.credit_ledger where center_id = $1::uuid and entry_type = 'refund')::int as refunds,
+      (select count(*) from public.audit_events where center_id = $1::uuid and action = 'credit.refunded')::int as refunded,
+      (select count(*) from public.audit_events where center_id = $1::uuid and action = 'visit.cancelled')::int as cancelled,
+      (select count(*) from public.audit_events where center_id = $1::uuid and action = 'visit.day_closed')::int as "dayClosed",
+      (select count(*) from public.credit_ledger_notes where center_id = $1::uuid)::int as notes,
+      (select count(*) from public.visits where center_id = $1::uuid)::int as visits,
+      (select count(*) from public.credit_ledger where center_id = $1::uuid and entry_type = 'grant')::int as grants,
+      (select count(*) from public.credit_ledger where center_id = $1::uuid and entry_type = 'grant_void')::int as voids,
+      (select count(*) from public.idempotency_keys where actor_id::text = any (pg_catalog.string_to_array($2::text, ',')))::int as idem`,
+    centerId, actors.join(','));
+  return s;
+}
+async function delta07(before: Snap7, centerId: string, actors: string[], exp: Partial<Snap7>, label: string): Promise<void> {
+  const after = await snap07(centerId, actors);
+  const d = Object.fromEntries(Object.keys(ZERO7).map((k) => [k, after[k as keyof Snap7] - before[k as keyof Snap7]]));
+  assertEquals(d, { ...ZERO7, ...exp }, `${label}: row deltas`);
+}
+
+/** Part 5 (no stale active visit) + part 6 (spec NFR 6a–6d), scoped to one center; read-only. Part 6 is the same
+ * text A12's reconcile07 runs over all of dev, minus the center filter. */
+const PART56_SQL = `with adj as (
+    select e.id, e.user_id, e.membership_id, e.quantity, e.visit_id
+      from public.credit_ledger e where e.entry_type = 'adjustment' and e.center_id = $1::uuid)
+  select
+    (select count(*) from public.visits v join public.centers c on c.id = v.center_id
+      where v.center_id = $1::uuid and v.status = 'active'
+        and v.service_day < private.service_day(c.timezone, pg_catalog.now()))::int as p5,
+    (select count(*) from adj e
+      where e.quantity not between -100 and 100 or e.quantity = 0
+         or not exists (select 1 from public.credit_ledger_notes n
+                         where n.entry_id = e.id and n.reason is not null
+                           and n.actor_role in ('center_admin', 'platform_admin') and n.actor_id <> e.user_id)
+         or not exists (select 1 from public.audit_events a
+                         where a.object_type = 'ledger_entry' and a.object_id = e.id and a.action = 'credit.adjusted'))::int as p6a,
+    (select count(*) from adj e
+      where e.visit_id is not null
+        and (e.quantity <> 1 or not exists (
+              select 1 from public.visits v
+               where v.id = e.visit_id and v.membership_id = e.membership_id and v.status in ('completed', 'cancelled')
+                 and exists (select 1 from public.credit_ledger d
+                              where d.entry_type = 'debit' and d.quantity = -1 and d.visit_id = v.id
+                                and d.membership_id = e.membership_id))))::int as p6b,
+    (select count(*) from (select e.visit_id from public.credit_ledger e
+                            where e.center_id = $1::uuid and e.visit_id is not null and e.entry_type in ('refund', 'adjustment')
+                            group by e.visit_id having count(*) > 1) x)::int as p6c,
+    ((select count(*) from public.credit_ledger e
+       where e.center_id = $1::uuid and (e.entry_type = 'refund' or (e.entry_type = 'adjustment' and e.visit_id is not null)))
+     > (select count(*) from public.visits v where v.center_id = $1::uuid))::int as p6d,
+    (select count(*) from adj)::int as adjustments,
+    (select count(*) from adj where visit_id is not null)::int as linked`;
+
+/** Parts 1–6 over q's center, 0 mismatches each; visits, refunds and adjustments = the accepted calls. */
+async function reconciled07(label: string, q: Q7): Promise<void> {
+  const r = await reconcile05(a07, [q.c.id]);
+  assertEquals(r.visitIds, [...q.visits].sort(), `${label}: visits = the accepted check-ins`);
+  assertEquals(r.refunds, q.refunds, `${label}: refund rows = the accepted refunds`);
+  assertEquals({
+    perCenterDebitMismatch: r.perCenterDebitMismatch, visitsWithoutOneDebit: r.visitsWithoutOneDebit, badRefunds: r.badRefunds,
+    visitsWithTwoRefunds: r.visitsWithTwoRefunds, refundsWithoutNotes: r.refundsWithoutNotes, refundsWithoutAudit: r.refundsWithoutAudit,
+    centersMoreRefundsThanCancelled: r.centersMoreRefundsThanCancelled, inconsistentVisits: r.inconsistentVisits,
+    rosterMismatch: r.rosterMismatch, negative: r.negative,
+  }, {
+    perCenterDebitMismatch: [], visitsWithoutOneDebit: [], badRefunds: [], visitsWithTwoRefunds: [], refundsWithoutNotes: [],
+    refundsWithoutAudit: [], centersMoreRefundsThanCancelled: [], inconsistentVisits: [], rosterMismatch: [], negative: [],
+  }, `${label}: parts 1–4 (05 reconciliation) 0 mismatches`);
+  const [p] = await q04<{ p5: number; p6a: number; p6b: number; p6c: number; p6d: number; adjustments: number; linked: number }>(
+    await poller07(), PART56_SQL, q.c.id);
+  assertEquals(p, { p5: 0, p6a: 0, p6b: 0, p6c: 0, p6d: 0, adjustments: q.adjustments, linked: q.linked },
+    `${label}: part 5 + part 6 (6a–6d) 0 mismatches; adjustment rows = the accepted adjustments`);
+}
+
+// --- iteration counts for the verifier ---------------------------------------------------------------------------
+const runs07 = new Map<string, { sampled: number; forced: number; outcomes: Record<string, number> }>();
+function it07(race: string, mode: 'sampled' | 'forced', outcome: string): void {
+  const r = runs07.get(race) ?? { sampled: 0, forced: 0, outcomes: {} };
+  r[mode]++;
+  r.outcomes[`${mode}: ${outcome}`] = (r.outcomes[`${mode}: ${outcome}`] ?? 0) + 1;
+  runs07.set(race, r);
+}
+let waiters07 = 0;
+let skipLocked07 = 0;
+const proofs07: string[] = [];
+const reset07 = () => { waiters07 = 0; skipLocked07 = 0; proofs07.length = 0; };
+async function report07(
+  t: Deno.TestContext, race: string,
+  want: { sampled?: number; forced?: number; waiters?: number; skipLocked?: number },
+): Promise<void> {
+  const r = runs07.get(race) ?? { sampled: 0, forced: 0, outcomes: {} };
+  const seen = { waiters: waiters07, skipLocked: skipLocked07 };
+  waiters07 = 0;
+  skipLocked07 = 0;
+  const wantWaiters = want.waiters ?? want.forced ?? 0;
+  const wantSkip = want.skipLocked ?? 0;
+  const line = `A7 iterations: ${race}: sampled=${r.sampled} forced=${r.forced}; waiter seen in pg_blocking_pids (past its claim, pg_locks row checked) before T1 commit ${seen.waiters}/${wantWaiters}` +
+    (wantSkip ? `; SKIP LOCKED never in pg_blocking_pids ${seen.skipLocked}/${wantSkip}` : '') + `; outcomes=${JSON.stringify(r.outcomes)}`;
+  console.log(line);
+  await t.step(line, () => {});
+  for (const p of proofs07.splice(0)) await t.step(`A7 waiter proof: ${p}`, () => {});
+  assertEquals({ sampled: r.sampled, forced: r.forced, waiters: seen.waiters, skipLocked: seen.skipLocked },
+    { sampled: want.sampled ?? 0, forced: want.forced ?? 0, waiters: wantWaiters, skipLocked: wantSkip }, `${race}: iteration counts`);
+}
+
+/** Stale visit (timezone trick, 05 §8) at a fresh center: check-in at Pacific/Pago_Pago, flush every other stale
+ * visit, then the center moves to Pacific/Kiritimati. */
+async function stale07(pa: string, credits: number): Promise<{ q: Q7; v: QV }> {
+  const q = await q7Center('Pacific/Pago_Pago');
+  const v = await v07(pa, q, credits);
+  const flushed = await closeStale(await poller07());
+  if (flushed > 0) console.log(`A7 flush: close_stale_visits closed ${flushed} stale visit(s) of earlier cases/files before the stale setup`);
+  const u = await a07.from('centers').update({ timezone: 'Pacific/Kiritimati' }).eq('id', q.c.id);
+  assertEquals(u.error, null, 'setup: timezone Pacific/Kiritimati');
+  const [{ stale }] = await q04<{ stale: boolean }>(await poller07(),
+    `select v.service_day < private.service_day(c.timezone, pg_catalog.now()) as stale
+       from public.visits v join public.centers c on c.id = v.center_id where v.id = $1::uuid`, v.visitId);
+  assertEquals(stale, true, 'setup: the visit is stale');
+  return { q, v };
+}
+
+/** SKIP LOCKED proof (as closeStaleNotBlocked, on A7 connections): close_stale_visits() on a second session
+ * (lock_timeout 3 s) while T1 holds the membership; T1 never appears in its pg_blocking_pids. */
+async function closeStaleNotBlocked07(t1pid: number, label: string): Promise<number> {
+  const s2 = await conn07();
+  try {
+    await s2.queryArray("set lock_timeout = '3s'");
+    const [{ pid }] = await q04<{ pid: number }>(s2, 'select pg_backend_pid() as pid');
+    const t0 = Date.now();
+    let settled = false;
+    let blocked = false;
+    let samples = 0;
+    const p = closeStale(s2).finally(() => { settled = true; });
+    while (!settled) {
+      const [row] = await q04<{ b: boolean }>(await poller07(), 'select $1::int = any (pg_blocking_pids($2::int)) as b', t1pid, pid);
+      samples++;
+      if (row?.b) blocked = true;
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    const n = await p;
+    console.log(`closeStaleNotBlocked07 ${label}: pid ${pid} returned ${n} in ${Date.now() - t0} ms; ${samples} pg_blocking_pids samples, T1 ${t1pid} seen: ${blocked}`);
+    assertEquals(blocked, false, `${label}: close_stale_visits never in a lock wait on T1 (SKIP LOCKED)`);
+    skipLocked07++;
+    return n;
+  } finally {
+    await disconnect07(s2);
+  }
+}
+
+const MEMBERSHIP = (membershipId: string): Expect07 => ({ rel: 'public.center_memberships', rowId: membershipId });
+
+// --- (a) staff refund of cancelled V ∥ linked adjustment of V -------------------------------------------------------
+
+Deno.test({
+  ...T04,
+  name: 'A7 AC-6 (a) staff refund ∥ linked adjustment of one cancelled visit — forced refund first (T1 = queue_refund_visit, adjustment waits on the membership row) → adjustment {already_refunded, entryId = the refund}; forced adjustment first (T1 = +1 linked adjustment, refund waits on the membership row) → refund {already_refunded, entryId = the adjustment}; sampled: one of those; always exactly 1 credit-back row for V, balance +1 once; reconciled parts 1–6 (forced 5 + 5, sampled 20)',
+  fn: (t) => withPlatformAdmin(a07, async (pa) => {
+    reset07();
+    const race = '(a) refund vs linked adjustment';
+    const q = await q7Center();
+    const actors = [q.s1, q.ca];
+    for (let i = 0; i < L + 2 * FORCED; i++) {
+      const mode = i < L ? 'sampled' : 'forced';
+      const way = i < L ? null : i < L + FORCED ? 'refund first' : 'adjustment first';
+      const label = `${race} ${mode}${way ? ` (${way})` : ''} iteration ${i}`;
+      const v = await v07(pa, q);
+      await cancel07(q.s2, v);
+      const bal = await balanceOf(a07, v.membershipId);
+      const before = await snap07(q.c.id, actors);
+      const [cr, ca] = [await refund16(q.s1, v.visitId), await adj07(q.ca, q.c.id, v.membershipId, 1, v.visitId)];
+      // deno-lint-ignore no-explicit-any
+      let r: any, a: any;
+      if (way === 'refund first') {
+        const f = await forced07(label, (t) => viaConn(t, cr), ca, 'admin_adjust_credits', MEMBERSHIP(v.membershipId));
+        noErr([f.r], label);
+        [r, a] = [f.t1, f.r.data];
+      } else if (way === 'adjustment first') {
+        const f = await forced07(label, (t) => viaConn(t, ca), cr, 'queue_refund_visit', MEMBERSHIP(v.membershipId));
+        noErr([f.r], label);
+        [r, a] = [f.r.data, f.t1];
+      } else {
+        const rs = await Promise.all([via07(cr), via07(ca)]);
+        noErr(rs, label);
+        [r, a] = [rs[0].data, rs[1].data];
+      }
+      if (r.ok === true) {
+        assert(way !== 'adjustment first', `${label}: the refund cannot win after the adjustment`);
+        assertEquals(r, { ok: true, entryId: r.entryId, visitId: v.visitId, tokenNo: v.tokenNo }, `${label}: refund ok`);
+        assertEquals(a, ALREADY(r.entryId), `${label}: adjustment already_refunded (the refund)`);
+        await delta07(before, q.c.id, actors, { refunds: 1, refunded: 1, notes: 1, idem: 2 }, label);
+        q.refunds++;
+        it07(race, mode, 'refund won');
+      } else {
+        assert(way !== 'refund first', `${label}: the adjustment cannot win after the refund`);
+        assertEquals(a, adjOk(a.entryId, bal + 1, v.visitId), `${label}: linked adjustment ok`);
+        assertEquals(r, ALREADY(a.entryId), `${label}: refund already_refunded (the adjustment)`);
+        await delta07(before, q.c.id, actors, { adjustments: 1, linked: 1, adjusted: 1, notes: 1, idem: 2 }, label);
+        q.adjustments++;
+        q.linked++;
+        it07(race, mode, 'adjustment won');
+      }
+      assertEquals(await balanceOf(a07, v.membershipId), bal + 1, `${label}: balance +1 exactly once`);
+      await reconciled07(label, q);
+    }
+    await report07(t, race, { sampled: L, forced: 2 * FORCED });
+  }),
+});
+
+// --- (a2) staff cancel(refund:true) of active V ∥ linked adjustment of V ---------------------------------------------
+
+Deno.test({
+  ...T04,
+  name: 'A7 AC-6 (a2) cancel(refund:true) ∥ linked adjustment of one active visit — forced cancel first (T1 = cancel+refund, adjustment waits on the membership row) → adjustment {already_refunded, entryId = the cancel\'s refundEntryId}; forced adjustment first (T1 = adjustment → stored {not_refundable, visitStatus:active}, cancel waits on the membership row) → cancel ok with a refund; always exactly 1 credit-back (the refund), balance +1; reconciled parts 1–6 (forced 5 + 5)',
+  fn: (t) => withPlatformAdmin(a07, async (pa) => {
+    reset07();
+    const race = '(a2) cancel+refund vs linked adjustment';
+    const q = await q7Center();
+    const actors = [q.s1, q.ca];
+    for (let i = 0; i < 2 * FORCED; i++) {
+      const way = i < FORCED ? 'cancel first' : 'adjustment first';
+      const label = `${race} forced (${way}) iteration ${i}`;
+      const v = await v07(pa, q);
+      const bal = await balanceOf(a07, v.membershipId);
+      const before = await snap07(q.c.id, actors);
+      const [cc, ca] = [await cancel16(q.s1, v.visitId, true), await adj07(q.ca, q.c.id, v.membershipId, 1, v.visitId)];
+      // deno-lint-ignore no-explicit-any
+      let c: any, a: any;
+      if (way === 'cancel first') {
+        const f = await forced07(label, (t) => viaConn(t, cc), ca, 'admin_adjust_credits', MEMBERSHIP(v.membershipId));
+        noErr([f.r], label);
+        [c, a] = [f.t1, f.r.data];
+        assertEquals(a, ALREADY(c.refundEntryId), `${label}: adjustment after the cancel+refund [${f.ev}]`);
+      } else {
+        const f = await forced07(label, (t) => viaConn(t, ca), cc, 'queue_cancel_visit', MEMBERSHIP(v.membershipId));
+        noErr([f.r], label);
+        [c, a] = [f.r.data, f.t1];
+        assertEquals(a, NOT_REFUNDABLE_ACTIVE, `${label}: adjustment saw the active visit (stored) [${f.ev}]`);
+      }
+      assertEquals(c, cancelOk(v, 'cancelled', 'cancelled', c.refundEntryId), `${label}: cancel ok`);
+      assert(typeof c.refundEntryId === 'string', `${label}: the cancel refunded`);
+      await delta07(before, q.c.id, actors, { cancelled: 1, refunds: 1, notes: 1, idem: 2 }, label);
+      assertEquals(await balanceOf(a07, v.membershipId), bal + 1, `${label}: balance +1 exactly`);
+      q.refunds++;
+      it07(race, 'forced', way === 'cancel first' ? 'cancel first: already_refunded' : 'adjustment first: not_refundable, cancel refunds');
+      await reconciled07(label, q);
+    }
+    await report07(t, race, { forced: 2 * FORCED });
+  }),
+});
+
+// --- (b) two −adjustments whose sum exceeds the balance; (b2) two +adjustments ------------------------------------
+
+Deno.test({
+  ...T04,
+  name: 'A7 AC-6 (b) two −2 adjustments at balance 3 (center admin and platform admin, different keys) — exactly one {ok, balance 1}, the other stored {would_go_negative, balance 1}; balance 1, never < 0; forced: T1 = the center admin\'s, the platform admin\'s waits on the membership row → would_go_negative {balance 1}; reconciled parts 1–6 (sampled 20 + forced 5)',
+  fn: (t) => withPlatformAdmin(a07, async (pa) => {
+    reset07();
+    const race = '(b) two -adjustments over the balance';
+    const q = await q7Center();
+    const actors = [q.ca, pa];
+    for (let i = 0; i < L + FORCED; i++) {
+      const mode = i < L ? 'sampled' : 'forced';
+      const label = `${race} ${mode} iteration ${i}`;
+      const m = await m07(pa, q, 3);
+      const before = await snap07(q.c.id, actors);
+      const [c1, c2] = [await adj07(q.ca, q.c.id, m.membershipId, -2, null), await adj07(pa, q.c.id, m.membershipId, -2, null)];
+      // deno-lint-ignore no-explicit-any
+      let b1: any, b2: any;
+      if (mode === 'forced') {
+        const f = await forced07(label, (t) => viaConn(t, c1), c2, 'admin_adjust_credits', MEMBERSHIP(m.membershipId));
+        noErr([f.r], label);
+        [b1, b2] = [f.t1, f.r.data];
+        assertEquals(b2, NEG(1), `${label}: the waiter sees the committed balance [${f.ev}]`);
+      } else {
+        const rs = await Promise.all([via07(c1), via07(c2)]);
+        noErr(rs, label);
+        [b1, b2] = [rs[0].data, rs[1].data];
+      }
+      const win = b1.ok === true ? b1 : b2;
+      const lose = b1.ok === true ? b2 : b1;
+      assertEquals(win, adjOk(win.entryId, 1, null), `${label}: one ok (${JSON.stringify([b1, b2])})`);
+      assertEquals(lose, NEG(1), `${label}: the other would_go_negative {balance = the committed balance}`);
+      await delta07(before, q.c.id, actors, { adjustments: 1, adjusted: 1, notes: 1, idem: 2 }, label);
+      assertEquals(await balanceOf(a07, m.membershipId), 1, `${label}: balance 1, never < 0`);
+      q.adjustments++;
+      it07(race, mode, b1.ok === true ? 'center admin won' : 'platform admin won');
+      await reconciled07(label, q);
+    }
+    await report07(t, race, { sampled: L, forced: FORCED });
+  }),
+});
+
+Deno.test({
+  ...T04,
+  name: 'A7 AC-6 (b2) two +adjustments (+2 center admin, +3 platform admin, different keys) at balance 1 — both ok; each response balance = SUM at its own commit (one commit order fits both); final balance 6; reconciled parts 1–6 (sampled 20)',
+  fn: (t) => withPlatformAdmin(a07, async (pa) => {
+    reset07();
+    const race = '(b2) two +adjustments';
+    const q = await q7Center();
+    const actors = [q.ca, pa];
+    for (let i = 0; i < L; i++) {
+      const label = `${race} sampled iteration ${i}`;
+      const m = await m07(pa, q, 1);
+      const before = await snap07(q.c.id, actors);
+      const rs = await Promise.all([via07(await adj07(q.ca, q.c.id, m.membershipId, 2, null)), via07(await adj07(pa, q.c.id, m.membershipId, 3, null))]);
+      noErr(rs, label);
+      const [b1, b2] = [rs[0].data, rs[1].data];
+      assertEquals([b1, b2], [adjOk(b1.entryId, b1.balance, null), adjOk(b2.entryId, b2.balance, null)], `${label}: both ok`);
+      assert(b1.entryId !== b2.entryId, `${label}: two entries`);
+      assert(serialisable(1, [{ delta: 2, balance: b1.balance }, { delta: 3, balance: b2.balance }]),
+        `${label}: response balances fit one commit order (${b1.balance}, ${b2.balance})`);
+      await delta07(before, q.c.id, actors, { adjustments: 2, adjusted: 2, notes: 2, idem: 2 }, label);
+      assertEquals(await balanceOf(a07, m.membershipId), 6, `${label}: final balance = 1 + 2 + 3`);
+      q.adjustments += 2;
+      it07(race, 'sampled', b1.balance === 3 ? 'center admin committed first' : 'platform admin committed first');
+      await reconciled07(label, q);
+    }
+    await report07(t, race, { sampled: L });
+  }),
+});
+
+// --- (c) linked adjustment of a stale V ∥ close_stale_visits(); (c2) ∥ the member's lazy close ----------------------
+
+Deno.test({
+  ...T04,
+  name: 'A7 AC-6 (c) linked adjustment of a stale active visit ∥ close_stale_visits() — T1 = the adjustment (stored {not_refundable, active}, membership held): close_stale_visits() on a second session returns 0 and is never in T1\'s pg_blocking_pids (SKIP LOCKED); after commit the job closes V (day_closed), no credit-back. Reverse: T1 = close_stale_visits() (returns 1), the adjustment waits on the membership row → ok +1 on the day_closed visit. Never a deadlock, ≤ 1 credit-back; reconciled parts 1–6 (forced 5 + 5)',
+  fn: (t) => withPlatformAdmin(a07, async (pa) => {
+    reset07();
+    const race = '(c) linked adjustment vs close_stale_visits';
+    for (let i = 0; i < 2 * FORCED; i++) {
+      const way = i < FORCED ? 'adjustment holds the membership' : 'close_stale_visits holds it';
+      const label = `${race} forced (${way}) iteration ${i}`;
+      const { q, v } = await stale07(pa, 1);
+      const bal = await balanceOf(a07, v.membershipId);
+      const before = await snap07(q.c.id, [q.ca]);
+      const ca = await adj07(q.ca, q.c.id, v.membershipId, 1, v.visitId);
+      if (i < FORCED) {
+        const t1 = await openT1();
+        try {
+          assertEquals(await viaConn(t1.conn, ca), NOT_REFUNDABLE_ACTIVE, `${label}: T1 adjustment sees V active (uncommitted)`);
+          assertEquals(await closeStaleNotBlocked07(t1.pid, label), 0, `${label}: SKIP LOCKED → 0`);
+          assertEquals(await visitState(a07, v.visitId), { status: 'active', endReason: null, tea: 'queued', shake: 'locked' }, `${label}: visit untouched`);
+          await t1.commit();
+        } finally {
+          await t1.close();
+        }
+        assertEquals(await idemRows(q.ca, ca.key), 1, `${label}: the refusal is stored`);
+        assertEquals((await via07(ca)).data, NOT_REFUNDABLE_ACTIVE, `${label}: replays`);
+        assertEquals(await closeStale(await poller07()), 1, `${label}: after commit the job closes V`);
+        await delta07(before, q.c.id, [q.ca], { dayClosed: 1, idem: 1 }, label);
+        assertEquals(await balanceOf(a07, v.membershipId), bal, `${label}: no credit-back`);
+        it07(race, 'forced', 'adjustment first: not_refundable, job 0 then 1');
+      } else {
+        const f = await forced07(label, async (t) => assertEquals(await closeStale(t), 1, `${label}: T1 job closes V`), ca,
+          'admin_adjust_credits', MEMBERSHIP(v.membershipId));
+        noErr([f.r], label);
+        assertEquals(f.r.data, adjOk(f.r.data.entryId, bal + 1, v.visitId), `${label}: adjustment ok on the day_closed visit [${f.ev}]`);
+        await delta07(before, q.c.id, [q.ca], { dayClosed: 1, adjustments: 1, linked: 1, adjusted: 1, notes: 1, idem: 1 }, label);
+        assertEquals(await balanceOf(a07, v.membershipId), bal + 1, `${label}: +1 once`);
+        q.adjustments++;
+        q.linked++;
+        it07(race, 'forced', 'job first: adjustment ok');
+      }
+      assertEquals(await visitState(a07, v.visitId), { status: 'cancelled', endReason: 'day_closed', tea: 'cancelled', shake: 'cancelled' }, `${label}: V day_closed`);
+      await reconciled07(label, q);
+    }
+    await report07(t, race, { forced: 2 * FORCED, waiters: FORCED, skipLocked: FORCED });
+  }),
+});
+
+Deno.test({
+  ...T04,
+  name: 'A7 AC-6 (c2) linked adjustment of a stale visit ∥ the member\'s member_check_in (lazy close), forced both ways — check-in first (T1 = check-in that closes V and accepts V2, the adjustment waits on the membership row) → adjustment ok +1 on the day_closed V; adjustment first (T1 = adjustment → stored {not_refundable, active}, the check-in waits on the membership row) → check-in closes V and accepts; 1 day_closed row (check_in) either way; reconciled parts 1–6 (forced 5 + 5)',
+  fn: (t) => withPlatformAdmin(a07, async (pa) => {
+    reset07();
+    const race = '(c2) linked adjustment vs lazy close';
+    for (let i = 0; i < 2 * FORCED; i++) {
+      const way = i < FORCED ? 'check-in first' : 'adjustment first';
+      const label = `${race} forced (${way}) iteration ${i}`;
+      const { q, v } = await stale07(pa, 2);
+      const actors = [q.ca, v.userId];
+      const before = await snap07(q.c.id, actors);
+      const ci = await ciArgs(v.userId, q.c);
+      const ca = await adj07(q.ca, q.c.id, v.membershipId, 1, v.visitId);
+      // deno-lint-ignore no-explicit-any
+      let checkin: any;
+      if (way === 'check-in first') {
+        const f = await forced07(label, (t) => checkInOn(t, ci), ca, 'admin_adjust_credits', MEMBERSHIP(v.membershipId));
+        noErr([f.r], label);
+        checkin = f.t1;
+        assertEquals([checkin.ok, checkin.balance], [true, 0], `${label}: T1 check-in accepted (2 credits − 2 debits)`);
+        assertEquals(f.r.data, adjOk(f.r.data.entryId, 1, v.visitId), `${label}: adjustment ok on the closed V [${f.ev}]`);
+        await delta07(before, q.c.id, actors, { dayClosed: 1, visits: 1, adjustments: 1, linked: 1, adjusted: 1, notes: 1, idem: 2 }, label);
+        assertEquals(await balanceOf(a07, v.membershipId), 1, `${label}: 2 − 2 + 1`);
+        q.adjustments++;
+        q.linked++;
+      } else {
+        const f = await forced07(label, (t) => viaConn(t, ca), ci, 'member_check_in', MEMBERSHIP(v.membershipId));
+        noErr([f.r], label);
+        assertEquals(f.t1, NOT_REFUNDABLE_ACTIVE, `${label}: T1 adjustment saw V active (stored)`);
+        checkin = f.r.data;
+        assertEquals([checkin.ok, checkin.balance], [true, 0], `${label}: check-in closes V and accepts [${f.ev}]`);
+        await delta07(before, q.c.id, actors, { dayClosed: 1, visits: 1, idem: 2 }, label);
+        assertEquals(await balanceOf(a07, v.membershipId), 0, `${label}: 2 − 2, no credit-back`);
+      }
+      assert(checkin.visitId !== v.visitId, `${label}: a new visit`);
+      q.visits.push(checkin.visitId);
+      assertEquals(await dayClosedSources(v.visitId), ['check_in'], `${label}: exactly 1 day_closed row (check_in)`);
+      assertEquals(await visitState(a07, v.visitId), { status: 'cancelled', endReason: 'day_closed', tea: 'cancelled', shake: 'cancelled' }, `${label}: V day_closed once`);
+      it07(race, 'forced', way);
+      await reconciled07(label, q);
+    }
+    await report07(t, race, { forced: 2 * FORCED });
+  }),
+});
+
+// --- (d) −adjustment ∥ check-in debit at balance 1 ------------------------------------------------------------------
+
+Deno.test({
+  ...T04,
+  name: 'A7 AC-6 (d) −1 adjustment ∥ member_check_in at balance 1 — exactly one succeeds: check-in first → adjustment stored {would_go_negative, balance 0}; adjustment first → check-in stored {no_credits, centerName, balance 0}; balance 0, never < 0; forced both ways (each waiter on the membership row) + sampled; reconciled parts 1–6 (forced 5 + 5, sampled 20)',
+  fn: (t) => withPlatformAdmin(a07, async (pa) => {
+    reset07();
+    const race = '(d) -adjustment vs check-in debit';
+    const q = await q7Center();
+    for (let i = 0; i < L + 2 * FORCED; i++) {
+      const mode = i < L ? 'sampled' : 'forced';
+      const way = i < L ? null : i < L + FORCED ? 'check-in first' : 'adjustment first';
+      const label = `${race} ${mode}${way ? ` (${way})` : ''} iteration ${i}`;
+      const m = await m07(pa, q, 1);
+      const actors = [q.ca, m.userId];
+      const before = await snap07(q.c.id, actors);
+      const ci = await ciArgs(m.userId, q.c);
+      const ca = await adj07(q.ca, q.c.id, m.membershipId, -1, null);
+      // deno-lint-ignore no-explicit-any
+      let c: any, a: any;
+      if (way === 'check-in first') {
+        const f = await forced07(label, (t) => checkInOn(t, ci), ca, 'admin_adjust_credits', MEMBERSHIP(m.membershipId));
+        noErr([f.r], label);
+        [c, a] = [f.t1, f.r.data];
+      } else if (way === 'adjustment first') {
+        const f = await forced07(label, (t) => viaConn(t, ca), ci, 'member_check_in', MEMBERSHIP(m.membershipId));
+        noErr([f.r], label);
+        [c, a] = [f.r.data, f.t1];
+      } else {
+        const rs = await Promise.all([checkIn07(ci), via07(ca)]);
+        noErr(rs, label);
+        [c, a] = [rs[0].data, rs[1].data];
+      }
+      if (c.ok === true) {
+        assert(way !== 'adjustment first', `${label}: the check-in cannot win after the adjustment`);
+        assertEquals([c.balance, typeof c.visitId], [0, 'string'], `${label}: check-in accepted, balance 0`);
+        assertEquals(a, NEG(0), `${label}: adjustment would_go_negative {balance 0}`);
+        await delta07(before, q.c.id, actors, { visits: 1, idem: 2 }, label);
+        q.visits.push(c.visitId);
+        it07(race, mode, 'check-in won');
+      } else {
+        assert(way !== 'check-in first', `${label}: the adjustment cannot win after the check-in`);
+        assertEquals(a, adjOk(a.entryId, 0, null), `${label}: adjustment ok, balance 0`);
+        assertEquals(c, { ok: false, code: 'no_credits', centerName: q.c.name, balance: 0 }, `${label}: check-in no_credits`);
+        await delta07(before, q.c.id, actors, { adjustments: 1, adjusted: 1, notes: 1, idem: 2 }, label);
+        q.adjustments++;
+        it07(race, mode, 'adjustment won');
+      }
+      assertEquals(await balanceOf(a07, m.membershipId), 0, `${label}: balance 0, never < 0`);
+      await reconciled07(label, q);
+    }
+    await report07(t, race, { sampled: L, forced: 2 * FORCED });
+  }),
+});
+
+// --- (e) adjustment ∥ admin_set_center_active(false) between the claim and the lock ---------------------------------
+
+Deno.test({
+  ...T04,
+  name: 'A7 AC-6 (e) adjustment ∥ center deactivation between the claim and the lock (forced, 5 + 5) — (i) T1 = admin_set_center_active(false) uncommitted: the adjustment passes step 3, claims, locks the membership and waits on the CENTER row (FOR SHARE); (ii) T1 holds the membership row, the adjustment claims and waits on it, T1 deactivates and commits → stored {center_inactive}, same key replays, 0 ledger/notes/audit rows, balance unchanged; reconciled parts 1–6',
+  fn: (t) => withPlatformAdmin(a07, async (pa) => {
+    reset07();
+    const race = '(e) adjustment vs center deactivate';
+    for (let i = 0; i < 2 * FORCED; i++) {
+      const way = i < FORCED ? 'T1 = uncommitted deactivation' : 'T1 holds the membership, deactivates after the claim';
+      const label = `${race} forced (${way}) iteration ${i}`;
+      const q = await q7Center();
+      const m = await m07(pa, q, 2);
+      const bal = await balanceOf(a07, m.membershipId);
+      const before = await snap07(q.c.id, [q.ca]);
+      const call = await adj07(q.ca, q.c.id, m.membershipId, 2, null);
+      const [k, h] = await keyHash('deactivate');
+      const deactivate = async (t: Client) =>
+        assertEquals(await rpcOn(t, SET_ACTIVE_SQL, pa, k, h, q.c.id), { ok: true, centerId: q.c.id, isActive: false }, `${label}: T1 deactivates`);
+      const f = i < FORCED
+        ? await forced07(label, deactivate, call, 'admin_adjust_credits', { rel: 'public.centers', rowId: q.c.id })
+        : await forced07(label, (t) => q04(t, 'select 1 from public.center_memberships where id = $1::uuid for update', m.membershipId), call,
+          'admin_adjust_credits', MEMBERSHIP(m.membershipId), deactivate);
+      assertEquals([f.r.error, f.r.data], [null, CENTER_INACTIVE], `${label}: stored center_inactive [${f.ev}]`);
+      assertEquals(await idemRows(q.ca, call.key), 1, `${label}: the refusal is stored`);
+      await delta07(before, q.c.id, [q.ca], { idem: 1 }, `${label}: 0 ledger/notes/audit rows`);
+      const replay = await via07(call);
+      assertEquals([replay.error, replay.data], [null, CENTER_INACTIVE], `${label}: same key replays`);
+      await delta07(before, q.c.id, [q.ca], { idem: 1 }, `${label}: replay wrote nothing`);
+      assertEquals(await balanceOf(a07, m.membershipId), bal, `${label}: balance unchanged`);
+      assertEquals(await isActive(a07, q.c.id), false, `${label}: center inactive`);
+      it07(race, 'forced', `(${i < FORCED ? 'i' : 'ii'}) center_inactive stored`);
+      await reconciled07(label, q);
+    }
+    await report07(t, race, { forced: 2 * FORCED });
+  }),
+});
+
+// --- (f) same key + body ×5 concurrent -------------------------------------------------------------------------------
+
+Deno.test({
+  ...T04,
+  name: 'A7 AC-5/AC-6 (f) same key + body ×5 concurrent — even iterations +2 unlinked, odd iterations +1 linked to a staff-cancelled visit → five identical {ok, entryId, balance, visitId} bodies, 1 adjustment, 1 notes row, 1 credit.adjusted audit row, 1 idempotency row, balance + quantity exactly; reconciled parts 1–6 (sampled 20)',
+  fn: (t) => withPlatformAdmin(a07, async (pa) => {
+    reset07();
+    const race = '(f) same key x5';
+    const q = await q7Center();
+    for (let i = 0; i < L; i++) {
+      const linked = i % 2 === 1;
+      const label = `${race} sampled${linked ? ' linked' : ''} iteration ${i}`;
+      let membershipId: string;
+      let visitId: string | null = null;
+      if (linked) {
+        const v = await v07(pa, q);
+        await cancel07(q.s1, v);
+        membershipId = v.membershipId;
+        visitId = v.visitId;
+      } else {
+        membershipId = (await m07(pa, q, 1)).membershipId;
+      }
+      const qty = linked ? 1 : 2;
+      const bal = await balanceOf(a07, membershipId);
+      const before = await snap07(q.c.id, [q.ca]);
+      const c = await adj07(q.ca, q.c.id, membershipId, qty, visitId);
+      const rs = await Promise.all(Array.from({ length: 5 }, () => via07(c)));
+      noErr(rs, label);
+      const b = rs[0].data;
+      assertEquals(b, adjOk(b.entryId, bal + qty, visitId), `${label}: ok`);
+      for (const r of rs) assertEquals(r.data, b, `${label}: identical bodies`);
+      await delta07(before, q.c.id, [q.ca], { adjustments: 1, linked: linked ? 1 : 0, adjusted: 1, notes: 1, idem: 1 }, label);
+      assertEquals(await balanceOf(a07, membershipId), bal + qty, `${label}: + quantity exactly`);
+      q.adjustments++;
+      if (linked) q.linked++;
+      it07(race, 'sampled', linked ? 'linked: identical x5' : 'unlinked: identical x5');
+      await reconciled07(label, q);
+    }
+    await report07(t, race, { sampled: L });
+  }),
+});
+
+// --- (g) adjustment ∥ grant ∥ void ∥ queue actions ∥ check-in on one membership -------------------------------------
+
+Deno.test({
+  ...T04,
+  name: 'A7 AC-6 (g) lock order on one membership — grants 3 (G1) + 2, a staff-cancelled visit V0 (balance 4); at once: −1 adjustment (center admin), +1 adjustment linked to V0 (platform admin), grant +2, void of G1, staff refund of V0, the member\'s check-in → no RPC error in any iteration (no 40P01); grant ok; void ok|would_go_negative; −1 ok|would_go_negative; exactly one of the V0 refund / linked adjustment ok and the other {already_refunded, entryId = the winner}; check-in ok|no_credits; SUM = 4 + the committed deltas, never < 0; row deltas = the accepted calls; reconciled parts 1–6 (sampled 20)',
+  fn: (t) => withPlatformAdmin(a07, async (pa) => {
+    reset07();
+    const race = '(g) adjustment vs grant, void, refund, check-in';
+    const q = await q7Center();
+    for (let i = 0; i < L; i++) {
+      const label = `${race} sampled iteration ${i}`;
+      const m = await m07(pa, q, 3);
+      const g2 = await grant03(a07, pa, m.membershipId, 2, `E2E-A7-${p07.runId}-${++seq07}`);
+      assertEquals([g2.error, g2.data?.ok], [null, true], 'setup: second grant');
+      const b0 = okBody(await checkIn07(await ciArgs(m.userId, q.c)), 'setup check-in V0');
+      q.visits.push(b0.visitId);
+      const r0 = await via07(await cancel16(q.s2, b0.visitId, false));
+      assertEquals([r0.error, r0.data?.ok], [null, true], 'setup: V0 staff-cancelled (no refund)');
+      assertEquals(await balanceOf(a07, m.membershipId), 4, 'setup: balance 4');
+      const actors = [pa, q.ca, q.s1, m.userId];
+      const before = await snap07(q.c.id, actors);
+      const [cu, cl, cr] = [
+        await adj07(q.ca, q.c.id, m.membershipId, -1, null), await adj07(pa, q.c.id, m.membershipId, 1, b0.visitId), await refund16(q.s1, b0.visitId),
+      ];
+      const rs = await Promise.all([
+        via07(cu), via07(cl), grant03(a07, pa, m.membershipId, 2, `E2E-A7-${p07.runId}-${++seq07}`), void03(a07, pa, m.grantId!),
+        via07(cr), checkIn07(await ciArgs(m.userId, q.c)),
+      ]);
+      noErr(rs, label);
+      const [au, al, gr, vo, rf, ci] = rs.map((x) => x.data);
+      const outcome = (x: { ok: boolean; code?: string }) => (x.ok ? 'ok' : x.code!);
+      assertEquals(gr, { ok: true, entryId: gr.entryId, subscriptionId: gr.subscriptionId, balance: gr.balance }, `${label}: grant ok`);
+      if (vo.ok) assertEquals(vo, { ok: true, entryId: vo.entryId, voidedEntryId: m.grantId, balance: vo.balance }, `${label}: void ok`);
+      else assertEquals(vo, NEG(vo.balance), `${label}: void refusal`);
+      if (au.ok) assertEquals(au, adjOk(au.entryId, au.balance, null), `${label}: −1 ok`);
+      else assertEquals(au, NEG(au.balance), `${label}: −1 refusal`);
+      if (ci.ok) assertEquals([typeof ci.visitId, ci.balance >= 0], ['string', true], `${label}: check-in ok`);
+      else assertEquals(ci, { ok: false, code: 'no_credits', centerName: q.c.name, balance: 0 }, `${label}: check-in refusal`);
+      assert(al.ok !== rf.ok, `${label}: exactly one credit-back for V0 (${JSON.stringify([al, rf])})`);
+      if (rf.ok) {
+        assertEquals(rf, { ok: true, entryId: rf.entryId, visitId: b0.visitId, tokenNo: b0.tokenNo }, `${label}: refund ok`);
+        assertEquals(al, ALREADY(rf.entryId), `${label}: linked adjustment already_refunded`);
+        q.refunds++;
+      } else {
+        assertEquals(al, adjOk(al.entryId, al.balance, b0.visitId), `${label}: linked adjustment ok`);
+        assertEquals(rf, ALREADY(al.entryId), `${label}: refund already_refunded`);
+        q.linked++;
+      }
+      for (const [x, n] of [[au, '−1'], [al, 'linked +1'], [gr, 'grant'], [vo, 'void'], [ci, 'check-in']] as const) {
+        if (typeof x.balance === 'number') assert(x.balance >= 0, `${label}: ${n} balance ${x.balance} ≥ 0`);
+      }
+      if (ci.ok) q.visits.push(ci.visitId);
+      const nAdj = Number(au.ok) + Number(al.ok);
+      q.adjustments += nAdj;
+      const expectSum = 4 + 2 - 3 * Number(vo.ok) - Number(au.ok) + 1 - Number(ci.ok);
+      assertEquals(await balanceOf(a07, m.membershipId), expectSum, `${label}: SUM = 4 + the committed deltas`);
+      assert(expectSum >= 0, `${label}: never < 0`);
+      await delta07(before, q.c.id, actors, {
+        adjustments: nAdj, linked: Number(al.ok), adjusted: nAdj, refunds: Number(rf.ok), refunded: Number(rf.ok),
+        notes: 1 + Number(vo.ok) + nAdj + Number(rf.ok), visits: Number(ci.ok), grants: 1, voids: Number(vo.ok), idem: 6,
+      }, label);
+      it07(race, 'sampled', `−1 ${outcome(au)} / void ${outcome(vo)} / credit-back ${rf.ok ? 'refund' : 'adjustment'} / check-in ${outcome(ci)}`);
+      await reconciled07(label, q);
+    }
+    await report07(t, race, { sampled: L });
+  }),
+});
+
+Deno.test({
+  ...T04,
+  name: 'A7 end: fixture wallets unchanged since the A10 start; every A7 center reconciled (parts 1–6); this run\'s A7 centers deactivated; iteration counts printed (pool members never deleted, D-38)',
+  fn: async (t) => {
+    try {
+      assert(fixtureAtStart04, 'start snapshot missing');
+      assertEquals(await fixtureWallets(a07), fixtureAtStart04, 'fixture wallets unchanged');
+      assert(all07.length > 0, 'A7 created centers');
+      for (const q of all07) await reconciled07(`A7 end ${q.c.slug}`, q);
+      for (const [race, r] of runs07) {
+        const line = `A7 iterations (summary): ${race}: sampled=${r.sampled} forced=${r.forced}`;
+        console.log(line);
+        await t.step(line, () => {});
+      }
+    } finally {
+      for (const c of [...opened07]) await disconnect07(c);
+      const live = await a07.from('centers').select('id').like('slug', `e2e-tmp-${p07.runId}-%`).eq('is_active', true);
+      assertEquals(live.error, null);
+      for (const c of live.data ?? []) await deactivateCenter(a07, c.id as string);
+      assertEquals(await p07.cleanup(), []);
+    }
+  },
+});
