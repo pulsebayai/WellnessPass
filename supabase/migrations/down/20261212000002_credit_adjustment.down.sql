@@ -3,11 +3,15 @@
 -- 07 data (05 F1): fix forward instead.
 -- Grown per step (architect A-R3 (a)): this file keeps the spec's down order at every pass; later passes insert their
 -- statements above the earlier ones (A4 restores, then A3's drop function, then A2's part).
+-- A3 part: public.admin_adjust_credits dropped.
 -- A2 part: the constraint trigger credit_ledger_adjustment_complete and its function dropped;
 -- credit_ledger_reserved_types restored verbatim (from 20261210000001); index credit_ledger_one_credit_back_per_visit
 -- dropped; audit_reason_required restored to the 05 form; credit_ledger_shape re-added in the 05 form `not valid`.
 -- Adjustment rows and credit.adjusted audit rows stay (append-only, D-38); they carry a reason, so the 05 audit form
 -- holds; the 05 shape's coalesce(…, false) refuses every new adjustment (AC-16).
+
+-- function (A3):
+drop function public.admin_adjust_credits(uuid, uuid, text, uuid, uuid, integer, text, uuid);
 
 -- trigger:
 drop trigger credit_ledger_adjustment_complete on public.credit_ledger;
