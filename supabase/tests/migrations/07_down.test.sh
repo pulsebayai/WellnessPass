@@ -464,10 +464,16 @@ pass "after the downs every 07 object is gone and the 02 index audit_events_cent
 pass "after the downs the enum keeps 'adjustment' (M1 down is a no-op)"
 
 fingerprint > "$tmp/f_down"
-sed -e '/^con public\.credit_ledger credit_ledger_shape type=c /{s/ v=true / v=false /;s/$/ NOT VALID/;}' \
-    -e '/^type public\.ledger_entry_type e /s/$/,adjustment/' "$tmp/f06" > "$tmp/f06_expected"
-[ "$(diff "$tmp/f06" "$tmp/f06_expected" | grep -c '^>')" = 2 ] \
-  || fail "after the downs catalog = F06 except: enum keeps 'adjustment', credit_ledger_shape NOT VALID" "expected-fingerprint edits did not match exactly 2 lines"
+# The shape's definition spans several output lines (pg_get_constraintdef keeps the CASE line breaks): v=true → v=false
+# on its first line, and " NOT VALID" after its closing "END, false))", the first line from there that ends with it.
+awk '
+  /^con public\.credit_ledger credit_ledger_shape type=c / { sub(/ v=true /, " v=false "); inshape = 1 }
+  inshape && /END, false\)\)$/ { $0 = $0 " NOT VALID"; inshape = 0 }
+  /^type public\.ledger_entry_type e / { $0 = $0 ",adjustment" }
+  { print }
+' "$tmp/f06" > "$tmp/f06_expected"
+[ "$(diff "$tmp/f06" "$tmp/f06_expected" | grep -c '^>')" = 3 ] \
+  || fail "after the downs catalog = F06 except: enum keeps 'adjustment', credit_ledger_shape NOT VALID" "expected-fingerprint edits did not match exactly 3 lines (shape first + last line, enum)"
 cmp -s "$tmp/f06_expected" "$tmp/f_down" \
   || fail "after the downs catalog = F06 except: enum keeps 'adjustment', credit_ledger_shape NOT VALID" "$(fp_diff "$tmp/f06_expected" "$tmp/f_down")"
 pass "after the downs catalog = F06 except: enum keeps 'adjustment', credit_ledger_shape NOT VALID"
