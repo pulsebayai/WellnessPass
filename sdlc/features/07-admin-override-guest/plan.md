@@ -417,3 +417,15 @@ Not recommended to cut: A1 characterization, A5 isolation/privacy tests, A6 down
 - **Deviations:** none.
 - **Assumptions:** [Certain] the only red line is the `format` boolean rendering in 0044 l.327–330. [Likely] with that expectation corrected (`t|t|jsonb`, or `::text` casts), the run goes full green with no code change.
 - **Next:** tester (fix 0044 test 1 expectation), then a re-run on the same code → verifier (ledger + auth checklist; red 48950276083).
+
+#### tester · step A3 fix · 2026-12-12
+- **Read:** builder A3 handoff (Blocked - needs tester, run 48951167912, head dfd00fb: 0044 test 1 got `t|t|jsonb`); orchestrator message with the architect's ruling (a) on 4 KB; C3.
+- **Produced:**
+  - `7325dbf` (`test:`):
+    - 0044 test 1: expected `'t|t|jsonb'`. `format('%s', boolean)` renders t/f, so the old expected value could never match. Same three facts, same strictness.
+    - `console-admin-adjust.test.ts`: the 4097-byte case is renamed "oversized malformed body … never 500 (console-admin has no body-size limit; this case does not test one)". The assertion is unchanged.
+    - C3: 0043 test name now cites `07_down.test.sh` (A6) instead of `02_app_role.test.sh`. Name only.
+  - `623d397` (`plan:`): spec Test strategy §3 row 4 now reads "oversized malformed body → 400, never 500; console-admin has no size limit".
+- **State:** CI run **48952188179** (head 623d397) **full green**, 11/11 jobs. `db`: pgTAP `Files=42, Tests=4521, PASS` (0044 63/63). The migration-test steps now ran and passed: 02_app_role 1..29, 03 1..22, 04 1..36, 05 1..73, 06 1..26. `functions`: 501 tests, 0 failures.
+- **Assumptions:** [Certain] no assertion was weakened. Only the expected literal's rendering and two names changed.
+- **Next:** verifier for A3 (ledger + auth checklist): red run 48950276083, green run 48952188179.
