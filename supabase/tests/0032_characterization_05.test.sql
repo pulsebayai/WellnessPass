@@ -107,8 +107,9 @@ select is((select must_change_pin from public.auth_pins where user_id = pg_temp.
 select is(pg_temp.cols32('public.ledger_history'),
   array['id:uuid', 'membership_id:uuid', 'user_id:uuid', 'center_id:uuid', 'entry_type:ledger_entry_type',
         'quantity:int4', 'order_ref:text', 'voids_entry_id:uuid', 'voided_by_entry_id:uuid', 'voided_at:timestamptz',
-        'created_at:timestamptz', 'visit_id:uuid', 'visit_token_no:int4'],
-  'ledger_history full column list in attnum order (name:type), 04 = 05: no reason, no actor (D-36)');
+        'created_at:timestamptz', 'visit_id:uuid', 'visit_token_no:int4', 'visit_status:visit_status',
+        'visit_credit_returned:bool'],
+  'ledger_history full column list in attnum order (name:type), 04 = 05 = 07-A minus the two flags: no reason, no actor (D-36)');
 
 -- (2) my_memberships, member_roster (2) ----------------------------------------------------------------------------
 select is(pg_temp.cols32('public.my_memberships'),

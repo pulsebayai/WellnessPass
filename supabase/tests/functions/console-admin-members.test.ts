@@ -729,7 +729,7 @@ gatewayTest('AC-21 member REST subscriptions/notes/status_changes → [] — the
   const h = await uc.from('ledger_history').select('*').eq('membership_id', mid);
   assertEquals(h.error, null);
   assert((h.data?.length ?? 0) >= 1, 'member reads own ledger_history');
-  const allowed = ['id', 'membership_id', 'user_id', 'center_id', 'entry_type', 'quantity', 'order_ref', 'voids_entry_id', 'voided_by_entry_id', 'voided_at', 'created_at', 'visit_id', 'visit_token_no'];
+  const allowed = ['id', 'membership_id', 'user_id', 'center_id', 'entry_type', 'quantity', 'order_ref', 'voids_entry_id', 'voided_by_entry_id', 'voided_at', 'created_at', 'visit_id', 'visit_token_no', 'visit_status', 'visit_credit_returned'];
   for (const row of h.data ?? []) {
     assertEquals(Object.keys(row).sort(), [...allowed].sort(), 'ledger_history columns (no reason, actor or request id)');
   }
