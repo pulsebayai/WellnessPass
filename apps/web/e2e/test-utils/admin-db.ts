@@ -678,3 +678,35 @@ export async function recordPoolGrants(o: {
   await Promise.all(Array.from({ length: width }, worker));
   return written;
 }
+
+// ---------- 07 A9: credit adjustment on a pool membership (set-up for the audit page) ----------
+
+/**
+ * Credit adjustment (±1…100, optional visit link = +1) on a pool membership through the real SQL function
+ * admin_adjust_credits (console-admin `ledger.adjust`, D-63), acting as `actorId` (a center admin there or a platform
+ * admin), explicit `centerId` (D-30). Same guard as the wallet writes: member-pool memberships at throwaway centers
+ * only. The reason should carry the run marker `E2E adjust <runId>` (spec Test strategy §10). Returns the entry id.
+ */
+export async function adjustPoolCredits(o: {
+  membershipId: string;
+  quantity: number;
+  reason: string;
+  actorId: string;
+  visitId?: string | null;
+}): Promise<string> {
+  const centerId = await assertPoolMembership(o.membershipId);
+  const visitId = o.visitId ?? null;
+  const res = await walletCall(
+    'admin_adjust_credits',
+    o.actorId,
+    { centerId, membershipId: o.membershipId, quantity: o.quantity, reason: o.reason, visitId },
+    {
+      p_center_id: centerId,
+      p_membership_id: o.membershipId,
+      p_quantity: o.quantity,
+      p_reason: o.reason,
+      p_visit_id: visitId,
+    },
+  );
+  return String(res.entryId);
+}
