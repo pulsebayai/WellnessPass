@@ -1,5 +1,5 @@
 # Maint: t6-confirm (T6 grant gate re-measures once on a breach)
-Branch `maint/t6-confirm` (from main fe5a0fc) · Owner decision (a), 12 Dec 2026 (roadmap "Maint t6-confirm") · Architecture lock lent from 07 for the D-62 amendment only · Architect design 12 Dec · Status: **draft**
+Branch `maint/t6-confirm` (from main fe5a0fc) · Owner decision (a), 12 Dec 2026 (roadmap "Maint t6-confirm") · Architecture lock lent from 07 for the D-62 amendment only · Architect design 12 Dec · Status: **approved** (owner, 12 Dec 2026 11:27 IST: "let us do T6 fix", recommendations accepted)
 
 ## 1. Problem and evidence
 - T6 = 20 × `console-admin` `ledger.grant` from the runner, pinned `x-region: ap-south-1`, p95 ≤ 1500 ms (D-43 amended). Under D-62 it is the only gate in `volume-timing.test.sh --full` that writes and is HTTP **and** has no re-measure, so one platform blip turns the night red.
@@ -33,3 +33,11 @@ Every file is a test path, so **there is no builder step**. As with nightly-gree
 - R2 Up to 20 extra dev rows on an excused night (§2). This is bounded, volume-only and reported by nothing else. Dev growth stays tracked by `dev growth report`.
 - R3 If tester B reused batch-1 order IDs, batch 2 would fail with a conflict, not a timing error. Case S1 (body log) pins the IDs.
 - R4 The night's runtime grows by ≤ 20 calls (~30 s) only on a breach.
+
+## Owner decisions (12 Dec 2026, 11:27 IST)
+1. Accepted: an excused night writes up to 20 extra 1-credit grants on dev volume member 1999 (≤ 40 per night).
+2. The existing gap (single-call failure lines not ending in ` FAIL`, so the tracking comment does not name them) is out of scope; separate follow-up issue.
+
+## Session log
+#### orchestrator · gate · 2026-12-12
+- Produced: design approved; next tester A (red tests).
