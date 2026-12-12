@@ -152,36 +152,61 @@ test.describe('07 audit page a11y: platform admin …0004 at a throwaway center 
     await expect(main(page).getByRole('link', { name: 'Older entries →', exact: true })).toBeVisible();
 
     await page.getByRole('heading', { level: 1 }).focus();
-    const order: string[] = [];
-    for (let i = 0; i < 160; i++) {
+    // A8/A9 fix: Chromium's native `type="date"` takes one Tab per date segment (spec §2a asks for date inputs), so the
+    // path is recorded per focused *element* (consecutive stops on the same element collapse into one), not per Tab.
+    type Stop = { key: string; kind: string; label: string; focusVisible: boolean };
+    const stops: Stop[] = [];
+    for (let i = 0; i < 200; i++) {
       await page.keyboard.press('Tab');
-      const what = await page.evaluate(() => {
+      const s = await page.evaluate(() => {
+        const w = window as unknown as { __wpKeys?: WeakMap<Element, string>; __wpNext?: number };
+        w.__wpKeys ??= new WeakMap();
+        w.__wpNext ??= 0;
         const a = document.activeElement as HTMLElement | null;
         const m = document.querySelector('main');
-        if (!a || !m || !m.contains(a)) return 'outside';
+        if (!a || !m || !m.contains(a)) return null;
+        if (!w.__wpKeys.has(a)) w.__wpKeys.set(a, `el${w.__wpNext++}`);
         const tag = a.tagName.toLowerCase();
         const text = (a.textContent ?? '').replace(/\s+/g, ' ').trim();
-        if (tag === 'input' || tag === 'select') return 'filter';
-        if (tag === 'button' && text === 'Apply filters') return 'apply';
-        if (tag === 'a' && text === 'Clear filters') return 'clear';
+        const label = (a as HTMLInputElement).labels?.[0]?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
         const href = a.getAttribute('href') ?? '';
-        if (tag === 'a' && /^\/console\/members\/[0-9a-f-]{36}$/i.test(href)) return 'member';
-        if (tag === 'a' && (text === 'Older entries →' || text === '← Newer entries')) return 'paging';
-        return `other:${tag}:${text.slice(0, 40)}`;
+        let kind = `other:${tag}:${text.slice(0, 40)}`;
+        if (tag === 'input' || tag === 'select') kind = 'filter';
+        else if (tag === 'button' && text === 'Apply filters') kind = 'apply';
+        else if (tag === 'a' && text === 'Clear filters') kind = 'clear';
+        else if (tag === 'a' && /^\/console\/members\/[0-9a-f-]{36}$/i.test(href)) kind = 'member';
+        else if (tag === 'a' && (text === 'Older entries →' || text === '← Newer entries')) kind = 'paging';
+        return { key: w.__wpKeys.get(a)!, kind, label, focusVisible: a.matches(':focus-visible') };
       });
-      if (what === 'outside') {
-        if (order.length > 0) break;
+      if (s === null) {
+        if (stops.length > 0) break;
         continue;
       }
-      order.push(what);
+      if (stops.at(-1)?.key !== s.key) stops.push(s);
     }
     const rank: Record<string, number> = { filter: 0, apply: 1, clear: 2, member: 3, paging: 4 };
-    const ranked = order.filter((w) => w in rank);
+    const ranked = stops.filter((x) => x.kind in rank).map((x) => x.kind);
     for (const k of Object.keys(rank)) expect(ranked, `TAB reaches ${k}`).toContain(k);
     for (let i = 1; i < ranked.length; i++) {
       expect(rank[ranked[i]!]!, `TAB order: ${ranked[i - 1]} before ${ranked[i]} (sequence ${ranked.join(',')})`).toBeGreaterThanOrEqual(rank[ranked[i - 1]!]!);
     }
-    expect(ranked.filter((w) => w === 'filter').length, 'From, To, Category, Scope').toBe(4);
+    const filters = stops.filter((x) => x.kind === 'filter');
+    expect(filters.map((x) => x.label), 'filter controls in order, each reached by Tab').toEqual(['From', 'To', 'Category', 'Scope']);
+    for (const x of stops.filter((y) => y.kind in rank)) expect(x.focusVisible, `${x.kind} ${x.label} shows keyboard focus`).toBe(true);
     expect(ranked.filter((w) => w === 'member').length, `member links to ${f.memberName}`).toBeGreaterThan(0);
+
+    // Operable from the keyboard: a date typed into From, Category changed with the arrow keys, Apply with Enter.
+    const from = main(page).getByLabel('From', { exact: true });
+    await from.focus();
+    await page.keyboard.type('01012020');
+    await expect(from).toHaveValue('2020-01-01');
+    const category = main(page).getByLabel('Category', { exact: true });
+    await category.focus();
+    await page.keyboard.press('ArrowDown');
+    await expect(category.locator('option:checked')).not.toHaveText('Credits');
+    await category.selectOption({ label: 'Credits' });
+    await main(page).getByRole('button', { name: 'Apply filters', exact: true }).focus();
+    await page.keyboard.press('Enter');
+    await expect(page).toHaveURL((u) => new URL(u).searchParams.get('from') === '2020-01-01' && new URL(u).searchParams.get('category') === 'credit');
   });
 });

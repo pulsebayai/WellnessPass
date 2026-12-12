@@ -4,7 +4,9 @@
 // Cursor URL contract (tester, A8; the page builds its paging links the same way): `before=<occurred_at>_<id>` for
 // "Older entries →" (cursor = last shown row) and `after=<occurred_at>_<id>` for "← Newer entries" (cursor = first
 // shown row). `<occurred_at>` is the full microsecond ISO string as PostgREST returns it (kept verbatim, never
-// re-formatted through Date); `<id>` is a UUID. Anything else, or both params at once, → no cursor (first page).
+// re-formatted through Date); `<id>` is the bigint `audit_events.id` in canonical decimal (digits only, no sign or
+// leading zero, 1 ≤ id ≤ 9223372036854775807; A8/A9 fix 12 Dec, was "a UUID" by mistake). Anything else, or both
+// params at once, → no cursor (first page).
 // Read filters are PostgREST pairs `[column, '<op>.<value>']`; orders are PostgREST `order` strings.
 //
 // Loading (06 W1 rule): non-literal specifier + local type; each test fails alone with the missing-module error until
@@ -54,7 +56,8 @@ const PA_NO_CENTER: AuditViewer = { role: 'platform_admin', activeCenter: null }
 const CENTER_SCOPE = { kind: 'center', centerId: CENTER_ID, timezone: KOLKATA } as const;
 
 const TS = '2026-12-12T04:45:00.123456+00:00';
-const ID = '0a000000-0000-4000-8000-0000000000a1';
+const ID = '4217';
+const UUID_ID = '0a000000-0000-4000-8000-0000000000a1';
 
 const SELECT_COLUMNS = [
   'id', 'occurred_at', 'center_name', 'center_timezone', 'category', 'action', 'actor_role', 'actor_name', 'object_type',
@@ -178,13 +181,29 @@ describe('parseAuditParams: cursor (full µs ISO + id, verbatim)', () => {
     expect(parseAuditParams({ after: `${TS}_${ID}` }, CA).cursor).toEqual({ dir: 'newer', ts: TS, id: ID });
   });
 
+  it('largest bigint id is accepted verbatim', async () => {
+    const { parseAuditParams } = await load();
+    const max = '9223372036854775807';
+    expect(parseAuditParams({ before: `${TS}_${max}` }, CA).cursor).toEqual({ dir: 'older', ts: TS, id: max });
+  });
+
   it('bad cursors → first page (null), never an error', async () => {
     const { parseAuditParams } = await load();
     const bad: Array<Record<string, string>> = [
       { before: TS },
       { before: ID },
       { before: `yesterday_${ID}` },
-      { before: `${TS}_not-a-uuid` },
+      { before: `${TS}_not-a-number` },
+      { before: `${TS}_${UUID_ID}` },
+      { before: `${TS}_12a` },
+      { before: `${TS}_-5` },
+      { before: `${TS}_+5` },
+      { before: `${TS}_1.5` },
+      { before: `${TS}_0x10` },
+      { before: `${TS}_007` },
+      { before: `${TS}_0` },
+      { before: `${TS}_9223372036854775808` },
+      { before: `${TS}_ 12` },
       { before: `${TS},id.gt.0_${ID}` },
       { before: `${TS}_${ID}_extra` },
       { before: '' },
@@ -300,9 +319,9 @@ describe('auditReads: exactly the spec "Audit read" forms (AC-13 vt half)', () =
   });
 });
 
-// Rows: id n sorts like n (zero-padded hex tail), so "id desc" = n desc.
+// Rows: id n is the bigint audit id n (decimal string), so "id desc" = n desc.
 function rid(n: number): string {
-  return `0a000000-0000-4000-8000-${n.toString(16).padStart(12, '0')}`;
+  return String(n);
 }
 function row(n: number, ts: string): Row {
   return { id: rid(n), occurred_at: ts };

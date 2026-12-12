@@ -43,7 +43,7 @@ import {
   type ThrowawayCenter,
   type ThrowawayUser,
 } from './test-utils/admin-db';
-import { checkIn, checkinCenter, type CheckInCenter, type CheckInMember } from './test-utils/checkin';
+import { checkIn, checkinCenter, sessionTokenFor, type CheckInCenter, type CheckInMember } from './test-utils/checkin';
 import { cancelWithRefund, freshPoolStaff, postQueueAction } from './test-utils/queue-action';
 
 const NEEDS_KEY = 'needs a service key for throwaway centers, pool accounts and their writes (local and dev only)';
@@ -148,6 +148,21 @@ async function setCenterTimezone(centerId: string, tz: string) {
   if (error) throw new Error(`audit-log: set timezone ${tz} failed: ${error.message}`);
 }
 
+/** member-checkin with the member's own session, without checkIn()'s "no active visit" pre-check (UX-AC-16 L). */
+async function checkInOverStaleVisit(m: CheckInMember): Promise<void> {
+  const url = process.env.SUPABASE_URL;
+  const anonKey = process.env.SUPABASE_ANON_KEY;
+  if (!url || !anonKey) throw new Error('audit-log: SUPABASE_URL / SUPABASE_ANON_KEY not set');
+  const token = await sessionTokenFor(m.user.id);
+  const res = await fetch(`${url}/functions/v1/member-checkin`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, apikey: anonKey, 'content-type': 'application/json', 'x-region': 'ap-south-1' },
+    body: JSON.stringify({ idempotencyKey: randomUUID(), centerSlug: m.center.slug, surprise: false, ...m.center.menu }),
+  });
+  const body = (await res.json().catch(() => null)) as { ok?: boolean; code?: string } | null;
+  if (res.status !== 200 || !body?.ok) throw new Error(`audit-log: member-checkin over a stale visit → ${res.status} ${body?.code ?? 'non-JSON'}`);
+}
+
 // ---------- the shared world: X (CA's center) and Y (another center) ----------
 
 type World = {
@@ -165,8 +180,10 @@ type World = {
   yMember: ThrowawayUser;
   yGrantRef: string;
   yMarker: string;
-  /** ids that must never reach the page (membership id allowed only inside member-link hrefs). */
+  /** UUID ids that must never reach the page HTML/RSC (membership id allowed only inside member-link hrefs). */
   forbiddenIds: string[];
+  /** bigint `audit_events.id`s of X's rows: never in main's visible text or accessible names (UX-AC-15). */
+  auditIds: string[];
 };
 
 let worldP: Promise<World> | null = null;
@@ -228,8 +245,13 @@ async function buildWorld(): Promise<World> {
     y.id,
     yMember.id,
     ...(ledger.data ?? []).map((r) => String(r.id)),
-    ...(audit.data ?? []).flatMap((r) => [String(r.id), String(r.object_id ?? ''), String(r.request_id ?? '')]),
+    ...(audit.data ?? []).flatMap((r) => [String(r.object_id ?? ''), String(r.request_id ?? '')]),
   ].filter((v) => v && v !== membershipId);
+  // A8/A9 fix: audit ids are bigints ("67", "128"); as raw digits they occur anywhere in HTML (chunk names, hashes),
+  // so they are checked as whole tokens in main's visible text and accessible names, not in the raw payload.
+  const auditIds = (audit.data ?? []).map((r) => String(r.id));
+  if (auditIds.length !== 9 || !auditIds.every((v) => /^[1-9]\d*$/.test(v))) throw new Error(`audit-log: expected 9 bigint audit ids at X, got ${auditIds.length}`);
+  if (!forbiddenIds.every((v) => UUID.test(v))) throw new Error('audit-log: every forbidden payload id is a UUID');
 
   return {
     x,
@@ -247,6 +269,7 @@ async function buildWorld(): Promise<World> {
     yGrantRef,
     yMarker,
     forbiddenIds: [...new Set(forbiddenIds)],
+    auditIds,
   };
 }
 
@@ -378,7 +401,7 @@ test.describe('07 audit page: pool center admin of throwaway center X', () => {
       expect(body, `${label}: no "before" key`).not.toContain('"before"');
       expect(body, `${label}: no "after" key`).not.toContain('"after"');
       expect(body, `${label}: no membership_id key`).not.toContain('membership_id');
-      for (const id of w.forbiddenIds) expect(body, `${label}: an id of X's objects/actors/audit rows is not in the payload`).not.toContain(id);
+      for (const id of w.forbiddenIds) expect(body, `${label}: a UUID of X's objects/actors/requests is not in the payload`).not.toContain(id);
       const withoutMemberHrefs = body.split(`/console/members/${w.membershipId}`).join('');
       expect(withoutMemberHrefs, `${label}: membership id only inside member-link hrefs`).not.toContain(w.membershipId);
     }
@@ -404,6 +427,28 @@ test.describe('07 audit page: pool center admin of throwaway center X', () => {
       return out;
     });
     for (const n of names) expect(n.match(UUID), `accessible name "${n}" holds no UUID`).toBeNull();
+    for (const id of w.forbiddenIds) expect(visible, 'no UUID of X in main innerText').not.toContain(id);
+
+    // Bigint audit ids (A8/A9 fix): never in visible text or accessible names. Every entry cell is pinned exactly
+    // (expectEntriesMatch), so no id can hide in a cell; the rest of main's text (intro, filters, footer; the result
+    // line is dates only) and every accessible name, except the member's own link name, is checked token by token.
+    expectEntriesMatch(await tableEntries(page), expectedX(w), 'X as CA (privacy)');
+    const outside = await main(page).evaluate((root) => {
+      const clone = root.cloneNode(true) as HTMLElement;
+      clone.querySelectorAll('[data-testid="audit-entry"], [data-testid="audit-result-line"]').forEach((e) => e.remove());
+      return clone.textContent ?? '';
+    });
+    const token = (id: string) => new RegExp(`(?<![\\w.:-])${id}(?![\\w.:-])`);
+    for (const id of w.auditIds) {
+      expect(outside, `audit id ${id} not in main's text outside the entries`).not.toMatch(token(id));
+      for (const n of names.filter((x) => x.trim() !== w.member.name)) expect(n, `audit id ${id} not in accessible name "${n}"`).not.toMatch(token(id));
+    }
+    const attrs = await main(page).evaluate((root) =>
+      [root, ...Array.from(root.querySelectorAll('*'))].flatMap((el) =>
+        Array.from(el.attributes).filter((a) => a.name !== 'href' && a.name !== 'class' && a.name !== 'style').map((a) => a.value),
+      ),
+    );
+    for (const id of w.auditIds) for (const v of attrs) expect(v, `audit id ${id} not in a non-href attribute`).not.toMatch(token(id));
 
     // Every UUID in main's markup sits inside a member-link or paging-link href.
     const stray = await main(page).evaluate((root, src) => {
@@ -429,11 +474,13 @@ test.describe('07 audit page: pool center admin of throwaway center X', () => {
     await guard(page);
 
     for (const scope of ['all', 'platform', w.y.id]) {
-      const res = await openAudit(page, `?scope=${encodeURIComponent(scope)}`);
+      await openAudit(page, `?scope=${encodeURIComponent(scope)}`);
       await expect(main(page).getByText(COPY.introCenter(w.x.name), { exact: true }), `scope=${scope}: center intro`).toBeVisible();
       expect(actions(await tableEntries(page)), `scope=${scope}: X rows`).toEqual(actions(expectedX(w)));
       await expect(main(page).getByRole('alert'), `scope=${scope}: no error`).toHaveCount(0);
-      if (scope === w.y.id) expect(await res.text(), 'the raw scope value is never echoed').not.toContain(w.y.id);
+      // A8/A9 fix: Next 16 serialises the request URL into the router state of the HTML (like an href), so the
+      // non-echo is asserted on the rendered page content (main's markup and text), as UX-AC-15/18 require.
+      if (scope === w.y.id) expect(await main(page).evaluate((el) => el.outerHTML), 'the raw scope value is never rendered').not.toContain(w.y.id);
       expect(await main(page).innerText()).not.toContain(w.yMarker);
     }
   });
@@ -486,12 +533,13 @@ test.describe('07 audit page: platform admin …0004 (storageState)', () => {
     // Bad URL values are ignored, never echoed.
     const marker = `bogus${runId()}`;
     for (const q of [`?category=${marker}`, `?from=2026-02-31&to=${marker}`, `?scope=all`]) {
-      const res = await openAudit(page, q);
+      await openAudit(page, q);
       await expect(main(page).getByText(COPY.introCenter(w.x.name), { exact: true }), `${q}: active center scope`).toBeVisible();
       await expect(main(page).getByLabel('Category').locator('option:checked'), `${q}: All categories`).toHaveText('All categories');
       expect(actions(await tableEntries(page)), `${q}: default filters`).toEqual(actions(expectedX(w)));
       await expect(main(page).getByText(COPY.toBeforeFrom), `${q}: no error`).toHaveCount(0);
-      expect(await res.text(), `${q}: the bad value is not echoed`).not.toContain(marker);
+      // Next 16 puts the request URL into the raw HTML's router state; the rendered page must not echo it (A8/A9 fix).
+      expect(await main(page).evaluate((el) => el.outerHTML), `${q}: the bad value is not rendered`).not.toContain(marker);
       expect(await main(page).innerText()).not.toContain(marker);
     }
   });
@@ -518,7 +566,7 @@ test.describe('07 audit page: platform admin …0004 (storageState)', () => {
     expect(await clear.count(), 'a "Clear filters" link').toBeGreaterThan(0);
     await expect(clear.last()).toHaveAttribute('href', '/console/audit');
 
-    const stale = new URLSearchParams({ before: `2000-01-01T00:00:00.000000+00:00_${'00000000-0000-4000-8000-000000000000'}` });
+    const stale = new URLSearchParams({ before: '2000-01-01T00:00:00.000000+00:00_1' }); // bigint audit id (A8/A9 fix)
     await openAudit(page, `?${stale.toString()}`);
     await expect(entries(page)).toHaveCount(0);
     await expect(emptyText(page)).toHaveText(COPY.noMatch);
@@ -652,7 +700,9 @@ test.describe('07 audit page: platform admin …0004 (storageState)', () => {
     await recordPoolGrant({ membershipId: mId, credits: 3, orderId: `E2E-AUDIT-${runId()}-D`, actorId: paId });
     const v1 = await checkIn({ user: u, membershipId: mId, center: d });
     await setCenterTimezone(d.id, 'Pacific/Kiritimati');
-    await checkIn({ user: u, membershipId: mId, center: d });
+    // The member's next check-in closes the stale visit (D-54 lazy close). test-utils checkIn() refuses while a visit
+    // is active (H-2), so this one call goes to member-checkin directly (A8/A9 fix).
+    await checkInOverStaleVisit({ user: u, membershipId: mId, center: d });
     const t1 = formatToken(v1.tokenNo);
 
     await setActiveCenterCookie(context, d.id);
