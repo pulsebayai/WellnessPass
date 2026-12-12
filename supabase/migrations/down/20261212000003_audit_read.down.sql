@@ -7,3 +7,5 @@ revoke select (id, occurred_at, actor_id, actor_role, action, object_type, objec
 drop policy audit_events_select_admin on public.audit_events;
 drop index public.audit_events_center_category;
 drop index public.audit_events_center_keyset;
+-- Amended 12 Dec 19:23 (owner): M3 drops the 02 index; recreate it verbatim (20261201000002 l.29).
+create index audit_events_center_time on public.audit_events (center_id, occurred_at desc);

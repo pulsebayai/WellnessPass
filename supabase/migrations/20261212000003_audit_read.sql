@@ -5,6 +5,9 @@
 
 -- Keyset per center (ties on occurred_at exist: one job transaction writes many visit.day_closed rows with one now()).
 create index audit_events_center_keyset on public.audit_events (center_id, occurred_at desc, id desc);
+-- Amended 12 Dec 19:23 (owner, A5 block): with the 02 index present the planner chose it and applied `id < cursor`
+-- as a Filter (deep all-ties pages unbounded); the keyset index makes it redundant.
+drop index public.audit_events_center_time;  -- (center_id, occurred_at desc) is a prefix of audit_events_center_keyset
 -- Keyset per center and category. The expression is the view's `category` verbatim, so a category filter on the
 -- view is matched to this index (split_part and CASE are immutable).
 create index audit_events_center_category on public.audit_events (center_id,
