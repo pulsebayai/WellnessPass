@@ -17,6 +17,9 @@
 #     5. T6: 20 × console-admin `ledger.grant` (1 credit, member 1999, order `VOL-T6-<runId>-<n>`) → p95 ≤ 1.5 s,
 #        with the function pinned to the DB region (D-43 amended 5 Dec): every call sends `x-region: ap-south-1` and
 #        T6 fails (exit 1, a `T6 … region …` line) unless every reply's `x-sb-edge-region` header is ap-south-1.
+#        maint t6-confirm (D-62 amended, 12 Dec): T6 is confirm-on-breach like the DB gates (5j): on a p95 breach one
+#        fresh batch of 20 (new keys, orders `VOL-T6-<runId>-r<n>`, region checked on every call); fails only if both
+#        p95s breach; a failed call fails at once and is never re-measured; never more than 40 calls.
 #     5a. 04 A15 (AC-21, #29, I-3) T7: 30 × member_check_in as owner (psql step `T7`) for volume members 0002–0031
 #        (+91 90000 20001…20030; never 0001, which T8 uses) at vol-a, each in one round trip
 #        `begin; <t0 = clock_timestamp()>; select public.member_check_in(…); set constraints all immediate;
@@ -42,8 +45,9 @@
 #        visit/order states, stale active visits (20-min grace after center-local midnight).
 #     5j. maint nightly-green (owner decision 6, 11 Dec): the DB gates T1–T5, T7, T10 and T11 log their distribution
 #        (`distribution`) and are re-measured once on a breach (`confirm_on_breach`); a gate fails only if both p95s
-#        breach. No limit raised, no median gate; the HTTP gates T6, T8, T12, T14 are unchanged. Distribution and
-#        confirm lines go to stdout and $TIMING_RESULTS_DIR/timing-samples.txt; timing.txt keeps one line per gate.
+#        breach. No limit raised, no median gate; the HTTP gate T6 joins them (maint t6-confirm, see 5); the HTTP gates
+#        T8, T12, T14 are unchanged. Distribution and confirm lines go to stdout and
+#        $TIMING_RESULTS_DIR/timing-samples.txt; timing.txt keeps one line per gate.
 #     5k. 06 step 6 (AC-15) T15, after reconcile05: 20 × POST rpc/tv_board?select=token_no,kind,state, the TV's exact
 #        board request (headers apikey (anon key), Content-Type, Accept only; no Authorization, no sign-in), body
 #        {"p_center_slug":"vol-a"} → every reply 200 + a JSON array; p95 ≤ 1 s, median reported. HTTP gate: single-shot.
@@ -297,7 +301,8 @@ self_test() {
 #       `<gate> samples: min <a> / median <b> / p95 <c> / max <d> ms, <k> of <n> over limit`
 #     numbers as p95/median print them; k = samples strictly above the limit (a sample equal to the limit is not over,
 #     as `within`); exit 1 and no line when there are no samples.
-#   confirm_on_breach <gate> <limit_ms> <measure_fn>   (DB gates T1–T5, T7, T10, T11 in --full; HTTP gates unchanged)
+#   confirm_on_breach <gate> <limit_ms> <measure_fn>   (DB gates T1–T5, T7, T10, T11, T16 and, from maint t6-confirm,
+#     the HTTP gate T6 in --full; the other HTTP gates are single-shot)
 #     calls `<measure_fn> 1`; its last non-empty stdout line is the p95, earlier stdout lines are re-printed unchanged.
 #     - p95₁ ≤ limit → `<gate> confirm-on-breach: p95 <p1> ms (limit <L> ms) PASS`, exit 0, no re-measure.
 #     - p95₁ > limit → `::warning::<gate> p95 <p1> ms over limit <L> ms; re-measured once: p95 <p2> ms` after calling
@@ -704,38 +709,68 @@ http_time() {
   say "$t http p95 $(p95 < "$TMP/$t.http") ms over $HTTP_RUNS calls (reported, not gated)${codes:+; non-200:$codes}"
 }
 
-# grant_time <membership id> <run id>: 20 × ledger.grant (1 credit) as the probe admin, pinned to $PINNED_REGION
-# (`x-region`, D-43 amended); every reply's x-sb-edge-region must be $PINNED_REGION, then p95 ≤ 1.5 s.
+# grant_time <membership id> <run id>: the T6 gate (maint t6-confirm, D-62 amended): grant_measure through
+# confirm_on_breach, like db_gate. Distribution, ::warning:: and confirm-on-breach lines go to stdout and $SAMPLES_OUT;
+# timing.txt keeps exactly one T6 line:
+#   `T6 console-admin ledger.grant: p95 <p> ms over 20 calls (limit 1500 ms; region ap-south-1 on all) PASS`, or after a
+#   breach `… p95 <p1> ms, re-measured <p2> ms over 20 calls each (limit 1500 ms; region ap-south-1 on all) PASS|FAIL`,
+#   or a failed call's line (grant_measure's $TMP/T6.fail). A failed call is never re-measured; ≤ 2 batches (40 calls).
 grant_time() {
-  local mid="$1" run_id="$2" n res status key p region
-  : > "$TMP/T6.samples"
+  G_MID="$1" G_RUN_ID="$2"
+  local res rc last tail="(limit $GRANT_P95_LIMIT_MS ms; region $PINNED_REGION on all)"
+  local once='confirm-on-breach: p95 ([0-9.]+) ms \(limit' twice='confirm-on-breach: p95 ([0-9.]+) ms, re-measured ([0-9.]+) ms \(limit'
+  rm -f "$TMP/T6.fail"
+  res="$(confirm_on_breach T6 "$GRANT_P95_LIMIT_MS" grant_measure)"; rc=$?
+  printf '%s\n' "$res" | tee -a "$SAMPLES_OUT"
+  last="$(cob_last "$res")"
+  if [ "$rc" -eq 0 ] && [[ "$last" =~ $once ]]; then
+    say "T6 console-admin ledger.grant: p95 ${BASH_REMATCH[1]} ms over $GRANT_RUNS calls $tail PASS"
+    return 0
+  fi
+  if [[ "$last" =~ $twice ]]; then
+    if [ "$rc" -eq 0 ]; then
+      say "T6 console-admin ledger.grant: p95 ${BASH_REMATCH[1]} ms, re-measured ${BASH_REMATCH[2]} ms over $GRANT_RUNS calls each $tail PASS"
+      return 0
+    fi
+    say "T6 console-admin ledger.grant: p95 ${BASH_REMATCH[1]} ms, re-measured ${BASH_REMATCH[2]} ms over $GRANT_RUNS calls each $tail FAIL"
+    return 1
+  fi
+  if [ -s "$TMP/T6.fail" ]; then say "$(head -n 1 "$TMP/T6.fail")"; else say "T6 console-admin ledger.grant: FAIL (no measurement)"; fi
+  return 1
+}
+
+# grant_measure <attempt>: one batch of 20 × ledger.grant (1 credit, membership $G_MID) as the probe admin, pinned to
+# $PINNED_REGION (`x-region`, D-43 amended); a fresh idempotency key per call; order IDs `VOL-T6-<runId>-<n>` (attempt 1)
+# or `VOL-T6-<runId>-r<n>` (attempt 2), n = 1…20. Every reply must be 200 + ok:true with x-sb-edge-region =
+# $PINNED_REGION, else measure_fail (call numbers within the batch; `re-measure call <n>` in attempt 2) and exit 1.
+# Runs in a subshell (confirm_on_breach), so it never calls `say`. Prints the distribution, then the p95 last.
+grant_measure() {
+  local attempt="$1" n res status key region sfx='' what='call'
+  local samples="$TMP/T6.samples.$attempt"
+  if [ "$attempt" != 1 ]; then sfx='r'; what='re-measure call'; fi
+  : > "$samples"
   for n in $(seq 1 "$GRANT_RUNS"); do
     key="$(cat /proc/sys/kernel/random/uuid 2>/dev/null || node -e 'console.log(crypto.randomUUID())')"
-    printf '{"action":"ledger.grant","idempotencyKey":"%s","membershipId":"%s","credits":1,"orderId":"VOL-T6-%s-%s"}' \
-      "$key" "$mid" "$run_id" "$n" > "$TMP/grant.json"
+    printf '{"action":"ledger.grant","idempotencyKey":"%s","membershipId":"%s","credits":1,"orderId":"VOL-T6-%s-%s%s"}' \
+      "$key" "$G_MID" "$G_RUN_ID" "$sfx" "$n" > "$TMP/grant.json"
     rm -f "$TMP/grant.hdr"
     res="$(curl -sS -o "$TMP/grant.resp" -D "$TMP/grant.hdr" -w '%{http_code} %{time_total}' -X POST "$API/functions/v1/console-admin" \
       -H 'content-type: application/json' -H 'x-region: ap-south-1' -H "apikey: $SUPABASE_ANON_KEY" -H @"$TMP/admin.auth" \
       --data-binary @"$TMP/grant.json" 2>/dev/null)"
     status="${res%% *}"
     if [ "$status" != 200 ] || ! grep -qE '"ok"[[:space:]]*:[[:space:]]*true' "$TMP/grant.resp"; then
-      say "T6 console-admin ledger.grant: FAIL (call $n: HTTP ${status:-none} $(body_code "$TMP/grant.resp"))"
+      measure_fail T6 "T6 console-admin ledger.grant: FAIL ($what $n: HTTP ${status:-none} $(body_code "$TMP/grant.resp"))"
       return 1
     fi
     region="$(edge_region "$TMP/grant.hdr")"
     if ! region_ok "$region"; then
-      say "T6 console-admin ledger.grant: FAIL (call $n: region $region, want $PINNED_REGION; x-sb-edge-region not pinned)"
+      measure_fail T6 "T6 console-admin ledger.grant: FAIL ($what $n: region $region, want $PINNED_REGION; x-sb-edge-region not pinned)"
       return 1
     fi
-    awk -v s="${res##* }" 'BEGIN { printf "%.1f\n", s * 1000 }' >> "$TMP/T6.samples"
+    awk -v s="${res##* }" 'BEGIN { printf "%.1f\n", s * 1000 }' >> "$samples"
   done
-  p="$(p95 < "$TMP/T6.samples")"
-  if within "$p" "$GRANT_P95_LIMIT_MS"; then
-    say "T6 console-admin ledger.grant: p95 $p ms over $GRANT_RUNS calls (limit $GRANT_P95_LIMIT_MS ms; region $PINNED_REGION on all) PASS"
-    return 0
-  fi
-  say "T6 console-admin ledger.grant: p95 $p ms over $GRANT_RUNS calls (limit $GRANT_P95_LIMIT_MS ms; region $PINNED_REGION on all) FAIL"
-  return 1
+  distribution T6 "$GRANT_P95_LIMIT_MS" < "$samples"
+  p95 < "$samples"
 }
 
 # 04 A15. SQL of one vol-a active menu item id of kind $1 (lowest code), '' when none.

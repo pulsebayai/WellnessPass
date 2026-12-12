@@ -176,6 +176,13 @@ type Stubs = {
   t16Nth?: Record<number, string>;
   /** rpc/tv_board POST (T15) HTTP status / body / seconds; default 200 `[]`, 0.010 s; n-th call overrides (1-based). */
   tvStatus?: number; tvBody?: string; tvBodyNth?: Record<number, string>; tvTime?: string; tvTimeNth?: Record<number, string>;
+  // maint t6-confirm (step 1, additive): T6 console-admin reply seconds and bodies (default 0.010 s, ok:true).
+  /** console-admin seconds for every call; default the stub's 0.010. */
+  consoleTime?: string;
+  /** console-admin seconds for the n-th call only (1-based; the confirm-on-breach batch is calls 21–40). */
+  consoleTimeNth?: Record<number, string>;
+  /** console-admin reply body for the n-th call only (1-based), overriding the default ok:true body. */
+  consoleBodyNth?: Record<number, string>;
 };
 type TimingRun = {
   status: number | null; stdout: string; stderr: string; timing: string | null;
@@ -192,6 +199,8 @@ type TimingRun = {
   log06: string[];
   /** 06 step 6: $TIMING_RESULTS_DIR/timing-samples.txt (maint nightly-green distribution + confirm lines), null if absent */
   samples: string | null;
+  /** maint t6-confirm: the curl stub's CURL_STUB_T6_LOG lines (`console-admin body=<body>`, one per T6 call) */
+  t6Log: string[];
 };
 
 /** 3 warm-ups + 30 measured "Execution Time" lines, as psql -At prints EXPLAIN (FORMAT JSON). */
@@ -279,6 +288,11 @@ function runTiming(args: string[], env: Record<string, string | undefined>, stub
   fs.writeFileSync(path.join(curlRes, 'tv-board.status'), String(stubs.tvStatus ?? 200));
   if (stubs.tvTime !== undefined) fs.writeFileSync(path.join(curlRes, 'tv-board.time'), stubs.tvTime);
   for (const [n, t] of Object.entries(stubs.tvTimeNth ?? {})) fs.writeFileSync(path.join(curlRes, `tv-board.time.${n}`), t);
+  // maint t6-confirm defaults (additive): no console-admin time/body files unless a case asks for them.
+  if (stubs.consoleTime !== undefined) fs.writeFileSync(path.join(curlRes, 'console-admin.time'), stubs.consoleTime);
+  for (const [n, t] of Object.entries(stubs.consoleTimeNth ?? {})) fs.writeFileSync(path.join(curlRes, `console-admin.time.${n}`), t);
+  for (const [n, b] of Object.entries(stubs.consoleBodyNth ?? {})) fs.writeFileSync(path.join(curlRes, `console-admin.json.${n}`), b);
+  const logT6 = path.join(dir, 'curl-t6.log');
   const log06 = path.join(dir, 'curl-06.log');
   const log05 = path.join(dir, 'curl-05.log');
   const sqlLog = path.join(dir, 'psql-sql.log');
@@ -302,6 +316,7 @@ function runTiming(args: string[], env: Record<string, string | undefined>, stub
         CURL_STUB_CHECKIN_REGION_LOG: checkinRegionLog,
         CURL_STUB_05_LOG: log05,
         CURL_STUB_06_LOG: log06,
+        CURL_STUB_T6_LOG: logT6,
         PSQL_STUB_SQL_LOG: sqlLog,
         PSQL_STUB_RESPONSES: psqlRes,
         CURL_STUB_RESPONSES: curlRes,
@@ -326,6 +341,7 @@ function runTiming(args: string[], env: Record<string, string | undefined>, stub
       log05: fs.existsSync(log05) ? fs.readFileSync(log05, 'utf8').split('\n').filter((l) => l.trim() !== '') : [],
       log06: fs.existsSync(log06) ? fs.readFileSync(log06, 'utf8').split('\n').filter((l) => l.trim() !== '') : [],
       samples: fs.existsSync(path.join(results, 'timing-samples.txt')) ? fs.readFileSync(path.join(results, 'timing-samples.txt'), 'utf8') : null,
+      t6Log: fs.existsSync(logT6) ? fs.readFileSync(logT6, 'utf8').split('\n').filter((l) => l.trim() !== '') : [],
     };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -1449,4 +1465,164 @@ test('volume-timing.test.sh --full: earlier gates unchanged with T15/T16 added; 
   const notRun = runTiming(['--full'], { DEV_DB_URL: '', SUPABASE_URL: API_LOCAL });
   assert.equal(notRun.status, 0, `NOT RUN: want exit 0, got ${notRun.status}`);
   assert.equal(notRun.log06.length, 0, 'NOT RUN: a tv_board call was made');
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// maint t6-confirm (owner decision (a), 12 Dec; D-62 amended; sdlc/maint/t6-confirm.md §2). Tester A (red); the
+// grant_time change is tester B's (author ≠ checker). T6 (20 × console-admin ledger.grant, pinned, p95 ≤ 1500 ms)
+// joins confirm-on-breach: on a p95 breach ONE fresh batch of 20 pinned grants (calls 21–40: new idempotency keys,
+// order IDs `VOL-T6-<runId>-r<n>`, same membership, credits 1); fails only if both p95s breach; a failed call (non-200,
+// not ok, wrong region) fails at once and is never re-measured; never more than 40 calls. Each batch prints
+// `T6 samples: …` (stdout + timing-samples.txt); a breach adds `::warning::T6 p95 <p1> ms over limit 1500 ms;
+// re-measured once: p95 <p2> ms` and the `T6 confirm-on-breach: …` verdict. timing.txt keeps exactly one T6 line:
+//   no breach (unchanged): `T6 console-admin ledger.grant: p95 <p> ms over 20 calls (limit 1500 ms; region ap-south-1 on all) PASS`
+//   re-measured:           `T6 console-admin ledger.grant: p95 <p1> ms, re-measured <p2> ms over 20 calls each (limit 1500 ms; region ap-south-1 on all) PASS|FAIL`
+//   failed call, batch 2:  `T6 console-admin ledger.grant: FAIL (re-measure call <n>: region <r>, want ap-south-1; x-sb-edge-region not pinned)`
+//                          (n = 1…20 within the batch; HTTP variant `(re-measure call <n>: HTTP <status> <code …>)`)
+// The curl stub's opt-in CURL_STUB_T6_LOG records each console-admin body (never a header or token).
+// Names here avoid `T1[0-4]` and the c-word of VOLUME_SHARD_RE, so every case runs in shard 2 only.
+// RED before tester B: no re-measure exists (20 calls, single-shot line), no `T6 samples:` line.
+
+const T6_PREFIX = 'T6 console-admin ledger.grant: ';
+const T6_TAIL = '(limit 1500 ms; region ap-south-1 on all)';
+const t6Calls = (r: TimingRun) => r.curlCalls.filter((c) => c.endsWith('console-admin')).length;
+/** Two of the 20 calls at 1.501 s, the rest at the case's consoleTime (0.300 s): nearest-rank p95 (19th of 20) = 1501.0. */
+const T6_SLOW_B1: Record<number, string> = { 5: '1.501', 12: '1.501' };
+const T6_SLOW_B2: Record<number, string> = { 25: '1.501', 32: '1.501' };
+const t6SampleLines = (text: string | null) => (text ?? '').split('\n').filter((l) => l.startsWith('T6 samples: '));
+
+test('volume-timing.test.sh --full: T6 confirm-on-breach: breach then pass → exit 0, 40 calls, one re-measured PASS line, warning, two distribution lines', () => {
+  const x = runTiming(['--full'], LOCAL_ENV(), { consoleTime: '0.300', consoleTimeNth: T6_SLOW_B1 });
+  assert.equal(t6Calls(x), 40, `T6 breach then pass: want 40 console-admin calls (20 + one re-measure batch of 20), got ${t6Calls(x)}`);
+  assert.equal(x.status, 0, `T6 breach then pass: want exit 0, got ${x.status} -- ${shown(x)}`);
+  const t6 = linesOf(x, 'T6 ');
+  assert.equal(t6.length, 1, `want exactly one T6 line in timing.txt, got ${t6.length}`);
+  assert.equal(t6[0], `${T6_PREFIX}p95 1501.0 ms, re-measured 300.0 ms over 20 calls each ${T6_TAIL} PASS`, 'T6 re-measured PASS line format');
+  assert.match(x.stdout, /^::warning::T6 p95 1501\.0 ms over limit 1500 ms; re-measured once: p95 300\.0 ms$/m, 'no ::warning:: for the excused T6 breach');
+  const s = t6SampleLines(x.samples);
+  assert.equal(s.length, 2, `timing-samples.txt: want one T6 distribution line per batch (2), got ${s.length}`);
+  assert.match(s[0], /^T6 samples: min 300\.0 \/ median [0-9.]+ \/ p95 1501\.0 \/ max 1501\.0 ms, 2 of 20 over limit$/, `batch 1 distribution: ${s[0]}`);
+  assert.match(s[1], /^T6 samples: min 300\.0 \/ median [0-9.]+ \/ p95 300\.0 \/ max 300\.0 ms, 0 of 20 over limit$/, `batch 2 distribution: ${s[1]}`);
+  assert.match(x.samples ?? '', /^T6 confirm-on-breach: p95 1501\.0 ms, re-measured 300\.0 ms \(limit 1500 ms\) PASS$/m, 'timing-samples.txt has no T6 confirm-on-breach verdict');
+  assert.equal(t6SampleLines(x.stdout).length, 2, 'stdout lacks the two T6 distribution lines');
+  assert.doesNotMatch(x.timing ?? '', /samples:|confirm-on-breach/, 'timing.txt holds distribution/confirm lines (one line per gate only)');
+  assert.match(x.timing ?? '', /RESULT: PASS/, 'T6 excused breach: timing.txt lacks RESULT: PASS');
+  const ca = x.regionCalls.filter((l) => l.startsWith('console-admin '));
+  assert.equal(ca.length, 40, `region log: want 40 console-admin calls, got ${ca.length}`);
+  for (const [i, l] of ca.entries()) assert.equal(l, 'console-admin x-region=ap-south-1', `console-admin call ${i + 1} did not send x-region: ap-south-1 (${l})`);
+  assert.equal(x.curlCalls.filter((c) => c.endsWith('pin-login')).length, 2, 'the re-measure signs in again (want exactly 2 pin-login calls)');
+  assertNoLeak('T6 breach then pass', x);
+});
+
+test('volume-timing.test.sh --full: T6 confirm-on-breach: breach in both batches → exit 1, 40 calls, both p95s on one FAIL line', () => {
+  const x = runTiming(['--full'], LOCAL_ENV(), { consoleTime: '0.300', consoleTimeNth: { ...T6_SLOW_B1, ...T6_SLOW_B2 } });
+  assert.equal(t6Calls(x), 40, `T6 breach twice: want 40 console-admin calls, got ${t6Calls(x)}`);
+  assert.equal(x.status, 1, `T6 breach twice: want exit 1, got ${x.status} -- ${shown(x)}`);
+  const t6 = linesOf(x, 'T6 ');
+  assert.equal(t6.length, 1, `want exactly one T6 line in timing.txt, got ${t6.length}`);
+  assert.equal(t6[0], `${T6_PREFIX}p95 1501.0 ms, re-measured 1501.0 ms over 20 calls each ${T6_TAIL} FAIL`, 'T6 re-measured FAIL line format');
+  assert.match(x.stdout, /^::warning::T6 p95 1501\.0 ms over limit 1500 ms; re-measured once: p95 1501\.0 ms$/m, 'no ::warning:: for the T6 breach');
+  assert.equal(t6SampleLines(x.samples).length, 2, 'timing-samples.txt lacks one T6 distribution line per batch');
+  assert.match(x.samples ?? '', /^T6 confirm-on-breach: p95 1501\.0 ms, re-measured 1501\.0 ms \(limit 1500 ms\) FAIL$/m, 'timing-samples.txt has no T6 confirm-on-breach FAIL verdict');
+  assert.match(x.timing ?? '', /RESULT: FAIL/, 'timing.txt lacks RESULT: FAIL');
+  assertOnlyGate06('T6 breach twice', x, 'T6');
+});
+
+test('volume-timing.test.sh --full: T6 confirm-on-breach: no breach → 20 calls, no re-measure, PASS line byte-identical to before, one distribution line', () => {
+  for (const [label, stubs, line] of [
+    ['default 10 ms', {}, `${T6_PREFIX}p95 10.0 ms over 20 calls ${T6_TAIL} PASS`],
+    ['every call 1.500 s (at the limit)', { consoleTime: '1.500' }, `${T6_PREFIX}p95 1500.0 ms over 20 calls ${T6_TAIL} PASS`],
+  ] as Array<[string, Stubs, string]>) {
+    const x = runTiming(['--full'], LOCAL_ENV(), stubs);
+    assert.equal(x.status, 0, `${label}: want exit 0, got ${x.status} -- ${shown(x)}`);
+    assert.equal(t6Calls(x), 20, `${label}: want exactly 20 console-admin calls (no re-measure), got ${t6Calls(x)}`);
+    const t6 = linesOf(x, 'T6 ');
+    assert.equal(t6.length, 1, `${label}: want exactly one T6 line in timing.txt, got ${t6.length}`);
+    assert.equal(t6[0], line, `${label}: the T6 PASS line changed`);
+    for (const [what, text] of [['stdout', x.stdout], ['timing.txt', x.timing ?? ''], ['timing-samples.txt', x.samples ?? '']] as const) {
+      assert.doesNotMatch(text, /^::warning::T6 /m, `${label}: a T6 ::warning:: in ${what} without a breach`);
+      assert.ok(!text.split('\n').some((l) => l.startsWith('T6 ') && l.includes('re-measured')), `${label}: a T6 re-measured line in ${what}`);
+    }
+    const s = t6SampleLines(x.samples);
+    assert.equal(s.length, 1, `${label}: timing-samples.txt: want one T6 distribution line, got ${s.length}`);
+    assert.match(s[0], /^T6 samples: min [0-9.]+ \/ median [0-9.]+ \/ p95 [0-9.]+ \/ max [0-9.]+ ms, 0 of 20 over limit$/, `${label}: distribution line: ${s[0]}`);
+    assert.match(x.samples ?? '', /^T6 confirm-on-breach: p95 [0-9.]+ ms \(limit 1500 ms\) PASS$/m, `${label}: timing-samples.txt has no T6 confirm-on-breach PASS verdict`);
+    assert.doesNotMatch(x.timing ?? '', /samples:|confirm-on-breach/, `${label}: timing.txt holds distribution/confirm lines`);
+    assertNoLeak(`T6 no breach ${label}`, x);
+  }
+});
+
+test('volume-timing.test.sh --full: T6 confirm-on-breach: a failed call in the re-measure batch → exit 1 at that call, `re-measure call <n>:` line', () => {
+  const region = runTiming(['--full'], LOCAL_ENV(), { consoleTime: '0.300', consoleTimeNth: T6_SLOW_B1, consoleHeadersNth: { 23: 'x-sb-edge-region: us-east-2' } });
+  assert.equal(t6Calls(region), 23, `re-measure call 3 from us-east-2: want 23 console-admin calls (stop at the failed call), got ${t6Calls(region)}`);
+  assert.equal(region.status, 1, `re-measure call 3 from us-east-2: want exit 1, got ${region.status} -- ${shown(region)}`);
+  const r6 = linesOf(region, 'T6 ');
+  assert.equal(r6.length, 1, `re-measure region: want one T6 line, got ${r6.length}`);
+  assert.ok(r6[0].includes('re-measure call 3:'), `T6 line does not name re-measure call 3: ${r6[0]}`);
+  assert.ok(r6[0].includes('region us-east-2,'), `T6 line does not report region us-east-2: ${r6[0]}`);
+  assert.equal(r6[0], `${T6_PREFIX}FAIL (re-measure call 3: region us-east-2, want ap-south-1; x-sb-edge-region not pinned)`, 'T6 re-measure region FAIL line format');
+  assertOnlyGate06('T6 re-measure region', region, 'T6');
+  const http = runTiming(['--full'], LOCAL_ENV(), {
+    consoleTime: '0.300', consoleTimeNth: T6_SLOW_B1, consoleBodyNth: { 25: JSON.stringify({ ok: false, code: 'internal' }) },
+  });
+  assert.equal(t6Calls(http), 25, `re-measure call 5 not ok: want 25 console-admin calls, got ${t6Calls(http)}`);
+  assert.equal(http.status, 1, `re-measure call 5 not ok: want exit 1, got ${http.status} -- ${shown(http)}`);
+  const h6 = linesOf(http, 'T6 ');
+  assert.equal(h6.length, 1, `re-measure HTTP: want one T6 line, got ${h6.length}`);
+  assert.equal(h6[0], `${T6_PREFIX}FAIL (re-measure call 5: HTTP 200 code internal)`, 'T6 re-measure HTTP FAIL line format');
+  assertOnlyGate06('T6 re-measure HTTP', http, 'T6');
+});
+
+test('volume-timing.test.sh --full: T6 confirm-on-breach: a failed call in batch 1 → FAIL at that call, never re-measured (guard)', () => {
+  for (const [label, stubs, call, want] of [
+    ['call 7 of 20 from us-west-1, batch slow', { consoleTime: '0.300', consoleTimeNth: T6_SLOW_B1, consoleHeadersNth: { 7: 'x-sb-edge-region: us-west-1' } }, 7,
+      `${T6_PREFIX}FAIL (call 7: region us-west-1, want ap-south-1; x-sb-edge-region not pinned)`],
+    ['call 20 of 20 not ok, batch slow', { consoleTime: '0.300', consoleTimeNth: T6_SLOW_B1, consoleBodyNth: { 20: JSON.stringify({ ok: false, code: 'internal' }) } }, 20,
+      `${T6_PREFIX}FAIL (call 20: HTTP 200 code internal)`],
+    ['call 9 of 20 not ok, batch fast', { consoleBodyNth: { 9: JSON.stringify({ ok: false, code: 'rate_limited' }) } }, 9,
+      `${T6_PREFIX}FAIL (call 9: HTTP 200 code rate_limited)`],
+  ] as Array<[string, Stubs, number, string]>) {
+    const x = runTiming(['--full'], LOCAL_ENV(), stubs);
+    assert.equal(x.status, 1, `${label}: want exit 1, got ${x.status} -- ${shown(x)}`);
+    assert.equal(t6Calls(x), call, `${label}: want ${call} console-admin calls (no re-measure), got ${t6Calls(x)}`);
+    const t6 = linesOf(x, 'T6 ');
+    assert.equal(t6.length, 1, `${label}: want one T6 line, got ${t6.length}`);
+    assert.equal(t6[0], want, `${label}: batch-1 failure line changed`);
+    for (const [what, text] of [['stdout', x.stdout], ['timing-samples.txt', x.samples ?? '']] as const) {
+      assert.doesNotMatch(text, /^::warning::T6 /m, `${label}: a failed batch 1 was treated as a breach (${what})`);
+    }
+    assertOnlyGate06(label, x, 'T6');
+  }
+});
+
+test('volume-timing.test.sh --full: T6 confirm-on-breach: stub body log → 40 distinct idempotency keys and order IDs VOL-T6-<runId>-<n> / -r<n>, credits 1, one membership', () => {
+  const runId = '4242-1';
+  const env = { ...LOCAL_ENV(), GITHUB_RUN_ID: '4242', GITHUB_RUN_ATTEMPT: '1' };
+  const x = runTiming(['--full'], env, { consoleTime: '0.300', consoleTimeNth: T6_SLOW_B1 });
+  for (const l of x.t6Log) {
+    for (const [name, s] of [['anon key', ANON_T], ['access token', FAKE_TOKEN], ['FIXTURE_PIN', PIN_T]] as const) {
+      assert.ok(!l.includes(s), `T6 body log holds the ${name}`);
+    }
+    assert.doesNotMatch(l, /authorization|apikey|bearer/i, 'T6 body log holds a header');
+  }
+  const bodies = x.t6Log.filter((l) => l.startsWith('console-admin body=')).map((l) => {
+    try { return JSON.parse(l.slice('console-admin body='.length)) as Record<string, unknown>; } catch { return null; }
+  });
+  assert.equal(bodies.length, 40, `want 40 console-admin bodies (20 + a re-measure batch of 20), got ${bodies.length} -- ${shown(x)}`);
+  const want = [...Array.from({ length: 20 }, (_, i) => `VOL-T6-${runId}-${i + 1}`), ...Array.from({ length: 20 }, (_, i) => `VOL-T6-${runId}-r${i + 1}`)];
+  const keys = new Set<string>();
+  bodies.forEach((b, i) => {
+    assert.ok(b, `console-admin call ${i + 1}: body is not JSON`);
+    assert.deepEqual(Object.keys(b).sort(), ['action', 'credits', 'idempotencyKey', 'membershipId', 'orderId'], `call ${i + 1}: body keys`);
+    assert.equal(b.action, 'ledger.grant', `call ${i + 1}: action`);
+    assert.equal(b.credits, 1, `call ${i + 1}: credits is not 1`);
+    assert.equal(b.membershipId, T6_MID, `call ${i + 1}: not volume member 1999's membership`);
+    assert.equal(b.orderId, want[i], `call ${i + 1}: order ID`);
+    assert.match(String(b.idempotencyKey), UUID_RE, `call ${i + 1}: idempotencyKey is not a UUID`);
+    keys.add(String(b.idempotencyKey));
+  });
+  assert.equal(keys.size, 40, `want 40 distinct idempotency keys, got ${keys.size}`);
+  assert.equal(new Set(bodies.map((b) => b?.orderId)).size, 40, 'want 40 distinct order IDs');
+  for (const o of want) assert.ok(o.length <= 64, `order ID longer than 64: ${o}`);
+  assert.equal(x.status, 0, `breach then pass: want exit 0, got ${x.status} -- ${shown(x)}`);
 });
