@@ -4,7 +4,7 @@ Drafted by sdlc-architect (technical sections). UX by sdlc-designer, merged by t
 Locks: 07 holds the schema lock and the architecture lock (roadmap.md l.2, l.12). architecture.md is **not** edited by this draft. Its changes are listed under "Proposed architecture changes" and are applied after the spec gate.
 Milestones (O-8 (b)):
 - **07-A** = migrations M1–M3, `console-admin` action `ledger.adjust`, the console Adjust dialog, the `/console/audit` page, the nightly T17 and reconciliation part 6. 07-A has **no change under `apps/mobile/**` or `packages/**`**, so the Android E2E fingerprint is unchanged (O-7 (a)). 07-A is specified in full here.
-- **07-B** = the guest visit (migrations M4–M5, `queue-action` action `guest`, mobile guest button and the "Guest" label, the domain labels moved from web into `@wp/domain`, reconciliation split per O-10). 07-B is specified here far enough to show that 07-A's schema does not block it. Details marked **[07-B addendum]** are written into this spec before the 07-B plan. Under O-8 (b) the schema lock is lent to 08 between the 07-A merge and the first 07-B migration, so the 07-B file names are fixed only then.
+- **07-B** = the guest visit (migrations M4–M5, `queue-action` action `guest`, mobile guest button and the "Guest" label, the domain labels moved from web into `@wp/domain`, reconciliation split per O-10). 07-B is specified here far enough to show that 07-A's schema does not block it. Details marked **[07-B addendum]** are written into this spec before the 07-B plan. Owner 11:38 (supersedes O-8 (b) lending): 08 is paused until 07 (07-A and 07-B) is finished, so 07 keeps both locks through 07-B and 07-B's migrations follow 07-A's directly.
 
 Evidence tags: [Certain] (file:line) · [Likely] · [Uncertain]. "M 0412" means `supabase/migrations/20261204000001_memberships_ledger.sql`. "M 0610" means `…20261206000001_visits_orders.sql`. "M 1001" means `…20261210000001_queue_states.sql`. "M 1002" means `…20261210000002_queue_functions.sql`. "M 1003" means `…20261210000003_close_stale_visits_job.sql`. "M 1101" means `…20261211000001_staff_queue_extras.sql`. "M 0102" means `…20261201000002_audit_idempotency.sql`. "M 0402" means `…20261204000002_member_functions.sql`.
 
@@ -214,7 +214,9 @@ Postgres 17. **07-A: three migrations.** Names are fixed. The builder may only b
 ```sql
 -- 07-M1: ledger entry type 'adjustment' (07 spec, D-63). Own file: the value must be committed before M2 uses it in
 -- the CHECK, the trigger WHEN clause and the partial index. No data, no grant change (USAGE on the type is unchanged).
-alter type public.ledger_entry_type add value 'adjustment';
+-- `if not exists` (architect plan review A-R1): the M1 down cannot drop the value, so `02_app_role.test.sh` (downs, then
+-- `supabase migration up`) re-applies this file over a type that still holds 'adjustment'; without it the re-up fails 42710.
+alter type public.ledger_entry_type add value if not exists 'adjustment';
 ```
 [Likely] The CLI applies each migration file in its own transaction. Postgres ≥ 12 allows `ADD VALUE` inside a transaction block but forbids using the new value before commit. The first 07-A CI `db` run proves that M1+M2 apply on a fresh `supabase start`, and `07_down.test.sh` proves the re-up (Risk 1).
 
@@ -632,7 +634,16 @@ GET /rest/v1/console_audit_events
 - There is no row cap (UX Q-1 (a)) and no count query (UX §2a 4).
 - **Scope rules (UX Q-8 (a), A-4 (a)):** a CA always gets `center_id=eq.<active center>`, and any `scope=` parameter from a CA is ignored. A PA gets the active center or `center_id=is.null`; `scope=all` (or any other value) is ignored and falls back to the active center. RLS would also hide other centers' rows.
 - Query parameters on `/console/audit` (`from`, `to`, `category`, `scope`, `before`, `after`) are untrusted. An invalid value falls back to the default (no filter, or the first page), never an error page. The page never renders a parameter's text.
-- `before`, `after` and `subject_membership_id` are read only to build the summary line and the member link. The page does not render raw JSON or ids (UX §2f). The summary copy, the actor fallback labels and the "Guest" / "System" words belong to the designer.
+- `before`, `after` and `subject_membership_id` are read only to build the summary line and the member link. The page does not render raw JSON or ids (UX §2f).
+- **Reason masking (A-8 (a); plan P-4, architect plan review A-R4).** `maskReasonPhones(reason)` in `apps/web/lib/audit-copy.ts` handles only the free-text `reason` column (D-23 checks only `before`/`after`).
+  - **Match:** it finds every match of `/\+?\d(?:[ .\-]?\d){9,}/g`: an optional `+`, then 10 or more digits, each pair separated by at most one space, dot or hyphen.
+  - **Mask:** for each match, `d` is its digits only.
+    - If `d` is 10 digits starting 6–9, or `0`/`91`/`091` followed by such 10 digits, the match is replaced by `maskPhoneIN('+91' + last10(d))` → `+91 •••••• 1234`.
+    - Otherwise (landlines, foreign numbers, long ids) it is replaced by `•••`.
+  - Over-masking a long order or reference number in a reason is accepted. Under-masking is not.
+  - `maskPhoneIN` comes from `@wp/domain` (unchanged). Null → "—".
+  - The audit page is the only consumer. Member detail keeps showing ledger reasons unmasked as today; 03 behaviour is unchanged.
+  - Vitest cases: `9876543210`, `+91 98765 43210`, `+91-98765-43210`, `098765 43210`, `91 9876543210`, `98765.43210`, an 11-digit landline `0413 2223344`, a 12-digit id, `5123456789` (→ `•••`), digits < 10 (unchanged), two numbers in one reason. The summary copy, the actor fallback labels and the "Guest" / "System" words belong to the designer.
 
 ### Mobile (07-B) `queue-action` action `guest` [07-B addendum for the exact key-set rules]
 `{action:'guest', idempotencyKey, centerId, teaFlavorId|null, surprise, temperatureId, shakeId}`, validated by `validateQueueRequest` like the other actions. Retries follow D-48 (same key only after no answer).
@@ -1220,7 +1231,7 @@ None of #1–#13 weakens a test; only #1, #2, #7–#11 change an existing assert
 4. **Audit view cost.** Up to 10 left-join probes per row, each under its table's RLS (hashed SubPlans run once per query). T17 gates it. If q3 (deep page) regresses, drop the `profiles` joins and resolve actor names in the web, as member detail does.
 5. **Category index matching [Likely].** The planner must match the inlined view expression to the index expression. If T17 q2 shows a scan, the fallback is a filter `action like any(...)` on the keyset index (still bounded by `limit`). There is no new column, because of the `to_jsonb(a)` tests.
 6. **07-B is the larger risk.** Nullable membership touches every 04/05 invariant. Two FK gaps appear under MATCH SIMPLE (visit center, guest orders) and are closed by new FKs. Any missed writer (e.g. `close_stale_visits` with a null membership silently skipping guests [Certain: M 1003 l.29–32]) leaves stuck rows. Mitigation: a 07-B characterization test first (every writer × guest), and reconciliation part 5 counts stale guests too.
-7. **Lock lending to 08 (O-8 (b)).** If 08 merges migrations between 07-A and 07-B, 07-B's files must sort after them, and 07-B must re-check 08's objects. The orchestrator records the lend and return in roadmap.md.
+7. **Lock lending to 08 — withdrawn (owner 11:38):** 08 is paused until 07 is finished; no lend between 07-A and 07-B. The architecture lock is lent only to maint t6-confirm (#116) for its D-62 lines; the 07-A plan step A11 merges it.
 8. **Android label lag (O-7).** Members see "Other entry" for adjustments until 07-B ships. Accepted by the owner at the intent gate.
 9. **[07-B addendum] Pilot paper guest count (intent metric 3).** "Guest visits in the app ≥ 80 % of guests on the paper count" needs a baseline the app cannot produce. The 07-B addendum adds an R1 release-checklist line: the owner (or center staff) keeps a paper tally of walk-in guests for the same pilot days, and the release record in `sdlc/releases/R1.md` compares it with the count of `visits.kind = 'guest'` per center-local day. Until then metric 3 is unmeasured (intent [Uncertain]).
 10. **D-62 noise.** T17 is a DB gate with confirm-on-breach, so it should not add red nights. HTTP gates are not extended.
