@@ -126,7 +126,7 @@ enum_labels() { q "select string_agg(enumlabel, ',' order by enumsortorder) from
 shape_valid() { q "select convalidated from pg_constraint where conrelid = 'public.credit_ledger'::regclass and conname = 'credit_ledger_shape'"; }
 # Dependants (views / rules of other relations) of public.ledger_history, by name.
 lh_dependants() {
-  q "select coalesce(string_agg(distinct dc.relname, ',' order by dc.relname), '')
+  q "select coalesce(string_agg(distinct dc.relname::text, ',' order by dc.relname::text), '')
        from pg_depend d join pg_rewrite r on r.oid = d.objid join pg_class dc on dc.oid = r.ev_class
       where d.classid = 'pg_rewrite'::regclass and d.refobjid = to_regclass('public.ledger_history')
         and dc.oid <> d.refobjid"
@@ -220,7 +220,15 @@ S_LHDEP="$(lh_dependants)"
 fingerprint > "$tmp/f06"
 
 ok_snap=1; why=''
-for f in "${FUNCS[@]}"; do case "${S_FN[$f]}" in ?*' | '*service_role:true) ;; *) ok_snap=0; why="$why $f='${S_FN[$f]}'" ;; esac; done
+# Expected EXECUTE per function, as granted by the migrations (05 queue_states l.259/328–329, 05 queue_functions,
+# 05-M4 staff_queue_extras l.27–28): the trigger function has no EXECUTE for any client role or service_role.
+declare -A W_EXEC=(
+  ["public.queue_refund_visit(uuid, uuid, text, uuid, text)"]='anon:false,authenticated:false,public:false,service_role:true'
+  ["private.visit_refunded(uuid)"]='anon:false,authenticated:true,public:false,service_role:true'
+  ["private.queue_visit_extras(boolean)"]='anon:false,authenticated:true,public:false,service_role:true'
+  ["private.credit_ledger_reserved_types()"]='anon:false,authenticated:false,public:false,service_role:false'
+)
+for f in "${FUNCS[@]}"; do case "${S_FN[$f]}" in ?*' | '*" | ${W_EXEC[$f]}") ;; *) ok_snap=0; why="$why $f='${S_FN[$f]}'" ;; esac; done
 for c in "${CONS[@]}"; do case "${S_CON[$c]}" in 'true CHECK '*) ;; *) ok_snap=0; why="$why ${c#*:}='${S_CON[$c]}'" ;; esac; done
 for v in "${VIEWS[@]}"; do case "${S_VIEW[$v]}" in ?*' | '*security_invoker=true*' | '?*' | '*authenticated:SELECT*) ;; *) ok_snap=0; why="$why $v" ;; esac; done
 case "$S_AUDIT" in ?*' | '*' | '*) ;; *) ok_snap=0; why="$why audit_events='$S_AUDIT'" ;; esac
