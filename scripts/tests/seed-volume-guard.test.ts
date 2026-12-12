@@ -183,6 +183,19 @@ type Stubs = {
   consoleTimeNth?: Record<number, string>;
   /** console-admin reply body for the n-th call only (1-based), overriding the default ok:true body. */
   consoleBodyNth?: Record<number, string>;
+  // 07 A12 (AC-15, additive): canned replies for T17 and reconciliation part 6 (contract in the 07 A12 block at the end).
+  /** psql step T17count stdout: `t17n|<audit rows at vol-a>`; default `t17n|32000`. */
+  t17count?: string;
+  /** psql step T17cursor stdout: `t17cursor|<occurred_at>|<id>`; default T17_CURSOR_DEFAULT. */
+  t17cursor?: string;
+  /** psql step T17rows stdout: `t17|<q>|<rows>` for q1, q2, q3a, q3b; default 51 / 0 / 51 / 0. */
+  t17rows?: string;
+  /** psql step T17<q> stdout (3 + 30 EXPLAIN with plan lines); default fast, with the query's Index Cond. */
+  t17?: Partial<Record<Q17, string>>;
+  /** psql step T17<q> stdout for its n-th call only (1-based; the confirm-on-breach re-measure is call 2). */
+  t17Nth?: Partial<Record<Q17, Record<number, string>>>;
+  /** psql step reconcile07 stdout: `r6a|…`, `r6b|…`, `r6c|…`, `r6d|…`; default all clean. */
+  reconcile07?: string;
 };
 type TimingRun = {
   status: number | null; stdout: string; stderr: string; timing: string | null;
@@ -222,6 +235,32 @@ const t11Out = (measured: number[], code: (i: number) => string = () => 'ok') =>
 const RECONCILE05_CLEAN = 'r2|0|0\nr3|0|2\nr4|0|12\nr5|0|0';
 // 06 step 6: T16 psql stdout = the queue line `t16|<active visits>`, then 3 warm-ups + 30 EXPLAIN lines.
 const t16Out = (measured: number[], queue = 't16|150') => `${queue}\n${explainOut(measured)}`;
+// 07 A12: T17 stub replies. Each EXPLAIN carries a join node's Index Cond first (not on occurred_at), then the audit
+// node's Index Cond, Rows Removed by Filter (q3a) and the Execution Time, as psql -At prints EXPLAIN (FORMAT JSON).
+type Q17 = 'q1' | 'q2' | 'q3a' | 'q3b';
+const Q17S: Q17[] = ['q1', 'q2', 'q3a', 'q3b'];
+const T17_TS = '2026-12-01 10:00:00.123456+00';
+const T17_CID = '00000000-0000-4000-8000-0000000a12c1';
+const T17_CURSOR_DEFAULT = `t17cursor|${T17_TS}|${T17_CID}`;
+const T17_ROWS_DEFAULT = 't17|q1|51\nt17|q2|0\nt17|q3a|51\nt17|q3b|0';
+const T17_COND: Record<Q17, string> = {
+  q1: `(center_id = '00000000-0000-4000-8000-00000000a17a'::uuid)`,
+  q2: `((center_id = '00000000-0000-4000-8000-00000000a17a'::uuid) AND (private.audit_category(action) = 'role'::text) AND (occurred_at >= (now() - '30 days'::interval)))`,
+  q3a: `((center_id = '00000000-0000-4000-8000-00000000a17a'::uuid) AND (occurred_at = '${T17_TS}'::timestamp with time zone) AND (id < '${T17_CID}'::uuid))`,
+  q3b: `((center_id = '00000000-0000-4000-8000-00000000a17a'::uuid) AND (occurred_at < '${T17_TS}'::timestamp with time zone))`,
+};
+const t17Out = (q: Q17, measured: number[], opts: { cond?: string | null; removed?: number | null } = {}) => {
+  const cond = opts.cond === undefined ? T17_COND[q] : opts.cond;
+  const removed = opts.removed === undefined ? (q === 'q3a' ? 0 : null) : opts.removed;
+  return [900, 900, 900, ...measured].map((ms) => [
+    '  "Node Type": "Index Scan",', '  "Index Cond": "(id = a.center_id)",',
+    '  "Node Type": "Index Scan",',
+    ...(cond === null ? [] : [`  "Index Cond": "${cond}",`]),
+    ...(removed === null ? [] : [`  "Rows Removed by Filter": ${removed},`]),
+    `  "Execution Time": ${ms.toFixed(3)}`,
+  ].join('\n')).join('\n') + '\n';
+};
+const RECONCILE07_CLEAN = 'r6a|0|3\nr6b|0|1\nr6c|0|4\nr6d|0|2';
 const T8_TEMP = '00000000-0000-4000-8000-0000000a15e1';
 const T8_SHAKE = '00000000-0000-4000-8000-0000000a15e2';
 
@@ -292,6 +331,16 @@ function runTiming(args: string[], env: Record<string, string | undefined>, stub
   if (stubs.consoleTime !== undefined) fs.writeFileSync(path.join(curlRes, 'console-admin.time'), stubs.consoleTime);
   for (const [n, t] of Object.entries(stubs.consoleTimeNth ?? {})) fs.writeFileSync(path.join(curlRes, `console-admin.time.${n}`), t);
   for (const [n, b] of Object.entries(stubs.consoleBodyNth ?? {})) fs.writeFileSync(path.join(curlRes, `console-admin.json.${n}`), b);
+  // 07 A12 defaults (additive): 32,000 audit rows at vol-a, a cursor, rows 51/0/51/0, every T17 query fast with its
+  // Index Cond, reconciliation part 6 clean. No earlier step reads these files.
+  fs.writeFileSync(path.join(psqlRes, 'T17count.out'), `${stubs.t17count ?? 't17n|32000'}\n`);
+  fs.writeFileSync(path.join(psqlRes, 'T17cursor.out'), `${stubs.t17cursor ?? T17_CURSOR_DEFAULT}\n`);
+  fs.writeFileSync(path.join(psqlRes, 'T17rows.out'), `${stubs.t17rows ?? T17_ROWS_DEFAULT}\n`);
+  for (const q of Q17S) {
+    fs.writeFileSync(path.join(psqlRes, `T17${q}.out`), stubs.t17?.[q] ?? t17Out(q, fast()));
+    for (const [n, o] of Object.entries(stubs.t17Nth?.[q] ?? {})) fs.writeFileSync(path.join(psqlRes, `T17${q}.out.${n}`), o);
+  }
+  fs.writeFileSync(path.join(psqlRes, 'reconcile07.out'), `${stubs.reconcile07 ?? RECONCILE07_CLEAN}\n`);
   const logT6 = path.join(dir, 'curl-t6.log');
   const log06 = path.join(dir, 'curl-06.log');
   const log05 = path.join(dir, 'curl-05.log');
@@ -1625,4 +1674,382 @@ test('volume-timing.test.sh --full: T6 confirm-on-breach: stub body log → 40 d
   assert.equal(new Set(bodies.map((b) => b?.orderId)).size, 40, 'want 40 distinct order IDs');
   for (const o of want) assert.ok(o.length <= 64, `order ID longer than 64: ${o}`);
   assert.equal(x.status, 0, `breach then pass: want exit 0, got ${x.status} -- ${shown(x)}`);
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// 07 A12 (AC-15; spec NFR Performance T17 + Reconciliation part 6, Test strategy §7; plan A12, A-R6; D-62 DB-gate
+// list + T17). Session A (tester, tests first): these cases + the additive stub fields above. The --full blocks are
+// written by a separate tester session (session B), so the author is not the checker. volume-timing.test.sh --full
+// adds, after the existing steps (after the counts check, so a short seed runs none of it):
+//   T17count  psql step, read-only: `t17n|<n>` = audit rows at vol-a (as owner or as the probe admin; same rows).
+//             n < 1000 (or no usable n) → ONE gate line and no further T17 step:
+//             `T17 console_audit_events: <n> audit rows at vol-a, want ≥ 1000 (vacuous) FAIL`
+//   T17cursor psql step, read-only, after T17count: the row k = min(25000, floor(n / 2)) of q1's order (vol-a,
+//             `order by occurred_at desc, id desc`), passed as `-v t17_row=<k>` (or inlined as `offset <k - 1>`);
+//             stdout `t17cursor|<occurred_at>|<id>`. Then the report line (no verdict):
+//             `T17 cursor (reported): <n> audit rows at vol-a; q3 cursor = row <k> of q1's order`
+//             No usable cursor → a `T17 … FAIL` line and no q3a/q3b measurement.
+//   T17rows   psql step, read-only, as the probe admin (`set local role authenticated`, real claims): one line
+//             `t17|<q>|<rows>` per query q1, q2, q3a, q3b (rows each query returns). Vacuous (A-R6): q1 0 rows (or no
+//             usable line) → the q1 gate line is `T17 q1 console_audit_events first page (probe admin, vol-a, 0 rows):
+//             vacuous (want ≥ 1 row) FAIL`; q3a + q3b together 0 rows → one q3a or q3b gate line containing
+//             `vacuous`, ending FAIL. q2 with 0 rows is normal (rare category).
+//   T17q1, T17q2, T17q3a, T17q3b  one psql step per query per measurement, each through db_gate with gate name
+//             `T17 <q>` (confirm-on-breach exactly as T10: a breach re-runs that query's step once; fails only if
+//             both p95s breach): 3 warm-ups + 30 × (`begin;` probe admin claims in request.jwt.claims; `set local
+//             role authenticated;` `explain (analyze, format json) select … from public.console_audit_events where
+//             center_id = <vol-a> … order by occurred_at desc, id desc limit 51;` `rollback;`), no commit, no write:
+//               q1  no further predicate · q2 `category = 'role' and occurred_at >= now() - interval '30 days'`
+//               q3a `occurred_at = <cursor ts> and id < <cursor id>` · q3b `occurred_at < <cursor ts>`
+//             timing.txt: exactly one gate line per query (db_gate format, ending PASS|FAIL):
+//               `T17 q1 console_audit_events first page (probe admin, vol-a, <r> rows): db p95 <p> ms[, re-measured <p2> ms] (limit 50 ms) PASS|FAIL`
+//               `T17 q2 console_audit_events category role, 30 days (probe admin, vol-a, <r> rows): db p95 …`
+//               `T17 q3a console_audit_events deep page ties at row <k> (probe admin, vol-a, <r> rows): db p95 …`
+//               `T17 q3b console_audit_events deep page older than row <k> (probe admin, vol-a, <r> rows): db p95 …`
+//             and, after the q3a / q3b gate lines, one report line each (no verdict; amended 12 Dec 19:23):
+//               `T17 q3a plan (reported, not gated): Index Cond <cond>; Rows Removed by Filter <n>`
+//               `T17 q3b plan (reported, not gated): Index Cond <cond>`
+//             <cond> = the first "Index Cond" in that query's last measurement output whose text holds `occurred_at`,
+//             printed as is (`none` if absent); <n> = the first "Rows Removed by Filter" after it (0 if absent).
+//             Distribution / confirm-on-breach lines (`T17 <q> samples: …`, `T17 <q> confirm-on-breach: …`) go to
+//             stdout + timing-samples.txt; a breach adds `::warning::T17 <q> p95 <p1> ms over limit 50 ms;
+//             re-measured once: p95 <p2> ms`. An excused breach is a gate line holding `re-measured` and ending
+//             ` PASS`, which scripts/ci/nightly-issue.ts lists as "Excused (confirm-on-breach)".
+//   reconcile07 psql step, read-only, all of dev (no center filter), after reconcile05: the spec NFR 6a–6d SQL (= A7's
+//             PART56_SQL part 6 without the center filter). stdout `r6a|<mismatches>|<adjustments>` ·
+//             `r6b|<mismatches>|<visit-linked adjustments>` · `r6c|<visits with > 1 refund or adjustment>|<visits with
+//             one>` · `r6d|<centers over>|<centers>`. One gate per part in timing.txt:
+//               `reconciliation-6a (adjustments: range, notes, audit; all of dev, read-only): <m> mismatches over <t> adjustments PASS|FAIL`
+//               `reconciliation-6b (visit-linked adjustments; all of dev, read-only): <m> mismatches over <t> visit-linked adjustments PASS|FAIL`
+//               `reconciliation-6c (≤ 1 refund or adjustment per visit; all of dev, read-only): <m> visits over the limit of <t> PASS|FAIL`
+//               `reconciliation-6d (refunds + visit-linked adjustments per center ≤ visits; all of dev, read-only): <m> centers over the limit of <t> PASS|FAIL`
+//             a missing or garbled part line → `<part prefix…>: no usable result FAIL`.
+//   --self-test gains a header `# self-test verdict (07 A12, AC-15): T17 q1, q2, q3a, q3b p95 50.0 ms pass / 50.1
+//             fail, 3 + 30 EXPLAIN each, confirm-on-breach; reconcile07 6a–6d parsed, missing or garbled → FAIL`.
+// Every earlier gate line, the 03/04 curl count (92), the 05 log (40), the 06 log (20) and T6's 20 calls are unchanged.
+// Names here avoid `T1[0-4]` and the c-word of VOLUME_SHARD_RE, so every case runs in shard 2 only.
+// RED before session B: no `T17 …` / `reconciliation-6…` line in timing.txt, no psql step T17*/reconcile07.
+
+const T17_GATE_RE = (q: Q17) => new RegExp(
+  `^T17 ${q} console_audit_events [^()]*\\(probe admin, vol-a, (\\d+) rows\\): db p95 ([0-9.]+) ms(?:, re-measured ([0-9.]+) ms)? \\(limit 50 ms\\) (PASS|FAIL)$`, 'm');
+const gate17 = (r: TimingRun, q: Q17) => linesOf(r, `T17 ${q} console_audit_events `).filter((l) => / (PASS|FAIL)$/.test(l));
+const plan17 = (r: TimingRun, q: Q17) => linesOf(r, `T17 ${q} plan (reported, not gated): `);
+const steps17 = (r: TimingRun, q: Q17) => sqlSegments06(r.sql, `T17${q}`);
+const slow17 = () => [...fast().slice(0, 28), 50.1, 50.1];
+const GATES07 = [...SAMPLE_GATES, 'T15', 'T16', 'catalog', 'reconciliation', 'reconciliation-2', 'reconciliation-3', 'reconciliation-4',
+  'reconciliation-5', 'T17 q1', 'T17 q2', 'T17 q3a', 'T17 q3b', 'reconciliation-6a', 'reconciliation-6b', 'reconciliation-6c', 'reconciliation-6d'];
+const T17_EXPLAIN_RE = /explain\s*\(\s*analyze\s*,\s*format\s+json\s*\)\s*select\s[^;]*?\bfrom\s+public\.console_audit_events\b[^;]*/gi;
+const VOL_A_FILTER = new RegExp(`center_id\\s*=\\s*(:'vol_a'|'${VOL_A}')`);
+/** Every gate except <failing> still passes (T17 and part 6 included) and exactly one gate is breached. */
+function assertOnlyGate07(label: string, r: TimingRun, failing: string[]) {
+  for (const g of GATES07) {
+    if (failing.includes(g)) continue;
+    assert.match(r.timing ?? '', new RegExp(`^${esc(g)} .*PASS$`, 'm'), `${label}: ${g} no longer passes`);
+  }
+  assert.match(r.timing ?? '', /RESULT: FAIL \(1 gate/, `${label}: timing.txt lacks RESULT: FAIL (1 gate…)`);
+  assertNoLeak(label, r);
+}
+/** One T17 measurement step: 33 × (claims, authenticated, EXPLAIN of console_audit_events at vol-a, 51 rows by keyset). */
+function assertT17Call(label: string, q: Q17, seg: string) {
+  const explains = [...seg.matchAll(T17_EXPLAIN_RE)].map((m) => m[0]);
+  assert.equal(explains.length, 33, `${label}: want 3 warm-ups + 30 EXPLAIN ANALYZE of public.console_audit_events, got ${explains.length}`);
+  for (const x of explains) {
+    const e = x.slice(Math.max(0, x.search(/\bwhere\b/i))); // predicates only (the select list may name `category`)
+    assert.match(x, /\bwhere\b/i, `${label}: EXPLAIN has no where clause`);
+    assert.match(e, VOL_A_FILTER, `${label}: EXPLAIN not filtered to the vol-a center`);
+    assert.match(e, /order\s+by\s+occurred_at\s+desc\s*,\s*id\s+desc\s+limit\s+51\b/i, `${label}: EXPLAIN not in keyset order with limit 51`);
+    const ts = e.includes(T17_TS) || /occurred_at\s*[=<]\s*:'\w+'/i.test(e);
+    const cid = e.includes(T17_CID) || /\bid\s*<\s*:'\w+'/i.test(e);
+    if (q === 'q1') assert.doesNotMatch(e, /occurred_at\s*(=|<|>=)|\bcategory\b|\bid\s*</i, `${label}: q1 holds a cursor or category predicate`);
+    if (q === 'q2') {
+      assert.match(e, /\bcategory\s*=\s*'role'/i, `${label}: q2 does not filter category = 'role'`);
+      assert.match(e, /occurred_at\s*>=\s*now\(\)\s*-\s*interval\s*'30 days'/i, `${label}: q2 does not bound occurred_at to 30 days`);
+    }
+    if (q === 'q3a') {
+      assert.match(e, /occurred_at\s*=\s*/i, `${label}: q3a has no occurred_at = <cursor ts> (ties) predicate`);
+      assert.match(e, /\bid\s*<\s*/i, `${label}: q3a has no id < <cursor id> predicate`);
+      assert.ok(ts && cid, `${label}: q3a does not use the cursor read by T17cursor (ts and id)`);
+      assert.doesNotMatch(e, /occurred_at\s*</i, `${label}: q3a holds q3b's older predicate`);
+    }
+    if (q === 'q3b') {
+      assert.match(e, /occurred_at\s*<\s*/i, `${label}: q3b has no occurred_at < <cursor ts> predicate`);
+      assert.ok(ts, `${label}: q3b does not use the cursor ts read by T17cursor`);
+      assert.doesNotMatch(e, /occurred_at\s*=|\bid\s*</i, `${label}: q3b holds q3a's ties predicate`);
+    }
+  }
+  if (q === 'q3a' || q === 'q3b') assert.ok(seg.includes(T17_TS), `${label}: the cursor ts ${T17_TS} is not sent with the query`);
+  if (q === 'q3a') assert.ok(seg.includes(T17_CID), `${label}: the cursor id is not sent with the query`);
+  assert.equal([...seg.matchAll(/set\s+local\s+role\s+authenticated/gi)].length, 33, `${label}: want one \`set local role authenticated\` per EXPLAIN (33)`);
+  assert.doesNotMatch(seg, /set\s+local\s+role\s+(?!authenticated)\w+/i, `${label}: runs as another role`);
+  assert.equal([...seg.matchAll(/request\.jwt\.claims/g)].length, 33, `${label}: want the probe admin's claims set before each EXPLAIN (33)`);
+  assert.ok(seg.includes(ADMIN_SUB), `${label}: does not use the probe admin's session claims`);
+  assert.ok(!seg.includes(MEMBER_SUB), `${label}: uses member 0001's claims instead of the probe admin's`);
+  assert.doesNotMatch(seg, /\bcommit\b|\b(insert|update|delete|truncate|merge)\b/i, `${label}: commits or writes (T17 is read-only)`);
+}
+
+test('volume-timing.test.sh --full: T17: four psql measurements q1, q2, q3a, q3b as the probe admin (set local role authenticated, real claims), 3 warm-ups + 30 EXPLAIN each; p95 50.0 pass / 50.1 fail per query', () => {
+  const r = runTiming(['--full'], LOCAL_ENV());
+  for (const q of Q17S) {
+    const segs = steps17(r, q);
+    assert.equal(segs.length, 1, `want exactly one psql step T17${q} when its first p95 passes, got ${segs.length} -- ${shown(r)}`);
+    assertT17Call(`T17 ${q}`, q, segs[0]);
+  }
+  assert.equal(r.status, 0, `T17 fast: want exit 0, got ${r.status} -- ${shown(r)}`);
+  const want: Record<Q17, string> = { q1: '51', q2: '0', q3a: '51', q3b: '0' };
+  for (const q of Q17S) {
+    const g = gate17(r, q);
+    assert.equal(g.length, 1, `want exactly one T17 ${q} gate line in timing.txt, got ${g.length}`);
+    const m = T17_GATE_RE(q).exec(g[0]);
+    assert.ok(m, `T17 ${q} gate line format: ${g[0]}`);
+    assert.equal(m[1], want[q], `T17 ${q} gate line does not report the T17rows count: ${g[0]}`);
+    assert.ok(m[3] === undefined && m[4] === 'PASS', `T17 ${q} fast is not a PASS without re-measure: ${g[0]}`);
+    assert.match(r.samples ?? '', new RegExp(`^T17 ${q} samples: min [0-9.]+ / median [0-9.]+ / p95 [0-9.]+ / max [0-9.]+ ms, 0 of 30 over limit$`, 'm'),
+      `timing-samples.txt has no T17 ${q} distribution line (db_gate)`);
+    assert.match(r.samples ?? '', new RegExp(`^T17 ${q} confirm-on-breach: p95 [0-9.]+ ms \\(limit 50 ms\\) PASS$`, 'm'), `timing-samples.txt has no T17 ${q} confirm-on-breach line`);
+  }
+  assert.deepEqual(plan17(r, 'q3a'), [`T17 q3a plan (reported, not gated): Index Cond ${T17_COND.q3a}; Rows Removed by Filter 0`], 'T17 q3a plan report line');
+  assert.deepEqual(plan17(r, 'q3b'), [`T17 q3b plan (reported, not gated): Index Cond ${T17_COND.q3b}`], 'T17 q3b plan report line');
+  for (const q of ['q1', 'q2'] as const) assert.equal(plan17(r, q).length, 0, `T17 ${q} has a plan report line (q3a/q3b only)`);
+  const t = r.timing ?? '';
+  assert.ok(t.indexOf('\nT17 q3a plan ') > t.indexOf('\nT17 q3a console_audit_events '), 'the q3a plan line is not after its gate line');
+  assert.doesNotMatch(t, /samples:|confirm-on-breach/, 'timing.txt holds distribution/confirm lines (one line per gate only)');
+  // The plan line reports what the hosted plan did; a Filter fallback is visible, never a verdict.
+  const removed = runTiming(['--full'], LOCAL_ENV(), { t17: { q3a: t17Out('q3a', fast(), { removed: 24999 }), q3b: t17Out('q3b', fast(), { cond: null }) } });
+  assert.equal(removed.status, 0, `T17 plan report only: want exit 0, got ${removed.status} -- ${shown(removed)}`);
+  assert.deepEqual(plan17(removed, 'q3a'), [`T17 q3a plan (reported, not gated): Index Cond ${T17_COND.q3a}; Rows Removed by Filter 24999`], 'q3a Rows Removed by Filter not reported');
+  assert.deepEqual(plan17(removed, 'q3b'), ['T17 q3b plan (reported, not gated): Index Cond none'], 'q3b without an occurred_at Index Cond is not reported as none');
+  // One run with every query at the limit, one with every query breaching twice (4 gates): fewer shard-2 runs.
+  const all = (ms: number[]) => Object.fromEntries(Q17S.map((q) => [q, t17Out(q, ms)])) as Record<Q17, string>;
+  const atLimit = runTiming(['--full'], LOCAL_ENV(), { t17: all([...fast().slice(0, 28), 50, 50]) });
+  assert.equal(atLimit.status, 0, `T17 p95 50.0 ms: want exit 0, got ${atLimit.status} -- ${shown(atLimit)}`);
+  const breach = runTiming(['--full'], LOCAL_ENV(), { t17: all(slow17()) });
+  assert.equal(breach.status, 1, `T17 p95 50.1 ms twice: want exit 1, got ${breach.status} -- ${shown(breach)}`);
+  for (const q of Q17S) {
+    const a = T17_GATE_RE(q).exec(gate17(atLimit, q)[0] ?? '');
+    assert.ok(a && /^50(\.0+)?$/.test(a[2]) && a[3] === undefined && a[4] === 'PASS', `T17 ${q} p95 50.0 ms is not a PASS without re-measure: ${a?.[0]}`);
+    assert.equal(steps17(atLimit, q).length, 1, `T17 ${q} p95 = limit was re-measured`);
+    const b = T17_GATE_RE(q).exec(gate17(breach, q)[0] ?? '');
+    assert.ok(b && /^50\.10*$/.test(b[2]) && /^50\.10*$/.test(b[3] ?? '') && b[4] === 'FAIL', `T17 ${q} line does not name both p95s and FAIL: ${b?.[0]}`);
+    const segs = steps17(breach, q);
+    assert.equal(segs.length, 2, `T17 ${q} breach: want exactly 2 measurements (confirm-on-breach), got ${segs.length}`);
+    segs.forEach((s, i) => assertT17Call(`T17 ${q} measurement ${i + 1}`, q, s));
+    assert.match(breach.stdout, new RegExp(`^::warning::T17 ${q} p95 50\\.10* ms over limit 50 ms; re-measured once: p95 50\\.10* ms$`, 'm'), `no ::warning:: for the T17 ${q} breach`);
+  }
+  for (const g of GATES07.filter((x) => !x.startsWith('T17 '))) {
+    assert.match(breach.timing ?? '', new RegExp(`^${esc(g)} .*PASS$`, 'm'), `T17 breach: ${g} no longer passes`);
+  }
+  assert.match(breach.timing ?? '', /RESULT: FAIL \(4 gate/, 'T17 every query breached twice: want RESULT: FAIL (4 gates)');
+  assertNoLeak('T17 breach', breach);
+  const short = runTiming(['--full'], LOCAL_ENV(), { t17: { q2: t17Out('q2', fast()).split('\n').slice(0, -2).join('\n') + '\n' } });
+  assert.equal(short.status, 1, `T17 q2 with 32 EXPLAIN results: want exit 1, got ${short.status} -- ${shown(short)}`);
+  assert.match(linesOf(short, 'T17 q2 ').join('\n'), / FAIL$/m, 'T17 q2 with a missing EXPLAIN result has no FAIL line');
+  assert.equal(steps17(short, 'q2').length, 1, 'T17 q2 failed measurement was re-measured');
+  assertOnlyGate07('T17 q2 32 results', short, ['T17 q2']);
+});
+
+test('volume-timing.test.sh --full: T17: q1 with 0 rows, or q3a + q3b together with 0 rows, or n_vol_a < 1000 → FAIL (not vacuous; A-R6)', () => {
+  const rows = (q1: string, q2: string, q3a: string, q3b: string) => `t17|q1|${q1}\nt17|q2|${q2}\nt17|q3a|${q3a}\nt17|q3b|${q3b}`;
+  const r = runTiming(['--full'], LOCAL_ENV());
+  for (const step of ['T17count', 'T17cursor', 'T17rows']) {
+    const seg = sqlSegment(r.sql, step);
+    assert.notEqual(seg, '', `no psql step ${step} was sent -- ${shown(r)}`);
+    assert.match(seg, /read\s+only/i, `${step} SQL is not run read-only`);
+    assert.doesNotMatch(seg, /\bcommit\b|\b(insert|update|delete|truncate|merge)\b/i, `${step} SQL writes`);
+  }
+  const rowsSeg = sqlSegment(r.sql, 'T17rows');
+  assert.match(rowsSeg, /set\s+local\s+role\s+authenticated/i, 'T17rows does not count as the probe admin (authenticated)');
+  assert.ok(rowsSeg.includes(ADMIN_SUB) && !rowsSeg.includes(MEMBER_SUB), "T17rows does not use the probe admin's claims");
+  assert.match(rowsSeg, /public\.console_audit_events\b/, 'T17rows does not read console_audit_events');
+  // Not vacuous: q2 0 and q3b 0 (the default, all-ties dev data) pass; so does q3a 0 with q3b > 0 (the rule is q3a + q3b).
+  assert.equal(r.status, 0, `rows 51/0/51/0: want exit 0, got ${r.status} -- ${shown(r)}`);
+  const older = runTiming(['--full'], LOCAL_ENV(), { t17rows: rows('51', '0', '0', '5') });
+  assert.equal(older.status, 0, `rows q3a 0, q3b 5: want exit 0, got ${older.status} -- ${shown(older)}`);
+  assert.ok(T17_GATE_RE('q3a').exec(gate17(older, 'q3a')[0] ?? '')?.[4] === 'PASS', 'q3a 0 rows with q3b 5 is not a PASS (the rule is q3a + q3b together)');
+  for (const [label, t17rows] of [['q1 0 rows', rows('0', '0', '51', '0')], ['q1 line missing', 't17|q2|0\nt17|q3a|51\nt17|q3b|0'],
+    ['q1 garbled', rows('x', '0', '51', '0')]] as const) {
+    const x = runTiming(['--full'], LOCAL_ENV(), { t17rows });
+    assert.equal(x.status, 1, `T17 ${label}: want exit 1, got ${x.status} -- ${shown(x)}`);
+    const g = gate17(x, 'q1');
+    assert.equal(g.length, 1, `T17 ${label}: want one T17 q1 gate line, got ${g.length}`);
+    assert.match(g[0], /vacuous.* FAIL$/, `T17 ${label}: the q1 line is not a vacuous FAIL: ${g[0]}`);
+    if (label === 'q1 0 rows') assert.ok(g[0].includes('(probe admin, vol-a, 0 rows)'), `T17 q1 0 rows: line does not report 0 rows: ${g[0]}`);
+    assertOnlyGate07(`T17 ${label}`, x, ['T17 q1']);
+  }
+  const q3 = runTiming(['--full'], LOCAL_ENV(), { t17rows: rows('51', '3', '0', '0') });
+  assert.equal(q3.status, 1, `T17 q3a + q3b 0 rows: want exit 1, got ${q3.status} -- ${shown(q3)}`);
+  const q3Fail = [...gate17(q3, 'q3a'), ...gate17(q3, 'q3b')].filter((l) => / FAIL$/.test(l));
+  assert.equal(q3Fail.length, 1, `T17 q3a + q3b 0 rows: want exactly one failing q3a/q3b gate line, got ${q3Fail.length}`);
+  assert.match(q3Fail[0], /vacuous/, `T17 q3a + q3b 0 rows: the failing line does not say vacuous: ${q3Fail[0]}`);
+  assertOnlyGate07('T17 q3a + q3b 0 rows', q3, ['T17 q3a', 'T17 q3b']);
+  for (const [label, t17count, n] of [['999 rows', 't17n|999', '999'], ['0 rows', 't17n|0', '0'], ['garbled', 'nope', ''], ['no output', '', '']] as const) {
+    const x = runTiming(['--full'], LOCAL_ENV(), { t17count });
+    assert.equal(x.status, 1, `T17 n_vol_a ${label}: want exit 1, got ${x.status} -- ${shown(x)}`);
+    const line = linesOf(x, 'T17 ').filter((l) => / FAIL$/.test(l));
+    assert.equal(line.length, 1, `T17 n_vol_a ${label}: want exactly one T17 FAIL line, got ${line.length}: ${line.join(' | ')}`);
+    if (n) assert.equal(line[0], `T17 console_audit_events: ${n} audit rows at vol-a, want ≥ 1000 (vacuous) FAIL`, `T17 n_vol_a ${label}: line format`);
+    for (const step of ['T17cursor', 'T17rows', 'T17q1', 'T17q2', 'T17q3a', 'T17q3b']) {
+      assert.equal(sqlSegment(x.sql, step), '', `T17 n_vol_a ${label}: psql step ${step} ran on a vacuous count`);
+    }
+    for (const q of Q17S) assert.equal(gate17(x, q).length, 0, `T17 n_vol_a ${label}: a T17 ${q} gate line was written`);
+    assertOnlyGate07(`T17 n_vol_a ${label}`, x, ['T17 q1', 'T17 q2', 'T17 q3a', 'T17 q3b']);
+  }
+  const seed = runTiming(['--full'], LOCAL_ENV(), { counts: `49999|2000|2|${VOL_A}|${HEAVY}|${T6_MID}` });
+  for (const step of ['T17count', 'T17cursor', 'T17rows', 'T17q1', 'reconcile07']) {
+    assert.equal(sqlSegment(seed.sql, step), '', `psql step ${step} ran although the counts check failed (short seed)`);
+  }
+});
+
+test('volume-timing.test.sh --full: T17: q3 cursor = row min(25000, floor(n/2)) of q1\'s order', () => {
+  for (const [n, k] of [[32000, 16000], [60000, 25000], [50001, 25000], [49999, 24999], [1000, 500]] as const) {
+    const x = runTiming(['--full'], LOCAL_ENV(), { t17count: `t17n|${n}` });
+    assert.equal(x.status, 0, `n ${n}: want exit 0, got ${x.status} -- ${shown(x)}`);
+    const count = x.sql.indexOf('-- var wp_step=T17count');
+    const cursor = x.sql.indexOf('-- var wp_step=T17cursor');
+    assert.ok(count >= 0 && cursor > count, `n ${n}: T17cursor is not sent after T17count`);
+    const seg = sqlSegment(x.sql, 'T17cursor');
+    assert.ok(seg.includes(`t17_row=${k}`) || new RegExp(`\\boffset\\s+${k - 1}\\b`, 'i').test(seg),
+      `n ${n}: the cursor step does not read row ${k} (want -v t17_row=${k} or offset ${k - 1})`);
+    for (const wrong of [k - 1, k + 1, 25000].filter((w) => w !== k)) {
+      assert.ok(!seg.includes(`t17_row=${wrong}\n`), `n ${n}: the cursor step reads row ${wrong}`);
+    }
+    assert.match(seg, VOL_A_FILTER, `n ${n}: the cursor is not read at the vol-a center`);
+    assert.match(seg, /order\s+by\s+(\w+\.)?occurred_at\s+desc\s*,\s*(\w+\.)?id\s+desc/i, `n ${n}: the cursor is not read in q1's order`);
+    const report = linesOf(x, 'T17 cursor ');
+    assert.deepEqual(report, [`T17 cursor (reported): ${n} audit rows at vol-a; q3 cursor = row ${k} of q1's order`], `n ${n}: T17 cursor report line`);
+    for (const q of ['q3a', 'q3b'] as const) {
+      const g = gate17(x, q);
+      assert.equal(g.length, 1, `n ${n}: want one T17 ${q} gate line`);
+      assert.ok(g[0].includes(` row ${k} (probe admin, vol-a,`), `n ${n}: T17 ${q} gate line does not name cursor row ${k}: ${g[0]}`);
+    }
+  }
+  assert.doesNotMatch(fs.readFileSync(timingScript, 'utf8'), /^[^#\n]*\boffset\s+24999\b/m, 'volume-timing.test.sh hard-codes the 25,000th row (A-R6: data-derived)');
+  for (const [label, t17cursor] of [['no cursor line', ''], ['garbled cursor', 't17cursor|nope']] as const) {
+    const x = runTiming(['--full'], LOCAL_ENV(), { t17cursor });
+    assert.equal(x.status, 1, `${label}: want exit 1, got ${x.status} -- ${shown(x)}`);
+    assert.ok(linesOf(x, 'T17 ').some((l) => / FAIL$/.test(l)), `${label}: no T17 FAIL line`);
+    assert.equal(steps17(x, 'q3a').length + steps17(x, 'q3b').length, 0, `${label}: q3a/q3b were measured without a cursor`);
+  }
+});
+
+test('volume-timing.test.sh --full: T17 confirm-on-breach: breach then pass → PASS, listed as excused; breach twice → FAIL', () => {
+  const x = runTiming(['--full'], LOCAL_ENV(), { t17Nth: { q2: { 1: t17Out('q2', slow17()), 2: t17Out('q2', fast()) } } });
+  assert.equal(x.status, 0, `T17 q2 breach then pass: want exit 0, got ${x.status} -- ${shown(x)}`);
+  const g = gate17(x, 'q2');
+  assert.equal(g.length, 1, `T17 q2 breach then pass: want one gate line, got ${g.length}`);
+  const m = T17_GATE_RE('q2').exec(g[0]);
+  assert.ok(m && /^50\.10*$/.test(m[2]) && m[3] !== undefined && Number(m[3]) <= 50 && m[4] === 'PASS',
+    `T17 q2 line is not \`db p95 50.1 ms, re-measured <p2> ms (limit 50 ms) PASS\`: ${g[0]}`);
+  // scripts/ci/nightly-issue.ts lists a timing line as excused when it holds `re-measured` and ends ` PASS`.
+  assert.ok(g[0].includes('re-measured') && / PASS$/.test(g[0]), 'the excused T17 q2 line would not be listed as Excused (confirm-on-breach)');
+  assert.equal(steps17(x, 'q2').length, 2, 'T17 q2 breach then pass: want 2 measurements');
+  for (const q of ['q1', 'q3a', 'q3b'] as const) assert.equal(steps17(x, q).length, 1, `T17 q2 re-measure also re-measured ${q}`);
+  assert.match(x.stdout, /^::warning::T17 q2 p95 50\.10* ms over limit 50 ms; re-measured once: p95 [0-9.]+ ms$/m, 'no ::warning:: for the excused T17 q2 breach');
+  assert.equal((x.samples ?? '').split('\n').filter((l) => l.startsWith('T17 q2 samples: ')).length, 2, 'timing-samples.txt lacks one T17 q2 distribution line per measurement');
+  assert.match(x.samples ?? '', /^T17 q2 confirm-on-breach: p95 50\.10* ms, re-measured [0-9.]+ ms \(limit 50 ms\) PASS$/m, 'no T17 q2 confirm-on-breach PASS verdict');
+  assert.match(x.timing ?? '', /RESULT: PASS/, 'T17 excused breach: timing.txt lacks RESULT: PASS');
+  const twice = runTiming(['--full'], LOCAL_ENV(), { t17Nth: { q3a: { 1: t17Out('q3a', slow17()), 2: t17Out('q3a', slow17()) } } });
+  assert.equal(twice.status, 1, `T17 q3a breach twice: want exit 1, got ${twice.status} -- ${shown(twice)}`);
+  const t = T17_GATE_RE('q3a').exec(gate17(twice, 'q3a')[0] ?? '');
+  assert.ok(t && t[3] !== undefined && t[4] === 'FAIL', `T17 q3a breach twice is not a re-measured FAIL: ${t?.[0]}`);
+  assert.match(twice.samples ?? '', /^T17 q3a confirm-on-breach: p95 50\.10* ms, re-measured 50\.10* ms \(limit 50 ms\) FAIL$/m, 'no T17 q3a confirm-on-breach FAIL verdict');
+  assert.equal(plan17(twice, 'q3a').length, 1, 'T17 q3a breach twice: the plan report line is missing');
+  assertOnlyGate07('T17 q3a breach twice', twice, ['T17 q3a']);
+  const failedFirst = runTiming(['--full'], LOCAL_ENV(), { t17Nth: { q1: { 1: explainOut(fast()).split('\n').slice(0, -2).join('\n') + '\n', 2: t17Out('q1', fast()) } } });
+  assert.equal(failedFirst.status, 1, `T17 q1 failed first measurement: want exit 1 (never excused), got ${failedFirst.status} -- ${shown(failedFirst)}`);
+  assert.equal(steps17(failedFirst, 'q1').length, 1, 'T17 q1 failed measurement was re-measured');
+});
+
+test('volume-timing.test.sh --full: reconcile07: 6a–6d lines parsed; a nonzero count → FAIL; missing or garbled line → FAIL', () => {
+  const ok = runTiming(['--full'], LOCAL_ENV());
+  const seg = sqlSegment(ok.sql, 'reconcile07');
+  assert.notEqual(seg, '', `no psql step reconcile07 was sent -- ${shown(ok)}`);
+  assert.match(seg, /read\s+only/i, 'reconciliation part 6 SQL is not run read-only');
+  assert.doesNotMatch(seg, /\bcommit\b|\b(insert|update|delete|truncate|merge)\b|admin_adjust_credits|member_check_in/i, 'reconciliation part 6 SQL writes');
+  for (const [what, re] of [['public.credit_ledger', /public\.credit_ledger\b/], ["'adjustment' entries", /'adjustment'/], ["'refund' entries", /'refund'/],
+    ["'debit' entries", /'debit'/], ['public.credit_ledger_notes', /public\.credit_ledger_notes\b/], ['the notes reason', /\breason\b/],
+    ["actor roles center_admin and platform_admin", /'center_admin'[^;]*'platform_admin'|'platform_admin'[^;]*'center_admin'/], ['actor_id vs user_id', /actor_id\s*<>\s*\w+\.user_id|\w+\.user_id\s*<>\s*\w*\.?actor_id/],
+    ['public.audit_events', /public\.audit_events\b/], ["'credit.adjusted' audit rows", /'credit\.adjusted'/], ['the audit object_id', /\bobject_id\b/],
+    ['the ±100 range', /\b100\b/], ['public.visits', /public\.visits\b/], ["'completed' visits", /'completed'/], ["'cancelled' visits", /'cancelled'/],
+    ['a per-visit count', /group\s+by\s+(\w+\.)?visit_id/i]] as const) {
+    assert.match(seg, re, `reconciliation part 6 SQL does not read ${what}`);
+  }
+  assert.doesNotMatch(seg, /vol-[ab]|:'vol_a'|\$1/, 'reconciliation part 6 is filtered to one center (must cover all of dev)');
+  assert.equal(ok.status, 0, `clean: want exit 0, got ${ok.status} -- ${shown(ok)}`);
+  const t = ok.timing ?? '';
+  const want: Record<string, RegExp> = {
+    '6a': /^reconciliation-6a \(adjustments: range, notes, audit; all of dev, read-only\): 0 mismatches over 3 adjustments PASS$/m,
+    '6b': /^reconciliation-6b \(visit-linked adjustments; all of dev, read-only\): 0 mismatches over 1 visit-linked adjustments PASS$/m,
+    '6c': /^reconciliation-6c \(≤ 1 refund or adjustment per visit; all of dev, read-only\): 0 visits over the limit of 4 PASS$/m,
+    '6d': /^reconciliation-6d \(refunds \+ visit-linked adjustments per center ≤ visits; all of dev, read-only\): 0 centers over the limit of 2 PASS$/m,
+  };
+  for (const [p, re] of Object.entries(want)) {
+    assert.equal(linesOf(ok, `reconciliation-${p} `).length, 1, `want one reconciliation-${p} line in timing.txt`);
+    assert.match(t, re, `reconciliation-${p} PASS line format`);
+    assert.ok(t.indexOf(`\nreconciliation-${p} `) > t.indexOf('\nreconciliation-5 '), `reconciliation-${p} does not run after reconcile05`);
+  }
+  const clean = { r6a: 'r6a|0|3', r6b: 'r6b|0|1', r6c: 'r6c|0|4', r6d: 'r6d|0|2' };
+  const with07 = (o: Partial<Record<keyof typeof clean, string | null>>) =>
+    (Object.keys(clean) as Array<keyof typeof clean>).map((k) => (k in o ? o[k] : clean[k])).filter((l) => l !== null).join('\n');
+  const cases: Array<[string, string, string, string]> = [
+    ['6a: 2 adjustments without notes/audit', with07({ r6a: 'r6a|2|3' }), 'reconciliation-6a', '2'],
+    ['6b: 1 visit-linked adjustment on an active visit', with07({ r6b: 'r6b|1|1' }), 'reconciliation-6b', '1'],
+    ['6c: 1 visit with a refund and an adjustment', with07({ r6c: 'r6c|1|4' }), 'reconciliation-6c', '1'],
+    ['6d: 1 center over its visits', with07({ r6d: 'r6d|1|2' }), 'reconciliation-6d', '1'],
+    ['6b line missing', with07({ r6b: null }), 'reconciliation-6b', ''],
+    ['6c garbled', with07({ r6c: 'r6c|x|y' }), 'reconciliation-6c', ''],
+    ['6d negative', with07({ r6d: 'r6d|-1|2' }), 'reconciliation-6d', ''],
+  ];
+  for (const [label, reconcile07, part, count] of cases) {
+    const x = runTiming(['--full'], LOCAL_ENV(), { reconcile07 });
+    assert.equal(x.status, 1, `${label}: want exit 1, got ${x.status} -- ${shown(x)}`);
+    const line = linesOf(x, `${part} `);
+    assert.equal(line.length, 1, `${label}: want one ${part} line in timing.txt, got ${line.length}`);
+    assert.match(line[0], / FAIL$/, `${label}: ${part} line is not a FAIL: ${line[0]}`);
+    if (count) assert.match(line[0], new RegExp(`: ${count} `), `${label}: ${part} line does not report ${count}: ${line[0]}`);
+    else assert.match(line[0], /no usable result FAIL$/, `${label}: ${part} line is not "no usable result FAIL": ${line[0]}`);
+    assertOnlyGate07(label, x, [part]);
+  }
+  const none = runTiming(['--full'], LOCAL_ENV(), { reconcile07: '' });
+  assert.equal(none.status, 1, `no part-6 output: want exit 1, got ${none.status}`);
+  for (const p of ['6a', '6b', '6c', '6d']) assert.match(none.timing ?? '', new RegExp(`^reconciliation-${p} .*no usable result FAIL$`, 'm'), `no output: reconciliation-${p} is not a FAIL`);
+  assert.match(none.timing ?? '', /RESULT: FAIL \(4 gate/, 'no part-6 output: want 4 gates breached (6a–6d)');
+});
+
+test('volume-timing.test.sh --full: earlier gates and reconcile/reconcile05 unchanged with T17 and part 6 added', () => {
+  const r = runTiming(['--full'], LOCAL_ENV());
+  assert.equal(r.status, 0, `all fast and clean: want exit 0, got ${r.status} -- ${shown(r)}`);
+  assert.match(r.timing ?? '', /RESULT: PASS/, 'timing.txt lacks RESULT: PASS');
+  for (const p of GATES07) {
+    const pass = linesOf(r, `${p} `).filter((l) => / PASS$/.test(l));
+    assert.equal(pass.length, 1, `want one ${p} PASS line, got ${pass.length}`);
+  }
+  assert.equal(r.curlCalls.length, 2 + 50 + 20 + 20, `03/04 curl calls changed: ${r.curlCalls.length}`);
+  assert.equal(r.log05.filter((l) => l.startsWith('curl call ')).length, 40, 'want exactly 20 queue-action + 20 staff_queue calls');
+  assert.equal(calls06(r), 20, `want exactly 20 tv_board calls, got ${calls06(r)}`);
+  assert.equal(r.curlCalls.filter((c) => c.endsWith('pin-login')).length, 2, 'T17 signs in again (want exactly the 2 existing pin-login calls)');
+  for (const t of ['T1', 'T2', 'T3', 'T4', 'T5', 'T7', 'T8menu', 'T10', 'T11', 'T16', 'catalog', 'reconcile', 'reconcile05']) {
+    assert.doesNotMatch(sqlSegment(r.sql, t), /console_audit_events|'adjustment'|credit\.adjusted/, `${t} SQL holds 07 statements (parts 1–5 and earlier gates unchanged)`);
+  }
+  for (const t of ['T1', 'T2', 'T3', 'T4', 'T5']) {
+    assert.equal((sqlSegment(r.sql, t).match(/explain \(analyze, format json\)/g) ?? []).length, 33, `${t} SQL no longer has 3 + 30 EXPLAIN ANALYZE`);
+  }
+  assert.equal(linesOf(r, 'reconciliation ').length, 1, 'part 1 keeps exactly one 04 `reconciliation …` line');
+  assertNoLeak('all gates with T17 and part 6', r);
+  for (const [label, db, api] of [['refused DB', DB_OTHER_T, API_LOCAL], ['look-alike DB', DB_LOOKALIKE_T, API_LOCAL], ['refs differ', DB_DEV_POOLER_T, API_LOCAL]] as const) {
+    const x = runTiming(['--full'], { DEV_DB_URL: db, SUPABASE_URL: api });
+    assert.equal(x.status, 3, `${label}: want exit 3, got ${x.status} -- ${shown(x)}`);
+    assert.equal(x.psqlCalls, 0, `${label}: a psql call before refusing`);
+  }
+  const notRun = runTiming(['--full'], { DEV_DB_URL: '', SUPABASE_URL: API_LOCAL });
+  assert.equal(notRun.status, 0, `NOT RUN: want exit 0, got ${notRun.status}`);
+  assert.equal(notRun.psqlCalls, 0, 'NOT RUN: a psql call was made');
+});
+
+test('volume-timing.test.sh --self-test: T17 and reconcile07 verdicts present, still no connection', () => {
+  const r = runTiming(['--self-test'], {});
+  assert.equal(r.status, 0, `--self-test: want exit 0, got ${r.status} -- ${shown(r)}`);
+  assert.match(r.stdout, /^# self-test verdict \(07 A12, AC-15\): T17 q1, q2, q3a, q3b p95 50\.0 ms pass \/ 50\.1 fail, 3 \+ 30 EXPLAIN each, confirm-on-breach; reconcile07 6a–6d parsed, missing or garbled → FAIL$/m,
+    '--self-test has no 07 A12 verdict header');
+  assert.match(r.stdout, /volume-timing self-test: all cases pass/, '--self-test summary missing');
+  assert.equal(r.psqlCalls + r.curlCalls.length, 0, '--self-test made a psql or curl call');
 });
