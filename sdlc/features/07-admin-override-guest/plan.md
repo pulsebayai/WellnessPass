@@ -435,3 +435,24 @@ Not recommended to cut: A1 characterization, A5 isolation/privacy tests, A6 down
 - Rulings applied in A3: architect (a) on the 4 KB question — `console-admin` keeps no body-size limit (spec Test strategy §3 row 4 reworded in 623d397; architect to confirm the wording at A13 review). Optional all-action 4 KB limit = possible maint item, owner not yet asked to schedule.
 - Carried: A7 dynamic lock-order proof; C1/C2 (A6). C3 done (0043 name cites `07_down.test.sh`).
 - Next: tester — A4 (credit-back flags, `queue_refund_visit`, `ledger_history` columns; apply owner-ruled #16 in A4's `test:` commit).
+
+#### tester · step A4 · 2026-12-12
+- **Read:** CLAUDE.md (D-44; A4 never batched); plan A4 (tests-first list, A-R10, A-R3), Session log (A1–A3 PASS, C1–C3); spec AC-3, AC-8, AC-9a, FR-2/FR-2a, M2 parts 7–9, Test strategy §3 rows 3/8/9a, §5 privacy, §9 #7, #8, #16 (Ruled); 0042/0044 harnesses, prelude_05/seed05, 0038 marker pattern, 05 `queue_refund_visit`/`queue_cancel_visit` bodies, 05-M4 `queue_visit_extras`.
+- **Produced:** commit `0209dcb` (`test: 07-A A4 …`), test paths only:
+  - pg **new** `supabase/tests/0045_credit_back_07.test.sql` (plan 37; prelude_05 + seed05, `+91 90000 030xx`, rolled back; writes only through the real writers: S `queue_cancel_visit`/`queue_advance_order`/`queue_refund_visit`, CA `admin_adjust_credits`; null-safe via q05/call45; reason marker `QJW45`).
+  - §9 #7 `0020_isolation_03` `columns_are('ledger_history')` + `visit_status`, `visit_credit_returned` (l.322–324 `hasnt_column` untouched); §9 #8 `0032_characterization_05` l.107–110 list + `visit_status:visit_status`, `visit_credit_returned:bool`, message "04 = 05 = 07-A minus the two flags"; §9 #16 `functions/console-admin-members.test.ts` `allowed` + `'visit_status', 'visit_credit_returned'`. All additive, still exact.
+- **State: red confirmed.** CI run **48954604472** (ci, pull_request, head `0209dcb`).
+  - `db`: failure, `Files=43, Tests=4558`; failing files only 0020 (1/478), 0032 (1/38), 0045 (22/37). 0042 (A1 characterization), 0043, 0044, 0034, 0035, 0038 and every other file ok.
+    - 0020 test 373 `columns_are('ledger_history')`: Missing columns visit_credit_returned, visit_status.
+    - 0032 test 2 column list: have the 13 04 columns, want + the two flags.
+    - 0045 tests 2–9, 11–16 (AC-9a per row type as CA), 28–29 (member own-row exact lists, XA2 / XA): have `42703 column "visit_status" does not exist`.
+    - 0045 tests 18–20 (FR-2 flags V1 / d6 / SM completed): have `vr=false mv=false sq=… su=…` where true is expected (05 predicate `= 'refund'`).
+    - 0045 tests 21–22 (staff refund after a linked adjustment): have `{"raised":"23505","message":"duplicate key value violates unique constraint \"credit_ledger_one_credit_back_per_visit\""}` instead of `already_refunded {entryId = the adjustment}` (A-R10: the named constraint, not another 23505).
+    - 0045 test 37 (EXPLAIN index probe): have `42703 column "visit_credit_returned" does not exist`.
+  - `functions`: failure, 501 tests, 1 failure: `console-admin-members.test.ts` "AC-21 member REST …": `ledger_history columns` keys lack `visit_credit_returned`, `visit_status` (#16, as planned).
+  - **Green on arrival (guards, not red evidence):** 0045 1 (setup A: 05 writers), 10 (setup B: three linked adjustments via A3, balances 4→5, 7→8, 0→1), 17 (visit_token_no of adjustments), 23 (one credit-back row per visit after the refund attempts), 24 (second linked adjustment → already_refunded), 25 (later cancels → visit_not_active), 26–27 (AC-8 member reads the adjustment and balance), 30–36 (privacy: marker only in notes/audit and CA's notes read; never in ledger_history/my_visits/my_memberships/staff_queue/staff_unserved_visits). 0042 green on this run.
+  - Local: `pnpm lint`, `pnpm typecheck`, `pnpm test:unit` (149/149) pass.
+- **Same-step notes (for the verifier):** (1) the EXPLAIN line runs as the owner with `enable_seqscan` off (tiny tables seq-scan otherwise); it proves the partial index is usable for the subquery, i.e. the predicate matches the index; the hosted index-probe cost is the nightly T1/T5's job. (2) The A-R10 constraint name is in the test names of 21–22 and in the recorded `have`; no assertion pins the red error (it would fail green).
+- **Assumptions:** [Certain] every red line fails for the planned reason (42703, false flags, 23505 on `credit_ledger_one_credit_back_per_visit`, missing keys); no wrong-reason red. [Likely] the EXPLAIN regex (`…one_credit_back_per_visit…\n  Index Cond: (visit_id = `) matches the correlated SubPlan with A4's view; a bitmap plan also matches.
+- **Testability IDs:** none.
+- **Next:** builder — M2 parts 7–9 verbatim + M2 down restores inserted at the top (A-R3 (a)); then verifier (migration + ledger + RLS view checklist), red run 48954604472.
