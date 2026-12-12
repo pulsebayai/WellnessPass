@@ -319,7 +319,10 @@ select is(pg_temp.r46('PA', format(
   'AC-13 category filter at P: credit = all 120, role = 0');
 
 -- index use (4): the T17 shapes as the owner, after ANALYZE, enable_seqscan off ------------------------------------
-analyze public.audit_events;
+-- owner 13 Dec 00:47 (spec §9 #17): every table the view joins is analysed here, so the plans do not depend on
+-- autovacuum timing on the fresh stack
+analyze public.audit_events, public.centers, public.profiles, public.credit_ledger, public.orders, public.visits,
+        public.center_memberships, public.role_assignments;
 create function pg_temp.explain46(p_sql text) returns text language plpgsql as $$
 declare l text; v text := '';
 begin
@@ -327,12 +330,26 @@ begin
   perform set_config('request.jwt.claims', '', true);
   begin
     perform set_config('enable_seqscan', 'off', true);
+    -- owner 13 Dec 00:47 (§9 #17): no bitmap scan, hash/merge join or sort, so the order and the bounded read must come
+    -- from an ordered per-center index scan (one stable plan on small CI data)
+    perform set_config('enable_bitmapscan', 'off', true);
+    perform set_config('enable_hashjoin', 'off', true);
+    perform set_config('enable_mergejoin', 'off', true);
+    perform set_config('enable_sort', 'off', true);
     for l in execute 'explain (costs off) ' || p_sql loop
       v := v || l || E'\n';
     end loop;
     perform set_config('enable_seqscan', 'on', true);
+    perform set_config('enable_bitmapscan', 'on', true);
+    perform set_config('enable_hashjoin', 'on', true);
+    perform set_config('enable_mergejoin', 'on', true);
+    perform set_config('enable_sort', 'on', true);
   exception when others then
     perform set_config('enable_seqscan', 'on', true);
+    perform set_config('enable_bitmapscan', 'on', true);
+    perform set_config('enable_hashjoin', 'on', true);
+    perform set_config('enable_mergejoin', 'on', true);
+    perform set_config('enable_sort', 'on', true);
     v := sqlstate || ' ' || sqlerrm;
   end;
   return v;
@@ -375,6 +392,12 @@ begin
    where a.center_id = pg_temp.fx('Q') and a.occurred_at = c.occurred_at and a.id < c.id;
   begin
     perform set_config('enable_seqscan', 'off', true);
+    -- owner 13 Dec 00:47 (§9 #17): no bitmap scan, hash/merge join or sort, so the order and the bounded read must come
+    -- from an ordered per-center index scan (one stable plan on small CI data)
+    perform set_config('enable_bitmapscan', 'off', true);
+    perform set_config('enable_hashjoin', 'off', true);
+    perform set_config('enable_mergejoin', 'off', true);
+    perform set_config('enable_sort', 'off', true);
     for l in execute 'explain (analyze, costs off, timing off, summary off) ' || pg_temp.q46q() loop
       if l ~ ' on audit_events' and l ~ 'actual rows=[0-9]+' then
         v_n := (regexp_match(l, 'actual rows=([0-9]+)'))[1]::int;
@@ -382,8 +405,16 @@ begin
       end if;
     end loop;
     perform set_config('enable_seqscan', 'on', true);
+    perform set_config('enable_bitmapscan', 'on', true);
+    perform set_config('enable_hashjoin', 'on', true);
+    perform set_config('enable_mergejoin', 'on', true);
+    perform set_config('enable_sort', 'on', true);
   exception when others then
     perform set_config('enable_seqscan', 'on', true);
+    perform set_config('enable_bitmapscan', 'on', true);
+    perform set_config('enable_hashjoin', 'on', true);
+    perform set_config('enable_mergejoin', 'on', true);
+    perform set_config('enable_sort', 'on', true);
     return sqlstate || ' ' || sqlerrm;
   end;
   return format('tied_below_cursor=%s scan_rows_le_51=%s (max scan rows on audit_events: %s)', v_below,
