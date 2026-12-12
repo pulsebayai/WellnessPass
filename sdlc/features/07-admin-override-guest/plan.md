@@ -375,3 +375,37 @@ Not recommended to cut: A1 characterization, A5 isolation/privacy tests, A6 down
 - State: **PASS** with carried items. Red 48944167177 (head 1188563): only 0043, 42/46 lines, all for the stated reasons; guards 3, 7, 9, 44 green on arrival. Green 48947726991 (head 90197bb): 11/11 jobs, db Files=41 Tests=4458, 0017/0037/0043 ok. Builder 84e87c1 = spec M1 + M2 parts 1–5 verbatim (incl. `add value if not exists`), down in spec order, EXECUTE revoked on both trigger functions. Tester f7d2922 = owner rulings #14/#15 exactly (additive, still exact); no test removed/skipped elsewhere. Prefixes match roles.
 - **Carried:** C1 (A6) `07_down.test.sh` must prove the M2 down, the M1 re-up as a no-op and the fix-forward; A6 cannot pass without it. **C2** the A2 proof line's reference to `02_app_role` covering 07 downs/re-up is wrong (that script covers 02 only) → proof moved to A6 (C1). **C3** (tester, in A6's `test:` commit) correct the 0043 l.220 test name that cites 02_app_role. Already planned: A4 applies #16; A5's 0047 covers EXECUTE on `private.credit_ledger_adjustment_complete` (#15 condition).
 - Next: tester — A3 (`admin_adjust_credits` + `console-admin` `ledger.adjust`), single lane.
+
+#### tester · step A3 · 2026-12-12
+- **Read:** CLAUDE.md (D-44, never-batched); plan A3 + tester annotation, A2 verifier PASS (C1–C3 carried, not A3's); spec AC-1..AC-5, M2 part 6 (steps 0–7), API `ledger.adjust`, Error codes, "Adjust dialog: code → copy", Test strategy §3 rows 1–5, §7, §10; `console-admin/index.ts`; 0035/0043 harnesses, preludes 03/04; `console-admin-members.test.ts`, `queue-action.test.ts`, test-utils (personas, session, checkin, queue, gateway); `zz-functions-log.test.ts`.
+- **Produced:** commit `716346c` (`test: 07-A A3 …`), test paths only:
+  - pg `supabase/tests/0044_admin_adjust_credits.test.sql` (plan 63; prelude_04 + N1–N7 `+91 90000 044xx`, own memberships m:CA@A / m:PA@A; visits through the real writers incl. `close_stale_visits` timezone trick; `pg_temp.c44raw` records body + row deltas per call; null-safe, no file abort).
+  - fn **new** `supabase/tests/functions/console-admin-adjust.test.ts` (27 cases; L throwaway center / N `e2e-adjust-n`; pool "E2E Adjust Pool 1–3", "E2E Adjust CA 1–2"; 429 and log scan L only; 2 PA calls).
+  - fn `zz-functions-log.test.ts` append: "07 adjust suite: no PIN, phone or reason marker in the functions log".
+- **State: red confirmed.** CI run **48950276083** (ci, pull_request, head `716346c`).
+  - `db`: failure, `Files=42, Tests=4521`, only `0044_admin_adjust_credits.test.sql` failing (48/63). Every pre-07 file and 0042/0043 ok. Failing lines: 1 catalog `M2 part 6: public.admin_adjust_credits(…) exists …`, have NULL. Lines 3–18, 21–24, 26–34, 36–40, 42, 44, 46, 48, 50, 52, 54, 56–58, 60–62 (AC-1 bodies/deltas/rows, trim, AC-2, AC-3 writes and refusals, AC-4 step 0 / gate / not_found / forbidden / center_inactive / reason, AC-5): have `{"raised":"42883","message":"function public.admin_adjust_credits(uuid, uuid, text, uuid, uuid, integer, text, uuid) does not exist"}`, or `ledger=0 … idem=0` where a write or stored refusal is expected, or `{"idem":null,"audit":null,"notes":null,"ledger":null}` for the row facts.
+  - `functions`: failure, 501 tests, 16 failures, all in `console-admin-adjust.test.ts`; every other file and `zz-functions-log` green. Failing cases (one-line reason each: `ledger.adjust` is an unknown action → 400 `invalid_request`):
+    - AC-1 CA +3; AC-1 paused +2; AC-1 PA +1; AC-3 completed visit: 400 instead of 200.
+    - AC-2 would_go_negative: delta idem 0 instead of 1 (the 400 is not stored).
+    - AC-3 refusal codes: `invalid_request` instead of `invalid_visit`.
+    - AC-4 PIN pending: 400 instead of 403. Forbidden: 400 instead of 403. Own membership: 400 instead of 403. not_found: 400 instead of 404. Inactive center: 400 instead of 409.
+    - AC-4 quantity: `invalid_request` instead of `invalid_quantity`. AC-4 reason: `invalid_request` instead of `reason_required`.
+    - AC-5 ×5 concurrent: 400 ×5 instead of 200.
+    - AC-4 rate limit (L): calls 1–120 `400 invalid_request` instead of `400 invalid_quantity`.
+    - D-32 log scan (L): 0 `ledger.adjust` 200 answers (non-vacuous guard).
+  - **Green on arrival (guards, not red evidence):**
+    - pg 0044: 2 (setup through 04/05 writers); 19, 35, 59 (replay identical: raised = raised); 20, 25, 41, 43, 45, 47, 49, 51, 53, 55, 63 ("nothing written" deltas of not-stored refusals or replays).
+    - fn: self-check; token-less 401/405; setup; AC-4 bearer 401 ×6; expired (L); signed-out; shape `invalid_request` ×9; transport (405, non-JSON, > 4 KB); no visit left active; fixture wallets unchanged; cleanup.
+    - zz: the 07 append.
+  - Local: `pnpm lint`, `pnpm typecheck`, `pnpm test:unit` pass. Deno type-check of the new fn files passed locally with a signature-only `@std/assert` stub, deleted after (jsr.io is not reachable from the workspace).
+- **Same-step corrections (nothing loosened; for the verifier):**
+  - (1) §3 row 1 "TAB/NBSP/U+FEFF around `ok!` → reason_required" is wrong: `ok!` trims to 3 chars, which the spec accepts. 0044 uses `ok` (2 chars; untrimmed it would be 5), which proves the same 05 trim set.
+  - (2) Plan annotation listed 403 `pin_change_required` as green on arrival. It is red: SQL `actor_gate` decides it, after the action switch.
+  - (3) Own membership **as PA** is not sent over HTTP. The only platform admin is a fixture user, which may never receive a membership (test-data hygiene). It is covered in pg 0044 (`fb:PA:own`). Own membership as CA is sent over HTTP (pool CA 2).
+  - (4) **Finding for the architect:** §3 row 4 "body > 4 KB → invalid_request" assumes a size limit that `console-admin` does not have (unlike `queue-action`/`member-checkin`), and "Existing code affected" adds none. The fn case pins a 4097-byte body with a non-UUID `membershipId` → 400 (never 500). If a real 4 KB limit is wanted, that is a spec change.
+- **Assumptions:**
+  - [Certain] Every red line fails for the planned reason: 42883 in SQL, unknown action over HTTP. No wrong-reason red; no test corrected after the run.
+  - [Likely] The A3 builder's `idem_claim` action is `'ledger.adjust'` (spec step 4), as 0044/fn assert.
+  - [Uncertain] On hosted N, the pool-2 balance stays ≤ 99. The AC-2 case returns it to 0 each run; its precondition fails loudly otherwise.
+- **Testability IDs:** none.
+- **Next:** builder — M2 part 6 verbatim (after part 5) + M2 down `drop function …` inserted above A2's bullets; `console-admin` `ledger.adjust` + `STATUS` additions; `docs/test-data.md` 07 lines. Then verifier (ledger + auth checklist), reading red run 48950276083.
