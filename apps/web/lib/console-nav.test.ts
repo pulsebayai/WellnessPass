@@ -3,7 +3,7 @@
 // not its position); A11 adds its own cases when Members becomes a link. Assertions pick entries by label, so a new
 // entry (Members) does not break them.
 import { describe, expect, it } from 'vitest';
-import { navFor, type ResolvedNavItem } from '@/components/console/nav';
+import { NAV_ITEMS, navFor, type ResolvedNavItem } from '@/components/console/nav';
 
 const byLabel = (items: ResolvedNavItem[], label: string) => items.find((i) => i.label === label);
 
@@ -58,4 +58,31 @@ describe('console nav: Members (03 A11, UX-AC-1)', () => {
       expect(byLabel(navFor(role, false), 'Members'), role).toEqual({ kind: 'disabled', label: 'Members', hint: 'Create a center first' });
     }
   });
+});
+
+// 07-A A8 (UX §3, UX-AC-13 vt half; Q-5 (b): the Credits/Queue/Settings "soon" items above stay unedited). One link
+// "Audit log" → /console/audit for both console roles, directly after Members and before the "soon" items, with no
+// needsCenter (a platform admin with no centers still has platform rows). Red at the test commit: no such entry.
+describe('console nav: Audit log (07-A A8, UX-AC-13)', () => {
+  it('config entry: link, both roles, no needsCenter', () => {
+    expect(NAV_ITEMS.find((i) => i.label === 'Audit log')).toEqual({
+      kind: 'link',
+      label: 'Audit log',
+      href: '/console/audit',
+      roles: ['platform_admin', 'center_admin'],
+    });
+  });
+
+  for (const role of ['center_admin', 'platform_admin'] as const) {
+    for (const hasCenter of [true, false]) {
+      it(`${role} ${hasCenter ? 'with' : 'without'} center → enabled link directly after Members, before Credits`, () => {
+        const nav = navFor(role, hasCenter);
+        const labels = nav.map((i) => i.label);
+        expect(byLabel(nav, 'Audit log')).toEqual({ kind: 'link', label: 'Audit log', href: '/console/audit' });
+        expect(labels.indexOf('Audit log')).toBe(labels.indexOf('Members') + 1);
+        expect(labels.indexOf('Audit log')).toBeLessThan(labels.indexOf('Credits'));
+        expect(labels.filter((l) => l === 'Audit log')).toHaveLength(1);
+      });
+    }
+  }
 });
