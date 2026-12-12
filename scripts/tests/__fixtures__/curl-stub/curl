@@ -33,6 +33,10 @@
 # "tv-board apikey=<anon|other|none>" (anon = the apikey header value equals $SUPABASE_ANON_KEY; the value itself is
 # never written), "tv-board authorization=<present|none>" and "tv-board body=<request body>" (from -d/--data/
 # --data-binary/--data-raw/--json, `@file` read).
+# maint t6-confirm (step 1), opt-in: when $CURL_STUB_T6_LOG is set, every console-admin call also appends
+# "console-admin body=<request body>" there (from -d/--data/--data-binary/--data-raw/--json, `@file` read; newlines
+# folded to spaces). Body only: never a header, key or token. Nothing else changes (the console-admin call line still
+# goes to $CURL_STUB_LOG and its region line to $CURL_STUB_REGION_LOG, so every existing count is unchanged).
 if [ -z "${CURL_STUB_LOG:-}" ]; then
   echo "curl-stub: CURL_STUB_LOG is not set" >&2
   exit 1
@@ -127,6 +131,11 @@ elif [ "$kind" = member-checkin ]; then
   [ -n "${CURL_STUB_CHECKIN_REGION_LOG:-}" ] && printf '%s x-region=%s\n' "$kind" "$region" >> "$CURL_STUB_CHECKIN_REGION_LOG"
 else
   [ -n "${CURL_STUB_REGION_LOG:-}" ] && printf '%s x-region=%s\n' "$kind" "$region" >> "$CURL_STUB_REGION_LOG"
+fi
+if [ "$kind" = console-admin ] && [ -n "${CURL_STUB_T6_LOG:-}" ]; then
+  t6body="$data"
+  case "$t6body" in @*) if [ -f "${t6body#@}" ]; then t6body="$(cat "${t6body#@}")"; else t6body=''; fi ;; esac
+  printf 'console-admin body=%s\n' "$(printf '%s' "$t6body" | tr '\n\r' '  ')" >> "$CURL_STUB_T6_LOG"
 fi
 dir="${CURL_STUB_RESPONSES:-}"
 body=''; status=200; secs=0.010
