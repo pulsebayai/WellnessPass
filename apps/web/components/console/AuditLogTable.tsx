@@ -96,7 +96,7 @@ export function AuditLogTable({
       <div className="hidden rounded-3xl border border-line bg-paper md:block">
         <table className="w-full text-left text-sm">
           <caption className="sr-only">{caption}</caption>
-          <thead className="border-b border-line text-xs uppercase tracking-wide text-muted">
+          <thead className="border-b border-line text-xs tracking-wide text-muted">
             <tr>
               <th scope="col" className="px-4 py-3 font-semibold">Time</th>
               <th scope="col" className="px-4 py-3 font-semibold">Who</th>
