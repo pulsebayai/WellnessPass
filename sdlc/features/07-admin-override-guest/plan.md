@@ -762,3 +762,18 @@ Not recommended to cut: A1 characterization, A5 isolation/privacy tests, A6 down
 - Nit (builder, optional): `LedgerHistoryTable.tsx:129` also hides "Give back 1 credit…" when the balance is unknown (consistent with the disabled top button; spec silent).
 - **Open blocker before A12/A13:** 0046 t21/t25 flake (planner plan choice on tiny CI data; tester analysis: fix part 1 ANALYZE all joined tables, part 2 local planner settings in `explain46`/`rows46q`) — owner ruling requested 13 Dec on part 2 (narrows what the A5 checks prove; hosted plan choice stays T17's job).
 - Next: owner ruling on 0046 → tester applies → one clean run → A12.
+
+#### tester · 0046 flake fix · 2026-12-13
+- **Read:** orchestrator flake report: 0046 t21 failed on run 49012102771 attempts 1 and 2; t25 failed on those attempts and on run 49006641103. Diagnosis: on small CI data, a hash join forced a Sort, which made a bitmap scan cheaper. Owner ruling 13 Dec 00:47 IST: "i approve 1 and 2".
+- **Produced:**
+  - `0e3181d` (`test: 07-A 0046 deterministic planner (owner 13 Dec 00:47)`):
+    - The test now runs `analyze` on every table the view joins: `audit_events`, `centers`, `profiles`, `credit_ledger`, `orders`, `visits`, `center_memberships` and `role_assignments`.
+    - Inside `explain46` and `rows46q` only, `enable_bitmapscan`, `enable_hashjoin`, `enable_mergejoin` and `enable_sort` are set off locally, next to `enable_seqscan`, and reset after.
+    - Every regex, the ≤ 51 row bound and every expected string are unchanged.
+  - `8e62cc8` (`plan:`): spec Test strategy §9 row #17, Ruled (owner 13 Dec 00:47).
+- **State:** PR run **49015275183** (ci, pull_request, head 8e62cc8) passed with every job green on **attempt 1**, no re-runs: what changed, lint, typecheck, unit, build, scripts volume 1/2 and 2/2, db, functions, web e2e, evidence summary.
+- **Assumptions:**
+  - [Certain] No assertion changed. The checks now prove that the per-center indexes deliver the keyset order and the bounded read through an ordered scan.
+  - [Likely] One green run does not prove the flake is gone. The next PR and nightly runs will show whether it stays green.
+  - The plan the planner prefers at volume on hosted dev remains the nightly T17's job.
+- **Next:** orchestrator continues the 07-A sequence.
