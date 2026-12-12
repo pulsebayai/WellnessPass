@@ -161,6 +161,8 @@ Extra cells: a dead session (signed-out `session_id`) reads 0 audit rows (D-34 v
       - q3b (older): `occurred_at < ts`.
 
       On the dev volume, all ≥ 50k vol-a rows share one `occurred_at` (seeded in one transaction, T-2), so q3a is the all-ties worst case. Its index condition is `(center_id, occurred_at, id)`, so it reads ≤ 51 entries, not 25,000;
+
+      The T17 report line for q3a and q3b also prints each plan's `Index Cond` (and q3a's `Rows Removed by Filter`), so a fallback to a Filter is visible on hosted dev, not only as time (amended 12 Dec 19:23, owner);
     No PA all-centers queries: q4/q5 are dropped (A-4 (a)). The Platform scope (`center_id is null`, a handful of rows) uses the same per-center indexes and is covered by pgTAP, not timed.
 
     **p95 Execution Time ≤ 50 ms for each.** Read-only, no rollback needed. Expected ≤ 5 ms [Likely]: index scan on `audit_events_center_keyset` / `audit_events_center_category`, then 10 PK or unique probes per row for the left joins, × 51 rows. A breach is re-measured once (D-62), and the gate fails only if both p95s breach.
@@ -388,6 +390,9 @@ grant select on public.ledger_history to authenticated, service_role;
 
 -- Keyset per center (ties on occurred_at exist: one job transaction writes many visit.day_closed rows with one now()).
 create index audit_events_center_keyset on public.audit_events (center_id, occurred_at desc, id desc);
+-- Amended 12 Dec 19:23 (owner, A5 block): with the 02 index present the planner chose it and applied `id < cursor`
+-- as a Filter (deep all-ties pages unbounded); the keyset index makes it redundant.
+drop index public.audit_events_center_time;  -- (center_id, occurred_at desc) is a prefix of audit_events_center_keyset
 -- Keyset per center and category. The expression is the view's `category` verbatim, so a category filter on the
 -- view is matched to this index (split_part and CASE are immutable).
 create index audit_events_center_category on public.audit_events (center_id,
@@ -459,8 +464,8 @@ grant select on public.console_audit_events to authenticated, service_role;
 
   **No gap in 07-A.** 07-B appends `vi.kind as visit_kind` for "Guest · token 015" (the token alone cannot tell a guest from a member whose name is hidden).
 - The view has **no top-level center filter**. Rows come from the RLS policy, which uses the `or` template and may keep `in (select …)` (architecture.md, Database grants). The console adds `center_id=eq.<uuid>`, a plain equality.
-- `audit_events_center_time` (02) stays. It is now redundant, but dropping it is out of scope (tests and downs).
-- Write cost: an audit insert now maintains 5 indexes instead of 3 (≈ 6 rows per visit, a few μs each [Likely]). A-4 (a) decided: no all-centers indexes.
+- **Amended 12 Dec 19:23 (owner):** M3 drops the 02 index `audit_events_center_time` (`(center_id, occurred_at desc)`, a prefix of `audit_events_center_keyset`). With both present, the planner picked the 02 index for q3a/q3b and applied `id < cursor` as a Filter (A5 run 48959973875). Only the keyset index remains, so q3a's Index Cond covers `(center_id, occurred_at, id)` and a deep all-ties page reads ≤ 51 entries. No code names the 02 index; no pre-07 test pins it.
+- Write cost: an audit insert now maintains 4 indexes instead of 3 (≈ 6 rows per visit, a few μs each [Likely]). A-4 (a) decided: no all-centers indexes.
 - Indexes are built inside the migration transaction (not `CONCURRENTLY`). dev holds ≈ 50–60k audit rows, so the build takes seconds [Likely]; prod has no rows before release.
 
 ### M1–M3 grants summary
@@ -477,7 +482,7 @@ grant select on public.console_audit_events to authenticated, service_role;
 | `private.credit_ledger_reserved_types`, `private.credit_ledger_adjustment_complete` | no | no | no (triggers run as owner) |
 
 ### Down scripts (dev/staging only; one-way once an environment holds 07 data, 05 F1)
-- **`…03.down`:** drop view `console_audit_events`; `revoke select (id, occurred_at, actor_id, actor_role, action, object_type, object_id, center_id, reason, before, after) on public.audit_events from authenticated`; drop policy `audit_events_select_admin`; drop indexes `audit_events_center_category` and `audit_events_center_keyset`. No data is involved, so this down is safe at any time.
+- **`…03.down`:** drop view `console_audit_events`; `revoke select (id, occurred_at, actor_id, actor_role, action, object_type, object_id, center_id, reason, before, after) on public.audit_events from authenticated`; drop policy `audit_events_select_admin`; drop indexes `audit_events_center_category` and `audit_events_center_keyset`; recreate the 02 index verbatim, `create index audit_events_center_time on public.audit_events (center_id, occurred_at desc);` (amended 12 Dec 19:23, owner). No data is involved, so this down is safe at any time.
 - **`…02.down`:**
   - restore `my_visits`, `queue_visit_extras`, `visit_refunded` and `queue_refund_visit` verbatim from their 05 files, with grants and `security_invoker`;
   - `ledger_history` back to the 04 definition (M 0610 l.298–310). Postgres cannot drop view columns with `create or replace`, so the down drops the view and recreates it with its grants; nothing depends on it [Likely; the tester checks `pg_depend`];
