@@ -61,13 +61,36 @@ select 'auth_pins', 'SELECT ' || c, p, '42501'
  cross join unnest(array['anon', 'M', 'S', 'CA', 'PA', 'T', 'CA*']) with ordinality as p(p, pi)
  order by ci, pi;
 
--- "audit_events, idempotency_keys any op": 42501 for every persona
+-- "audit_events, idempotency_keys any op": 42501 for every persona, except audit_events SELECT (below)
 insert into pg_temp.iso_matrix (object, op, persona, expected)
 select t, o, p, '42501'
   from unnest(array['audit_events', 'idempotency_keys']) with ordinality as t(t, ti)
  cross join unnest(array['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']) with ordinality as o(o, oi)
  cross join unnest(array['anon', 'M', 'S', 'CA', 'PA', 'T', 'CA*']) with ordinality as p(p, pi)
+ where not (t = 'audit_events' and o = 'SELECT')
  order by ti, oi, pi;
+
+-- audit_events SELECT (07 spec Test strategy §9 #1, ruled by the owner 12 Dec 11:32; 07-M3, D-64): the granted columns
+-- under RLS: anon 42501; M, S, T, CA* 0 rows; CA the rows at A; PA every fixture row incl. the null-center one. Was
+-- 42501 for every persona. The fixture audit rows are inserted below; each is labelled by its object_id. Still 35
+-- audit_events cells.
+insert into pg_temp.iso_matrix (object, op, persona, expected) values
+  ('audit_events', 'SELECT', 'anon', '42501'),
+  ('audit_events', 'SELECT', 'M',    ''),
+  ('audit_events', 'SELECT', 'S',    ''),
+  ('audit_events', 'SELECT', 'CA',   'A'),
+  ('audit_events', 'SELECT', 'PA',   'A,B,C,ra:PA'),
+  ('audit_events', 'SELECT', 'T',    ''),
+  ('audit_events', 'SELECT', 'CA*',  '');
+insert into public.audit_events (actor_id, actor_role, action, object_type, object_id, center_id, reason) values
+  ('00000000-0000-4000-8000-000000000804', 'platform_admin', 'center.created', 'center',
+   '00000000-0000-4000-8000-0000000c0801', '00000000-0000-4000-8000-0000000c0801', 'E2E iso audit'),
+  ('00000000-0000-4000-8000-000000000804', 'platform_admin', 'center.created', 'center',
+   '00000000-0000-4000-8000-0000000c0802', '00000000-0000-4000-8000-0000000c0802', 'E2E iso audit'),
+  ('00000000-0000-4000-8000-000000000804', 'platform_admin', 'center.deactivated', 'center',
+   '00000000-0000-4000-8000-0000000c0803', '00000000-0000-4000-8000-0000000c0803', 'E2E iso audit'),
+  ('00000000-0000-4000-8000-000000000804', 'platform_admin', 'role.assigned', 'role_assignment',
+   '00000000-0000-4000-8000-00000000a803', null, 'E2E iso audit');
 
 -- "INSERT/UPDATE/DELETE/TRUNCATE on any 02 table or auth_pins": 42501 for every persona
 -- (includes the cross-center writes: S/CA at A writing B rows, CA granting itself a role at B, …)
@@ -117,7 +140,7 @@ insert into pg_temp.iso_sql (object, op, sql) values
   ('auth_pins', 'DELETE',   $q$ delete from public.auth_pins where user_id = pg_temp.fx('SB') $q$),
   ('auth_pins', 'TRUNCATE', $q$ truncate public.auth_pins $q$),
 
-  ('audit_events', 'SELECT',   $q$ select id from public.audit_events $q$),
+  ('audit_events', 'SELECT',   $q$ select object_id from public.audit_events $q$),  -- 07 §9 #1: rows mapped by object_id
   ('audit_events', 'INSERT',   $q$ insert into public.audit_events (actor_role, action, object_type, object_id, center_id) values ('system', 'center.created', 'center', pg_temp.fx('B'), pg_temp.fx('B')) $q$),
   ('audit_events', 'UPDATE',   $q$ update public.audit_events set reason = 'E2E iso' $q$),
   ('audit_events', 'DELETE',   $q$ delete from public.audit_events $q$),

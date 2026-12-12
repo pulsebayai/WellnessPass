@@ -81,7 +81,10 @@ insert into pg_temp.iso_covered_elsewhere (object, test_file) values
   ('membership_status_changes', '0020_isolation_03.test.sql'),
   -- 05 contract change #13 (A6): the staff views read visits/orders; their matrix and coverage guard are in 0030
   ('staff_queue',               '0030_isolation_05.test.sql'),
-  ('staff_unserved_visits',     '0030_isolation_05.test.sql');
+  ('staff_unserved_visits',     '0030_isolation_05.test.sql'),
+  -- 07 §9 #9 (ruled by the owner 12 Dec 11:32): console_audit_events (07-M3) reads visits/orders through its left
+  -- joins; its matrix and its own coverage guard are in 0041
+  ('console_audit_events',      '0041_isolation_07.test.sql');
 
 -- "INSERT/UPDATE/DELETE/TRUNCATE any 04 table": 42501 for every persona incl. service_role (writes only in
 -- definer functions; spec M1 grants: SELECT only for authenticated and service_role, nothing for anon)

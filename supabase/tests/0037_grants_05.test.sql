@@ -217,7 +217,8 @@ select is(
   'private EXECUTE set for authenticated = the 04 set + exactly queue_member_name, visit_refunded, queue_visit_extras');
 
 -- view coverage guard (1): every public view over visits, orders or menu_items has its privileges checked in a
--- grants file (0028: ledger_history, my_visits; 0037 part 3: staff_queue, staff_unserved_visits, my_visits re-stated)
+-- grants file (0028: ledger_history, my_visits; 0037 part 3: staff_queue, staff_unserved_visits, my_visits re-stated;
+-- 0047: console_audit_events — 07 §9 #10, ruled by the owner 12 Dec 11:32, still exact)
 select is(
   array(select distinct v.relname::text collate "C"
           from pg_rewrite rw
@@ -227,8 +228,8 @@ select is(
          where v.relnamespace = 'public'::regnamespace and v.relkind in ('v', 'm') and v.oid <> t.oid
            and t.relnamespace = 'public'::regnamespace and t.relname in ('menu_items', 'visits', 'orders')
          order by 1),
-  array['ledger_history', 'my_visits', 'staff_queue', 'staff_unserved_visits'],
-  'coverage guard: the public views over visits/orders/menu_items are exactly the 4 whose privileges 0028 / 0037 check');
+  array['console_audit_events', 'ledger_history', 'my_visits', 'staff_queue', 'staff_unserved_visits'],
+  'coverage guard: the public views over visits/orders/menu_items are exactly the 5 whose privileges 0028 / 0037 / 0047 check');
 
 -- part 4 (A7) ------------------------------------------------------------------------------------------------------
 

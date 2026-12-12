@@ -105,6 +105,10 @@ create temp table iso5_required (object text primary key, kind text not null che
 -- views over visits/orders/menu_items that another file covers (none in part 1)
 create temp table iso5_covered_elsewhere (object text primary key, test_file text not null);
 grant select on pg_temp.iso5_matrix, pg_temp.iso5_sql, pg_temp.iso5_required, pg_temp.iso5_covered_elsewhere to public;
+-- 07 §9 #9 (ruled by the owner 12 Dec 11:32): console_audit_events (07-M3) reads visits/orders through its left joins,
+-- so guard (d) sees it; its matrix and its own coverage guard are in 0041
+insert into pg_temp.iso5_covered_elsewhere (object, test_file) values
+  ('console_audit_events', '0041_isolation_07.test.sql');
 
 insert into pg_temp.iso5_required (object, kind, writes) values
   ('visits',                'table', false),   -- writes: 0023

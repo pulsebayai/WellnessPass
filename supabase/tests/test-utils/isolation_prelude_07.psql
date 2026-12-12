@@ -1,0 +1,168 @@
+-- Isolation prelude for 07-A (audit read path, step A5). Used by 0041_isolation_07.test.sql and 0046_audit_read.test.sql.
+-- Named .psql so `supabase test db` (pg_prove --ext .sql --ext .pg) never collects it as a test. Load it inside the
+-- test transaction, after `create extension pgtap`:
+--     \ir test-utils/isolation_prelude_07.psql
+-- It loads test-utils/isolation_prelude_05.psql (and through it 04 and 03: the personas, centers A/B active and C
+-- inactive, memberships, wallets, labels, helpers fx / lbl / as / as04 / as05 / check_rows05 / check_refused05 / q05,
+-- the opt-in seed04() / seed05(); contracts in those files, unchanged) and adds:
+--   * persona CC = center_admin@C (C inactive; the 03 prelude's extra fixture user, label 'CC'), new in the 07 matrix;
+--   * labels for the 03 role assignments: ra:S@A, ra:SM@A, ra:CA@A, ra:CB@B, ra:PA, ra:CC@C (ra:SC@C is the 05 one);
+--   * pg_temp.iso_personas_07 (ord, persona): the 12 read personas of 05 + CC (13 client personas) + service_role;
+--   * pg_temp.iso07_audit (audit_id bigint, fx uuid, label text, grp text): one row per audit row this seed labels
+--     (grp 'A', 'B', 'C' = its center; 'N' = center_id null); fx is the label's id in pg_temp.iso_fx, so a read of
+--     `select t.fx from <audit relation> a join pg_temp.iso07_audit t on t.audit_id = a.id` maps to labels;
+--   * pg_temp.iso07_adj (entry_id uuid, label text): the four seeded adjustment entries;
+--   * (opt-in) pg_temp.seed07() → text ('ok' or the first failing step): calls seed05(), then
+--       1. four adjustments through the real writer public.admin_adjust_credits (A3), as service_role, each followed by
+--          `set constraints all immediate` / `deferred` (H-4):
+--            adj:M@A     CA +2 on m:M@A (no visit)                  → its credit.adjusted row au:A:credit
+--            adj:SM@A    CA +1 on m:SM@A (no visit)                 → au:A:credit2
+--            adj:MAB@B   CB +3 on m:MAB@B (no visit)                → au:B:credit
+--            adj:XB@B:c  CB +1 linked to v5:XB@B:c (cancelled, token 4) → au:B:credit2
+--       2. owner inserts of one audit row per category at A, B, C and with center_id null (reason 'E2E iso7 audit'
+--          on every row; before/after null, so the D-23 checks hold trivially):
+--          label            center actor/role          action                     object
+--          au:A:member      A      CA center_admin     member.paused              membership m:MAB@A
+--          au:A:role        A      CA center_admin     role.assigned              role_assignment ra:SM@A
+--          au:A:account     A      CA center_admin     account.pin_reset          account SM (member + staff at A)
+--          au:A:acct_hidden A      PA platform_admin   account.created            account XB (member at B only, no role)
+--          au:A:role_hidden A      PA platform_admin   role.assigned              role_assignment ra:SC@C
+--          au:A:visit       A      XA2 self            visit.checked_in           visit v5:XA2@A:now (token 1)
+--          au:A:order       A      S staff             order.advanced             order o5:XA2@A:now:tea (token 1)
+--          au:A:center      A      null system         center.created             center A
+--          au:B:member      B      CB center_admin     member.paused              membership m:MAB@B
+--          au:B:role        B      PA platform_admin   role.assigned              role_assignment ra:CB@B
+--          au:B:visit       B      XB self             visit.checked_in           visit v5:XB@B:now (token 1)
+--          au:B:center      B      null system         center.created             center B
+--          au:C:credit      C      PA platform_admin   credit.granted             ledger_entry e:MC@C:g
+--          au:C:member      C      PA platform_admin   member.paused              membership m:MC@C
+--          au:C:role        C      CC center_admin     role.assigned              role_assignment ra:SC@C
+--          au:C:visit       C      MC self             visit.checked_in           visit v5:MC@C:now
+--          au:C:center      C      PA platform_admin   center.deactivated         center C
+--          au:N:credit      null   PA platform_admin   credit.granted             ledger_entry e:M@A:ob
+--          au:N:member      null   PA platform_admin   member.created             membership m:M2@A
+--          au:N:role        null   PA platform_admin   role.assigned              role_assignment ra:PA
+--          au:N:visit       null   null system         visit.day_closed           visit v4:SM@A
+--          au:N:center      null   PA platform_admin   platform.settings_changed  platform_settings ps:row (a fixed id)
+--       So A has 10 labelled rows, B 6, C 5, null 5 (26). seed05's own credit.refunded row (unlabelled) is ignored by
+--       every label-mapped read.
+-- seed07() writes no M3 object: it runs while A5 is red (M1/M2 built). Test numbers +91 90000 030xx only (from the
+-- 03/05 preludes), in-transaction, rolled back (H-1). Nothing here touches a fixture wallet. It prints nothing.
+
+\ir isolation_prelude_05.psql
+
+insert into pg_temp.iso_fx (label, id) values
+  ('ra:S@A',  '00000000-0000-4000-8000-00000000a301'),
+  ('ra:SM@A', '00000000-0000-4000-8000-00000000a302'),
+  ('ra:CA@A', '00000000-0000-4000-8000-00000000a303'),
+  ('ra:CB@B', '00000000-0000-4000-8000-00000000a304'),
+  ('ra:PA',   '00000000-0000-4000-8000-00000000a305'),
+  ('ra:CC@C', '00000000-0000-4000-8000-00000000a306'),
+  ('ps:row',  '00000000-0000-4000-8000-000000079001');
+
+create temp table iso_personas_07 (ord int primary key, persona text not null unique);
+insert into pg_temp.iso_personas_07 (ord, persona) values
+  (1, 'anon'), (2, 'M'), (3, 'MAB'), (4, 'M2'), (5, 'S'), (6, 'SM'), (7, 'CA'), (8, 'CB'), (9, 'PA'), (10, 'T'),
+  (11, 'MC'), (12, 'SC'), (13, 'CC'), (14, 'service_role');
+grant select on pg_temp.iso_personas_07 to public;
+
+create temp table iso07_audit (audit_id bigint primary key, fx uuid not null unique, label text not null unique,
+                               grp text not null);
+create temp table iso07_adj (entry_id uuid primary key, label text not null unique);
+grant select on pg_temp.iso07_audit, pg_temp.iso07_adj to public;
+
+-- registers an audit row under a label (iso_fx id = md5 of the label)
+create function pg_temp.reg07(p_audit_id bigint, p_label text, p_grp text) returns void language plpgsql as $$
+declare v uuid := md5('e2e-iso7-' || p_label)::uuid;
+begin
+  insert into pg_temp.iso_fx (label, id) values (p_label, v);
+  insert into pg_temp.iso07_audit (audit_id, fx, label, grp) values (p_audit_id, v, p_label, p_grp);
+end $$;
+
+-- one admin_adjust_credits call as service_role (service-role claims); deferred checks forced and deferred again as
+-- owner; any error → {"raised": sqlstate, "message": …} with the call's effects rolled back
+create function pg_temp.adj07(p_n int, p_actor text, p_center text, p_m text, p_qty int, p_visit text) returns jsonb
+language plpgsql as $$
+declare r jsonb;
+begin
+  perform set_config('role', 'none', true);
+  perform set_config('request.jwt.claims', '{"role":"service_role"}', true);
+  perform set_config('role', 'service_role', true);
+  begin
+    execute format('select public.admin_adjust_credits(%L::uuid, %L::uuid, %L::text, %L::uuid, %L::uuid, %s, %L::text, %L::uuid)',
+                   pg_temp.fx(p_actor), ('00000000-0000-4000-9007-' || lpad(p_n::text, 12, '0'))::uuid,
+                   encode(sha256(convert_to('e2e-iso7-request-' || p_n, 'UTF8')), 'hex'),
+                   pg_temp.fx(p_center), pg_temp.fx(p_m), p_qty, 'E2E iso7 adjust',
+                   case when p_visit is null then null else pg_temp.fx(p_visit) end)
+      into r;
+    perform set_config('role', 'none', true);
+    set constraints all immediate;
+    set constraints all deferred;
+  exception when others then
+    r := jsonb_build_object('raised', sqlstate, 'message', sqlerrm);
+  end;
+  perform set_config('role', 'none', true);
+  perform set_config('request.jwt.claims', '', true);
+  return r;
+end $$;
+
+create function pg_temp.seed07() returns text language plpgsql as $$
+declare r jsonb; x record; v_id bigint;
+begin
+  perform pg_temp.seed05();
+  perform set_config('role', 'none', true);
+  perform set_config('request.jwt.claims', '', true);
+
+  -- 1. adjustments through the real writer
+  for x in select * from (values
+      (1, 'CA', 'A', 'm:M@A',   2, null::text,   'adj:M@A',    'au:A:credit',  'A'),
+      (2, 'CA', 'A', 'm:SM@A',  1, null,         'adj:SM@A',   'au:A:credit2', 'A'),
+      (3, 'CB', 'B', 'm:MAB@B', 3, null,         'adj:MAB@B',  'au:B:credit',  'B'),
+      (4, 'CB', 'B', 'm:XB@B',  1, 'v5:XB@B:c',  'adj:XB@B:c', 'au:B:credit2', 'B')
+    ) as t(n, actor, ctr, m, qty, visit, elabel, alabel, grp)
+  loop
+    r := pg_temp.adj07(x.n, x.actor, x.ctr, x.m, x.qty, x.visit);
+    if r ->> 'ok' is distinct from 'true' then return x.elabel || ': ' || r::text; end if;
+    perform set_config('role', 'none', true);
+    insert into pg_temp.iso_fx (label, id) values (x.elabel, (r ->> 'entryId')::uuid);
+    insert into pg_temp.iso07_adj (entry_id, label) values ((r ->> 'entryId')::uuid, x.elabel);
+    select a.id into v_id from public.audit_events a
+     where a.action = 'credit.adjusted' and a.object_type = 'ledger_entry' and a.object_id = (r ->> 'entryId')::uuid;
+    if v_id is null then return x.alabel || ': no credit.adjusted audit row'; end if;
+    perform pg_temp.reg07(v_id, x.alabel, x.grp);
+  end loop;
+
+  -- 2. one audit row per category at A, B, C and with center_id null (owner inserts)
+  for x in select * from (values
+      ('au:A:member',      'A', 'CA',  'center_admin',   'member.paused',             'membership',       'm:MAB@A'),
+      ('au:A:role',        'A', 'CA',  'center_admin',   'role.assigned',             'role_assignment',  'ra:SM@A'),
+      ('au:A:account',     'A', 'CA',  'center_admin',   'account.pin_reset',         'account',          'SM'),
+      ('au:A:acct_hidden', 'A', 'PA',  'platform_admin', 'account.created',           'account',          'XB'),
+      ('au:A:role_hidden', 'A', 'PA',  'platform_admin', 'role.assigned',             'role_assignment',  'ra:SC@C'),
+      ('au:A:visit',       'A', 'XA2', 'self',           'visit.checked_in',          'visit',            'v5:XA2@A:now'),
+      ('au:A:order',       'A', 'S',   'staff',          'order.advanced',            'order',            'o5:XA2@A:now:tea'),
+      ('au:A:center',      'A', null,  'system',         'center.created',            'center',           'A'),
+      ('au:B:member',      'B', 'CB',  'center_admin',   'member.paused',             'membership',       'm:MAB@B'),
+      ('au:B:role',        'B', 'PA',  'platform_admin', 'role.assigned',             'role_assignment',  'ra:CB@B'),
+      ('au:B:visit',       'B', 'XB',  'self',           'visit.checked_in',          'visit',            'v5:XB@B:now'),
+      ('au:B:center',      'B', null,  'system',         'center.created',            'center',           'B'),
+      ('au:C:credit',      'C', 'PA',  'platform_admin', 'credit.granted',            'ledger_entry',     'e:MC@C:g'),
+      ('au:C:member',      'C', 'PA',  'platform_admin', 'member.paused',             'membership',       'm:MC@C'),
+      ('au:C:role',        'C', 'CC',  'center_admin',   'role.assigned',             'role_assignment',  'ra:SC@C'),
+      ('au:C:visit',       'C', 'MC',  'self',           'visit.checked_in',          'visit',            'v5:MC@C:now'),
+      ('au:C:center',      'C', 'PA',  'platform_admin', 'center.deactivated',        'center',           'C'),
+      ('au:N:credit',      null, 'PA', 'platform_admin', 'credit.granted',            'ledger_entry',     'e:M@A:ob'),
+      ('au:N:member',      null, 'PA', 'platform_admin', 'member.created',            'membership',       'm:M2@A'),
+      ('au:N:role',        null, 'PA', 'platform_admin', 'role.assigned',             'role_assignment',  'ra:PA'),
+      ('au:N:visit',       null, null, 'system',         'visit.day_closed',          'visit',            'v4:SM@A'),
+      ('au:N:center',      null, 'PA', 'platform_admin', 'platform.settings_changed', 'platform_settings', 'ps:row')
+    ) as t(label, ctr, actor, role, action, otype, obj)
+  loop
+    insert into public.audit_events (actor_id, actor_role, action, object_type, object_id, center_id, reason)
+    values (case when x.actor is null then null else pg_temp.fx(x.actor) end, x.role, x.action, x.otype,
+            pg_temp.fx(x.obj), case when x.ctr is null then null else pg_temp.fx(x.ctr) end, 'E2E iso7 audit')
+    returning id into v_id;
+    perform pg_temp.reg07(v_id, x.label, coalesce(x.ctr, 'N'));
+  end loop;
+  return 'ok';
+end $$;

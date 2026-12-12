@@ -42,6 +42,10 @@ insert into pg_temp.iso_required (object, kind) values
 -- its cells (member reads, refunded value, writes) are in 0030's matrix and 0038, under 0030's own coverage guard.
 insert into pg_temp.iso_covered_elsewhere (object, test_file) values
   ('my_visits', '0030_isolation_05.test.sql');
+-- 07 §9 #9 (ruled by the owner 12 Dec 11:32): console_audit_events (07-M3) reads credit_ledger and center_memberships
+-- through its left joins, so guard (d) sees it; its matrix and its own coverage guard are in 0041.
+insert into pg_temp.iso_covered_elsewhere (object, test_file) values
+  ('console_audit_events', '0041_isolation_07.test.sql');
 
 create temp table iso_personas (ord int primary key, persona text not null unique);
 insert into pg_temp.iso_personas values
