@@ -1,7 +1,9 @@
 // 07-A audit log query (spec API "Audit read", UX §2a/§2e; A-4 (a): active center or Platform, no all-centers scope).
 // URL params are untrusted: a bad value falls back to the default and is never echoed. Cursor params (tester A8
 // contract): `before=<occurred_at>_<id>` (older page, cursor = last shown row), `after=<occurred_at>_<id>` (newer
-// page, cursor = first shown row); the timestamp is kept verbatim (µs).
+// page, cursor = first shown row); the timestamp is kept verbatim (µs). The id is the bigint `audit_events.id` in
+// canonical decimal (digits only, no sign or leading zero, 1 … 2^63−1), kept as a string end to end (never a JS
+// number, which loses precision above 2^53) and passed to PostgREST as text.
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { AuditRow } from '@/lib/audit-copy';
 
@@ -45,7 +47,13 @@ const SELECT = [
   'token_no',
 ].join(',');
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const BIGINT_ID = /^[1-9]\d{0,18}$/;
+const BIGINT_MAX = '9223372036854775807';
+
+/** Canonical decimal bigint id, 1 ≤ id ≤ 2^63−1 (string compare: same length, so lexical = numeric). */
+function isAuditId(v: string): boolean {
+  return BIGINT_ID.test(v) && (v.length < BIGINT_MAX.length || v <= BIGINT_MAX);
+}
 const ISO_TS = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/;
 const DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
 
@@ -67,7 +75,7 @@ function parseCursor(v: string | null): { ts: string; id: string } | null {
   const parts = v.split('_');
   if (parts.length !== 2) return null;
   const [ts, id] = parts as [string, string];
-  if (!ISO_TS.test(ts) || Number.isNaN(Date.parse(ts)) || !UUID.test(id)) return null;
+  if (!ISO_TS.test(ts) || Number.isNaN(Date.parse(ts)) || !isAuditId(id)) return null;
   return { ts, id };
 }
 
@@ -164,7 +172,8 @@ export function auditReads(q: AuditQuery): AuditRead[] {
 }
 
 function link(r: AuditRow | undefined): PageLink {
-  return r ? { ts: r.occurred_at, id: r.id } : null;
+  // PostgREST returns the bigint id as a JSON number; it becomes the cursor string here (exact below 2^53).
+  return r ? { ts: r.occurred_at, id: String(r.id) } : null;
 }
 
 /** Keyset merge: reads concatenated in order, 50 kept (newer pages reversed), the 51st decides the far link. */
