@@ -60,3 +60,16 @@ Every file is a test path, so **there is no builder step**. As with nightly-gree
 - State: local: `seed-volume-guard.test.ts` 42/42 pass, `volume-timing.test.sh` self-test passes, `bash -n` ok (no shellcheck in this workspace), `pnpm lint` and `pnpm typecheck` 0 errors. **Green CI run 48942579742** (head a086fb3): every job success (lint, typecheck, unit, build, db, functions, scripts volume 1/2 and 2/2, web e2e, evidence summary).
 - Assumptions: [Certain] the re-measure reuses the probe admin's session (tester A's case asserts exactly 2 pin-login calls). [Certain] the batch-1 failure line text is byte-identical to before (guard case green). [Likely] a failed-call line also appears in stdout/timing-samples.txt (via `measure_fail` + `confirm_on_breach`'s `measurement 1 failed FAIL` / `re-measure failed FAIL`), as for the DB gates; timing.txt still has one T6 line. [Uncertain] none.
 - Next: verifier (S3) — check red run 48940177198 failed for tester A's stated reasons, green run 48942579742, diff of a086fb3 ⊆ `scripts/tests/volume-timing.test.sh`, no test weakened or edited, limits/pin/`GRANT_RUNS` unchanged, no secret or phone in new output. Then S4 hosted proof.
+
+#### verifier · step S3 · 2026-12-12
+- Read: design, tester A/B handoffs, runs 48940177198 (red), 48942579742 (green, a086fb3), diff fe5a0fc..4b1fba5
+- Produced: nothing (read-only); recorded by the orchestrator
+- State: PASS — red failed for the stated reasons (call counts, missing samples line), guard case green; green run all 11 jobs, the 6 T6 cases ran once in shard 2; each role touched only its own files, no test weakened, stub change opt-in and leak-free; implementation matches design §2; nightly-issue.ts lists the PASS line as excused; guards run before any network call; D-62 amendment matches. PR head 4b1fba5 also fully green (48943404841).
+- Assumptions / open issues: [Certain] nit: the "breach then pass" case's message says the re-measure signs in again; it reuses the session (count still 2, test not weaker) — tester may reword later.
+- Next: orchestrator — S4 hosted proof
+
+#### orchestrator · step S4 · 2026-12-12
+- Produced: `regression.yml` dispatch on `maint/t6-confirm`, target dev: run 48943551741 — **success** (regression (dev) and android e2e green).
+- Hosted T6 breached and was excused: batch 1 p95 1562.2 ms (2 of 20 over), re-measured p95 1016.2 ms (0 of 20 over) → `T6 console-admin ledger.grant: p95 1562.2 ms, re-measured 1016.2 ms over 20 calls each (limit 1500 ms; region ap-south-1 on all) PASS`. So the confirm-on-breach path is proven on hosted dev, not only by the stubbed tests; 40 grants to volume member 1999.
+- State: done
+- Next: owner — merge PR #116 (before 07 touches `regression.yml` or the timing script)
