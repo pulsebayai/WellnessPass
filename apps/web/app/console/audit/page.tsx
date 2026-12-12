@@ -53,21 +53,50 @@ function formatDate(iso: string, timeZone: string): string {
   return new Date(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone });
 }
 
-/** "12 Dec 2026" for a YYYY-MM-DD service date (a calendar date, no timezone shift). */
-function formatDay(day: string): string {
-  return new Date(`${day}T00:00:00Z`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+/** Parts of a YYYY-MM-DD service date (a calendar date, no timezone shift): day, "Dec", year. */
+function dayParts(day: string): { d: number; mon: string; y: string; key: string } {
+  const date = new Date(`${day}T00:00:00Z`);
+  return {
+    d: date.getUTCDate(),
+    mon: date.toLocaleDateString('en-IN', { month: 'short', timeZone: 'UTC' }),
+    y: String(date.getUTCFullYear()),
+    key: day.slice(0, 7),
+  };
 }
 
-/** Filter summary for the result line (UX §2a 4): "Credits · 1 Dec 2026 – 12 Dec 2026. "; empty when unfiltered. */
-function filterSummary(q: AuditQuery): string {
-  const parts: string[] = [];
-  if (q.category) parts.push(auditCategoryLabel(q.category));
-  if (q.error === null) {
-    if (q.from && q.to) parts.push(q.from === q.to ? formatDay(q.from) : `${formatDay(q.from)} – ${formatDay(q.to)}`);
-    else if (q.from) parts.push(`from ${formatDay(q.from)}`);
-    else if (q.to) parts.push(`to ${formatDay(q.to)}`);
+/** "12 Dec 2026" for a YYYY-MM-DD service date. */
+function formatDay(day: string): string {
+  const p = dayParts(day);
+  return `${p.d} ${p.mon} ${p.y}`;
+}
+
+/** Date part of the result-line prefix (UX §2a 4): "1–12 Dec 2026", "28 Nov – 12 Dec 2026", "28 Dec 2026 – 3 Jan 2027",
+ *  "12 Dec 2026", "from 1 Dec 2026", "until 12 Dec 2026", or "all dates". */
+function datePart(from: string | null, to: string | null): string {
+  if (from && to) {
+    if (from === to) return formatDay(from);
+    const a = dayParts(from);
+    const b = dayParts(to);
+    if (a.key === b.key) return `${a.d}–${b.d} ${b.mon} ${b.y}`;
+    if (a.y === b.y) return `${a.d} ${a.mon} – ${b.d} ${b.mon} ${b.y}`;
+    return `${formatDay(from)} – ${formatDay(to)}`;
   }
-  return parts.length > 0 ? `${parts.join(' · ')}. ` : '';
+  if (from) return `from ${formatDay(from)}`;
+  if (to) return `until ${formatDay(to)}`;
+  return 'all dates';
+}
+
+/** Result-line prefix (UX §2a 4): "{category or All categories} · {date part}. " when Category, From or To is set;
+ *  empty otherwise (scope never adds one). Only parsed values reach here, never a raw param. */
+function filterSummary(q: AuditQuery): string {
+  if (q.category === null && q.from === null && q.to === null) return '';
+  const category = q.category ? auditCategoryLabel(q.category) : 'All categories';
+  return `${category} · ${datePart(q.from, q.to)}. `;
+}
+
+/** Result line base (UX §2a 4): the Time-column dates of the rows shown, oldest – newest (the spec's example order). */
+function resultBase(first: string, last: string): string {
+  return first === last ? `Showing entries from ${first} on this page.` : `Showing entries ${first} – ${last} on this page.`;
 }
 
 export default async function AuditPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
@@ -159,7 +188,7 @@ export default async function AuditPage({ searchParams }: { searchParams: Promis
       ) : (
         <>
           <p data-testid="audit-result-line" role="status" className="mb-3 text-sm text-muted">
-            {`${filterSummary(effective)}Showing entries ${formatDate(page.rows[page.rows.length - 1]!.occurred_at, timeZone)} – ${formatDate(page.rows[0]!.occurred_at, timeZone)} on this page.`}
+            {`${filterSummary(effective)}${resultBase(formatDate(page.rows[page.rows.length - 1]!.occurred_at, timeZone), formatDate(page.rows[0]!.occurred_at, timeZone))}`}
           </p>
           <AuditLogTable
             rows={page.rows}
