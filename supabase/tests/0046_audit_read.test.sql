@@ -355,7 +355,7 @@ select matches(pg_temp.explain46(pg_temp.q46(
 -- catalog (3) ------------------------------------------------------------------------------------------------------
 select is(
   array(select i.relname::text from pg_index x join pg_class i on i.oid = x.indexrelid
-         where x.indrelid = 'public.audit_events'::regclass order by 1 collate "C"),
+         where x.indrelid = 'public.audit_events'::regclass order by i.relname::text collate "C"),
   array['audit_events_center_category', 'audit_events_center_keyset', 'audit_events_center_time', 'audit_events_object',
         'audit_events_pkey', 'audit_events_request_once'],
   'AC-13 indexes on audit_events = the 02 ones + exactly the two per-center keyset indexes (no audit_events_keyset / audit_events_category_keyset, A-4 (a))');

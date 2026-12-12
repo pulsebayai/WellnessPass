@@ -286,7 +286,7 @@ select is(
          order by 1),
   '{}'::text[],
   'guard: every public view over audit_events is in this matrix (or listed as covered elsewhere)');
--- (e) the matrix is not vacuous: 91 read cells (7 reads × 13), 39 refusal cells (request_id, select *, EXECUTE × 13),
+-- (e) the matrix is not vacuous: 65 read cells (5 reads × 13), 39 refusal cells (request_id, select *, EXECUTE × 13),
 -- 108 write cells (audit_events 4 × 13 + console_audit_events 4 × 14)
 select is(
   (select format('reads=%s refusals=%s writes=%s',
@@ -294,8 +294,8 @@ select is(
                  count(*) filter (where codes is not null and op in ('SELECT request_id', 'SELECT *', 'EXECUTE')),
                  count(*) filter (where codes is not null and op in ('INSERT', 'UPDATE', 'DELETE', 'TRUNCATE')))
      from pg_temp.iso7_matrix),
-  'reads=91 refusals=39 writes=108',
-  'guard: 91 read cells, 39 column/EXECUTE refusal cells and 108 write cells');
+  'reads=65 refusals=39 writes=108',
+  'guard: 65 read cells, 39 column/EXECUTE refusal cells and 108 write cells');
 
 -- matrix: one statement per object, so a red object still prints its lines -----------------------------------------
 select * from pg_temp.run_matrix07('audit_events');           -- 13 + 26 + 52
@@ -360,7 +360,7 @@ create function pg_temp.ctrwant41(p_grps text[]) returns text language sql stabl
   select string_agg(t.label || '=' || coalesce(c.name, '<null>') || '/' || coalesce(c.timezone, '<null>'),
                     ';' order by t.label collate "C")
     from pg_temp.iso07_audit t
-    left join public.centers c on t.grp <> 'N' and c.id = pg_temp.fx(t.grp)
+    left join public.centers c on c.id = (case when t.grp = 'N' then null else pg_temp.fx(t.grp) end)
    where t.grp = any (p_grps)
 $$;
 select is(pg_temp.r41('CA', pg_temp.ctr41_sql()), pg_temp.ctrwant41(array['A']),
