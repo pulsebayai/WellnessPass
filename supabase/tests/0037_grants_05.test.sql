@@ -167,9 +167,9 @@ select is(
                            from pg_trigger t
                           where t.tgrelid = 'public.credit_ledger'::regclass and not t.tgisinternal) x
          order by x.f collate "C"),
-  array['private.credit_ledger_before_insert', 'private.credit_ledger_refund_complete',
-        'private.credit_ledger_reserved_types', 'private.history_immutable'],
-  'coverage guard: the trigger functions on credit_ledger are exactly the 4 covered by 0037 part 2 / 0022');
+  array['private.credit_ledger_adjustment_complete', 'private.credit_ledger_before_insert',
+        'private.credit_ledger_refund_complete', 'private.credit_ledger_reserved_types', 'private.history_immutable'],
+  'coverage guard: the trigger functions on credit_ledger are exactly the 5 covered by 0037 part 2 / 0022 / 0047');
 
 -- part 3 (A6) ------------------------------------------------------------------------------------------------------
 
