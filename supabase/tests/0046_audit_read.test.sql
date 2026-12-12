@@ -26,7 +26,7 @@
 -- action-list guard, the owner phone control.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(27);
+select plan(29);
 
 \ir test-utils/isolation_prelude_07.psql
 
@@ -67,6 +67,16 @@ select pg_temp.fx('PA'), 'platform_admin', 'credit.granted', 'ledger_entry', gen
         union all
         select timestamptz '2026-11-01 10:00:00+00' + make_interval(mins => g), 200 + g from generate_series(1, 30) g) x
  order by x.ts, x.g;
+
+-- Q (owner 19:23 A5 fix, T-2 at any data size): 150 rows tied at one timestamp T0q = 2026-10-01 10:00 UTC, for the
+-- q3a bounded-read lines (the cursor sits at the 25th, so 125 tied rows lie below it)
+insert into public.centers (id, slug, name, is_active) values
+  ('00000000-0000-4000-8000-0000000c7048', 'e2e-iso7-q', 'E2E Iso7 Q', true);
+insert into pg_temp.iso_fx (label, id) values ('Q', '00000000-0000-4000-8000-0000000c7048');
+insert into public.audit_events (actor_id, actor_role, action, object_type, object_id, center_id, reason, occurred_at)
+select pg_temp.fx('PA'), 'platform_admin', 'credit.granted', 'ledger_entry', gen_random_uuid(), pg_temp.fx('Q'),
+       'E2E iso7 ties', timestamptz '2026-10-01 10:00:00+00'
+  from generate_series(1, 150);
 
 -- the full order at P (owner), for the paging checks
 create temp table t46_full as
@@ -347,6 +357,45 @@ select matches(pg_temp.explain46(pg_temp.q46(
     'id desc')),
   '(Index Scan( Backward)? using|Index Only Scan( Backward)? using|Bitmap Index Scan on) audit_events_center_keyset[^\n]*\n\s+Index Cond: \(\((a\.)?center_id = [^)]*\) AND \((a\.)?occurred_at = [^)]*\) AND \((a\.)?id < ',
   'AC-13 / T17 q3a (ties at the cursor): audit_events_center_keyset with Index Cond on (center_id, occurred_at, id), so the deep tie page reads ≤ 51 entries (T-2)');
+-- q3a at any data size (owner 19:23 A5 fix): over Q's 150 tied rows (125 below the cursor) the plan bounds id in the
+-- index (no Filter on id) and the scan of audit_events hands at most 51 rows to the Limit (EXPLAIN ANALYZE, owner)
+create temp table t46_qcursor as
+select id, occurred_at from public.audit_events where center_id = pg_temp.fx('Q') order by id desc offset 24 limit 1;
+create function pg_temp.q46q() returns text language sql stable as $$
+  select replace(pg_temp.q46(format(' and occurred_at = %L and id < %s', c.occurred_at, c.id), 'id desc'),
+                 format('%L', pg_temp.fx('P')), format('%L', pg_temp.fx('Q')))
+    from pg_temp.t46_qcursor c
+$$;
+create function pg_temp.rows46q() returns text language plpgsql as $$
+declare l text; v_max int := -1; v_n int; v_below bigint;
+begin
+  perform set_config('role', 'none', true);
+  perform set_config('request.jwt.claims', '', true);
+  select count(*) into v_below from public.audit_events a, pg_temp.t46_qcursor c
+   where a.center_id = pg_temp.fx('Q') and a.occurred_at = c.occurred_at and a.id < c.id;
+  begin
+    perform set_config('enable_seqscan', 'off', true);
+    for l in execute 'explain (analyze, costs off, timing off, summary off) ' || pg_temp.q46q() loop
+      if l ~ ' on audit_events' and l ~ 'actual rows=[0-9]+' then
+        v_n := (regexp_match(l, 'actual rows=([0-9]+)'))[1]::int;
+        v_max := greatest(v_max, v_n);
+      end if;
+    end loop;
+    perform set_config('enable_seqscan', 'on', true);
+  exception when others then
+    perform set_config('enable_seqscan', 'on', true);
+    return sqlstate || ' ' || sqlerrm;
+  end;
+  return format('tied_below_cursor=%s scan_rows_le_51=%s (max scan rows on audit_events: %s)', v_below,
+                v_max between 0 and 51, v_max);
+end $$;
+select matches(
+  (select format('plan_ok=%s filter_on_id=%s', p ~ 'Index Cond: [^\n]*id < ', p ~ 'Filter:[^\n]*id < ')
+     from (select pg_temp.explain46(pg_temp.q46q()) as p) x),
+  '^plan_ok=t filter_on_id=f$',
+  'AC-13 / T17 q3a over 150 tied rows (Q): id < cursor is in the Index Cond and in no Filter line (T-2)');
+select matches(pg_temp.rows46q(), '^tied_below_cursor=125 scan_rows_le_51=t ',
+  'AC-13 / T17 q3a over 150 tied rows (Q, 125 below the cursor): the scan of audit_events returns ≤ 51 rows (EXPLAIN ANALYZE)');
 select matches(pg_temp.explain46(pg_temp.q46(
     format(' and occurred_at < %L', (select occurred_at from pg_temp.t46_cursor)), 'occurred_at desc, id desc')),
   '(Index Scan( Backward)? using|Index Only Scan( Backward)? using|Bitmap Index Scan on) audit_events_center_keyset[^\n]*\n\s+Index Cond: \(\((a\.)?center_id = [^)]*\) AND \((a\.)?occurred_at < ',
@@ -356,9 +405,9 @@ select matches(pg_temp.explain46(pg_temp.q46(
 select is(
   array(select i.relname::text from pg_index x join pg_class i on i.oid = x.indexrelid
          where x.indrelid = 'public.audit_events'::regclass order by i.relname::text collate "C"),
-  array['audit_events_center_category', 'audit_events_center_keyset', 'audit_events_center_time', 'audit_events_object',
-        'audit_events_pkey', 'audit_events_request_once'],
-  'AC-13 indexes on audit_events = the 02 ones + exactly the two per-center keyset indexes (no audit_events_keyset / audit_events_category_keyset, A-4 (a))');
+  array['audit_events_center_category', 'audit_events_center_keyset', 'audit_events_object', 'audit_events_pkey',
+        'audit_events_request_once'],
+  'AC-13 indexes on audit_events = the 02 ones minus audit_events_center_time (dropped by M3, owner 12 Dec 19:23, option (b)) + exactly the two per-center keyset indexes (no audit_events_keyset / audit_events_category_keyset, A-4 (a))');
 select is(pg_get_indexdef(to_regclass('public.audit_events_center_keyset')),
   'CREATE INDEX audit_events_center_keyset ON public.audit_events USING btree (center_id, occurred_at DESC, id DESC)',
   'M3 audit_events_center_keyset = (center_id, occurred_at desc, id desc)');

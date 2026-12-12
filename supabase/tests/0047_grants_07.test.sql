@@ -14,6 +14,8 @@
 --     service_role; returns trigger, SECURITY INVOKER, search_path ''.
 -- Runs as the migration owner (postgres). No fixture rows needed. No case aborts the file: new objects are resolved
 -- with to_regclass / to_regprocedure, and statements run inside exception blocks.
+-- my_center_ids takes public.staff_role[], so pg_policies.qual renders the literal as '{center_admin}'::staff_role[]
+-- (A5 fix, 12 Dec: the first version looked for ::text[]).
 -- Red before A5 (M3 missing; CI db): authenticated column privileges (have none), policies_are (have none), the
 -- policy shape line, the three console_audit_events table_privs_are lines ("does not exist"), security_invoker, the
 -- global sweep (have 5 grants, want 16).
@@ -80,7 +82,7 @@ select policies_are('public', 'audit_events', array['audit_events_select_admin']
 select is(
   (select format('cmd=%s roles=%s permissive=%s pa=%s ca=%s with_check=%s', p.cmd, p.roles, p.permissive,
                  p.qual like '%private.is_platform_admin()%',
-                 p.qual like '%private.my_center_ids(''{center_admin}''::text[])%', p.with_check is null)
+                 p.qual like '%private.my_center_ids(''{center_admin}''::staff_role[])%', p.with_check is null)
      from pg_policies p where p.schemaname = 'public' and p.tablename = 'audit_events'
       and p.policyname = 'audit_events_select_admin'),
   'cmd=SELECT roles={authenticated} permissive=PERMISSIVE pa=t ca=t with_check=t',
