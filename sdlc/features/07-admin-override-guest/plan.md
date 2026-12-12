@@ -702,3 +702,20 @@ Not recommended to cut: A1 characterization, A5 isolation/privacy tests, A6 down
 - **Deviations from plan:** none new (D-2 stands).
 - **Assumptions:** [Certain] no test edited. [Likely] once this copy is decided, the full run is green.
 - **Next:** designer decides on the summary copy (or tester for (c)). Then a builder fix in `page.tsx` and a full green run, then verifier A8 + A9.
+
+#### builder · step A9 copy fix · 2026-12-12
+- **Read:** designer ruling, spec UX §2a item 4 (e3d17fb).
+- **Produced:** commit `07717c7` (`build: 07-A A9 result-line copy per designer ruling`), which changes only `apps/web/app/console/audit/page.tsx`:
+  - `filterSummary` now builds "{category or All categories} · {date part}. " whenever Category, From or To is set. The date part follows the ruling exactly: `1–12 Dec 2026`, `28 Nov – 12 Dec 2026`, `28 Dec 2026 – 3 Jan 2027`, `12 Dec 2026`, `from …`, `until …` or `all dates`. Scope never adds a prefix.
+  - The base line reads "Showing entries {oldest} – {newest} on this page." It becomes "Showing entries from {date} on this page." when both dates are the same.
+  - With 0 rows there is no result line.
+  - Local checks: lint 0, typecheck 0, `pnpm test:unit` exit 0, web build exit 0.
+- **Run 49007130959 (07717c7): full green.** Every job passed, including evidence summary. In `web e2e`, 305 tests passed and 1 was skipped.
+  - The skipped test is UX-AC-19 (N); it is hosted only by design.
+  - The D-1 tests `console-shell.spec.ts:278` and `members.spec.ts:182` pass, and so do all A9 audit specs.
+- **State:** A8 and A9 are done and wait for the verifier; I have not ticked them.
+- **Deviations from plan:** none new (D-2 stands).
+- **Assumptions:**
+  - [Certain] No test was edited.
+  - [Likely] "{first date} – {last date}" means oldest to newest, following the spec's example "3 Dec 2026 – 12 Dec 2026". Rows are listed newest first.
+- **Next:** verifier, A8 + A9 together. A8 is the libs plus the nav entry, proven by this run under D-1; it also includes the bigint cursor fix 90df155. A9 is the page; read UX-AC-15 individually (A-R11).
