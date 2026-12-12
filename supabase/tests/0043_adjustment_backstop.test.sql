@@ -217,7 +217,7 @@ $$;
 -- (1)–(7) catalog ---------------------------------------------------------------------------------------------------
 select enum_has_labels('public', 'ledger_entry_type',
   array['grant', 'grant_void', 'opening_balance', 'opening_balance_void', 'debit', 'refund', 'adjustment'],
-  'M1: ledger_entry_type labels = the 05 labels in order, then adjustment (re-run no-op proven by 02_app_role.test.sh)');
+  'M1: ledger_entry_type labels = the 05 labels in order, then adjustment (re-run no-op proven by supabase/tests/migrations/07_down.test.sh, A6)');
 select is(
   (select format('unique=%s cols=%s pred=%s', i.indisunique,
                  (select array_agg(a.attname::text) from unnest(i.indkey::int2[]) k(n)

@@ -24,7 +24,7 @@
 // Expected RED before A3's code: `ledger.adjust` is an unknown action → 400 invalid_request wherever 200 or another
 // code is expected (and a pending-PIN / forbidden / not_found answer, which come from SQL, are 400 too). Green before
 // the code (listed in the handoff): self-check, token-less, setup, the 401 bearer cases (incl. expired, signed-out),
-// the invalid_request shape cases and transport (405, non-JSON, > 4 KB), no visit left active, fixture wallets,
+// the invalid_request shape cases and transport (405, non-JSON, oversized malformed body), no visit left active, fixture wallets,
 // cleanup.
 // Token budget (hosted): 0 pin-login calls; 8 session mints (CA 1, CA 2, PA, Pool 1, Pool 3, staff, pending, signed-out
 // copy), each 1 Auth token verification.
@@ -661,7 +661,7 @@ wtest('AC-4 shape → 400 invalid_request, nothing written: centerId / membershi
   assertEquals(d, NONE, 'nothing written');
 });
 
-wtest('transport: GET and PUT with a bearer → 405; non-JSON, JSON array, JSON null → 400 invalid_request; a body over 4 KB (4097 bytes: a ledger.adjust whose membershipId is a 4 KB non-UUID string) → 400 invalid_request, never 500; nothing written', async () => {
+wtest('transport: GET and PUT with a bearer → 405; non-JSON, JSON array, JSON null → 400 invalid_request; an oversized malformed body (4097 bytes: a ledger.adjust whose membershipId is a 4 KB non-UUID string) → 400 invalid_request, never 500 (console-admin has no body-size limit; this case does not test one); nothing written', async () => {
   const c = await ctx();
   const d = await delta(c, c.ca1.id, async () => {
     for (const method of ['GET', 'PUT']) {
@@ -674,7 +674,7 @@ wtest('transport: GET and PUT with a bearer → 405; non-JSON, JSON array, JSON 
     const filler = 'z'.repeat(4097 - new TextEncoder().encode(shell).length);
     const big = JSON.stringify(adjustBody(c.x.id, filler, 1));
     assertEquals(new TextEncoder().encode(big).length, 4097, 'self-check: 4097 bytes');
-    assertCode(await adj(c.ca1, null, { raw: big }), 400, { ok: false, code: 'invalid_request' }, '4097-byte body');
+    assertCode(await adj(c.ca1, null, { raw: big }), 400, { ok: false, code: 'invalid_request' }, 'oversized malformed body (4097 bytes, non-UUID membershipId)');
   });
   assertEquals(d, NONE, 'nothing written');
 });

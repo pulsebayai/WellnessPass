@@ -327,7 +327,7 @@ select is(
   (select format('%s|%s|%s', p.prosecdef, 'search_path=""' = any (p.proconfig), p.prorettype::regtype::text)
      from pg_proc p
     where p.oid = to_regprocedure('public.admin_adjust_credits(uuid,uuid,text,uuid,uuid,integer,text,uuid)')),
-  'true|true|jsonb',
+  't|t|jsonb',
   'M2 part 6: public.admin_adjust_credits(uuid, uuid, text, uuid, uuid, integer, text, uuid) exists: SECURITY DEFINER, search_path '''', returns jsonb');
 
 -- Setup (1, guard: 04/05 writers only)
