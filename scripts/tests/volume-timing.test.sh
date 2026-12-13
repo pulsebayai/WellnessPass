@@ -1479,7 +1479,7 @@ t17_plan_report() {
 audit_read_time() {
   local line n k q r claims
   local tsre='^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?[+-][0-9]{2}(:[0-9]{2})?$'
-  local uuid='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+  local idre='^[0-9]+$'  # audit_events.id is a bigint (07 T17 fix)
   local -A rows=()
   T17_FAILS=0
   T17_CUR_TS='' T17_CUR_ID=''
@@ -1519,7 +1519,7 @@ SQL
   run_psql T17cursor "$TMP/T17cursor.sql" -v "vol_a=$vol_a" -v "t17_row=$k"
   line="$(grep -m 1 -E '^t17cursor\|' "$TMP/T17cursor.out")"
   IFS='|' read -r _ T17_CUR_TS T17_CUR_ID <<< "$line"
-  if [[ "${T17_CUR_TS:-}" =~ $tsre && "${T17_CUR_ID:-}" =~ $uuid ]]; then
+  if [[ "${T17_CUR_TS:-}" =~ $tsre && "${T17_CUR_ID:-}" =~ $idre ]]; then
     say "T17 cursor (reported): $n audit rows at vol-a; q3 cursor = row $k of q1's order"
   else
     say "T17 q3 cursor: no usable cursor at row $k of q1's order (q3a, q3b not measured) FAIL"
