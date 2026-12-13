@@ -750,6 +750,87 @@ test.describe('07 adjust dialog: platform admin …0004 at a throwaway center (s
     }
     expect(await adjustments(m.membershipId), 'only the answered send wrote').toEqual([{ entry_type: 'adjustment', quantity: 2, visit_id: null }]);
   });
+
+  // A12b (owner ruling 13 Dec 14:03 IST, reviewer #6; spec ec54e2d Reliability, API client contract (D-48), UX-AC-10
+  // new case): after a definite refusal, the unchanged retry sends a NEW key, so the server never replays the stored
+  // refusal. Real condition: the platform admin's own throwaway center is deactivated mid-dialog (center_inactive),
+  // then reactivated; the retry with the same values must write. Expected RED today: the retry carries the same key
+  // (`nextKey` keeps it while the values are unchanged).
+  test('UX-AC-10 (A12b #6): after a refusal (center_inactive), the unchanged retry sends a NEW key and writes once', async ({ page, context }) => {
+    test.skip(!hasServiceKey(), NEEDS_KEY);
+    test.setTimeout(150_000);
+    const w = await world();
+    const y = await checkinCenter();
+    const m = await freshCheckInMember({ center: y, actorId: w.paId, credits: 2 });
+    await setActiveCenterCookie(context, y.id);
+    await gotoDetail(page, m.membershipId);
+    await guard(page);
+    const d = await openAdjust(page, m.user.name);
+    await fillStep1(d, { direction: 'Add credits', quantity: '1', reason: `E2E adjust ${rid()} refusal retry` });
+    await toStep2(d);
+    const routed = await routeActions(page);
+    try {
+      await setCenterActive(y.id, false);
+      await button(d, COPY.primaryAdd(1)).click();
+      await expect(d.getByRole('alert').filter({ hasText: COPY.inactivePa(y.name) }), 'refusal: center_inactive').toHaveCount(1, { timeout: 30_000 });
+      await setCenterActive(y.id, true);
+      await expect(button(d, COPY.primaryAdd(1)), 'primary enabled again').toBeEnabled();
+      await button(d, COPY.primaryAdd(1)).click();
+      await expect.poll(() => routed.sent.length, { message: 'second send' }).toBe(2);
+      const [s1, s2] = routed.sent as [Record<string, unknown>, Record<string, unknown>];
+      expect(s1.idempotencyKey, 'a UUID key').toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+      expect({ ...s2, idempotencyKey: null }, 'the retry sends unchanged values').toEqual({ ...s1, idempotencyKey: null });
+      expect(s2.idempotencyKey, 'a definite answer (center_inactive) → the retry sends a NEW key').not.toBe(s1.idempotencyKey);
+      await expect(toastExact(page, COPY.toastAdd(1, m.user.name)), 'the retry is a new request: it writes').toHaveCount(1, { timeout: 30_000 });
+    } finally {
+      await routed.stop();
+      await setCenterActive(y.id, true);
+    }
+    expect(await adjustments(m.membershipId), 'exactly one adjustment written').toEqual([{ entry_type: 'adjustment', quantity: 1, visit_id: null }]);
+  });
+
+  // A12b (owner ruling 13 Dec 14:03 IST, reviewer #7; spec UX §1c, UX-AC-7/8): linked mode, the refresh after
+  // `already_refunded` removed the opener row button; closing the dialog by Cancel or by Esc moves focus to the history
+  // h2 `#history-heading`. Expected RED today: focus lands on <body> (the dialog moves it to the h2 only after success).
+  test('UX-AC-8 (A12b #7): linked, already_refunded removed the row button → Cancel, and Esc, move focus to the history h2', async ({
+    page,
+    context,
+  }) => {
+    test.skip(!hasServiceKey(), NEEDS_KEY);
+    test.setTimeout(180_000);
+    const w = await world();
+    const m = await memberAt(w, 3);
+    const a = await checkIn(m);
+    await cancelNoRefund(w.staff, a.visitId);
+    const b = await checkIn(m);
+    await cancelNoRefund(w.staff, b.visitId);
+    await setActiveCenterCookie(context, w.x.id);
+    await gotoDetail(page, m.membershipId);
+    const historyH2 = page.locator('#history-heading');
+
+    for (const [visit, close] of [
+      [a, 'Cancel'],
+      [b, 'Escape'],
+    ] as const) {
+      const token = formatToken(visit.tokenNo);
+      await guardGiveBack(rowFor(page, 'Shake', token));
+      await giveBackIn(rowFor(page, 'Shake', token)).click();
+      const d = dialog(page);
+      await expect(d.getByTestId('adjust-linked-visit')).toContainText(`Token ${token}`);
+      await refundVisit(w.staff, visit.visitId); // stale page: staff refund after load
+      await d.getByLabel('Reason', { exact: true }).fill(`E2E adjust ${rid()} stale focus`);
+      await toStep2(d);
+      await button(d, 'Add 1 credit').click();
+      await expect(d.getByRole('alert').filter({ hasText: COPY.alreadyReturned(token) }), `${close}: already-returned copy`).toHaveCount(1, { timeout: 30_000 });
+      await expect(giveBackIn(rowFor(page, 'Shake', token)), `${close}: page refreshed, the opener row button is gone`).toHaveCount(0);
+      if (close === 'Cancel') await button(d, 'Cancel').click();
+      else await page.keyboard.press('Escape');
+      await expect(dialog(page), `${close}: dialog closed`).toHaveCount(0);
+      await expect(historyH2, `${close}: focus on the history h2 (#history-heading), not <body>`).toBeFocused();
+      await expect(historyH2).toHaveText(`History at ${w.x.name}`);
+    }
+    expect(await adjustments(m.membershipId), 'nothing written').toEqual([]);
+  });
 });
 
 // ======================= pool center admin, signed in through the console =======================

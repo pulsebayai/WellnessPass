@@ -664,6 +664,53 @@ test.describe('07 audit page: platform admin …0004 (storageState)', () => {
     expect(await main(page).innerText()).not.toContain(w.member.name);
   });
 
+  // A12b (owner ruling 13 Dec 14:03 IST, reviewer #1, D-4; UX-AC-21 "resets to the first page"): on an older page
+  // (`before=` cursor) a header center switch drops `before`/`after` and keeps the filters. Expected RED today: the
+  // cursor survives the switch (CenterPicker refreshes the same URL), so the new center reads "rows older than X's
+  // cursor": none of Y's rows (written after it) show. The cursor is X's "Credits adjusted" row (service-role read of
+  // its occurred_at and id; nothing rendered), so X's page 2 shows the two older credit rows.
+  test('UX-AC-21 (A12b #1): on an older page (before= cursor), switching the header center drops the cursor and shows the new center\'s first page; filters kept', async ({
+    page,
+    context,
+  }) => {
+    await page.goto('/console/audit');
+    await guard(page);
+    test.skip(!hasServiceKey(), NEEDS_KEY);
+    test.setTimeout(180_000);
+    const w = await world();
+    const { data, error } = await adminDb()
+      .from('audit_events')
+      .select('id, occurred_at, action')
+      .eq('center_id', w.x.id)
+      .eq('action', 'credit.adjusted')
+      .order('occurred_at', { ascending: false })
+      .order('id', { ascending: false })
+      .limit(1)
+      .single();
+    if (error || !data) throw new Error(`audit-log: read X's adjustment audit row failed: ${error?.message ?? 'no row'}`);
+    const cursor = `${String(data.occurred_at)}_${String(data.id)}`;
+
+    await setActiveCenterCookie(context, w.x.id);
+    await openAudit(page, `?${new URLSearchParams({ category: 'credit', before: cursor }).toString()}`);
+    expect(actions(await tableEntries(page)), 'X page 2: the credit rows older than "Credits adjusted"').toEqual(['Credit refunded', 'Subscription recorded']);
+    await expect(link(page, COPY.newer), 'an older page offers "← Newer entries"').toBeVisible();
+
+    await page.getByLabel('Active center').selectOption({ label: w.y.name });
+    await expect(main(page).getByText(COPY.introCenter(w.y.name), { exact: true })).toBeVisible();
+    await expect(page, 'the switch drops the before/after cursor (UX-AC-21: first page)').toHaveURL((u) => {
+      const p = new URL(u).searchParams;
+      return !p.has('before') && !p.has('after');
+    });
+    await expect(page, 'the switch keeps the filters').toHaveURL((u) => new URL(u).searchParams.get('category') === 'credit');
+    await expect(main(page).getByLabel('Category').locator('option:checked')).toHaveText('Credits');
+    await expect(entries(page), "Y's first page: its one credit row").toHaveCount(1);
+    const [row] = await tableEntries(page);
+    expect(row!.Action).toBe('Subscription recorded');
+    expect(row!.Details).toBe(`+3 credits${DOT}order ${w.yGrantRef}${DOT}balance after 3`);
+    await expect(link(page, COPY.newer), 'first page: no "← Newer entries"').toHaveCount(0);
+    await expect(link(page, 'Back to the newest entries'), 'not "past the last page"').toHaveCount(0);
+  });
+
   test('A-8 (a): a reason with a phone-like number is shown masked; the digits never reach the page', async ({ page, context }) => {
     await page.goto('/console/audit');
     await guard(page);

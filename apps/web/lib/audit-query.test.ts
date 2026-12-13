@@ -59,8 +59,10 @@ const TS = '2026-12-12T04:45:00.123456+00:00';
 const ID = '4217';
 const UUID_ID = '0a000000-0000-4000-8000-0000000000a1';
 
+// A12b (owner ruling 13 Dec 14:03, reviewer #3; spec ec54e2d API "Audit read"): the id is read as text
+// (`id:id::text`), so the bigint never passes through a JS number. Was 'id' (A8).
 const SELECT_COLUMNS = [
-  'id', 'occurred_at', 'center_name', 'center_timezone', 'category', 'action', 'actor_role', 'actor_name', 'object_type',
+  'id:id::text', 'occurred_at', 'center_name', 'center_timezone', 'category', 'action', 'actor_role', 'actor_name', 'object_type',
   'reason', 'before', 'after', 'subject_membership_id', 'subject_name', 'token_no',
 ];
 
@@ -507,5 +509,112 @@ describe('loadAuditPage (reads under the viewer session; never throws; UX-AC-20 
     await expect(loadAuditPage(rejected.client, q({}))).resolves.toEqual({ ok: false });
     const throwing = fakeClient([], { throwOnFrom: true });
     await expect(loadAuditPage(throwing.client, q({}))).resolves.toEqual({ ok: false });
+  });
+});
+
+// ============================================================================================================
+// A12b (owner ruling 13 Dec 14:03 IST, reviewer #3; spec ec54e2d API "Audit read"): the audit read selects
+// `id:id::text`, so the bigint id is a string end to end (cursor, merge, keys) and never passes through a JS number.
+// Expected RED today: the select reads a bare `id`, which PostgREST returns as a JSON number, so an id above 2^53 is
+// rounded before it becomes the cursor. The fake below answers like PostgREST: a raw JSON body parsed with JSON.parse,
+// where the id is a JSON string only when the select casts it to text.
+// ============================================================================================================
+
+/** An id above Number.MAX_SAFE_INTEGER (2^53 + 1): JSON.parse of the bare number gives 9007199254740992. */
+const BIG_ID = '9007199254740993';
+const MAX_ID = '9223372036854775807';
+
+/** Every read answers the same rows; each id is written into the raw JSON as a number, or as a string when the
+ *  select holds `id:id::text`, then parsed with JSON.parse (as supabase-js does with the PostgREST body). */
+function postgrestLikeClient(ids: string[], ts: (i: number) => string) {
+  const selects: string[] = [];
+  const client = {
+    from() {
+      let select = '';
+      const builder: unknown = new Proxy(
+        {},
+        {
+          get(_t, prop) {
+            if (prop === 'then') {
+              const asText = /(^|,)\s*id:id::text\s*(,|$)/.test(select);
+              const body = `[${ids
+                .map((id, i) => `{"id":${asText ? JSON.stringify(id) : id},"occurred_at":${JSON.stringify(ts(i))}}`)
+                .join(',')}]`;
+              const reply = Promise.resolve({ data: JSON.parse(body) as unknown, error: null });
+              return reply.then.bind(reply);
+            }
+            return (...args: unknown[]) => {
+              if (prop === 'select') {
+                select = String(args[0]);
+                selects.push(select);
+              }
+              return builder;
+            };
+          },
+        },
+      );
+      return builder;
+    },
+  };
+  return { client, selects };
+}
+
+describe('A12b #3: the audit id is a string end to end (id:id::text; no JS number)', () => {
+  it('loadAuditPage selects the id as text (`id:id::text`), never a bare `id`', async () => {
+    const { loadAuditPage } = await load();
+    const { client, selects } = postgrestLikeClient([BIG_ID], () => T_TIE);
+    await loadAuditPage(client, q({}));
+    expect(selects.length).toBe(1);
+    const cols = selects[0]!.split(',').map((c) => c.trim());
+    expect(cols, 'the id is cast to text in the select').toContain('id:id::text');
+    expect(cols, 'no bare id column (a JSON number above 2^53 loses precision)').not.toContain('id');
+  });
+
+  it('a bigint id above Number.MAX_SAFE_INTEGER round-trips unchanged into the rows and the older cursor', async () => {
+    const { loadAuditPage } = await load();
+    // 51 rows newest first on distinct timestamps; the 50th (last shown) carries the big id.
+    const ids = Array.from({ length: 51 }, (_, i) => (i === 49 ? BIG_ID : String(1_000_000 - i)));
+    const ts = (i: number) => `2026-12-12T04:${String(59 - i).padStart(2, '0')}:00.123456+00:00`;
+    const { client } = postgrestLikeClient(ids, ts);
+    const res = await loadAuditPage(client, q({}));
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.rows).toHaveLength(50);
+    for (const r of res.rows) expect(typeof r.id, 'every row id is a string').toBe('string');
+    expect(res.rows[49]!.id, 'the row id is exact').toBe(BIG_ID);
+    expect(res.older, 'the older cursor carries the exact id').toEqual({ ts: ts(49), id: BIG_ID });
+  });
+
+  it('newer cursor page: the newer link carries the exact big id (first shown row)', async () => {
+    const { loadAuditPage } = await load();
+    // Newer read (ascending): ties first (none), then 51 newer rows; the 50 closest are kept and reversed, so the
+    // first shown row is the 50th read row.
+    const ids = Array.from({ length: 51 }, (_, i) => (i === 49 ? BIG_ID : String(2_000_000 + i)));
+    const ts = (i: number) => `2026-12-12T05:${String(i).padStart(2, '0')}:00.000001+00:00`;
+    const { client } = postgrestLikeClient([], () => T_TIE);
+    const big = postgrestLikeClient(ids, ts);
+    let n = 0;
+    const two = { from: () => (n++ === 0 ? client.from() : big.client.from()) };
+    const res = await loadAuditPage(two, q({ cursor: { dir: 'newer', ts: T_TIE, id: '1' } }));
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.rows[0]!.id).toBe(BIG_ID);
+    expect(res.newer, 'the newer cursor carries the exact id').toEqual({ ts: ts(49), id: BIG_ID });
+  });
+
+  it('mergeAuditPage keeps string ids verbatim in both links, up to 2^63−1 (pin)', async () => {
+    const { mergeAuditPage } = await load();
+    const rows: Row[] = Array.from({ length: 51 }, (_, i) => ({ id: i === 49 ? MAX_ID : String(900 - i), occurred_at: tsAt(59 - i) }));
+    const older = mergeAuditPage(q({}), [rows]);
+    expect(older.older).toEqual({ ts: tsAt(10), id: MAX_ID });
+    const newer = mergeAuditPage(q({ cursor: { dir: 'older', ts: T_TIE, id: '5' } }), [[{ id: MAX_ID, occurred_at: tsAt(1) }]]);
+    expect(newer.newer).toEqual({ ts: tsAt(1), id: MAX_ID });
+  });
+
+  it('the cursor link id is the exact string: parseAuditParams(before=<ts>_<big id>) → auditReads filter `id lt.<big id>` (pin)', async () => {
+    const { parseAuditParams, auditReads } = await load();
+    const query = parseAuditParams({ before: `${TS}_${BIG_ID}` }, CA);
+    expect(query.cursor).toEqual({ dir: 'older', ts: TS, id: BIG_ID });
+    expect(JSON.stringify(auditReads(query))).toContain(`"lt.${BIG_ID}"`);
   });
 });
