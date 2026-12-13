@@ -15,7 +15,9 @@ cd "$(dirname "$0")"
 shopt -s nullglob
 
 VOLUME_FILE=./seed-volume-guard.test.ts
-VOLUME_SHARD_RE='T1[0-4]|catalog'
+# 07 rebalance (owner 13 Dec 10:58, #106; durations of run 49020887613): + T17 and reconcile07 move to shard 1
+# (≈ 543 s vs 557 s; 13 + 36 = 49 tests, each once)
+VOLUME_SHARD_RE='T1[0-4]|catalog|T17|reconcile07'
 REPORTERS=(--test-reporter=spec --test-reporter=junit --test-reporter-destination=stdout)
 usage() { echo "usage: scripts/tests/run.sh [fast | volume <1|2>]" >&2; exit 2; }
 

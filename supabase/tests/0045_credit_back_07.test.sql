@@ -165,12 +165,23 @@ begin
   perform set_config('role', 'none', true);
   perform set_config('request.jwt.claims', '', true);
   begin
+    -- owner 13 Dec 10:58 (spec §9 #18): the tables the view and its subquery read are analysed first, and bitmap
+    -- scans, hash/merge joins and sorts are off locally, so the plan is the per-row probe on small CI data
+    analyze public.credit_ledger, public.visits;
     perform set_config('enable_seqscan', 'off', true);
+    perform set_config('enable_bitmapscan', 'off', true);
+    perform set_config('enable_hashjoin', 'off', true);
+    perform set_config('enable_mergejoin', 'off', true);
+    perform set_config('enable_sort', 'off', true);
     for l in execute format('explain (costs off) select visit_credit_returned from public.ledger_history where id = %L',
                             pg_temp.fx('e5:XA2@A:now:d')) loop
       v := v || l || E'\n';
     end loop;
     perform set_config('enable_seqscan', 'on', true);
+    perform set_config('enable_bitmapscan', 'on', true);
+    perform set_config('enable_hashjoin', 'on', true);
+    perform set_config('enable_mergejoin', 'on', true);
+    perform set_config('enable_sort', 'on', true);
   exception when others then
     v := sqlstate || ' ' || sqlerrm;
   end;

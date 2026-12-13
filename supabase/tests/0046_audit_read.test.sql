@@ -40,6 +40,16 @@ insert into pg_temp.iso_fx (label, id) values
   ('K', '00000000-0000-4000-8000-0000000c7046'),
   ('P', '00000000-0000-4000-8000-0000000c7047');
 
+-- owner 13 Dec 10:58 (spec §9 #19, data only): 3,000 filler rows at an unrelated owner-created center F, inserted before
+-- the K, P and Q rows so they take lower ids; a backward scan of audit_events_pkey for `id < cursor` must then filter
+-- them, so the per-center keyset index wins clearly for q3a (t23–t25) instead of tying with the pkey on small data
+insert into public.centers (id, slug, name, is_active) values
+  ('00000000-0000-4000-8000-0000000c7049', 'e2e-iso7-f', 'E2E Iso7 F', true);
+insert into public.audit_events (actor_id, actor_role, action, object_type, object_id, center_id, reason, occurred_at)
+select null, 'system', 'center.created', 'center', '00000000-0000-4000-8000-0000000c7049',
+       '00000000-0000-4000-8000-0000000c7049', 'E2E iso7 filler', timestamptz '2026-09-01 10:00:00+00'
+  from generate_series(1, 3000);
+
 create temp table t46_actions (action text primary key, category text not null);
 insert into pg_temp.t46_actions (action, category) values
   ('account.created', 'role'), ('account.pin_changed', 'role'), ('account.pin_reset', 'role'),

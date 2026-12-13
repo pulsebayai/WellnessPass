@@ -1727,7 +1727,8 @@ test('volume-timing.test.sh --full: T6 confirm-on-breach: stub body log → 40 d
 //   --self-test gains a header `# self-test verdict (07 A12, AC-15): T17 q1, q2, q3a, q3b p95 50.0 ms pass / 50.1
 //             fail, 3 + 30 EXPLAIN each, confirm-on-breach; reconcile07 6a–6d parsed, missing or garbled → FAIL`.
 // Every earlier gate line, the 03/04 curl count (92), the 05 log (40), the 06 log (20) and T6's 20 calls are unchanged.
-// Names here avoid `T1[0-4]` and the c-word of VOLUME_SHARD_RE, so every case runs in shard 2 only.
+// Every name here holds `T17` or `reconcile07`, both in VOLUME_SHARD_RE since the 13 Dec rebalance (owner 10:58, #106),
+// so every case runs in shard 1 only.
 // RED before session B: no `T17 …` / `reconciliation-6…` line in timing.txt, no psql step T17*/reconcile07.
 
 const T17_GATE_RE = (q: Q17) => new RegExp(
