@@ -203,7 +203,7 @@ Extra cells: a dead session (signed-out `session_id`) reads 0 audit rows (D-34 v
   - Free-text reasons are shown to admins of that center (A-8).
   - Members never see reasons or actors (D-36).
   - Edge Function logs never include the reason, quantity or ids beyond UUIDs (D-32).
-- **Reliability.** Same client contract as the other console ledger writes: same key only after no answer, new key after any definite answer. There is no offline path.
+- **Reliability.** D-48 contract: a new key after **any** definite answer (ok or a refusal such as `would_go_negative`); the same key only after no answer (network error, timeout, 5xx). A retry after a refusal must never replay the stored refusal, because the balance or visit may have changed since. There is no offline path (amended 13 Dec 14:03, owner, review #6).
 - **Accessibility.** The designer's. Raw codes and categories come from the API; labels come from the web (07-A) or `@wp/domain` (07-B).
 
 ## Data model changes
@@ -592,7 +592,7 @@ Request:
 - `request_hash` = SHA-256 of the canonical body without `idempotencyKey` (A-5, unchanged) [Certain: console-admin l.238–244]. The server action always sends `visitId` (null or a UUID), so a retry hashes identically.
 - 200: `{ok:true, entryId, balance, visitId}`.
 - Errors: the table above and AC-4. Bodies are verbatim from SQL (`{ok:false, code, …}`).
-- Client contract (03 console pattern): a new key per dialog submission. The same key is reused only after no answer (network, 5xx). The dialog stays disabled until an answer arrives.
+- Client contract (D-48): a new key after any definite answer, ok or refusal. The same key is reused only after no answer (network error, timeout, 5xx). The dialog stays disabled until an answer arrives (amended 13 Dec 14:03, owner, review #6).
 
 ### Adjust dialog: code → copy (UX R-6, §1e)
 `errorCopy` in `@wp/domain` keys copy by code plus a context [Certain: `packages/domain/src/errorCopy.ts` l.128]. Today its `ledger` surface gives `would_go_negative` the void copy (l.240) and `invalid_quantity` the max 200 for any non-grant kind (l.233).
@@ -614,9 +614,10 @@ To keep 07-A out of `packages/**` (A-3) and leave the 03 copy and fixtures uncha
 | Others | `rate_limited`, `idempotency_conflict`, `invalid_request`, `error`, `pin_change_required` | — | `errorCopy` (existing) |
 
 ### Audit read (console server component, under the viewer's RLS session)
+- **Review fixes (owner 13 Dec 14:03):** #3: the audit read selects `id::text` (PostgREST `id:id::text`), so the bigint id never passes through a JS number, and `AuditRow.id` is a string end to end (cursor, merge, keys). #4: the client component `AuditFilters` receives only `scope.kind`, `category`, `from`, `to` and `error`, never a center id. The server page alone holds the active center.
 ```
 GET /rest/v1/console_audit_events
-  ?select=id,occurred_at,center_name,center_timezone,category,action,actor_role,actor_name,object_type,reason,before,after,subject_membership_id,subject_name,token_no
+  ?select=id:id::text,occurred_at,center_name,center_timezone,category,action,actor_role,actor_name,object_type,reason,before,after,subject_membership_id,subject_name,token_no
   &center_id=eq.<active center uuid>   (PA Platform scope: center_id=is.null; no all-centers read, A-4 (a))
   [&category=eq.<credit|member|role|visit|center>]
   [&occurred_at=gte.<from>&occurred_at=lt.<to>] (center-local day bounds converted to instants by the server)
@@ -681,7 +682,7 @@ Everything is tagged **[A]** (07-A, console only, no `apps/mobile` change) or **
 | Purpose | Let a center admin or platform admin correct a member's balance at this center by a free amount (1–100, add or remove) with a mandatory reason; optionally tie a +1 to one visit (O-2 (b)) so a served-shake or late refund is provable and cannot be given twice. |
 | Who sees it | Console viewers only, i.e. `center_admin` of the center and `platform_admin` (staff cannot open the console at all: the 02 console admission refuses them) [Certain: `nav.ts` l.2 `ConsoleRole`]. Hidden (not disabled) on the viewer's own membership (D-41): the existing line "This is your own membership. Another admin must record your credits or change your status or name." covers it [Certain: `MemberActions.tsx` l.21, l.75–81]. |
 | Entry points | (1) **"Adjust credits"** button in the member detail action row, directly after "Record subscription" (secondary style, `ACTION_BUTTON`). (2) **Row action "Give back 1 credit…"** on a history row of type `debit` (the "Shake" row with a token), which opens the same dialog pre-linked to that visit (§1c). |
-| Layout | Web dialog (ui-reference "Dialog", 420 px, `Modal`), two steps in one dialog: **Step 1 Edit** → **Step 2 Check**. One idempotency key per dialog open, renewed when the values change after a send (`nextKey`, as `RecordSubscriptionDialog.tsx` l.100, l.142) [Certain]. |
+| Layout | Web dialog (ui-reference "Dialog", 420 px, `Modal`), two steps in one dialog: **Step 1 Edit** → **Step 2 Check**. One idempotency key per send attempt under D-48: a new key after any definite answer (ok or refusal, e.g. `would_go_negative`, `already_refunded`); the same key only after no answer (network error, timeout, 5xx); a changed value always gets a new key. This replaces the earlier `nextKey` reuse after an answered refusal, which replayed the stored refusal with a stale balance (amended 13 Dec 14:03, owner, review #6). |
 
 #### 1a. Step 1 "Edit" (top button, no visit)
 TAB order = DOM order:
@@ -742,7 +743,7 @@ Dialog closes; toast (ink, 4 s, `role="status"`): add **"{n} credits added for {
 | Visit not of this member / gone (`not_found`) | alert, refresh | existing member `not_found` copy **"{name} is no longer on your member list at {center}. The page has been refreshed."** if the membership is gone; for a visit mismatch the generic **"Something went wrong. Try again."** (cannot happen from the UI; it is a stale or forged request) |
 | Quantity / reason refused by the server (`invalid_quantity`, `reason_required`) | field error, back to step 1, focus on the field | as §1a (needs `QuantityKind` `'adjustment'` → max 100; today any non-grant kind reads the opening-balance max 200, `errorCopy.ts` l.233) |
 | Double submit | none | `inFlight` ref + disabled button: one request; a second click does nothing |
-| No answer / network / 5xx | alert in step 2 | **"Something went wrong. Try again."** (existing generic). Pressing the primary again re-sends **the same key** (values unchanged → `nextKey` keeps it), so a lost reply cannot double the adjustment; changing a value (via Back) makes a new key. |
+| No answer / network / 5xx | alert in step 2 | **"Something went wrong. Try again."** (existing generic). Pressing the primary again re-sends **the same key** (no answer was received), so a lost reply cannot double the adjustment. Changing a value (via Back) makes a new key, and so does any definite answer (amended 13 Dec 14:03, owner, review #6). |
 | `rate_limited` | alert | existing **"Too many changes in a short time. Wait a minute and try again."** |
 | `idempotency_conflict` | alert | existing **"This form changed after it was sent. Close it and try again."** |
 | Offline | banner (console shell) | primary disabled (existing `!online` rule); the action-row button disabled too |
@@ -1005,7 +1006,7 @@ On acceptance the sheet content is replaced (no navigation) by:
 - **UX-AC-7 [A]** Given a pool member with a served visit (debit row, token shown), then that row shows "Give back 1 credit…"; when pressed, then the dialog shows "Visit: Token {token} · {date} · Shake −1", "Add 1 credit" as fixed text with no direction or credits input, and focus on Reason; after confirming, then the toast reads "1 credit given back for E2E Tmp Member, token {token}.", a new row reads "Adjustment", Token {token}, "+1", the debit row no longer offers "Give back 1 credit…", and focus is on "History at E2E Center".
 - **UX-AC-8 [A]** Given a visit that already has a refund (or a linked adjustment), then its debit row shows no "Give back 1 credit…"; given a stale page where the server answers the visit-already-returned code, then the dialog shows "Token {token} already had its credit given back (refund or adjustment). Nothing was changed." and the page refreshes behind it; given an active visit (still in the queue), then no button shows.
 - **UX-AC-9 [A]** (server doubles or real stack) Given the server answers `would_go_negative` for a remove, then "You can't remove {n} credits: …'s balance at E2E Center is now {b}. The balance has been refreshed." (or the no-balance variant) shows and the dialog is back on step 1 with the refreshed preview; given `center_inactive`, then "E2E Center is inactive." (center admin) / "E2E Center is inactive. Reactivate it before changing members." (platform admin); given `forbidden`, then the existing permission copy with "Reload"; given `rate_limited` / `idempotency_conflict` / `error`, then the existing 02/03 copies.
-- **UX-AC-10 [A]** Given a send with no answer, when the primary is pressed again with unchanged values, then the same idempotency key is sent; given "Back", a changed value and a new send, then a new key is sent.
+- **UX-AC-10 [A]** Given a send with no answer, when the primary is pressed again with unchanged values, then the same idempotency key is sent; given "Back", a changed value and a new send, then a new key is sent; given a definite refusal (e.g. `would_go_negative`), when the primary is pressed again with unchanged values, then a **new** key is sent (amended 13 Dec 14:03, owner, review #6).
 - **UX-AC-11 [A] ♿** Given the dialog with keyboard only, then focus starts on "Add credits", arrow keys move within the radio group, TAB reaches Credits → Reason → "Review change" → "Cancel", Esc closes (not while busy), focus stays trapped, and focus returns to "Adjust credits" on close; on step 2 focus lands on "Check the change" and TAB reaches the primary → "Back" → "Cancel"; every field has a visible label, errors are linked by `aria-describedby` and set `aria-invalid`, and the preview is in a polite live region.
 - **UX-AC-12 [A] ♿** Given axe on member detail with the dialog open in each step (light theme), then 0 serious/critical violations; the "Give back 1 credit…" button's accessible name is "Give back 1 credit… for token 0 1 2"; buttons and radio rows are ≥ 48 px high; the Token cell reads "token 0 1 2".
 - **UX-AC-13 [A]** Given a center admin, then the console nav shows "Audit log" directly after "Members" and opening it marks it `aria-current="page"`; given a platform admin with no centers, then "Audit log" is an enabled link and the page opens in "Platform (no center)" scope.
