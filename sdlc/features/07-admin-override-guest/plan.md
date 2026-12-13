@@ -816,3 +816,25 @@ Not recommended to cut: A1 characterization, A5 isolation/privacy tests, A6 down
 - Issues: **planner-choice flakes** 0045 t37 and 0046 t23 failed in the red run's `db` job (files unchanged; green next run) → tester to inventory every plan-choice assertion in 07 tests and propose the 13 Dec 00:47 treatment; owner rules once. Spec Test strategy §7 l.1160 still says "q1, q3a and q3b returning 0 rows fails" → align to A-R6 (q3a + q3b together ≥ 1 row).
 - Carried: T17/part 6 hosted proof only after A13's db push (A13(h)). Shard 2 13 min 36 s vs ≈ 10 min target (#106; owner asked 13 Dec: rebalance in 07-A, after, or accept).
 - Next: tester — flake inventory; then A13 merge checkpoint (reviewer, owner OK).
+
+#### tester · #18 #19 + rebalance · 2026-12-13
+- **Read:** owner rulings 13 Dec 10:58 IST ("i approve 18 and 19 Let us do a - rebalance"); db log of run 49018098246 (0045 t37: bitmap scan over the whole partial index; 0046 t23: `audit_events_pkey` backward scan); scripts-volume logs of run 49020887613 (per-test durations).
+- **Produced:**
+  - `0f55c11` (`test: 07-A #18 #19 planner/data + volume shard rebalance (owner 13 Dec 10:58)`):
+    - **#18:** `0045` `explain45` analyses `credit_ledger` and `visits`, and sets `enable_bitmapscan`, `enable_hashjoin`, `enable_mergejoin` and `enable_sort` off locally beside `enable_seqscan` (reset after). The regex is unchanged.
+    - **#19:** `0046` inserts 3,000 filler audit rows at an owner-created center F (`e2e-iso7-f`, at 2026-09-01 10:00 UTC) before the K, P and Q rows. No assertion changes.
+    - **Rebalance (#106):** `scripts/tests/run.sh` `VOLUME_SHARD_RE='T1[0-4]|catalog|T17|reconcile07'`. Moved to shard 1: the 7 tests whose names hold `T17` or `reconcile07`:
+      - T17 four measurements, T17 0-row/vacuous, T17 q3 cursor, T17 confirm-on-breach;
+      - reconcile07 6a–6d;
+      - "earlier gates and reconcile/reconcile05 unchanged with T17 and part 6 added";
+      - "--self-test: T17 and reconcile07 verdicts".
+      - No test renamed or changed. The comment above the T17 block in `seed-volume-guard.test.ts` now says shard 1.
+      - Planned from 49020887613's durations: ≈ 543 s vs 557 s.
+  - `0e3b551` (`plan:`): spec §9 rows #18 (Ruled) and #19 (data only), and the §7 T17 non-vacuous wording aligned to A-R6.
+- **State:** PR run **49071916780** (head 0e3b551, attempt 1) is **not green on the first attempt**: `web e2e` failed. No re-run was started (left for the orchestrator).
+  - The failure is 1 of 322: `members-a11y.spec.ts:414` "UX-AC-21 focus after success … opening balance → Record subscription": `toBeFocused` timed out with "inactive".
+  - That file is an existing 03 test, untouched by this step and outside its files. Its test passed in runs 49012102771 and 49015275183, so this looks like a flake or a side effect of A10's member-detail change. Needs an orchestrator decision.
+  - Every other job is green: what changed, lint, typecheck, unit, build, db (0045/0046 ok), functions.
+  - **Shards:** 1/2 ran 13 tests, 636 s of test time, job 10 min 55 s. 2/2 ran 36 tests, 542 s of test time, job 9 min 21 s. 13 + 36 = 49, the same 49 as before (6 + 43), each test once.
+- **Assumptions:** [Certain] no 07 assertion changed (#18 changes setup and planner settings only, as ruled; #19 is data only). [Likely] the members-a11y failure is not caused by these commits: they change no web file.
+- **Next:** orchestrator: re-run or triage `members-a11y.spec.ts:414` (A10 owner); the first-attempt green is still owed.
