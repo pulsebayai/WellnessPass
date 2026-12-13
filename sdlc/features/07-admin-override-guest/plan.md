@@ -912,3 +912,12 @@ Not recommended to cut: A1 characterization, A5 isolation/privacy tests, A6 down
 - **State:** red written and confirmed in CI; script fix not started. No testIDs needed.
 - **Assumptions:** [Certain] no assertion weakened; the two constant edits are the A12 uuid test bug. [Likely] the fixed script must accept `^[0-9]+$` ids only and pass them unchanged as `t17_id` (`id < :'t17_id'` is fine for a bigint column). [Certain] hosted adjust cases ran and passed in 49094266310.
 - **Next:** tester B: fix `volume-timing.test.sh` (cursor id `^[0-9]+$`, not `$uuid`; append/edit only that check); then both shards and `--self-test` green, full green run; verifier reads red 49106495066 for the reason above, including the deviation.
+
+#### tester B · T17 fix · 2026-12-13
+- **Read:** CLAUDE.md; architecture.md; tester A's T17 fix handoff; `volume-timing.test.sh` T17 (`t17_where`, `audit_read_time`, `audit_read_measure`); tester A's cases in `seed-volume-guard.test.ts` (not edited).
+- **Produced:** commit `11e1b78` (`test: 07 T17 bigint cursor (fix)`), one file `scripts/tests/volume-timing.test.sh` (+2/−2): the T17 cursor id is checked against `^[0-9]+$` (local `idre`) instead of the uuid regex. The id already reaches SQL only as psql var `t17_id` in q3a (`id < :'t17_id'`, an untyped literal resolved as bigint against `audit_events.id`) and T17rows; there is no `::uuid` cast, so nothing else changed. q3b gets no id. Stdout contracts unchanged.
+- **Local:** `bash -n` ok; `--self-test` all pass; `run.sh volume 1` 15/15 pass.
+- **Run:** ci **49107978511** (head 11e1b78, pull_request), attempt 1, conclusion success: what changed, lint, typecheck, unit, build, db, functions, web e2e, scripts volume (1/2), scripts volume (2/2), evidence summary all success on the first attempt (android-e2e skipped, no label). No re-runs.
+- **State:** fix green. No testIDs.
+- **Assumptions:** [Certain] no test weakened; `seed-volume-guard.test.ts` untouched. [Likely] the quoted `:'t17_id'` compares as bigint on hosted dev (Postgres resolves an unknown literal to the column type).
+- **Next:** verifier: red 49106495066 (reason + deviation per tester A), green 49107978511, diff scope.
