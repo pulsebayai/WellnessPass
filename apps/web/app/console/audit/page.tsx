@@ -140,9 +140,10 @@ export default async function AuditPage({ searchParams }: { searchParams: Promis
           : "Platform changes that belong to no center, newest first. Entries can't be edited or deleted."}
       </p>
 
+      {/* Client component: its props and key go into the RSC payload, so they carry no center id (spec ec54e2d, #4). */}
       <AuditFilters
-        key={`${activeCenter?.id ?? 'none'}|${auditHref(query, cursorOf(query))}|${query.error ?? ''}`}
-        query={{ ...query, cursor: null }}
+        key={`${activeCenter?.name ?? ''}|${auditHref(query, cursorOf(query))}|${query.error ?? ''}`}
+        query={{ scope: { kind: query.scope.kind }, category: query.category, from: query.from, to: query.to, error: query.error }}
         isPlatformAdmin={access.role === 'platform_admin'}
         activeCenterName={activeCenter?.name ?? null}
         filtersSet={filtersSet}

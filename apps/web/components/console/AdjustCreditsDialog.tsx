@@ -13,11 +13,13 @@ import { DialogAlert, fixSummary, parseCredits } from './RecordSubscriptionDialo
 // Adjust credits (07-A; spec UX §1a–§1e, copy deck adjust.*; AC-9, D-30, D-41, D-63). Two steps in one dialog: Edit
 // (nothing is sent) → Check (the only send). Opened from the member detail action row (free ±1…100) or from a history
 // debit row, "Give back 1 credit…" (linked mode: fixed +1 for that visit). The send names the center the page was
-// rendered for (`centerId` prop, D-30), never the active-center cookie. One idempotency key per open, reused while the
-// values are unchanged (a lost answer cannot double the adjustment), renewed once a value changed after a send
-// (`nextKey`). One request in flight (`inFlight`); Esc, Back and Cancel are disabled while it is out (`Modal busy`).
-// After success the dialog closes, the page refreshes from the server; focus returns to "Adjust credits" (Modal) or,
-// in linked mode, to the history h2 (the row button is gone after the refresh).
+// rendered for (`centerId` prop, D-30), never the active-center cookie. Idempotency key (D-48, spec ec54e2d): the same
+// key only after no answer (the action rejected, or `code:'error'` = network error, timeout, 5xx), so a lost answer
+// cannot double the adjustment; a new key after any definite answer (ok or a refusal, which must never be replayed)
+// and once a value changed after a send (`nextKey`). One request in flight (`inFlight`); Esc, Back and Cancel are
+// disabled while it is out (`Modal busy`). After success the dialog closes, the page refreshes from the server; focus
+// returns to "Adjust credits" (Modal) or, in linked mode, to the history h2 after a success or whenever the opener row
+// button is gone (any close path).
 
 type Field = 'direction' | 'credits' | 'reason';
 const FIELD_ORDER: Field[] = ['direction', 'credits', 'reason'];
@@ -84,6 +86,7 @@ export function AdjustCreditsDialog({
   const keyState = useRef({ key: crypto.randomUUID(), sent: null as string | null });
   const inFlight = useRef(false);
   const focusHistory = useRef(false);
+  const linkedMode = useRef(linked !== null);
   const addRef = useRef<HTMLInputElement>(null);
   const removeRef = useRef<HTMLInputElement>(null);
   const creditsRef = useRef<HTMLInputElement>(null);
@@ -122,13 +125,19 @@ export function AdjustCreditsDialog({
   }, [errors, busy, step, linked, direction]);
 
   // Linked mode: the row button is gone after the refresh, so focus moves to the history h2 once the dialog is gone
-  // (after Modal returned focus to the opener).
-  useEffect(
-    () => () => {
-      if (focusHistory.current) requestAnimationFrame(() => document.getElementById(HISTORY_HEADING_ID)?.focus());
-    },
-    [],
-  );
+  // (after Modal returned focus to the opener): always after a success, and on any other close (Cancel, Esc, Reload)
+  // when the opener was gone, i.e. Modal could not return focus and it fell to <body>.
+  useEffect(() => {
+    const mode = linkedMode;
+    const history = focusHistory;
+    return () => {
+      if (!mode.current) return;
+      requestAnimationFrame(() => {
+        const active = document.activeElement;
+        if (history.current || active === null || active === document.body) document.getElementById(HISTORY_HEADING_ID)?.focus();
+      });
+    };
+  }, []);
 
   const review = (e: React.FormEvent) => {
     e.preventDefault();
@@ -170,6 +179,8 @@ export function AdjustCreditsDialog({
     }
     inFlight.current = false;
     setBusy(false);
+    // D-48: any definite answer (ok or a refusal) ends this key; only no answer (`error`) keeps it for the retry.
+    if (r.ok || r.code !== 'error') keyState.current = { key: crypto.randomUUID(), sent: null };
     if (r.ok) {
       toast(
         linked

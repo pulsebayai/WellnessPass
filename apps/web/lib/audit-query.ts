@@ -30,7 +30,7 @@ const PAGE_SIZE = 50;
 const READ_LIMIT = 51;
 const PLATFORM_TIMEZONE = 'Asia/Kolkata';
 const SELECT = [
-  'id',
+  'id:id::text',
   'occurred_at',
   'center_name',
   'center_timezone',
@@ -172,8 +172,8 @@ export function auditReads(q: AuditQuery): AuditRead[] {
 }
 
 function link(r: AuditRow | undefined): PageLink {
-  // PostgREST returns the bigint id as a JSON number; it becomes the cursor string here (exact below 2^53).
-  return r ? { ts: r.occurred_at, id: String(r.id) } : null;
+  // The read selects `id:id::text`, so the bigint id arrives as a JSON string and is used as is (never a JS number).
+  return r ? { ts: r.occurred_at, id: r.id } : null;
 }
 
 /** Keyset merge: reads concatenated in order, 50 kept (newer pages reversed), the 51st decides the far link. */

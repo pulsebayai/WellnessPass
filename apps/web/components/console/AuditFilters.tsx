@@ -26,6 +26,11 @@ const fieldClass =
 
 export type AuditFocus = 'heading' | 'to' | null;
 
+/** The only query fields the client receives (spec ec54e2d, review #4): no center id; the server holds the scope. */
+export type AuditFilterValues = Pick<AuditQuery, 'category' | 'from' | 'to' | 'error'> & {
+  scope: { kind: AuditQuery['scope']['kind'] };
+};
+
 export function AuditFilters({
   query,
   isPlatformAdmin,
@@ -33,7 +38,7 @@ export function AuditFilters({
   filtersSet,
   focus,
 }: {
-  query: AuditQuery;
+  query: AuditFilterValues;
   isPlatformAdmin: boolean;
   activeCenterName: string | null;
   /** "Clear filters" is shown only when a filter is set. */
