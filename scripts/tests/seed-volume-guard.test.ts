@@ -240,13 +240,15 @@ const t16Out = (measured: number[], queue = 't16|150') => `${queue}\n${explainOu
 type Q17 = 'q1' | 'q2' | 'q3a' | 'q3b';
 const Q17S: Q17[] = ['q1', 'q2', 'q3a', 'q3b'];
 const T17_TS = '2026-12-01 10:00:00.123456+00';
-const T17_CID = '00000000-0000-4000-8000-0000000a12c1';
+// 07 T17 fix (13 Dec): audit_events.id is a bigint (identity), so the cursor id is a digit string, never a uuid. The A12
+// stubs used a uuid here, which hid the bug that dev run 49094266310 found ("no usable cursor", q3a/q3b not measured).
+const T17_CID = '16553';
 const T17_CURSOR_DEFAULT = `t17cursor|${T17_TS}|${T17_CID}`;
 const T17_ROWS_DEFAULT = 't17|q1|51\nt17|q2|0\nt17|q3a|51\nt17|q3b|0';
 const T17_COND: Record<Q17, string> = {
   q1: `(center_id = '00000000-0000-4000-8000-00000000a17a'::uuid)`,
   q2: `((center_id = '00000000-0000-4000-8000-00000000a17a'::uuid) AND (private.audit_category(action) = 'role'::text) AND (occurred_at >= (now() - '30 days'::interval)))`,
-  q3a: `((center_id = '00000000-0000-4000-8000-00000000a17a'::uuid) AND (occurred_at = '${T17_TS}'::timestamp with time zone) AND (id < '${T17_CID}'::uuid))`,
+  q3a: `((center_id = '00000000-0000-4000-8000-00000000a17a'::uuid) AND (occurred_at = '${T17_TS}'::timestamp with time zone) AND (id < '${T17_CID}'::bigint))`,
   q3b: `((center_id = '00000000-0000-4000-8000-00000000a17a'::uuid) AND (occurred_at < '${T17_TS}'::timestamp with time zone))`,
 };
 const t17Out = (q: Q17, measured: number[], opts: { cond?: string | null; removed?: number | null } = {}) => {
@@ -2053,4 +2055,68 @@ test('volume-timing.test.sh --self-test: T17 and reconcile07 verdicts present, s
     '--self-test has no 07 A12 verdict header');
   assert.match(r.stdout, /volume-timing self-test: all cases pass/, '--self-test summary missing');
   assert.equal(r.psqlCalls + r.curlCalls.length, 0, '--self-test made a psql or curl call');
+});
+
+// 07 T17 fix (13 Dec 2026, owner OK 17:20 IST; dev run 49094266310): `audit_events.id` is a bigint, so T17cursor's
+// `t17cursor|<occurred_at>|<id>` carries a digit id. A usable cursor = a UTC timestamp and an id of digits only; with it
+// q3a and q3b are measured (one gate line each, PASS when fast) and the id reaches them as a bigint (the psql variable
+// or literal is the digits as read, never cast or compared as a uuid). Any other id (uuid, letters, sign, empty) →
+// the one line `T17 q3 cursor: no usable cursor at row <k> of q1's order (q3a, q3b not measured) FAIL`, no q3a/q3b step.
+// RED before the script fix: the cursor id is checked against a uuid pattern, so a bigint id is refused.
+const T17_BIG_TS = '2026-12-13 09:00:00.123456+00';
+const NO_CURSOR_LINE = (k: number) => `T17 q3 cursor: no usable cursor at row ${k} of q1's order (q3a, q3b not measured) FAIL`;
+/** The id of step <step> as sent to psql: a `t17_id` variable or an inline `id < <digits>`; asserts it is the bigint. */
+function assertBigintId(label: string, seg: string, id: string) {
+  const vars = [...seg.matchAll(/^-- var t17_id=(.*)$/gm)].map((m) => m[1]);
+  const inline = new RegExp(`\\bid\\s*<\\s*'?${id}'?(::bigint)?(?![0-9])`, 'i').test(seg);
+  assert.ok(vars.includes(id) || inline, `${label}: the bigint cursor id ${id} does not reach the query (vars: ${vars.join(', ') || 'none'})`);
+  for (const v of vars) assert.match(v, /^[0-9]+$/, `${label}: t17_id is not a bigint: ${v}`);
+  assert.doesNotMatch(seg, /\bid\s*<\s*[^\s;)]*::uuid/i, `${label}: the cursor id is cast to uuid`);
+  assert.doesNotMatch(seg, /\bid\s*<\s*'?[0-9a-f]{8}-[0-9a-f]{4}-/i, `${label}: the cursor id is compared as a uuid`);
+}
+
+test('volume-timing.test.sh --full: T17 bigint cursor id (07 T17 fix): q3a and q3b are measured with t17cursor|<ts>|16553 and get the id as a bigint', () => {
+  for (const id of ['16553', '1', '9223372036854775807']) {
+    const x = runTiming(['--full'], LOCAL_ENV(), { t17cursor: `t17cursor|${T17_BIG_TS}|${id}` });
+    assert.deepEqual(linesOf(x, 'T17 q3 cursor'), [], `bigint cursor id ${id}: refused as no usable cursor`);
+    assert.equal(x.status, 0, `bigint cursor id ${id}: want exit 0, got ${x.status} -- ${shown(x)}`);
+    assert.deepEqual(linesOf(x, 'T17 cursor '), ["T17 cursor (reported): 32000 audit rows at vol-a; q3 cursor = row 16000 of q1's order"],
+      `bigint cursor id ${id}: T17 cursor report line`);
+    for (const q of ['q3a', 'q3b'] as const) {
+      const g = gate17(x, q);
+      assert.equal(g.length, 1, `bigint cursor id ${id}: want one T17 ${q} gate line, got ${g.length}`);
+      const m = T17_GATE_RE(q).exec(g[0]);
+      assert.ok(m && m[4] === 'PASS' && m[3] === undefined, `bigint cursor id ${id}: T17 ${q} is not measured to a PASS: ${g[0]}`);
+      assert.ok(g[0].includes(' row 16000 (probe admin, vol-a,'), `bigint cursor id ${id}: T17 ${q} line does not name row 16000: ${g[0]}`);
+      assert.equal(steps17(x, q).length, 1, `bigint cursor id ${id}: want exactly one psql step T17${q}`);
+      assert.equal(plan17(x, q).length, 1, `bigint cursor id ${id}: T17 ${q} plan report line missing`);
+    }
+    const q3a = steps17(x, 'q3a')[0] ?? '';
+    const q3b = steps17(x, 'q3b')[0] ?? '';
+    assert.ok(q3a.includes(T17_BIG_TS) && q3b.includes(T17_BIG_TS), `bigint cursor id ${id}: the cursor ts is not sent to q3a and q3b`);
+    assertBigintId(`T17q3a (id ${id})`, q3a, id);
+    assertBigintId(`T17rows (id ${id})`, sqlSegment(x.sql, 'T17rows'), id);
+    assert.doesNotMatch(q3b, /\bid\s*</i, `bigint cursor id ${id}: q3b holds q3a's id predicate`);
+    assert.match(x.timing ?? '', /RESULT: PASS/, `bigint cursor id ${id}: timing.txt lacks RESULT: PASS`);
+    assertNoLeak(`bigint cursor id ${id}`, x);
+  }
+});
+
+test('volume-timing.test.sh --full: T17 cursor id not all digits (uuid, letters, sign, empty) → "no usable cursor" FAIL, q3a/q3b not measured (07 T17 fix)', () => {
+  for (const [label, id] of [['uuid', '00000000-0000-4000-8000-0000000a12c1'], ['letters', 'abc'], ['digits then letter', '16553x'],
+    ['negative', '-16553'], ['decimal', '16553.0'], ['empty', ''], ['spaced', ' 16553']] as const) {
+    const x = runTiming(['--full'], LOCAL_ENV(), { t17cursor: `t17cursor|${T17_BIG_TS}|${id}` });
+    assert.deepEqual(linesOf(x, 'T17 q3 cursor'), [NO_CURSOR_LINE(16000)], `cursor id ${label}: want the "no usable cursor" FAIL line`);
+    assert.equal(x.status, 1, `cursor id ${label}: want exit 1, got ${x.status} -- ${shown(x)}`);
+    assert.deepEqual(linesOf(x, 'T17 cursor '), [], `cursor id ${label}: reported as a usable cursor`);
+    for (const q of ['q3a', 'q3b'] as const) {
+      assert.equal(steps17(x, q).length, 0, `cursor id ${label}: psql step T17${q} ran without a usable cursor`);
+      assert.equal(gate17(x, q).length, 0, `cursor id ${label}: a T17 ${q} gate line was written`);
+    }
+    for (const q of ['q1', 'q2'] as const) {
+      assert.ok(T17_GATE_RE(q).exec(gate17(x, q)[0] ?? '')?.[4] === 'PASS', `cursor id ${label}: T17 ${q} no longer measured to a PASS`);
+    }
+    assert.doesNotMatch(sqlSegment(x.sql, 'T17rows'), /^-- var t17_id=/m, `cursor id ${label}: T17rows still gets the unusable id`);
+    assertNoLeak(`cursor id ${label}`, x);
+  }
 });
