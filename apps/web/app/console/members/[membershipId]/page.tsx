@@ -1,4 +1,4 @@
-import { formatCreditChange, ledgerEntryLabel, maskPhoneIN, type LedgerEntryType } from '@wp/domain';
+import { formatCreditChange, maskPhoneIN, type LedgerEntryType } from '@wp/domain';
 import type { Metadata } from 'next';
 import type { ConsoleCenter } from '@wp/domain';
 import { LedgerHistoryTable, type HistoryRow } from '@/components/console/LedgerHistoryTable';
@@ -8,6 +8,7 @@ import { ShowMoreButton } from '@/components/console/ShowMoreButton';
 import { formatAdded } from '@/components/console/StaffTable';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { requireConsoleAccess } from '@/lib/access';
+import { consoleLedgerLabel } from '@/lib/adjustment';
 import { capText, pageWindow, parsePage, showMoreState, type ShowMoreState } from '@/lib/member-roster-query';
 import { isOwnMembership } from '@/lib/own-membership';
 import { supabaseServer } from '@/lib/supabase-server';
@@ -57,6 +58,9 @@ type LedgerRead = {
   voided_at: string | null;
   created_at: string;
   visit_token_no: number | null;
+  visit_id: string | null;
+  visit_status: string | null;
+  visit_credit_returned: boolean | null;
 };
 
 type NoteRead = { entry_id: string; reason: string | null; actor_id: string; actor_role: string };
@@ -127,11 +131,14 @@ async function loadHistory(
   page: number,
   timeZone: string,
   extraActorIds: string[],
+  own: boolean,
 ): Promise<{ rows: HistoryRow[]; state: ShowMoreState; names: Map<string, string> } | null> {
   const { limit, take } = pageWindow(page);
   const { data, error } = await supabase
     .from('ledger_history')
-    .select('id, entry_type, quantity, order_ref, voids_entry_id, voided_by_entry_id, voided_at, created_at, visit_token_no')
+    .select(
+      'id, entry_type, quantity, order_ref, voids_entry_id, voided_by_entry_id, voided_at, created_at, visit_token_no, visit_id, visit_status, visit_credit_returned',
+    )
     .eq('membership_id', membershipId)
     .order('created_at', { ascending: false })
     .order('id', { ascending: false })
@@ -176,12 +183,27 @@ async function loadHistory(
       reference = [ref ? `Voids order ${ref}` : 'Voids subscription', reason].filter(Boolean).join(' · ');
     } else if (reason) reference = reason;
     const live = e.voided_by_entry_id === null;
+    const tokenNo =
+      (e.entry_type === 'debit' || e.entry_type === 'refund' || e.entry_type === 'adjustment') && typeof e.visit_token_no === 'number'
+        ? e.visit_token_no
+        : null;
     return {
       id: e.id,
-      label: ledgerEntryLabel(type, 'console'),
+      label: consoleLedgerLabel(e.entry_type),
       change: formatCreditChange(e.quantity),
       quantity: e.quantity,
-      tokenNo: (type === 'debit' || type === 'refund') && typeof e.visit_token_no === 'number' ? e.visit_token_no : null,
+      tokenNo,
+      visitId: e.visit_id ?? null,
+      visitStatus: e.visit_status ?? null,
+      visitCreditReturned: typeof e.visit_credit_returned === 'boolean' ? e.visit_credit_returned : null,
+      // "Give back 1 credit…" (07-A AC-9a, UX §1c): a debit with a token, not own, visit ended, nothing credited back.
+      giveBack:
+        e.entry_type === 'debit' &&
+        tokenNo !== null &&
+        e.visit_id !== null &&
+        !own &&
+        (e.visit_status === 'completed' || e.visit_status === 'cancelled') &&
+        e.visit_credit_returned === false,
       reference,
       by: note ? (names.get(note.actor_id) ?? ROLE_FALLBACK[note.actor_role] ?? '—') : '—',
       date: formatDateTime(e.created_at, timeZone),
@@ -195,7 +217,7 @@ async function loadHistory(
   return { rows, state, names };
 }
 
-async function loadDetail(membershipId: string, center: ConsoleCenter, page: number): Promise<Detail | 'not_visible' | 'error'> {
+async function loadDetail(membershipId: string, center: ConsoleCenter, page: number, viewerId: string): Promise<Detail | 'not_visible' | 'error'> {
   if (!UUID_RE.test(membershipId)) return 'not_visible';
   try {
     const supabase = await supabaseServer();
@@ -229,7 +251,7 @@ async function loadDetail(membershipId: string, center: ConsoleCenter, page: num
     ]);
     if (pin.error || reset.error || pause.error) return 'error';
     const timezone = validTz((tz.data as { timezone?: unknown } | null)?.timezone);
-    const history = await loadHistory(supabase, m.id, page, timezone, [m.consent_confirmed_by]);
+    const history = await loadHistory(supabase, m.id, page, timezone, [m.consent_confirmed_by], isOwnMembership(m, viewerId));
 
     let consentBy = ROLE_FALLBACK[m.consent_actor_role] ?? '—';
     if (history) consentBy = history.names.get(m.consent_confirmed_by) ?? consentBy;
@@ -272,7 +294,7 @@ export default async function MemberDetailPage({
   const { membershipId } = await params;
   const page = parsePage((await searchParams).page);
   const center = access.activeCenter;
-  const result = center ? await loadDetail(membershipId, center, page) : 'not_visible';
+  const result = center ? await loadDetail(membershipId, center, page, access.userId) : 'not_visible';
 
   if (result === 'error') {
     return (
@@ -399,7 +421,17 @@ export default async function MemberDetailPage({
         ) : (
           <>
             <div id="history-region">
-              <LedgerHistoryTable rows={history.rows} centerName={center.name} memberName={m.display_name} viewer={access.role} balance={balance} own={own} />
+              <LedgerHistoryTable
+                rows={history.rows}
+                centerId={center.id}
+                centerName={center.name}
+                membershipId={m.id}
+                memberName={m.display_name}
+                viewer={access.role}
+                balance={balance}
+                paused={paused}
+                own={own}
+              />
             </div>
             {history.state === 'more' && (
               <ShowMoreButton label="Show older entries" nextPage={page + 1} regionId="history-region" focusIdPrefix="history-row-" />

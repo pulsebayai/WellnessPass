@@ -1,0 +1,27 @@
+{
+  "source": "07 A1 pgTAP 0042_characterization_07 (3): audit_events.action literals written by the current functions at the 07 plan HEAD 9c247b3 (before M1); A8 adds credit.adjusted",
+  "actions": [
+    "account.created",
+    "account.pin_changed",
+    "account.pin_reset",
+    "center.created",
+    "center.deactivated",
+    "center.reactivated",
+    "credit.granted",
+    "credit.opening_balance",
+    "credit.refunded",
+    "credit.voided",
+    "member.attached",
+    "member.created",
+    "member.paused",
+    "member.renamed",
+    "member.resumed",
+    "order.advanced",
+    "platform.settings_changed",
+    "role.assigned",
+    "role.removed",
+    "visit.cancelled",
+    "visit.checked_in",
+    "visit.day_closed"
+  ]
+}

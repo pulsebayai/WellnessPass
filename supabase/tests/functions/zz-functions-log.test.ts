@@ -127,3 +127,33 @@ Deno.test({
     assert(!log.includes(POOL_NAME), 'functions log holds a member-pool display name');
   },
 });
+
+// ===============================================================================================================
+// 07 step A3 (appended): D-32 for the 07 console-admin ledger.adjust suite. console-admin-adjust.test.ts sends no PIN
+// (sessions are minted by test-utils/session.ts), member-pool phones (+91 90000 6xxxx–9xxxx) of the fixed pool
+// "E2E Adjust Pool 1–3" / "E2E Adjust CA 1–2" (and, locally, fresh "E2E Tmp Member" pool users) and reasons carrying
+// the run marker "E2E adjust <runId>". The functions may log only fixed text, codes, statuses and UUIDs, never the
+// reason or the quantity (spec A3 builder line). This case pins the pool range, the pool name prefix and the marker
+// prefix by name. Expected green before and after the A3 build (guard; it turns red only if console-admin logs one).
+const ADJUST_SUITE = 'console-admin-adjust.test.ts';
+const ADJUST_MARKER = 'E2E adjust ';
+const ADJUST_POOL_NAME = 'E2E Adjust ';
+
+Deno.test({
+  name: '07 adjust suite: no PIN, phone or reason marker in the functions log — no PIN literal of console-admin-adjust.test.ts, no +91 90000 6xxxx–9xxxx phone (every form), no "E2E Adjust" pool name and no "E2E adjust <runId>" reason marker in /tmp/functions.log (local stack only, runs last, fails if the file is missing)',
+  ignore: !LOCAL,
+  fn: async () => {
+    const src = await Deno.readTextFile(new URL(`./${ADJUST_SUITE}`, import.meta.url));
+    // self-checks: the suite still uses the marker and the pool names this scan looks for
+    assert(src.includes('`E2E adjust ${personas.runId}`'), `self-check: ${ADJUST_SUITE} builds its reasons from the "${ADJUST_MARKER}<runId>" marker`);
+    assert(src.includes("'E2E Adjust Pool 1'") && src.includes("'E2E Adjust CA 1'"), `self-check: ${ADJUST_SUITE} uses the fixed "E2E Adjust" pool`);
+
+    const log = strip(await Deno.readTextFile(LOG_PATH));
+    assert(log.trim().length > 0, `${LOG_PATH} is empty: the functions were not served or the log was not written`);
+    const leaked = (await pinLiterals(ADJUST_SUITE)).filter((p) => holds(log, p));
+    assert(leaked.length === 0, `functions log holds ${leaked.length} PIN-shaped literal(s) sent by ${ADJUST_SUITE}`);
+    assert(!holds(log, phoneRe(POOL_NATIONAL)), 'functions log holds a +91 90000 6xxxx–9xxxx member-pool phone number');
+    assert(!log.includes(ADJUST_POOL_NAME), 'functions log holds an "E2E Adjust" pool display name');
+    assert(!log.includes(ADJUST_MARKER), 'functions log holds an "E2E adjust <runId>" reason marker');
+  },
+});

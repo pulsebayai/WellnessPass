@@ -141,6 +141,10 @@ jobs:
         run: bash supabase/tests/migrations/06_down.test.sh 2>&1 | tee test-results/db-migrations-06.tap; test ${PIPESTATUS[0]} -eq 0
       - name: Re-disable wp-* cron jobs after Migration test 06 downs (local stack only; 05 A21b)
         run: psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -v ON_ERROR_STOP=1 -c "do \$\$ begin if to_regclass('cron.job') is not null then perform cron.alter_job(jobid, active := false) from cron.job where jobname like 'wp-%'; end if; end \$\$;"
+      - name: Migration test 07 downs
+        run: bash supabase/tests/migrations/07_down.test.sh 2>&1 | tee test-results/db-migrations-07.tap; test ${PIPESTATUS[0]} -eq 0
+      - name: Re-disable wp-* cron jobs after Migration test 07 downs (local stack only; 05 A21b)
+        run: psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -v ON_ERROR_STOP=1 -c "do \$\$ begin if to_regclass('cron.job') is not null then perform cron.alter_job(jobid, active := false) from cron.job where jobname like 'wp-%'; end if; end \$\$;"
       - if: always()
         name: TAP to JUnit
         run: |
@@ -150,6 +154,7 @@ jobs:
           if [ -f test-results/db-migrations-04.tap ]; then npx --yes tap-junit@5 -i test-results/db-migrations-04.tap -o test-results -n junit-db-migrations-04.xml || true; fi
           if [ -f test-results/db-migrations-05.tap ]; then npx --yes tap-junit@5 -i test-results/db-migrations-05.tap -o test-results -n junit-db-migrations-05.xml || true; fi
           if [ -f test-results/db-migrations-06.tap ]; then npx --yes tap-junit@5 -i test-results/db-migrations-06.tap -o test-results -n junit-db-migrations-06.xml || true; fi
+          if [ -f test-results/db-migrations-07.tap ]; then npx --yes tap-junit@5 -i test-results/db-migrations-07.tap -o test-results -n junit-db-migrations-07.xml || true; fi
       - if: always()
         uses: actions/upload-artifact@v4
         with: { name: results-db, path: test-results/, retention-days: '${{ env.RETENTION_DAYS }}' }

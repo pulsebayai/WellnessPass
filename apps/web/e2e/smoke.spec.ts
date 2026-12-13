@@ -292,3 +292,64 @@ test('@smoke anon rpc/tv_settings → 200, one integer 1000–30000', async ({ r
   expect(v as number, 'at least 1000 ms').toBeGreaterThanOrEqual(1000);
   expect(v as number, 'at most 30000 ms').toBeLessThanOrEqual(30000);
 });
+
+// 07 step A5 (spec Test strategy §3a "Smoke"; architecture.md Release policy 3, prod smoke from 07; tester T-b, owner
+// 12 Dec): read-only, no sign-in, safe for prod (`--grep @smoke --no-deps`). anon reads neither the audit table nor the
+// console view. Red at the test commit: console_audit_events → PGRST205 (the view does not exist before 07-M3);
+// audit_events is green on arrival (anon has held nothing on it since 02): a regression guard.
+test('@smoke anon REST on audit_events, console_audit_events → 401 / 42501, no rows', async ({ request }) => {
+  const url = process.env.SUPABASE_URL;
+  const key = process.env.SUPABASE_ANON_KEY;
+  test.skip(!url || !key, 'SUPABASE_URL / SUPABASE_ANON_KEY not provided');
+  for (const [rel, select] of [
+    ['audit_events', 'id'],
+    ['audit_events', '*'],
+    ['console_audit_events', '*'],
+  ] as const) {
+    const res = await request.get(`${url}/rest/v1/${rel}?select=${select}&limit=1`, { headers: { apikey: key! } });
+    const parsed = parseJson(await res.text());
+    const code = (parsed as { code?: string } | null)?.code;
+    expect(code, `${rel} select=${select}: relation exists (not PGRST205)`).not.toBe('PGRST205');
+    expect(res.status(), `${rel} select=${select}: status`).toBe(401);
+    expect(Array.isArray(parsed), `${rel} select=${select}: no rows returned`).toBe(false);
+    expect(code, `${rel} select=${select}: permission denied (42501)`).toBe('42501');
+  }
+});
+
+// 07 step A5 (same rows): anon RPC on the service-role-only adjustment writer is refused and executes nothing (anon
+// holds no EXECUTE; the arguments are dummy UUIDs, so even a granted call would find no membership). Green on arrival
+// (admin_adjust_credits: A3): a regression guard.
+test('@smoke anon rpc/admin_adjust_credits → refused, nothing executed', async ({ request }) => {
+  const url = process.env.SUPABASE_URL;
+  const key = process.env.SUPABASE_ANON_KEY;
+  test.skip(!url || !key, 'SUPABASE_URL / SUPABASE_ANON_KEY not provided');
+  const res = await request.post(`${url}/rest/v1/rpc/admin_adjust_credits`, {
+    headers: { apikey: key!, 'content-type': 'application/json' },
+    data: {
+      p_actor: '00000000-0000-4000-8000-000000000000', p_request_id: '00000000-0000-4000-8000-000000000001',
+      p_request_hash: '0'.repeat(64), p_center_id: '00000000-0000-4000-8000-000000000002',
+      p_membership_id: '00000000-0000-4000-8000-000000000003', p_quantity: 1, p_reason: 'smoke check',
+      p_visit_id: null,
+    },
+  });
+  const parsed = parseJson(await res.text());
+  expect(res.status(), 'admin_adjust_credits: refused (error status)').toBeGreaterThanOrEqual(400);
+  expect(res.status(), 'admin_adjust_credits: refused by the API, not a server error').toBeLessThan(500);
+  expect(Array.isArray(parsed), 'admin_adjust_credits: no rows returned').toBe(false);
+  expect(['42501', 'PGRST202'], 'admin_adjust_credits: permission denied').toContain((parsed as { code?: string } | null)?.code);
+});
+
+// 07 step A5 (tester T-b, owner 12 Dec): a token-less console-admin `ledger.adjust` is refused at the Bearer shape check
+// before any GoTrue or DB call (A-35), so prod-safe. Green on arrival (console-admin since 02, `ledger.adjust` since A3):
+// a regression guard.
+test('@smoke POST console-admin ledger.adjust without bearer → 401 unauthorized', async ({ request }) => {
+  const url = process.env.SUPABASE_URL;
+  const key = process.env.SUPABASE_ANON_KEY;
+  test.skip(!url || !key, 'SUPABASE_URL / SUPABASE_ANON_KEY not provided');
+  const res = await request.post(`${url}/functions/v1/console-admin`, {
+    headers: { apikey: key!, 'content-type': 'application/json' },
+    data: { action: 'ledger.adjust' },
+  });
+  expect(res.status(), 'console-admin without Authorization: status').toBe(401);
+  expect(await res.json(), 'unauthorized body').toEqual({ ok: false, code: 'unauthorized' });
+});

@@ -167,4 +167,43 @@ describe('LedgerList', () => {
     });
     expect(safeTree).not.toMatch(/Reason|reason|actor/);
   });
+
+  // 07 step A1 (characterization, spec Test strategy §2; AC-8, UX-AC-27 07-A half; green on the 1.1.0 code and through
+  // 07-A, which changes nothing under apps/mobile). An `adjustment` row (an entry type this code does not know) renders
+  // the domain fallback "Other entry", its signed change ("+2" / "−2", U+2212) and NO token line, even when
+  // visit_token_no is set: the token line is only for debit and refund rows. 07-B replaces this case (spec §9 #B-1).
+  it('adjustment row on 1.1.0 code → Other entry, signed, no token', async () => {
+    const PLUS = entry({
+      id: 'eeeeeeee-0000-4000-8000-000000000010',
+      entry_type: 'adjustment' as unknown as Row['entry_type'],
+      quantity: 2,
+      visit_token_no: 12,
+    });
+    const MINUS = entry({
+      id: 'eeeeeeee-0000-4000-8000-000000000011',
+      entry_type: 'adjustment' as unknown as Row['entry_type'],
+      quantity: -2,
+      visit_token_no: 7,
+    });
+    await render(<LedgerList rows={[PLUS, MINUS]} hasMore={false} onShowMore={jest.fn()} />);
+    const rows = screen.getAllByLabelText(/, 3 December 2026, \d+ credits? (added|removed)$/);
+    expect(rows.map((r) => r.props.accessibilityLabel as string)).toEqual([
+      'Other entry, 3 December 2026, 2 credits added',
+      'Other entry, 3 December 2026, 2 credits removed',
+    ]);
+    for (const r of rows) expect(r.props.accessible).toBe(true);
+    expect(screen.getAllByText('Other entry')).toHaveLength(2);
+    expect(screen.getByText('+2')).toBeOnTheScreen();
+    expect(screen.getByText('\u22122')).toBeOnTheScreen();
+    expect(screen.queryByText('-2')).toBeNull();
+    expect(screen.getAllByText('3 Dec 2026, 10:15 am')).toHaveLength(2);
+    expect(screen.queryByText(/Token/)).toBeNull();
+    expect(screen.queryByText(/^Order /)).toBeNull();
+    // Cycle-safe serialisation (owner decision 6): React elements held in props are skipped.
+    const safeTree = JSON.stringify(screen.toJSON(), (_key, v: unknown) => {
+      const tag = v && typeof v === 'object' ? (v as { $$typeof?: unknown }).$$typeof : undefined;
+      return tag !== undefined && tag !== Symbol.for('react.test.json') ? undefined : v;
+    });
+    expect(safeTree).not.toMatch(/Token|token|012|adjustment|Adjust|Correction/);
+  });
 });

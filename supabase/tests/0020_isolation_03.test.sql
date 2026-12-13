@@ -42,6 +42,10 @@ insert into pg_temp.iso_required (object, kind) values
 -- its cells (member reads, refunded value, writes) are in 0030's matrix and 0038, under 0030's own coverage guard.
 insert into pg_temp.iso_covered_elsewhere (object, test_file) values
   ('my_visits', '0030_isolation_05.test.sql');
+-- 07 §9 #9 (ruled by the owner 12 Dec 11:32): console_audit_events (07-M3) reads credit_ledger and center_memberships
+-- through its left joins, so guard (d) sees it; its matrix and its own coverage guard are in 0041.
+insert into pg_temp.iso_covered_elsewhere (object, test_file) values
+  ('console_audit_events', '0041_isolation_07.test.sql');
 
 create temp table iso_personas (ord int primary key, persona text not null unique);
 insert into pg_temp.iso_personas values
@@ -317,8 +321,9 @@ select columns_are('public', 'my_memberships',
 select col_type_is('public', 'my_memberships', 'balance', 'integer', 'my_memberships.balance is integer');
 select columns_are('public', 'ledger_history',
   array['id', 'membership_id', 'user_id', 'center_id', 'entry_type', 'quantity', 'order_ref', 'voids_entry_id',
-        'voided_by_entry_id', 'voided_at', 'created_at', 'visit_id', 'visit_token_no'],
-  'ledger_history columns = spec M1 (no reason, no actor) + visit token (04)');
+        'voided_by_entry_id', 'voided_at', 'created_at', 'visit_id', 'visit_token_no', 'visit_status',
+        'visit_credit_returned'],
+  'ledger_history columns = spec M1 (no reason, no actor) + visit token (04) + visit_status, visit_credit_returned (07-A AC-9a)');
 select hasnt_column('public', 'ledger_history', 'reason', 'ledger_history has no reason column (D-36)');
 select hasnt_column('public', 'ledger_history', 'actor_id', 'ledger_history has no actor_id column (D-36)');
 select hasnt_column('public', 'ledger_history', 'actor_role', 'ledger_history has no actor_role column (D-36)');
