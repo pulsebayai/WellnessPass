@@ -860,3 +860,31 @@ Not recommended to cut: A1 characterization, A5 isolation/privacy tests, A6 down
 - **State:** A12b open; A13 waits for A12b.
 - **Assumptions:** [Certain] the five builder files are the only source touched by #1, #3, #4, #6, #7 (per the ruling); [Likely] the `id::text` cast is expressed as the spec ec54e2d states (the builder follows the spec text, no new design).
 - **Next:** tester A12b `test:` commit (red) → builder → verifier → A13.
+
+#### tester · step A12b · 2026-12-13
+- **Read:** CLAUDE.md; plan A12b, D-4 and the planner handoff (owner ruling 13 Dec 14:03 IST, "approve all"); spec ec54e2d (Reliability, API client contract D-48, Audit read `id:id::text` + `AuditFilters` props, UX §1 Layout, l.745, UX-AC-10 new case), UX-AC-21, UX §1c; `AdjustCreditsDialog.tsx`, `Modal.tsx` `nextKey`, `consoleAdmin` (fetch failure / 15 s timeout / 5xx → `{ok:false, code:'error'}`), `audit-query.ts`, `audit/page.tsx`, `AuditFilters.tsx`, `CenterPicker.tsx`; my A8/A9/A10 files.
+- **Produced:** commit `10d854c` (`test: 07-A A12b review fixes (owner 13 Dec 14:03)`), test paths only:
+  - new `apps/web/lib/adjust-dialog-keys.test.ts` (jsdom harness as `console-dialogs-redirect.test.ts`): #6 key rule (8 refusal cases + 4 green pins: rejection → same key, `code:'error'` → same key, Back + changed value → new key, new open → new key); #7 linked Cancel after the opener is gone → `#history-heading`.
+  - new `apps/web/lib/audit-filters-props.test.ts`: #4, calls the server page with `requireConsoleAccess`/`supabaseServer` mocked, walks `props.children` to the `AuditFilters` element; props and element key (both go into the RSC payload) carry no center UUID, no `centerId` key; 5 cases (CA/PA, filters, cursor, Platform).
+  - `apps/web/lib/audit-query.test.ts`: #3 appended (select holds `id:id::text`, no bare `id`; PostgREST-like fake parses raw JSON, so an id of 2^53+1 must reach rows, older and newer cursors exact; pins for merge up to 2^63−1 and the cursor filter). **Earlier test changed (owner-ruled #3, spec ec54e2d):** `SELECT_COLUMNS` `'id'` → `'id:id::text'` (A8 "exactly the API select list" now names the amended list; nothing else in it changed).
+  - `apps/web/e2e/audit-log.spec.ts`: #1 "UX-AC-21 (A12b #1) … older page … switching the header center drops the cursor …" (cursor = X's `credit.adjusted` row, service-role read; read-only on the shared world).
+  - `apps/web/e2e/member-adjust.spec.ts`: #6 "UX-AC-10 (A12b #6): after a refusal (center_inactive), the unchanged retry sends a NEW key and writes once" (real deactivate → refuse → reactivate → retry); #7 "UX-AC-8 (A12b #7): linked, already_refunded removed the row button → Cancel, and Esc, move focus to the history h2". No #6 edit to an earlier test: the existing UX-AC-10 case asserts only no-answer reuse, which stays.
+- **Local:** lint 0, typecheck 0; `pnpm test:unit` web red = exactly the 18 below; domain 2242 ✓, mobile 514 ✓; `test-pitfalls` 14/14.
+- **Red run:** ci **49088419994** (head 10d854c). `unit` failure, 18 tests (3 files, 23 others pass):
+  1–6. adjust-dialog-keys "refusal center_inactive / rate_limited / forbidden / idempotency_conflict / not_found / invalid_request → the unchanged retry sends a NEW idempotency key" — second key equals the first (`nextKey` keeps it).
+  7. "refusal would_go_negative (back on step 1) … NEW key" — same key.
+  8. "linked mode: refusal already_refunded … NEW key" — same key.
+  9. "already_refunded → … Cancel → focus on the history h2, not <body>" — focus on BODY.
+  10–14. audit-filters-props "CA first page / CA filters set / CA older page / PA active center scope / PA Platform scope …" — props carry `query.scope.centerId` (Platform case: the element key starts with the center id).
+  15. audit-query "first page: … exactly the API select list …" — select has `id`, not `id:id::text`.
+  16. "loadAuditPage selects the id as text …" — bare `id`.
+  17. "a bigint id above Number.MAX_SAFE_INTEGER round-trips …" — row id is a number.
+  18. "newer cursor page: … exact big id" — 9007199254740992 vs '9007199254740993'.
+  `web e2e` failure, 3 of 326 (322 pass, 1 skipped):
+  - audit-log.spec.ts:672 (#1) — URL still `?category=credit&before=…` after the switch.
+  - member-adjust.spec.ts:759 (#6) — retry key equals the first key after `center_inactive`.
+  - member-adjust.spec.ts:795 (#7) — `#history-heading` not focused after Cancel ("inactive").
+- **Testability IDs:** none new.
+- **State:** A12b tests red for the stated reasons only; builder next.
+- **Assumptions:** [Certain] no test weakened; the only earlier-test change is `SELECT_COLUMNS` (#3, owner-ruled). [Likely] `{ok:false, code:'error'}` returned by `adjustCredits` counts as "no answer" (that is what `consoleAdmin` returns for network error, timeout and 5xx), so it keeps the key; every other code is a definite answer and renews it. [Likely] #4 includes the element key because React serialises it into the RSC payload; the builder can key `AuditFilters` without the id (e.g. the center name or no center part). [Uncertain] #7 opener-still-present close (no send) is left to the existing Modal behaviour and not pinned.
+- **Next:** builder — the five A12b files (CenterPicker, audit-query `id:id::text`, audit page, AuditFilters, AdjustCreditsDialog), then verifier.
