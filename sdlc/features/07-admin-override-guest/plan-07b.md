@@ -775,3 +775,60 @@ Not recommended to cut: B1 characterization, B2 shape tests, B5 isolation, B7 do
 #### orchestrator · B6 tick · 2026-12-15
 - B6 ticked on verifier PASS. Next: B7 (B0 rule: main checked before the `test:` push).
 
+
+#### tester · B7 · 2026-12-15
+- **Read:** CLAUDE.md; architecture.md (05 F1 down policy, Test paths); plan-07b.md L-1..L-6, B0, B7 and its "Tests first" line, verifier B4 note; spec-07b.md "Down scripts", §6 steps 1–5, §9 #14/#18, B-3 (a); `07_down.test.sh` (with 05/06 and `02_app_role.test.sh` l.140–146 for comparison); `regression-wiring.test.sh` (case 12, `MIGTEST_RE` l.232, `DOWN07_RE` l.786, cases 29–31).
+- **Produced:** commit 5f0f235 (`test: 07-B B7 down test + wiring cases (red: not wired)`, cherry-picked onto 58610dc; main d6a2f79 unchanged, no merge needed).
+  - New `supabase/tests/migrations/07b_down.test.sh` (mode 755).
+  - `scripts/tests/regression-wiring.test.sh`: case 12 changed per ruled #14 (7 migration-test steps incl. `07b_down`, 8 switch-offs). New cases: 32 (07-B downs step), 33 (JUnit line), 34 (#18 hosted Deno list). No other existing assertion changed.
+  - Local checks: `bash -n` ok; `pnpm lint` and `pnpm typecheck` 0 errors; `test-pitfalls` 14/14.
+- **Red run:** ci run **49563937129**, job `unit` 152611478076. `scripts/tests: ./regression-wiring.test.sh FAILED`, and only these 6 lines failed. Domain 14 files, web 26 files and mobile 514 tests all passed.
+  1. `ci.yml job db: has the 7 migration-test steps 02_app_role, 03_down, 04_down, 05_down, 06_down, 07_down, 07b_down (the #22 check is not vacuous)`: the db job has 6 steps and no `07b_down`.
+  2. `ci.yml job db: exactly one step starts the stack and 1 + migration-test steps (= 8) switch off cron jobs (#22)`: there are 7 switch-offs.
+  3. `regression-wiring: ci.yml db job has no "Migration test 07-B downs" step`: the step is missing. The rest of case 32 (pipe, no `|| true`, no `if:`, after the 07 downs, next step is the "Re-disable … after Migration test 07-B downs …" step) runs once the step exists.
+  4. `ci.yml TAP to JUnit line: test-results/db-migrations-07b.tap -> junit-db-migrations-07b.xml (db job)`: the line is missing.
+  5. `ci.yml the TAP to JUnit step with the 07-B line runs if: always()`: same reason as 4.
+  6. `the hosted Deno functions step (the one running console-admin.test.ts) lists supabase/tests/functions/queue-action-guest.test.ts`: `regression.yml` l.66 does not list it.
+  - Case 34's second line (not skipped on dev, gets the service key, no swallowing) is green on arrival and is a guard, not red evidence. Cases 29–30 stay green.
+- **Down test, plan 29** (`ok n - 07b_down: <fact>`). Phones: staff +91 90000 07092, member +91 90000 67092.
+  - **Green on arrival only once wired.** It does not run until the builder adds the `db` step. The verifier reads its TAP line by line on the green run (`junit-db-migrations-07b.xml`; the refusal fact 24 must be present and ok).
+  - **Step 1 (07-A state):**
+    1. CLI and files present.
+    2. Reset to 20261212000003 leaves no 07-B object.
+    3. F07A snapshots: 6 functions (md5, attributes, EXECUTE as granted); 3 views (`security_invoker`, SELECT grants, 23/23/18 columns); `visits`/`orders` constraints; 3 columns NOT NULL.
+    4. F07A whole-catalog fingerprint is non-empty.
+  - **Step 2 (up and data):**
+    5. M4 applies with `psql -1 -f`.
+    6. M5 applies with `psql -1 -f`.
+    7. `migration repair --status applied` marks M4 and M5.
+    8. The up changes every snapshot object; views have 24/24/19 columns, each ending in `visit_kind`; `queue_create_guest_visit` exists.
+    9. F07B differs from F07A.
+    10. Seed rows inserted as owner.
+    11. A member visit goes through `member_check_in` (kind member) and is cancelled with refund by staff through the M5 `queue_cancel_visit`; balance 10.
+    12. pg_depend: nothing depends on the 3 views. Control: `staff_queue` is found among the dependants of `visits`.
+    13. Rows recorded.
+  - **Step 3 (downs):**
+    14. M5.down applies.
+    15. The guest function is gone; views have 23/23/18 columns and equal F07A.
+    16. cancel, refund and `close_stale_visits` equal F07A.
+    17. M4.down applies; the guard passes.
+    18. 6 functions, constraints and NOT NULLs equal F07A; no `visit_kind` type, no `visits.kind`.
+    19. Whole catalog equals F07A.
+    20. Member visit kept; no row in visits, orders, ledger, notes, audit or idempotency keys changed or deleted.
+  - **Step 4 (refusal):**
+    21. M4 and M5 re-applied.
+    22. One guest visit, cancelled without refund: kind guest, null membership and user, 0 ledger rows, 1 `visit.guest_created` row.
+    23. M5.down applies again; catalog equals the step-3 post-M5.down catalog.
+    24. M4.down refused: non-zero exit and `ERROR:  55000: M4 down refused: guest visits exist (one-way; fix forward)`.
+    25. Catalog equals the post-M5.down catalog (`visits.kind`, `visits_kind_shape`, type `visit_kind` present).
+    26. Every row unchanged; the guest row is still there.
+  - **Step 5 (re-up):**
+    27. `migration repair --status reverted` marks M5 and M4.
+    28. `db reset --version 20261215000002` gives catalog = F07B.
+    29. Final plain `db reset`: 07-B objects present.
+- **Correction to the B2/B4 proof wording (02_app_role):** "`02_app_role.test.sh` (l.140–146) runs every newer down, M5.down and M4.down included, on its near-empty stack (no guest visit, so the 55000 guard passes) and fails the script if one breaks. Those runs add no TAP line of their own, so its 29/29 does not show them. No CI step runs a 07-B down over 07-B data, or the 55000 refusal, until B7 wires `07b_down.test.sh`." The verifier's B4 note says 02_app_role only downs the 02 migrations. That is wrong per l.140–146. The note is right that the downs are not visible in TAP and that the refusal path was unexercised.
+- **Assumptions:**
+  1. [Likely] Ending the member visit with a staff cancel and refund, and the guest visit with a cancel without refund, satisfies §6 "one member visit" / "one guest visit". It is the 07_down precedent: no active visit is left for the cron job re-created by each reset.
+  2. [Certain] For `visits_check_complete` the step-1 EXECUTE check accepts any `service_role` value (its 04 source revokes only from public, anon and authenticated). The exact equality with F07A is still proven by facts 18–19 (N-3).
+  3. [Uncertain] The full M4.down catalog equality (fact 19) has not run yet. If it fails on its first wired run, the fix belongs in the builder's down SQL, never the test.
+- **Next:** builder, B7 `ci.yml` `db` steps and JUnit line, plus `regression.yml` l.66, exactly per the plan step. Then a full green run. Then the verifier reads red run 49563937129 and the 07b_down TAP.
