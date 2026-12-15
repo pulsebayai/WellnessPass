@@ -960,3 +960,53 @@ Not recommended to cut: B1 characterization, B2 shape tests, B5 isolation, B7 do
 #### orchestrator · B8b tick · 2026-12-15
 - B8b ticked on verifier PASS. Planner P-B15 (009b3a1): `QueueScreen.tsx` joins B10b (guest cancel toast only); Maestro markers wrap only the 6 add-guest taps (tester fixes spec §8 l.805 wording). Next: B9 (tests 686d0bd, code 9ff8968).
 
+
+#### tester · B9 · 2026-12-15
+- **Read:** CLAUDE.md, the tester agent pitfalls, architecture.md (D-29 amended, D-48, D-51, D-53, D-65), plan-07b.md (conventions incl. the non-literal import rule; B9 step and its tests-first line; Files rows), spec-07b.md UX §B0–§B4, UX-AC-B1/B2/B3/B5–B9/B15/B19–B21, Q-B1..Q-B5 (a), API "Mobile client contract", §13 testIDs, §B12; designer ruling 7fd7dfd (§B2.5 `onCreated`); code read: `QueueScreen.tsx`, `BottomSheet.tsx`, `ChoiceGroup`/`ChoiceTile`, `OrderScreen.tsx`, `useQueueAction.ts`, `lib/queue.ts`, `lib/menu.ts`, `StaffHome.tsx`, `QueueMoreSheet.tsx`; existing `CancelSheet.test.tsx`, `QueueScreen.test.tsx`, `queue-routes.test.tsx`, `routing.test.tsx` harnesses.
+- **Produced:** `1f05280` `test: 07-B B9 Add guest + GuestVisitSheet (red)`. Diff = 3 mobile test files only:
+  - **new** `apps/mobile/src/components/queue/GuestVisitSheet.test.tsx` (43 cases). The module is loaded inside each test through a non-literal `jest.requireActual`, so before B9 each case fails alone and typecheck stays green. It uses the real `lib/menu`, `useQueueAction` and `lib/queue`, with a `lib/supabase` double for `menu_items` and `functions.invoke`. Describes: UX-AC-B2 content and TalkBack order, B2 preselection (two temperatures / one / summary), B3 validation, B5 result (incl. `onCreated` once at the 200 with `onAdded` not yet called; result order; ×4 leave → `onAdded`), B6 single request and busy (exact 7 keys, `centerId` = prop, Surprise me → `teaFlavorId: null`), B7 (timeout: same key on Try again, new key after Change drinks; 5xx/token cap = no answer (Q-B1 (a)); offline Try again; ×4 close → `unconfirmed:true`; re-mounted sheet → new key; ×4 choose-phase close → `unconfirmed:false`), B8 (×5 copy codes + new key; `shake_required`; `menu_item_unavailable` with one re-read and kept choices; ×4 access codes → `onAccess`), B9 (pending, failed + Try again, no shake, offline with menu, offline at open), B15 order, B20/B21 styles.
+  - **append** `QueueScreen.test.tsx`, describe `QueueScreen — 07-B Add guest` (13 cases), plus one hoisted `jest.mock('../../lib/menu')`. The existing supabase double refuses `menu_items` and no earlier case reads a menu, so the mock changes nothing for them.
+  - **append** `queue-routes.test.tsx`: NetInfo mock for the whole file (route-test pitfall) and describe `07-B B9 — guest sheet links and Member view` (3 cases).
+- **Red run:** ci **49581734316** on 1f05280, job `unit` (152675206620) **failure**. domain Vitest 14/14 files and web Vitest 26/26 files are green; mobile jest has 3 suites failed, 42 passed; tests 56 failed, 517 passed, 573 total. `pnpm -r test` reached mobile; the job's next stage, `bash scripts/tests/run.sh fast`, did not run because it is chained with `&&` (locally `test-pitfalls.test.ts` passes 14/14).
+  - `GuestVisitSheet.test.tsx`, **43/43** — `Cannot find module './GuestVisitSheet' from 'src/components/queue/GuestVisitSheet.test.tsx'` (one per test, not a suite crash).
+  - `QueueScreen.test.tsx`, **12** — `Unable to find an element with testID: queue-add-guest`:
+    - UX-AC-B1 header order, one center / two centers
+    - UX-AC-B1 enabled while loading, failed, stale, offline
+    - UX-AC-B5 Done, Close, back, scrim → sheet gone, focus, toast, one read, no self-announcement (×4)
+    - UX-AC-B5 poll during the result: no self-announcement before Done (§B2.5 ruling)
+    - UX-AC-B7 Queue notice after an unconfirmed close; re-opened sheet = new key
+    - UX-AC-B8 forbidden / center_inactive from the sheet → §2g access screens, no "Add guest" there
+    - UX-AC-B8 unauthorized and pin_change_required → onAccessChanged(code) once (×2)
+    - UX-AC-B20 header flexWrap, no numberOfLines
+  - `queue-routes.test.tsx`, **1** — `UX-AC-B1 Member view: the Queue has "Add guest"; Member view has none`: `queue-add-guest` is missing before the switch. The rest of this case was checked locally by temporarily removing that line; the file was restored.
+  - **Green on arrival (listed, not red evidence):**
+    - `UX-AC-B19 queue?guest=1&token=015` (guard route)
+    - `UX-AC-B19 ?addGuest=1` on the home route (asserts the Queue renders, so it is not vacuous)
+    - `T-B4 FIFO: the guest with the latest tea_queued_at is last`
+  - All 45 earlier `QueueScreen` cases and both earlier `queue-routes` cases are green and unedited. The `● Console` warnings in the log come from other suites that already pass (MemberWallet, StaffCenterChooser, SetPinScreen, supabaseTimeout).
+- **TestIDs (builder adds exactly these; no accessibility props beyond the UX text; spec §13):**
+
+  | ID | Element | Screen |
+  |---|---|---|
+  | `queue-add-guest` | the "Add guest" header Pressable (label "Add guest visit") | Queue |
+  | `guest-sheet` | the sheet's root content View, inside the BottomSheet ScrollView, present only while open | GuestVisitSheet |
+  | `guest-submit` | the "Add guest visit" primary Pressable (keeps the ID while it reads "Adding…") | GuestVisitSheet |
+  | `guest-token` | the one accessible token View, label "Guest token 0 1 5"; the "015" Text inside it has `maxFontSizeMultiplier` 1.5 | GuestVisitSheet result |
+  | `guest-done` | the "Done" Pressable | GuestVisitSheet result |
+  | `guest-change-drinks` | the "Change drinks" Pressable | GuestVisitSheet no-answer state |
+
+  The tests also rely on two existing things: `bottom-sheet-scrim` (BottomSheet), and finding each group by `radiogroup` role with labels "Tea flavor", "Tea temperature" and "Shake" (ChoiceGroup).
+- **Designer ruling applied (7fd7dfd, §B2.5):** optional prop `onCreated?({visitId, tokenNo})`, called once, synchronously, at the 200, before the result shows; QueueScreen uses it only to add the id to `ownGuests`. `onAdded` stays on leaving the result (toast, one read, focus). The window between the server commit and the 200 arriving is accepted residual risk.
+- **Correction within this step (owner rule: same-step tests may be fixed if nothing is loosened):** the title focus check now reads the focused node's children only (`childrenText(n) === 'Add a guest'`, exact). `focusedOn` no longer counts the focused node's own props (role, hint), which makes it stricter.
+- **Assumptions / contract notes:**
+  - [Certain] `onClose`: choose-phase close → `{unconfirmed:false}`; close during the no-answer alert → `{unconfirmed:true}`. After the result only "never `{unconfirmed:true}`" is asserted, so the builder may also call `onClose({unconfirmed:false})` there.
+  - [Certain] Nothing chosen, fixture menu (two temperatures): all three 04 errors show, incl. "Choose a tea temperature." (§B2.3; UX-AC-B3 names two). Focus goes to the "Tea flavor" group.
+  - [Likely] Offline at open: whether the menu is read while offline is not pinned, only that the menu appears once the connection returns.
+  - [Likely] "Guest pays in cash at the counter." is asserted only when all three drinks are chosen (§B2.1 is silent on incomplete).
+  - [Certain] The Member-view half of UX-AC-B1 is in `queue-routes.test.tsx`, because Member view lives in the home route (StaffHome/HomeScreen), not in `QueueScreen`.
+  - [Certain] The B15 order check walks host-tree order, the same way the existing CancelSheet and QueueScreen TalkBack tests do. TalkBack order is host order.
+  - [Certain] Existing pins are unaffected:
+    - QueueScreen l.1271 checks name → Change → More as a subsequence, so inserting "Add guest" keeps it green.
+    - l.958–981, l.999/1015 (`OFFLINE_REASON` count) and l.745–757 stay valid, provided "Add guest" shows no offline reason.
+    - l.1401+ is unaffected.
+- **Next:** builder B9 (code 9ff8968) → full green run → verifier (mobile checklist: `mobile-native-unchanged` green, no native or `app.json` change, `centerId` from the prop only, `ownGuests` exactly as planned plus `onCreated`, every testID on the list, files ⊆ the four rows).
