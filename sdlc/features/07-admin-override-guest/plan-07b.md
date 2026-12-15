@@ -1201,3 +1201,28 @@ Not recommended to cut: B1 characterization, B2 shape tests, B5 isolation, B7 do
 - **Decisions (orchestrator OK, 16 Dec):** (1) the 7b/7c bracketed text follows spec §7 literally (no "; all of dev, read-only") and reuses 7a's ending; (2) the self-test header is pinned by prefix only; (3) test 2 checks the N-5 copy mechanically by reading B6's constants (no SQL written by session A); (4) the part 1 FAIL line and the part 3 PASS line are now pinned to their exact current text, which is stricter, with no line reworded.
 - **Assumptions:** [Certain] each red fails on the missing session-B change, not on setup (the CI log shows the assertion messages above). [Certain] the stub field is unread by today's script, so no existing case changed (shard 2's other 36 and all of shard 1 pass). [Likely] shard 2 grows by about 1 min once session B lands (7 tests × ≈ 8 s, plus test 4's 11 runs).
 - **Next:** tester session B (b121d24): `volume-timing.test.sh` part 1/3/6d edits + part 7 + self-test; then a green run; then the verifier (red run 49630750959 job `scripts volume (2/2)`).
+
+#### tester B · B12 · 2026-12-16
+- **Read:** CLAUDE.md, architecture.md (release policy 2: part 1 member-only, part 7, B-4; `assert-dev-db-url.sh` first; D-43, D-62), plan-07b.md B12 + Tests first + tester annotation, the B6 note (N-5), spec-07b AC-B11, FR-B7, Test strategy §7; session A's tests and `RG_LINE` contract (`seed-volume-guard.test.ts`, read only); `PART1_MEMBER_SQL`/`PART7_SQL` in `supabase/tests/functions/admin-sql-concurrency.test.ts`, read only; `scripts/tests/run.sh`.
+- **Produced:** `scripts/tests/volume-timing.test.sh` only (+134 / −19). Commit da67659 (cherry-pick of b121d24), `test: 07-B B12 session B volume-timing reconciliation part 1 member-only + part 7 + B-4`. `seed-volume-guard.test.ts` and every other test are untouched.
+  - **Part 1 (`reconcile`, ruled #11, O-10):** the SQL is `PART1_MEMBER_SQL` verbatim minus the `-- per-center` lines, plus `;`, inside `start transaction read only; … rollback;`. The output contract `<m>|<member visits>|<debits>` and the line text are unchanged.
+  - **B-4 (ruled #12):** the part 3 cancelled-visit subquery gains `and v.kind = 'member'`, and the 6d visit subquery gains `where v.kind = 'member'`. Line texts are unchanged; parts 2, 4, 5 and 6a–6c are unchanged.
+  - **Part 7 (new psql step `reconcile_guest`):**
+    - It runs once, read-only, over all of dev, after `reconcile07` (header item 5o); a failed counts check exits before it.
+    - The SQL is `with p as ( <PART7_SQL verbatim minus the -- per-center lines> ) select x.line from p cross join lateral (values (1,'r7a|'…), (2,'r7b|'…), (3,'r7c|'…)) as x(n, line) order by x.n;`.
+    - Parser `rg_line` prints the `RG_LINE` texts, or `no usable result FAIL`; `RG_FAILS` counts one gate per failing sub-part.
+  - **Self-test:** `reconcile_guest_self_test` prints the header `# self-test verdict (07-B, AC-B11): …` and pins the 7a–7c PASS/FAIL lines, leading zeros, and 6 unusable-line cases.
+- **Verbatim evidence (N-5):** I diffed each source constant, as extracted from the source file, against the text in the script (part 1 with its trailing `;` removed, part 7 inside its wrapper). The only differences are the dropped `-- per-center` lines:
+  - PART1: `5d4 <      and e.center_id = $1::uuid -- per-center` and `10d8 <      and v.center_id = $1::uuid -- per-center`.
+  - PART7: `5d4 <      and v.center_id = $1::uuid -- per-center` and `10d8 <      and a.center_id = $1::uuid -- per-center`.
+  - With those lines filtered out, both diffs are empty. Session A's N-5 containment test is green.
+- **Local:** `bash -n` OK; `--self-test` all cases pass; shard 1 15/15; shard 2 43/43; `pnpm lint && pnpm typecheck` exit 0. I connected to no database.
+- **Green run:** ci **49634044676** (da67659) succeeded with every job green; android-e2e was ignored.
+  - `scripts volume (1/2)`: 15/15, 10 min 28 s job (node 602 s).
+  - `scripts volume (2/2)`: 43/43 including the 7 session A tests, 11 min 48 s job (node 687 s). That is within R-6 (≈ 11 min ok, rebalance only above 12 min), so no rebalance.
+- **State:** B12 is green; ready for the verifier (script checklist). Fix attempts: 0.
+- **Assumptions:**
+  - [Certain] Dev cannot prove part 1 and part 7 before B14's `db push`: `visits.kind` is missing on dev, so it fails with 42703 by construction. The proof is B15 (dispatch after deploy, then the next nightly).
+  - [Likely] Shard 2 is now about 1 min short of the 12-min rebalance line, so the next shard-2 addition probably needs a rebalance (owner call, #106).
+  - [Certain] No testIDs are needed.
+- **Next:** verifier B12. It reads the red run 49630750959 (shard 2, the 7 reds) and the green run 49634044676, diffs the copied SQL against B6, and checks read-only transactions, the guard before any connection, and that no secret is echoed. Then tick B12.
