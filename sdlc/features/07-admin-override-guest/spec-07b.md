@@ -393,11 +393,14 @@ The sheet content is replaced in place, with no navigation:
 
 On acceptance: one vibration (40 ms), as for other confirmed staff actions [Certain: `CancelSheet.tsx` l.146].
 
+**On acceptance, before anything is shown, the sheet calls `onCreated({visitId, tokenNo})` once** (designer ruling, 15 Dec, B9 gap). The Queue adds `visitId` to `ownGuests` at once. The Queue keeps polling behind the result screen, so a read can return the guest row while the token is still showing. Without this call the phone would mark that row as seen and announce "New tea order, token 0 1 5." over the result. Suppression therefore starts at the 200, not at "Done". `onCreated` does nothing visible: no toast, no read, no focus move.
+
 **Done, "Close", hardware back and a scrim tap all do the same:**
 - the sheet closes, and focus returns to the header "Add guest" (`returnFocusTo`);
 - the Queue toast (existing slot, polite, 4 s): **"Guest token 015 added."**;
 - the Queue reads once, at once, so the new tea card appears at the bottom of the Tea tab (FIFO by `tea_queued_at`);
-- **This phone suppresses its own "New tea order, token 0 1 5." announcement** for this visit: add the `visitId` from the 200 to the "acted" set the announcement effect already skips [Certain: `QueueScreen.tsx` l.479]. Without it TalkBack would read the toast and the announcement for the same event. Other phones announce it as usual.
+- **This phone suppresses its own "New tea order, token 0 1 5." announcement** for this visit: add the `visitId` from the 200 to the "acted" set the announcement effect already skips [Certain: `QueueScreen.tsx` l.479]. Without it TalkBack would read the toast and the announcement for the same event. Other phones announce it as usual. The id is already in `ownGuests` from `onCreated` (above). `onAdded` adds it again, which does nothing because it is a Set; this keeps the Queue safe if `onCreated` is missing. `onAdded` fires on leaving the result (Done / Close / back / scrim) and still owns the toast, the one immediate read and the return of focus.
+- **Residual window (accepted, [Likely]):** the server commits before its 200 reaches the phone. A poll that lands in that gap (typically < 1 s; poll interval 2 s) returns the row before the phone knows the `visitId`, so the phone can still announce it once. No client fix exists without suppressing guests created by other phones. This is the same event the "no answer" path relies on: there the visit may exist but the phone never learns its id, so an announcement is wanted.
 
 The Tea tab stays where it was: the result does not switch tabs or scroll the list.
 
@@ -553,6 +556,8 @@ Fixtures: Maestro uses fixture staff `…0002` at E2E Center on the ephemeral st
   - the phone vibrates once (40 ms).
 
   When "Done" is pressed (and separately: hardware back, Close, scrim), then the sheet closes, focus returns to "Add guest", the toast "Guest token 015 added." shows, the Queue reads once, and **no** "New tea order, token 0 1 5." announcement is made on this phone for that visit.
+
+  Given the 200 has arrived and the result is still showing, when a Queue poll returns the new guest row (together with another new visit), then **no** "New tea order, token 0 1 5." announcement is made on this phone. Only the other visit is announced. The visit is never announced on the creating phone from the 200 on, before or after "Done". `onCreated` is called exactly once at the 200, and `onAdded` only on leaving.
 - **UX-AC-B6 Single request and busy (jest-expo).** Given a complete choice, when "Add guest visit" is pressed twice quickly, then exactly one `queue-action` call is made with body keys exactly `action, idempotencyKey, centerId, teaFlavorId, surprise, temperatureId, shakeId`, `action:'guest'`, and `centerId` = the Queue's `centerId` prop. While it is out, the primary reads "Adding…" with `accessibilityState.busy` true, the tiles are locked, and "Cancel", "Close", hardware back and the scrim do nothing.
 - **UX-AC-B7 No answer and retry (jest-expo).** Given the call times out (no answer), then the alert "We couldn't confirm the guest visit. Try again to check." gets focus, and "Try again" and "Change drinks" show.
   - When "Try again" is pressed, then the **same** idempotency key and body are sent.
@@ -647,7 +652,7 @@ Release checklist lines (proposed for `sdlc/releases/R1.md`, manual on staging):
 ## B12. New and changed shared components (parallel-overlap impact; 08 is parked, so no live overlap)
 | Component | Where | New / changed | Notes |
 |---|---|---|---|
-| `GuestVisitSheet` | `apps/mobile/src/components/queue/` | **new** | Wraps `BottomSheet` + `ChoiceGroup`; owns its own key (one `useQueueAction` instance, cardKey `guest`); props `centerId`, `centerName`, `online`, `onAdded({visitId, tokenNo})`, `onClose({unconfirmed})`, `onAccess(code)`. |
+| `GuestVisitSheet` | `apps/mobile/src/components/queue/` | **new** | Wraps `BottomSheet` + `ChoiceGroup`; owns its own key (one `useQueueAction` instance, cardKey `guest`); props `centerId`, `centerName`, `online`, `onCreated?({visitId, tokenNo})` (at the 200, once, before the result shows; registers suppression, nothing visible; §B2.5), `onAdded({visitId, tokenNo})` (on leaving the result), `onClose({unconfirmed})`, `onAccess(code)`. |
 | `GuestTag` | same folder (or inside `QueueOrderCard.tsx`, exported like `StaffPill`) | **new** | Outline chip "◇ Guest"; used by both card types. |
 | `QueueScreen` | existing | changed | Header button, sheet host, toast/notice, announcement suppression. |
 | `QueueOrderCard`, `WaitingForTeaCard` | existing | changed | Tag, summary word, served hint; optional behaviour only by `row.visit_kind` (05 P-18 rule). |
