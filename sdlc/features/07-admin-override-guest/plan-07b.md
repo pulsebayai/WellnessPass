@@ -397,3 +397,37 @@ None yet.
 #### orchestrator · B1 tick · 2026-12-15
 - B1 ticked on verifier PASS.
 
+#### tester · B2 · 2026-12-15
+- **Read:** CLAUDE.md, architecture.md (D-65, Test paths), plan-07b.md (L-1..L-6, Conventions incl. "No file-abort reds", B2 + its "Tests first" line, AC → test map, verifier B1 notes), spec-07b.md (AC-B6, AC-B8, M4 + M4 down, Test strategy §1/§9, "Pins that stay green…", "Plan-choice pins", T-B11); migrations 0610 (`20261206000001`), 1001 (`20261210000001`), 1202 (`20261212000002`), `20261201000002` (audit), `20261204000001` (ledger triggers); test-utils `isolation_prelude_03/04.psql`; models 0024, 0025.
+- **Produced:** `supabase/tests/0048_guest_visits.test.sql` (new, plan(34); no other test file), commit 0122cc5. Red run **49534486508** (`ci`, `pull_request` on PR #121, headSha 0122cc5), job `db` 152507369461: **failure, 3 ok / 31 not ok in 0048, no abort** (`Tests: 34 Failed: 31`, `Wstat: 0`, no "Bad plan"); every other file green (`Files=48, Tests=4923`, 0048 is the only failing file, 0050 green). Every other job in the run is green: lint, typecheck, unit, build, scripts volume 1/2 + 2/2, functions, web e2e. `evidence summary` is red only because `db` failed.
+- **Failing (red evidence), with the reason seen in the log:**
+  - 1–5 `AC-B8 0048: guest + membership | guest + user | member without membership | member with membership and null user → 23514 visits_kind_shape`, `guest at an unknown center → 23503 visits_center_fk`: probe 42703 `column "kind" of relation "visits" does not exist`.
+  - 6 `member at an unknown center → 23503 (SQLSTATE only)`: have 42703.
+  - 7–9, 11 `order with a user on a guest visit | member order with another user | member order with a null user → 23514 orders: user does not match the visit`, `order center_id ≠ its visit's → 23503 orders_visit_center_fk`: `setup failed: 42703 … "kind"`.
+  - 12–17 `guest without tea | without shake | with two teas | without its visit.guest_created row | with another action's audit row only → 23514 guest message`, `complete guest visit commits`: `setup failed: 42703 … "kind"`.
+  - 19 `update visits set kind → 42501`: 42703.
+  - 20–27 `AC-B6 0048: debit | refund | adjustment naming a guest visit → 22023`, `grant | grant_void | opening_balance | opening_balance_void … → 23514 credit_ledger_shape`, `reserved-types trigger disabled → 23503 credit_ledger_visit_fk`: `setup failed: 42703 … "kind"`.
+  - 28 `T-B11 0048: visits_check_complete prosrc holds the guest ledger clause`: guest branch absent.
+  - 29–33 `M4 0048: enum visit_kind = {member, guest}` (have `{}`), `visits.kind … default 'member' not null` (no column), `… nullable` (still NOT NULL), `four constraints …` (absent), `visit_kind USAGE …` (no type).
+- **Green on arrival, listed and not red evidence (3):** 10 `order with an unknown visit_id → 23503` (orders_visit_fk already refuses it); 18 `member message verbatim`; 34 `M4 0048: three trigger functions: no EXECUTE for PUBLIC/anon/authenticated/service_role`. On 34: `visits_check_complete` holds no service_role EXECUTE on the 07-A stack, so the line guards the restated revokes but gives no red.
+- **Design notes for the verifier:**
+  - "two teas" drops `orders_one_per_kind` inside its rolled-back case. Without that, the unique constraint would refuse the second tea (23505) before the commit check runs. This follows the same pattern as 0025 disabling a trigger.
+  - Deferred checks run through `pg_temp.imm48()` = `set constraints all immediate; set constraints all deferred` in one DO block. A committed inner subtransaction drops its saved SET CONSTRAINTS state, so a bare `immediate` would leak to later cases. I confirmed this Postgres behaviour on a scratch local PG 16 using toy objects only, with no project schema or migration text; the scratch instance was deleted afterwards.
+  - The constraint line compares `pg_get_constraintdef` with whitespace, parentheses and `public.` removed, so it does not depend on deparse layout.
+  - Constraint names are asserted only where every other CHECK/FK passes. The two cases where two FKs fail pin the SQLSTATE only.
+  - Personas come from the prelude (`+91 90000 030xx`). Everything is in the transaction and rolled back. There is no EXPLAIN and no jsonb key order.
+- **L-1 sweep:** **no new pin** outside §9 / #1–#18 breaks under M4. Checked:
+  - `col_not_null`/`columns_are`/`has_type`/`enum_has_labels` (0006, 0009, 0020, 0029, 0033, 0043, 0046: none on `visits`/`orders` columns);
+  - `pg_attribute`/`pg_constraint`/`pg_type` scans: 0008 (center_id), 0016, 0018 (`@>` FK set and RESTRICT on the five 03 tables), 0023 (e) FK guard (orders is in the matrix), 0024 l.451–462 (RESTRICT, `@>`) and l.479–484, 0025 (`credit_ledger_visit_fk`), 0029/0032 (view columns only), 0034/0043 (ledger), 0039, 0040 (anon relation and column sweeps: a new column holds no ACL), 0047 l.103–120 (column grants: `add column` sets no attacl);
+  - type USAGE (0022, 0028, 0037: list-based, a new type adds nothing); trigger-function sets and ACLs (0009 l.115–124, 0028 l.55–101, 0037 l.100–108 and l.121–130: still 6 functions);
+  - `prosrc` scans (0021 admin_reset_pin; 0036 l.476 `insert into public.visits`, which the M4 trigger bodies do not contain; 0042 l.231 / 0046 l.147 only match `insert into public.audit_events …`, so the `'visit.guest_created'` literal in the `visits_check_complete` SELECT is not picked up and 0042/0046 stay green at B2; their ruled changes stay in B3);
+  - 23502/23503 expectations (0016 only; 0024 l.286 already `23503|23514`); `to_jsonb`/`::text` whole-row snapshots (none over visits/orders); migrations down tests (version-pinned resets, spec "Pins that stay green"); Deno tests (`from('visits')` column-named selects only); `scripts/tests/**` (no migration list or `.test.sql` reference).
+  - `%rowtype`/`select * into` in 04/05/07-A functions are unaffected by an appended column.
+- **State:** B2 tests red in CI for the stated reason. The builder is next.
+- **Assumptions:**
+  - [Certain] the red is "M4 absent" for all 31 lines: 42703 on `kind`, or catalog objects absent; there was no syntax, parse or plan error.
+  - [Likely] once M4 is applied, every line goes green with the spec's text. The CHECK/FK/trigger precedence follows spec "Plan-choice pins", and the deparse format was checked on toy objects.
+  - [Likely] `alter table … drop constraint orders_one_per_kind` and `disable trigger credit_ledger_reserved_types` inside a case hit no pending trigger events: no orders exist at the top level, and the prelude ledger rows queue no deferred events because the WHEN clauses exclude them.
+  - [Uncertain] none.
+- **testIDs:** none.
+- **Next:** builder — B2 code: M4 `supabase/migrations/20261215000001_guest_visits.sql` and `supabase/migrations/down/20261215000001_guest_visits.down.sql`, verbatim per spec (55000 guard first in the down; the three trigger functions restated with `revoke … from public, anon, authenticated, service_role` in the up and their source revoke lines with no `grant` in the down). The migrations must **not** `create or replace` any of the 8 md5-pinned functions in 0050 (`queue_advance_order`, `member_complete_tea`, `member_check_in`, `admin_adjust_credits`, `close_visit`, `day_close_visit`, `tv_board`, `tv_settings`), and must not rename or drop any of the 24 07-A constraint names pinned by 0050 (4) (incl. `visits_complete`, `orders_visit_fk`, `visits_membership_fk`). Then the verifier runs the migration checklist.
