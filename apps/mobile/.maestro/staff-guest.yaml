@@ -1,0 +1,136 @@
+# 07-B B10b — staff adds a guest visit and serves it to the end (spec-07b UX §B3, UX-AC-B4, UX-AC-B12; intent metric 5;
+# spec Test strategy §8; D-65). Ephemeral CI stack only (scripts/queue.js refuses anything but localhost, and its guest
+# actions refuse any center but e2e-center). Fixture staff …0002 E2E Staff (staff @ E2E Center, one center → Queue in
+# place) adds a guest with E2E Center's fixture menu (two temperatures, Hot and Cold, so nothing is preselected, T-B3):
+# exactly 6 taps between `# taps:start` and `# taps:end` — "Add guest", a tea flavor, a temperature, a shake, "Add guest
+# visit", "Done" (3 outside the drink choices; counted statically by scripts/tests/maestro-taps.test.sh). The token is
+# shown before "Done" and read back through the service role (queue.js last_guest: exactly one active guest visit at
+# E2E Center today, so the flow's own). The tea card's summary names "guest" in the name slot. Staff then serve it to the
+# end with the 05 cards (Start preparing, Mark served, Tea done on the Shake tab, Start preparing, Mark served), each tap
+# followed by a wait for the server-confirmed next state; the server says completed / served with no ledger row.
+# Guests have no account: no member, membership or wallet is touched. Every guest visit is ended (onFlowStart /
+# onFlowComplete end_guests), so later flows' counts stay right.
+appId: com.pulsebay.wellnesspass
+name: Staff guest visit, 6 taps to add, served to the end
+onFlowStart:
+  - setAirplaneMode: disabled
+  - runScript: { file: scripts/queue.js, env: { ACTION: end_guests, CENTER: e2e-center } }
+onFlowComplete:
+  - runScript: { file: scripts/queue.js, env: { ACTION: end_guests, CENTER: e2e-center } }
+---
+- clearState
+- runScript: scripts/settle.js
+- launchApp
+# Cold start (#28, #33): 60 s, as the other flows.
+- extendedWaitUntil:
+    visible: { id: "phone-input" }
+    timeout: 60000
+- tapOn: { id: "phone-input" }
+- inputText: "9000000002"
+- tapOn: { id: "pin-input" }
+- inputText: ${FIXTURE_PIN}
+- hideKeyboard
+- tapOn: { id: "signin-button" }
+- extendedWaitUntil:
+    visible: { id: "queue-tab-tea" }
+    timeout: 20000
+- assertVisible: "E2E Center"
+- assertVisible: { id: "queue-add-guest", text: "Add guest visit" }
+
+# UX-AC-B4: add a guest = 6 taps (3 outside the drink choices).
+# taps:start
+- tapOn: { id: "queue-add-guest" }
+- extendedWaitUntil:
+    visible: { id: "guest-submit" }
+    timeout: 20000
+- assertVisible: "Add a guest"
+- assertVisible: "For a walk-in without a membership\\. Collect cash first; no credit is used\\."
+- assertNotVisible: ".*uses 1 credit.*"
+- scrollUntilVisible: { element: "Ginger", direction: DOWN, centerElement: true, timeout: 10000 }
+- tapOn: "Ginger"
+- extendedWaitUntil:
+    visible: { text: "Ginger", checked: true }
+    timeout: 10000
+- scrollUntilVisible: { element: "Hot", direction: DOWN, centerElement: true, timeout: 10000 }
+- tapOn: "Hot"
+- extendedWaitUntil:
+    visible: { text: "Hot", checked: true }
+    timeout: 10000
+- scrollUntilVisible: { element: "Vanilla", direction: DOWN, centerElement: true, timeout: 10000 }
+- tapOn: "Vanilla"
+- extendedWaitUntil:
+    visible: { text: "Vanilla", checked: true }
+    timeout: 10000
+- scrollUntilVisible: { element: "Guest pays in cash at the counter\\.", direction: DOWN, timeout: 10000 }
+- assertVisible: "Ginger · Hot — tea"
+- assertVisible: "Vanilla — shake"
+- scrollUntilVisible: { element: { id: "guest-submit" }, direction: DOWN, centerElement: true, timeout: 10000 }
+- tapOn: { id: "guest-submit" }
+- extendedWaitUntil:
+    visible: { id: "guest-token" }
+    timeout: 15000
+# The token is shown before "Done" (server-confirmed; read back through the service role).
+- runScript: { file: scripts/queue.js, env: { ACTION: last_guest, CENTER: e2e-center } }
+- assertVisible: { id: "guest-token", text: "Guest token ${output.gTokenSpoken}" }
+- assertVisible: "Guest visit added"
+- assertVisible: "Read this out to the guest\\. Their tea joins the tea queue now; the token shows on the TV\\."
+- assertVisible: "Ginger · Hot · Vanilla"
+- tapOn: { id: "guest-done" }
+- extendedWaitUntil:
+    visible: "Guest token ${output.gToken} added\\."
+    timeout: 10000
+# taps:end
+
+- extendedWaitUntil:
+    notVisible: { id: "guest-sheet" }
+    timeout: 10000
+- runScript: { file: scripts/queue.js, env: { ACTION: expect_guest, CENTER: e2e-center, TOKEN: "${output.gToken}", STATUS: active, TEA: queued, SHAKE: locked } }
+- scrollUntilVisible: { element: { id: "queue-action-tea-${output.gToken}" }, direction: DOWN, centerElement: true, timeout: 20000 }
+- assertVisible: { id: "queue-card-tea-${output.gToken}" }
+- assertVisible: { id: "queue-action-tea-${output.gToken}", text: "Start preparing, token ${output.gTokenSpoken}" }
+# The name slot reads "guest" (no member name on a guest card).
+- assertVisible: "Token ${output.gTokenSpoken}, guest, Ginger, hot, in queue, waiting .+\\."
+- assertNotVisible: ".*\\+91.*"
+
+# UX-AC-B12: serve to the end with the 05 cards; no member app step.
+- tapOn: { id: "queue-action-tea-${output.gToken}" }
+- extendedWaitUntil:
+    visible: { id: "queue-action-tea-${output.gToken}", text: "Mark served, token ${output.gTokenSpoken}" }
+    timeout: 10000
+- assertVisible: "Token ${output.gTokenSpoken}, guest, Ginger, hot, preparing, waiting .+\\."
+- tapOn: { id: "queue-action-tea-${output.gToken}" }
+- extendedWaitUntil:
+    visible: { id: "queue-action-tea-${output.gToken}", text: "Tea done, token ${output.gTokenSpoken}" }
+    timeout: 10000
+- assertVisible: "No app for guests: tap Tea done when they finish\\."
+- tapOn: { id: "queue-tab-shake" }
+- extendedWaitUntil:
+    visible: { id: "queue-tab-shake", selected: true }
+    timeout: 10000
+- scrollUntilVisible: { element: { id: "waiting-action-${output.gToken}" }, direction: DOWN, centerElement: true, timeout: 20000 }
+- assertVisible: "Token ${output.gTokenSpoken}, guest, Vanilla, tea served\\."
+- assertVisible: { id: "waiting-action-${output.gToken}", text: "Tea done, token ${output.gTokenSpoken}" }
+- tapOn: { id: "waiting-action-${output.gToken}" }
+- extendedWaitUntil:
+    notVisible: { id: "waiting-card-${output.gToken}" }
+    timeout: 10000
+- scrollUntilVisible: { element: { id: "queue-action-shake-${output.gToken}" }, direction: DOWN, centerElement: true, timeout: 20000 }
+- assertVisible: { id: "queue-action-shake-${output.gToken}", text: "Start preparing, token ${output.gTokenSpoken}" }
+- assertVisible: "Token ${output.gTokenSpoken}, guest, Vanilla, in queue, waiting .+\\."
+- tapOn: { id: "queue-action-shake-${output.gToken}" }
+- extendedWaitUntil:
+    visible: { id: "queue-action-shake-${output.gToken}", text: "Mark served, token ${output.gTokenSpoken}" }
+    timeout: 10000
+- tapOn: { id: "queue-action-shake-${output.gToken}" }
+- extendedWaitUntil:
+    notVisible: { id: "queue-card-shake-${output.gToken}" }
+    timeout: 10000
+
+# The visit is in neither tab, and the server says completed / served, tea completed, shake served, no ledger row.
+- assertNotVisible: { id: "waiting-card-${output.gToken}" }
+- tapOn: { id: "queue-tab-tea" }
+- extendedWaitUntil:
+    visible: { id: "queue-tab-tea", selected: true }
+    timeout: 10000
+- assertNotVisible: { id: "queue-card-tea-${output.gToken}" }
+- runScript: { file: scripts/queue.js, env: { ACTION: expect_guest, CENTER: e2e-center, TOKEN: "${output.gToken}", STATUS: completed, END_REASON: served, TEA: completed, SHAKE: served } }

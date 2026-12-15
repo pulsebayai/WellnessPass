@@ -1,0 +1,97 @@
+# 07-B B10b — staff cancel a guest visit: no refund option anywhere (spec-07b UX §B6, UX-AC-B13 mo; D-55 amended,
+# D-65; spec Test strategy §8). Ephemeral CI stack only (scripts/queue.js refuses anything but localhost, and its guest
+# actions refuse any center but e2e-center). Fixture staff …0002 adds a guest at E2E Center (as staff-guest.yaml, no tap
+# markers here: the tap budget is staff-guest.yaml's), then "⋯" → "Cancel visit…": the sheet shows the guest line and
+# the guest consequence, no "Refund…" element; "Member left" + "Cancel visit" → toast "Guest token <t> cancelled.", the
+# card leaves, and the server says cancelled / staff_cancelled with both orders cancelled and no ledger row.
+# Every tapOn after sign-in is followed by a wait (scripts/tests/maestro-taps.test.sh). No member, membership or wallet
+# is touched; every guest visit is ended (end_guests in onFlowStart / onFlowComplete).
+appId: com.pulsebay.wellnesspass
+name: Staff cancel a guest visit, no refund
+onFlowStart:
+  - setAirplaneMode: disabled
+  - runScript: { file: scripts/queue.js, env: { ACTION: end_guests, CENTER: e2e-center } }
+onFlowComplete:
+  - runScript: { file: scripts/queue.js, env: { ACTION: end_guests, CENTER: e2e-center } }
+---
+- clearState
+- runScript: scripts/settle.js
+- launchApp
+# Cold start (#28, #33): 60 s, as the other flows.
+- extendedWaitUntil:
+    visible: { id: "phone-input" }
+    timeout: 60000
+- tapOn: { id: "phone-input" }
+- inputText: "9000000002"
+- tapOn: { id: "pin-input" }
+- inputText: ${FIXTURE_PIN}
+- hideKeyboard
+- tapOn: { id: "signin-button" }
+- extendedWaitUntil:
+    visible: { id: "queue-tab-tea" }
+    timeout: 20000
+
+# Add a guest (as staff-guest.yaml).
+- tapOn: { id: "queue-add-guest" }
+- extendedWaitUntil:
+    visible: { id: "guest-submit" }
+    timeout: 20000
+- scrollUntilVisible: { element: "Ginger", direction: DOWN, centerElement: true, timeout: 10000 }
+- tapOn: "Ginger"
+- extendedWaitUntil:
+    visible: { text: "Ginger", checked: true }
+    timeout: 10000
+- scrollUntilVisible: { element: "Hot", direction: DOWN, centerElement: true, timeout: 10000 }
+- tapOn: "Hot"
+- extendedWaitUntil:
+    visible: { text: "Hot", checked: true }
+    timeout: 10000
+- scrollUntilVisible: { element: "Vanilla", direction: DOWN, centerElement: true, timeout: 10000 }
+- tapOn: "Vanilla"
+- extendedWaitUntil:
+    visible: { text: "Vanilla", checked: true }
+    timeout: 10000
+- scrollUntilVisible: { element: { id: "guest-submit" }, direction: DOWN, centerElement: true, timeout: 10000 }
+- tapOn: { id: "guest-submit" }
+- extendedWaitUntil:
+    visible: { id: "guest-token" }
+    timeout: 15000
+- runScript: { file: scripts/queue.js, env: { ACTION: last_guest, CENTER: e2e-center } }
+- assertVisible: { id: "guest-token", text: "Guest token ${output.gTokenSpoken}" }
+- tapOn: { id: "guest-done" }
+- extendedWaitUntil:
+    visible: "Guest token ${output.gToken} added\\."
+    timeout: 10000
+- extendedWaitUntil:
+    notVisible: { id: "guest-sheet" }
+    timeout: 10000
+
+# UX-AC-B13: "⋯" → "Cancel visit…" → the guest cancel sheet, no refund offered.
+- scrollUntilVisible: { element: { id: "queue-more-tea-${output.gToken}" }, direction: DOWN, centerElement: true, timeout: 20000 }
+- tapOn: { id: "queue-more-tea-${output.gToken}" }
+- extendedWaitUntil:
+    visible: "Cancel visit…"
+    timeout: 10000
+- tapOn: "Cancel visit…"
+- extendedWaitUntil:
+    visible: "Cancel token ${output.gToken}\\?"
+    timeout: 10000
+- assertVisible: "Guest · Ginger · Hot · Vanilla"
+- assertVisible: "Both drinks leave the queue\\. Settle any cash with the guest at the counter; nothing is refunded in the app\\."
+- assertNotVisible: "Refund.*"
+- assertNotVisible: ".*refund it.*"
+- tapOn: "Member left"
+- extendedWaitUntil:
+    visible: { text: "Member left", checked: true }
+    timeout: 10000
+- assertNotVisible: "Refund.*"
+- assertNotVisible: "Cancel visit and refund 1 credit"
+- tapOn: "Cancel visit"
+- extendedWaitUntil:
+    visible: "Guest token ${output.gToken} cancelled\\."
+    timeout: 15000
+- extendedWaitUntil:
+    notVisible: { id: "queue-card-tea-${output.gToken}" }
+    timeout: 10000
+- assertNotVisible: ".*1 credit refunded.*"
+- runScript: { file: scripts/queue.js, env: { ACTION: expect_guest, CENTER: e2e-center, TOKEN: "${output.gToken}", STATUS: cancelled, END_REASON: staff_cancelled, TEA: cancelled, SHAKE: cancelled } }
