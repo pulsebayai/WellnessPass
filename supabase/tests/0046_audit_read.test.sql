@@ -60,7 +60,8 @@ insert into pg_temp.t46_actions (action, category) values
   ('member.renamed', 'member'), ('member.resumed', 'member'),
   ('order.advanced', 'visit'), ('platform.settings_changed', 'center'),
   ('role.assigned', 'role'), ('role.removed', 'role'),
-  ('visit.cancelled', 'visit'), ('visit.checked_in', 'visit'), ('visit.day_closed', 'visit');
+  ('visit.cancelled', 'visit'), ('visit.checked_in', 'visit'), ('visit.day_closed', 'visit'),
+  ('visit.guest_created', 'visit');
 grant select on pg_temp.t46_actions to public;
 
 insert into public.audit_events (actor_id, actor_role, action, object_type, object_id, center_id, reason)
@@ -104,8 +105,8 @@ select is(
                  (select count(*) from pg_temp.t46_full where occurred_at = timestamptz '2026-11-01 10:00:00+00'),
                  (select count(*) from pg_temp.t46_full
                    where occurred_at = timestamptz '2026-11-01 10:00:00+00' - interval '1 day'))),
-  'seed=ok labelled=26 k=23 p=120 p_ties_t0=50 p_ties_t0m1d=40',
-  'seed guard: seed07 ok (26 labelled rows), 23 action rows at K, 120 paging rows at P with two tie groups (50, 40)');
+  'seed=ok labelled=26 k=24 p=120 p_ties_t0=50 p_ties_t0m1d=40',
+  'seed guard: seed07 ok (26 labelled rows), 24 action rows at K, 120 paging rows at P with two tie groups (50, 40)');
 
 -- view shape (1) ---------------------------------------------------------------------------------------------------
 select columns_are('public', 'console_audit_events',

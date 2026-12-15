@@ -157,3 +157,37 @@ Deno.test({
     assert(!log.includes(ADJUST_MARKER), 'functions log holds an "E2E adjust <runId>" reason marker');
   },
 });
+
+// ===============================================================================================================
+// 07-B step B3 (appended): D-32 for the 07-B guest suite. queue-action-guest.test.ts sends no PIN (sessions are minted
+// by test-utils/session.ts), uses the fixed pool "E2E Guest Staff 1–2" / "E2E Guest CA" (+91 90000 6xxxx–9xxxx) and
+// throwaway +91 90000 5xxxx users, and carries the run marker "E2E guest <runId>" inside request bodies (B4 adds it as
+// the cancel reason). queue-action may log only fixed text, codes, statuses and UUIDs, never a body, a selection, a
+// reason or a name (spec-07b Privacy; plan-07b B3 verifier line). This case pins the pool range, the pool name prefix
+// and the marker prefix by name. Expected green before and after the B3 build (guard; it turns red only if
+// queue-action logs one).
+const GUEST_SUITE = 'queue-action-guest.test.ts';
+const GUEST_MARKER = 'E2E guest ';
+const GUEST_POOL_NAME = 'E2E Guest ';
+
+Deno.test({
+  name: 'functions log: guest suite holds no PIN, phone or run marker — no PIN literal of queue-action-guest.test.ts, no +91 90000 fixture or member-pool phone (every form), no "E2E Guest" pool name and no "E2E guest <runId>" marker in /tmp/functions.log (local stack only, runs last, fails if the file is missing)',
+  ignore: !LOCAL,
+  fn: async () => {
+    const src = await Deno.readTextFile(new URL(`./${GUEST_SUITE}`, import.meta.url));
+    const utils = await Deno.readTextFile(new URL('./test-utils/guest.ts', import.meta.url));
+    // self-checks: the suite still builds its marker and uses the fixed "E2E Guest" pool this scan looks for
+    assert(src.includes('`E2E guest ${personas.runId}`'), `self-check: ${GUEST_SUITE} builds its marker from "${GUEST_MARKER}<runId>"`);
+    assert(src.includes('REASON'), `self-check: ${GUEST_SUITE} sends the marker`);
+    assert(utils.includes("'E2E Guest Staff 1'") && utils.includes("'E2E Guest CA'"), 'self-check: test-utils/guest.ts names the fixed "E2E Guest" pool');
+
+    const log = strip(await Deno.readTextFile(LOG_PATH));
+    assert(log.trim().length > 0, `${LOG_PATH} is empty: the functions were not served or the log was not written`);
+    const leaked = (await pinLiterals(GUEST_SUITE)).filter((p) => holds(log, p));
+    assert(leaked.length === 0, `functions log holds ${leaked.length} PIN-shaped literal(s) sent by ${GUEST_SUITE}`);
+    assert(!holds(log, phoneRe(FIXTURE_NATIONAL)), 'functions log holds a +91 90000 phone number');
+    assert(!holds(log, phoneRe(POOL_NATIONAL)), 'functions log holds a +91 90000 6xxxx–9xxxx member-pool phone number');
+    assert(!log.includes(GUEST_POOL_NAME), 'functions log holds an "E2E Guest" pool display name');
+    assert(!log.includes(GUEST_MARKER), 'functions log holds an "E2E guest <runId>" marker');
+  },
+});

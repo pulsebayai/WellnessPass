@@ -235,13 +235,14 @@ select distinct m[1] as action
 select diag('char-07 audit actions: '
             || (select string_agg(action, ',' order by action collate "C") from pg_temp.t42_actions));
 select is(
-  array(select action from pg_temp.t42_actions where action <> 'credit.adjusted' order by action collate "C"),
+  array(select action from pg_temp.t42_actions where action not in ('credit.adjusted', 'visit.guest_created')
+         order by action collate "C"),
   array['account.created', 'account.pin_changed', 'account.pin_reset', 'center.created', 'center.deactivated',
         'center.reactivated', 'credit.granted', 'credit.opening_balance', 'credit.refunded', 'credit.voided',
         'member.attached', 'member.created', 'member.paused', 'member.renamed', 'member.resumed', 'order.advanced',
         'platform.settings_changed', 'role.assigned', 'role.removed', 'visit.cancelled', 'visit.checked_in',
         'visit.day_closed'],
-  'char-07: audit action literals — the 22 recorded 06 actions ⊆ current ⊆ recorded ∪ {credit.adjusted}');
+  'char-07: audit action literals — the 22 recorded 06 actions ⊆ current ⊆ recorded ∪ {credit.adjusted, visit.guest_created}');
 
 select * from finish();
 rollback;

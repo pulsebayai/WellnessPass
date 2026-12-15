@@ -475,8 +475,8 @@ select is(
          where n.nspname in ('public', 'private')
            and p.prosrc ~* 'insert\s+into\s+public\.visits\y'
          order by 1),
-  array['public.member_check_in'],
-  'AC-16 among the functions of public and private only member_check_in inserts into public.visits');
+  array['public.member_check_in', 'public.queue_create_guest_visit'],
+  'AC-16 among the functions of public and private only member_check_in and queue_create_guest_visit insert into public.visits');
 
 -- =====================================================================================================================
 -- part 2 (A13): private.close_stale_visits() — the scheduled close (spec AC-15, AC-21, M3; D-54; intent metric 6)
