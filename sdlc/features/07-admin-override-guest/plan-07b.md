@@ -884,3 +884,24 @@ Not recommended to cut: B1 characterization, B2 shape tests, B5 isolation, B7 do
   3. [Likely] Guest cancel/day-close `after` shapes = the 05 shapes with `refund_entry_id: null` (M5 reuses the 05 functions); `visit.guest_created` uses AC-B1's exact keys.
   4. [Certain] No web-side test that `apps/web/lib/adjustment.ts` re-exports the domain functions by identity (`adjustment.test.ts` is on the "Not changed" list).
 - **Next:** builder B8 (interfaces per the step); verifier reads run 49569046195 `unit` for reds 1–5 and the local list above for 6–12, which first execute in CI on the green run.
+
+#### builder · B8 · 2026-12-15
+- **Read:** CLAUDE.md; architecture.md (D-63 amended, D-64, D-65, Test paths); plan-07b.md step B8, its "Files that change" rows, P-B14 and the "Not changed" list; spec-07b.md UX §B8.1, FR-B5, B-2 (a); the tester's B8 handoff and the tests in 6eb020c.
+- **Produced:** commit `6dd9d3c` `build: 07-B B8 @wp/domain move + audit guest copy`, cherry-picked onto tip 807a1ac (pre-drafted as 85ee953). It changes 8 files (+55/−22), all on the B8 rows:
+  - `packages/domain/src/credits.ts`: `'adjustment'` added last to `LEDGER_ENTRY_TYPES`; `ADJUSTMENT_MAX = 100`; `isValidAdjustment` copied verbatim from `apps/web/lib/adjustment.ts`.
+  - `packages/domain/src/ledgerCopy.ts`: `adjustment: { console: 'Adjustment', android: 'Correction' }`.
+  - `packages/domain/src/queue.ts`: `STAFF_QUEUE_COLUMNS` gains `'visit_kind'` last. The file still has no imports.
+  - `supabase/functions/_shared/{credits,queue}.ts`: written only by `scripts/sync-domain.sh`.
+  - `apps/web/lib/adjustment.ts`: re-exports `ADJUSTMENT_MAX` and `isValidAdjustment` from `@wp/domain`. `consoleLedgerLabel` now delegates to `ledgerEntryLabel(…, 'console')`, so an unknown type still reads "Other entry". `adjustErrorCopy` is unchanged.
+  - `apps/web/lib/audit-query.ts`: the select gains `visit_kind`.
+  - `apps/web/lib/audit-copy.ts`: `AuditRow.visit_kind?`; `visit.guest_created` reads "Guest visit added"; guest visit/order rows read "Guest · token {t}" in About; guest Details per §B8.1 (created "Token t · guest · no credit used", cancelled "Token t · guest", day closed "Token t · guest · not served", `order.advanced` as 07-A). Drink codes are never read.
+  - `AuditLogTable.tsx` is not touched: it already passes the whole row to the copy functions. No `apps/mobile/src` file, no test path and no `errorCopy.ts` was touched.
+- **State:**
+  - Local checks: `pnpm lint` 0; `pnpm typecheck` 0; domain 2331 passed (1 skipped); web 643 passed; mobile 514 passed, including all 12 B8 reds; `domain-sync.test.sh` in sync; `mobile-native-unchanged` ok; `pnpm build` exit 0. Fix attempts: 0.
+  - **Full green run 49570533903** on 6dd9d3c: every job succeeded, including `evidence summary`. Its `unit` job ran all three workspaces (mobile 514 passed); `domain-sync: in sync`; `mobile-native-unchanged` fingerprint f52c692.
+- **Deviations from plan:** none.
+- **Assumptions:**
+  - [Likely] A guest visit/order audit row with no token reads "Guest" in About. The spec only defines "Guest · token {t}", and no test covers the no-token case.
+  - [Certain] The mobile staff queue builds its select from `STAFF_QUEUE_COLUMNS`, so it now requests `visit_kind` from `staff_queue` (the view has it since B5, P-B2). `StaffQueueRow.visit_kind` is B9's change and is not added here.
+  - [Certain] The Android E2E fingerprint changes through `packages/domain/src/*.ts`, as planned; the cold build happens in B10b.
+- **Next:** verifier, B8 (web UI + domain checklist). Read red run 49569046195 (`unit`, reds 1–5); reds 6–12 are re-proved locally on 6eb020c. Then check green run 49570533903 and the diff scope.
