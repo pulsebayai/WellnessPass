@@ -703,3 +703,58 @@ Not recommended to cut: B1 characterization, B2 shape tests, B5 isolation, B7 do
 #### orchestrator · B5 tick · 2026-12-15
 - B5 ticked on verifier PASS. **Day-3 checkpoint (B0–B5, due Fri 18 Dec) reached on 15 Dec.** Next: B6 races (pre-drafted 0a544c5; green on arrival, R-2).
 
+
+#### tester · B6 · 2026-12-15
+- **Read:** CLAUDE.md, architecture.md (07-B lock orders, D-46/D-54/D-65), plan-07b L-1..L-6 + B6, spec-07b NFR lock table + Test strategy §4 (a)–(h), `admin-sql-concurrency.test.ts` (05 A16 / 07-A A7 harness).
+- **Produced:** c890628 `test: 07-B B6 races (green on arrival, R-2)`. The 07-B races block is appended to `supabase/tests/functions/admin-sql-concurrency.test.ts` (+1098 lines, append only, one hunk after l.3199); no `test-utils` change. It has 14 `Deno.test` cases (`07-B races: …`), each on its own throwaway center.
+- **State (R-2, no red run):** green on arrival. **Run 49560942259** (ci, PR #121, head c890628) passed on its first attempt, with every job green. The `functions` job is 152600691677; it has 0 `FAILED` lines.
+  - **Iteration counts read from the log** (`B6 iterations: …`):
+    | Case | Count | Waiters seen | Outcomes |
+    |---|---|---|---|
+    | (a) forced | 5 | 5/5 | T1 n, waiter n+1 ×5 |
+    | (a) sampled | 20 | — | s1 first 17, s2 first 3 |
+    | (b) forced | 10 | 10/10 | guest first 5, check-in first 5 |
+    | (b) sampled | 20 bursts of 10 guests + 10 check-ins | — | 20 accepted every burst |
+    | (c) | 20 | — | identical ×5, 10 plain + 10 surprise |
+    | (d) | 5 | 5/5 | T1 ok, waiter `idempotency_conflict` ×5 |
+    | (e) deactivation first | 5 | 5/5 | `center_inactive` stored ×5 |
+    | (e) guest first | 5 | 5/5 | guest created, then deactivated ×5 |
+    | (f) staff action holds | 5 | SKIP LOCKED never in `pg_blocking_pids` 5/5 | advance 3 (job 0, then 1), cancel 2 (job 0, then 0) |
+    | (f) job holds | 5 | 5/5 | `visit_not_active` ×5 |
+    | (g) | 10 | 10/10 | advance first 5, cancel first 5 |
+    | (h) | 20 | — | all 8 calls ok ×20 |
+  - **Deadlocks:** `deadlocks +0` in every case.
+  - **Waiter proofs** (45 `B6 waiter proof` steps; iteration 0 of each shown):
+    - **(a), (b): token lock.** The waiter waits on advisory `(4, hashtext(center‖day)::oid, objsubid 2)`, which T1 holds, and the stored xmin equals the waiter's xid.
+    - **(d): same key.** The waiter waits only on T1's xid, which is the xmin of the `(actor, key)` idempotency_keys row. It holds no tuple or advisory lock.
+    - **(e): center row.** In both directions the waiter's tuple lock resolves to the `public.centers` row, and the lock not yet granted is T1's xid.
+    - **(f) job holds, (g): visit row.** The waiter's tuple lock resolves to the `public.visits` row.
+  - **Non-vacuity control:** it is green, so `set local session_replication_role = replica` is permitted for `postgres` on the CI stack. Values read from the log:
+    | Planted row | Part 1 | Part 7 |
+    |---|---|---|
+    | member visit without its debit | m=2 (visits 1, debits 0) | all 0 |
+    | guest without its shake | — | 7b=1 |
+    | guest with a debit row | m=3 | 7a=1 |
+    | guest without its audit row | — | 7c=1 |
+    | orphaned `visit.guest_created` row | — | 7c=1 |
+    | audit row with the wrong token | — | 7c=1 |
+- **Canonical SQL for B12 (N-5):** session B copies `PART1_MEMBER_SQL` and `PART7_SQL` from the B6 block verbatim. The only allowed difference is dropping the lines marked `-- per-center` (the `$1::uuid` center predicates). The B12 verifier diffs the two copies.
+  - **Part 1** returns `m|visits|debits`. `m` counts:
+    - member visits without exactly one −1 debit at their own membership and center;
+    - debits without their member visit;
+    - centers where debits ≠ member visits;
+    - debits naming a guest visit.
+  - **Part 7** returns `r7a|r7b|r7c|guests`. 7c also counts rows with a wrong `token_no` and orphaned rows.
+  - B12 session A must not be the author of these texts (two-session rule). The author of these texts may also be B12 session B.
+- **Assumptions:**
+  1. [Certain] The `replica` permission question for the control is answered by this run.
+  2. [Likely] (b) "sampled 20 (10 + 10 at once)" is read as 20 bursts of 20 concurrent calls.
+     - Burst 0 asserts tokens 1..20 on the fresh center; each later burst asserts the next 20 consecutive tokens.
+     - The 10 members are staff-cancelled (no refund) after each burst, so they can check in again.
+     - Every burst asserts 10 debits and no ledger rows on guests.
+     - If the owner meant a single burst, the loop count changes; the case name already fits.
+  3. [Certain] In (h) the job's return value is only checked as ≥ 0 (a stale visit elsewhere could otherwise cause a flake). "Nothing day-closed at this center" is asserted through the dayClosed delta = 0.
+  4. [Certain] (e) reactivates its center between iterations with a direct `is_active` update (as `setCenterActive` does). (f) flips its own center between Pago_Pago and Kiritimati for each iteration.
+  5. [Likely] A forced token race that straddles the center's midnight would use different lock keys and fail the harness. 05 and 07-A accepted the same risk.
+  6. [Likely] This block adds about 1–2 min to the `functions` job. The job was green and inside its normal time in this run.
+- **Next:** verifier. Read run 49560942259, job 152600691677, for the `B6 iterations` / `B6 waiter proof` / `B6 non-vacuity` steps. Do the static lock-order check of the B3/B4 SQL (`queue_create_guest_visit`, the guest branches of `queue_cancel_visit`/`queue_refund_visit`, `close_stale_visits`) against the spec NFR table. Check that the diff is append-only and confined to `admin-sql-concurrency.test.ts`. No testIDs are needed.
