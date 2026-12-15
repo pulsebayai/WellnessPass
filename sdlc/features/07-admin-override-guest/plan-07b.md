@@ -310,6 +310,9 @@ Not recommended to cut: B1 characterization, B2 shape tests, B5 isolation, B7 do
 - B3 (builder): the role read (M 1002 l.456–458) uses `ra.center_id = v_center.id` in place of `v_visit.center_id`. Reason: the guest function has no visit row variable; spec step 6 says "the actor's role at the center". This is the only change to that block.
 - B3 (builder): step 5 tests `not coalesce(v_center.is_active, false)` for "not active → center_inactive". Reason: this is the 05 form (`not coalesce(v_active, false)`), so a missing row also fails closed. Centers are never deleted (D-25), so the result is the same.
 - B3 (builder): M5 and M5.down open with header comments outside any function body, as the existing migrations and downs do. The spec gives no header text for either.
+- B4 (builder): `docs/test-data.md` (a B3 row) is edited again in B4: the hosted growth line now says ≤ 5 guest visits + 10 orders per nightly. Reason: owner ruling, commit 54e0d73 (spec §10 l.829 and Risk 7 amended); orchestrator instruction.
+- B4 (builder): M5 parts 2 and 4 and the M5.down restores of `queue_cancel_visit` and `close_stale_visits` use `create or replace function` where the sources (M 1002 l.384, M 1003 l.14) say `create function`. Reason: the spec says `create or replace`, and the functions exist when either file runs. `queue_refund_visit` (M 1202 l.278) already says `create or replace`.
+- B4 (builder): M5 and M5.down get header comment lines for parts 2–4 (outside any function body), and each part gets the `-- Part n ---` separator that part 1 uses.
 
 ## Session log
 ### 2026-12-15
