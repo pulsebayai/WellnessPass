@@ -70,7 +70,7 @@ export function isValidReason(s: unknown): boolean {
 /** The app's Not served list covers this many service days (D-55). */
 export const NOT_SERVED_WINDOW_DAYS = 7;
 
-/** P-3: the `staff_queue` view columns, in order. */
+/** P-3: the `staff_queue` columns the app selects, in order (07-B: + `visit_kind`, D-65; the view has 24). */
 export const STAFF_QUEUE_COLUMNS = [
   'visit_id',
   'center_id',
@@ -92,6 +92,7 @@ export const STAFF_QUEUE_COLUMNS = [
   'shake_queued_at',
   'shake_state_changed_at',
   'refunded',
+  'visit_kind',
 ] as const;
 export type StaffQueueColumn = (typeof STAFF_QUEUE_COLUMNS)[number];
 

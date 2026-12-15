@@ -19,6 +19,8 @@ export type AuditRow = {
   subject_membership_id: string | null;
   subject_name: string | null;
   token_no: number | null;
+  /** 07-B (D-65): `member` | `guest` for visit/order rows, else null; optional so 07-A shaped rows still type. */
+  visit_kind?: 'member' | 'guest' | null;
 };
 
 const DOT = ' · ';
@@ -49,6 +51,7 @@ const ACTION_LABELS: Record<string, string> = {
   'visit.checked_in': 'Checked in',
   'visit.cancelled': 'Visit cancelled',
   'visit.day_closed': 'Visit ended at day close',
+  'visit.guest_created': 'Guest visit added',
 };
 
 const CATEGORY_LABELS: Record<string, string> = {
@@ -154,8 +157,9 @@ const SETTINGS: Array<{ key: string; label: string; toSeconds: (n: number) => nu
   { key: 'tv_served_linger_s', label: 'TV keeps served orders', toSeconds: (n) => n },
 ];
 
-/** "Details" (UX §2c) from allow-listed keys only; unknown action → the action code; nothing usable → "—". */
-export function auditSummary(row: Pick<AuditRow, 'action' | 'before' | 'after' | 'token_no'>): string {
+/** "Details" (UX §2c; guest rows UX §B8.1, never drink codes) from allow-listed keys only; unknown action → the action code; nothing usable → "—". */
+export function auditSummary(row: Pick<AuditRow, 'action' | 'before' | 'after' | 'token_no' | 'visit_kind'>): string {
+  const guest = row.visit_kind === 'guest';
   const before = obj(row.before);
   const after = obj(row.after);
   const token = tokenText(row.token_no) ?? tokenText(after.token_no);
@@ -232,13 +236,18 @@ export function auditSummary(row: Pick<AuditRow, 'action' | 'before' | 'after' |
       ]);
     case 'visit.checked_in':
       return token ? join([`Token ${token}`, '1 credit used']) : DASH;
+    case 'visit.guest_created':
+      return token ? join([`Token ${token}`, 'guest', 'no credit used']) : DASH;
     case 'visit.cancelled': {
       if (!token) return DASH;
+      // A guest visit is never refundable (D-55 amended): no refund part, which would imply a choice (UX §B8.1).
+      if (guest) return join([`Token ${token}`, 'guest']);
       const refunded = typeof after.refund_entry_id === 'string' && after.refund_entry_id.length > 0;
       return join([`Token ${token}`, refunded ? 'credit refunded' : 'no refund']);
     }
     case 'visit.day_closed':
-      return token ? join([`Token ${token}`, 'not served', 'no refund']) : DASH;
+      if (!token) return DASH;
+      return guest ? join([`Token ${token}`, 'guest', 'not served']) : join([`Token ${token}`, 'not served', 'no refund']);
     case 'order.advanced': {
       const kind = own(KIND_WORDS, after.kind);
       const from = own(STATE_WORDS, before.state);
@@ -269,14 +278,20 @@ export function auditWho(row: Pick<AuditRow, 'actor_role' | 'actor_name' | 'acti
   return { name, role };
 }
 
-/** "About" cell (UX §2d). */
-export function auditAbout(row: Pick<AuditRow, 'object_type' | 'subject_name' | 'token_no' | 'center_name'>): string {
+/** "About" cell (UX §2d; guest visit/order rows: UX §B8.1). */
+export function auditAbout(
+  row: Pick<AuditRow, 'object_type' | 'subject_name' | 'token_no' | 'center_name' | 'visit_kind'>,
+): string {
   switch (row.object_type) {
     case 'membership':
     case 'ledger_entry':
       return row.subject_name ?? DASH;
     case 'visit':
     case 'order': {
+      if (row.visit_kind === 'guest') {
+        const token = tokenText(row.token_no);
+        return token ? `Guest${DOT}token ${token}` : 'Guest';
+      }
       if (!row.subject_name) return DASH;
       const token = tokenText(row.token_no);
       return token ? `${row.subject_name}${DOT}token ${token}` : row.subject_name;

@@ -45,6 +45,7 @@ const SELECT = [
   'subject_membership_id',
   'subject_name',
   'token_no',
+  'visit_kind',
 ].join(',');
 
 const BIGINT_ID = /^[1-9]\d{0,18}$/;
