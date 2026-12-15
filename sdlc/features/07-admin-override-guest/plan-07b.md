@@ -1048,3 +1048,43 @@ Not recommended to cut: B1 characterization, B2 shape tests, B5 isolation, B7 do
 #### orchestrator · B9 tick · 2026-12-15
 - B9 ticked on verifier PASS. Next: B10a (tests 2f46bbb, code 646d148 pre-drafted).
 
+
+#### tester · B10a · 2026-12-15
+- **Read:** CLAUDE.md (mobile checklist, testIDs rule), tester pitfalls; plan-07b.md B10a and its "Tests first" line, P-B14, WY, Files rows; spec-07b.md UX §B5.1, §B5.2, §B7, UX-AC-B10, B11, B16, B20, B21, §13 (no testIDs); verifier B8 note (B8 LedgerList label case stays green unedited); `QueueOrderCard.tsx`, `WaitingForTeaCard.tsx`, `LedgerList.tsx`, `lib/supabase.ts` (`visit_kind?` already typed since B9).
+- **Produced:** 17745f5 `test: 07-B B10a guest cards + Correction token line (red)`, cherry-picked from pre-draft 2f46bbb onto a0e2735. It changes 3 test files, appends only: `QueueOrderCard.test.tsx` (describe `QueueOrderCard — 07-B guest rows (UX §B5.1)`, 5 cases), `WaitingForTeaCard.test.tsx` (describe `WaitingForTeaCard — 07-B guest (UX §B5.2)`, 1 case), `LedgerList.test.tsx` (1 case appended in the existing describe; the only other change is adding `within` to the RNTL import; the B8 label case is untouched). No new module is imported (`GuestTag` is tested through the cards). Local: mobile jest 575 pass / 5 fail; `pnpm lint` 0, `pnpm typecheck` 0; `test-pitfalls` 14/14.
+- **Red run:** ci **49588450445** (17745f5), job `unit` 152699362189. Mobile: 3 suites failed, 5 tests failed, 575 passed. Domain 14/14 and web 26/26 test files passed. All B8 and B9 cases pass.
+  1. `QueueOrderCard — UX-AC-B10 guest row: hidden ◇, Guest, summary label, no name line`: "Unable to find an element with text: Guest" (no tag).
+  2. `QueueOrderCard — UX-AC-B10 guest tea served: Tea done + hint`: "Unable to find … Guest" (no tag; the hint assertion comes after it).
+  3. `QueueOrderCard — UX-AC-B20 tag row wraps`: "Unable to find … Guest".
+  4. `WaitingForTeaCard — UX-AC-B11 guest: tag, summary, Tea done sends advance`: "Unable to find … Guest".
+  5. `LedgerList — UX-AC-B16 Correction token line when linked`: "Unable to find an element with accessibility label: Correction, token 0 1 2, 3 December 2026, 1 credit added" (no token line for `adjustment`).
+- **Green on arrival (listed):** `QueueOrderCard — UX-AC-B10 member row with member_name null: no Guest, no hint` (also covers a 05 row with no `visit_kind`); `QueueOrderCard — UX-AC-B21 guest primary ≥ 56`; the `advance` body in the waiting-card case (that case is red on its tag assertion).
+- **Structural pins for the builder (exact copy from §B5/§B7):**
+  - **Chip:** "◇" and "Guest" are sibling Texts directly in the chip View (the `StaffPill` pattern).
+    - The "◇" Text has `importantForAccessibility="no"`.
+    - The chip style flattens to `borderWidth 1`, `borderColor colors.green`, `borderRadius 999`, `backgroundColor colors.paper`, padding 10 horizontal × 4 vertical.
+    - "Guest" is `colors.ink`, fontSize 14.
+  - **Placement:** inside the accessible summary View, after the token and before the drinks line, not inside the token row.
+    - Neither the chip nor any of its parents up to the card is `position: 'absolute'`.
+    - A row parent has `flexWrap: 'wrap'`.
+    - "Guest" has no `numberOfLines`.
+  - **No name line:** the tea card's summary Texts are exactly {015, ○, In queue, ◇, Guest, Ginger · Warm, Waiting 2 min}.
+  - **Summary labels:**
+    - Tea card: `Token 0 1 5, guest, Ginger, warm, in queue, waiting 2 minutes.`
+    - Shake card: `Token 0 1 5, guest, Vanilla, in queue, waiting 1 minute.`
+    - Waiting card: `Token 0 1 5, guest, Vanilla, tea in queue.` / `… tea served.`
+  - **Hint** `No app for guests: tap Tea done when they finish.`:
+    - Shown only when the tea is `served`, on the tea card and on the waiting card.
+    - `colors.muted`, 14; after the primary in tree order; outside the summary and the Pressable.
+    - Absent on a queued guest tea card and on a guest shake card.
+  - **Decision rule:** the kind decides (`visit_kind === 'guest'`), never a null name.
+  - **LedgerList:** the token line also for `adjustment` (linked: "Token 012", once; label `Correction, token 0 1 2, 3 December 2026, 1 credit added`).
+- **testIDs:** none (spec §13).
+- **Assumptions:**
+  - [Likely] Two sibling Texts in the chip. The spec does not say how glyph and word are nested; a single nested Text would fail `getByText('Guest')`.
+  - [Likely] `backgroundColor colors.paper` from "paper fill"; a transparent chip fails.
+  - [Likely] The hint is also asserted on the waiting card (§B5.2), although UX-AC-B11 does not name it.
+  - [Certain] The `within` import is not a test edit.
+  - [Likely] The tests can pass; I checked this against the spec by reading only, with no implementation written (author ≠ checker).
+  - Worktree note: before the checkout, wp-tester7's HEAD had been moved to `b9-land` with a stale index from 562393d. Nothing in it was mine; I discarded it with a forced checkout to the tip.
+- **State:** red confirmed in CI for the stated reasons. Next: builder B10a (pre-drafted 646d148), then a full green run, then verifier (mobile checklist).
