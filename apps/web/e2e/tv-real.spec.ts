@@ -12,8 +12,17 @@
 import { formatToken } from '@wp/domain';
 import { expect, test, type Page, type Request } from '@playwright/test';
 import { PHONES } from './helpers';
-import { deactivateThrowawayCenters, fixtureUserId, hasServiceKey, runId, setCenterActive } from './test-utils/admin-db';
+import {
+  createGuestVisit,
+  deactivateThrowawayCenters,
+  endGuestVisit,
+  fixtureUserId,
+  hasServiceKey,
+  runId,
+  setCenterActive,
+} from './test-utils/admin-db';
 import { checkIn, checkinCenter, freshCheckInMember, type CheckInCenter, type CheckInMember } from './test-utils/checkin';
+import { freshPoolStaff } from './test-utils/queue-action';
 import { COPY, PRIVACY, board, guardBoard, rowId } from './test-utils/tv';
 
 const NEEDS_KEY = 'needs a service key for throwaway centers, pool members and check-ins (local and dev only)';
@@ -200,4 +209,59 @@ test('UX-AC-27 no tokens in the server HTML', async ({ request }) => {
   }
   for (const m of busy.members) expect(body.includes(m.user.name), 'no member display name').toBe(false);
   expect(body.includes(busy.center.name), 'no center name').toBe(false);
+});
+
+// 07-B B8b (UX-AC-B18; spec UX §B8.2 "TV board: no change"): a guest visit at the busy throwaway center (two member
+// tokens already queued there) is created by pool staff of that center (createGuestVisit, service role; T-B7) and
+// ended in `finally` (spec §10). Its tea row must read exactly like a member's queued tea row: same column, same row
+// markup, same status word, token in the same shared sequence; no "Guest" anywhere in the page text.
+// Status word: 06 spec §4 `tv.state.queued` = "Waiting" (COPY.queued; UX-AC-B18 erratum, owner 15 Dec, 5982415).
+// Expected first result: GREEN on arrival (plan B8b, P-B12: TV unchanged by design).
+test('tv real: UX-AC-B18 a guest tea token shows Waiting like a member token, no "Guest"', async ({ page }) => {
+  test.skip(!hasServiceKey(), NEEDS_KEY);
+  test.setTimeout(90_000);
+  const busy = await busyCenter();
+  const staff = await freshPoolStaff(busy.center);
+  let guest: { visitId: string; tokenNo: number } | null = null;
+  try {
+    guest = await createGuestVisit(busy.center.id, staff.id);
+    expect(busy.tokens, 'guest token follows the member tokens (shared per-center sequence, D-46)').not.toContain(guest.tokenNo);
+    expect(guest.tokenNo, 'guest token after the member tokens').toBeGreaterThan(Math.max(...busy.tokens));
+
+    await page.goto(`/tv/${busy.center.slug}`);
+    await guardBoard(page);
+    await waitLive(page, busy.center.slug);
+    const member = page.getByTestId(rowId('tea', busy.tokens[0]!));
+    const g = page.getByTestId(rowId('tea', guest.tokenNo));
+    await expect(member, 'member tea row shown').toHaveCount(1);
+    await expect(g, `guest tea row ${formatToken(guest.tokenNo)} shown`).toHaveCount(1);
+
+    // Same column (Tea), same status word as a member's queued tea.
+    await expect(page.getByTestId('tv-column-tea').getByTestId(rowId('tea', guest.tokenNo)), 'guest row in the Tea column').toHaveCount(1);
+    await expect(g.getByTestId('tv-status')).toHaveText(COPY.queued);
+    await expect(member.getByTestId('tv-status')).toHaveText(COPY.queued);
+    await expect(g.getByTestId('tv-token')).toHaveText(formatToken(guest.tokenNo));
+    // No shake row for either: both shakes are locked until the tea is done.
+    await expect(page.getByTestId(rowId('shake', guest.tokenNo)), 'no guest shake row (locked)').toHaveCount(0);
+    await expect(page.getByTestId(rowId('shake', busy.tokens[0]!)), 'no member shake row (locked)').toHaveCount(0);
+
+    // Row markup identical to the member row once the token digits are neutralised (classes, attributes, text).
+    const shape = (tok: number) =>
+      page.getByTestId(rowId('tea', tok)).evaluate((el, t) => {
+        const tokenText = t;
+        return el.outerHTML.split(tokenText).join('<token>');
+      }, formatToken(tok));
+    expect(await shape(guest.tokenNo), 'guest row markup = member row markup').toBe(await shape(busy.tokens[0]!));
+
+    // No "Guest" (any case) in the page's visible text or the board's accessible text.
+    const text = await page.evaluate(() => document.body.innerText);
+    expect(text, 'page text holds no "Guest"').not.toMatch(/guest/i);
+    expect(await board(page).innerText(), 'board text holds no "Guest"').not.toMatch(/guest/i);
+    const aria = await page.evaluate(() =>
+      Array.from(document.querySelectorAll('[aria-label],[title],[alt]')).flatMap((e) => ['aria-label', 'title', 'alt'].map((a) => e.getAttribute(a) ?? '')),
+    );
+    expect(aria.join(' '), 'no "Guest" in aria-label/title/alt').not.toMatch(/guest/i);
+  } finally {
+    if (guest) await endGuestVisit({ visitId: guest.visitId, actorId: staff.id });
+  }
 });

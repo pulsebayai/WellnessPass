@@ -30,8 +30,10 @@ import {
   adminDb,
   attachPoolMember,
   createPoolMember,
+  createGuestVisit,
   createThrowawayCenter,
   deactivateThrowawayCenters,
+  endGuestVisit,
   fixtureUserId,
   hasServiceKey,
   pinLoginBudget,
@@ -850,5 +852,86 @@ test.describe('07 audit page: center admin …0003 at E2E Center, read-only', ()
     await expect(page).toHaveURL((x) => new URL(x).searchParams.has('after'));
     await expect(h1(page)).toBeFocused();
     expect((await tableEntries(page)).map((e) => JSON.stringify(e)), 'Newer returns the first page').toEqual(page1);
+  });
+});
+
+// ======================= 07-B B8b: guest rows (UX-AC-B17 pw; spec UX §B8.1) =======================
+// Data (service key; local stack and hosted dev, so N too; skipped on staging): G = a fresh throwaway center (not
+// X/Y above, whose row counts the tests above pin) with a menu whose codes carry the run id, a pool center admin
+// (paced sign-in, 1 call) and pool staff (T-B7: never the fixture staff, never E2E Center). One guest visit is created
+// by the staff through `queue_create_guest_visit` (createGuestVisit) and cancelled by the same staff with reason
+// "Guest left", refund false (endGuestVisit); `finally` ends it if any step failed in between (spec §10). No member,
+// no wallet. Expected first result: GREEN on arrival (plan B8b, P-B12: copy from B8, `visit_kind` from B5); a red case
+// is a builder fix in B8's source rows.
+
+test.describe('07-B audit page: guest rows at a throwaway center', () => {
+  test.beforeAll(async () => {
+    if (!hasServiceKey()) return;
+    await pinLoginBudget.prepare(1);
+  });
+  test.afterAll(async () => {
+    if (hasServiceKey()) await deactivateThrowawayCenters();
+  });
+
+  test('audit log: UX-AC-B17 guest created and cancelled by pool staff at a throwaway center', async ({ page }) => {
+    test.skip(!hasServiceKey(), NEEDS_KEY);
+    test.setTimeout(180_000);
+    const rid = runId();
+    const g = await createThrowawayCenter();
+    // Run-marked codes (menu_items code: ^[a-z0-9]+(-[a-z0-9]+)*$, ≤ 40), so "no code in the page" is not vacuous.
+    const codes = { tea_flavor: `b17-tea-${rid}`, tea_temperature: `b17-temp-${rid}`, shake: `b17-shake-${rid}` };
+    for (const [kind, code] of Object.entries(codes)) {
+      const label = kind === 'tea_flavor' ? 'Ginger' : kind === 'tea_temperature' ? 'Hot' : 'Vanilla';
+      const { data, error } = await adminDb().rpc('ops_upsert_menu_item', {
+        p_center_id: g.id,
+        p_kind: kind,
+        p_code: code,
+        p_label: label,
+        p_sort_order: 1,
+        p_is_active: true,
+      });
+      if (error || !data) throw new Error(`audit-log B17: ops_upsert_menu_item failed: ${error?.message ?? 'no id'}`);
+    }
+    const ca = await createPoolMember({ role: 'center_admin', centerId: g.id });
+    const staff = await freshPoolStaff(g);
+
+    let guest: { visitId: string; tokenNo: number } | null = null;
+    try {
+      guest = await createGuestVisit(g.id, staff.id);
+      expect(await endGuestVisit({ visitId: guest.visitId, actorId: staff.id, reason: 'Guest left' }), 'the guest visit was cancelled here').toBe(true);
+    } finally {
+      if (guest) await endGuestVisit({ visitId: guest.visitId, actorId: staff.id });
+    }
+    const t = formatToken(guest.tokenNo);
+
+    await signInPaced(page, ca.local, pinLoginBudget);
+    await page.goto('/console/audit');
+    await guard(page);
+    await expect(main(page).getByText(COPY.introCenter(g.name), { exact: true }), 'G is the active center').toBeVisible();
+
+    await main(page).getByLabel('Category').selectOption({ label: 'Queue and visits' });
+    await main(page).getByRole('button', { name: 'Apply filters', exact: true }).click();
+    await expect(page).toHaveURL((u) => new URL(u).searchParams.get('category') === 'visit');
+    await expect(entries(page)).toHaveCount(2);
+
+    const staffWho = `${staff.name} Staff`;
+    const want: Entry[] = [
+      { Time: '', Who: staffWho, Action: 'Visit cancelled', About: `Guest${DOT}token ${t}`, Reason: 'Guest left', Details: `Token ${t}${DOT}guest` },
+      { Time: '', Who: staffWho, Action: 'Guest visit added', About: `Guest${DOT}token ${t}`, Reason: DASH, Details: `Token ${t}${DOT}guest${DOT}no credit used` },
+    ];
+    expectEntriesMatch(await tableEntries(page), want, 'G guest rows as CA');
+    // §B8.1: never "no refund" on a guest cancel (no choice existed).
+    expect(await main(page).innerText(), 'no "no refund" on the guest rows').not.toContain('no refund');
+
+    // No tea_code / shake_code (nor temperature_code) value of G's menu in the page: visible text, HTML, RSC payload.
+    const html = (await (await page.request.get('/console/audit?category=visit')).text()) + (await page.content());
+    const rsc = await (await page.request.get('/console/audit?category=visit', { headers: { RSC: '1' } })).text();
+    expect(rsc.length, 'RSC payload fetched').toBeGreaterThan(0);
+    const visible = await main(page).innerText();
+    for (const code of Object.values(codes)) {
+      expect(visible, `visible text: no menu code ${code}`).not.toContain(code);
+      expect(html, `HTML: no menu code ${code}`).not.toContain(code);
+      expect(rsc, `RSC: no menu code ${code}`).not.toContain(code);
+    }
   });
 });
