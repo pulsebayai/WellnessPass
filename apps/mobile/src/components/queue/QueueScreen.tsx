@@ -11,6 +11,7 @@ import { ConnectionStatusLine } from '../ConnectionStatusLine';
 import { OfflineBanner } from '../OfflineBanner';
 import { CancelSheet, type CancelSheetResult } from './CancelSheet';
 import { CounterTabBar } from './CounterTabBar';
+import { GuestVisitSheet } from './GuestVisitSheet';
 import { QueueOrderCard, tokenDigits } from './QueueOrderCard';
 import { WaitingForTeaCard } from './WaitingForTeaCard';
 
@@ -28,6 +29,9 @@ import { WaitingForTeaCard } from './WaitingForTeaCard';
 // - B7 (UX §4): a card's "⋯" opens a one-row sheet "Token 012" → "Cancel visit…" → `CancelSheet` for that visit.
 //   Success: the visit's cards hold "✓ Cancelled" in place for the beat, then collapse (focus per §0 9); one polite
 //   toast for 4 s; one read. Access refusals take the same §2g path as card refusals.
+// - 07-B B9 (spec-07b UX §B1, §B2.5, §B4): header "Add guest" opens `GuestVisitSheet` for this Queue's center. Leaving
+//   its result → toast "Guest token {t} added.", one read, focus back to "Add guest"; closing on no answer → the
+//   notice. This phone never announces its own guest's new tea: `ownGuests` holds the visit ids from the sheet's 200.
 
 type Kind = 'tea' | 'shake';
 type Section = 'tea' | 'shake' | 'waiting';
@@ -53,6 +57,7 @@ const TOAST_MS = 4_000;
 const SHEET_FOCUS_MS = 150;
 const ACCESS_CODES = new Set(['forbidden', 'center_inactive', 'unauthorized', 'pin_change_required']);
 const QUEUE_RETRY = "We couldn't confirm this change. Try again to check.";
+const GUEST_UNCONFIRMED = "We couldn't confirm the last guest visit. Check the Tea queue for a new guest token before adding it again.";
 
 const TEA_OPEN = new Set(['queued', 'preparing', 'served']);
 const SHAKE_OPEN = new Set(['queued', 'preparing']);
@@ -195,6 +200,10 @@ function QueueWorkspace({
   const cancelOpen = useRef(false);
   cancelOpen.current = cancelTarget !== null;
   const menuFrom = useRef<SheetTarget | null>(null);
+  const [guestOpen, setGuestOpen] = useState(false);
+  const addGuestRef = useRef<ComponentRef<typeof View> | null>(null);
+  /** Guest visits this phone created (from the sheet's 200): never announced here (I-3, §B2.5). Never pruned. */
+  const ownGuests = useRef(new Set<string>());
 
   const mounted = useRef(true);
   const counter = useRef(0);
@@ -443,6 +452,48 @@ function QueueWorkspace({
     void queueRef.current.refresh();
   }, []);
 
+  // ---- 07-B B9: "Add guest" → GuestVisitSheet ----
+  const openGuest = useCallback(() => {
+    clearNotice();
+    setGuestOpen(true);
+  }, [clearNotice]);
+
+  const focusAddGuest = useCallback(() => {
+    later(SHEET_FOCUS_MS, () => {
+      if (addGuestRef.current) AccessibilityInfo.sendAccessibilityEvent(addGuestRef.current, 'focus');
+    });
+  }, [later]);
+
+  const onGuestCreated = useCallback((r: { visitId: string }) => {
+    ownGuests.current.add(r.visitId);
+  }, []);
+
+  const onGuestAdded = useCallback(
+    (r: { visitId: string; tokenNo: number }) => {
+      // Before the read, so the read's new tea is never announced on this phone.
+      ownGuests.current.add(r.visitId);
+      setGuestOpen(false);
+      showToast(`Guest token ${formatToken(r.tokenNo)} added.`);
+      void queueRef.current.refresh();
+      focusAddGuest();
+    },
+    [focusAddGuest, showToast],
+  );
+
+  const onGuestClose = useCallback(
+    (r: { unconfirmed: boolean }) => {
+      setGuestOpen(false);
+      if (r.unconfirmed) showNotice(GUEST_UNCONFIRMED);
+      focusAddGuest();
+    },
+    [focusAddGuest, showNotice],
+  );
+
+  const onGuestAccess = useCallback((code: AccessCode) => {
+    setGuestOpen(false);
+    if (mounted.current) onAccessRef.current(code);
+  }, []);
+
   // Lists: the last read, plus any card holding its beat that the read no longer lists in that section.
   const rows = queue.rows;
   const lists = useMemo(() => {
@@ -476,7 +527,7 @@ function QueueWorkspace({
     seen.current = new Set([...(prev ?? []), ...teaIds, ...shakeIds]);
     if (!prev) return;
     const visible = tabRef.current;
-    const acted = new Set(Object.values(heldRef.current).map((h) => h.row.visit_id));
+    const acted = new Set([...Object.values(heldRef.current).map((h) => h.row.visit_id), ...ownGuests.current]);
     const fresh = rows.filter(
       (r) =>
         !acted.has(r.visit_id) &&
@@ -645,6 +696,7 @@ function QueueWorkspace({
             {centerName}
           </Text>
         </View>
+        <HeaderButton text="Add guest" label="Add guest visit" testID="queue-add-guest" buttonRef={addGuestRef} onPress={openGuest} />
         {canChange ? (
           <HeaderButton
             text="Change"
@@ -732,6 +784,17 @@ function QueueWorkspace({
           onRefused={onCancelRefused}
         />
       ) : null}
+      {guestOpen ? (
+        <GuestVisitSheet
+          centerId={centerId}
+          centerName={centerName}
+          online={online}
+          onCreated={onGuestCreated}
+          onAdded={onGuestAdded}
+          onClose={onGuestClose}
+          onAccess={onGuestAccess}
+        />
+      ) : null}
     </View>
   );
 }
@@ -741,14 +804,16 @@ function HeaderButton({
   label,
   onPress,
   buttonRef,
+  testID,
 }: {
   text: string;
   label: string;
   onPress(): void;
   buttonRef?: RefObject<ComponentRef<typeof View> | null>;
+  testID?: string;
 }) {
   return (
-    <Pressable ref={buttonRef} accessibilityRole="button" accessibilityLabel={label} onPress={onPress} style={s.headerButton}>
+    <Pressable ref={buttonRef} testID={testID} accessibilityRole="button" accessibilityLabel={label} onPress={onPress} style={s.headerButton}>
       <Text style={s.headerButtonText}>{text}</Text>
     </Pressable>
   );
