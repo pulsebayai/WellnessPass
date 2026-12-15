@@ -578,3 +578,36 @@ Not recommended to cut: B1 characterization, B2 shape tests, B5 isolation, B7 do
 #### orchestrator · B3 tick · 2026-12-15
 - B3 ticked on verifier PASS. Next: tester pushes B4 (pre-drafted ee6743b).
 
+
+#### tester · B4 · 2026-12-15
+- **Read:** CLAUDE.md, architecture.md (D-54/D-55 amended, D-65, lock orders), plan-07b.md (L-1..L-6, Conventions, B4 + its "Tests first" line, my B3 handoff, owner rulings 54e0d73), spec-07b.md (M5 parts 2–4, AC-B5/B6/B7, Test strategy §3/§9/§10); M 1002 `queue_advance_order`/`member_complete_tea`/`close_visit`/`queue_cancel_visit`/`day_close_visit`, M 1202 `admin_adjust_credits`/`queue_refund_visit`, M 1003 `close_stale_visits`; 0036, 0050; `test-utils/{queue,guest,checkin}.ts`.
+- **Produced** (commit 6f583c8, test paths only; drafted as ee6743b, rebased onto 9990d4b):
+  - pg `supabase/tests/0049_guest_functions.test.sql` part B4: `plan(40)` → `plan(64)`; 24 lines appended (no existing line changed). Guests V60–V63 at G and V64–V65 at P (Pacific/Pago_Pago, then moved to Kiritimati), all created through `queue_create_guest_visit` by S.
+  - fn `supabase/tests/functions/queue-action-guest.test.ts`: 5 B4 cases inserted before "Guards and cleanup" (the cleanup deactivates the center); import line extended. No existing case changed.
+- **Local:** `pnpm lint`, `pnpm typecheck` 0 errors; `deno check` ok (jsr stubbed in a /tmp copy, deleted); 0049 on a scratch PG16 (stubs + all migrations + the B3 M5 part 1; deleted): 64 lines, no abort, the same 10 not ok as CI.
+- **Red run 49549274207** (`ci`, `pull_request` PR #121, head 6f583c8):
+  - `db` 152559273786 failure: `Files=49, Tests=4987`, only 0049 fails, `Wstat: 0`, `Tests: 64 Failed: 10` (53–57, 60–64), no abort:
+    - 53 `cancel refund:true (blank reason) / refund (null reason) on a guest → not_refundable …`: have `reason_required` ×2.
+    - 54 `cancel refund:true on a guest → not_refundable {visitKind:guest}, no idempotency row, nothing written`: have raised 22023 `credit_ledger: entry type reserved` (rolled back).
+    - 55 `refund on an active guest → … not stored`: have `{not_refundable, visitStatus:'active'}`, Δidem 1, idempotency row `ledger.refund`.
+    - 56 `refund on a cancelled guest → …`: have raised 22023.
+    - 57 `same key, then cancel refund:false → ok`: k72 ok, k73 `idempotency_conflict` (the refund refusal was stored).
+    - 60 `close_stale_visits() returns 2 …`: have `{n:0, d:[0,0,0,0,0,0]}`.
+    - 61 / 62 / 63 stale guest rows / day_closed rows / 0 stale left: guests still active, `[]`, 2.
+    - 64 prosrc: have `visit_lock=false` (skip_locked, no share, no advisory, member_lock already true).
+  - `functions` 152559273499 failure: 622 tests, 3 failures, all in `queue-action-guest.test.ts` (29 tests):
+    - `AC-B6 cancel refund:true → 409 not_refundable visitKind guest (L+N)`: 500 `{ok:false, code:'error'}`.
+    - `AC-B6 refund → 409 not_refundable visitKind guest (L+N)`: 409 with `visitStatus:'active'` instead of `visitKind:'guest'`.
+    - `AC-B6 cancel refund:false → 200, guest ended (L+N)`: 409 `idempotency_conflict` (the refused refund's key was stored).
+  - Every other job green (lint, typecheck, unit, build); not waited for: web e2e, scripts volume 1/2, 2/2 (no tester change there).
+- **Green on arrival (listed, not red evidence):** pg 41 setup guard; 42, 43, 47, 48, 49 the five `queue_advance_order` edges (tea completion by CA); 44–46 `member_complete_tea` by S/CA/M → `not_found`; 50, 51 cancel refund:false = 05 result; 52 CB → `forbidden` (authZ already first); 58 `admin_adjust_credits` → `invalid_visit`; 59 stale-set guard. fn `AC-B5 advance through every edge`, `AC-B5 tea_done → 404 not_found`, and the final guard / cleanup.
+- **Choices for the verifier (owner-confirmed via orchestrator, 54e0d73):**
+  - Lines 52/53 go beyond the plan's named list and pin the spec placement (after the authZ `forbidden`, before D-41 and the reason check, N-2): 52 CB → `forbidden`; 53 blank/null reason on a guest → `not_refundable` (owner confirmed).
+  - HTTP: two guests per run (owner: ≤ 5 guest visits + 10 orders per nightly at `e2e-guest-n`). Guest A walks every edge (ends served). Guest B is shared, in file order, by tea_done → cancel refund:true → refund (active) → cancel refund:false with the refused refund's key (ends cancelled) → refund (cancelled); a failure cascades and the last case's `finally` ends B.
+  - "refund on an active|cancelled guest" is split: active in `AC-B6 refund → 409 …`; cancelled at the end of `AC-B6 cancel refund:false → 200, guest ended` (the cancel must come first).
+  - Not-stored proof: the same key then carries a `cancel refund:false` (another body, so another hash), as the spec says; over HTTP a blank reason is a 400 at the Edge, so placement is pinned in SQL only.
+- **L-1 sweep (M5 parts 2–4):** nothing outside §9, no ruling needed. 0035 l.754/756 existence only; 0036 l.683–689 (skip locked, no share) stays green with the spec text; 0037 l.296–345, l.430–447 attributes/ACLs kept by `create or replace` + restated grants; 05/06/07 down tests take md5 snapshots only after version-pinned resets (M5 never applied there; final full reset = object check); 0042/0046 action scans: no new audit action; 0036 l.476 `insert into public.visits` absent; 0050 pins these three by behaviour only (member visits, unchanged). Deno: `admin-sql-concurrency` A16/A7 call `close_stale_visits` on member visits; their flush may now also close a stale guest (harmless). Kept for the verifier: 0036 l.683–689, 0037 l.296–345/l.430–447, 0050 (2) md5 of the 8 functions (do not recreate `queue_advance_order`, `member_complete_tea`, `admin_adjust_credits`, `close_visit`, `day_close_visit`), no "for share"/"key share" in any comment inside `close_stale_visits`.
+- **State:** B4 tests red in CI for the stated reasons; builder next.
+- **Assumptions:** [Certain] all 13 red lines are "M5 parts 2–4 absent" (07-A bodies), no syntax/setup error. [Likely] the expected `visit.day_closed` rows and `{n:2, d:[0,0,0,0,2,0]}` hold with the spec body (day_close_visit unchanged; `visits_complete` fires on insert only). [Uncertain] none.
+- **testIDs:** none.
+- **Next:** builder — B4: M5 parts 2–4 appended verbatim (guest block in `queue_cancel_visit` after the authZ `forbidden`, before D-41; same in `queue_refund_visit`; `close_stale_visits` guest branch `perform 1 from public.visits v where v.id = r.id for update skip locked`), M5 down appended in spec bullet order; `docs/test-data.md` ≤ 5 + 10. Then verifier.
