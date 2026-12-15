@@ -1088,3 +1088,21 @@ Not recommended to cut: B1 characterization, B2 shape tests, B5 isolation, B7 do
   - [Likely] The tests can pass; I checked this against the spec by reading only, with no implementation written (author ≠ checker).
   - Worktree note: before the checkout, wp-tester7's HEAD had been moved to `b9-land` with a stale index from 562393d. Nothing in it was mine; I discarded it with a forced checkout to the tip.
 - **State:** red confirmed in CI for the stated reasons. Next: builder B10a (pre-drafted 646d148), then a full green run, then verifier (mobile checklist).
+
+#### builder · B10a · 2026-12-15
+- **Read:** CLAUDE.md; architecture.md (D-63 amended, D-65); plan-07b.md step B10a + "Tests first", P-B11, P-B14, the B10a rows of "Files that change", "Not changed"; spec-07b.md UX §B5.1, §B5.2, §B7, UX-AC-B10, B11, B16, B20, B21; the tester's B10a tests (2f46bbb → 17745f5) and red run 49588450445.
+- **Produced:** 82244f2 `build: 07-B B10a guest cards + Correction token line` (cherry-pick of pre-draft 646d148 onto 3499efc). Files:
+  - `apps/mobile/src/components/queue/GuestTag.tsx` (new): outline chip `GuestTag()`; it also holds the summary word and the hint copy.
+  - `QueueOrderCard.tsx`: for `visit_kind === 'guest'` the tag replaces the name line, "guest" fills the name slot of the summary, and a tea `served` card shows the hint after the primary.
+  - `WaitingForTeaCard.tsx`: the same tag, summary word and served hint.
+  - `apps/mobile/src/components/LedgerList.tsx`: the token line and spoken token also appear for `adjustment`.
+  - No testID added; no accessibility props beyond the spec's hidden glyph.
+- **Proof:**
+  - Local: mobile jest 45 suites / 580 tests green (existing card tests and the B8 label case unedited); `pnpm lint` 0; `pnpm typecheck` 0; `mobile-native-unchanged` ok; `pnpm build` exit 0.
+  - CI: run **49589522536** on 82244f2, full green (all jobs, evidence summary success).
+- **Deviations from plan:** none.
+- **Assumptions:**
+  - [Likely] The guest hint is hidden while the card shows the cancel beat (`endedLabel`), like the offline line and the card line; the spec does not cover that state.
+  - [Certain] The hint is tea-card only on `QueueOrderCard`; the shake card never shows a tea `served` state.
+  - [Certain] The hint sits directly after the primary, before the offline and card lines (§B5.1 "after the primary").
+- **State:** B10a built, green. Next: verifier (mobile checklist), then tick B10a; B10b next.
