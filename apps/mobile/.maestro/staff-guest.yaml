@@ -40,10 +40,11 @@ onFlowComplete:
 # UX-AC-B4: add a guest = 6 taps (3 outside the drink choices).
 # taps:start
 - tapOn: { id: "queue-add-guest" }
+# The sheet title sits in the BottomSheet header, outside its ScrollView, so it is on screen on open; the shake tiles
+# and "Add guest visit" are below the fold on a 320×640 screen and are reached by scrolling (run 49610783530).
 - extendedWaitUntil:
-    visible: { id: "guest-submit" }
+    visible: "Add a guest"
     timeout: 20000
-- assertVisible: "Add a guest"
 - assertVisible: "For a walk-in without a membership\\. Collect cash first; no credit is used\\."
 - assertNotVisible: ".*uses 1 credit.*"
 - scrollUntilVisible: { element: "Ginger", direction: DOWN, centerElement: true, timeout: 10000 }
@@ -61,20 +62,21 @@ onFlowComplete:
 - extendedWaitUntil:
     visible: { text: "Vanilla", checked: true }
     timeout: 10000
-- scrollUntilVisible: { element: "Guest pays in cash at the counter\\.", direction: DOWN, timeout: 10000 }
+- scrollUntilVisible: { element: "Guest pays in cash at the counter\\.", direction: DOWN, centerElement: true, timeout: 10000 }
 - assertVisible: "Ginger · Hot — tea"
 - assertVisible: "Vanilla — shake"
 - scrollUntilVisible: { element: { id: "guest-submit" }, direction: DOWN, centerElement: true, timeout: 10000 }
 - tapOn: { id: "guest-submit" }
 - extendedWaitUntil:
-    visible: { id: "guest-token" }
+    visible: "Guest visit added"
     timeout: 15000
+- scrollUntilVisible: { element: { id: "guest-token" }, direction: UP, centerElement: true, timeout: 10000 }
 # The token is shown before "Done" (server-confirmed; read back through the service role).
 - runScript: { file: scripts/queue.js, env: { ACTION: last_guest, CENTER: e2e-center } }
 - assertVisible: { id: "guest-token", text: "Guest token ${output.gTokenSpoken}" }
-- assertVisible: "Guest visit added"
-- assertVisible: "Read this out to the guest\\. Their tea joins the tea queue now; the token shows on the TV\\."
-- assertVisible: "Ginger · Hot · Vanilla"
+- scrollUntilVisible: { element: "Read this out to the guest\\. Their tea joins the tea queue now; the token shows on the TV\\.", direction: DOWN, centerElement: true, timeout: 10000 }
+- scrollUntilVisible: { element: "Ginger · Hot · Vanilla", direction: DOWN, centerElement: true, timeout: 10000 }
+- scrollUntilVisible: { element: { id: "guest-done" }, direction: DOWN, centerElement: true, timeout: 10000 }
 - tapOn: { id: "guest-done" }
 - extendedWaitUntil:
     visible: "Guest token ${output.gToken} added\\."

@@ -33,8 +33,10 @@ onFlowComplete:
 
 # Add a guest (as staff-guest.yaml).
 - tapOn: { id: "queue-add-guest" }
+# The sheet title sits in the BottomSheet header, outside its ScrollView, so it is on screen on open; the shake tiles
+# and "Add guest visit" are below the fold on a 320×640 screen and are reached by scrolling (run 49610783530).
 - extendedWaitUntil:
-    visible: { id: "guest-submit" }
+    visible: "Add a guest"
     timeout: 20000
 - scrollUntilVisible: { element: "Ginger", direction: DOWN, centerElement: true, timeout: 10000 }
 - tapOn: "Ginger"
@@ -54,10 +56,12 @@ onFlowComplete:
 - scrollUntilVisible: { element: { id: "guest-submit" }, direction: DOWN, centerElement: true, timeout: 10000 }
 - tapOn: { id: "guest-submit" }
 - extendedWaitUntil:
-    visible: { id: "guest-token" }
+    visible: "Guest visit added"
     timeout: 15000
+- scrollUntilVisible: { element: { id: "guest-token" }, direction: UP, centerElement: true, timeout: 10000 }
 - runScript: { file: scripts/queue.js, env: { ACTION: last_guest, CENTER: e2e-center } }
 - assertVisible: { id: "guest-token", text: "Guest token ${output.gTokenSpoken}" }
+- scrollUntilVisible: { element: { id: "guest-done" }, direction: DOWN, centerElement: true, timeout: 10000 }
 - tapOn: { id: "guest-done" }
 - extendedWaitUntil:
     visible: "Guest token ${output.gToken} added\\."
@@ -80,12 +84,15 @@ onFlowComplete:
 - assertVisible: "Both drinks leave the queue\\. Settle any cash with the guest at the counter; nothing is refunded in the app\\."
 - assertNotVisible: "Refund.*"
 - assertNotVisible: ".*refund it.*"
+- scrollUntilVisible: { element: "Member left", direction: DOWN, centerElement: true, timeout: 10000 }
 - tapOn: "Member left"
 - extendedWaitUntil:
     visible: { text: "Member left", checked: true }
     timeout: 10000
+- scrollUntilVisible: { element: "Keep visit", direction: DOWN, centerElement: true, timeout: 10000 }
 - assertNotVisible: "Refund.*"
 - assertNotVisible: "Cancel visit and refund 1 credit"
+- scrollUntilVisible: { element: "Cancel visit", direction: DOWN, centerElement: true, timeout: 10000 }
 - tapOn: "Cancel visit"
 - extendedWaitUntil:
     visible: "Guest token ${output.gToken} cancelled\\."
