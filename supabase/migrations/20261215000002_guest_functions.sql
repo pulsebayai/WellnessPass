@@ -12,6 +12,10 @@
 -- stored); close_stale_visits (05 body, 20261210000003) locks a guest visit's own row with SKIP LOCKED instead of a
 -- membership (no cron.schedule here: the job is unchanged). Everything else in the three bodies is verbatim; same
 -- signatures, attributes and grants.
+-- Parts 5–6 (step B5; D-56 amended): staff_queue / staff_unserved_visits (05 text, 20261211000001) gain visit_kind as
+-- the 24th column and a coalesced is_own (staff_unserved_visits lists member visits only); console_audit_events (07-A
+-- text, 20261212000003) gains visit_kind as its last column. Columns are appended only (create or replace); no
+-- definer view, no new helper, queue_visit_extras unchanged; security_invoker and grants restated.
 
 -- Part 1 --------------------------------------------------------------------------------------------------------------
 create function public.queue_create_guest_visit(p_actor uuid, p_request_id uuid, p_request_hash text, p_center_id uuid,
@@ -440,3 +444,86 @@ begin
 end;
 $$;
 revoke execute on function private.close_stale_visits() from public, anon, authenticated, service_role;
+
+-- Part 5 --------------------------------------------------------------------------------------------------------------
+-- staff_queue / staff_unserved_visits (05-M4 text, 20261211000001, D-56 amended): two edits in both, is_own coalesced
+-- to false (a guest visit has no user) and visit_kind appended as the 24th column; staff_unserved_visits also lists
+-- member visits only. queue_visit_extras is unchanged (it inner-joins center_memberships, so a guest row gets
+-- member_name null and refunded false through the left join). security_invoker and grants restated.
+create or replace view public.staff_queue with (security_invoker = true) as
+select v.id as visit_id, v.center_id, v.service_day, v.token_no, v.status as visit_status, v.end_reason,
+       v.accepted_at, v.ended_at,
+       x.member_name as member_name,
+       coalesce(v.user_id = (select auth.uid()), false) as is_own,
+       t.id as tea_order_id, t.state as tea_state, t.item_label as tea_label, t.temperature_label, t.surprise,
+       t.queued_at as tea_queued_at, t.state_changed_at as tea_state_changed_at,
+       s.id as shake_order_id, s.state as shake_state, s.item_label as shake_label,
+       s.queued_at as shake_queued_at, s.state_changed_at as shake_state_changed_at,
+       coalesce(x.refunded, false) as refunded,
+       v.kind as visit_kind
+  from public.visits v
+  join public.centers c on c.id = v.center_id
+  join public.orders t on t.visit_id = v.id and t.kind = 'tea'
+  join public.orders s on s.visit_id = v.id and s.kind = 'shake'
+  left join private.queue_visit_extras(false) x on x.visit_id = v.id
+ where v.center_id = any (array(select private.my_center_ids('{staff,center_admin}')))
+   and v.service_day = (pg_catalog.now() at time zone c.timezone)::date;
+
+create or replace view public.staff_unserved_visits with (security_invoker = true) as
+select v.id as visit_id, v.center_id, v.service_day, v.token_no, v.status as visit_status, v.end_reason,
+       v.accepted_at, v.ended_at,
+       x.member_name as member_name,
+       coalesce(v.user_id = (select auth.uid()), false) as is_own,
+       t.id as tea_order_id, t.state as tea_state, t.item_label as tea_label, t.temperature_label, t.surprise,
+       t.queued_at as tea_queued_at, t.state_changed_at as tea_state_changed_at,
+       s.id as shake_order_id, s.state as shake_state, s.item_label as shake_label,
+       s.queued_at as shake_queued_at, s.state_changed_at as shake_state_changed_at,
+       coalesce(x.refunded, false) as refunded,
+       v.kind as visit_kind
+  from public.visits v
+  join public.centers c on c.id = v.center_id
+  join public.orders t on t.visit_id = v.id and t.kind = 'tea'
+  join public.orders s on s.visit_id = v.id and s.kind = 'shake'
+  left join private.queue_visit_extras(true) x on x.visit_id = v.id
+ where v.center_id = any (array(select private.my_center_ids('{staff,center_admin}')))
+   and v.status = 'cancelled'
+   and v.kind = 'member'
+   and v.service_day > (pg_catalog.now() at time zone c.timezone)::date - 7;
+
+revoke all on public.staff_queue from anon, authenticated, service_role;
+grant select on public.staff_queue to authenticated, service_role;
+revoke all on public.staff_unserved_visits from anon, authenticated, service_role;
+grant select on public.staff_unserved_visits to authenticated, service_role;
+
+-- Part 6 --------------------------------------------------------------------------------------------------------------
+-- console_audit_events (07-A text, 20261212000003, D-64; D-56 amended): visit_kind appended as the last column.
+create or replace view public.console_audit_events with (security_invoker = true) as
+select a.id, a.occurred_at, a.center_id,
+       (case split_part(a.action, '.', 1) when 'account' then 'role' when 'order' then 'visit'
+             when 'platform' then 'center' else split_part(a.action, '.', 1) end) as category,
+       a.action, a.actor_id, a.actor_role, pa.display_name as actor_name,
+       a.object_type, a.object_id, a.reason, a.before, a.after,
+       coalesce(ms.id, ma.id) as subject_membership_id,
+       coalesce(ms.display_name, ma.display_name, pr.display_name) as subject_name,
+       vi.token_no,
+       ce.name as center_name, ce.timezone as center_timezone, vi.kind as visit_kind
+  from public.audit_events a
+  left join public.centers ce on ce.id = a.center_id
+  left join public.profiles pa on pa.id = a.actor_id
+  left join public.credit_ledger le on a.object_type = 'ledger_entry' and le.id = a.object_id
+  left join public.orders o on a.object_type = 'order' and o.id = a.object_id
+  left join public.visits vi on vi.id = (case a.object_type when 'visit' then a.object_id
+                                                            when 'order' then o.visit_id
+                                                            when 'ledger_entry' then le.visit_id end)
+  left join public.center_memberships ms on ms.id = (case a.object_type when 'membership' then a.object_id
+                                                                        when 'ledger_entry' then le.membership_id
+                                                                        when 'visit' then vi.membership_id
+                                                                        when 'order' then vi.membership_id end)
+  left join public.center_memberships ma on a.object_type = 'account' and ma.user_id = a.object_id
+                                         and ma.center_id = a.center_id
+  left join public.role_assignments ra on a.object_type = 'role_assignment' and ra.id = a.object_id
+  left join public.profiles pr on pr.id = (case a.object_type when 'role_assignment' then ra.user_id
+                                                              when 'account' then a.object_id end);
+
+revoke all on public.console_audit_events from anon, authenticated, service_role;
+grant select on public.console_audit_events to authenticated, service_role;

@@ -313,6 +313,8 @@ Not recommended to cut: B1 characterization, B2 shape tests, B5 isolation, B7 do
 - B4 (builder): `docs/test-data.md` (a B3 row) is edited again in B4: the hosted growth line now says ≤ 5 guest visits + 10 orders per nightly. Reason: owner ruling, commit 54e0d73 (spec §10 l.829 and Risk 7 amended); orchestrator instruction.
 - B4 (builder): M5 parts 2 and 4 and the M5.down restores of `queue_cancel_visit` and `close_stale_visits` use `create or replace function` where the sources (M 1002 l.384, M 1003 l.14) say `create function`. Reason: the spec says `create or replace`, and the functions exist when either file runs. `queue_refund_visit` (M 1202 l.278) already says `create or replace`.
 - B4 (builder): M5 and M5.down get header comment lines for parts 2–4 (outside any function body), and each part gets the `-- Part n ---` separator that part 1 uses.
+- B5 (builder): M5 part 6 says `create or replace view public.console_audit_events` where the source (M 1203 l.28) says `create view`. Reason: the spec says `create or replace`, and the view exists when M5 runs. The M5.down recreates use the source text unchanged after `drop view` (M 1101 `create or replace view`, M 1203 `create view`).
+- B5 (builder): M5 part 5 leaves out the source comment line M 1101 l.30 and puts the part's own comment above the views. M5 and M5.down get header comment lines for parts 5–6 (outside any view body).
 
 ## Session log
 ### 2026-12-15
