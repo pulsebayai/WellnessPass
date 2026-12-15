@@ -2,7 +2,7 @@
 --   part B3 (this part): public.queue_create_guest_visit — AC-B1 (create: rows, audit row, body), AC-B2 (shared
 --     token sequence), AC-B3 (refusals at SQL level, in the spec step order, stored or not), AC-B4 (same key + body ×5).
 --   part B4 (appended later): guest edges, cancel/refund refusal, close_stale_visits guest branch (AC-B5 writer half,
---     AC-B6, AC-B7). part B5 (appended later): reads (AC-B5 reads, UX-AC-B14).
+--     AC-B6, AC-B7). part B5 (appended last): reads (AC-B5 reads, UX-AC-B14).
 -- Spec: spec-07b.md "Data model changes" → M5 part 1 (signature, steps 0–7, stored / not stored, audit row, response),
 -- AC-B1..AC-B4, Test strategy §3 rows B1–B4 and "Plan-choice pins"; plan-07b.md B3 "Tests first (tester, 15 Dec)".
 -- Signature under test:
@@ -40,7 +40,7 @@
 -- line (42883, not 23514).
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(64);
+select plan(72);
 
 \ir test-utils/checkin_prelude_04.psql
 
@@ -869,6 +869,148 @@ select is(
      from pg_proc p where p.oid = to_regprocedure('private.close_stale_visits()')),
   'skip_locked=true share_lock=false advisory=false member_lock=true visit_lock=true',
   'AC-B7 0049: close_stale_visits prosrc: skip locked, no share, guest branch locks public.visits (FOR UPDATE SKIP LOCKED on the visit row; member branch unchanged; no advisory lock)');
+
+
+-- =====================================================================================================================
+-- part B5: reads of guest visits (AC-B5 read half, UX-AC-B14) (8)
+-- Spec: spec-07b.md M5 part 5 (staff_queue / staff_unserved_visits: `is_own` = coalesce(v.user_id = auth.uid(),
+--   false), `v.kind as visit_kind` as the 24th column after `refunded`; staff_unserved_visits also `and v.kind =
+--   'member'`; queue_visit_extras unchanged, so a guest row gets member_name null and refunded false), M5 part 6
+--   (console_audit_events + `vi.kind as visit_kind` last); AC-B5 (staff_queue guest rows, staff_unserved_visits never
+--   lists a guest, tv_board unchanged, console_audit_events.visit_kind = 'guest' with subject_name null and token_no
+--   set); UX-AC-B14 (pgTAP only, T-B6); Test strategy §3 row B5; plan-07b B5 "Tests first (tester, 15 Dec)".
+-- Data: the guests of parts B3/B4 (G: keys 1, 2, 3, 50, 60–63; H: key 4; X: the owner-built token 9999; P: 64, 65,
+--   day_closed) plus a member twin at G through the real writers: M checks in (key 90), S cancels it without a refund
+--   (key 91), M checks in again (key 92, active). Readers: S (staff at G, H, E, X, P), PA (platform admin, no center
+--   role: reads every audit row and every visit/order under RLS), anon (tv_board). Every read runs as that role with
+--   real session claims (ck_as, D-34) and is caught: a missing column is one not-ok line, never a file abort.
+-- Red before B5 (M5 parts 5–6 absent; CI db): every read naming visit_kind raises 42703 `column … visit_kind does not
+--   exist` (caught, shown in the line); staff_queue guest rows have is_own null (07-A `v.user_id = auth.uid()`), not
+--   false; staff_unserved_visits lists the cancelled guests (v:k61–v:k63 at G, the day_closed v:g64 / v:g65 at P).
+-- Green on arrival (listed, not red evidence): the tv_board line (function unchanged by design, B-6 (a)).
+
+-- B5 setup through the writers: the member twin at G (M check-in, S cancel without refund, M check-in again)
+select pg_temp.save49('m90', pg_temp.ck_q(pg_temp.fx49('M'), pg_temp.k49(90), pg_temp.h49(90), 'e2e-g49-g',
+                                          pg_temp.fx49('G:tea'), false, pg_temp.fx49('G:hot'), pg_temp.fx49('G:shake'), 1000));
+select pg_temp.save49('c90', pg_temp.cq49('S', 91, 90, 'E2E member left 0049', false));
+select pg_temp.save49('m92', pg_temp.ck_q(pg_temp.fx49('M'), pg_temp.k49(92), pg_temp.h49(92), 'e2e-g49-g',
+                                          pg_temp.fx49('G:tea'), false, pg_temp.fx49('G:hot'), pg_temp.fx49('G:shake'), 1000));
+
+-- labels (owner): v:k<n> = the visit written under key n; v:h1 / v:h3 = the AC-B2 member check-ins at H; v:cap = the
+-- owner-built token-9999 guest at X (v:g64 / v:g65 exist since part B4)
+insert into pg_temp.ck_fx (label, id)
+select l, v from (
+  select 'v:k' || n as l, pg_temp.vid49(n) as v from unnest(array[1, 2, 3, 4, 50, 60, 61, 62, 63, 90, 92]) as n
+  union all select 'v:h1', (select x.id from public.visits x where x.request_id = pg_temp.ck_k(4901))
+  union all select 'v:h3', (select x.id from public.visits x where x.request_id = pg_temp.ck_k(4903))
+  union all select 'v:cap', (select x.id from public.visits x where x.id = '00000000-0000-4000-8000-0000000b49cc')
+) q where v is not null and not exists (select 1 from pg_temp.ck_fx f where f.id = q.v);
+
+-- this file's visits by kind (owner; visits.kind exists since B2), readable by every role
+create temp table t49_guest as select x.id from public.visits x where x.kind = 'guest';
+create temp table t49_member as select x.id from public.visits x where x.kind = 'member';
+grant select on pg_temp.t49_guest, pg_temp.t49_member to public;
+
+-- one read (first column of the first row, as text) as a persona ('anon' = role anon with anon claims; else ck_as
+-- with a live session); any error → '<sqlstate> <message>'; back to the owner after
+create function pg_temp.rd49(p_persona text, p_sql text) returns text language plpgsql as $$
+declare v text; v_u uuid := case when p_persona = 'anon' then null else pg_temp.fx49(p_persona) end;
+begin
+  if p_persona = 'anon' then
+    perform pg_temp.ck_owner();
+    perform set_config('request.jwt.claims', '{"role":"anon"}', true);
+    perform set_config('role', 'anon', true);
+  else
+    perform pg_temp.ck_as(v_u);
+  end if;
+  begin
+    execute p_sql into v;
+  exception when others then
+    v := sqlstate || ' ' || sqlerrm;
+  end;
+  perform pg_temp.ck_owner();
+  return coalesce(v, '<null>');
+end $$;
+-- token of the visit with label p (owner)
+create function pg_temp.tok49(p_label text) returns int language plpgsql as $$
+declare v int;
+begin
+  perform pg_temp.ck_owner();
+  select x.token_no into v from public.visits x where x.id = pg_temp.fx49(p_label);
+  return v;
+end $$;
+
+-- AC-B5 staff_queue guest rows (1): as S, every guest row of S's queue (today at G, H, X) — visit_kind guest,
+-- member_name null, is_own false (coalesced), refunded false. visit_kind is read in its own statement, so before B5
+-- the other three columns still show their values (is_own null there).
+select is(
+  'visit_kind=' || pg_temp.rd49('S', $q$ select coalesce(string_agg(distinct q.visit_kind::text, ',' order by q.visit_kind::text), '<no row>')
+                                       from public.staff_queue q join pg_temp.t49_guest g on g.id = q.visit_id $q$)
+  || ' ' || pg_temp.rd49('S', $q$ select format('rows=%s member_name=%s is_own=%s refunded=%s', count(*),
+                                              coalesce(string_agg(distinct coalesce(q.member_name, '<null>'), ','), '<no row>'),
+                                              coalesce(string_agg(distinct coalesce(q.is_own::text, '<null>'), ','), '<no row>'),
+                                              coalesce(string_agg(distinct coalesce(q.refunded::text, '<null>'), ','), '<no row>'))
+                                   from public.staff_queue q join pg_temp.t49_guest g on g.id = q.visit_id $q$),
+  'visit_kind=guest rows=10 member_name=<null> is_own=false refunded=false',
+  'AC-B5 0049: staff_queue guest row: visit_kind guest, member_name null, is_own false, refunded false (as S: the 10 guest visits of today at G, H and X, active, completed and cancelled)');
+
+-- AC-B5 staff_queue member rows (1): as S, the member visits of today at G and H — visit_kind member
+select is(
+  pg_temp.rd49('S', $q$ select coalesce(string_agg(f.label || '=' || q.visit_kind::text, ',' order by f.label collate "C"), '<no row>')
+                          from public.staff_queue q
+                          join pg_temp.t49_member m on m.id = q.visit_id
+                          join pg_temp.ck_fx f on f.id = q.visit_id $q$),
+  'v:h1=member,v:h3=member,v:k90=member,v:k92=member',
+  'AC-B5 0049: staff_queue member rows: visit_kind member (as S: the AC-B2 check-ins at H, M''s cancelled and active visits at G)');
+
+-- UX-AC-B14 (1): as S, staff_unserved_visits over this file's labelled visits lists the cancelled member twin only;
+-- guard (owner): the guests that must be absent are cancelled with a cancelled shake, as the twin is
+select is(
+  pg_temp.rd49('S', $q$ select coalesce(string_agg(f.label, ',' order by f.label collate "C"), '<none>')
+                          from public.staff_unserved_visits q join pg_temp.ck_fx f on f.id = q.visit_id
+                         where f.label like 'v:%' $q$)
+  || ' guard=' || (select string_agg(f.label || ':' || x.status || '/' || s.state, ',' order by f.label collate "C")
+                     from pg_temp.ck_fx f
+                     join public.visits x on x.id = f.id
+                     join public.orders s on s.visit_id = x.id and s.kind = 'shake'
+                    where f.label in ('v:g64', 'v:g65', 'v:k61', 'v:k62', 'v:k63', 'v:k90')),
+  'v:k90 guard=v:g64:cancelled/cancelled,v:g65:cancelled/cancelled,v:k61:cancelled/cancelled,v:k62:cancelled/cancelled,v:k63:cancelled/cancelled,v:k90:cancelled/cancelled',
+  'UX-AC-B14 0049: staff_unserved_visits lists the member twin, not the cancelled guest (as S: v:k90 only; the staff-cancelled guests at G and the day_closed guests at P are absent, each with a cancelled shake)');
+
+-- AC-B5 tv_board (1): as anon, G's board holds the guests' token rows (tea queued of v:k1, v:k2, v:k3, v:k50; the
+-- served shake of the completed v:k60, within the linger) beside M's active visit; the result type is the 05 one
+select is(
+  pg_temp.rd49('anon', $q$ select coalesce(string_agg(format('%s:%s:%s', t.token_no, t.kind, t.state), ',' order by t.token_no, t.kind), '<no row>')
+                             from public.tv_board('e2e-g49-g') t $q$)
+  || ' result=' || coalesce(replace(pg_get_function_result(to_regprocedure('public.tv_board(text)')), 'public.', ''), '<missing>'),
+  (select string_agg(e, ',' order by n, k)
+     from (values (pg_temp.tok49('v:k1'), 'tea', pg_temp.tok49('v:k1') || ':tea:queued'),
+                  (pg_temp.tok49('v:k2'), 'tea', pg_temp.tok49('v:k2') || ':tea:queued'),
+                  (pg_temp.tok49('v:k3'), 'tea', pg_temp.tok49('v:k3') || ':tea:queued'),
+                  (pg_temp.tok49('v:k50'), 'tea', pg_temp.tok49('v:k50') || ':tea:queued'),
+                  (pg_temp.tok49('v:k60'), 'shake', pg_temp.tok49('v:k60') || ':shake:served'),
+                  (pg_temp.tok49('v:k92'), 'tea', pg_temp.tok49('v:k92') || ':tea:queued')) as x(n, k, e))
+  || ' result=TABLE(token_no integer, kind order_kind, state order_state, queued_at timestamp with time zone, state_changed_at timestamp with time zone)',
+  'AC-B5 0049: tv_board(A) shows the guest''s token rows; pg_get_function_result unchanged (as anon at G: the guests'' token / kind / state rows beside the member''s, no id; same result type)');
+
+-- AC-B5 console_audit_events (4): as PA, the guest's rows of each action — visit_kind guest, token_no = the visit's
+-- token, subject_name null (L-4: rows found by object_id, never by the bigint id)
+create function pg_temp.cae49(p_action text, p_object uuid) returns text language sql as $$
+  select pg_temp.rd49('PA', format(
+    $q$ select format('rows=%%s visit_kind=%%s token=%%s subject_name=%%s', count(*),
+                      coalesce(string_agg(distinct coalesce(a.visit_kind::text, '<null>'), ','), '<no row>'),
+                      coalesce(string_agg(distinct coalesce(a.token_no::text, '<null>'), ','), '<no row>'),
+                      coalesce(string_agg(distinct coalesce(a.subject_name, '<null>'), ','), '<no row>'))
+          from public.console_audit_events a where a.action = %L and a.object_id = %L $q$, p_action, p_object)) $$;
+select is(pg_temp.cae49(x.action, x.obj),
+  format('rows=%s visit_kind=guest token=%s subject_name=<null>', x.n, pg_temp.tok49(x.vis)),
+  format('AC-B5 0049: console_audit_events guest %s: visit_kind guest, token_no set, subject_name null (as PA; %s)', x.action, x.what))
+  from (values (1, 'visit.guest_created', pg_temp.vid49(60), 'v:k60', 1, 'v:k60''s create row'),
+               (2, 'order.advanced', pg_temp.ord49(60, 'tea'), 'v:k60', 3, 'the three tea advances of v:k60, object = the order'),
+               (3, 'visit.cancelled', pg_temp.vid49(61), 'v:k61', 1, 'S''s cancel of v:k61'),
+               (4, 'visit.day_closed', pg_temp.fx49('v:g64'), 'v:g64', 1, 'the system close of v:g64 at P')
+       ) as x(i, action, obj, vis, n, what)
+ order by x.i;
 
 select * from finish();
 rollback;

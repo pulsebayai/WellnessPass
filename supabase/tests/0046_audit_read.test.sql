@@ -112,7 +112,7 @@ select is(
 select columns_are('public', 'console_audit_events',
   array['id', 'occurred_at', 'center_id', 'category', 'action', 'actor_id', 'actor_role', 'actor_name',
         'object_type', 'object_id', 'reason', 'before', 'after', 'subject_membership_id', 'subject_name', 'token_no',
-        'center_name', 'center_timezone'],
+        'center_name', 'center_timezone', 'visit_kind'],
   'AC-12 console_audit_events columns are exactly the spec M3 list (no phone, no profile id, no request_id)');
 
 -- helpers ------------------------------------------------------------------------------------------------------------
