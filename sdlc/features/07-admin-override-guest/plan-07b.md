@@ -564,3 +564,9 @@ Not recommended to cut: B1 characterization, B2 shape tests, B5 isolation, B7 do
   - [Certain] The lock order is key → center `FOR SHARE` → class-4 advisory → inserts. Orders and the visit insert take FK `KEY SHARE` on the held center, the own visit and the menu rows only.
   - [Likely] `p_request_id` is lowercased by `callAction` (05 common), and SQL compares uuids case-insensitively anyway, so upper-case ids from a client behave the same.
 - **Next:** verifier — B3 (migration + auth checklist).
+
+#### orchestrator · owner rulings for B4 · 2026-12-15
+- Asked (tester B4 pre-draft, ee6743b on `test-draft-b4`, not yet pushed): (1) B3 + B4 HTTP cases create 5 guest visits per nightly at `e2e-guest-n`, over spec §10 / Risk 7's 3; (2) placement N-2: a guest refund with a blank/null reason answers `not_refundable`, not `reason_required`.
+- Owner (15 Dec, ~18:3x IST): (1) **allow 5 per night** (B4 N cases stay hosted); spec §10 l.829 and Risk 7 amended to ≤ 5 visits + 10 orders + audit rows (this commit). (2) **confirmed:** guest check before the reason check, as the approved spec says; no spec change.
+- Next: unchanged (builder B3 → verifier B3 → tester pushes B4).
+
