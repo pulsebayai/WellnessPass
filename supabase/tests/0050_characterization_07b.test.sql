@@ -678,7 +678,7 @@ select c.relname || '.' || a.attname || ':' || t.typname
   join pg_type t on t.oid = a.atttypid
  where a.attrelid in ('public.visits'::regclass, 'public.orders'::regclass) and a.attnum > 0 and not a.attisdropped;
 create temp table t50_cons as
-select c.relname || '.' || k.conname || ':' || k.contype as con
+select c.relname::text || '.' || k.conname::text || ':' || k.contype::text as con
   from pg_constraint k
   join pg_class c on c.oid = k.conrelid
  where k.conrelid in ('public.visits'::regclass, 'public.orders'::regclass) and k.contype <> 'n';
