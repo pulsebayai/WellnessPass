@@ -466,3 +466,62 @@ Not recommended to cut: B1 characterization, B2 shape tests, B5 isolation, B7 do
 #### orchestrator · B2 tick · 2026-12-15
 - B2 ticked on verifier PASS. Builder and tester now pre-draft the next step in separate worktrees while CI runs; nothing reaches the branch before the previous step is ticked (N-6 kept).
 
+
+#### tester · B3 · 2026-12-15
+- **Read:** CLAUDE.md, architecture.md (D-65, Test paths), plan-07b.md (L-1..L-6, Conventions, B3 + its "Tests first" line and tester corrections (i)–(v), AC map), spec-07b.md (M5 part 1, `queue-action` `guest` API, Error codes, Test strategy §1/§3/§9/§10, "Plan-choice pins"); M 1002 `member_check_in` l.723–911 and `queue_cancel_visit` l.384–511; `queue-action/index.ts`; `packages/domain/src/queue.ts`; fn `test-utils/{queue,checkin,personas,session,gateway}.ts`, `queue-action.test.ts`, `zz-functions-log.test.ts`; pg `checkin_prelude_04.psql`, 0036, 0042, 0046, 0048, 0050.
+- **Produced** (commit f60f779, test paths only, drafted in a separate worktree and rebased onto d39524a after the B2 tick):
+  - pg **new** `supabase/tests/0049_guest_functions.test.sql` part B3, plan(40): AC-B1 S and CA × 7 lines (visits row, orders, visits=1/0 ledger/0 notes, exact audit row, after keys, body keys, body values + acceptedAt); AC-B1 surprise (1); AC-B2 member/guest/member tokens 1/2/3 at a fresh center (1); AC-B3 not stored (17: invalid_request ×5, forbidden ×6 incl. forbidden + null shake, shake_required, invalid_order ×4, pin_change_required), menu_item_unavailable stored ×4 with identical replay, idempotency_conflict, token cap 23514 (owner-built guest token 9999); AC-B4 ×5 (1). Center G is Pacific/Kiritimati. Every call goes through `pg_temp.call49` (service_role, H-4, any error caught), readers that name `visits.kind` use dynamic SQL: no file abort.
+  - ruled changes, nothing else in those files: 0036 l.471–479 (#1: writer set `{member_check_in, queue_create_guest_visit}`, message names both); 0042 l.237–244 (#4: exclusion `{credit.adjusted, visit.guest_created}`, message "∪ {credit.adjusted, visit.guest_created}"); 0046 (#16: `t46_actions` + `('visit.guest_created','visit')`, seed guard `k=24`, message "24 action rows at K").
+  - fn **new** `supabase/tests/functions/queue-action-guest.test.ts` (L + N; 25 cases) and **new** helper `supabase/tests/functions/test-utils/guest.ts` (`e2e-guest-n` lookup/create-once/reactivate + test menu through `ops_upsert_menu_item` (N-4), `deactivateGuestCenter`, pool names "E2E Guest Staff 1–2"/"E2E Guest CA", `guestBody`, `guestWrites`, `guestLeftoverGuard`). I used a new helper file and did not append to `queue.ts`, so `queue-action.test.ts`'s helpers stay as they are.
+  - fn `zz-functions-log.test.ts` append: `functions log: guest suite holds no PIN, phone or run marker`.
+  - vt `packages/domain/src/queue.test.ts`: ruled #5 (l.140, `'guest'` appended) + describe `validateQueueRequest guest (07-B B3, AC-B3, FR-B5)` (8 ok cases, missing/extra key, bad UUIDs, menu ids, surprise).
+- **Local:** `pnpm lint` 0 errors; `pnpm typecheck` 0 errors; `pnpm test`: domain has 9 failures (expected, below), web 637/637 and mobile 514/514 pass. Deno: `deno check` on the new fn files and zz passes. jsr.io is unreachable from this workspace, so `@std/assert`/`@db/postgres` were stubbed in a throwaway copy outside the repo. pg: 0049 runs to the end with 40/40 not ok and no abort on a scratch PG16 with the 07-A migrations (scratch only, deleted). Helper formats were checked against a member check-in in that scratch DB. One fix came out of that check: booleans are now `::text` in `format`.
+- **Red run 49541278291** (`ci`, `pull_request` PR #121, head f60f779):
+  - `unit` 152530904592 failure: `packages/domain/src/queue.test.ts` 9 failed.
+    - `constants exact … > lists in order` (#5): QUEUE_ACTIONS lacks 'guest'.
+    - `validateQueueRequest guest: the 7 keys → ok` × 8 (flavor; surprise; null temperature; null shake; surprise/flavor mismatch; all ids null; upper-case UUIDs; key order): each gets `invalid_request` instead of `ok` (unknown action).
+  - `db` 152530904699 failure, `Files=49, Tests=4963`, no abort, `Wstat: 0` everywhere. Failing:
+    - 0036 test 42 (#1): have `{public.member_check_in}`.
+    - 0046 test 4 (#16 guard): `visit.guest_created` is listed but no function writes it.
+    - 0049 tests 1–40: 42883 `function public.queue_create_guest_visit(uuid, uuid, text, uuid, uuid, boolean, uuid, uuid) does not exist`. Readers show `<no visit>`/`visits=0`. The cap line shows `setup=ok raised=42883` (the M4 owner build works); the AC-B2 line shows guest=42883 and the second member gets token 2.
+    - Green: 0042 (#4 green on arrival, as ruled), 0048, 0050 and every other file.
+  - `functions` 152530904886 failure: 617 tests, 16 failures, all in `queue-action-guest.test.ts`.
+    - AC-B1 staff, AC-B1 center admin, AC-B4 ×5: 400 `invalid_request` instead of 200.
+    - shake_required and invalid_order ×3: `invalid_request` instead of their code.
+    - pin_change_required, forbidden ×5 (no-role user, PA, unknown center, CB L, SC L): 400 instead of 403.
+    - 409 menu_item_unavailable (L): 400 instead of 409.
+    - token cap (L): 400 instead of 500.
+    - guard "no guest visit created by this file is left active": no guest was created.
+  - **Green on arrival (vacuous, not red evidence):**
+    - fn: hash self-check, setup, 401 no/malformed, 401 signed-out, 401 expired (L), 400 invalid_request shapes (vacuous: an unknown action is already invalid_request), 429 (L), cleanup, zz guest log scan.
+    - vt: every guest invalid_request case.
+    - pg: 0042 #4.
+  - Not waited for: `web e2e`, `scripts volume 1/2, 2/2` (no tester change there).
+- **L-1 sweep (M5 part 1: new public definer, grants, audit action `visit.guest_created`, visits insert):**
+  - Breaks only §9 #1 (0036 writer set), #4 (0042 action set; green by widening) and #16 (0046 actions/guard/k), as ruled.
+  - Kept, verifier list:
+    - 0009 l.62–83: anon definer set (the new definer must revoke anon).
+    - 0009/0028/0037 private-helper EXECUTE sets: no new helper.
+    - 0037 l.122–130: 6 trigger functions.
+    - 0028/0037 sequence pins: no sequence.
+    - 0050 (2): md5 of the 8 pinned functions; M5 part 1 must not recreate them.
+    - 0036 l.683–689: `close_stale_visits` prosrc, untouched in B3.
+    - 0013/0002/0004: grant sweeps (EXECUTE public/anon/authenticated revoked, service_role granted).
+  - The `visit.guest_created` literal is in `visits_check_complete` (M4) only inside a SELECT, so the 0042/0046 regex adds it only once M5 inserts it.
+  - No new pin needs a ruling.
+- **State:** B3 tests red in CI for the stated reason; builder next.
+- **Assumptions:**
+  - [Certain] Every not-ok line is "M5 part 1 / queue-action `guest` absent", with no syntax or setup error. The cap setup and the 0036/0046 lines show the expected haves.
+  - [Likely] Two calls of mine on ambiguous wording, flagged for the verifier:
+    - the "member" forbidden caller over HTTP is a throwaway 5xxxx user without role or membership, so no hosted membership is written for a guest test (pg 0049 uses a real member);
+    - CB and SC are L-only over HTTP (§10 allows no throwaway centers on N), so N runs 3 of the 5 forbidden cases.
+  - [Likely] vt `upper-case UUIDs` assumes the guest branch reuses the existing case-insensitive `isUuid`.
+  - [Uncertain] none.
+- **testIDs:** none.
+- **Builder notes:**
+  - M5 part 1 per the spec. The `idem_claim` action must be `'visit.guest'`: 0049 and the fn AC-B1 case pin it.
+  - 0049 expects the token-cap 23514 to raise (not a stored code).
+  - No `create or replace` of the 8 functions 0050 pins.
+  - Function comments must not contain `insert into public.visits` other than the real insert (0036 #1 is an exact set by `prosrc`).
+  - `docs/test-data.md` 07-B lines are yours (B3 row).
+- **Next:** builder — B3 code (M5 part 1 + its down line, `queue.ts` + `sync-domain.sh`, `queue-action/index.ts`, `docs/test-data.md`), then verifier.
