@@ -614,3 +614,32 @@ Not recommended to cut: B1 characterization, B2 shape tests, B5 isolation, B7 do
 - **Assumptions:** [Certain] all 13 red lines are "M5 parts 2–4 absent" (07-A bodies), no syntax/setup error. [Likely] the expected `visit.day_closed` rows and `{n:2, d:[0,0,0,0,2,0]}` hold with the spec body (day_close_visit unchanged; `visits_complete` fires on insert only). [Uncertain] none.
 - **testIDs:** none.
 - **Next:** builder — B4: M5 parts 2–4 appended verbatim (guest block in `queue_cancel_visit` after the authZ `forbidden`, before D-41; same in `queue_refund_visit`; `close_stale_visits` guest branch `perform 1 from public.visits v where v.id = r.id for update skip locked`), M5 down appended in spec bullet order; `docs/test-data.md` ≤ 5 + 10. Then verifier.
+
+#### builder · B4 · 2026-12-15
+- **Read:** CLAUDE.md; architecture.md (D-54/D-55 amended, D-65, lock orders for queue actions on guest visits and the `close_stale_visits` guest branch); plan-07b.md (Files that change, Migrations verbatim rules, B4 + its tests-first line, owner rulings 54e0d73, builder B3 handoff, tester B4 handoff f1147a7); spec-07b.md M5 parts 2–4 and the M5 down bullet. Sources: M 1002 `queue_cancel_visit` l.384–511, M 1202 `queue_refund_visit` l.278–391, M 1003 `close_stale_visits` l.14–49. Tests: 0049 part B4 and the B4 cases in `queue-action-guest.test.ts` (6f583c8), 0036 l.683–689, 0050.
+- **Produced:** commit 1367128 (drafted as 8d52660 on top of the tester's draft, then cherry-picked alone onto f1147a7; `git diff 563078a 6f583c8 -- supabase/tests` was empty):
+  - `supabase/migrations/20261215000002_guest_functions.sql`: parts 2–4 added after part 1 with `create or replace`; same signatures, attributes and grants restated. Header lines added for parts 2–4.
+  - `supabase/migrations/down/20261215000002_guest_functions.down.sql`: after B3's `drop function` line, in spec bullet order: `queue_cancel_visit` (M 1002 l.384–511), `queue_refund_visit` (M 1202 l.278–391), `close_stale_visits` (M 1003 l.14–49, no `cron.schedule`), each verbatim with grants.
+  - `docs/test-data.md`: hosted growth ≤ 5 guest visits + 10 orders per nightly (owner ruling 54e0d73).
+  - `supabase/functions/queue-action/index.ts` unchanged: `STATUS.not_refundable` is already 409, and `mapResult` returns the SQL body as it is, so `visitKind` reaches the client.
+- **Byte diffs** (`diff` on the source line ranges):
+  - Part 2 vs M 1002 l.384–511: line 1 `create` → `create or replace`. `if p_refund and v_visit.kind = 'guest' then return …'not_refundable', 'visitKind', 'guest'…; end if;` is inserted after l.424, which closes the authZ `forbidden` check. It sits before the D-41 check (l.425), the reason check and `idem_claim`.
+  - Part 3 vs M 1202 l.278–391: the same block without `p_refund and` is inserted after l.317, before the D-41 check at l.318. Nothing else differs.
+  - Part 4 vs M 1003 l.14–49: `create or replace`. l.29 is replaced by the spec's if/else: a guest gets `perform 1 from public.visits v where v.id = r.id for update skip locked`; the member line is kept.
+  - Downs: refund identical to its source; cancel and close differ only by `create or replace` on line 1.
+  - No function-body comment contains `for share`, `key share` or `insert into public.visits`. No md5-pinned function is touched. No new helper, sequence, advisory class or trigger function.
+- **Scratch PG16** (Supabase stubs + pgTAP, outside the repo, deleted afterwards):
+  - 0049: 64/64 ok. 0036, 0037, 0042, 0045, 0048, 0050: 0 not ok. The full sweep's only failures are 0031's 3 `pg_cron` lines (pg_cron is not installed on the scratch stack).
+  - After M5.down, md5(prosrc), ACL, SECURITY DEFINER and `search_path` of the three functions equal a reference DB built without M5. Re-applying M5 gives the same md5s again.
+- **Local:** `pnpm lint` 0, `pnpm typecheck` 0.
+- **Green run 49551303108** (`ci`, `pull_request` PR #121, head 1367128): all jobs success, first attempt.
+  - `db`: `Files=49, Tests=4987, Result: PASS`, 0 `not ok`; 0049, 0036, 0037 and 0050 ok. Migration tests 02_app_role 29, 03 22, 04 36, 05 73, 06 26, 07 49, all ok.
+  - `functions`: 622 tests, 0 failures. `queue-action-guest.test.ts` 29/29, including the 3 B4 cases that were red in 49549274207.
+  - unit, scripts volume 1/2 + 2/2, web e2e, build, lint, typecheck, evidence summary: success.
+- **State:** B4 code done and green; box not ticked (verifier first).
+- **Deviations:** 3, under "Deviations from plan": `docs/test-data.md` edited again in B4 (owner ruling); `create or replace` where M 1002/M 1003 say `create function`; header comments and part separators.
+- **Assumptions:**
+  - [Certain] Both guest refusals return before `idem_claim`, so nothing is stored. 0049 l.55–57 and the fn same-key case prove it.
+  - [Likely] A guest `cancel refund:false` keeps the N-2 lock order: key → membership `FOR UPDATE` on a null id (matches no row, locks nothing) → center `FOR SHARE` → visit → orders. This is the unchanged 05 code.
+  - [Certain] The guest close branch locks only the visit (`SKIP LOCKED`), then `day_close_visit` locks the visit and orders as before. It takes no center or advisory lock (0049 prosrc line, 0036 l.683–689).
+- **Next:** verifier — B4 (migration + ledger checklist).
