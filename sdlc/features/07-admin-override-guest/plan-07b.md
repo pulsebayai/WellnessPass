@@ -652,3 +652,33 @@ Not recommended to cut: B1 characterization, B2 shape tests, B5 isolation, B7 do
 #### orchestrator · B4 tick · 2026-12-15
 - B4 ticked on verifier PASS. Next: tester lands B5 tests (a7f17a2 + §5 wording 5ddd7ee).
 
+
+#### tester · B5 · 2026-12-15
+- **Read:** CLAUDE.md, architecture.md (D-56 amended, D-60, D-64, D-65, grants rules, Release policy 3 T-B9), plan-07b.md (L-1..L-6, conventions, B5 + its "Tests first" line, Files rows), spec-07b.md (M5 parts 5–6, Grants summary, AC-B5/B9, UX-AC-B14, Test strategy §3/§5/§9/§10, "Pins that stay green"); M 1101 (views), M 1203 (`console_audit_events`), M 1202 (`my_visits`/`ledger_history`), M 1001 RLS; preludes 03/04/05/07, `checkin_prelude_04.psql`; 0030, 0037, 0038, 0040, 0041, 0046, 0047, 0050.
+- **Produced** (test paths + my spec section only; drafted on `test-draft-b5`, cherry-picked onto a136b1f): 63e53cb `test: 07-B B5 tests (red: M5 parts 5–6 absent)`, 331cc99 `test: 07-B spec Test strategy §5 PA wording (architect ruling 15 Dec)`.
+  - pg `0049_guest_functions.test.sql` part B5 (plan 64 → 72): member twin through the real writers (M check-in key 90, S cancel refund:false key 91, M check-in key 92); 8 lines: staff_queue guest rows, staff_queue member rows, UX-AC-B14, tv_board, console_audit_events × 4 (as PA; rows by `object_id`, L-4).
+  - pg **new** `0051_isolation_07b.test.sql` (91): 11 personas × 8 objects = 88 cells + seed guard + cell-count guard + privacy. Seed: A → Pago_Pago, S creates `g:A:closed`, A → Kiritimati, own stale set guarded = {g:A:closed}, `close_stale_visits()` closes it; S creates `g:A:active`, `g:A:cancelled`; CB creates `g:B:active`; S cancels `g:A:cancelled` (no refund).
+  - pg **new** `0052_grants_07b.test.sql` (14).
+  - ruled #2 `0038` (cols list + `'visit_kind:visit_kind'`, messages "24"), ruled #3 `0046` (`columns_are` + `'visit_kind'`; message unchanged). Nothing else in existing tests.
+  - pw `smoke.spec.ts` append `@smoke anon rpc/queue_create_guest_visit is refused, nothing executed` (anon `apikey` only, dummy UUIDs, status ∈ {401, 403, 404}, code 42501 | PGRST202, no rows, no `ok`).
+  - spec-07b.md §5: "PA: all in visits, orders, console_audit_events; 0 in staff_queue, staff_unserved_visits (D-56; architect ruling 15 Dec)".
+- **Local:** `pnpm lint` 0, `pnpm typecheck` 0. Scratch PG16 (stubs, deleted): same red set as CI, no abort; the non-`visit_kind` parts of the 0049 console lines checked on a throwaway copy (rows 1/3/1/1, token match, subject null).
+- **Red run 49555522032** (`ci`, PR #121, head 331cc99), job `db (pgTAP, ephemeral)` 152581159472 failure: `Files=51, Tests=5100`, `Wstat: 0` everywhere (no abort). Failing:
+  - 0038 #1, #2 (ruled #2): view has 23 columns, want 24 (`visit_kind:visit_kind`).
+  - 0046 #2 (ruled #3): `columns_are` lacks `visit_kind`.
+  - 0049 #65 staff_queue guest row: have `visit_kind=42703 column q.visit_kind does not exist rows=10 member_name=<null> is_own=<null> refunded=false` (missing column + `is_own` null ≠ false).
+  - 0049 #66 staff_queue member rows: 42703 `q.visit_kind`.
+  - 0049 #67 UX-AC-B14: have `v:g64,v:g65,v:k61,v:k62,v:k63,v:k90` (guests listed), want `v:k90`; guard part matches.
+  - 0049 #69–#72 console_audit_events guest `visit.guest_created`/`order.advanced`/`visit.cancelled`/`visit.day_closed`: 42703 `a.visit_kind`.
+  - 0051 #61–#63 S/SM/CA × staff_unserved_visits: have `g:A:cancelled,g:A:closed`, want 0.
+  - 0052 #11–#13 `<view>.visit_kind has type visit_kind (column 24|24|19, the last)`: `<no column>`.
+  - Green: 0050 and every other file. Other jobs: `web e2e` success (smoke row green on arrival), unit, functions, lint, typecheck, build, scripts volume 2/2 success.
+- **Green on arrival (not red evidence):** 0049 #68 tv_board (function unchanged, B-6 (a)); 0051: 85/88 cells (RLS and writers unchanged by design), seed guard, cell-count guard, privacy; 0052 #1–#10 and #14 (set in B2–B4 / 07-A); the smoke row.
+- **Architect ruling (15 Dec, Certain, quoted):** "in AC-B9 / Test strategy §5, 'PA: all' means a platform admin without a center role sees all guest rows in `visits`, `orders` and `console_audit_events` (RLS is_platform_admin branch, D-56/D-64); 0 rows in `staff_queue` and `staff_unserved_visits` (views filter my_center_ids('{staff,center_admin}'); M5 part 5 unchanged; 0030 l.238/l.250 pins kept); my_visits/ledger_history for PA: 0 guest rows." 0051 pins exactly that.
+- **Choices for the verifier:** (2) 0051 privacy drops `actor_name` from console_audit_events rows (the acting staff's own name, visible to PA by D-64); checks every prelude phone (both forms) and person name. (3) 0051 uses the 11 personas of §5 (M2, MC dropped). (4) 0052 also pins `visit_kind`'s position (24/24/19, last) and the full privilege set incl. PUBLIC = {}. (5) 0049 B5 reads console_audit_events as PA (the guest `visit.day_closed` row is at P, where CA has no role).
+- **L-1 sweep (M5 parts 5–6):** nothing beyond §9 #2/#3. Kept pins for the verifier: 0038 l.110–119 (20-name subset), l.765–830 (view text joins `queue_visit_extras(` once, `= ANY (ARRAY( SELECT private.my_center_ids(`, EXPLAIN lines; L-2); 0037 l.222–232 (exactly 5 public views over visits/orders/menu_items), l.179 + 0047 l.92–101 (view privileges), l.486–495 (`security_invoker`, one `queue_visit_extras` overload); 0047 l.103–120 (no column grant); 0020/0023/0030/0041 guards (b)/(d); 0050 (3) (23 member columns by name; `is_own` coalesce keeps member values); 0042/0045 refunded reads; 0040 anon refusals; 05_down/07_down (fixed pre-M4 versions); volume-timing T10/T14/T17 and seed-volume-guard (`select *`/constant/named predicates); mobile `queue.test.ts` l.126–137, `queue-visibility.test.ts` (constant unchanged in B5).
+- **State:** B5 tests red in CI for the stated reasons; builder next.
+- **Assumptions:** [Certain] every not-ok line is "M5 parts 5–6 absent" (42703 / guest listed / 23 columns / `is_own` null), no syntax or setup error. [Likely] `format_type` prints `visit_kind` (0038/0052 strip `public.` either way).
+- **testIDs:** none.
+- **Builder notes:** M5 parts 5–6 per spec verbatim (`is_own` coalesce, `v.kind as visit_kind` 24th after `refunded`, `and v.kind = 'member'` in `staff_unserved_visits`, `, vi.kind as visit_kind` last in `console_audit_events`), `security_invoker` and grants restated; keep `queue_visit_extras(` and the array-form filter in the view text; M5 down appends the drop + recreate of the three views with grants.
+- **Next:** builder — B5 code, then verifier.
