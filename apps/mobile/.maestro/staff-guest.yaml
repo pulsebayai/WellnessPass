@@ -116,7 +116,10 @@ onFlowComplete:
 - extendedWaitUntil:
     notVisible: { id: "waiting-card-${output.gToken}" }
     timeout: 10000
-- scrollUntilVisible: { element: { id: "queue-action-shake-${output.gToken}" }, direction: DOWN, centerElement: true, timeout: 20000 }
+# The Shake tab lists the shake queue ABOVE the "Waiting for tea" section, and the list is still scrolled down to the
+# waiting card, so the new shake card is reached by scrolling UP (labelled run 49619646413: other flows' waiting cards
+# pushed it above the fold).
+- scrollUntilVisible: { element: { id: "queue-action-shake-${output.gToken}" }, direction: UP, centerElement: true, timeout: 20000 }
 - assertVisible: { id: "queue-action-shake-${output.gToken}", text: "Start preparing, token ${output.gTokenSpoken}" }
 - assertVisible: "Token ${output.gTokenSpoken}, guest, Vanilla, in queue, waiting .+\\."
 - tapOn: { id: "queue-action-shake-${output.gToken}" }
