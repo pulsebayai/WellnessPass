@@ -905,3 +905,8 @@ Not recommended to cut: B1 characterization, B2 shape tests, B5 isolation, B7 do
   - [Certain] The mobile staff queue builds its select from `STAFF_QUEUE_COLUMNS`, so it now requests `visit_kind` from `staff_queue` (the view has it since B5, P-B2). `StaffQueueRow.visit_kind` is B9's change and is not added here.
   - [Certain] The Android E2E fingerprint changes through `packages/domain/src/*.ts`, as planned; the cold build happens in B10b.
 - **Next:** verifier, B8 (web UI + domain checklist). Read red run 49569046195 (`unit`, reds 1–5); reds 6–12 are re-proved locally on 6eb020c. Then check green run 49570533903 and the diff scope.
+
+#### orchestrator · owner rulings for B8b · 2026-12-15
+- Asked (tester B8b pre-draft 2617e68, not yet pushed): (1) B8b's hosted Playwright cases add 2 guest visits/nightly at throwaway `e2e-tmp-*` centers — is the 5/night cap (54e0d73) for `e2e-guest-n` only or all hosted guests? (2) UX-AC-B18 says the TV shows "In queue"; the approved 06 TV wording for queued is "Waiting" (`tvStateDisplay`, `COPY.queued`), and §B8.2 forbids TV copy changes.
+- Owner (15 Dec, ~21:0x IST): (1) **the cap covers `e2e-guest-n` only; allow +2/night at `e2e-tmp-*`** (B8b cases stay hosted). (2) **Correct the spec to "Waiting"** (wording erratum; TV unchanged). spec-07b.md UX-AC-B18 (l.600), Test strategy row B18 (l.756), §10 and Risk 7 amended in this commit.
+
