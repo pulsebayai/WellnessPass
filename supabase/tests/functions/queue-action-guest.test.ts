@@ -33,7 +33,10 @@ import { Personas, type Persona } from './test-utils/personas.ts';
 import { sessionFor, type TestSession } from './test-utils/session.ts';
 import { ActorPacer, checkinCenter, type CheckinCenter, localDay, type Res, setCenterActive, sha256Hex } from './test-utils/checkin.ts';
 import { gatewayTest } from './test-utils/gateway.ts';
-import { type Actor, callQueue, endVisit, ensureRole, poolUser, queueRequestHash } from './test-utils/queue.ts';
+import {
+  type Actor, advanceBody, callQueue, cancelBody, endVisit, ensureRole, poolUser, queueRequestHash, refundBody, teaDoneBody,
+  visitState,
+} from './test-utils/queue.ts';
 import {
   deactivateGuestCenter, diffGuestWrites, G_ACCEPTED, G_IDEM, G_NONE, GUEST_KEYS, GUEST_POOL, GUEST_SLUG, guestBody,
   guestCenter, guestLeftoverGuard, type GuestWrites, guestWrites,
@@ -590,6 +593,160 @@ ltest('queue-action guest: AC-B3 token cap → 500 error (L) — at a throwaway 
     assertEquals(d, G_NONE, 'nothing written (rolled back), no idempotency row');
   } finally {
     await endVisit(admin, c.staff1.id, v9999);
+  }
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// 07-B step B4 (AC-B5 writer half, AC-B6 over HTTP; spec-07b M5 parts 2–3, API "cancel/refund on a guest", Test
+// strategy §3 rows B5/B6; plan-07b B4 "Tests first (tester, 15 Dec)"). L + N. Two guests per run (spec §10 growth):
+// guest A walks every edge (ends served); guest B (shared by the four cases below, in file order) takes tea_done,
+// cancel refund:true, refund while active, then cancel refund:false with the refused refund's key (ends cancelled) and
+// a refund while cancelled. Each case ends what it leaves active in a `finally` only when it is the last user of the
+// guest; the final guard below checks that every guest of this file is ended.
+// Expected RED before B4 (07-A queue_cancel_visit / queue_refund_visit): cancel refund:true → 500 {ok:false,
+// code:'error'} (the refund ledger insert raises on the null membership, rolled back); refund on the active guest →
+// 409 {ok:false, code:'not_refundable', visitStatus:'active'} (wrong body, and STORED: Δidem 1); the cancel with that
+// key → 409 idempotency_conflict instead of 200. Green on arrival (B-6 (a), listed, not red evidence): the advance
+// edges, tea_done → 404 not_found.
+
+type Guest = { visitId: string; teaId: string; shakeId: string; tokenNo: number; key: string };
+
+/** One guest at the guest center as Staff 1 (200 asserted, so a failure here is a setup error, not the case). */
+async function newGuest(c: Ctx): Promise<Guest> {
+  const body = guestBody(c.c);
+  const r = await qa(c.staff1, body);
+  assertEquals(r.status, 200, `setup: guest created (body ${r.text.slice(0, 200)})`);
+  createdGuests.add(r.body.visitId);
+  return { visitId: r.body.visitId, teaId: r.body.tea.orderId, shakeId: r.body.shake.orderId, tokenNo: r.body.tokenNo, key: body.idempotencyKey as string };
+}
+
+let guestBP: Promise<Guest> | null = null;
+/** Guest B, created by the first B4 case that needs it. */
+function guestB(c: Ctx): Promise<Guest> {
+  guestBP ??= newGuest(c);
+  return guestBP;
+}
+
+const GUEST_REFUSAL = { ok: false, code: 'not_refundable', visitKind: 'guest' };
+/** Writes of a queue action that changes one visit: one audit row and the stored response. */
+const G_ACTION: GuestWrites = { visits: 0, orders: 0, ledger: 0, notes: 0, audit: 1, idem: 1 };
+
+wtest('queue-action guest: AC-B5 advance through every edge (L+N) — tea queued→preparing→served (Staff 1), served→completed (center admin: staff complete the tea; the shake unlocks), shake queued→preparing→served (Staff 1): each 200 with the 05 body, one order.advanced row and the stored response; the visit ends completed/served with no ledger row', async () => {
+  const c = await ctx();
+  const g = await newGuest(c);
+  try {
+    const edges: [Actor, 'tea' | 'shake', string, string, string, string, string, string][] = [
+      // actor, kind, from, to, tea after, shake after, visit after, role
+      [c.staff1, 'tea', 'queued', 'preparing', 'preparing', 'locked', 'active', 'staff'],
+      [c.staff1, 'tea', 'preparing', 'served', 'served', 'locked', 'active', 'staff'],
+      [c.ca, 'tea', 'served', 'completed', 'completed', 'queued', 'active', 'center_admin'],
+      [c.staff1, 'shake', 'queued', 'preparing', 'completed', 'preparing', 'active', 'staff'],
+      [c.staff1, 'shake', 'preparing', 'served', 'completed', 'served', 'completed', 'staff'],
+    ];
+    for (const [actor, kind, from, to, tea, shake, visit, role] of edges) {
+      const label = `${kind} ${from}→${to}`;
+      const orderId = kind === 'tea' ? g.teaId : g.shakeId;
+      const body = advanceBody(orderId, from);
+      let r = null as Res | null;
+      const d = await delta(c.c.id, actor.id, async () => {
+        r = await qa(actor, body);
+      });
+      assertCode(r!, 200, {
+        ok: true, noop: false, orderId, kind, state: to, visitId: g.visitId, visitStatus: visit, tokenNo: g.tokenNo,
+        teaState: tea, shakeState: shake,
+      }, label);
+      assertEquals(d, G_ACTION, `${label}: one audit row and the stored response, nothing else`);
+      const a = await admin.from('audit_events').select('actor_id, actor_role, action, object_id, before, after')
+        .eq('request_id', body.idempotencyKey as string);
+      assertEquals(a.data, [{
+        actor_id: actor.id, actor_role: role, action: 'order.advanced', object_id: orderId, before: { state: from },
+        after: {
+          state: to, kind, visit_id: g.visitId, token_no: g.tokenNo, shake_unlocked: kind === 'tea' && to === 'completed',
+          visit_completed: kind === 'shake' && to === 'served',
+        },
+      }], `${label}: exactly one order.advanced row`);
+    }
+    assertEquals(await visitState(admin, g.visitId), { status: 'completed', endReason: 'served', tea: 'completed', shake: 'served' },
+      'the guest visit ends completed/served');
+    const l = await admin.from('credit_ledger').select('id').eq('visit_id', g.visitId);
+    assertEquals(l.data, [], 'no credit_ledger row names the guest visit');
+  } finally {
+    await endVisit(admin, c.staff1.id, g.visitId);
+  }
+});
+
+wtest('queue-action guest: AC-B5 tea_done → 404 not_found (L+N) — guest B (active): tea_done by Staff 1 and by the center admin → 404 {ok:false, code:"not_found"} (a guest has no member), nothing written, not stored', async () => {
+  const c = await ctx();
+  const g = await guestB(c);
+  for (const actor of [c.staff1, c.ca]) {
+    const d = await delta(c.c.id, actor.id, async () => {
+      assertCode(await qa(actor, teaDoneBody(g.visitId)), 404, { ok: false, code: 'not_found' }, `tea_done by ${actor === c.ca ? 'CA' : 'staff'}`);
+    });
+    assertEquals(d, G_NONE, 'nothing written, no idempotency row');
+  }
+  assertEquals(await visitState(admin, g.visitId), { status: 'active', endReason: null, tea: 'queued', shake: 'locked' }, 'guest B unchanged');
+});
+
+wtest('queue-action guest: AC-B6 cancel refund:true → 409 not_refundable visitKind guest (L+N) — guest B (active), Staff 1 → 409 {ok:false, code:"not_refundable", visitKind:"guest"}, nothing written, not stored; the guest stays active', async () => {
+  const c = await ctx();
+  const g = await guestB(c);
+  const d = await delta(c.c.id, c.staff1.id, async () => {
+    assertCode(await qa(c.staff1, cancelBody(g.visitId, REASON, true)), 409, GUEST_REFUSAL, 'cancel refund:true on a guest');
+  });
+  assertEquals(d, G_NONE, 'nothing written, no idempotency row (not stored)');
+  assertEquals(await visitState(admin, g.visitId), { status: 'active', endReason: null, tea: 'queued', shake: 'locked' }, 'guest B not cancelled');
+});
+
+/** The key of the refused refund on the active guest B; the next case re-uses it for its cancel. */
+let refusedRefundKey: string | null = null;
+
+wtest('queue-action guest: AC-B6 refund → 409 not_refundable visitKind guest (L+N) — guest B while active, Staff 1 → 409 {ok:false, code:"not_refundable", visitKind:"guest"} (no visitStatus), nothing written, not stored', async () => {
+  const c = await ctx();
+  const g = await guestB(c);
+  const body = refundBody(g.visitId, REASON);
+  refusedRefundKey = body.idempotencyKey as string;
+  let r = null as Res | null;
+  const d = await delta(c.c.id, c.staff1.id, async () => {
+    r = await qa(c.staff1, body);
+  });
+  assertCode(r!, 409, GUEST_REFUSAL, 'refund on an active guest');
+  assertEquals(d, G_NONE, 'nothing written, no idempotency row (not stored)');
+  assertEquals(await visitState(admin, g.visitId), { status: 'active', endReason: null, tea: 'queued', shake: 'locked' }, 'guest B unchanged');
+});
+
+wtest('queue-action guest: AC-B6 cancel refund:false → 200, guest ended (L+N) — guest B with the refused refund\'s key (it was not stored: no replay, no idempotency_conflict) → 200 with the 05 body, one visit.cancelled row (refund_entry_id null), no ledger row; then refund on the cancelled guest → 409 not_refundable visitKind guest, nothing written', async () => {
+  const c = await ctx();
+  const g = await guestB(c);
+  try {
+    assert(refusedRefundKey, 'precondition: the refund case ran first and recorded its key');
+    const body = cancelBody(g.visitId, REASON, false, refusedRefundKey);
+    let r = null as Res | null;
+    const d = await delta(c.c.id, c.staff1.id, async () => {
+      r = await qa(c.staff1, body);
+    });
+    assertCode(r!, 200, {
+      ok: true, visitId: g.visitId, tokenNo: g.tokenNo, visitStatus: 'cancelled', endReason: 'staff_cancelled',
+      teaState: 'cancelled', shakeState: 'cancelled', refundEntryId: null,
+    }, 'cancel refund:false on a guest');
+    assertEquals(d, G_ACTION, 'one audit row and the stored response; no ledger or notes row');
+    assertEquals(await visitState(admin, g.visitId), { status: 'cancelled', endReason: 'staff_cancelled', tea: 'cancelled', shake: 'cancelled' }, 'guest B ended');
+    const a = await admin.from('audit_events').select('actor_id, actor_role, action, object_type, object_id, reason, after')
+      .eq('request_id', refusedRefundKey);
+    assertEquals(a.data?.length, 1, 'exactly one audit row under the key');
+    const row = a.data![0];
+    assertEquals({ ...row, after: { status: row.after?.status, end_reason: row.after?.end_reason, refund_entry_id: row.after?.refund_entry_id } }, {
+      actor_id: c.staff1.id, actor_role: 'staff', action: 'visit.cancelled', object_type: 'visit', object_id: g.visitId,
+      reason: REASON, after: { status: 'cancelled', end_reason: 'staff_cancelled', refund_entry_id: null },
+    }, 'one visit.cancelled row, refund_entry_id null');
+
+    const d2 = await delta(c.c.id, c.staff1.id, async () => {
+      assertCode(await qa(c.staff1, refundBody(g.visitId, REASON)), 409, GUEST_REFUSAL, 'refund on a cancelled guest');
+    });
+    assertEquals(d2, G_NONE, 'nothing written, no idempotency row (not stored)');
+    const l = await admin.from('credit_ledger').select('id').eq('visit_id', g.visitId);
+    assertEquals(l.data, [], 'no credit_ledger row names the guest visit');
+  } finally {
+    await endVisit(admin, c.staff1.id, g.visitId);
   }
 });
 

@@ -40,7 +40,7 @@
 -- line (42883, not 23514).
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(40);
+select plan(64);
 
 \ir test-utils/checkin_prelude_04.psql
 
@@ -551,6 +551,324 @@ select is(
                  (select count(*) from public.idempotency_keys k where k.actor_id = pg_temp.fx49('S') and k.key = pg_temp.k49(50)))),
   format('ok=true identical=true d_total=%s visits=1 orders=2 audit=1 idem=1', pg_temp.accept49()::text),
   'AC-B4 0049: same key ×5 → identical jsonb, 1 visit, 2 orders, 1 audit, 1 idempotency row (calls 2–5 replay the stored response and write nothing)');
+
+-- =====================================================================================================================
+-- part B4: guest visits through the 05 writers and the visit end (AC-B5 writer half, AC-B6 function part, AC-B7) (24)
+-- Spec: spec-07b.md M5 parts 2–4 (queue_cancel_visit / queue_refund_visit: a guest visit with a refund →
+--   {ok:false, code:'not_refundable', visitKind:'guest'} in step (3) right after the authZ `forbidden` check, before the
+--   D-41 and reason checks and before the claim, so NOT stored; close_stale_visits: guest branch locks the visit
+--   FOR UPDATE SKIP LOCKED); AC-B5 (every 05 edge via queue_advance_order, staff complete the tea, tea_done →
+--   not_found), AC-B6 (cancel refund:false = the 05 result; the two refusals; admin_adjust_credits → invalid_visit),
+--   AC-B7; Test strategy §3 rows B5–B7; plan-07b B4 "Tests first (tester, 15 Dec)".
+-- Guests are created through queue_create_guest_visit (B3) as S at G (V60–V63) and at P (V64, V65); keys 60–87 (see
+-- each call), hashes = key unless stated. P starts as Pacific/Pago_Pago (UTC−11) and is moved to Pacific/Kiritimati
+-- (UTC+14, always one or two dates ahead; 0036 §8 / 0050 timezone trick), which makes V64/V65 stale.
+-- close_stale_visits is global: the guard pins the stale set of this file's own data before the call, the count is
+-- taken from that set (0036 l.606 pattern). No jsonb key order, no row order, no EXPLAIN.
+-- Red before B4 (M5 parts 2–4 absent; CI db), from the 07-A bodies (M 1002 l.384–511, M 1202 l.278–391, M 1003):
+--   cancel refund:true on a guest closes it, then the refund ledger insert raises (null membership; SQLSTATE not
+--   pinned) → {"raised": …}, rolled back; refund on an ACTIVE guest → {ok:false, code:'not_refundable',
+--   visitStatus:'active'} STORED (idempotency row, no visitKind); refund on a CANCELLED guest → the ledger insert
+--   raises; blank-reason refusals → reason_required (the guest block is missing before the reason check); the
+--   same-key cancel after the stored refund refusal → idempotency_conflict; the stale guests stay active
+--   (the job locks center_memberships on a null id and skips them): n=0, rows, audit and after-set lines not ok;
+--   the prosrc visit-lock line not ok.
+-- Green on arrival (B-6 (a): queue_advance_order, member_complete_tea and admin_adjust_credits are unchanged; listed,
+--   not red evidence): the setup guard, the 5 advance edges, member_complete_tea ×3 → not_found, cancel refund:false
+--   ×2, the CB forbidden line (authZ already first), admin_adjust_credits → invalid_visit, the stale-set guard.
+
+-- setup (owner): center P (Pago Pago, moved later) with its menu; S is staff at P too
+do $$
+begin
+  perform pg_temp.ck_center('P', 'e2e-g49-p', 'E2E G49 P', 'Pacific/Pago_Pago', true);   -- UTC−11, moved below
+  perform pg_temp.ck_item('P', 'tea',   'tea_flavor',      'e2e-g49-ginger',  'E2E G49 Ginger P',  true);
+  perform pg_temp.ck_item('P', 'hot',   'tea_temperature', 'e2e-g49-warm',    'E2E G49 Warm P',    true);
+  perform pg_temp.ck_item('P', 'shake', 'shake',           'e2e-g49-vanilla', 'E2E G49 Vanilla P', true);
+end $$;
+insert into public.role_assignments (user_id, role, center_id) values (pg_temp.ck('u93'), 'staff', pg_temp.ck('P'));
+
+-- B4 helpers ----------------------------------------------------------------------------------------------------------
+-- the order of kind p_kind of the visit under request key n (owner), or null
+create function pg_temp.ord49(p_key int, p_kind text) returns uuid language plpgsql as $$
+declare v uuid;
+begin
+  perform pg_temp.ck_owner();
+  select o.id into v from public.orders o join public.visits x on x.id = o.visit_id
+   where x.request_id = pg_temp.k49(p_key) and o.kind::text = p_kind;
+  return v;
+end $$;
+-- states of the visit under request key n and its ledger row count (owner)
+create function pg_temp.vst49(p_key int) returns text language plpgsql as $$
+declare v text;
+begin
+  perform pg_temp.ck_owner();
+  select format('tea=%s shake=%s visit=%s/%s ledger=%s', t.state, s.state, x.status, coalesce(x.end_reason::text, 'null'),
+                (select count(*) from public.credit_ledger e where e.visit_id = x.id))
+    into v
+    from public.visits x
+    left join public.orders t on t.visit_id = x.id and t.kind = 'tea'
+    left join public.orders s on s.visit_id = x.id and s.kind = 'shake'
+   where x.request_id = pg_temp.k49(p_key);
+  return coalesce(v, '<no visit>');
+end $$;
+-- SQL text of the 05 / 07-A writers on the visit under request key p_vkey (typed literals; nulls allowed)
+create function pg_temp.aq49(p_actor text, p_key int, p_vkey int, p_kind text, p_from text) returns text language sql as $$
+  select format('select public.queue_advance_order(%L::uuid, %L::uuid, %L::text, %L::uuid, %L::public.order_state)',
+                pg_temp.fx49(p_actor), pg_temp.k49(p_key), pg_temp.h49(p_key), pg_temp.ord49(p_vkey, p_kind), p_from) $$;
+create function pg_temp.tq49(p_actor text, p_key int, p_vkey int) returns text language sql as $$
+  select format('select public.member_complete_tea(%L::uuid, %L::uuid, %L::text, %L::uuid)',
+                pg_temp.fx49(p_actor), pg_temp.k49(p_key), pg_temp.h49(p_key), pg_temp.vid49(p_vkey)) $$;
+create function pg_temp.cq49(p_actor text, p_key int, p_vkey int, p_reason text, p_refund boolean,
+                             p_hash int default null) returns text language sql as $$
+  select format('select public.queue_cancel_visit(%L::uuid, %L::uuid, %L::text, %L::uuid, %L::text, %L::boolean)',
+                pg_temp.fx49(p_actor), pg_temp.k49(p_key), pg_temp.h49(coalesce(p_hash, p_key)), pg_temp.vid49(p_vkey),
+                p_reason, p_refund::text) $$;
+create function pg_temp.rq49(p_actor text, p_key int, p_vkey int, p_reason text) returns text language sql as $$
+  select format('select public.queue_refund_visit(%L::uuid, %L::uuid, %L::text, %L::uuid, %L::text)',
+                pg_temp.fx49(p_actor), pg_temp.k49(p_key), pg_temp.h49(p_key), pg_temp.vid49(p_vkey), p_reason) $$;
+-- a saved call with the visit's states after it and every audit row under its key
+create function pg_temp.got49(p_name text, p_key int, p_vkey int) returns jsonb language plpgsql as $$
+begin
+  return jsonb_build_object('r', pg_temp.r49(p_name), 'd', pg_temp.d49(p_name), 'rows', pg_temp.vst49(p_vkey),
+                            'audit', pg_temp.aud49(p_key));
+end $$;
+-- expected advance: the 05 ok body (ids and token from the rows; states pinned by p_rows and the edge), Δaudit +1 and
+-- Δidempotency +1 only, p_rows, exactly one order.advanced row (actor, role at the center, before/after exact)
+create function pg_temp.eadv49(p_actor text, p_role text, p_key int, p_vkey int, p_kind text, p_from text, p_to text,
+                               p_tea text, p_shake text, p_vstatus text, p_unlocked boolean, p_completed boolean,
+                               p_rows text) returns jsonb language plpgsql as $$
+declare v_id uuid; v_center uuid; v_token int; v_o uuid := pg_temp.ord49(p_vkey, p_kind);
+begin
+  perform pg_temp.ck_owner();
+  select x.id, x.center_id, x.token_no into v_id, v_center, v_token from public.visits x where x.request_id = pg_temp.k49(p_vkey);
+  return jsonb_build_object(
+    'r', jsonb_build_object('ok', true, 'noop', false, 'orderId', v_o, 'kind', p_kind, 'state', p_to, 'visitId', v_id,
+                            'visitStatus', p_vstatus, 'tokenNo', v_token, 'teaState', p_tea, 'shakeState', p_shake),
+    'd', '[0,0,0,0,1,1]'::jsonb,
+    'rows', p_rows,
+    'audit', jsonb_build_array(jsonb_build_object(
+      'actor_id', pg_temp.fx49(p_actor), 'actor_role', p_role, 'action', 'order.advanced', 'object_type', 'order',
+      'object_id', v_o, 'center_id', v_center, 'reason', null, 'request_id', pg_temp.k49(p_key),
+      'before', jsonb_build_object('state', p_from),
+      'after', jsonb_build_object('state', p_to, 'kind', p_kind, 'visit_id', v_id, 'token_no', v_token,
+                                  'shake_unlocked', p_unlocked, 'visit_completed', p_completed))));
+end $$;
+-- a refusal: the response, deltas, the idempotency row of (actor, key) and the visit's states after it
+create function pg_temp.ref49(p_name text, p_actor text, p_key int, p_vkey int) returns jsonb language plpgsql as $$
+begin
+  return jsonb_build_object('r', pg_temp.r49(p_name), 'd', pg_temp.d49(p_name), 'idem', pg_temp.idrow49(p_actor, p_key),
+                            'rows', pg_temp.vst49(p_vkey));
+end $$;
+-- expected guest refusal (spec M5 parts 2–3): exact body, nothing written, no idempotency row, the visit unchanged
+create function pg_temp.eref49(p_rows text) returns jsonb language sql immutable as $$
+  select jsonb_build_object('r', jsonb_build_object('ok', false, 'code', 'not_refundable', 'visitKind', 'guest'),
+                            'd', '[0,0,0,0,0,0]'::jsonb, 'idem', '"none"'::jsonb, 'rows', p_rows) $$;
+-- the stale active visits (spec definition) by label, sorted ('<unlabelled>' for data that is not this file's)
+create function pg_temp.stale49() returns text[] language plpgsql as $$
+begin
+  perform pg_temp.ck_owner();
+  return array(select coalesce(f.label, '<unlabelled>')
+                 from public.visits v
+                 join public.centers c on c.id = v.center_id
+                 left join pg_temp.ck_fx f on f.id = v.id
+                where v.status = 'active' and v.service_day < private.service_day(c.timezone, now())
+                order by coalesce(f.label, '<unlabelled>') collate "C");
+end $$;
+-- one direct owner call of private.close_stale_visits() (as pg_cron) with H-4: {"n": count, "d": [6 deltas]} or
+-- {"raised": …, "d": …}
+create function pg_temp.csv49() returns jsonb language plpgsql as $$
+declare b int[]; a int[]; v_n bigint; r jsonb;
+begin
+  b := pg_temp.counts49();
+  begin
+    execute 'select private.close_stale_visits()' into v_n;
+    set constraints all immediate;
+    set constraints all deferred;
+    r := jsonb_build_object('n', v_n);
+  exception when others then
+    r := jsonb_build_object('raised', sqlstate, 'message', sqlerrm);
+  end;
+  a := pg_temp.counts49();
+  return r || jsonb_build_object('d', jsonb_build_array(a[1] - b[1], a[2] - b[2], a[3] - b[3], a[4] - b[4], a[5] - b[5],
+                                                       a[6] - b[6]));
+end $$;
+-- the visit.day_closed rows of the visit under request key n (owner), as aud49 objects
+create function pg_temp.dca49(p_key int) returns jsonb language plpgsql as $$
+begin
+  perform pg_temp.ck_owner();
+  return coalesce((
+    select jsonb_agg(jsonb_build_object('actor_id', a.actor_id, 'actor_role', a.actor_role, 'action', a.action,
+                                        'object_type', a.object_type, 'object_id', a.object_id,
+                                        'center_id', a.center_id, 'reason', a.reason, 'request_id', a.request_id,
+                                        'before', a.before, 'after', a.after) order by a.id)
+      from public.audit_events a
+     where a.action = 'visit.day_closed' and a.object_id = pg_temp.vid49(p_key)), '[]'::jsonb);
+end $$;
+-- expected: exactly one system visit.day_closed row (D-54 shape, source schedule), token and day from the visit row
+create function pg_temp.edca49(p_key int, p_tb text, p_sb text, p_ta text, p_sa text) returns jsonb language plpgsql as $$
+declare r jsonb;
+begin
+  perform pg_temp.ck_owner();
+  select jsonb_build_array(jsonb_build_object(
+           'actor_id', null, 'actor_role', 'system', 'action', 'visit.day_closed', 'object_type', 'visit',
+           'object_id', x.id, 'center_id', x.center_id, 'reason', null, 'request_id', null,
+           'before', jsonb_build_object('status', 'active', 'tea_state', p_tb, 'shake_state', p_sb),
+           'after', jsonb_build_object('status', 'cancelled', 'end_reason', 'day_closed', 'tea_state', p_ta,
+                                       'shake_state', p_sa, 'token_no', x.token_no, 'service_day', x.service_day,
+                                       'source', 'schedule')))
+    into r
+    from public.visits x where x.request_id = pg_temp.k49(p_key);
+  return coalesce(r, '"<no visit>"'::jsonb);
+end $$;
+
+-- B4 setup through the functions: six guests as S (V60–V63 at G, V64–V65 at P); V65's tea advanced to served (keys 75, 76)
+select pg_temp.save49('g' || n, pg_temp.g49('S', n, c, 'tea', false, 'hot', 'shake'))
+  from (values (60, 'G'), (61, 'G'), (62, 'G'), (63, 'G'), (64, 'P'), (65, 'P')) as x(n, c)
+ order by n;
+select pg_temp.save49('g65a', pg_temp.aq49('S', 75, 65, 'tea', 'queued'));
+select pg_temp.save49('g65b', pg_temp.aq49('S', 76, 65, 'tea', 'preparing'));
+select is(
+  (select string_agg(format('g%s=%s/%s', n, coalesce(pg_temp.r49('g' || n) ->> 'ok', pg_temp.r49('g' || n) ->> 'raised'),
+                            pg_temp.d49('g' || n)::text), ' ' order by n)
+     from generate_series(60, 65) as n)
+  || ' g65=' || pg_temp.vst49(65),
+  (select string_agg(format('g%s=true/%s', n, pg_temp.accept49()::text), ' ' order by n) from generate_series(60, 65) as n)
+  || ' g65=tea=served shake=locked visit=active/null ledger=0',
+  'AC-B5 0049: B4 setup — six guest visits created through queue_create_guest_visit by S (four at G, two at P), V65''s tea advanced to served by S');
+
+-- AC-B5 every 05 edge on a guest visit via queue_advance_order (5) + member_complete_tea → not_found (3) -------------------
+select pg_temp.save49('e1', pg_temp.aq49('S', 66, 60, 'tea', 'queued'));
+select is(pg_temp.got49('e1', 66, 60),
+  pg_temp.eadv49('S', 'staff', 66, 60, 'tea', 'queued', 'preparing', 'preparing', 'locked', 'active', false, false,
+                 'tea=preparing shake=locked visit=active/null ledger=0'),
+  'AC-B5 0049: guest tea queued→preparing via queue_advance_order (S: the 05 ok body, one order.advanced row, actor_role staff, no ledger row)');
+select pg_temp.save49('e2', pg_temp.aq49('S', 67, 60, 'tea', 'preparing'));
+select is(pg_temp.got49('e2', 67, 60),
+  pg_temp.eadv49('S', 'staff', 67, 60, 'tea', 'preparing', 'served', 'served', 'locked', 'active', false, false,
+                 'tea=served shake=locked visit=active/null ledger=0'),
+  'AC-B5 0049: guest tea preparing→served via queue_advance_order (S)');
+
+select is(pg_temp.ns49('nf1', pg_temp.tq49('S', 84, 60)), pg_temp.ens49('not_found'),
+  'AC-B5 0049: member_complete_tea on a guest by S → not_found (tea served; a guest has no user; nothing written, no idempotency row)');
+select is(pg_temp.ns49('nf2', pg_temp.tq49('CA', 85, 60)), pg_temp.ens49('not_found'),
+  'AC-B5 0049: member_complete_tea on a guest by CA → not_found (nothing written, no idempotency row)');
+select is(pg_temp.ns49('nf3', pg_temp.tq49('M', 86, 60)), pg_temp.ens49('not_found'),
+  'AC-B5 0049: member_complete_tea on a guest by M → not_found (a member of the center is not the guest; nothing written)');
+
+select pg_temp.save49('e3', pg_temp.aq49('CA', 68, 60, 'tea', 'served'));
+select is(pg_temp.got49('e3', 68, 60),
+  pg_temp.eadv49('CA', 'center_admin', 68, 60, 'tea', 'served', 'completed', 'completed', 'queued', 'active', true, false,
+                 'tea=completed shake=queued visit=active/null ledger=0'),
+  'AC-B5 0049: guest tea served→completed via queue_advance_order (staff complete the tea, here CA: shake unlocked locked→queued in the same call)');
+select pg_temp.save49('e4', pg_temp.aq49('S', 69, 60, 'shake', 'queued'));
+select is(pg_temp.got49('e4', 69, 60),
+  pg_temp.eadv49('S', 'staff', 69, 60, 'shake', 'queued', 'preparing', 'completed', 'preparing', 'active', false, false,
+                 'tea=completed shake=preparing visit=active/null ledger=0'),
+  'AC-B5 0049: guest shake queued→preparing via queue_advance_order (S)');
+select pg_temp.save49('e5', pg_temp.aq49('S', 70, 60, 'shake', 'preparing'));
+select is(pg_temp.got49('e5', 70, 60),
+  pg_temp.eadv49('S', 'staff', 70, 60, 'shake', 'preparing', 'served', 'completed', 'served', 'completed', false, true,
+                 'tea=completed shake=served visit=completed/served ledger=0'),
+  'AC-B5 0049: guest shake preparing→served via queue_advance_order (S: visit completed/served, still no ledger row)');
+
+-- AC-B6 cancel refund:false on a guest = the 05 result (2) ---------------------------------------------------------------
+select pg_temp.save49('c61', pg_temp.cq49('S', 71, 61, 'E2E guest left 0049', false));
+select is(jsonb_build_object('r', pg_temp.r49('c61'), 'd', pg_temp.d49('c61')),
+  jsonb_build_object('r', jsonb_build_object('ok', true, 'visitId', pg_temp.vid49(61),
+                                             'tokenNo', (select x.token_no from public.visits x where x.id = pg_temp.vid49(61)),
+                                             'visitStatus', 'cancelled', 'endReason', 'staff_cancelled',
+                                             'teaState', 'cancelled', 'shakeState', 'cancelled', 'refundEntryId', null),
+                     'd', '[0,0,0,0,1,1]'::jsonb),
+  'AC-B6 0049: cancel refund:false on a guest → 05 result (body: cancelled/staff_cancelled, both orders cancelled, refundEntryId null; Δ audit +1, idempotency +1, no ledger/notes row)');
+select is(jsonb_build_object('rows', pg_temp.vst49(61), 'audit', pg_temp.aud49(71)),
+  jsonb_build_object('rows', 'tea=cancelled shake=cancelled visit=cancelled/staff_cancelled ledger=0',
+    'audit', (select jsonb_build_array(jsonb_build_object(
+                'actor_id', pg_temp.fx49('S'), 'actor_role', 'staff', 'action', 'visit.cancelled', 'object_type', 'visit',
+                'object_id', x.id, 'center_id', x.center_id, 'reason', 'E2E guest left 0049', 'request_id', pg_temp.k49(71),
+                'before', jsonb_build_object('status', 'active', 'tea_state', 'queued', 'shake_state', 'locked'),
+                'after', jsonb_build_object('status', 'cancelled', 'end_reason', 'staff_cancelled', 'tea_state', 'cancelled',
+                                            'shake_state', 'cancelled', 'token_no', x.token_no, 'service_day', x.service_day,
+                                            'refund_entry_id', null)))
+                from public.visits x where x.id = pg_temp.vid49(61))),
+  'AC-B6 0049: cancel refund:false on a guest → 05 result (rows: visit cancelled/staff_cancelled, open orders cancelled, 0 ledger rows; exactly one visit.cancelled row, refund_entry_id null)');
+
+-- AC-B6 placement of the guest refusal in step (3): after the authZ forbidden, before the reason check (2) ---------------
+select is(jsonb_build_object('cancel', pg_temp.ns49('cb1', pg_temp.cq49('CB', 80, 62, 'E2E guest refund 0049', true)),
+                             'refund', pg_temp.ns49('cb2', pg_temp.rq49('CB', 81, 62, 'E2E guest refund 0049'))),
+  jsonb_build_object('cancel', pg_temp.ens49('forbidden'), 'refund', pg_temp.ens49('forbidden')),
+  'AC-B6 0049: cancel refund:true / refund on a guest by CB (center admin of another center) → forbidden, not stored (authZ comes before the guest refusal)');
+select is(jsonb_build_object('cancel', pg_temp.ns49('bl1', pg_temp.cq49('S', 82, 62, '   ', true)),
+                             'refund', pg_temp.ns49('bl2', pg_temp.rq49('S', 83, 63, null))),
+  jsonb_build_object('cancel', jsonb_build_object('r', jsonb_build_object('ok', false, 'code', 'not_refundable', 'visitKind', 'guest'),
+                                                  'd', '[0,0,0,0,0,0]'::jsonb),
+                     'refund', jsonb_build_object('r', jsonb_build_object('ok', false, 'code', 'not_refundable', 'visitKind', 'guest'),
+                                                  'd', '[0,0,0,0,0,0]'::jsonb)),
+  'AC-B6 0049: cancel refund:true (blank reason) / refund (null reason) on a guest → not_refundable {visitKind:guest}, not stored (the guest refusal sits before the D-41 and reason checks, spec M5 parts 2–3)');
+
+-- AC-B6 the refusals (3) ----------------------------------------------------------------------------------------------
+select pg_temp.save49('rt62', pg_temp.cq49('S', 72, 62, 'E2E guest refund 0049', true));
+select is(pg_temp.ref49('rt62', 'S', 72, 62),
+  pg_temp.eref49('tea=queued shake=locked visit=active/null ledger=0'),
+  'AC-B6 0049: cancel refund:true on a guest → not_refundable {visitKind:guest}, no idempotency row, nothing written (the visit stays active, orders unchanged)');
+select pg_temp.save49('rf63', pg_temp.rq49('S', 73, 63, 'E2E guest refund 0049'));
+select is(pg_temp.ref49('rf63', 'S', 73, 63),
+  pg_temp.eref49('tea=queued shake=locked visit=active/null ledger=0'),
+  'AC-B6 0049: refund on an active guest → not_refundable {visitKind:guest}, not stored (no visitStatus, no idempotency row, nothing written)');
+select pg_temp.save49('rf61', pg_temp.rq49('S', 74, 61, 'E2E guest refund 0049'));
+select is(pg_temp.ref49('rf61', 'S', 74, 61),
+  pg_temp.eref49('tea=cancelled shake=cancelled visit=cancelled/staff_cancelled ledger=0'),
+  'AC-B6 0049: refund on a cancelled guest → not_refundable {visitKind:guest}, not stored (no ledger row, no idempotency row)');
+
+-- AC-B6 not stored, proven: the same keys then carry a cancel refund:false (another body, so another hash) → ok (1)
+select pg_temp.save49('fu72', pg_temp.cq49('S', 72, 62, 'E2E guest left 0049', false, 172));
+select pg_temp.save49('fu73', pg_temp.cq49('S', 73, 63, 'E2E guest left 0049', false, 173));
+select is(jsonb_build_object('k72', jsonb_build_object('ok', pg_temp.r49('fu72') -> 'ok', 'code', pg_temp.r49('fu72') -> 'code',
+                                                       'd', pg_temp.d49('fu72'), 'rows', pg_temp.vst49(62)),
+                             'k73', jsonb_build_object('ok', pg_temp.r49('fu73') -> 'ok', 'code', pg_temp.r49('fu73') -> 'code',
+                                                       'd', pg_temp.d49('fu73'), 'rows', pg_temp.vst49(63))),
+  jsonb_build_object('k72', jsonb_build_object('ok', true, 'code', null, 'd', '[0,0,0,0,1,1]'::jsonb,
+                                               'rows', 'tea=cancelled shake=cancelled visit=cancelled/staff_cancelled ledger=0'),
+                     'k73', jsonb_build_object('ok', true, 'code', null, 'd', '[0,0,0,0,1,1]'::jsonb,
+                                               'rows', 'tea=cancelled shake=cancelled visit=cancelled/staff_cancelled ledger=0')),
+  'AC-B6 0049: same key, then cancel refund:false → ok (the keys of the cancel refund:true and the refund refusals were never stored: no replay, no idempotency_conflict; both guests ended)');
+
+-- AC-B6 admin_adjust_credits naming a guest visit (1) ----------------------------------------------------------------------
+select is(pg_temp.ns49('aj1', format('select public.admin_adjust_credits(%L::uuid, %L::uuid, %L::text, %L::uuid, %L::uuid, 1, %L::text, %L::uuid)',
+                                    pg_temp.fx49('CA'), pg_temp.k49(87), pg_temp.h49(87), pg_temp.fx49('G'), pg_temp.fx49('m95@G'),
+                                    'E2E guest adjust 0049', pg_temp.vid49(61))),
+  pg_temp.ens49('invalid_visit'),
+  'AC-B6 0049: admin_adjust_credits naming a guest → invalid_visit (CA at G, +1 to M''s membership linked to the cancelled guest V61; not stored, nothing written)');
+
+-- AC-B7 close_stale_visits closes a stale guest visit (5) -----------------------------------------------------------------
+insert into pg_temp.ck_fx (label, id)
+  select l, v from (values ('v:g64', pg_temp.vid49(64)), ('v:g65', pg_temp.vid49(65))) as x(l, v) where v is not null;
+update public.centers set timezone = 'Pacific/Kiritimati' where id = pg_temp.ck('P');
+select is(pg_temp.stale49(), array['v:g64', 'v:g65'],
+  'AC-B7 0049: stale guest → day_closed (own stale set) — guard: before the call the stale active visits are exactly the two guests at P (P moved from Pago Pago to Kiritimati)');
+select is(pg_temp.csv49(), '{"n": 2, "d": [0, 0, 0, 0, 2, 0]}'::jsonb,
+  'AC-B7 0049: stale guest → day_closed (own stale set) — close_stale_visits() returns 2 (= the own stale set) and writes only 2 audit rows (no visit, order, ledger, notes or idempotency row)');
+select is('g64: ' || pg_temp.vst49(64) || ' | g65: ' || pg_temp.vst49(65),
+  'g64: tea=cancelled shake=cancelled visit=cancelled/day_closed ledger=0 | g65: tea=served shake=cancelled visit=cancelled/day_closed ledger=0',
+  'AC-B7 0049: stale guest → day_closed, orders cancelled, 0 ledger (own stale set) — open orders cancelled, a served tea kept, visit cancelled/day_closed, no ledger row');
+select is(jsonb_build_object('g64', pg_temp.dca49(64), 'g65', pg_temp.dca49(65)),
+  jsonb_build_object('g64', pg_temp.edca49(64, 'queued', 'locked', 'cancelled', 'cancelled'),
+                     'g65', pg_temp.edca49(65, 'served', 'locked', 'served', 'cancelled')),
+  'AC-B7 0049: stale guest → one system visit.day_closed (own stale set) — exactly one row per guest, actor null / system, before/after exact, source schedule');
+select is(cardinality(pg_temp.stale49()), 0,
+  'AC-B7 0049: stale guest → day_closed (own stale set) — 0 stale active visits remain after the run');
+
+-- AC-B7 catalog (1): SKIP LOCKED only, no share lock (0036 l.683–689 kept), no advisory lock, the member branch kept and
+-- the guest branch locking the visit row itself (spec M5 part 4)
+select is(
+  (select format('skip_locked=%s share_lock=%s advisory=%s member_lock=%s visit_lock=%s',
+                 (p.prosrc ~* 'for\s+update\s+skip\s+locked')::text,
+                 (p.prosrc ~* 'for\s+(no\s+key\s+|key\s+)?share')::text,
+                 (p.prosrc ~* 'pg_advisory')::text,
+                 (p.prosrc ~* 'from\s+public\.center_memberships(\s+\w+)?\s+where\s+(\w+\.)?id\s*=\s*r\.membership_id\s+for\s+update\s+skip\s+locked')::text,
+                 (p.prosrc ~* 'from\s+public\.visits(\s+\w+)?\s+where\s+(\w+\.)?id\s*=\s*r\.id\s+for\s+update\s+skip\s+locked')::text)
+     from pg_proc p where p.oid = to_regprocedure('private.close_stale_visits()')),
+  'skip_locked=true share_lock=false advisory=false member_lock=true visit_lock=true',
+  'AC-B7 0049: close_stale_visits prosrc: skip locked, no share, guest branch locks public.visits (FOR UPDATE SKIP LOCKED on the visit row; member branch unchanged; no advisory lock)');
 
 select * from finish();
 rollback;
