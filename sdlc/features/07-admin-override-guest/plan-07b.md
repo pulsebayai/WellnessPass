@@ -832,3 +832,17 @@ Not recommended to cut: B1 characterization, B2 shape tests, B5 isolation, B7 do
   2. [Certain] For `visits_check_complete` the step-1 EXECUTE check accepts any `service_role` value (its 04 source revokes only from public, anon and authenticated). The exact equality with F07A is still proven by facts 18–19 (N-3).
   3. [Uncertain] The full M4.down catalog equality (fact 19) has not run yet. If it fails on its first wired run, the fix belongs in the builder's down SQL, never the test.
 - **Next:** builder, B7 `ci.yml` `db` steps and JUnit line, plus `regression.yml` l.66, exactly per the plan step. Then a full green run. Then the verifier reads red run 49563937129 and the 07b_down TAP.
+
+#### builder · B7 · 2026-12-15
+- **Read:** CLAUDE.md (script/CI checklist; CI changes are single-lane), plan-07b.md step B7 and its two "Files that change" rows, the tester's `regression-wiring.test.sh` cases 12 and 32–34, `supabase/tests/migrations/07b_down.test.sh`, and the `ci.yml` `db` job pattern for the 07 downs.
+- **Produced:** `79181b9` `build: 07-B B7 ci.yml 07b downs step + regression.yml guest suite`, on top of tester tip 7a38adf. It changes exactly 2 files (+6/−1):
+  - `.github/workflows/ci.yml` `db` job, after "Re-disable … after Migration test 07 downs": the new step "Migration test 07-B downs" (`bash supabase/tests/migrations/07b_down.test.sh 2>&1 | tee test-results/db-migrations-07b.tap; test ${PIPESTATUS[0]} -eq 0`), then "Re-disable wp-* cron jobs after Migration test 07-B downs (local stack only; 05 A21b)" with the existing `psql … cron.alter_job` line copied verbatim. The TAP to JUnit step gains one line for `junit-db-migrations-07b.xml`. No `if:` and no `|| true` on the new step.
+  - `.github/workflows/regression.yml` l.66: ` supabase/tests/functions/queue-action-guest.test.ts` appended to the hosted `deno test` list.
+  - No M4/M5 down SQL change was needed: 0 fix attempts.
+- **State:**
+  - Local checks: `regression-wiring.test.sh` all pass (221 ok, 0 not ok); `pnpm lint` 0; `pnpm typecheck` 0; both workflow files load as YAML.
+  - **Full green run 49565047588** on 79181b9: every job succeeded, including `evidence summary`.
+  - `db` job (152615427647), `07b_down` TAP `1..29`, all 29 ok and 0 not ok. Fact 19 (after the downs, catalog = F07A, whole fingerprint) is ok. Fact 24 (M4.down refused with a guest visit: non-zero exit, SQLSTATE 55000 and the guard text) is ok. Facts 25 and 26 (catalog and rows unchanged after the refusal) and 28 (`db reset --version 20261215000002` gives F07B) are also ok. The 02–07 down tests stay green, unedited.
+- **Deviations from plan:** none.
+- **Assumptions:** [Certain] The diff is only the two B7 rows, and no test path was touched. [Likely] The hosted `queue-action-guest.test.ts` first runs in the next nightly or a regression dispatch against dev, not in PR CI.
+- **Next:** verifier, B7 (script/CI checklist). Read red run 49563937129 (`unit`, the wiring lines), green run 49565047588, and the `db` TAP line by line, including refusal fact 24.
