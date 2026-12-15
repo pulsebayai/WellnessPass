@@ -637,3 +637,187 @@ describe('QueueOrderCard — accessibility (UX-AC-23, 24 card part)', () => {
     expect(order(p)).toBeGreaterThan(order(drinks));
   });
 });
+
+// 07-B B10a (spec-07b UX §B5.1, UX-AC-B10, UX-AC-B20/B21 card part; plan B10a "Tests first", batch WY).
+// Contract (tester, B10a; [open→pinned] = a detail the spec left open):
+//   - The kind decides (`row.visit_kind === 'guest'`), never a null `member_name`: a member row with no name shows no
+//     tag and no hint.
+//   - Row 2 of a guest card is the Guest tag instead of the name line: an outline chip (paper fill, 1 dp `green`
+//     border, radius 999, padding 10 × 4) holding the glyph "◇" in its own Text (`importantForAccessibility="no"`)
+//     and the Text "Guest" (ink, 14). [open→pinned] glyph and word are sibling Texts directly in the chip View (the
+//     `StaffPill` pattern), so `getByText('Guest')` matches.
+//   - Summary label: the word "guest" in the name slot of the existing join, e.g.
+//     "Token 0 1 5, guest, Ginger, warm, in queue, waiting 2 minutes.".
+//   - Tea `served` on a guest card: primary "Tea done" unchanged, then a muted (14) Text "No app for guests: tap Tea
+//     done when they finish." after the primary in tree order and outside the summary element.
+//   - UX-AC-B20 (T-B8 style proxy, no layout engine): the chip is not inside the token row, is not absolutely
+//     positioned, its parent either stacks (column) or wraps (`flexWrap: 'wrap'`), the word has no `numberOfLines`,
+//     and the summary keeps ≥ 48 right padding (the "⋯" column).
+//   - No new testID (spec §13: `guest-tag-{token}` not added).
+describe('QueueOrderCard — 07-B guest rows (UX §B5.1)', () => {
+  const GUEST_HINT = 'No app for guests: tap Tea done when they finish.';
+  const guest = (over: Partial<StaffQueueRow> = {}) =>
+    row({
+      visit_kind: 'guest',
+      member_name: null,
+      token_no: 15,
+      tea_queued_at: ago(2 * MIN + 10_000),
+      tea_state_changed_at: ago(2 * MIN + 10_000),
+      ...over,
+    });
+  /** Own string children of every host Text under `el` (hidden ones included), trimmed, empty ones dropped. */
+  const texts = (el: unknown): string[] => {
+    const out: string[] = [];
+    const walk = (n: HostNode | string) => {
+      if (typeof n === 'string') return;
+      if (n.type === 'Text') {
+        const own = n.children.filter((c): c is string => typeof c === 'string').join('').trim();
+        if (own) out.push(own);
+      }
+      n.children.forEach(walk);
+    };
+    walk(el as HostNode);
+    return out;
+  };
+  const isUnder = (el: unknown, anc: unknown) => ancestors(el).includes(anc as HostNode);
+
+  it('QueueOrderCard — UX-AC-B10 guest row: hidden ◇, Guest, summary label, no name line', async () => {
+    const first = await render(<Harness rows={[guest()]} />);
+    const c = card('tea', '015');
+    const word = within(c).getByText('Guest');
+    const glyph = within(c).getByText('◇', HIDDEN_OK);
+    expect(isHidden(glyph)).toBe(true);
+    expect(isHidden(word)).toBe(false);
+    // Outline chip (§B5.1): glyph and word share the chip View.
+    const chip = word.parent as unknown as HostNode;
+    expect((glyph as unknown as HostNode).parent).toBe(chip);
+    const cs = flat(chip);
+    expect(cs.borderWidth).toBe(1);
+    expect(cs.borderColor).toBe(colors.green);
+    expect(cs.borderRadius).toBe(999);
+    expect(cs.backgroundColor).toBe(colors.paper);
+    expect(cs.paddingHorizontal ?? cs.padding).toBe(10);
+    expect(cs.paddingVertical ?? cs.padding).toBe(4);
+    expect(flat(word).color).toBe(colors.ink);
+    expect(flat(word).fontSize).toBe(14);
+
+    // One summary element; "guest" in the name slot.
+    const summary = screen.getByLabelText('Token 0 1 5, guest, Ginger, warm, in queue, waiting 2 minutes.');
+    expect(summary.props.accessible).toBe(true);
+    expect(isUnder(word, summary)).toBe(true);
+
+    // No name line: the summary holds exactly token, pill, tag, drinks and the waiting line.
+    expect([...texts(summary)].sort()).toEqual(['015', '○', 'In queue', '◇', 'Guest', 'Ginger · Warm', 'Waiting 2 min'].sort());
+    const order = orderOf(ancestors(c).at(-1) ?? c);
+    expect(order(word)).toBeGreaterThan(order(within(c).getByText('015')));
+    expect(order(word)).toBeLessThan(order(within(c).getByText('Ginger · Warm')));
+
+    // Not served yet: no hint. The primary is unchanged.
+    expect(within(c).queryByText(GUEST_HINT)).toBeNull();
+    expect(textOf(primary('tea', '015'))).toBe('Start preparing');
+    expect(primary('tea', '015').props.accessibilityLabel).toBe('Start preparing, token 0 1 5');
+
+    // The shake card of a guest visit carries the same tag and summary word.
+    await first.unmount();
+    await render(
+      <Harness kind="shake" rows={[guest({ tea_state: 'completed', shake_state: 'queued', shake_queued_at: ago(MIN + 5_000) })]} />,
+    );
+    const sc = card('shake', '015');
+    expect(within(sc).getByText('Guest')).toBeOnTheScreen();
+    expect(isHidden(within(sc).getByText('◇', HIDDEN_OK))).toBe(true);
+    expect(screen.getByLabelText('Token 0 1 5, guest, Vanilla, in queue, waiting 1 minute.')).toBeOnTheScreen();
+    expect(within(sc).queryByText(GUEST_HINT)).toBeNull();
+  });
+
+  it('QueueOrderCard — UX-AC-B10 guest tea served: Tea done + hint', async () => {
+    const held = hold();
+    await render(<Harness rows={[guest({ tea_state: 'served' })]} />);
+    const c = card('tea', '015');
+    const p = primary('tea', '015');
+    expect(textOf(p)).toBe('Tea done');
+    expect(p.props.accessibilityLabel).toBe('Tea done, token 0 1 5');
+    expect(within(c).getByText('Guest')).toBeOnTheScreen();
+
+    const hint = within(c).getByText(GUEST_HINT);
+    expect(flat(hint).color).toBe(colors.muted);
+    expect(flat(hint).fontSize).toBe(14);
+    expect(isHidden(hint)).toBe(false);
+    // After the primary in reading order, not part of the summary.
+    const order = orderOf(ancestors(c).at(-1) ?? c);
+    expect(order(hint)).toBeGreaterThan(order(p));
+    expect(isUnder(hint, p)).toBe(false);
+    const summary = ancestors(within(c).getByText('Guest')).find((n) => n.props.accessible === true);
+    expect(summary).toBeDefined();
+    expect(isUnder(hint, summary)).toBe(false);
+    expect(String(summary!.props.accessibilityLabel)).toMatch(/^Token 0 1 5, guest, Ginger, warm, /);
+    expect(String(summary!.props.accessibilityLabel)).not.toContain('No app');
+
+    // "Tea done" on a guest card is the same staff advance as for members (one press).
+    await press(p);
+    expect(requests()).toBe(1);
+    expect(bodyOf(0)).toEqual({
+      action: 'advance',
+      orderId: TEA_1,
+      expectedState: 'served',
+      idempotencyKey: expect.stringMatching(/^[0-9a-f-]{36}$/),
+    });
+    held.resolve(okBody('tea', 'completed', { tokenNo: 15 }));
+    await flush();
+    await advance(800);
+  });
+
+  it('QueueOrderCard — UX-AC-B10 member row with member_name null: no Guest, no hint', async () => {
+    // Green on arrival (listed): the kind decides, not the null name. 05 rows without `visit_kind` are members too.
+    const view = await render(<Harness rows={[row({ visit_kind: 'member', member_name: null })]} />);
+    expect(screen.getByLabelText('Token 0 1 2, Ginger, warm, in queue, waiting 4 minutes.')).toBeOnTheScreen();
+    expect(within(card()).queryByText('Guest')).toBeNull();
+    expect(within(card()).queryByText('◇', HIDDEN_OK)).toBeNull();
+    expect(within(card()).queryByText(/guest/i, HIDDEN_OK)).toBeNull();
+
+    await view.rerender(<Harness rows={[row({ visit_kind: 'member', member_name: null, tea_state: 'served' })]} />);
+    expect(textOf(primary())).toBe('Tea done');
+    expect(within(card()).queryByText(GUEST_HINT)).toBeNull();
+    expect(within(card()).queryByText(/guest/i, HIDDEN_OK)).toBeNull();
+
+    const legacy = row({ member_name: null, tea_state: 'served' });
+    expect('visit_kind' in legacy).toBe(false);
+    await view.rerender(<Harness rows={[legacy]} />);
+    expect(within(card()).queryByText(/guest/i, HIDDEN_OK)).toBeNull();
+    expect(within(card()).queryByText('◇', HIDDEN_OK)).toBeNull();
+  });
+
+  it('QueueOrderCard — UX-AC-B20 tag row wraps', async () => {
+    await render(<Harness rows={[guest()]} />);
+    const c = card('tea', '015');
+    const word = within(c).getByText('Guest');
+    const token = within(c).getByText('015');
+    const chip = word.parent as unknown as HostNode;
+    const tokenRow = (token as unknown as HostNode).parent!;
+    // The tag sits under the token row, never inside it next to the pill.
+    expect(ancestors(word)).not.toContain(tokenRow);
+    expect(chip).not.toBe(tokenRow);
+    // Not pinned over the card (the "⋯" corner).
+    for (const n of [chip, ...ancestors(chip).slice(0, ancestors(chip).indexOf(c as unknown as HostNode))]) {
+      expect(flat(n).position).not.toBe('absolute');
+    }
+    // Its row stacks or wraps; the word is never cut.
+    const holder = flat(chip.parent);
+    if (holder.flexDirection === 'row' || holder.flexDirection === 'row-reverse') expect(holder.flexWrap).toBe('wrap');
+    expect(word.props.numberOfLines).toBeUndefined();
+    expect(word.props.maxFontSizeMultiplier === undefined || Number(word.props.maxFontSizeMultiplier) >= 1.5).toBe(true);
+    // The summary keeps the "⋯" column free.
+    const summary = ancestors(word).find((n) => n.props.accessible === true);
+    expect(summary).toBeDefined();
+    expect(Number(flat(summary).paddingRight ?? 0)).toBeGreaterThanOrEqual(48);
+  });
+
+  it('QueueOrderCard — UX-AC-B21 guest primary ≥ 56', async () => {
+    // Green on arrival (listed): the guest card reuses the 05 primary.
+    const view = await render(<Harness rows={[guest()]} />);
+    expect(size(primary('tea', '015'), 'Height')).toBeGreaterThanOrEqual(56);
+    expect(size(more('tea', '015'), 'Height')).toBeGreaterThanOrEqual(48);
+    expect(size(more('tea', '015'), 'Width')).toBeGreaterThanOrEqual(48);
+    await view.rerender(<Harness rows={[guest({ tea_state: 'served' })]} />);
+    expect(size(primary('tea', '015'), 'Height')).toBeGreaterThanOrEqual(56);
+  });
+});
