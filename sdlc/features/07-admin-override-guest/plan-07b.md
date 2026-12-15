@@ -855,3 +855,32 @@ Not recommended to cut: B1 characterization, B2 shape tests, B5 isolation, B7 do
 #### orchestrator · B7 tick · 2026-12-15
 - B7 ticked on verifier PASS. Session server restarted ~20:20 IST; worktrees and pushed work intact; B8 builder resumed. Next: B8 (tests 35d6546 pre-drafted).
 
+
+#### tester · B8 · 2026-12-15
+- **Read:** CLAUDE.md; architecture.md (D-63 amended, D-64, D-65, Test paths); plan-07b.md conventions (vt non-literal/cast rule), "Fast-lane batches", B8 + its "Tests first" line, B10a, P-B14, Files rows; spec-07b.md UX §B8.1, UX-AC-B16/B17, FR-B5, B-2 (a), §9 #6–#10.
+- **Produced:** 6eb020c `test: 07-B B8 Vitest (red: domain move + audit guest copy absent)` (on c7e6885; only these 6 test files). Ruled edits: `queue.test.ts` #6 (`'visit_kind'` last; `it` title = plan name), `credits.test.ts` #7 (7 values, `'adjustment'` last; title "= 7") + new adjustment-rules case, `audit-query.test.ts` #9 (`'visit_kind'`), `LedgerList.test.tsx` #8 part 1 (P-B14: the 07-A case l.171–208 replaced by the UX-AC-B16 label case; no token-line assertion). Appends: `ledgerCopy.test.ts` (2 rows), `audit-copy.test.ts` describe `07-B guest rows (UX §B8.1)` (#10 additive; fixture and `toHaveLength(23)` untouched). New exports read through namespace objects / `as never` / a local wider copy type, so typecheck stays green. Local: `pnpm lint` 0, `pnpm typecheck` 0, `test-pitfalls` 14/14.
+- **Red run:** ci run **49569046195** (PR #121, head 6eb020c), job `unit` 152629575202 failed; `typecheck` 152629575231, `lint` 152629575331, `build` 152629575430 green.
+  - **CI shows only the 5 domain reds:** `pnpm test:unit` runs `pnpm -r test`, which stops at the first failing workspace (`ERR_PNPM_RECURSIVE_RUN_FIRST_FAIL @wp/domain`), so the web and mobile Vitest/jest runs did not execute in this job. Their 7 reds are proven **locally only** (`pnpm -r --no-bail --if-present test` on 6eb020c: domain 5 failed / 2326 passed; web 6 failed / 637 passed; mobile 1 failed / 513 passed). The builder's green run is their first CI execution. [Certain from the job log.]
+  - Domain (CI + local):
+    1. `queue.test.ts > STAFF_QUEUE_COLUMNS is exactly the 20 names + visit_kind last` — constant has 20 names.
+    2. `credits.test.ts > LEDGER_ENTRY_TYPES = 7, adjustment last (…)` — 6 values.
+    3. `credits.test.ts > ADJUSTMENT_MAX is 100 and isValidAdjustment matches the 07-A table (from @wp/domain)` — "isValidAdjustment is exported: expected 'undefined' to be 'function'".
+    4. `ledgerCopy.test.ts > adjustment on android → Correction` — "Other entry".
+    5. `ledgerCopy.test.ts > adjustment on console → Adjustment` — "Other entry".
+  - Web (local):
+    6. `audit-query.test.ts > first page: one read of console_audit_events with exactly the API select list, center id and limit 51` — select lacks `visit_kind`.
+    7. `audit-copy.test.ts > 07-B guest rows (UX §B8.1) > visit.guest_created has its label, About and Details` — "Other change".
+    8. `… > guest order.advanced About` — About "—".
+    9. `… > guest visit.cancelled About and Details` — About "—".
+    10. `… > guest visit.day_closed Details` — About "—".
+    11. `… > guest rows never print tea_code/shake_code/temperature_code` — output "Other change | — | visit.guest_created", no "Guest · token 015".
+  - Mobile (local):
+    12. `LedgerList.test.tsx > LedgerList — UX-AC-B16 Correction label: both rows read Correction, signed change, unlinked row label, no reason/actor` — "Unable to find an element with text: Correction"; rows render "Other entry".
+- **Green on arrival (guard, not red evidence):** `audit-copy.test.ts > 07-B guest rows > member rows with visit_kind member or null keep the 07-A About and Details` (local).
+- **L-1 sweep:** one break found and resolved: `LedgerList.test.tsx` l.172–207 (07-A characterization, ruled #8) would turn red at B8's green run because `LedgerList.tsx` takes its label from `ledgerCopy.ts` and jest-expo reads `@wp/domain` from source; planner split #8 (P-B14, c48669a): label case here, token-line case appended in B10a. Kept, unedited and safe: `adjustment.test.ts` l.81–84 (compares the two label functions over all types), `MemberWallet.test.tsx` l.295–312, `apps/mobile/src/lib/queue.test.ts` (constant vs itself), `seed-volume-guard.test.ts` T14 + `volume-timing.test.sh` (constant read at run time; no `visit_kind` text), `queue-visibility.test.ts` l.216 (view has `visit_kind` since B5), 0038 l.108–119 (literal 20-name subset), `domain-sync.test.sh` (builder runs `sync-domain.sh`). testIDs: none.
+- **Assumptions / ambiguities:**
+  1. [Certain] #6/#7 `it`/describe titles renamed to the plan names; assertions changed exactly as ruled.
+  2. [Likely] Guest `order.advanced` Details: exact "Tea · token 015 · In queue → Preparing"; for Tea done, guest output = member output + the 07-A start/end checks (§B8.1 "as 07-A"; the 07-A test never pinned the middle).
+  3. [Likely] Guest cancel/day-close `after` shapes = the 05 shapes with `refund_entry_id: null` (M5 reuses the 05 functions); `visit.guest_created` uses AC-B1's exact keys.
+  4. [Certain] No web-side test that `apps/web/lib/adjustment.ts` re-exports the domain functions by identity (`adjustment.test.ts` is on the "Not changed" list).
+- **Next:** builder B8 (interfaces per the step); verifier reads run 49569046195 `unit` for reds 1–5 and the local list above for 6–12, which first execute in CI on the green run.
