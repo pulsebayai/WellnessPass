@@ -151,8 +151,10 @@ describe('constants exact (timeouts, bounds, SETTINGS_REFRESH_MS, SERVED_LINGER_
   });
 });
 
+// 07-B B8, ruled #6 (owner 15 Dec 14:56; spec-07b §9): + 'visit_kind' last (D-56 amended, D-65). The view has 24
+// columns; the app selects these 21 (0038 keeps its 20-name subset check, N-1).
 describe('STAFF_QUEUE_COLUMNS exact list', () => {
-  it('P-3 column list, in order', () => {
+  it('STAFF_QUEUE_COLUMNS is exactly the 20 names + visit_kind last', () => {
     expect([...STAFF_QUEUE_COLUMNS]).toEqual([
       'visit_id',
       'center_id',
@@ -174,6 +176,7 @@ describe('STAFF_QUEUE_COLUMNS exact list', () => {
       'shake_queued_at',
       'shake_state_changed_at',
       'refunded',
+      'visit_kind',
     ]);
   });
 });
