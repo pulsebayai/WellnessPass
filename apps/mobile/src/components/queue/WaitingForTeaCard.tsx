@@ -4,6 +4,7 @@ import { StyleSheet, Text, View } from 'react-native';
 import type { StaffQueueRow } from '../../lib/supabase';
 import { colors, radius } from '../../lib/theme';
 import type { QueueActions } from '../../lib/useQueueAction';
+import { GUEST_SUMMARY_WORD, GUEST_TEA_HINT, GuestTag } from './GuestTag';
 import { CardLine, MoreButton, QueuePrimary, tokenDigits, useCardAction } from './QueueOrderCard';
 
 // Shake tab "Waiting for tea" card (05 UX §2c section, §0 3–5): one compact card per visit whose shake is `locked`.
@@ -65,7 +66,9 @@ export function WaitingForTeaCard({
   const teaText = TEA_TEXT[card.shown] ?? '';
   const served = card.shown === 'served';
   const infoLeaving = card.beat !== null && card.beat.label === null;
-  const summary = `${[`Token ${digits}`, row.member_name, row.shake_label, teaText.toLowerCase()].filter(Boolean).join(', ')}.`;
+  // 07-B (UX §B5.2): the visit kind decides, never a null name.
+  const isGuest = row.visit_kind === 'guest';
+  const summary = `${[`Token ${digits}`, isGuest ? GUEST_SUMMARY_WORD : row.member_name, row.shake_label, teaText.toLowerCase()].filter(Boolean).join(', ')}.`;
 
   return (
     <View testID={`waiting-card-${token}`} style={s.card}>
@@ -73,7 +76,7 @@ export function WaitingForTeaCard({
         <Text style={s.token} maxFontSizeMultiplier={1.5}>
           {token}
         </Text>
-        {row.member_name ? <Text style={s.name}>{row.member_name}</Text> : null}
+        {isGuest ? <GuestTag /> : row.member_name ? <Text style={s.name}>{row.member_name}</Text> : null}
         <Text style={s.drinks}>{row.shake_label}</Text>
         <Text style={s.drinks}>{teaText}</Text>
       </View>
@@ -101,6 +104,7 @@ export function WaitingForTeaCard({
             onPress={card.press}
           />
         ) : null}
+        {isGuest && served && !endedLabel ? <Text style={s.muted}>{GUEST_TEA_HINT}</Text> : null}
         {!served && !endedLabel ? <Text style={s.muted}>Tea isn't served yet.</Text> : null}
         {served && !online && !endedLabel ? <Text style={s.muted}>{OFFLINE_REASON}</Text> : null}
         {card.line && !endedLabel ? <CardLine line={card.line} lineRef={card.lineRef} onRetry={card.retry} /> : null}

@@ -48,9 +48,12 @@ export function LedgerList({ rows, hasMore, onShowMore }: Props) {
         const label = ledgerEntryLabel(row.entry_type, 'android');
         const order = row.order_ref ? `, order ${row.order_ref}` : '';
         // 04: a debit names its visit token (UX §1 History, §12 `ledger.debit.secondary`); 05: a refund too
-        // (UX §3 History, `ledger.refund.secondary`).
+        // (UX §3 History, `ledger.refund.secondary`); 07-B: a visit-linked adjustment ("Correction") too (UX §B7).
         const token =
-          (row.entry_type === 'debit' || row.entry_type === 'refund') && row.visit_token_no != null ? row.visit_token_no : null;
+          (row.entry_type === 'debit' || row.entry_type === 'refund' || row.entry_type === 'adjustment') &&
+          row.visit_token_no != null
+            ? row.visit_token_no
+            : null;
         const tokenSpoken = token !== null ? `, token ${formatToken(token).split('').join(' ')}` : '';
         return (
           <View
