@@ -27,7 +27,7 @@ export function nextStaffState(kind: QueueOrderKind, state: QueueOrderState): Qu
 export const VISIT_END_REASONS = ['served', 'staff_cancelled', 'day_closed'] as const;
 export type VisitEndReason = (typeof VISIT_END_REASONS)[number];
 
-export const QUEUE_ACTIONS = ['advance', 'tea_done', 'cancel', 'refund'] as const;
+export const QUEUE_ACTIONS = ['advance', 'tea_done', 'cancel', 'refund', 'guest'] as const;
 export type QueueAction = (typeof QUEUE_ACTIONS)[number];
 
 /** Client time limit for one queue-action call. */
@@ -100,7 +100,16 @@ export type QueueRequest =
   | { action: 'advance'; idempotencyKey: string; orderId: string; expectedState: QueueOrderState }
   | { action: 'tea_done'; idempotencyKey: string; visitId: string }
   | { action: 'cancel'; idempotencyKey: string; visitId: string; reason: string; refund: boolean }
-  | { action: 'refund'; idempotencyKey: string; visitId: string; reason: string };
+  | { action: 'refund'; idempotencyKey: string; visitId: string; reason: string }
+  | {
+      action: 'guest';
+      idempotencyKey: string;
+      centerId: string;
+      teaFlavorId: string | null;
+      surprise: boolean;
+      temperatureId: string | null;
+      shakeId: string | null;
+    };
 
 export type QueueRequestError = 'invalid_request' | 'invalid_transition' | 'reason_required';
 
@@ -113,6 +122,7 @@ const KEYS: Record<QueueAction, readonly string[]> = {
   tea_done: ['action', 'idempotencyKey', 'visitId'],
   cancel: ['action', 'idempotencyKey', 'visitId', 'reason', 'refund'],
   refund: ['action', 'idempotencyKey', 'visitId', 'reason'],
+  guest: ['action', 'idempotencyKey', 'centerId', 'teaFlavorId', 'surprise', 'temperatureId', 'shakeId'],
 };
 
 /**
@@ -139,6 +149,15 @@ export function validateQueueRequest(
     const s = b.expectedState;
     if (typeof s !== 'string' || !(ORDER_STATE_VALUES as readonly string[]).includes(s)) return bad;
     if (s !== 'queued' && s !== 'preparing' && s !== 'served') return { ok: false, code: 'invalid_transition' };
+    return { ok: true, value: b as QueueRequest };
+  }
+
+  if (action === 'guest') {
+    // 07-B: shape only; the selection rules (shake_required, invalid_order) are checked by the caller
+    // (queue-action: validateOrderSelection) and again in SQL, so this file stays import-free.
+    if (!isUuid(b.centerId)) return bad;
+    if (![b.teaFlavorId, b.temperatureId, b.shakeId].every((v) => v === null || isUuid(v))) return bad;
+    if (typeof b.surprise !== 'boolean') return bad;
     return { ok: true, value: b as QueueRequest };
   }
 
