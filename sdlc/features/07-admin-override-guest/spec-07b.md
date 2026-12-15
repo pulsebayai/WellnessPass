@@ -325,7 +325,7 @@ Example data: "E2E Center", token `015`, Ginger / Warm / Vanilla (menu labels fr
 4. **Untrusted params (D-51).** The guest sheet is an in-place `BottomSheet` inside the Queue. It has no route and no params, so no link can open it, prefill it, show a token or write. The result panel shows only values from the server's 200 answer for this sheet's own request.
 5. **Server confirms (principle 4, D-48).** The token is shown only after the 200. There is no optimistic card. The idempotency key is made on the press. The same key and body are re-sent only after no answer (network, the client's 10 s limit `QUEUE_ACTION_TIMEOUT_MS`, 5xx). Any definite answer, "Change drinks" or closing the sheet drops the key [Certain: `useQueueAction.ts`, `queue.ts` l.34].
 6. **Focus rules (04/05 Android).** Focus moves or the screen announces, never both. Refusal lines get focus only and are not live regions. The sheet title gets focus on open (`BottomSheet`). The 05 beat and vibration rules apply unchanged.
-7. **Copy lives in** `@wp/domain` (A-3 (a) moves the adjustment labels there in 07-B): `ledgerEntryLabel('adjustment', …)`, a `guestCopy` block (proposed) and an `errorCopy` queue variant for `not_refundable` with `visitKind:'guest'`. Web-only audit strings stay in `apps/web/lib/audit-copy.ts`.
+7. **Copy lives in** `@wp/domain` (A-3 (a) moves the adjustment labels there in 07-B): `ledgerEntryLabel('adjustment', …)` and a `guestCopy` block (proposed). No `errorCopy` change: a guest `not_refundable` shows the generic 05 copy (cut C-2, owner 15 Dec 14:56). Web-only audit strings stay in `apps/web/lib/audit-copy.ts`.
 
 ---
 
@@ -421,7 +421,7 @@ The Tea tab stays where it was: the result does not switch tabs or scroll the li
 | 7 | Taps **"Done"** | Sheet closes; toast "Guest token 015 added."; tea card at the bottom of the Tea tab with "◇ Guest" | **3** |
 | 8 | Serves as for any member: Start preparing → Mark served → **Tea done** (staff taps it; the guest has no app) → shake: Start preparing → Mark served | 05 cards, beat, vibration; TV shows 015 | ≤ 2 taps per state change (unchanged) |
 
-Taps outside the drink choices: exactly 3. With the fixture menu (one temperature) the full path is 5 taps.
+Taps outside the drink choices: exactly 3. With the fixture menu (two temperatures, Hot and Cold, so nothing is preselected; `scripts/menu-default.ts`, T-B3) the full path is 6 taps: "Add guest", a flavor, a temperature, a shake, "Add guest visit", "Done".
 
 ---
 
@@ -440,7 +440,7 @@ All refusal lines go in the alert slot above the primary. They show a "!" glyph 
 | `center_inactive` | The sheet closes. Existing access screen **"{E2E Center} is turned off"** / **"Queue actions are paused while the center is turned off. Ask your center admin."** |
 | `unauthorized` / `pin_change_required` | The sheet closes. The existing 02 R9 path: local sign-out, sign-in screen with **"Your access changed. Please sign in again."** |
 | `invalid_request`, `idempotency_conflict`, any other or unknown code | **"We couldn't add the guest visit. Try again."** The key is dropped (a definite answer), so the next press uses a new key. |
-| **Daily token cap reached** (9999 per center per day, D-46) | Today the copied token logic raises 23514, which the function returns as a 500, so the client sees **no answer** and the no-answer row above applies; "Try again" fails the same way [Likely: spec "Token and menu logic copied from `member_check_in`"; D-46 "overflow = 23514 → 500"]. At about 100 visits a day at the pilot this cannot happen. If the architect adds a definite code (Q-B1 (b)): **"No more tokens can be given today at {E2E Center}. Ask your center admin."** with no "Try again". |
+| **Daily token cap reached** (9999 per center per day, D-46) | Today the copied token logic raises 23514, which the function returns as a 500, so the client sees **no answer** and the no-answer row above applies; "Try again" fails the same way [Likely: spec "Token and menu logic copied from `member_check_in`"; D-46 "overflow = 23514 → 500"]. At about 100 visits a day at the pilot this cannot happen. No definite code and no separate copy (Q-B1 (a), decided). |
 
 Hardware back during "Adding…" is ignored. In every other phase it equals "Cancel" (choose / no-answer) or "Done" (result).
 
@@ -489,9 +489,9 @@ All unchanged from 05: guests add no state. The Queue's empty copy "No tea order
 
 - Beat "✓ Cancelled", collapse, focus and one read are as 05.
 - Refusals are as 05: `visit_not_active` → "This visit has already ended. Nothing was changed."; access codes → §2g screens; no answer → "We couldn't confirm this change. Try again to check." + "Try again".
-- **`not_refundable` with `visitKind:'guest'`** (only from a stale or forged request; the UI never asks for it): **"Guests pay in cash, so there's no credit to refund. Nothing was changed."** This needs an `errorCopy` queue variant keyed on `ctx.visitKind === 'guest'` (proposed). The 05 copy "The shake was served, so this visit can't be refunded here." stays the default [Certain: `errorCopy.ts` l.270–271].
+- **`not_refundable` with `visitKind:'guest'`** (only from a stale or forged request; the UI never asks for it): the existing generic 05 queue copy **"The shake was served, so this visit can't be refunded here."** is shown, unchanged [Certain: `errorCopy.ts` l.270–271]. ~~A guest-specific line and `ctx.visitKind`~~ were cut (C-2, owner 15 Dec 14:56).
 - **Not served (refunds):** guest visits are **never listed**. `staff_unserved_visits` filters `v.kind = 'member'` (spec M5) [Certain from the spec]. The screen's intro line "…Refund only if the member should get the credit back." stays true and unchanged. No client filter is needed; the builder adds none (one source of truth).
-- **Day close:** an unserved guest visit from an earlier day is closed by the 15-min job (`day_closed`, AC-B4). It leaves the queue like a member's and appears nowhere on the phone afterwards.
+- **Day close:** an unserved guest visit from an earlier day is closed by the 15-min job (`day_closed`, AC-B7). It leaves the queue like a member's and appears nowhere on the phone afterwards.
 
 ---
 
@@ -533,16 +533,18 @@ Rules for the builder (`audit-copy.ts`):
 ---
 
 ## B9. Accessibility and behaviour ACs (Given/When/Then; ♿ = accessibility). Supersedes spec UX-AC-23..28 (B1 ⊇ part of 23; B4/B5 ⊇ 23; B2/B3/B6 ⊇ 24; B10/B11 ⊇ 25; B13/B14 ⊇ 26; B16 ⊇ 27; B19 ⊇ 28).
-Fixtures: E2E Center with its fixture menu (one temperature), fixture staff, fixture center admin. Guest visits need no member, so no pool member and no fixture wallet is written. jest-expo doubles for refusal codes.
+Fixtures: Maestro uses fixture staff `…0002` at E2E Center on the ephemeral stack only, with its fixture menu (two temperatures, Hot and Cold, so nothing is preselected; T-B3). Playwright and hosted Deno use pool staff at a throwaway `e2e-tmp-*` center or the reusable `e2e-guest-n` (T-B7, T-B10), never E2E Center on hosted dev and never `e2e-queue-n`. Guest visits need no member, so no pool member wallet and no fixture wallet is written. jest-expo uses doubles for menus and refusal codes.
 
 - **UX-AC-B1 Entry (jest-expo).** Given the Queue at E2E Center as staff (one center), then the header reads, in order, the center name, "Add guest" and "More". With two centers it reads the center name, "Add guest", "Change" and "More". "Add guest" has role button, accessibility label "Add guest visit", testID `queue-add-guest`, and a hit area ≥ 48 × 48 dp. Given the `center_inactive` or `forbidden` access screen, or Member view, then no "Add guest" exists.
-- **UX-AC-B2 Sheet content (jest-expo).** Given "Add guest" is pressed and the menu loads, then the sheet shows, in TalkBack order: header "Add a guest", "Close", "For a walk-in without a membership. Collect cash first; no credit is used.", groups "Tea flavor" (incl. "Surprise me" / "We pick a flavor for you"), "Tea temperature", "Shake" (the text "uses 1 credit" appears nowhere), the summary, "Add guest visit" and "Cancel". The one-option temperature is preselected, and no tea flavor is preselected. With all three chosen, the summary reads "{tea} · {temp} — tea", "{shake} — shake" and "Guest pays in cash at the counter.".
+- **UX-AC-B2 Sheet content (jest-expo).** Given "Add guest" is pressed and the menu loads, then the sheet shows, in TalkBack order: header "Add a guest", "Close", "For a walk-in without a membership. Collect cash first; no credit is used.", groups "Tea flavor" (incl. "Surprise me" / "We pick a flavor for you"), "Tea temperature", "Shake" (the text "uses 1 credit" appears nowhere), the summary, "Add guest visit" and "Cancel". With a menu double that has one temperature, that temperature is preselected; with two temperatures (as the fixture menu, Hot and Cold) none is. No tea flavor is ever preselected. With all three chosen, the summary reads "{tea} · {temp} — tea", "{shake} — shake" and "Guest pays in cash at the counter.".
 - **UX-AC-B3 Validation ♿ (jest-expo).** Given nothing chosen, when "Add guest visit" is pressed, then no request is sent, "Choose a tea flavor." and "Choose a shake." show under their groups (not live regions), and an accessibility focus event goes to the "Tea flavor" group.
-- **UX-AC-B4 Create, tap budget (Maestro, intent metric 5).** Given the Queue at E2E Center, when the staff member taps "Add guest", a tea flavor, a shake, "Add guest visit" and "Done", then:
+- **UX-AC-B4 Create, tap budget (Maestro, intent metric 5).** Given the Queue at E2E Center, when the staff member taps "Add guest", a tea flavor, a temperature, a shake, "Add guest visit" and "Done" (6 taps with the fixture menu, T-B3), then:
   - `guest-token` shows a 3-digit token before "Done";
   - the taps outside the drink choices are exactly 3;
   - the toast "Guest token {token} added." shows;
-  - the Tea tab lists a card `queue-card-tea-{token}` at the bottom, holding the text "Guest" and no member name.
+  - the Tea tab lists a card `queue-card-tea-{token}` whose label reads "Token …, guest, …" and holds no member name.
+
+  "At the bottom of the Tea tab" (FIFO by `tea_queued_at`) is proven in jest-expo (QueueScreen with a read double where the guest row has the latest `tea_queued_at`), not in Maestro (T-B4).
 - **UX-AC-B5 Result ♿ (jest-expo).** Given a 200 with `tokenNo` 15 and labels Ginger / Warm / Vanilla / `surprise:true`, then:
   - the title reads "Guest visit added";
   - the token element has label "Guest token 0 1 5" and gets exactly one accessibility focus event;
@@ -583,21 +585,21 @@ Fixtures: E2E Center with its fixture menu (one temperature), fixture staff, fix
   - no checkbox role element and no text containing "Refund" exist;
   - after a reason and "Cancel visit", the request is `{action:'cancel', visitId, reason, refund:false}` and the toast reads "Guest token 015 cancelled.".
 
-  Given a refusal `not_refundable` with `{visitKind:'guest'}`, then "Guests pay in cash, so there's no credit to refund. Nothing was changed." shows.
-- **UX-AC-B14 Not served (jest-expo + pgTAP owner: tester).** Given a cancelled guest visit and a cancelled member visit with a cancelled shake today, then Not served lists only the member visit.
+  Given a refusal `not_refundable` with `{visitKind:'guest'}`, then the generic 05 copy "The shake was served, so this visit can't be refunded here." shows (cut C-2: no guest-specific line).
+- **UX-AC-B14 Not served (pgTAP only, T-B6: the screen has no client filter by design).** Given a cancelled guest visit and a cancelled member visit with a cancelled shake today, then Not served lists only the member visit.
 - **UX-AC-B15 TalkBack path ♿ (manual on staging, real phone; plus jest-expo order check).** Given TalkBack on, then swiping from "Add guest" reaches, in order: sheet title → Close → intro line → Tea flavor tiles → Tea temperature tiles → Shake tiles → summary → "Add guest visit" → "Cancel". Every control is announced with its role, and selected tiles as selected. After acceptance focus is on "Guest token 0 1 5"; after Done focus is on "Add guest visit".
 - **UX-AC-B16 "Correction" ♿ (jest-expo).** Given a member history with an `adjustment` +1 linked to token 12 and an unlinked `adjustment` −2, then:
   - the rows read "Correction" / "Token 012" / "+1" and "Correction" / "−2" (U+2212);
   - their labels are "Correction, token 0 1 2, {date}, 1 credit added" and "Correction, {date}, 2 credits removed";
   - no reason or actor text appears;
   - `ledgerEntryLabel('adjustment','console')` is "Adjustment".
-- **UX-AC-B17 Audit rows (Playwright).** Given a guest visit created by the fixture staff and then cancelled with reason "Guest left", when the center admin opens Audit log with "Queue and visits", then:
+- **UX-AC-B17 Audit rows (Playwright).** Given a guest visit created by a pool staff member at a throwaway center X (not the fixture staff, not E2E Center; T-B7) and then cancelled with reason "Guest left", when X's center admin opens Audit log with "Queue and visits", then:
   - one row reads Action "Guest visit added", Who "{staff name}" / "Staff", About "Guest · token {token}", Reason "—", Details "Token {token} · guest · no credit used";
   - one row reads "Visit cancelled", About "Guest · token {token}", Reason "Guest left", Details "Token {token} · guest";
   - no `tea_code`/`shake_code` value appears in the page.
 - **UX-AC-B18 TV unchanged (Playwright, existing TV fixture).** Given a guest visit with tea `queued`, then `/tv/<slug>` shows `tv-row-tea-{token}` "In queue" exactly as for a member token, and the page text contains no "Guest".
 - **UX-AC-B19 No link opens it (D-51, jest-expo routing).** Given `wellnesspass://queue?guest=1&token=015` or `wellnesspass://?addGuest=1` (any params), then no guest sheet opens, no token is shown, no vibration fires and no `queue-action` call is made.
-- **UX-AC-B20 Narrow and large text ♿ (jest-expo layout + manual).** Given a 320 dp width and font scale 2.0:
+- **UX-AC-B20 Narrow and large text ♿ (jest-expo style check + manual real-phone check; T-B8: RN jest has no layout engine).** jest-expo checks the styles that make the following true: header row `flexWrap: 'wrap'`, no `numberOfLines` on the three header labels, hit areas ≥ 48, sheet content in a ScrollView, token `maxFontSizeMultiplier` 1.5, tag row wraps. The manual release-checklist line checks the real fit. Given a 320 dp width and font scale 2.0:
   - the header shows "Add guest", "Change" and "More" with no truncation (on a second row when needed), each ≥ 48 × 48 dp;
   - the sheet scrolls to "Cancel";
   - the result token is fully visible (`maxFontSizeMultiplier` 1.5 caps it at 96 sp);
@@ -633,11 +635,11 @@ Release checklist lines (proposed for `sdlc/releases/R1.md`, manual on staging):
 1. **`staff_queue.visit_kind`** (`'member' | 'guest'`) for every row. For guests: `member_name` null, `is_own` false, `refunded` false (spec M5) [Certain from the spec]. The mobile `StaffQueueRow` type and `STAFF_QUEUE_COLUMNS` gain `visit_kind`. The columns list lives in `@wp/domain` and is copied to `_shared` by `sync-domain.sh` [Certain: `queue.ts` l.2–3], so the architect owns that change.
 2. **`staff_unserved_visits` excludes guests** (`v.kind = 'member'`), so the client has no filter.
 3. **Guest 200 body** carries `tokenNo` and the server-resolved `tea.label`, `tea.temperatureLabel`, `tea.surprise`, `shake.label` (spec API) for the result line, and `visitId` for the announcement suppression.
-4. **`not_refundable` body `{visitKind:'guest'}`** for cancel-with-refund / refund on a guest visit, plus a new `ErrorCopyContext.visitKind` (queue surface).
+4. **`not_refundable` body `{visitKind:'guest'}`** for cancel-with-refund / refund on a guest visit. ~~A new `ErrorCopyContext.visitKind`~~ was cut (C-2): the client shows the generic 05 copy.
 5. **`console_audit_events.visit_kind`**, appended (spec M5). The audit page renders "Guest · token …" from it.
 6. **`visit.guest_created` `actor_role`** = the actor's role at the center (`staff` or `center_admin`), so Who shows the right role line [Likely; the architect confirms].
 7. **`QueueRequest` gains the `guest` variant** with its exact key set (spec API: `centerId`, `teaFlavorId|null`, `surprise`, `temperatureId`, `shakeId`), so `useQueueAction`'s same-request comparison works unchanged.
-8. **Token cap:** a definite code or the current 5xx (Q-B1).
+8. **Token cap:** the current 5xx, no new code (Q-B1 (a), decided).
 9. **`ledger_history.visit_token_no` for linked adjustments** (already there through `visit_id` since 07-A) [Likely: the 07-A console uses it for "Adjustment · Token 012"].
 
 ---
@@ -651,46 +653,46 @@ Release checklist lines (proposed for `sdlc/releases/R1.md`, manual on staging):
 | `QueueOrderCard`, `WaitingForTeaCard` | existing | changed | Tag, summary word, served hint; optional behaviour only by `row.visit_kind` (05 P-18 rule). |
 | `CancelSheet` | existing | changed | Guest branch by `row.visit_kind`. |
 | `LedgerList` | existing | changed | Token for `adjustment`. |
-| `ledgerCopy.ts`, `errorCopy.ts`, `queue.ts` (`STAFF_QUEUE_COLUMNS`, `QueueRequest`) | `packages/domain` | changed | Android fingerprint changes (expected: the one cold build O-7 planned). |
+| `ledgerCopy.ts`, `queue.ts` (`STAFF_QUEUE_COLUMNS`, `QueueRequest`); `errorCopy.ts` unchanged (C-2) | `packages/domain` | changed | Android fingerprint changes (expected: the one cold build O-7 planned). |
 | `audit-copy.ts` | `apps/web/lib/` | changed | Guest action label, About and Details. |
 | `ChoiceGroup`, `BottomSheet`, `ReasonPicker`, `StaffPill`, TV board | existing | **unchanged** | — |
 
 ---
 
-## B13. Open UX questions (recommendation first)
+## B13. UX questions (all **Decided (owner 15 Dec 14:56): (a)**)
 - **Q-B1 Daily token cap for guests.**
   - (a) **Keep the current 5xx**: the client shows "We couldn't confirm the guest visit…" and retries fail the same way. No new code. It cannot be reached at pilot volume (≈ 100 visits/day against 9999).
   - (b) The guest function returns a definite code (e.g. `token_limit_reached`, 409) with the copy in §B4.
 
-  **Recommend (a)** for R1 (no extra SQL branch in a copied block). Revisit with multi-center rollout.
+  **Recommend (a)** for R1 (no extra SQL branch in a copied block). Revisit with multi-center rollout. **Decided (owner 15 Dec 14:56): (a).**
 - **Q-B2 Closing the sheet after no answer.**
   - (a) **Allow it**, drop the key, and show the Queue notice "We couldn't confirm the last guest visit. Check the Tea queue for a new guest token before adding it again."
   - (b) Block closing until a definite answer (staff can be stuck on a dead connection at peak).
   - (c) Keep the frozen key across re-opening for identical drinks. This is unsafe: a second real guest with the same drinks would replay the first guest's token.
 
-  **Recommend (a).**
+  **Recommend (a).** **Decided (owner 15 Dec 14:56): (a).**
 - **Q-B3 Hint "No app for guests: tap Tea done when they finish." on served guest teas.**
   - (a) **Show it** (muted, one line, only in tea `served`): staff otherwise wait for a "Done with tea" that never comes, which blocks the guest's shake.
   - (b) Omit it (cleaner card; rely on training).
 
-  **Recommend (a)**; drop it after the pilot if staff find it noisy.
+  **Recommend (a)**; drop it after the pilot if staff find it noisy. **Decided (owner 15 Dec 14:56): (a).**
 - **Q-B4 Tea queue empty copy.**
   - (a) **Keep** "No tea orders right now. New check-ins appear here."
   - (b) "No tea orders right now. New check-ins and guests appear here."
 
-  **Recommend (a)**: the "Add guest" button is next to it, and staff create guests themselves.
+  **Recommend (a)**: the "Add guest" button is next to it, and staff create guests themselves. **Decided (owner 15 Dec 14:56): (a).**
 - **Q-B5 "Surprise me" for guests.**
   - (a) **Offer it**: same menu and server logic as members, and the result shows the picked flavor.
   - (b) Hide it: one less tile, but a second tea list to maintain.
 
-  **Recommend (a).**
+  **Recommend (a).** **Decided (owner 15 Dec 14:56): (a).**
 
 ---
 
 ## Handoff
 
 ## Test strategy
-(tester, 15 Dec 2026. Written from AC-B1..B13, M4/M5, the `guest` API and Q-B2 key rule, NFR (T18, reconciliation part 1/7, B-4, lock orders), the designer's UX-AC-B1..B21, intent O-1..O-10 and the 07-A lessons in plan.md. The architect's names and API win over UX text. Every file:line below was read on `feat/07-admin-override-guest-b` at the spec-merge HEAD.) Suites and places as spec.md Test strategy: **pg** pgTAP `supabase/tests/` · **fn** Deno `supabase/tests/functions/` · **vt** Vitest (`packages/domain`, `apps/web/lib`) · **jx** jest-expo + RNTL · **pw** Playwright `apps/web/e2e/` · **mo** Maestro `apps/mobile/.maestro/` · **sh** `scripts/tests/`, `supabase/tests/migrations/` · **M** manual. Where: **PR** = CI ephemeral stack (mo only with the `mobile-e2e` label, D-07) · **L** = ephemeral only (direct SQL, races, held transactions, timezone trick, rate limit) · **N** = also the hosted-dev nightly · **S** = `@smoke` (prod-safe, read-only, token-less) · **M** = manual (R1 staging checklist). Every new test goes red before its step's code (D-44: the tester's handoff records run id, failing test names, reason); vt/jx/sh run locally first; pg/fn/pw/mo go red → green in CI only (D-08). Pitfalls from CLAUDE.md apply to every new jx/mo file (`await` unmount/act, `jest.clearAllMocks()`, `props.children` walks, `includeHiddenElements`, `useOnline` + netinfo mocks in route tests, cycle-safe `toJSON`, no `${…}` with a regex `{n}` on one Maestro line, `Promise.resolve(builder)`).
+(tester, 15 Dec 2026; **post-gate 15 Dec**: owner approved the spec 15 Dec 14:56 IST with all recommendations; cut C-1 (no T18) and C-2 (no `errorCopy` `visitKind` variant) applied below; T-B1..T-B11 decided as recorded in §11. Written from AC-B1..B13, M4/M5, the `guest` API and Q-B2 key rule, NFR (reconciliation part 1/7, B-4, lock orders), the designer's UX-AC-B1..B21, intent O-1..O-10 and the 07-A lessons in plan.md. The architect's names and API win over UX text. Every file:line below was read on `feat/07-admin-override-guest-b` at the spec-merge HEAD.) Suites and places as spec.md Test strategy: **pg** pgTAP `supabase/tests/` · **fn** Deno `supabase/tests/functions/` · **vt** Vitest (`packages/domain`, `apps/web/lib`) · **jx** jest-expo + RNTL · **pw** Playwright `apps/web/e2e/` · **mo** Maestro `apps/mobile/.maestro/` · **sh** `scripts/tests/`, `supabase/tests/migrations/` · **M** manual. Where: **PR** = CI ephemeral stack (mo only with the `mobile-e2e` label, D-07) · **L** = ephemeral only (direct SQL, races, held transactions, timezone trick, rate limit) · **N** = also the hosted-dev nightly · **S** = `@smoke` (prod-safe, read-only, token-less) · **M** = manual (R1 staging checklist). Every new test goes red before its step's code (D-44: the tester's handoff records run id, failing test names, reason); vt/jx/sh run locally first; pg/fn/pw/mo go red → green in CI only (D-08). Pitfalls from CLAUDE.md apply to every new jx/mo file (`await` unmount/act, `jest.clearAllMocks()`, `props.children` walks, `includeHiddenElements`, `useOnline` + netinfo mocks in route tests, cycle-safe `toJSON`, no `${…}` with a regex `{n}` on one Maestro line, `Promise.resolve(builder)`).
 
 ### 1. Files
 New (all under test paths):
@@ -701,11 +703,11 @@ New (all under test paths):
 - pg **`0052_grants_07b`** (grants summary 07-B; one overload; attributes; restated ACLs; `visit_kind` USAGE).
 - sh **`supabase/tests/migrations/07b_down.test.sh`** (AC-B12, §6; if the owner rules B-3 (a)).
 - fn **new `queue-action-guest.test.ts`** (L + N) — **not** an append to `queue-action.test.ts`: that file closes with `reconcile05` over its centers (l.920–921), which counts **every** visit of the center against debits (`test-utils/queue.ts` l.338–415); one guest visit at `e2e-queue-n` would make it fail on hosted dev for ever (visits are never deleted, D-38) [Certain]. Own pool and own center (§10). Plus `admin-sql-concurrency.test.ts` append, describe `07-B races` (L, §4), and a `zz-functions-log.test.ts` append (guest suite: no PIN, phone or marker in the functions log; L).
-- vt `packages/domain/src/queue.test.ts` (guest variant of `validateQueueRequest`), `credits.test.ts`, `ledgerCopy.test.ts`, `errorCopy.test.ts` appends; `apps/web/lib/audit-copy.test.ts`, `audit-query.test.ts` appends.
+- vt `packages/domain/src/queue.test.ts` (guest variant of `validateQueueRequest`), `credits.test.ts`, `ledgerCopy.test.ts` appends (no `errorCopy.test.ts` change, C-2); `apps/web/lib/audit-copy.test.ts`, `audit-query.test.ts` appends.
 - jx (all `*.test.tsx`, excluded from the E2E fingerprint [Certain: `scripts/ci/android-e2e-fingerprint.sh` EXCLUDES]): **new** `components/queue/GuestVisitSheet.test.tsx`; appends to `QueueScreen.test.tsx`, `QueueOrderCard.test.tsx`, `WaitingForTeaCard.test.tsx`, `CancelSheet.test.tsx`, `LedgerList.test.tsx` (replaces the 07-A characterization, §9 #8), `src/queue-routes.test.tsx` (D-51 links).
-- pw `audit-log.spec.ts` append (UX-AC-B17), `tv-real.spec.ts` append (UX-AC-B18); helper `e2e/test-utils` `createGuestVisit` (service-role `rpc/queue_create_guest_visit` with a pool staff actor at a throwaway center).
+- pw `audit-log.spec.ts` append (UX-AC-B17), `tv-real.spec.ts` append (UX-AC-B18), `smoke.spec.ts` append (T-B9, approved); helper `e2e/test-utils` `createGuestVisit` (service-role `rpc/queue_create_guest_visit` with a pool staff actor at a throwaway center).
 - mo **new** `staff-guest.yaml`, `staff-guest-cancel.yaml`; `scripts/queue.js` gains `last_guest`, `expect_guest`, `end_guests` actions (§8).
-- sh appends: `maestro-taps.test.sh` (guest tap counts + settle order), `regression-wiring.test.sh` (07b downs step, cron switch-off, `queue-action-guest.test.ts` in the hosted Deno list), `seed-volume-guard.test.ts` + `volume-timing.test.sh` (T18, part 1 member-only, part 7, B-4; two sessions, §7).
+- sh appends: `maestro-taps.test.sh` (guest tap counts + settle order), `regression-wiring.test.sh` (07b downs step, cron switch-off, `queue-action-guest.test.ts` in the hosted Deno list), `seed-volume-guard.test.ts` + `volume-timing.test.sh` (part 1 member-only, part 7, B-4; no T18, C-1; two sessions, §7).
 
 ### 2. Characterization first (green on the 07-A HEAD, before M4; a trivial test-only step)
 pg `0050_characterization_07b`, test names `char-07b: …`:
@@ -727,7 +729,7 @@ pg `0050_characterization_07b`, test names `char-07b: …`:
 | B8 | pg 0048, one case per clause, each making every other constraint pass (CHECK order is by name, Likely): guest + membership, guest + user, member without membership, member with membership but null user → 23514 `visits_kind_shape`; guest at a non-existent center → 23503 `visits_center_fk` (member-visit variant asserts 23503 only, no constraint name: two RI triggers can fire); order on a guest visit with a user, on a member visit with another or null user → 23514 `orders: user does not match the visit` (BEFORE trigger, before the FK); unknown `visit_id` → 23503; order `center_id` ≠ visit's (same user) → 23503 `orders_visit_center_fk`; at `set constraints … immediate`: guest without tea / without shake / two teas / without its audit row / with an audit row of another action → 23514 guest message verbatim (the "any ledger row" clause cannot be reached at commit, T-B11; proven at insert, row B6); complete guest → passes; member message verbatim (0024 l.494–515 unchanged); `update visits set kind` → 42501 | PR | migration (single) |
 | B9 | pg 0051 matrix + pg 0052 EXECUTE (§5) | PR | RLS/grants (single) |
 | B10 | the whole suite with only §9's rows changed; 0050 green before and after; nightly T7/T10/T11/T16 (post-merge, T-B5) | all; N | — |
-| B11 | sh `volume-timing.test.sh` T18 + parts 1/7 (+B-4) §7; hosted proof post-merge (T-B5) | N dev | script with DB URL (single) |
+| B11 | sh `volume-timing.test.sh` parts 1/7 (+B-4) §7 (no T18, C-1); hosted proof post-merge (T-B5) | N dev | script with DB URL (single) |
 | B12 | sh `07b_down.test.sh` §6; `02_app_role.test.sh` unedited re-runs the new downs on its near-empty stack | PR (db job) | migration + CI step (single) |
 | B13 | sh `mobile-native-unchanged` (unchanged) + fingerprint diff by the verifier + the labelled run logs (§8, T-B1) | PR (label) | — |
 
@@ -746,7 +748,7 @@ pg `0050_characterization_07b`, test names `char-07b: …`:
 | B10 | jx QueueOrderCard: guest row → "◇" hidden (`includeHiddenElements`), "Guest", summary label, no name line; tea `served` → "Tea done" + hint; member row with `member_name:null` → no "Guest", no hint | PR |
 | B11 | jx WaitingForTeaCard: tag, summary, "Tea done" sends `advance` for the tea (one press) | PR |
 | B12 | mo `staff-guest.yaml` second half: Start preparing, Mark served, (Shake tab) Tea done, Start preparing, Mark served, each followed by `extendedWaitUntil` of the next server state; then `queue.js expect_guest` → `completed` | mo L (label) |
-| B13 | jx CancelSheet (guest row): copy, no `checkbox` role and no `/Refund/` text, request `{action:'cancel', visitId, reason, refund:false}`, toast; `not_refundable` + `visitKind:'guest'` → the guest line. mo `staff-guest-cancel.yaml` (UI cancel, `expect_guest` → `cancelled`/`staff_cancelled`) | PR; mo L |
+| B13 | jx CancelSheet (guest row): copy, no `checkbox` role and no `/Refund/` text, request `{action:'cancel', visitId, reason, refund:false}`, toast; `not_refundable` + `visitKind:'guest'` → the generic 05 copy "The shake was served, so this visit can't be refunded here." unchanged (C-2: no guest line, no `visitKind` copy test). mo `staff-guest-cancel.yaml` (UI cancel, `expect_guest` → `cancelled`/`staff_cancelled`) | PR; mo L |
 | B14 | pg 0049 (`staff_unserved_visits` excludes guests). No jx case: the screen has no client filter by design, so a jx "lists only the member" case would only echo its double (T-B6) | PR |
 | B15 | jx order check (children walk of the sheet, then of the result) + **M** TalkBack on a real phone (release checklist §B10 (1)) | PR; M |
 | B16 | jx LedgerList (replaces the 07-A case, §9 #8) + vt `ledgerCopy`: `('adjustment','android')` "Correction", `('adjustment','console')` "Adjustment" | PR |
@@ -755,7 +757,7 @@ pg `0050_characterization_07b`, test names `char-07b: …`:
 | B19 | jx `queue-routes.test.tsx`: `wellnesspass://queue?guest=1&token=015` and `/?addGuest=1` → no `guest-sheet`, no "015", `Vibration.vibrate` not called, no `invokeQueueAction` | PR |
 | B20 | jx style checks only (T-B8): header row `flexWrap: 'wrap'`, no `numberOfLines` on the three labels, hit areas ≥ 48; sheet content scrollable; token `maxFontSizeMultiplier` 1.5; tag row wraps. Real fit at 320 dp / 200 %: **M** | PR; M |
 | B21 | jx style checks: `minHeight` ≥ 56 / ≥ 48 for the listed elements | PR |
-| Smoke | **proposal (T-B9):** `@smoke` anon `rpc/queue_create_guest_visit` → refused (401/403/404, 42501 or PGRST202), nothing executed | S (owner OK) |
+| Smoke | pw `smoke.spec.ts` append (T-B9, **approved** owner 15 Dec 14:56): `@smoke` anon `rpc/queue_create_guest_visit` → refused (401/403/404, 42501 or PGRST202), nothing executed (token-less, read-only) | S |
 
 ### 4. Concurrency and races (fn `admin-sql-concurrency.test.ts` describe `07-B races`; L only, `SUPABASE_DB_URL` must be local)
 One throwaway center per describe (never shared with the 05/07-A races, whose per-iteration checks count all visits of their center); each RPC on its own connection; forced cases use the held-T1 pattern (`pg_blocking_pids` wait) **and assert the waiter's `pg_locks` row** (relation or `advisory` class 4) so a case cannot pass on an accidental serialisation (07-A tester condition); sampled cases 20 iterations; after each iteration the **member-only part 1 SQL and the part 7 SQL verbatim** (the same text session B puts in `volume-timing.test.sh`) over this center return 0, and no 40P01 occurred. A green-on-arrival race proves nothing about a missing lock (07-A R-2 residual): the verifier's static lock-order check against the NFR table is the other half.
@@ -784,65 +786,64 @@ TAP with a fixed plan count and one `ok` line per fact (07_down pattern; missing
 5. `migration repair --status reverted` + `db reset --version <M5>` → objects back (clean re-up); final plain `db reset`.
 - `07_down.test.sh` and the 02–06 down tests need **no** edit: each pins its reset versions and ends with a plain reset [Certain: 07_down l.205, l.526–531; 05_down l.180, l.529, l.543; 06_down l.159, l.261]; `02_app_role.test.sh` runs every down on a near-empty stack (the M4 guard passes: no guest there) [Likely].
 
-### 7. Nightly (`scripts/tests/volume-timing.test.sh`, dev only, after `assert-dev-db-url.sh`; two tester sessions, author ≠ checker)
-- **T18** through `db_gate` (confirm-on-breach, D-62): psql step `T18`, 30 calls exactly as the NFR (owner, own transaction, `set constraints all immediate`, `rollback`), probe admin id and vol-a ids read read-only first (the `T8menu` values; `surprise = true`, flavor null); stdout `t18|<code>|<ms>`; 30 lines all `ok` else FAIL at once (a refusal is never re-measured); p95 ≤ 50 ms; gate line `T18 queue_create_guest_visit (owner, 30 calls, rolled back): db p95 <p> ms[, re-measured <p2> ms] (limit 50 ms) PASS|FAIL`; `T18 samples:` / `confirm-on-breach:` lines as T7. Runs after T17, its own psql step (never inside a reconciliation transaction). Writes nothing (rolled back): no token consumed.
+### 7. Nightly (`scripts/tests/volume-timing.test.sh`, dev only, after `assert-dev-db-url.sh`; two tester sessions, author ≠ checker; **no T18, cut C-1**)
 - **Part 1 (O-10, ruled):** the `reconcile` SQL counts `kind = 'member'` visits per center and per visit, and adds "debits naming a guest visit"; output contract `<m>|<visits>|<debits>` and the line text unchanged.
 - **Part 7:** psql step **`reconcile_guest`** (read-only, all of dev): `r7a|<m>|<guest visits>`, `r7b|…`, `r7c|…`; lines `reconciliation-7a (guest visits: no ledger row; all of dev, read-only): <m> mismatches over <n> guest visits PASS|FAIL`, `-7b (one tea + one shake, null user, the visit's center)`, `-7c (one visit.guest_created row per guest visit, token matches; none orphaned)`; missing/garbled → `no usable result FAIL`; one gate each. The step name avoids `VOLUME_SHARD_RE` (`T1[0-4]|catalog|T17|reconcile07`): `reconcile07b` would match `reconcile07` and land in the heavier shard 1.
 - **B-4 (a):** `reconcile05` part 3 and `reconcile07` 6d count against `kind = 'member'` visits (stricter; §9 #12).
-- **Session A** (tester A, `test:`, red): `seed-volume-guard.test.ts` additive stub fields (`t18`, `t18Nth`, `reconcileGuest`; defaults pass, so every existing test stays green) and new tests, names holding `T18` or `reconcile_guest` (shard 2): T18 30 calls / 50.0 pass / 50.1 fail; a non-`ok` code → FAIL, not re-measured; confirm-on-breach PASS-excused / FAIL; part 1 SQL reads `kind` and names `'member'` and the guest-debit check; part 7 lines parsed, nonzero → FAIL, missing/garbled → FAIL; B-4 SQL text names `'member'` in parts 3 and 6d; "earlier gates unchanged with T18 and part 7 added" (curl counts 92, 40, 20, sign-ins 2, every earlier gate PASS, exactly one `reconciliation ` line); `--self-test` header `# self-test verdict (07-B, AC-B11): …`. Red in CI `scripts volume (2/2)`: no `T18`/`reconciliation-7a` lines, no `kind` in the part 1 SQL. Shard 2 grows ≈ 2–3 min to ≈ 12 min [Likely]; a rebalance is an owner call (#106 precedent), not done by default.
-- **Session B** (tester B, `test:`, green): `volume-timing.test.sh` only — T18, part 7, the part 1/3/6d edits (ruled #11, #12), self-test verdicts. `seed-volume-guard.test.ts` untouched.
-- **Not provable before merge:** dev has no M4/M5 until the deploy's `db push` (T18 42883 and part 1 42703 by construction). Proof after merge: one `regression.yml` dispatch on main after the merge's `deploy` job, then the next nightly (07-A A13(h) pattern; T-B5).
+- **Session A** (tester A, `test:`, red): `seed-volume-guard.test.ts` additive stub field (`reconcileGuest`; defaults pass, so every existing test stays green) and new tests, names holding `reconcile_guest` or `part 1 member` (shard 2; none matches `VOLUME_SHARD_RE`): part 1 SQL reads `kind` and names `'member'` and the guest-debit check; part 7 lines parsed, nonzero → FAIL, missing/garbled → FAIL; B-4 SQL text names `'member'` in parts 3 and 6d; "earlier gates unchanged with part 7 added" (curl counts 92, 40, 20, sign-ins 2, every earlier gate PASS, exactly one `reconciliation ` line); `--self-test` header `# self-test verdict (07-B, AC-B11): …`. Red in CI `scripts volume (2/2)`: no `reconciliation-7a` lines, no `kind` in the part 1 SQL. Shard 2 grows ≈ 1–2 min to ≈ 11 min [Likely]; a rebalance is an owner call (#106 precedent), not done by default.
+- **Session B** (tester B, `test:`, green): `volume-timing.test.sh` only — part 7, the part 1/3/6d edits (ruled #11, #12), self-test verdicts. `seed-volume-guard.test.ts` untouched.
+- **Not provable before merge:** dev has no M4/M5 until the deploy's `db push` (part 1 and part 7 fail 42703 on `visits.kind` by construction). Proof after merge: one `regression.yml` dispatch on main after the merge's `deploy` job, then the next nightly (07-A A13(h) pattern; T-B5).
 
 ### 8. Android plan
-- **Cold build, once per fingerprint:** `packages/domain/src/{queue,credits,ledgerCopy,errorCopy}.ts` and `apps/mobile/src/**` non-test files change the E2E fingerprint [Certain: architecture.md Release policy 1]. `mobile-native-unchanged` stays green (no native dependency, no `app.json`). Evidence (AC-B13, T-B1): the verifier runs `scripts/ci/android-e2e-fingerprint.sh` on the merge base and the PR head; the changed tracked paths are ⊆ `packages/domain/src/*.ts` and `apps/mobile/src/**` (non-test); the first labelled run logs a cache miss and builds; the next labelled run (or nightly) on the same head logs `E2E APK: cache hit`.
+- **Cold build, once per fingerprint:** `packages/domain/src/{queue,credits,ledgerCopy}.ts` (`errorCopy.ts` unchanged, C-2) and `apps/mobile/src/**` non-test files change the E2E fingerprint [Certain: architecture.md Release policy 1]. `mobile-native-unchanged` stays green (no native dependency, no `app.json`). Evidence (AC-B13, T-B1): the verifier runs `scripts/ci/android-e2e-fingerprint.sh` on the merge base and the PR head; the changed tracked paths are ⊆ `packages/domain/src/*.ts` and `apps/mobile/src/**` (non-test); the first labelled run logs a cache miss and builds; the next labelled run (or nightly) on the same head logs `E2E APK: cache hit`.
 - **Flows** (ephemeral stack only; `queue.js` refuses non-localhost): fixture staff `…0002` at E2E Center (one center → Queue in place), E2E Center's fixture menu; no pool member and no wallet is touched (guests have no account). Both flows: `onFlowStart` `queue.js end_guests` (none expected), `---`, `clearState` → `runScript scripts/settle.js` → `launchApp` (D-52 #44 settle), sign-in, then:
   - `staff-guest.yaml` (UX-AC-B4, B12): `# taps:start` … the 6 taps … `queue.js last_guest` (output `gToken`, `gTokenSpoken`; read through the service role, ephemeral only) → `assertVisible {id: guest-token, text: "Guest token ${output.gTokenSpoken}"}` before `guest-done` → toast → card `queue-card-tea-${output.gToken}` label "Token …, guest, …" → serve to the end (5 taps, each with `extendedWaitUntil`) `# taps:end`; `expect_guest` → `completed`.
   - `staff-guest-cancel.yaml` (UX-AC-B13): create (as above, outside the tap markers) → `queue-more-tea-${output.gToken}` → "Cancel visit…" → reason → "Cancel visit"; `assertNotVisible` "Refund.*"; toast "Guest token … cancelled."; `expect_guest` → `cancelled`/`staff_cancelled`.
   - `onFlowComplete`: `queue.js end_guests CENTER` cancels any guest visit still active at the center (actor fixture staff, no refund possible), so later flows' `counts` stay right.
 - `maestro-taps.test.sh` append (static, green on arrival once the flows exist): markers, tap lists, wait after every tap, settle order, `queue.js` guard/no `console.log`/no body in messages for the new actions. `android-e2e-flows.test.ts` S4 21 → 23 (§9 #17).
 - **D-52 / #44:** no retry, no flow-side relaunch; a `#44 relaunch` in the summary is reported, a failing labelled run is reported with its per-flow diagnostics and never re-run into green without an orchestrator/owner decision (07-A lesson); a re-run never counts as first-attempt evidence.
-- **Red for the flows (T-B2):** a labelled red run costs one more cold build (≈ 40 min) on the tester commit and another on the builder commit. Proposal: the mobile steps' red is the jx red in `unit` (the same testIDs and copy); the flows' first labelled run is the builder's green run; the merge-checkpoint labelled run is the cache-hit proof. Needs owner OK; otherwise one extra cold build for a flows-only red run.
+- **Red for the flows (T-B2, approved owner 15 Dec 14:56):** the mobile steps' red is the jx red in `unit` (the same testIDs and copy); no flows-only labelled red run. The flows' first labelled run is the builder's green run (cold build); the merge-checkpoint labelled run is the cache-hit proof (AC-B13).
 
-### 9. Existing tests that change — tester sweep (confirms and extends the architect's table below; owner rules once at the spec gate, B-1)
+### 9. Existing tests that change — tester sweep (confirms and extends the architect's table below; **ruled at the spec gate, owner 15 Dec 14:56**, B-1)
 Swept in addition to the architect's list: every `prosrc`/action-literal scan (0042, 0046), view/column pins (0032, 0038, 0046), FK/constraint guards (0023, 0024, 0025), type/USAGE checks (0022, 0028, 0037), `23502`/`23503` expectations, the reconcile helpers of every fn file (`checkin.ts`, `queue.ts`), web `audit-copy.test.ts`, domain `ledgerCopy.test.ts`/`MemberWallet.test.tsx`, mobile `QueueScreen.test.tsx` header cases, and `scripts/tests/*` flow/shard/wiring counts.
-| # | Status after the sweep | Change | Kind | Ruling needed |
+| # | Status after the sweep | Change | Kind | Ruling |
 |---|---|---|---|---|
-| 1–7, 9 | **confirmed** (lines checked) | as the architect's table | exact set/list +1 | y (B-1) |
-| 8 | **confirmed** `LedgerList.test.tsx` l.172–207 | replaced by the UX-AC-B16 case | intended contract change (O-7 (b)) | y (B-1; pre-listed as spec.md §9 #B-1) |
+| 1–7, 9 | **confirmed** (lines checked) | as the architect's table | exact set/list +1 | **Ruled (owner 15 Dec 14:56)** |
+| 8 | **confirmed** `LedgerList.test.tsx` l.172–207 | replaced by the UX-AC-B16 case | intended contract change (O-7 (b)) | **Ruled (owner 15 Dec 14:56)** |
 | 10 | **corrected: no existing assertion changes.** Adding `visit.guest_created` to `audit-actions-07.json` would make `audit-copy.test.ts` l.410 `toHaveLength(23)` fail. Leave the fixture (a recorded 06 snapshot) and l.410 as they are; append a 07-B case "visit.guest_created has its label, About and Details" | additive | n |
-| 11 | confirmed | part 1 member-only + guest-debit check | ruled (O-10) | n |
-| 12 | confirmed (l.1234–1240, l.1687–1693) | parts 3/6d over member visits | stricter (B-4) | y (B-4) |
+| 11 | confirmed | part 1 member-only + guest-debit check | ruled (O-10) | **Ruled (O-10)** |
+| 12 | confirmed (l.1234–1240, l.1687–1693) | parts 3/6d over member visits | stricter (B-4) | **Ruled (owner 15 Dec 14:56)** |
 | 13 | **corrected:** no `VOLUME_SHARD_RE` change; new names avoid it (§7) | new steps and tests only | additive | n |
-| 14 | confirmed (l.252–257) | 7 steps, 8 switch-offs | stricter (B-3 (a)) | y (B-3) |
-| 15 | confirmed, additive. Conditional: if the builder maps `shake_required`/`invalid_order`/`menu_item_unavailable` through `errorCopy` on the `queue` surface, `APPLICABLE` (l.77–79) gains `'queue'` and existing "not applicable → generic" expectations for `queue` change → that would need a ruling; the tests assume the sheet uses the designer's strings (or the existing `checkin` surface), so **no** change | additive | n (y only in the conditional case) |
-| **16** | **new:** `0046_audit_read.test.sql` l.53–63 `t46_actions` and the guard l.146–154 ("category case list = every audit action the current functions write") fail once M5 writes `visit.guest_created`; the seed guard l.107–108 pins `k=23` (one K row per listed action) | + `('visit.guest_created', 'visit')`; `k=24`, message "24 action rows at K" | exact list +1 | y |
-| **17** | **new:** `scripts/tests/android-e2e-flows.test.ts` l.79–84 "S4 the real flow set is 21 flows" | 23, + `FLOWS_07B = ['staff-guest', 'staff-guest-cancel']` named | exact count +2 | y |
+| 14 | confirmed (l.252–257) | 7 steps, 8 switch-offs | stricter (B-3 (a)) | **Ruled (owner 15 Dec 14:56)** |
+| 15 | confirmed; **no `errorCopy.test.ts` change at all after C-2** (no `visitKind` case). Conditional: if the builder maps `shake_required`/`invalid_order`/`menu_item_unavailable` through `errorCopy` on the `queue` surface, `APPLICABLE` (l.77–79) gains `'queue'` and existing "not applicable → generic" expectations for `queue` change → that would need a ruling; the tests assume the sheet uses the designer's strings (or the existing `checkin` surface), so **no** change | none | n (y only in the conditional case) |
+| **16** | **new:** `0046_audit_read.test.sql` l.53–63 `t46_actions` and the guard l.146–154 ("category case list = every audit action the current functions write") fail once M5 writes `visit.guest_created`; the seed guard l.107–108 pins `k=23` (one K row per listed action) | + `('visit.guest_created', 'visit')`; `k=24`, message "24 action rows at K" | exact list +1 | **Ruled (owner 15 Dec 14:56)** |
+| **17** | **new:** `scripts/tests/android-e2e-flows.test.ts` l.79–84 "S4 the real flow set is 21 flows" | 23, + `FLOWS_07B = ['staff-guest', 'staff-guest-cancel']` named | exact count +2 | **Ruled (owner 15 Dec 14:56)** |
 | **18** | **new, additive:** `regression-wiring.test.sh` case "hosted Deno list holds `queue-action-guest.test.ts`" (as cases 11/15/31) | new case | additive | n |
-| B6-b | only if the owner rules B-6 (b): the 0050 md5 pin of `queue_advance_order` becomes a behaviour pin | — | — | with B-6 |
+| B6-b | not needed: owner ruled B-6 (a), so the 0050 md5 pin of `queue_advance_order` stays | — | — | — |
 Checked and **unchanged** (beyond the architect's pin list): 0023 (e) FK guard; 0024 l.282–286 (`23503|23514` already allowed), l.451–462 (`@>` set, new FKs RESTRICT); 0025 `credit_ledger_visit_fk` shape; 0028 l.47/0022 l.79 USAGE checks (new type adds, removes nothing); 0038 l.110–119 (20-name subset); `MemberWallet.test.tsx` l.295–312 and `ledgerCopy.test.ts` l.23–26 (unknown-type fallback keeps working); `QueueScreen.test.tsx` header (l.958–978 assert presence, not the full button set); `queue-action.test.ts` (its unknown action is `'serve'`, l.528) — and it stays guest-free by design (§1); `member-checkin.test.ts` / `queue-visibility.test.ts` reconcile their own centers only. **Data-hygiene finding:** the architect's `docs/test-data.md` line "or the reusable `e2e-queue-n`" must drop `e2e-queue-n` (T-B10).
-**Totals:** 18 rows; existing assertions change in #1–#9, #12, #14, #16, #17 (13 rows, each exact or stricter; #11 already ruled); additive #10, #13, #15, #18. No test is weakened, skipped or deleted.
+**Totals:** 18 rows; existing assertions change in #1–#9, #12, #14, #16, #17 (13 rows, each exact or stricter; #11 already ruled); additive #10, #13, #18; #15 no change (C-2). No test is weakened, skipped or deleted.
 
 ### 10. Test data hygiene (the builder adds the 07-B lines to `docs/test-data.md`)
 - Guests need no account: **no pool member and no fixture wallet** is used for a guest. Actors: fn — fixed pool "E2E Guest Staff 1–2", "E2E Guest CA" (`+91 90000 6xxxx–9xxxx`, never deleted), throwaway `5xxxx` users for pending-PIN and rate limit; pw — pool staff at throwaway centers; mo — fixture staff `…0002` at E2E Center on the **ephemeral** stack only.
 - Centers: L/PR — throwaway `e2e-tmp-<runId>-<n>`; N (fn) — **one new reusable center `e2e-guest-n`** (looked up by slug, reactivated at the start, deactivated in `finally`; T-B10); never `e2e-queue-n` or `e2e-adjust-n` (their files reconcile all visits of the center), never E2E Center on hosted dev.
 - Every guest visit a test creates ends in the test (served or cancelled), so part 5 never sees a stale one; hosted growth ≤ 3 guest visits + 6 orders + audit rows per nightly at `e2e-guest-n` (Risk 7). pgTAP personas `+91 90000 030xx`, in-transaction, rolled back. Cancel reasons carry a run marker, never a phone or name.
 
-### 11. Flags (T-B; for the spec gate)
-- **T-B1 (AC-B13) "builds once":** not observable inside one run. Fix: AC-B13 reads "the first labelled run on the new fingerprint builds; the next run on the same head logs `E2E APK: cache hit`; changed fingerprint paths ⊆ `packages/domain/src` + `apps/mobile/src` non-test" (§8).
-- **T-B2 (D-44 red for Maestro):** see §8 last bullet; owner OK needed for "jx red stands in for the flows' red".
-- **T-B3 (UX-AC-B4, §B3):** E2E Center's fixture menu has **two** temperatures (Hot, Cold) [Certain: `scripts/menu-default.ts` l.18–19, seeded at both fixture centers by `seed-fixtures.ts` l.67–78], so nothing is preselected and the Maestro path is 6 taps (3 outside the drink choices, unchanged). Fix: UX-AC-B4's tap list adds "a temperature"; §B3 "5 taps with the fixture menu" → 6.
-- **T-B4 (UX-AC-B4) "at the bottom":** Maestro cannot assert list position reliably; FIFO order is pinned in jx (QueueScreen) and by tokens in pg. Fix: none needed beyond this map; noted so the verifier does not read it as a gap.
-- **T-B5 (AC-B10 T-gates, AC-B11):** provable only on dev after the deploy (no M4/M5 on dev before). Proof = the post-merge dispatch + next nightly (07-A A13(h) pattern).
-- **T-B6 (UX-AC-B14 jx half):** vacuous (no client filter by design). Fix: UX-AC-B14 is "pgTAP only".
-- **T-B7 (UX-AC-B17) "created by the fixture staff":** on hosted dev that would put guests at E2E Center. Fix: pool staff at a throwaway center (07-A T-5 precedent).
-- **T-B8 (UX-AC-B20):** RN jest has no layout engine; "no truncation, second row" is a style check in jx (wrap, no `numberOfLines`, sizes) plus the manual real-phone line.
-- **T-B9 (prod smoke):** the architect proposes no new smoke row. Proposal: one `@smoke` row, anon `rpc/queue_create_guest_visit` → refused, nothing executed (as 07-A's `rpc/admin_adjust_credits` row): the grant is the boundary. Owner decides.
-- **T-B10 (test data):** the architect's `docs/test-data.md` line allows guests at `e2e-queue-n`; that would break `queue-action.test.ts`'s closing `reconcile05` on hosted dev permanently (§1). Fix: guests at throwaway centers and a new reusable `e2e-guest-n` (owner approval, as 07-A T-a for `e2e-adjust-n`).
-- **T-B11 (AC-B8) "a guest visit … with any ledger row":** a ledger row naming a guest visit is refused at insert by the reserved-types trigger (22023), the shape CHECK (23514) or the FK (23503, `credit_ledger.membership_id` NOT NULL can never match a guest), so the commit-time branch is unreachable with the triggers and FK in place. 0048 tests the other clauses at commit and the ledger clause at insert; the `visits_complete` ledger clause is checked only as text in `prosrc` (no case can reach it without disabling the FK, which owner tests do not do). Fix: AC-B8 notes the clause is defence in depth, proven at insert.
+### 11. Flags (T-B; decided at the spec gate, owner 15 Dec 14:56: T-B1..T-B11 as proposed, with the designer's UX fixes)
+- **T-B1 (AC-B13) "builds once":** not observable inside one run. Fix: AC-B13 reads "the first labelled run on the new fingerprint builds; the next run on the same head logs `E2E APK: cache hit`; changed fingerprint paths ⊆ `packages/domain/src` + `apps/mobile/src` non-test" (§8). **Decided (owner 15 Dec 14:56): as proposed.**
+- **T-B2 (D-44 red for Maestro):** see §8 last bullet. **Approved (owner 15 Dec 14:56):** the jx red in `unit` stands in for a Maestro red run on the mobile step.
+- **T-B3 (UX-AC-B4, §B3):** E2E Center's fixture menu has **two** temperatures (Hot, Cold) [Certain: `scripts/menu-default.ts` l.18–19, seeded at both fixture centers by `seed-fixtures.ts` l.67–78], so nothing is preselected and the Maestro path is 6 taps (3 outside the drink choices, unchanged). Fix: UX-AC-B4's tap list adds "a temperature"; §B3 "5 taps with the fixture menu" → 6. **Decided (owner 15 Dec 14:56): as proposed.**
+- **T-B4 (UX-AC-B4) "at the bottom":** Maestro cannot assert list position reliably; FIFO order is pinned in jx (QueueScreen) and by tokens in pg. Fix: none needed beyond this map; noted so the verifier does not read it as a gap. **Decided (owner 15 Dec 14:56): as proposed.**
+- **T-B5 (AC-B10 T-gates, AC-B11):** provable only on dev after the deploy (no M4/M5 on dev before). Proof = the post-merge dispatch + next nightly (07-A A13(h) pattern). **Decided (owner 15 Dec 14:56): as proposed.**
+- **T-B6 (UX-AC-B14 jx half):** vacuous (no client filter by design). Fix: UX-AC-B14 is "pgTAP only". **Decided (owner 15 Dec 14:56): as proposed.**
+- **T-B7 (UX-AC-B17) "created by the fixture staff":** on hosted dev that would put guests at E2E Center. Fix: pool staff at a throwaway center (07-A T-5 precedent). **Decided (owner 15 Dec 14:56): as proposed.**
+- **T-B8 (UX-AC-B20):** RN jest has no layout engine; "no truncation, second row" is a style check in jx (wrap, no `numberOfLines`, sizes) plus the manual real-phone line. **Decided (owner 15 Dec 14:56): as proposed.**
+- **T-B9 (prod smoke):** the architect proposes no new smoke row. Proposal: one `@smoke` row, anon `rpc/queue_create_guest_visit` → refused, nothing executed (as 07-A's `rpc/admin_adjust_credits` row): the grant is the boundary. Owner decides. **Approved (owner 15 Dec 14:56):** `smoke.spec.ts` append (§3a Smoke row).
+- **T-B10 (test data):** the architect's `docs/test-data.md` line allows guests at `e2e-queue-n`; that would break `queue-action.test.ts`'s closing `reconcile05` on hosted dev permanently (§1). Fix: guests at throwaway centers and a new reusable `e2e-guest-n` (owner approval, as 07-A T-a for `e2e-adjust-n`). **Approved (owner 15 Dec 14:56):** `e2e-guest-n`, never `e2e-queue-n`.
+- **T-B11 (AC-B8) "a guest visit … with any ledger row":** a ledger row naming a guest visit is refused at insert by the reserved-types trigger (22023), the shape CHECK (23514) or the FK (23503, `credit_ledger.membership_id` NOT NULL can never match a guest), so the commit-time branch is unreachable with the triggers and FK in place. 0048 tests the other clauses at commit and the ledger clause at insert; the `visits_complete` ledger clause is checked only as text in `prosrc` (no case can reach it without disabling the FK, which owner tests do not do). Fix: AC-B8 notes the clause is defence in depth, proven at insert. **Decided (owner 15 Dec 14:56): as proposed.**
 
 ### 12. Fast-lane batches (proposal; CLAUDE.md never-batched list applies)
 - **Trivial:** §2 characterization 0050 (test-only, green).
-- **Never batched (single loop each):** M4 (0048); M5 `queue_create_guest_visit` + `queue-action` `guest` (0049 B1–B4, fn); M5 cancel/refund refusal + `close_stale_visits` branch (0049 B6/B7; ledger, visit end); M5 views + isolation + grants (0049 B5 reads, 0051, 0052; RLS/views); the §4 races; `07b_down` + `ci.yml` step + `regression-wiring` (CI); `volume-timing` T18/part 7 (DB URL, two sessions); the 07-B merge checkpoint.
+- **Never batched (single loop each):** M4 (0048); M5 `queue_create_guest_visit` + `queue-action` `guest` (0049 B1–B4, fn); M5 cancel/refund refusal + `close_stale_visits` branch (0049 B6/B7; ledger, visit end); M5 views + isolation + grants (0049 B5 reads, 0051, 0052; RLS/views); the §4 races; `07b_down` + `ci.yml` step + `regression-wiring` (CI); `volume-timing` part 1/7 + B-4 (DB URL, two sessions); the 07-B merge checkpoint.
 - **Batch B-x (no write path):** `@wp/domain` moves and copy (vt), web `audit-copy`/`audit-query` (vt) + pw audit-log / tv-real appends.
 - **Batch B-y (mobile UI):** GuestVisitSheet + QueueScreen header/toast/announcement (jx B1–B9, B15, B19–B21); **B-z:** cards, CancelSheet, LedgerList (jx B10–B13, B16). Both send no ledger write; the guest create writes visits only. The planner decides whether B-y stays single (it is the only new write UI).
 
@@ -1012,6 +1013,7 @@ Guest name, phone or any identifier (O-4); payment, price or receipt; guest acco
   - [Certain] `tv_board` needs no change; the 05 `CancelSheet` would offer an empty-name refund for a guest without a kind branch; `staff_unserved_visits` excludes guests per the spec.
   - [Likely] staff RLS reads the menu with 04 columns; a platform admin without a center role never reaches the Queue; `visit.guest_created.actor_role` is the center role; the token cap surfaces as a 5xx; the contrast values are as computed from the ui-reference hex values.
   - [Uncertain] the real-phone header fit at 320 dp/200 % (release checklist).
+- **Post-gate (15 Dec, owner 14:56):** UX section only. Q-B1..Q-B5 are marked Decided (a). C-2: the guest `not_refundable` line and `ctx.visitKind` are struck (§B0.7, §B6, UX-AC-B13, §B11.4, §B12); the generic 05 copy stands. The Q-B1 (b) token-cap copy is struck. T-B3: two fixture temperatures, so the path is 6 taps (§B3, UX-AC-B2, UX-AC-B4, §B9 fixtures). T-B4: "at the bottom" is proven in jest-expo. T-B6: UX-AC-B14 is pgTAP only. T-B7: UX-AC-B17 uses pool staff at a throwaway center. T-B8: UX-AC-B20 is a jest-expo style check plus a manual check. T-B10: fixtures name `e2e-guest-n`, never `e2e-queue-n`. §B6 day close now cites AC-B7. No T18 mention remains in the UX section.
 - **Next:**
   - Architect: confirm §B11 items 1–9 and Q-B1.
   - Orchestrator: route Q-B1..Q-B5 to the owner and merge this draft into spec.md, striking the old §4 and UX-AC-23..28.
@@ -1043,3 +1045,4 @@ Guest name, phone or any identifier (O-4); payment, price or receipt; guest acco
 - **Produced:** spec-07b.md technical sections: Status approved; B-n and Q-B1/Q-B2 marked Decided; C-1 (T18 removed from AC-B11, FR-B7, NFR, release policy, Risk 9) and C-2 (no `ErrorCopyContext.visitKind`; generic copy; Existing tests #15 no change); `e2e-guest-n` (T-B10) in the test-data row and Risk 7; prod smoke row (T-B9); spec conflicts 6–7. `sdlc/product/architecture.md` (07 holds the lock): header, Core entities, permission row "Guest visit", Credits lock orders + `visits_one_active` note, order states/visit end, Database grants views, nightly reconciliation (part 1 member-only, part 7, B-4), prod smoke, release checklist (B-7 paper tally, header check), D-65 row, D-29/D-45/D-46/D-54/D-55/D-56/D-63 amendments. D-62 gate list unchanged (C-1).
 - **State:** ready for the designer and tester to apply their sections, then the planner (07-B plan).
 - **Next:** designer: strike the guest `not_refundable` copy (C-2) and any T18 mention; tester: remove T18 from Test strategy, apply T-B wording.
+- **Post-gate (15 Dec, owner 14:56):** Test strategy updated: 13 rows Ruled (owner 15 Dec 14:56), #11 Ruled (O-10); C-1 removed T18 everywhere (part 1/7 + B-4 stay, two sessions); C-2 removed the `errorCopy` `visitKind` test (guest `not_refundable` shows the generic 05 copy); T-B2 (jx red for the mobile step), T-B9 (`smoke.spec.ts` row) and T-B10 (`e2e-guest-n`) approved; T-B1, T-B3..T-B8, T-B11 as proposed. Committed with the designer's post-gate UX edits.
