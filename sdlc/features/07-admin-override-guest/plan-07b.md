@@ -303,7 +303,9 @@ Not recommended to cut: B1 characterization, B2 shape tests, B5 isolation, B7 do
 - **R-7 (new) Emergency stop after B16** (architect N-7): the revoke-EXECUTE stop for `queue_create_guest_visit` is a new migration; once B16 releases the schema lock (08-B may hold it), the orchestrator lends the schema lock back for that one-line migration with the owner's OK, without waiting for the holder's milestone (06 → 05 T10 loan precedent). **Recommend yes** (pre-agreed, so a guest-path incident is not held up by lock negotiation).
 
 ## Deviations from plan
-None yet.
+- B2 (builder): M4.down restores `visits_check_complete` with `create or replace function` where M 0610 l.250 says `create function`. Reason: the function exists when the down runs, so plain `create` would fail. This is the only change from the source.
+- B2 (builder): the `orders_before_insert` user-match block uses the body's 2-space indent. Reason: this matches the spec snippet's own Markdown indent, so the four lines are byte-identical to spec l.120–123.
+- B2 (builder): M4.down opens with a 6-line header comment (outside any function body), as the existing downs do. Reason: the spec gives no header text for the down. M4 itself has the spec header only.
 
 ## Session log
 ### 2026-12-15
@@ -431,3 +433,25 @@ None yet.
   - [Uncertain] none.
 - **testIDs:** none.
 - **Next:** builder — B2 code: M4 `supabase/migrations/20261215000001_guest_visits.sql` and `supabase/migrations/down/20261215000001_guest_visits.down.sql`, verbatim per spec (55000 guard first in the down; the three trigger functions restated with `revoke … from public, anon, authenticated, service_role` in the up and their source revoke lines with no `grant` in the down). The migrations must **not** `create or replace` any of the 8 md5-pinned functions in 0050 (`queue_advance_order`, `member_complete_tea`, `member_check_in`, `admin_adjust_credits`, `close_visit`, `day_close_visit`, `tv_board`, `tv_settings`), and must not rename or drop any of the 24 07-A constraint names pinned by 0050 (4) (incl. `visits_complete`, `orders_visit_fk`, `visits_membership_fk`). Then the verifier runs the migration checklist.
+#### builder · B2 · 2026-12-15
+- **Read:** CLAUDE.md; architecture.md (D-65, grants rules, Test paths); plan-07b.md (Files that change, Migrations incl. "Bodies copied verbatim…" and N-3, step B2, the B1 tester/verifier handoffs and the B2 tester handoff); spec-07b.md "Data model changes" M4 and "Down scripts". Sources: M 1001 = `20261210000001_queue_states.sql` (l.65–98, l.143–167); M 0610 = `20261206000001_visits_orders.sql` (l.250–263). Neither function is redefined after M 1001.
+- **Produced:** `supabase/migrations/20261215000001_guest_visits.sql` and `supabase/migrations/down/20261215000001_guest_visits.down.sql`, commit 1ac4bce. Green run **49536578270** (`pull_request`, all 11 jobs success).
+  - `db` details: `Files=48, Tests=4923, Result: PASS`, 0 `not ok`; 0048 ok; 0050 green.
+  - `02_app_role` 29/29 ok: line 9 runs every newer down, M4.down included, and the guard passes.
+  - 03–07 down tests green and unedited.
+- **Byte diffs** (extracted with awk, then `diff`):
+  - `visits_before_update` against M 1001 l.143–166: only `, new.kind` / `, old.kind` appended to the two row constructors.
+  - `orders_before_insert` against M 1001 l.65–97: only the 4 spec lines, after the `orders: initial state` `end if;` and before `new.created_at`.
+  - `visits_check_complete` against the spec text: identical. Its member branch is identical to M 0610 l.253–260.
+  - Up revokes: `from public, anon, authenticated, service_role` for all three.
+  - Down bodies: identical to their sources, except `create` → `create or replace` for `visits_check_complete`. Each keeps its source revoke line, and the down has no `grant`.
+  - M4 part 1 against spec l.93–114, and the guard against spec l.223–227: identical.
+  - No body contains `for share`, `key share` or `insert into public.visits`.
+  - None of the 8 md5-pinned functions is touched; no existing constraint or trigger is renamed or dropped; the new names collide with nothing.
+- **State:** B2 code done and green. Box not ticked; the verifier checks first.
+- **Deviations:** 3, under "Deviations from plan": the down's `create or replace`, the indent of the user-match block, and the down's header comment.
+- **Assumptions:**
+  - [Certain] M4.down sets the three columns back to NOT NULL only after the 55000 guard. Only a guest visit can have nulls there.
+  - [Likely] After the down, function permissions equal 07-A. The down's `visits_check_complete` revoke leaves out `service_role`, but `create or replace` keeps M4's ACL. The tester's B2 handoff (line 34) records that `service_role` holds no EXECUTE there on 07-A, so the ACLs match. 07b_down (B7) compares EXECUTE rights against the 07-A catalog and is the check.
+  - [Likely] `kind` goes last in each row constructor; the spec says only "appended".
+- **Next:** verifier — B2 migration checklist.
