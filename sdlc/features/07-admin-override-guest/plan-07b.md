@@ -1010,3 +1010,31 @@ Not recommended to cut: B1 characterization, B2 shape tests, B5 isolation, B7 do
     - l.958–981, l.999/1015 (`OFFLINE_REASON` count) and l.745–757 stay valid, provided "Add guest" shows no offline reason.
     - l.1401+ is unaffected.
 - **Next:** builder B9 (code 9ff8968) → full green run → verifier (mobile checklist: `mobile-native-unchanged` green, no native or `app.json` change, `centerId` from the prop only, `ownGuests` exactly as planned plus `onCreated`, every testID on the list, files ⊆ the four rows).
+
+#### builder · B9 · 2026-12-15
+- **Read:** CLAUDE.md; architecture.md (D-29 amended, D-48, D-51, D-53, D-65); plan-07b.md B9 (interfaces, I-3 `ownGuests`, Files rows, "Not changed" list, testIDs); spec-07b.md API "Mobile client contract", UX §B0–§B4, §B2.5 (`onCreated` ruling), §B12, UX-AC-B1..B9, B15, B19–B21; the tester's B9 tests (1f05280) and handoff (562393d).
+- **Produced:** commit `29e27d1` `build: 07-B B9 Add guest + GuestVisitSheet`, cherry-picked onto tip 562393d (pre-drafted as 9ff8968). It changes 3 files (+612/−2), all on the B9 rows:
+  - `apps/mobile/src/components/queue/GuestVisitSheet.tsx` (new) is built on `BottomSheet` (with `busy` while a request is out) and three `ChoiceGroup`s.
+    - It uses one `useQueueAction()` with card key `guest`.
+    - The request is `{action:'guest', centerId, teaFlavorId|null, surprise, temperatureId, shakeId}`, with `centerId` from the prop only; no route param is read.
+    - "Try again" sends the same key through `retry`. "Change drinks", closing, and any definite answer drop the key.
+    - `fetchMenu(centerId)` runs once on open, or when the connection returns if the sheet opened offline. A single-option group is preselected on the first load only. `menu_item_unavailable` re-reads the menu once.
+    - Every state from §B2–§B4 is built, with the copy verbatim and local to the component (P-B4).
+    - At the 200, `onCreated` is called once, synchronously, before the result renders. The phone then vibrates once (40 ms), and the token block gets focus once.
+    - `onAdded` fires only when the result is left (Done, Close, back or scrim). Closing while the no-answer alert shows calls `onClose({unconfirmed:true})`; closing while choosing calls `onClose({unconfirmed:false})`. Access codes go to `onAccess`.
+  - `QueueScreen.tsx`: the header is now `[center] [Add guest] [Change] [More]` (`HeaderButton` gains an optional `testID`). It hosts the sheet.
+    - Suppression uses the `ownGuests` ref, which both `onCreated` and `onAdded` fill (I-3). The announcement effect's only change is `acted` = held visit ids ∪ `ownGuests`.
+    - Leaving the result shows the toast "Guest token {t} added.", runs one read and returns focus to "Add guest". An unconfirmed close shows the notice. Access codes go through the existing `handleAccess`.
+  - `lib/supabase.ts`: `StaffQueueRow.visit_kind?: 'member' | 'guest'`.
+  - testIDs added: exactly `queue-add-guest`, `guest-sheet`, `guest-submit`, `guest-token`, `guest-done`, `guest-change-drinks`. Accessibility props are limited to labels that match the visible text, plus the token block's UX label "Guest token 0 1 5".
+  - Untouched: `useQueueAction`, `lib/queue`, `lib/menu`, `BottomSheet`, `ChoiceGroup`, `ChoiceTile`, and every test path.
+- **State:**
+  - Local checks: mobile jest 573/573 (45 suites; all 56 B9 cases green); `pnpm lint` 0; `pnpm typecheck` 0; `mobile-native-unchanged` ok (fingerprint f52c692); `pnpm build` exit 0. Fix attempts: 0.
+  - **Full green run 49583009548** on 29e27d1: every job succeeded, including `evidence summary`. Its `unit` job ran mobile 573/573 and then `run.sh fast`.
+  - A test-helper issue was found while pre-drafting and resolved by the tester in the amended test commit (`childrenText` for the title-focus check). It needed no source change.
+- **Deviations from plan:** none.
+- **Assumptions:**
+  - [Likely] A 2xx answer whose body the app cannot read is treated as no answer (alert, then the Queue notice on close). The spec does not cover this case and no test does.
+  - [Likely] "Guest pays in cash at the counter." shows only in the complete summary (§B2.1 item 6).
+  - [Certain] "Cancel" stays visible in the no-answer state (Q-B2 (a)).
+- **Next:** verifier, B9 (mobile checklist). Read red run 49581734316 (`unit`) and green run 49583009548, then check that the diff touches only the 3 source rows, the testIDs, and the `ownGuests` suppression.
