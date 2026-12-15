@@ -203,3 +203,143 @@ describe('05 B7 — /queue/not-served takes no params (D-51)', () => {
     }
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// 07-B B9 append — no link opens the guest sheet (spec-07b UX §B0 4, API "Mobile client contract"; UX-AC-B19; D-51)
+// and no "Add guest" in Member view (UX-AC-B1, home-route half: Member view lives in the home route, not in
+// `QueueScreen`). Contract: the sheet has no route and reads no params; `wellnesspass://queue?guest=1&token=015`
+// (the `/queue` guard) and `wellnesspass://?addGuest=1` (the home route) open no `guest-sheet`, show no token, never
+// vibrate and call no function. The home route is rendered as staff with one center and one membership, loaded inside
+// each case (`jest.requireActual`), with the same table double as the 05 B7 case. NetInfo is mocked for the whole
+// file (hoisted; route-test pitfall) in addition to the existing `./lib/useOnline` double.
+// ---------------------------------------------------------------------------------------------
+jest.mock('@react-native-community/netinfo', () => {
+  const state = { isConnected: true, isInternetReachable: true };
+  const api = {
+    addEventListener: jest.fn((l: (s: typeof state) => void) => {
+      l(state);
+      return () => undefined;
+    }),
+    fetch: jest.fn(async () => state),
+    useNetInfo: jest.fn(() => state),
+  };
+  return { __esModule: true, default: api, ...api };
+});
+import { Vibration } from 'react-native';
+import { fireEvent } from '@testing-library/react-native';
+describe('07-B B9 — guest sheet links and Member view', () => {
+  const USER = 'aaaaaaaa-0000-4000-8000-000000000001';
+  const CENTER_A = 'aaaaaaaa-0000-4000-8000-00000000000a';
+  const homeFrom = (table: string) => {
+    const run = async () => {
+      if (table === 'my_role_assignments') {
+        return {
+          data: [
+            {
+              id: 'aaaaaaaa-0000-4000-8000-000000000011',
+              role: 'staff',
+              center_id: CENTER_A,
+              center_name: 'E2E Center',
+              center_slug: 'e2e-center',
+              center_location: null,
+              center_timezone: 'Asia/Kolkata',
+            },
+          ],
+          error: null,
+        };
+      }
+      if (table === 'profiles') return { data: { display_name: 'E2E Staff' }, error: null };
+      if (table === 'platform_settings') return { data: { staff_poll_interval_ms: 2000 }, error: null };
+      if (table === 'my_memberships') {
+        return {
+          data: [
+            {
+              membership_id: 'aaaaaaaa-0000-4000-8000-0000000000a1',
+              center_id: CENTER_A,
+              center_name: 'E2E Center',
+              center_location: null,
+              status: 'active',
+              balance: 3,
+            },
+          ],
+          error: null,
+        };
+      }
+      return { data: [], error: null };
+    };
+    const b: Record<string, unknown> = {};
+    for (const m of ['select', 'eq', 'neq', 'in', 'is', 'order', 'range', 'limit', 'filter', 'match', 'gte', 'lte', 'gt', 'lt']) {
+      b[m] = () => b;
+    }
+    b.maybeSingle = () => run();
+    b.single = () => run();
+    b.then = (res: (v: unknown) => unknown, rej?: (e: unknown) => unknown) => run().then(res, rej);
+    return b;
+  };
+  let vibrate: jest.SpyInstance;
+  let saved: Record<string, unknown>;
+  const auth = () => supabase.auth as unknown as Record<string, unknown>;
+  const expectNothingOpened = () => {
+    expect(screen.queryByTestId('guest-sheet')).toBeNull();
+    expect(screen.queryByTestId('guest-token')).toBeNull();
+    expect(screen.queryByText('Add a guest')).toBeNull();
+    expect(screen.queryByText(/015|0 1 5/)).toBeNull();
+    expect(vibrate).not.toHaveBeenCalled();
+    expect(mockInvoke).not.toHaveBeenCalled();
+  };
+
+  beforeEach(() => {
+    vibrate = jest.spyOn(Vibration, 'vibrate').mockImplementation(() => undefined);
+    mockFrom.mockImplementation((table: string) => homeFrom(table));
+    saved = { ...auth() };
+    const session = { access_token: 'a.b.c', user: { id: USER } };
+    auth().getSession = jest.fn(async () => ({ data: { session }, error: null }));
+    auth().getUser = jest.fn(async () => ({ data: { user: session.user }, error: null }));
+    auth().onAuthStateChange = jest.fn(() => ({ data: { subscription: { unsubscribe: jest.fn() } } }));
+  });
+  afterEach(() => {
+    const a = auth();
+    for (const k of Object.keys(a)) delete a[k];
+    Object.assign(a, saved);
+    mockFrom.mockReset();
+  });
+
+  it('UX-AC-B19 `queue?guest=1&token=015` → the guard route opens no sheet, shows no token, no vibration, no call', async () => {
+    mockParams.current = { guest: '1', token: '015', centerId: OTHER_CENTER };
+    const view = await render(<QueueGuard />);
+    await settle();
+    expectNothingOpened();
+    expect(ExpoRouter.useLocalSearchParams).not.toHaveBeenCalled();
+    expect(ExpoRouter.useGlobalSearchParams).not.toHaveBeenCalled();
+    await view.unmount();
+  });
+
+  it('UX-AC-B19 `?addGuest=1` (and guest/token params) on the home route → the Queue shows, no sheet, no token, no vibration, no call', async () => {
+    mockParams.current = { addGuest: '1', guest: '1', token: '015', centerId: OTHER_CENTER };
+    const Index = jest.requireActual<{ default: ComponentType }>('./app/index').default;
+    const view = await render(<Index />);
+    expect(await screen.findByTestId('queue-tab-tea')).toBeOnTheScreen();
+    await settle();
+    await settle();
+    expectNothingOpened();
+    await view.unmount();
+  });
+
+  it('UX-AC-B1 Member view: the Queue has "Add guest"; Member view (More → Member view) has none', async () => {
+    mockParams.current = {};
+    const Index = jest.requireActual<{ default: ComponentType }>('./app/index').default;
+    const view = await render(<Index />);
+    expect(await screen.findByTestId('queue-tab-tea')).toBeOnTheScreen();
+    expect(screen.getByTestId('queue-add-guest')).toBeOnTheScreen();
+    await fireEvent.press(screen.getByRole('button', { name: 'More options' }));
+    await fireEvent.press(await screen.findByRole('button', { name: 'Member view' }));
+    await settle();
+    expect(screen.queryByTestId('queue-tab-tea')).toBeNull();
+    expect(screen.getByText('Member view')).toBeOnTheScreen();
+    expect(screen.queryByTestId('queue-add-guest')).toBeNull();
+    expect(screen.queryByText('Add guest')).toBeNull();
+    expect(screen.queryByTestId('guest-sheet')).toBeNull();
+    expect(mockInvoke).not.toHaveBeenCalled();
+    await view.unmount();
+  });
+});
