@@ -306,6 +306,10 @@ Not recommended to cut: B1 characterization, B2 shape tests, B5 isolation, B7 do
 - B2 (builder): M4.down restores `visits_check_complete` with `create or replace function` where M 0610 l.250 says `create function`. Reason: the function exists when the down runs, so plain `create` would fail. This is the only change from the source.
 - B2 (builder): the `orders_before_insert` user-match block uses the body's 2-space indent. Reason: this matches the spec snippet's own Markdown indent, so the four lines are byte-identical to spec l.120–123.
 - B2 (builder): M4.down opens with a 6-line header comment (outside any function body), as the existing downs do. Reason: the spec gives no header text for the down. M4 itself has the spec header only.
+- B3 (builder): the guest `visits` insert uses the function body's 2-space indent; the spec snippet (spec l.174–177) sits in a numbered list with a 3-space Markdown indent. Tokens, line breaks and relative alignment are identical.
+- B3 (builder): the role read (M 1002 l.456–458) uses `ra.center_id = v_center.id` in place of `v_visit.center_id`. Reason: the guest function has no visit row variable; spec step 6 says "the actor's role at the center". This is the only change to that block.
+- B3 (builder): step 5 tests `not coalesce(v_center.is_active, false)` for "not active → center_inactive". Reason: this is the 05 form (`not coalesce(v_active, false)`), so a missing row also fails closed. Centers are never deleted (D-25), so the result is the same.
+- B3 (builder): M5 and M5.down open with header comments outside any function body, as the existing migrations and downs do. The spec gives no header text for either.
 
 ## Session log
 ### 2026-12-15
@@ -525,3 +529,38 @@ Not recommended to cut: B1 characterization, B2 shape tests, B5 isolation, B7 do
   - Function comments must not contain `insert into public.visits` other than the real insert (0036 #1 is an exact set by `prosrc`).
   - `docs/test-data.md` 07-B lines are yours (B3 row).
 - **Next:** builder — B3 code (M5 part 1 + its down line, `queue.ts` + `sync-domain.sh`, `queue-action/index.ts`, `docs/test-data.md`), then verifier.
+
+#### builder · B3 · 2026-12-15
+- **Read:** CLAUDE.md; architecture.md (D-65, D-29 amended, D-22, grants, 07-B guest create lock order); plan-07b.md (Files that change, Migrations incl. the verbatim-block rules, B3 + its tests-first line, Decisions P-B1/P-B2, B1/B2 verifier notes, tester B3 handoff); spec-07b.md (AC-B1–B4, NFR lock table, M5 part 1, Grants summary, Down scripts, Existing code affected, API `guest` + Error codes, Test strategy §10). Sources: M 1002 `member_check_in` l.723–911 and `queue_cancel_visit` l.384–511; `queue-action/index.ts`; `_shared/checkin.ts` `validateOrderSelection`; `packages/domain/src/queue.ts`; `scripts/sync-domain.sh`; tests 0049, 0036/0042/0046 (ruled edits), `queue-action-guest.test.ts`, `queue.test.ts`.
+- **Produced:** commit 5896f5a (drafted on `build-b3` and rebased onto the tester tip 4531e02; source only):
+  - `supabase/migrations/20261215000002_guest_functions.sql` (new): M5 **part 1 only** (P-B1). `public.queue_create_guest_visit(uuid, uuid, text, uuid, uuid, boolean, uuid, uuid) returns jsonb`, plpgsql, SECURITY DEFINER, `search_path ''`, steps 0–7 as the spec. Idempotency action `'visit.guest'`. Revoke EXECUTE from public, anon, authenticated; grant service_role.
+  - `supabase/migrations/down/20261215000002_guest_functions.down.sql` (new): header + `drop function public.queue_create_guest_visit(uuid, uuid, text, uuid, uuid, boolean, uuid, uuid);` only.
+  - `packages/domain/src/queue.ts`: `QUEUE_ACTIONS` + `'guest'`; `QueueRequest` guest variant; `KEYS.guest` (the 7 keys); guest branch before the `visitId` check (`isUuid(centerId)`; each menu id null or `isUuid`; `surprise` boolean). No import was added, and `STAFF_QUEUE_COLUMNS` is unchanged (B8). `supabase/functions/_shared/queue.ts` was written by `bash scripts/sync-domain.sh` (`cmp` identical; `domain-sync: in sync`).
+  - `supabase/functions/queue-action/index.ts`:
+    - `STATUS` + `shake_required: 400`, `invalid_order: 400`, `menu_item_unavailable: 409`.
+    - After `validateQueueRequest`, a `guest` body runs `validateOrderSelection` (from `../_shared/checkin.ts`) → `fail(code)` before any SQL.
+    - `callAction` case `guest` → `rpc('queue_create_guest_visit', {…common, p_center_id, p_tea_flavor_id, p_surprise, p_temperature_id, p_shake_id})`.
+    - No new log line; the existing lines carry codes only (D-32).
+  - `docs/test-data.md`: 07-B lines (spec §10): no pool member or wallet for guests; actors; `e2e-guest-n`; never `e2e-queue-n`/`e2e-adjust-n`/E2E Center on hosted; every guest ended in its test; 07b_down phones.
+- **Byte diffs** (sed ranges + `diff`):
+  - Menu block vs M 1002 l.831–848: identical.
+  - Token block vs l.850–854: identical.
+  - Order inserts vs l.877–884: only `p_actor` → `null` in both `values` lines.
+  - Role read vs l.456–458: only `v_visit.center_id` → `v_center.id`.
+  - Visit insert vs spec l.174–177: identical apart from the Markdown list indent.
+  - Step 0/2/3/claim/response forms follow `member_check_in`'s.
+  - No comment in the body contains `for share`, `key share` or `insert into public.visits`. The only matches are the spec's own center `for share` statement and the guest visit insert.
+  - None of the 8 md5-pinned functions is touched. No sequence, advisory class, private helper or trigger function was added.
+- **Local:** `pnpm lint` 0; `pnpm typecheck` 0; package tests domain 2328 passed / 1 skipped (incl. the 9 B3 cases), web 637/637, mobile 44 suites pass; `scripts/tests/run.sh fast` 149/149 + shell tests ok; `pnpm build` exit 0. There is no Deno locally: the guest narrowing and `validateOrderSelection(v.value)` typing were checked with `tsc --strict` on scratch copies of the two `_shared` files.
+- **Green run 49545780603** (`ci`, `pull_request` PR #121, head 5896f5a): all 11 jobs success.
+  - `db`: `Files=49, Tests=4963, Result: PASS`, 0 `not ok`; 0049, 0036, 0042, 0046, 0048 and 0050 ok.
+  - Migration tests: 02_app_role 29/29 (runs the partial M5 down), 03 22, 04 36, 05 73, 06 26, 07 49.
+  - `functions` success (incl. `queue-action-guest.test.ts` and the zz log scan).
+  - `unit`, `scripts volume 1/2 + 2/2` and `web e2e` success. First attempt, no re-run.
+- **State:** B3 code done and green; box not ticked (verifier first).
+- **Deviations:** 4, under "Deviations from plan" (visit-insert indent, role-read center variable, `coalesce` on `is_active`, header comments).
+- **Assumptions:**
+  - [Certain] The token cap raises 23514 at the `visits` insert (token CHECK), so the call rolls back with no idempotency row. 0049 pins exactly that.
+  - [Certain] The lock order is key → center `FOR SHARE` → class-4 advisory → inserts. Orders and the visit insert take FK `KEY SHARE` on the held center, the own visit and the menu rows only.
+  - [Likely] `p_request_id` is lowercased by `callAction` (05 common), and SQL compares uuids case-insensitively anyway, so upper-case ids from a client behave the same.
+- **Next:** verifier — B3 (migration + auth checklist).
