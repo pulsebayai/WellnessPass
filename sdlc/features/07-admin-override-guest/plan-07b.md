@@ -928,3 +928,18 @@ Not recommended to cut: B1 characterization, B2 shape tests, B5 isolation, B7 do
 #### orchestrator · B8 tick · 2026-12-15
 - B8 ticked on verifier PASS. Next: B8b (tests 2617e68 pre-drafted; green on arrival per P-B12; owner rulings ad08365/5982415 applied).
 
+
+#### tester · B8b · 2026-12-15
+- **Read:** CLAUDE.md, architecture.md (D-60/D-61, D-64, D-65), plan-07b.md (Conventions/hygiene, B8b + its tests-first line, Files row), spec-07b.md (UX §B8.1, §B8.2, UX-AC-B17, UX-AC-B18 incl. the erratum, §10, Risk 7), `docs/test-data.md`, `audit-log.spec.ts`, `tv-real.spec.ts`, `e2e/test-utils/{admin-db,checkin,queue-action,tv}.ts`, M `20261215000002_guest_functions.sql`.
+- **Produced:** `270c4f6` `test: 07-B B8b audit guest rows + TV (Playwright)` (appends only; 3 files = the B8b Files row):
+  - `apps/web/e2e/test-utils/admin-db.ts`: `createGuestVisit(centerId, actorId)` (service-role `rpc/queue_create_guest_visit`, fresh key, sha256 hash, the center's first active tea/temperature/shake; guards: active `e2e-tmp-*` center, pool-phone actor with an active staff/center_admin role there) and `endGuestVisit({visitId, actorId, reason='Guest left'})` (guest visit at an `e2e-tmp-*` center only; cancels with `refund:false` if still active, else returns false, so it is `finally`-safe). Errors carry the step and a code only (no body, key or token).
+  - `audit-log.spec.ts` new describe: `audit log: UX-AC-B17 guest created and cancelled by pool staff at a throwaway center` (own throwaway center G, menu codes carry the run id; pool CA (1 paced sign-in) + pool staff; "Queue and visits" → exactly 2 rows: "Visit cancelled" · "{staff} Staff" · "Guest · token {t}" · "Guest left" · "Token {t} · guest", and "Guest visit added" · "{staff} Staff" · "Guest · token {t}" · "—" · "Token {t} · guest · no credit used"; no "no refund"; no menu code in visible text, HTML or RSC).
+  - `tv-real.spec.ts`: `tv real: UX-AC-B18 a guest tea token shows Waiting like a member token, no "Guest"` (guest at the busy throwaway center beside two member tokens: guest token after theirs; row in the Tea column, `tv-status` = `COPY.queued` "Waiting" like the member row; no shake row for either; row outerHTML = member row's with token digits neutralised; no /guest/i in body text, board text, aria-label/title/alt).
+- **State:** expected GREEN on arrival (P-B12), and it was: ci run **49574580967** on 270c4f6, every job green on attempt 1 (`web e2e` 328 passed, 1 skipped (pre-existing hosted-only case); both B8b cases ✓, not skipped). No red run, no builder pass.
+- **Hygiene:** guests only at throwaway `e2e-tmp-*` centers by pool staff; no member, wallet or fixture account; never E2E Center, `e2e-queue-n`, `e2e-adjust-n`, `e2e-guest-n`; every guest ended in its test (`finally`); centers deactivated in `afterAll` + global teardown. Hosted nightly adds 2 guest visits (+4 orders + audit rows) per night at `e2e-tmp-*`: allowed by owner ruling 5982415 (the ≤ 5/night cap covers `e2e-guest-n` only). Cancel reason "Guest left" exactly (UX-AC-B17), no phone or name.
+- **Assumptions:**
+  - [Certain] TV queued word is "Waiting" (06 §4; UX-AC-B18 erratum, owner 5982415); test renamed accordingly.
+  - [Certain] the guest cancel is posted by service-role SQL acting as the pool staff (plan B8b), so the cancelled row's Who is "{staff} Staff" ("as 07-A").
+  - [Certain] "X" in UX-AC-B17 = a throwaway center made for this test, not the file's shared X (whose 9 audit ids are pinned).
+  - No testIDs needed.
+- **Next:** verifier (script/test checklist) on run 49574580967 → tick B8b.
