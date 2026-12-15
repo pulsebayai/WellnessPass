@@ -435,7 +435,14 @@ function QueueWorkspace({
         Object.keys(holds).forEach((k) => release(k));
       });
       const token = formatToken(row.token_no);
-      showToast(result?.refunded ? `Token ${token} cancelled. 1 credit refunded.` : `Token ${token} cancelled.`);
+      // 07-B (UX §B6, P-B15): the cancel target's kind decides the toast; a guest is never refunded.
+      showToast(
+        row.visit_kind === 'guest'
+          ? `Guest token ${token} cancelled.`
+          : result?.refunded
+            ? `Token ${token} cancelled. 1 credit refunded.`
+            : `Token ${token} cancelled.`,
+      );
       void queueRef.current.refresh();
     },
     [cancelTarget, later, release, showToast],
