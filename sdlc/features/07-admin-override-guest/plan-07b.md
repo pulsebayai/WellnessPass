@@ -1139,3 +1139,17 @@ Not recommended to cut: B1 characterization, B2 shape tests, B5 isolation, B7 do
   - [Likely] Maestro text matching is a full match, so `"Refund.*"` does not match the guest consequence ("…nothing is refunded…").
   - [Uncertain] The tiles "Ginger"/"Hot"/"Vanilla" are reachable by `scrollUntilVisible` inside the BottomSheet modal (the same pattern as `checkin.yaml`). This is first proven on the labelled cold run; a failure there is a flow finding for the tester, not a builder fix.
 - **Next:** builder B10b: CancelSheet guest branch and the guest toast in `onCancelDone` (P-B15). Then a full green run, the first labelled `mobile-e2e` run (cold build; all 23 flows), then the verifier (read red run 49604176921 job `unit`).
+
+#### builder · B10b · 2026-12-15
+- **Read:** CLAUDE.md (mobile checklist, max 3 fix attempts); architecture.md (D-55 amended, D-65); plan-07b.md step B10b, P-B15, the B10b rows of "Files that change", "Not changed"; spec-07b.md UX §B6, UX-AC-B13; tester B10b handoff (red run 49604176921) and tests (`CancelSheet.test.tsx` describe `CancelSheet — UX-AC-B13 guest`, `staff-guest*.yaml`); verifier B10a note (`QueueScreen.tsx` baseline blob 425f2b7, confirmed before editing).
+- **Produced:** 7a9a69e `build: 07-B B10b guest cancel sheet + toast` (on 574f2d4). Files:
+  - `apps/mobile/src/components/queue/CancelSheet.tsx`: `isGuest = row.visit_kind === 'guest'`; for a guest the line reads "Guest · …", the consequence is the §B6 guest text, the refund checkbox and the muted own/refunded line are never rendered (`refundOffered` false, so the request is `refund:false`). The member branch is unchanged (`refund: withRefund` as before); `CancelSheetResult` unchanged; `not_refundable` keeps the generic copy (C-2).
+  - `apps/mobile/src/components/queue/QueueScreen.tsx`: only the toast in `onCancelDone`: `Guest token ${token} cancelled.` when the cancel target's `row.visit_kind === 'guest'`, else the two member toasts as before.
+  - No testID, no accessibility prop, no native or `app.json` change; no test path touched.
+- **Proof:**
+  - Local: mobile jest 45 suites / 583 tests green; `pnpm lint` 0; `pnpm typecheck` 0; `scripts/tests/run.sh fast` exit 0 (149 node tests, every .sh ok: maestro-taps c7–c9, android-e2e-flows #17, wiring); `mobile-native-unchanged` ok (fingerprint f52c692…); `pnpm build` exit 0.
+  - CI: run **49607600332** (`ci`) on 7a9a69e, full green (all jobs, evidence summary success). Fix attempts: 0.
+- **State:** builder part done. B10b box **not ticked**: its proof also needs the first labelled `mobile-e2e` cold run (orchestrator/owner adds the label), then the verifier.
+- **Deviations from plan:** none.
+- **Assumptions:** [Certain] the member request body is unchanged (`refundOffered` gains only `!isGuest`). [Likely] a 05 row without `visit_kind` is a member (same rule as B10a's cards).
+- **Next:** orchestrator: label `mobile-e2e` on PR #121 for the cold run (all 23 flows, cache miss expected); then the verifier (red run 49604176921 job `unit`, green run 49607600332).
