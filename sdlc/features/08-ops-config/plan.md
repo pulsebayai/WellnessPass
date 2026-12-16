@@ -30,3 +30,10 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - State: done (draft; awaiting designer merge by orchestrator, then owner spec gate)
 - Assumptions / open issues: [Certain] no migration needed; [Likely] PostgREST needs the hint `orders!orders_visit_center_fk` (unhinted = PGRST201; `orders_visit_fk` would drop guest orders); [Likely] embedded orders not cut by max_rows; [Uncertain] read performance until the P-4 dev measurement; O-4 case (a) change unnecessary under A-2 (a)
 - Next: orchestrator merges ux-08a.md; owner decides A-1..A-6 (+ UX-1..UX-5); then tester test strategy
+
+#### designer · spec UX 08-A · 2026-12-16 (committed by the orchestrator)
+- Read: CLAUDE.md, product.md, architecture.md, 08 intent.md (approved 16 Dec), ui-reference.md, 07 spec.md UX §0–§11, spec-07b.md §B5/§B6/§B8, console code (ConsoleShell, nav.ts, audit page, AuditLogTable, CentersTable, centers-query, StatusBadge, OfflineBanner, loading, stale-notice, audit-copy), `staffOrderStateLabel`, `admin_set_platform_settings`.
+- Produced: `sdlc/features/08-ops-config/ux-08a.md` (UX flows, states, copy, UX-AC-A1..A30); linked from spec-08a.md "UX flows & screens".
+- State: done (draft).
+- Assumptions: [Likely] counts as a sub-page under Queue (UX-1); [Likely] guest tag contrast from tokens; percentile method + hour buckets answered by the architect (nearest rank; visits by `accepted_at` hour, waits by `queued_at` hour).
+- Next: tester — Test strategy for spec-08a; planner — AC check vs intent; then owner spec gate (A-1..A-6, UX-1..UX-5).

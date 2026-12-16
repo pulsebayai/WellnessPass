@@ -58,7 +58,7 @@ Personas: CA@A (center admin of active center A), CA@B, PA (platform admin with 
 - **FR-8 Nav** per AC-A20 in `web/components/console/nav.ts`. New `NAV_ITEMS` order: Centers, Staff, Members, Audit log, **Queue**, **Settings**, Credits (soon).
 
 ## UX flows & screens
-_Placeholder: the designer writes UX flows, screens, states, exact copy and UX-ACs (incl. the counts layout, the stale and error states, the settings confirm step old → new, the centers toggle and the AC-A19 empty state) in a separate draft, merged here by the orchestrator._
+Authoritative UX section (designer, 16 Dec): **[`ux-08a.md`](./ux-08a.md)** — §0 rules and number formats, §1 Queue monitor (Live queue tab), §2 Daily counts (`/console/queue/counts`), §3 Settings, §4 Centers list, §5 nav, §6 components, §7 copy deck, §8 UX-AC-A1..A30, §9 owner decisions UX-1..UX-5, §10 notes answered in API above (open orders = queued + preparing; GET `/console/queue/live?center=`; center id may be held by the browser; hour buckets + nearest-rank percentile).
 
 ## Non-functional requirements
 - **Performance (pilot, hundreds of visits/day).** Monitor: one `centers` timezone read plus one `visits` read (active visits of today, embedded orders), using the unique index `visits_token_per_day (center_id, service_day, token_no)` [Certain: M 0610 l.45]. Expected well under 50 ms DB time [Likely; not measured, P-4]. Counts: one `centers` read, 1 visits page (+ embeds), 1 credit-back page. Target server render ≤ 1.5 s p95 from Vercel bom1 [Likely].
