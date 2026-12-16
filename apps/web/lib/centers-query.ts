@@ -13,13 +13,17 @@ export const CENTERS_PAGE_SIZE = POSTGREST_MAX_ROWS;
 
 const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
-/** Every center the viewer can read (RLS: all for a platform admin), active first, then by name, then id. Null if any page fails. */
-export async function loadCenters(): Promise<CenterRow[] | null> {
+/**
+ * Every center the viewer can read (RLS: all for a platform admin), active first, then by name, then id. Null if any page fails.
+ * `activeOnly` (08-A FR-7) adds `.eq('is_active', true)` on every page; without it the query is unchanged.
+ */
+export async function loadCenters(opts: { activeOnly?: boolean } = {}): Promise<CenterRow[] | null> {
   const supabase = await supabaseServer();
   const byId = new Map<string, CenterRow>();
   let lastId: string | null = null;
   for (;;) {
     let query = supabase.from('centers').select('id, slug, name, location, timezone, is_active, created_at');
+    if (opts.activeOnly === true) query = query.eq('is_active', true);
     if (lastId !== null) query = query.gt('id', lastId);
     const { data, error } = await query.order('id').limit(CENTERS_PAGE_SIZE);
     if (error || !data) return null;
@@ -29,4 +33,25 @@ export async function loadCenters(): Promise<CenterRow[] | null> {
     lastId = page[page.length - 1]!.id;
   }
   return [...byId.values()].sort((a, b) => Number(b.is_active) - Number(a.is_active) || cmp(a.name, b.name) || cmp(a.id, b.id));
+}
+
+/**
+ * Centers list rows (08-A API §8, P-A3): active only unless `showInactive`. Only when the active list is empty, one probe
+ * tells whether inactive centers exist; `inactiveExist` picks the empty-card copy only. Null if any read fails.
+ */
+export async function loadCentersList(showInactive: boolean): Promise<{ rows: CenterRow[]; inactiveExist: boolean } | null> {
+  const rows = await loadCenters({ activeOnly: !showInactive });
+  if (rows === null) return null;
+  if (!showInactive && rows.length === 0) {
+    const supabase = await supabaseServer();
+    const { data, error } = await supabase.from('centers').select('id').eq('is_active', false).limit(1);
+    if (error || !data) return null;
+    return { rows, inactiveExist: data.length > 0 };
+  }
+  return { rows, inactiveExist: rows.some((r) => !r.is_active) };
+}
+
+/** `?show=inactive` toggle (P-A3): strictly the string 'inactive'; anything else is false. */
+export function parseShowInactive(raw: unknown): boolean {
+  return raw === 'inactive';
 }
