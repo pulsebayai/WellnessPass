@@ -711,3 +711,15 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - Assumptions: [Certain] one kind = at most one "only active" row per editor page, so the id is unique; [Likely] copying a UUID `itemId` for any failure code (not only `name_taken`) is harmless (only menu dialogs read it).
 - Testability IDs: none.
 - Next: verifier — N-1/N-2 (red 49884336657, green run on this commit).
+
+#### verifier · 08-B B10 (first pass, superseded by the N-1/N-2 loop) · 2026-12-17 (recorded by orchestrator)
+- PASS on head 6efe81d: runs 49873739348 (c259ce1) and 49880783179 (6efe81d, full suite: on a PR the paths filter compares the whole PR, so a docs-only push still runs everything and cancels any run in flight; L-8 note corrected), attempt 1, all 11 jobs green; `mobile-native-unchanged` ok in `unit`; `packages apps/mobile pnpm-lock.yaml` diff empty; `.github` = B4's three additions; `supabase` ⊆ M 1701 + down + console-admin + test paths; 5 existing-test edits all owner-approved; no `mobile-e2e` label; no flaky tests.
+- Its N-1 (0042/0046 not in Deviations) was already fixed by the B11 I-1 entry.
+- Proof of done Result column drafted (all AC-B1..B18, NFRs, down, UX-AC-B1..B20, smoke pins PASS in 49873739348; NFR-7 cache hit and N cases on hosted pending B13). Re-run of B10 required on the head after N-1/N-2.
+
+#### verifier · 08-B N-1/N-2 loop + B10 re-check · 2026-12-17 (recorded by orchestrator)
+- N-1/N-2: red 49884336657 (unit job 153728181429) failed exactly the 5 new cases for the stated reasons; 6e8a481 test paths + plan.md only, additions only; 54eb575 only `supabase-server.ts` + `MenuEditor.tsx` (+ handoff), no testIDs, only new ARIA = ux-08b §2b `aria-describedby`; `itemId` reaches only `MenuItemDialog` and is never rendered. Green **49885306675** (54eb575), attempt 1, all 11 jobs.
+- B10 on 54eb575: all jobs attempt 1, `mobile-native-unchanged` ok, `packages apps/mobile pnpm-lock.yaml` empty, `.github` = B4's three additions, `supabase` ⊆ allowed, existing tests = owner-approved set, no `mobile-e2e` label, no flaky tests (1 skip = pre-existing 07 `audit-log.spec.ts:837`).
+- Only finding F-1: `menu-name-taken-chain.test.ts` not in Files that change → Deviations entry (this commit). PASS otherwise → B10, B11 ticked. This commit is docs-only; its own full PR run must be green on attempt 1 and diff 54eb575..head sdlc/ only before B12.
+- Proof of done (49885306675): AC-B1..B18 PASS (db 0053/0054/0055, fn console-admin-menu 23/23, menu-concurrency 6/6, vt menu/menu-editor/menu-dialogs/console-actions-menu/menu-query/menu-page/audit-menu, pw menu.spec 25, menu-a11y 15, menu-effects 2); NFR-1, NFR-6 PASS; down 08b_down 18/18; UX-AC-B1..B20 PASS; smoke 26 passed. Pending B13: NFR-7 `E2E APK: cache hit`, hosted N cases.
+- Next: B12 merge checkpoint — owner OK, after the 02:47 IST nightly shows no `DEV AHEAD OF MAIN`, outside 02:15–03:45 IST, no regression.yml in flight.
