@@ -23,3 +23,10 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - State: done (draft; awaiting owner intent gate)
 - Assumptions / open issues: [Certain] citations re-read at cd626da; [Likely] PostgREST aggregates off; 08-A 6–7 days; [Uncertain] count read performance (P-4 measurement), paper tally / wait span match (O-1)
 - Next: owner — intent gate (O-1..O-5, P-1..P-8 overridable); then architect/designer spec for 08-A
+
+#### architect · spec 08-A technical sections · 2026-12-16
+- Read: CLAUDE.md, product/architecture (D-27/D-30/D-56/D-57/D-59/D-62/D-63/D-64/D-65)/roadmap, intent.md (approved), this log, 07 spec.md + spec-07b.md (style, fix #4), ux-08a.md (designer draft, uncommitted), web console code (nav.ts, centers-query.ts(+test), CentersTable, access.ts, active-center.ts, supabase-server.ts, actions.ts, audit page/query, audit-copy.ts, AdjustCreditsDialog, proxy.ts, playwright.config.ts), console-admin `platform.settings`, migrations 0420/0610/0612/1001/1002/1202/1203/1501/1502
+- Produced: spec-08a.md (Status: draft): ACs AC-A1..A21, FRs, NFRs, Data model "None", API (monitor read + GET `/console/queue/live` with 200/400/401/403 `center_unavailable`/409 `center_changed`/503, daily counts read + aggregation rules, nearest-rank percentile with exact SQL check, settings action with expected-values guard, centers `loadCenters({activeOnly})`, nav), existing code + O-4 test rows by file:line, answers to the UX draft, owner decisions A-1..A-6, proposed architecture changes (8, none applied: 07 holds the lock), risks
+- State: done (draft; awaiting designer merge by orchestrator, then owner spec gate)
+- Assumptions / open issues: [Certain] no migration needed; [Likely] PostgREST needs the hint `orders!orders_visit_center_fk` (unhinted = PGRST201; `orders_visit_fk` would drop guest orders); [Likely] embedded orders not cut by max_rows; [Uncertain] read performance until the P-4 dev measurement; O-4 case (a) change unnecessary under A-2 (a)
+- Next: orchestrator merges ux-08a.md; owner decides A-1..A-6 (+ UX-1..UX-5); then tester test strategy
