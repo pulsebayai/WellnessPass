@@ -402,6 +402,7 @@ Every visit started here is ended in `finally` through the real writer (staff ca
 | # | Test (file:line) | Change | Ruling |
 |---|---|---|---|
 | 1 | `apps/web/lib/console-nav.test.ts:128–129` | `CA_LABELS` = `['Staff', 'Members', 'Audit log', 'Queue', 'Drinks menu', 'Credits']`; `PA_LABELS` = `['Centers', 'Staff', 'Members', 'Audit log', 'Queue', 'Settings', 'Drinks menu', 'Credits']`. The cases at l.141, l.151, l.158 read them unedited (the l.141 title text goes stale, outside the approval). The new describe is an addition, not an edit | **DB1 (owner 16 Dec)** |
+| 2 | `scripts/tests/regression-wiring.test.sh:202–206, 254–258` (case 12, `ci.yml` job `db`) | l.254–256: the migration-test list gains `08b_down` (`… 07_down, 07b_down, 08b_down`), check title "the 8 migration-test steps", count `= 7` → `= 8`; l.257–258: title `(= 8)` → `(= 9)`, `-a "$n_cron" = 8` → `= 9`; the header comment above the check (l.202–206) gains one line: "08-B spec §9 #2, owner ruling Q-P1 (a), 16 Dec: 08b_down added, 7 -> 8 migration-test steps and 8 -> 9 switch-offs". Nothing else in case 12 changes (every per-step check still applies to each switch-off step; every other job keeps exactly one). Caused by B4's `ci.yml` `db` step "Migration test 08-B downs" + its cron re-disable step (R-T3); the 07-B precedent is #14 of the 07-B spec. The new 08-B wiring cases (`DOWN08B_RE` / `PIPE08B_RE`) are additions, not edits | **Owner ruling Q-P1 (a), 16 Dec** (~20:00 IST, relayed by the orchestrator; architect F-6) |
 
 **L-1 sweep: exact-set and catalog pins 08-B could break, all checked; green under the spec as written (builder must keep them so; verifier checklist):**
 - pgTAP `0009_grants_02.test.sql:69–74` (no public definer EXECUTE for PUBLIC/authenticated), `:77–83` (anon definer set exact), `:84–89` (service_role on every public definer): need the four revokes/grants of spec "Grants".
@@ -421,7 +422,7 @@ Every visit started here is ended in `finally` through the real writer (staff ca
 - vt `console-dialogs-redirect.test.ts:27–34`, `adjust-dialog-keys.test.ts:27–30` (explicit `@/app/console/actions` mock factories): the new actions are not imported by the components they render.
 - `packages/domain/src/errorCopy.test.ts:109` (exact `ERROR_CODES`): unchanged (DB9; `last_active_item`, `menu_full` web-local).
 - `e2e/tv-*.spec.ts`, check-in and guest specs, Maestro `checkin.js`: read fixture menus only; 08-B writes menus only at throwaway centers.
-**Totals:** 1 existing-test edit (#1, DB1). 0 conditional. No test weakened, skipped or deleted.
+**Totals:** 2 existing-test edits (#1, DB1; #2, Q-P1 (a)). 0 conditional. No test weakened, skipped or deleted.
 
 ### 10. Red reasons by planned step type (D-44 handoff lines)
 | Step type | Expected red (CI job) | Not acceptable as red |
