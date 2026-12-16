@@ -198,5 +198,65 @@ Not recommended to cut: the lock-form proof (fn concurrency), the down test, the
 - **Q-P3 Merge timing.** **Default: merge 08-B as soon as B10–B11 are clean, outside the windows, with your explicit OK** (no batching with other PRs; never while a regression run is in flight).
 (Owner may reverse any default; the plan gate itself still needs the owner's approval.)
 
+## Architect review (16 Dec 2026, on 5d701c4)
+**Verdict: sound. Ready for the owner plan gate once the planner applies fixes F-1 to F-4. F-5 and F-6 are non-blocking.** No step crosses a lock. No step breaks architecture.md. One process gap (F-1) and two small interface gaps (F-3, F-4) are closed below. Nothing here approves the plan: approval stays with the owner.
+
+**Checked and confirmed**
+- **Locks.** This branch's roadmap.md l.2 records schema lock 08 (lent to 08-B). Migrations are added only in B2 and B3. architecture.md changes only in B1 (`arch:`), and only after B0 (c) shows the architecture-lock record on main. No change to roadmap.md, product.md, regression.yml, deploy.yml or android-e2e.yml. ci.yml changes only in B4's `db` job, as a single step (D-44).
+- **P-B2: grants in the same pass as their functions. Correct and binding.** Read at 5d701c4:
+  - pgTAP 0009 l.70–75: no PUBLIC or authenticated EXECUTE on any public definer.
+  - 0009 l.76–83: anon definer set is exactly `{tv_board(text), tv_settings()}`.
+  - 0009 l.84–89: service_role has EXECUTE on every public definer.
+  - 0009 l.95–100, 0028 l.170–175 and 0037 l.212–217: authenticated private EXECUTE set is exactly the 10 names.
+  - 0009 l.110–114: no private function is EXECUTE for anon or PUBLIC.
+
+  A new function is PUBLIC-executable by default. So any function created without `revoke execute … from public, anon, authenticated; grant execute … to service_role;` turns that step's green run red. That holds for B2's helpers (via l.95–100 and l.110–114) and for B3's definers (via l.70–89). The other per-function pins (0022 l.55–62, 0028, 0047, 0052 l.47–56) are scoped by `proname`, and the new `menu_*` / `admin_*_menu_*` names match none of them. No existing grant test needs an edit.
+- **P-B1: one migration file written across B2 and B3. Fine under CI.**
+  - Every CI job builds its stack with `supabase start` from all files in `supabase/migrations` at that run's commit.
+  - In the `db` job, `supabase test db` (ci.yml l.123) runs before every migration test.
+  - The 02–07b down tests reset to pinned versions and end with a full reset from the same files.
+  - So every run tests the file as committed at its head. The B2 head is a complete, consistent migration (helpers and their grants). B3 appends to it.
+  - `08b_down.test.sh` arrives in B4, after B3, so it never sees the part-1 file.
+  - Dev gets the file only from `deploy.yml` on push to main (l.4–10), after B12.
+
+  One escape hatch is open by tooling and must be closed by rule (F-1). The 07-B precedent (M5 down appended per pass) holds.
+- **Design calls left to the builder: none in SQL.**
+  - SQL §1–§2 are verbatim.
+  - §3–§6 fix the step order, the stored/not-stored split, the lock order, the audit rows (table), the response bodies and the grants.
+  - B5's shape checks use the existing `isUuid` / `UUID_RE` and `canonical()`. `canonical()` keeps array order and the hash includes `action` (console-admin/index.ts l.253–266), as API §1 assumes.
+  - P-B6 props are accepted. `access.role` exists (`lib/access.ts` l.16).
+  - Remaining web gaps are closed by F-3 and F-4.
+- **P-B3, P-B4, P-B8 agreed.** P-B7 sizes are the planner's call.
+- **Exact-set pins.** No pin beyond spec §9 and Q-P1 was found. `regression-wiring.test.sh` checks the 07-B step by `07b_down\.test\.sh` and its own step name, so `08b_down` leaves cases 13–33 unaffected. Only case 12's counts move.
+
+**P-B5 ruling: `moveItem` returns `string[] | null`.** It returns `null`, and never an unchanged order, in three cases:
+- `itemId` is not an active row of `rows`;
+- the first active row with `'up'`;
+- the last active row with `'down'`.
+
+On `null` the editor makes no call. A pure total function is easier to pin than "not offered". Returning the unchanged order instead would send a `menu.reorder` that answers `no_change`. Spec API §4 is amended to match in this commit (architect section). `menu.test.ts` covers all three `null` cases. The editor tests also cover the "not offered" path (`aria-disabled`, 0 calls, UX-AC-B9).
+
+**Fix steps (planner applies in plan-08b.md; tester notes F-3/F-6)**
+- **F-1 (blocking) No hosted apply before merge.** `deploy.yml` `workflow_dispatch` has a ref guard for prod only (l.11–30). Dispatching it on this branch with target dev or staging would `db push` the part-1 or unreviewed file. The production-gate hook also allows `supabase db push` / `migration up` / `migration repair` against dev (SAFE_REFS). Once version `20261217000001` is recorded on an environment, the text appended later never runs there, and the nightly history check fails with `DEV AHEAD OF MAIN`. Add to Hard limits and to Migration:
+  - "Until B12's merge: no `gh workflow run deploy.yml` (or regression.yml with a hosted target) on `feat/08-ops-config-b`, and no `supabase db push|migration up|migration repair|db reset --linked` against any hosted project from this worktree."
+  - Add to B12's preconditions: "the last nightly before the merge reported no `DEV AHEAD OF MAIN`."
+  - Recovery if it happens anyway: owner-approved down of M 1701 on that environment, then `migration repair --status reverted 20261217000001`, then the normal merge deploy.
+- **F-2 (blocking) Freeze rule for M 1701.**
+  - B3 only appends to the migration. It prepends only the four function drops to the down. The B2 text stays byte-identical. Verifier at B3: `git diff <B2 build SHA>..HEAD -- supabase/migrations/20261217000001_admin_menu.sql` shows added lines only.
+  - After B3, a finding (B11) changes the file in place, before merge, through the normal loop with a new `db` red/green.
+  - After merge the file is never edited. Fix forward with a new version under the schema lock.
+- **F-3 (blocking) Write the P-B5 ruling into B6.** Change B6's `moveItem` interface to the three `null` cases above. Add to B8: "`moveItem` null → no call".
+- **F-4 (blocking) Complete B7's check list** so no shape check is the builder's choice:
+  - `active` must be a boolean;
+  - `kind` must be one of `MENU_ITEM_KINDS`;
+  - `label` and `expectedLabel` must be strings;
+  - `itemId` and every array entry must be UUIDs;
+  - arrays must have 1–50 entries, unique case-insensitively (the console-admin rule);
+  - anything else → `invalid_request`, 0 calls.
+
+  `expectedLabel` is passed exactly as rendered: not trimmed, not normalised. The tester adds the `active` and `expectedLabel` type cases to `console-actions-menu.test.ts`.
+- **F-5 (non-blocking) Fact fix.** ci.yml triggers on `pull_request`, `push` to main and `workflow_dispatch` (l.2–6), not only `pull_request`. The conclusion stands: this branch gets CI through the draft PR, and a dispatch run is never step evidence.
+- **F-6 (non-blocking) Q-P1.** The architect agrees with default (a), the 07-B #14 precedent. The tester's edit also updates case 12's header comment (l.204–206) with an 08-B line. Before B4's builder runs, the tester adds the edit as spec Test strategy §9 row #2, marked with the owner's ruling.
+
 ## Deviations from plan
 (none yet)
