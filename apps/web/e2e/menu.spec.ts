@@ -12,7 +12,7 @@
 // Copy typed from ux-08b.md §6/§7, never imported. No phone, name, id or token is printed.
 import { expect, test, type Page } from '@playwright/test';
 import { PHONES, storageFor } from './helpers';
-import { deactivateThrowawayCenters, fixtureCenterId, fixtureUserId, hasServiceKey } from './test-utils/admin-db';
+import { deactivateThrowawayCenters, fixtureCenterId, fixtureUserId, hasServiceKey, setCenterActive } from './test-utils/admin-db';
 import { isLocalStack } from './test-utils/local-sql';
 import {
   LOCAL_ONLY,
@@ -373,3 +373,224 @@ test.describe('08-B menu (L): list states and moves', () => {
 function escapeRe(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
+
+// =====================================================================================================================
+// B9 — dialogs and write states (L, throwaway centers; platform admin …0004 viewing the throwaway center)
+// =====================================================================================================================
+const dialogNamed = (page: Page, title: string) => page.getByRole('dialog', { name: title, exact: true });
+const nameField = (page: Page, title: string) => dialogNamed(page, title).getByLabel(MCOPY.name, { exact: true });
+const dialogButton = (page: Page, title: string, name: string) => dialogNamed(page, title).getByRole('button', { name, exact: true });
+
+test.describe('08-B menu (L): dialogs and write states', () => {
+  test.use({ storageState: storageFor('pa') });
+
+  test.afterAll(async () => {
+    if (isLocalStack() && hasServiceKey()) await deactivateThrowawayCenters();
+  });
+
+  test('UX-AC-B5 (L): Add tea flavor → "Mint" → double click "Add" → one POST, toast, Mint last, focus on "Add tea flavor", one menu.item_added row; Menu filter lists it and no other row', async ({ page, context }) => {
+    localOnly();
+    const x = await menuCenter();
+    await poolMemberAt(x, await paId()); // a non-menu audit row at X (member attached), so the filter has something to leave out
+    const since = windowStart();
+    await openMenuAt(page, context, x.id);
+    const posts = watchActions(page);
+    await pageBtn(page, MCOPY.add('tea_flavor')).click();
+    const title = MCOPY.add('tea_flavor');
+    await expect(dialogNamed(page, title)).toBeVisible();
+    await expect(nameField(page, title)).toBeFocused();
+    await nameField(page, title).fill('Mint');
+    await dialogButton(page, title, MCOPY.addBtn).dblclick();
+    await expect(toast(page, MCOPY.added('Mint', 'tea_flavor'))).toBeVisible();
+    await expect(dialogNamed(page, title)).toHaveCount(0);
+    await expectActive(page, 'tea_flavor', ['Ginger', 'Lemon', 'Peach', 'Mint']);
+    await expect(pageBtn(page, MCOPY.add('tea_flavor'))).toBeFocused();
+    expect(posts, 'exactly one server-action POST for a double click').toHaveLength(1);
+    const rows = await menuAuditRows(x.id, since);
+    expect(rows.map((r) => r.action)).toEqual(['menu.item_added']);
+    expect(rows[0]!.actor_id).toBe(await paId());
+
+    const menuOnly = await menuAuditPage(page);
+    expect(menuOnly.map((e) => [e.Action, e.About, e.Details]), '?category=menu: only the add').toEqual([[MCOPY.audit.added, MCOPY.audit.about, 'Tea flavor · Mint']]);
+    await page.goto('/console/audit');
+    const all = await auditEntries(page);
+    expect(all.length, 'the unfiltered log has the non-menu row too').toBeGreaterThan(1);
+  });
+
+  test('UX-AC-B6 (L): "" / 41 characters / "ginger" / "peach" (inactive) → the four field errors, aria-invalid, nothing sent', async ({ page, context }) => {
+    localOnly();
+    const x = await menuCenter(placeholderWith(['Peach']));
+    await openMenuAt(page, context, x.id);
+    const posts = watchActions(page);
+    const title = MCOPY.add('tea_flavor');
+    await pageBtn(page, title).click();
+    for (const [typed, want] of [
+      ['', MCOPY.enterName],
+      ['y'.repeat(41), MCOPY.tooLong],
+      ['ginger', MCOPY.dupActive('tea_flavor', 'ginger')],
+      ['peach', MCOPY.dupInactive('peach')],
+    ] as const) {
+      await nameField(page, title).fill(typed);
+      await dialogButton(page, title, MCOPY.addBtn).click();
+      await expect(nameField(page, title), `${JSON.stringify(typed)}: aria-invalid`).toHaveAttribute('aria-invalid', 'true');
+      await expect(nameField(page, title), `${JSON.stringify(typed)}: the error is in the description`).toHaveAccessibleDescription(new RegExp(escapeRe(want)));
+      await expect(dialogNamed(page, title).getByText(want, { exact: true })).toBeVisible();
+      await expect(nameField(page, title)).toBeFocused();
+    }
+    expect(posts, 'nothing sent').toHaveLength(0);
+    expect((await menuRows(x.id)).length).toBe(8);
+  });
+
+  test('UX-AC-B7 (L): rename Ginger → "Ginger lemon": toast, focus on "Rename Ginger lemon", one row "Tea flavor · Ginger → Ginger lemon"; unchanged name → "Nothing changed…", nothing sent', async ({ page, context }) => {
+    localOnly();
+    const x = await menuCenter();
+    const since = windowStart();
+    await openMenuAt(page, context, x.id);
+    const posts = watchActions(page);
+    await pageBtn(page, MCOPY.rename('Ginger')).click();
+    const title = MCOPY.renameTitle('Ginger');
+    await expect(dialogNamed(page, title).getByText(MCOPY.renameConsequence('Ginger'), { exact: true })).toBeVisible();
+    await expect(nameField(page, title)).toHaveValue('Ginger');
+    await dialogButton(page, title, MCOPY.saveName).click();
+    await expect(dialogNamed(page, title).getByRole('status').filter({ hasText: MCOPY.nothingChanged })).toBeVisible();
+    expect(posts, 'unchanged: nothing sent').toHaveLength(0);
+    await nameField(page, title).fill('Ginger lemon');
+    await dialogButton(page, title, MCOPY.saveName).click();
+    await expect(toast(page, MCOPY.renamed('Ginger lemon'))).toBeVisible();
+    await expect(pageBtn(page, MCOPY.rename('Ginger lemon'))).toBeFocused();
+    await expectActive(page, 'tea_flavor', ['Ginger lemon', 'Lemon', 'Peach']);
+    expect(posts).toHaveLength(1);
+    await expect.poll(() => menuAuditRows(x.id, since).then((r) => r.map((a) => a.action))).toEqual(['menu.item_renamed']);
+    const rows = await menuRows(x.id);
+    expect(rows.find((r) => r.id === x.ids.Ginger)!, 'id and code kept (D-66)').toMatchObject({ code: 'ginger', label: 'Ginger lemon' });
+    const entries = await menuAuditPage(page);
+    expect(entries.map((e) => [e.Action, e.Details])).toEqual([[MCOPY.audit.renamed, 'Tea flavor · Ginger → Ginger lemon']]);
+  });
+
+  test('UX-AC-B10 (L): "Deactivate Lemon" → dialog (focus on title) → Deactivate: Lemon inactive, toast, focus on h2 "Tea flavors", row "Tea flavor · Lemon · Active → Inactive"', async ({ page, context }) => {
+    localOnly();
+    const x = await menuCenter();
+    const since = windowStart();
+    await openMenuAt(page, context, x.id);
+    await pageBtn(page, MCOPY.deactivate('Lemon')).click();
+    const title = MCOPY.deactivateTitle('Lemon');
+    const d = dialogNamed(page, title);
+    await expect(d.getByRole('heading', { name: title, exact: true })).toBeFocused();
+    await expect(d.getByText(MCOPY.deactivateConsequence('Lemon', x.name), { exact: true })).toBeVisible();
+    await dialogButton(page, title, MCOPY.deactivateBtn).click();
+    await expect(toast(page, MCOPY.deactivated('Lemon'))).toBeVisible();
+    await expect(d).toHaveCount(0);
+    await expectActive(page, 'tea_flavor', ['Ginger', 'Peach']);
+    await expect(page.getByTestId('menu-inactive-tea_flavor')).toContainText('Lemon');
+    await expect(region(page, 'tea_flavor').getByRole('heading', { level: 2, name: MCOPY.heading.tea_flavor, exact: true })).toBeFocused();
+    await expect.poll(() => menuAuditRows(x.id, since).then((r) => r.map((a) => a.action))).toEqual(['menu.item_deactivated']);
+    expect(await activeLabels(x.id, 'tea_flavor')).toEqual(['Ginger', 'Peach']);
+    const entries = await menuAuditPage(page);
+    expect(entries.map((e) => [e.Action, e.Details])).toEqual([[MCOPY.audit.deactivated, 'Tea flavor · Lemon · Active → Inactive']]);
+  });
+
+  test('UX-AC-B12 (L, rename): another admin renames Ginger first → this page\'s rename writes nothing, the dialog closes, the list shows their name, the alert is focused', async ({ page, context }) => {
+    localOnly();
+    const x = await menuCenter();
+    const other = await poolCenterAdmin(x);
+    const since = windowStart();
+    await openMenuAt(page, context, x.id);
+    await pageBtn(page, MCOPY.rename('Ginger')).click();
+    const title = MCOPY.renameTitle('Ginger');
+    await nameField(page, title).fill('Ginger lemon');
+    await otherAdmin(other, x, { action: 'menu.rename', itemId: x.ids.Ginger, expectedLabel: 'Ginger', label: 'Zingy ginger' });
+    await dialogButton(page, title, MCOPY.saveName).click();
+    await expect(dialogNamed(page, title)).toHaveCount(0);
+    const alert = sectionAlert(page, 'tea_flavor');
+    await expect(alert).toContainText(MCOPY.stateChanged('tea_flavor'));
+    await expect(alert).toBeFocused();
+    await expectActive(page, 'tea_flavor', ['Zingy ginger', 'Lemon', 'Peach']);
+    const rows = await menuAuditRows(x.id, since);
+    expect(rows.map((r) => [r.action, r.actor_id]), 'only the other admin\'s rename').toEqual([['menu.item_renamed', other.id]]);
+  });
+
+  test('UX-AC-B14 (L, dialog): while "Add" is out → "Saving…", Cancel disabled, Esc does not close; released → added once', async ({ page, context }) => {
+    localOnly();
+    const x = await menuCenter();
+    await openMenuAt(page, context, x.id);
+    const posts = watchActions(page);
+    const hold = await holdActions(page);
+    const title = MCOPY.add('shake');
+    await pageBtn(page, title).click();
+    await nameField(page, title).fill('Mango');
+    await dialogButton(page, title, MCOPY.addBtn).click();
+    await expect.poll(() => hold.held.length).toBe(1);
+    const d = dialogNamed(page, title);
+    await expect(d.getByRole('button', { name: MCOPY.saving })).toBeVisible();
+    await expect(dialogButton(page, title, MCOPY.cancel)).toBeDisabled();
+    await page.keyboard.press('Escape');
+    await expect(d, 'Esc ignored while saving').toBeVisible();
+    await expectAllWritesDisabled(page, 'add in flight');
+    hold.release();
+    await expect(toast(page, MCOPY.added('Mango', 'shake'))).toBeVisible();
+    await expectActive(page, 'shake', ['Vanilla', 'Chocolate', 'Strawberry', 'Mango']);
+    expect(posts).toHaveLength(1);
+  });
+
+  test('UX-AC-B15 (L, platform admin): the center is deactivated while the page is open → Rename → "{X} is inactive. Reactivate it before changing its menu." + "Reload"; nothing written', async ({ page, context }) => {
+    localOnly();
+    const x = await menuCenter();
+    const since = windowStart();
+    await openMenuAt(page, context, x.id);
+    await setCenterActive(x.id, false);
+    await pageBtn(page, MCOPY.rename('Ginger')).click();
+    const title = MCOPY.renameTitle('Ginger');
+    await nameField(page, title).fill('Ginger lemon');
+    await dialogButton(page, title, MCOPY.saveName).click();
+    const alert = main(page).getByRole('alert').filter({ hasText: MCOPY.inactivePa(x.name) });
+    await expect(alert).toBeVisible();
+    await expect(alert.getByRole('button', { name: MCOPY.reload, exact: true }).or(alert.getByRole('link', { name: MCOPY.reload, exact: true }))).toHaveCount(1);
+    expect(await menuAuditRows(x.id, since)).toEqual([]);
+    expect((await menuRows(x.id)).find((r) => r.id === x.ids.Ginger)!.label).toBe('Ginger');
+  });
+
+  test('UX-AC-B20 (L, race): 49 shakes and the Add dialog open; another admin adds the 50th → "Add" answers menu_full: alert (focused), nothing written by this page; after Cancel the full state', async ({ page, context }) => {
+    localOnly();
+    const shakes = Array.from({ length: 49 }, (_, i) => ({ kind: 'shake' as const, label: `E2E shake ${String(i + 1).padStart(2, '0')}`, active: i < 47 }));
+    const x = await menuCenter([{ kind: 'tea_flavor', label: 'Ginger' }, { kind: 'tea_temperature', label: 'Hot' }, ...shakes]);
+    const other = await poolCenterAdmin(x);
+    const since = windowStart();
+    await openMenuAt(page, context, x.id);
+    const title = MCOPY.add('shake');
+    await expect(pageBtn(page, title)).not.toHaveAttribute('aria-disabled', 'true');
+    await pageBtn(page, title).click();
+    await nameField(page, title).fill('Mango');
+    await otherAdmin(other, x, { action: 'menu.add', kind: 'shake', label: 'E2E shake 50' });
+    await dialogButton(page, title, MCOPY.addBtn).click();
+    const alert = dialogNamed(page, title).getByRole('alert').filter({ hasText: MCOPY.full('shake') });
+    await expect(alert).toBeVisible();
+    await expect(alert).toBeFocused();
+    const rows = await menuAuditRows(x.id, since);
+    expect(rows.map((r) => [r.action, r.actor_id]), 'only the other admin\'s add').toEqual([['menu.item_added', other.id]]);
+    await dialogButton(page, title, MCOPY.cancel).click();
+    await expect(dialogNamed(page, title)).toHaveCount(0);
+    await expect(pageBtn(page, title)).toHaveAttribute('aria-disabled', 'true');
+    await expect(pageBtn(page, title)).toHaveAccessibleDescription(MCOPY.full('shake'));
+    expect((await menuRows(x.id)).filter((r) => r.kind === 'shake')).toHaveLength(50);
+  });
+
+  test('AC-B18 (L): after an add and a move, /console/audit?category=menu lists exactly those two rows, newest first, with the 08-B words', async ({ page, context }) => {
+    localOnly();
+    const x = await menuCenter();
+    await openMenuAt(page, context, x.id);
+    const title = MCOPY.add('tea_flavor');
+    await pageBtn(page, title).click();
+    await nameField(page, title).fill('Mint');
+    await dialogButton(page, title, MCOPY.addBtn).click();
+    await expectActive(page, 'tea_flavor', ['Ginger', 'Lemon', 'Peach', 'Mint']);
+    await pageBtn(page, MCOPY.moveUp('Mint')).click();
+    await expectActive(page, 'tea_flavor', ['Ginger', 'Lemon', 'Mint', 'Peach']);
+    const entries = await menuAuditPage(page);
+    expect(entries.map((e) => [e.Action, e.About, e.Details])).toEqual([
+      [MCOPY.audit.reordered, MCOPY.audit.about, 'Tea flavor · Mint · position 4 → 3'],
+      [MCOPY.audit.added, MCOPY.audit.about, 'Tea flavor · Mint'],
+    ]);
+    const text = await main(page).innerText();
+    expect(text, 'no code or id in the audit page').not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+  });
+});

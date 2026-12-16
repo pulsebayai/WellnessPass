@@ -233,3 +233,62 @@ test.describe('08-B menu a11y (L): states', () => {
     await expectNoSeriousAxeViolations(page, 'full state');
   });
 });
+
+// =====================================================================================================================
+// B9 — dialogs (N, read-only: opened by keyboard and closed with Esc / Cancel; the primary is never pressed)
+// =====================================================================================================================
+type DialogCase = { trigger: string; title: string; first: 'field' | 'title'; stops: string[] };
+const DIALOG_CASES: DialogCase[] = [
+  { trigger: MCOPY.add('tea_flavor'), title: MCOPY.add('tea_flavor'), first: 'field', stops: [MCOPY.name, MCOPY.addBtn, MCOPY.cancel] },
+  { trigger: MCOPY.rename('Ginger'), title: MCOPY.renameTitle('Ginger'), first: 'field', stops: [MCOPY.name, MCOPY.saveName, MCOPY.cancel] },
+  { trigger: MCOPY.deactivate('Ginger'), title: MCOPY.deactivateTitle('Ginger'), first: 'title', stops: [MCOPY.deactivateBtn, MCOPY.cancel] },
+];
+
+test.describe('08-B menu a11y (N): dialogs, center admin, E2E Center', () => {
+  test.use({ storageState: storageFor('ca') });
+
+  for (const c of DIALOG_CASES) {
+    test(`UX-AC-B18: "${c.title}" — focus starts on the ${c.first}, TAB order ${c.stops.join(' → ')} trapped, Esc closes and focus returns; axe with it open; nothing sent`, async ({ page }) => {
+      await openMenu(page);
+      const posts = watchActions(page);
+      const trigger = pageBtn(page, c.trigger);
+      await trigger.focus();
+      await page.keyboard.press('Enter');
+      const d = page.getByRole('dialog', { name: c.title, exact: true });
+      await expect(d).toBeVisible();
+      const stop = (name: string) => (name === MCOPY.name ? d.getByLabel(MCOPY.name, { exact: true }) : d.getByRole('button', { name, exact: true }));
+      if (c.first === 'field') await expect(stop(MCOPY.name), 'focus starts on Name').toBeFocused();
+      else await expect(d.getByRole('heading', { name: c.title, exact: true }), 'focus starts on the title').toBeFocused();
+      await expectNoSeriousAxeViolations(page, `${c.title} open`);
+      if (c.first === 'title') await page.keyboard.press('Tab');
+      await expect(stop(c.stops[0]!)).toBeFocused();
+      for (let i = 1; i < c.stops.length; i++) {
+        await page.keyboard.press('Tab');
+        await expect(stop(c.stops[i]!), `TAB stop ${i + 1}: ${c.stops[i]}`).toBeFocused();
+      }
+      await page.keyboard.press('Tab');
+      await expect(stop(c.stops[0]!), 'Tab from Cancel wraps (trapped)').toBeFocused();
+      await page.keyboard.press('Shift+Tab');
+      await expect(stop(c.stops[c.stops.length - 1]!), 'Shift+Tab wraps back to Cancel').toBeFocused();
+      await page.keyboard.press('Escape');
+      await expect(d).toHaveCount(0);
+      await expect(trigger, 'focus returns to the trigger').toBeFocused();
+      await page.keyboard.press('Enter');
+      await expect(d).toBeVisible();
+      await d.getByRole('button', { name: MCOPY.cancel, exact: true }).click();
+      await expect(d).toHaveCount(0);
+      await expect(trigger, 'after Cancel').toBeFocused();
+      expect(posts, 'nothing sent').toHaveLength(0);
+    });
+  }
+
+  test('UX-AC-B16: the Name input of the Add dialog is ≥ 48 px high; the dialog buttons ≥ 48 px', async ({ page }) => {
+    await openMenu(page);
+    await pageBtn(page, MCOPY.add('shake')).click();
+    const d = page.getByRole('dialog', { name: MCOPY.add('shake'), exact: true });
+    expect((await box(d.getByLabel(MCOPY.name, { exact: true }))).height).toBeGreaterThanOrEqual(48);
+    for (const name of [MCOPY.addBtn, MCOPY.cancel]) expect((await box(d.getByRole('button', { name, exact: true }))).height, name).toBeGreaterThanOrEqual(48);
+    await d.getByRole('button', { name: MCOPY.cancel, exact: true }).click();
+    await expect(d).toHaveCount(0);
+  });
+});
