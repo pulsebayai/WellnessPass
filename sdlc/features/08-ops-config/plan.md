@@ -584,3 +584,8 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - Produced: d94c8ea (`test:`, drafted a6764a8): new `supabase/tests/migrations/08b_down.test.sh` (18 TAP lines; 18/18 on the tester's scratch PG16) and `scripts/tests/regression-wiring.test.sh` — case 12 per spec §9 #2 (owner Q-P1 (a)) + new cases 35–36 (08-B downs step and its JUnit line, plan B4; additions, modelled on 07-B cases 32–33).
 - Red run **49828771747** (d94c8ea), `unit` (regression-wiring): 5 FAIL — case 12 (8 migration-test steps incl. 08b_down; 9 cron switch-offs), case 35 (no "Migration test 08-B downs" step), case 36 (no `db-migrations-08b.tap` → `junit-db-migrations-08b.xml` line; its `if: always()`). All other wiring cases ok. `08b_down.test.sh` itself is not run until the builder wires the step (proof = it appears and passes in the green `db` job).
 - Next: builder B4 (drafted d4af1cc, ci.yml +5 lines, db job only).
+
+#### verifier · 08-B B4 · 2026-12-16 (recorded by orchestrator)
+- Red run 49828771747 (d94c8ea) `unit`: exactly 5 wiring FAILs (case 12 ×2, 35, 36 ×2), all else ok. Green run **49829609537** (691bf59): all 11 jobs; `db` step 21 "Migration test 08-B downs" `1..18` all ok, re-disable step follows, `junit-db-migrations-08b.xml` created; `db` job 5 min 14 s (08-B downs 28 s; Risk 9 fine).
+- d94c8ea test-only (case 12 = owner-approved §9 #2; 07-B header only rewrapped; cases 35–36 added); 691bf59 `ci.yml` +5 lines, db job only. Guard first, no secret in logs, test-range phones, PIPESTATUS kept. **PASS**. Orchestrator: B4 ticked.
+- Next: B5 (tests a24c7ae → red `functions` → build 3b3362d).
