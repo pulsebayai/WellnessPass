@@ -1,7 +1,7 @@
 import type { OrderState } from '@wp/domain';
 import { supabaseServer } from '@/lib/supabase-server';
 import { POSTGREST_MAX_ROWS } from '@/lib/member-roster-query';
-import { centerHour, centerServiceDay, validTimezone } from '@/lib/service-day';
+import { centerHour, validTimezone } from '@/lib/service-day';
 
 // 08-A daily counts read (spec API §2–§2.6, §8 P-A4/P-A5, §9 rulings 17–21; FR-1, FR-2, FR-5). Reads the center's
 // visits of one service day (with their orders) and the visit-linked credit-backs under the viewer's RLS, then
@@ -23,7 +23,6 @@ export type KindCounts = { total: number; served: number; staffCancelled: number
 export type WaitStats = { n: number; medianMs: number; p90Ms: number };
 export type DailyCounts = {
   serviceDay: string;
-  days: string[]; // [T, T-1, …, T-6]
   member: KindCounts;
   guest: KindCounts;
   creditBacks: { total: number; refund: number; adjustment: number };
@@ -92,8 +91,8 @@ function waitBlock(samples: { hour: number; ms: number }[]): { day: WaitStats | 
   return { day: samples.length === 0 ? null : stats(samples.map((s) => s.ms)), byHour };
 }
 
-export function aggregateDailyCounts(input: { visits: VisitRow[]; creditBacks: CreditBackRow[]; timezone: string; day: string; days: string[] }): DailyCounts {
-  const { visits, creditBacks, timezone, day, days } = input;
+export function aggregateDailyCounts(input: { visits: VisitRow[]; creditBacks: CreditBackRow[]; timezone: string; day: string }): DailyCounts {
+  const { visits, creditBacks, timezone, day } = input;
   const member = emptyKind();
   const guest = emptyKind();
   const guestServed = { tea: 0, shake: 0 };
@@ -159,7 +158,6 @@ export function aggregateDailyCounts(input: { visits: VisitRow[]; creditBacks: C
 
   return {
     serviceDay: day,
-    days,
     member,
     guest,
     creditBacks: { total: refund + adjustment, refund, adjustment },
@@ -190,14 +188,12 @@ export async function loadCenterTimezone(centerId: string): Promise<string | nul
   }
 }
 
-/** Counts for `day` (callers pass a parseCountsDay result, ruling 19); `days` = countsDays(T) from the center clock. */
+/** Counts for `day` (callers pass a parseCountsDay result, ruling 19); the page owns the only clock read (spec §9 38). */
 export async function loadDailyCounts(centerId: string, day: string): Promise<DailyCounts | null> {
   try {
     const supabase = await supabaseServer();
     const timezone = await readTimezone(supabase, centerId);
     if (timezone === null) return null;
-    const today = centerServiceDay(timezone, Date.now());
-    if (today === null) return null;
 
     const visits: VisitRow[] = [];
     let lastToken: number | null = null;
@@ -233,7 +229,7 @@ export async function loadDailyCounts(centerId: string, day: string): Promise<Da
       lastId = page[page.length - 1]!.id;
     }
 
-    return aggregateDailyCounts({ visits, creditBacks, timezone, day, days: countsDays(today) });
+    return aggregateDailyCounts({ visits, creditBacks, timezone, day });
   } catch {
     // ruling 18: a rejection answers like an error; nothing with row data is logged
     return null;

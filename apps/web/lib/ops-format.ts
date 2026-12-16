@@ -44,7 +44,9 @@ export function formatPercent(part: number, whole: number): string {
   if (whole === 0) return NO_DATA;
   const pct = (part * 100) / whole;
   if (part > 0 && pct < 0.5) return '<1%';
-  return `${Math.round(pct)}%`;
+  const rounded = Math.round(pct);
+  if (part < whole && rounded >= 100) return '>99%'; // ux-08a.md §14 2: only part = whole shows "100%"
+  return `${rounded}%`;
 }
 
 /** Center-local hour bucket (API §9 #1): '7–8 am', '11 am – 12 pm', '12–1 pm', '11 pm – 12 am'. */

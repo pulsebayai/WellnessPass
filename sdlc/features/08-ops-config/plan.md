@@ -428,3 +428,13 @@ Spec: ./spec.md · Status: not started (intent draft only)
   - `web e2e`: 3 failed, 387 passed, 1 skipped. Both N-2 negative cases ("arrival from another page = first load: focus not on the h1") and the I-2 back case ("one refresh read at once after back").
 - testIDs: none.
 - Next: builder R2 (drafted 209670a) → full green → verifier.
+#### builder · 08-A R2 reviewer batch (I-2, N-2, N-4, N-8) · 2026-12-16
+- Read: CLAUDE.md, architecture.md (D-57), spec-08a.md §9 36 and 38, ux-08a.md §14, architect A17 handoff; R2 tests at 575c228 (`queue-monitor-logic.test.ts`, `daily-counts.test.ts`, `ops-pages.test.ts`, `focus-heading-on-change.test.ts`, `ops-format.test.ts`, `e2e/centers-active.spec.ts`, `e2e/daily-counts.spec.ts`, `e2e/queue-monitor-states.spec.ts`); Next 16.4.6 `layout-router.js`, `create-segment-key.browser.js`, `create-router-cache-key.js`, `bfcache-state-manager.js`.
+- Produced (local `build:` commit, not pushed): `lib/queue-monitor-logic.ts` exports `monitorInitialAt` (min(clientNow, Date.parse(serverNow)); unparsable → clientNow − `MONITOR_STALE_MS`); `QueueMonitor.tsx` passes it as `initialAt` (poller unchanged); `lib/daily-counts-query.ts` drops `days` (type, aggregate input, return) and the `centerServiceDay` clock read in `loadDailyCounts` (page still builds its picker from `countsDays(today)`); `FocusHeadingOnChange.tsx` keeps the previous value in a per-instance `useRef` set at mount, no module state (`scope` prop kept, unused); `lib/ops-format.ts` `formatPercent` returns ">99%" when part < whole rounds to 100.
+- N-2 evidence: in the browser bundle the React key of a segment is `createRouterCacheKey(segment)` and the page segment is plain `__PAGE__` (no search params in 16.4; layout-router comment: "search params do not cause state to be lost"), so `?show=` / `?day=` navigations keep the page subtree and the helper instance mounted; a different page (Staff, Live queue tab, `/console` landing) is a different segment key, so a new instance = first load.
+- testIDs added: none (none listed).
+- Checks (local): web vt 39 files 1210/1210; `pnpm lint` 0; web typecheck 0; web build exits 0. Playwright not run (D-08).
+- Deviations from plan: none.
+- State: code complete locally; boxes not ticked (needs push, full green run, verifier).
+- Assumptions: [Likely] the toggle/day-link e2e cases (UX-AC-A18, A28) stay green with the ref (Next source as above; e2e unproven); [Likely] React StrictMode dev double effects do not move focus (ref survives the simulated remount; no explicit clear in cleanup on purpose); [Uncertain] the I-2 pw back-navigation case timing on CI.
+- Next: orchestrator pushes → full green run → verifier R2 → A16 re-run.

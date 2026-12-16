@@ -50,6 +50,16 @@ export type MonitorPoller = {
   state(): MonitorState;
 };
 
+/**
+ * The poller's `initialAt` for a server-rendered snapshot (spec §9 36, I-2; D-57): the snapshot's own time, never in the
+ * client's future, so a cached snapshot restored by back/forward is aged by its real read time (stale and read at once
+ * when old). An unreadable `serverNow` fails safe: stale at once.
+ */
+export function monitorInitialAt(serverNow: string, clientNow: number): number {
+  const at = Date.parse(serverNow);
+  return Number.isFinite(at) ? Math.min(clientNow, at) : clientNow - MONITOR_STALE_MS;
+}
+
 /** Inclusive (T-A7): stale from exactly MONITOR_STALE_MS after the last good read. */
 export function monitorIsStale(lastOkAt: number, now: number): boolean {
   return now - lastOkAt >= MONITOR_STALE_MS;

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { MonitorSnapshot } from '@/lib/queue-monitor-query';
 import {
   createMonitorPoller,
+  monitorInitialAt,
   monitorStatus,
   type LiveBody,
   type MonitorEnv,
@@ -80,7 +81,7 @@ export function QueueMonitor({ centerId, centerName, snapshot }: QueueMonitorPro
       navigate: (path) => window.location.assign(path),
     };
     const initial: LiveBody = { ...snapshot, centerId, centerName };
-    const poller = createMonitorPoller({ centerId, initial, initialAt: Date.now() }, env, (s) => {
+    const poller = createMonitorPoller({ centerId, initial, initialAt: monitorInitialAt(snapshot.serverNow, Date.now()) }, env, (s) => {
       if (s.announcement !== null && s.announcement.seq !== lastSeq) {
         lastSeq = s.announcement.seq;
         setAnnounced(announcementText(s));
