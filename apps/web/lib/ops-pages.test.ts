@@ -12,8 +12,8 @@
 // Copy typed from ux-08a.md §7 (never imported). Fixture-style ids and names only.
 // Red at the test commit: `app/console/queue/page.tsx`, `components/console/QueueMonitor.tsx` and
 // `components/console/QueueTabs.tsx` do not exist ("Cannot find module" from load()).
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { isValidElement, type ReactElement, type ReactNode } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Fragment, createElement, isValidElement, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 vi.mock('next/headers', () => ({
@@ -88,6 +88,13 @@ vi.mock('@/lib/queue-monitor-query', async (importOriginal) => {
   return { ...real, loadQueueMonitor: vi.fn(real.loadQueueMonitor) };
 });
 import { loadQueueMonitor } from '@/lib/queue-monitor-query';
+
+// A11: the real A9 counts loader wrapped in a spy (loadCenterTimezone stays real, through the fake client).
+vi.mock('@/lib/daily-counts-query', async (importOriginal) => {
+  const real = await importOriginal<{ loadDailyCounts: (id: string, day: string) => Promise<unknown> }>();
+  return { ...real, loadDailyCounts: vi.fn(real.loadDailyCounts) };
+});
+import { loadDailyCounts } from '@/lib/daily-counts-query';
 
 // ---- local copy of the API §1 snapshot (never imported) ----
 type MonitorRow = { tokenNo: number; visitKind: 'member' | 'guest'; kind: 'tea' | 'shake'; state: 'queued' | 'preparing'; queuedAt: string };
@@ -230,5 +237,419 @@ describe('Queue monitor page /console/queue (A10)', () => {
     expect(vi.mocked(loadQueueMonitor).mock.calls).toEqual([[A.id]]);
     const props = findAll(tree, QueueMonitor)[0]!.props as Record<string, unknown>;
     expect(JSON.stringify(props)).not.toContain(other);
+  });
+});
+
+// =====================================================================================================================
+// A11 — Daily counts page /console/queue/counts (spec API §2.7, §2.8, §8 P-A5; FR-2, FR-5, NFR Security; AC-A7..A12
+// page half; UX §2b/§2c, UX-AC-A16..A21, A32, A33; Test strategy §3 row A7 and §3a A19).
+// Page contract (plan A11): `requireConsoleAccess()`; no active center → h1 "Daily counts" + "No active centers yet.
+// Create a center to see its counts." + "Go to Centers" (no read); T = centerServiceDay(await loadCenterTimezone(id),
+// Date.now()) (null → couldn't-load card, no loadDailyCounts call); day = parseCountsDay(searchParams.day, T);
+// loadDailyCounts(id, day) null → "We couldn't load the counts." (role="alert") + "Try again" built from the parsed day;
+// else <QueueTabs current="counts" /> + <DayPicker days={countsDays(T)} selected={day} /> + <DailyCountsView counts
+// centerName timezone isToday={day === T} />. DailyCountsView renders tiles, outcome table, guest drinks and the hourly
+// table over hourRows(counts) with `data-ms` on every non-"—" wait cell (API §2.8) and the footnote.
+// The clock is fixed (fake Date only) at 2026-12-16T05:12:00.000Z = Wed 16 Dec 2026, 10:42 am in Asia/Kolkata, so
+// T = 2026-12-16 and the window is 2026-12-16 … 2026-12-10. Copy typed from ux-08a.md §2/§7, never imported.
+// Red at the test commit: `app/console/queue/counts/page.tsx`, `components/console/DailyCountsView.tsx` and
+// `components/console/DayPicker.tsx` do not exist ("Cannot find module" from load()).
+// =====================================================================================================================
+const COUNTS_PAGE: string = '@/app/console/queue/counts/page';
+const VIEW_COMPONENT: string = '@/components/console/DailyCountsView';
+const PICKER_COMPONENT: string = '@/components/console/DayPicker';
+async function countsPage(): Promise<PageFn> {
+  return ((await import(/* @vite-ignore */ COUNTS_PAGE)) as { default: PageFn }).default;
+}
+
+const NOW_UTC = '2026-12-16T05:12:00.000Z';
+const T = '2026-12-16';
+const WINDOW = ['2026-12-16', '2026-12-15', '2026-12-14', '2026-12-13', '2026-12-12', '2026-12-11', '2026-12-10'];
+
+// ---- local copy of the API §2 DailyCounts type (never imported) ----
+type KindCounts = { total: number; served: number; staffCancelled: number; dayClosed: number; active: number };
+type WaitStats = { n: number; medianMs: number; p90Ms: number };
+type DailyCounts = {
+  serviceDay: string;
+  days: string[];
+  member: KindCounts;
+  guest: KindCounts;
+  creditBacks: { total: number; refund: number; adjustment: number };
+  guestServed: { tea: number; shake: number };
+  waits: { tea: { day: WaitStats | null; byHour: Record<number, WaitStats> }; shake: { day: WaitStats | null; byHour: Record<number, WaitStats> } };
+  tokensUsed: number;
+  visitsByHour: Record<number, { member: number; guest: number }>;
+  peakHour: number | null;
+};
+
+/** Golden day: visits in 7–8 am and 10–11 am only (8 and 9 are gap hours, UX-AC-A32); hand-derived values. */
+function golden(over: Partial<DailyCounts> = {}): DailyCounts {
+  return {
+    serviceDay: T,
+    days: [...WINDOW],
+    member: { total: 4, served: 1, staffCancelled: 1, dayClosed: 1, active: 1 },
+    guest: { total: 3, served: 1, staffCancelled: 1, dayClosed: 0, active: 1 },
+    creditBacks: { total: 2, refund: 1, adjustment: 1 },
+    guestServed: { tea: 2, shake: 1 },
+    waits: {
+      tea: {
+        day: { n: 3, medianMs: 65_400, p90Ms: 4_360_000 },
+        byHour: { 7: { n: 2, medianMs: 65_400, p90Ms: 190_000 }, 10: { n: 1, medianMs: 4_360_000, p90Ms: 4_360_000 } },
+      },
+      shake: { day: { n: 2, medianMs: 59_499, p90Ms: 59_500 }, byHour: { 7: { n: 2, medianMs: 59_499, p90Ms: 59_500 } } },
+    },
+    tokensUsed: 7,
+    visitsByHour: { 7: { member: 3, guest: 1 }, 10: { member: 1, guest: 2 } },
+    peakHour: 7,
+    ...over,
+  };
+}
+function emptyDay(day: string): DailyCounts {
+  const zero = { total: 0, served: 0, staffCancelled: 0, dayClosed: 0, active: 0 };
+  return {
+    serviceDay: day,
+    days: [...WINDOW],
+    member: { ...zero },
+    guest: { ...zero },
+    creditBacks: { total: 0, refund: 0, adjustment: 0 },
+    guestServed: { tea: 0, shake: 0 },
+    waits: { tea: { day: null, byHour: {} }, shake: { day: null, byHour: {} } },
+    tokensUsed: 0,
+    visitsByHour: {},
+    peakHour: null,
+  };
+}
+
+/** Renders a (possibly async) server component element to static markup. */
+async function renderComponent(c: unknown, props: Record<string, unknown>): Promise<string> {
+  const out = (c as (p: Record<string, unknown>) => ReactNode | Promise<ReactNode>)(props);
+  return renderToStaticMarkup(createElement(Fragment, null, out instanceof Promise ? await out : out));
+}
+
+/** Visible text of a markup fragment: sr-only spans and aria-hidden spans are reported separately. */
+function visibleText(html: string): string {
+  return textOf(html.replace(/<span[^>]*class="[^"]*\bsr-only\b[^"]*"[^>]*>[\s\S]*?<\/span>/g, ' '));
+}
+/** Element with `data-testid="id"`: its inner markup (first match, non-nested same tag). */
+function byTestId(html: string, id: string): string | null {
+  const m = new RegExp(`<([a-z0-9]+)[^>]*data-testid="${id}"[^>]*>([\\s\\S]*?)</\\1>`).exec(html);
+  return m ? m[2]! : null;
+}
+type Cell = { tag: 'th' | 'td'; attrs: string; html: string; text: string; ms: string | null };
+/** Rows of the table whose sr caption starts with `captionPrefix`: each row's cells in order. */
+function tableRows(html: string, captionPrefix: string): Cell[][] {
+  const tables = html.match(/<table[\s\S]*?<\/table>/g) ?? [];
+  const table = tables.find((t) => {
+    const cap = /<caption[^>]*>([\s\S]*?)<\/caption>/.exec(t);
+    return cap !== null && textOf(cap[1]!).startsWith(captionPrefix);
+  });
+  expect(table, `a table captioned "${captionPrefix}…"`).toBeDefined();
+  return (table!.match(/<tr[\s\S]*?<\/tr>/g) ?? []).map((tr) =>
+    [...tr.matchAll(/<(th|td)(\s[^>]*)?>([\s\S]*?)<\/\1>/g)].map((m) => {
+      const attrs = m[2] ?? '';
+      const ms = /\sdata-ms="([^"]*)"/.exec(attrs);
+      return { tag: m[1] as 'th' | 'td', attrs, html: m[3]!, text: visibleText(m[3]!), ms: ms ? ms[1]! : null };
+    }),
+  );
+}
+
+describe('Daily counts page /console/queue/counts (A11)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(NOW_UTC));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  for (const role of ['center_admin', 'platform_admin'] as const) {
+    it(`${role}: no ?day → loadDailyCounts(activeCenter.id, T); QueueTabs {current:"counts"}, DayPicker {days: T…T-6, selected: T}, DailyCountsView props exactly {counts, centerName, timezone, isToday:true}`, async () => {
+      accessState.role = role;
+      vi.mocked(loadDailyCounts).mockResolvedValueOnce(golden() as never);
+      const [Page, QueueTabs, DayPicker, View] = [
+        await countsPage(),
+        await component(TABS_COMPONENT, 'QueueTabs'),
+        await component(PICKER_COMPONENT, 'DayPicker'),
+        await component(VIEW_COMPONENT, 'DailyCountsView'),
+      ];
+      const tree = await Page(params());
+      expect(vi.mocked(loadDailyCounts).mock.calls, 'loader called once with the active center and T').toEqual([[A.id, T]]);
+
+      const tabs = findAll(tree, QueueTabs);
+      expect(tabs, 'exactly one QueueTabs').toHaveLength(1);
+      expect(tabs[0]!.props, 'QueueTabs props exactly {current:"counts"}').toEqual({ current: 'counts' });
+
+      const pickers = findAll(tree, DayPicker);
+      expect(pickers, 'exactly one DayPicker').toHaveLength(1);
+      expect(pickers[0]!.props, 'DayPicker props exactly {days: countsDays(T), selected: T}').toEqual({ days: WINDOW, selected: T });
+
+      const views = findAll(tree, View);
+      expect(views, 'exactly one DailyCountsView').toHaveLength(1);
+      const props = views[0]!.props as Record<string, unknown>;
+      expect(Object.keys(props).sort(), 'props exactly centerName, counts, isToday, timezone').toEqual(['centerName', 'counts', 'isToday', 'timezone']);
+      expect(props.counts).toEqual(golden());
+      expect(props.centerName).toBe(A.name);
+      expect(props.timezone).toBe('Asia/Kolkata');
+      expect(props.isToday).toBe(true);
+
+      const json = JSON.stringify([tabs[0]!.props, pickers[0]!.props, props]);
+      expect(json.match(UUID_G), 'no UUID in any counts-page component prop (NFR Security: the counts page serialises none)').toBeNull();
+    });
+  }
+
+  it('?day=T-1 (inside the window) → loadDailyCounts(id, T-1); DayPicker selected T-1 (days still T…T-6); isToday false', async () => {
+    vi.mocked(loadDailyCounts).mockResolvedValueOnce(golden({ serviceDay: '2026-12-15' }) as never);
+    const [Page, DayPicker, View] = [await countsPage(), await component(PICKER_COMPONENT, 'DayPicker'), await component(VIEW_COMPONENT, 'DailyCountsView')];
+    const tree = await Page(params({ day: '2026-12-15' }));
+    expect(vi.mocked(loadDailyCounts).mock.calls).toEqual([[A.id, '2026-12-15']]);
+    expect(findAll(tree, DayPicker)[0]!.props).toEqual({ days: WINDOW, selected: '2026-12-15' });
+    expect((findAll(tree, View)[0]!.props as Record<string, unknown>).isToday).toBe(false);
+  });
+
+  it('?day=T-6 (oldest day of the window) is kept', async () => {
+    vi.mocked(loadDailyCounts).mockResolvedValueOnce(golden({ serviceDay: '2026-12-10' }) as never);
+    const Page = await countsPage();
+    await Page(params({ day: '2026-12-10' }));
+    expect(vi.mocked(loadDailyCounts).mock.calls).toEqual([[A.id, '2026-12-10']]);
+  });
+
+  for (const raw of ['bogus', '2020-01-01', '2026-12-17', '2026-12-09', '2026-02-30', '', ' 2026-12-16', '2026-12-16 ', '16-12-2026']) {
+    it(`untrusted ?day=${JSON.stringify(raw)} → loader called with T; the raw value is in no prop (AC-A7, UX-AC-A18)`, async () => {
+      vi.mocked(loadDailyCounts).mockResolvedValueOnce(golden() as never);
+      const [Page, QueueTabs, DayPicker, View] = [
+        await countsPage(),
+        await component(TABS_COMPONENT, 'QueueTabs'),
+        await component(PICKER_COMPONENT, 'DayPicker'),
+        await component(VIEW_COMPONENT, 'DailyCountsView'),
+      ];
+      const tree = await Page(params({ day: raw }));
+      expect(vi.mocked(loadDailyCounts).mock.calls).toEqual([[A.id, T]]);
+      expect(findAll(tree, DayPicker)[0]!.props).toEqual({ days: WINDOW, selected: T });
+      if (raw.trim() !== '' && raw.trim() !== T) {
+        const json = JSON.stringify([...findAll(tree, QueueTabs), ...findAll(tree, DayPicker), ...findAll(tree, View)].map((e) => e.props));
+        expect(json, 'raw ?day value never echoed').not.toContain(raw);
+      }
+    });
+  }
+
+  it('?day given twice (array) → T', async () => {
+    vi.mocked(loadDailyCounts).mockResolvedValueOnce(golden() as never);
+    const Page = await countsPage();
+    await Page({ searchParams: Promise.resolve({ day: ['2026-12-15', '2026-12-14'] }) });
+    expect(vi.mocked(loadDailyCounts).mock.calls).toEqual([[A.id, T]]);
+  });
+
+  it('loader null (?day=T-1) → "! We couldn\'t load the counts." (role="alert") + "Try again" → /console/queue/counts?day=T-1; no DailyCountsView, no table, no number (UX-AC-A19)', async () => {
+    vi.mocked(loadDailyCounts).mockResolvedValueOnce(null as never);
+    const [Page, View] = [await countsPage(), await component(VIEW_COMPONENT, 'DailyCountsView')];
+    const tree = await Page(params({ day: '2026-12-15' }));
+    expect(vi.mocked(loadDailyCounts).mock.calls).toEqual([[A.id, '2026-12-15']]);
+    expect(findAll(tree, View), 'no counts view on a failed read').toHaveLength(0);
+    const html = renderToStaticMarkup(tree);
+    expect(textOf(html)).toContain("We couldn't load the counts.");
+    expect(html, 'the card is an alert').toMatch(/role="alert"[^>]*>[\s\S]*We couldn(&#x27;|')t load the counts\./);
+    expect(html, '"Try again" keeps the parsed day').toMatch(/<a[^>]*href="\/console\/queue\/counts\?day=2026-12-15"[^>]*>\s*Try again\s*<\/a>/);
+    expect(html, 'no table').not.toContain('<table');
+    expect(html, 'no data-ms').not.toContain('data-ms');
+    for (const id of ['counts-tile-visits', 'counts-tile-credits-used', 'counts-tile-credit-backs', 'counts-tile-tokens', 'counts-guest-tea', 'counts-guest-shake', 'counts-busiest']) {
+      expect(html, `no ${id}`).not.toContain(`data-testid="${id}"`);
+    }
+  });
+
+  it('loader null with ?day=bogus → "Try again" targets the parsed day (T or no day), never the raw value', async () => {
+    vi.mocked(loadDailyCounts).mockResolvedValueOnce(null as never);
+    const Page = await countsPage();
+    const html = renderToStaticMarkup(await Page(params({ day: 'bogus' })));
+    const tryAgain = /<a[^>]*href="([^"]*)"[^>]*>\s*Try again\s*<\/a>/.exec(html);
+    expect(tryAgain, '"Try again" link').not.toBeNull();
+    expect(tryAgain![1], 'retry = the parsed day').toMatch(/^\/console\/queue\/counts(\?day=2026-12-16)?$/);
+    expect(html).not.toContain('bogus');
+  });
+
+  for (const [label, reply] of [
+    ["timezone ''", { data: { timezone: '' }, error: null }],
+    ["timezone 'Not/AZone'", { data: { timezone: 'Not/AZone' }, error: null }],
+    ['timezone null', { data: { timezone: null }, error: null }],
+    ['0 rows', { data: null, error: null }],
+    ['read error', { data: null, error: { message: 'boom' } }],
+  ] as const) {
+    it(`unreadable center timezone (${label}) → the couldn't-load card, no loadDailyCounts call, only the centers read (FR-2: no Asia/Kolkata fallback; AC-A7)`, async () => {
+      centersReply = reply as typeof centersReply;
+      const Page = await countsPage();
+      const html = renderToStaticMarkup(await Page(params()));
+      expect(textOf(html)).toContain("We couldn't load the counts.");
+      expect(loadDailyCounts, 'no counts read with a guessed day').not.toHaveBeenCalled();
+      expect(fromCalls, 'only the timezone read').toEqual(['centers']);
+      expect(html).not.toContain('<table');
+    });
+  }
+
+  it('no active center (platform admin, no active centers) → h1 "Daily counts", "No active centers yet. Create a center to see its counts." + "Go to Centers"; no read, no tabs, no picker', async () => {
+    accessState.role = 'platform_admin';
+    accessState.activeCenter = null;
+    accessState.centers = [];
+    const [Page, QueueTabs, DayPicker, View] = [
+      await countsPage(),
+      await component(TABS_COMPONENT, 'QueueTabs'),
+      await component(PICKER_COMPONENT, 'DayPicker'),
+      await component(VIEW_COMPONENT, 'DailyCountsView'),
+    ];
+    const tree = await Page(params());
+    expect(loadDailyCounts).not.toHaveBeenCalled();
+    expect(fromCalls, 'no read at all').toEqual([]);
+    expect(findAll(tree, QueueTabs)).toHaveLength(0);
+    expect(findAll(tree, DayPicker)).toHaveLength(0);
+    expect(findAll(tree, View)).toHaveLength(0);
+    const html = renderToStaticMarkup(tree);
+    expect(html).toMatch(/<h1[^>]*>\s*Daily counts\s*<\/h1>/);
+    expect(textOf(html)).toContain('No active centers yet. Create a center to see its counts.');
+    expect(html).toMatch(/<a[^>]*href="\/console\/centers"[^>]*>\s*Go to Centers\s*<\/a>/);
+  });
+
+  it('URL params are ignored for the center: ?center=<another id> never changes the center read (D-30)', async () => {
+    const other = '10000000-0000-4000-8000-0000000000b2';
+    vi.mocked(loadDailyCounts).mockResolvedValueOnce(golden() as never);
+    const Page = await countsPage();
+    const html = renderToStaticMarkup(await Page(params({ center: other })));
+    expect(vi.mocked(loadDailyCounts).mock.calls).toEqual([[A.id, T]]);
+    expect(html).not.toContain(other);
+  });
+});
+
+describe('DailyCountsView (A11): tiles, outcome table, guest drinks, hourly table, data-ms, footnote (UX §2b, API §2.8)', () => {
+  const props = (counts: DailyCounts, isToday = true) => ({ counts, centerName: A.name, timezone: 'Asia/Kolkata', isToday });
+
+  it('tiles: Visits 7 ("4 members · 3 guests"), Credits used 4 ("1 per member visit"), Credits given back 2 ("50% of member visits · 1 refund · 1 adjustment"), Tokens used "7 of 9,999" ("Shared by members and guests")', async () => {
+    const html = await renderComponent(await component(VIEW_COMPONENT, 'DailyCountsView'), props(golden()));
+    const tile = (id: string) => {
+      const inner = byTestId(html, id);
+      expect(inner, `testID ${id}`).not.toBeNull();
+      return visibleText(inner!);
+    };
+    expect(tile('counts-tile-visits')).toBe('7');
+    expect(tile('counts-tile-credits-used')).toBe('4');
+    expect(tile('counts-tile-credit-backs')).toBe('2');
+    expect(tile('counts-tile-tokens')).toBe('7 of 9,999');
+    expect(tile('counts-tile-credit-backs-sub')).toBe('50% of member visits · 1 refund · 1 adjustment');
+    const text = textOf(html);
+    for (const s of ['Visits', '4 members · 3 guests', 'Credits used', '1 per member visit', 'Credits given back', 'Tokens used', 'Shared by members and guests']) {
+      expect(text, s).toContain(s);
+    }
+    expect(html, 'tiles are <dl> pairs').toContain('<dl');
+  });
+
+  it('pluralisation (UX §10 5): 1 member · 1 guest; 1 refund · 0 adjustments; 1 visit in the busiest line', async () => {
+    const c = golden({
+      member: { total: 1, served: 0, staffCancelled: 1, dayClosed: 0, active: 0 },
+      guest: { total: 1, served: 1, staffCancelled: 0, dayClosed: 0, active: 0 },
+      creditBacks: { total: 1, refund: 1, adjustment: 0 },
+      visitsByHour: { 9: { member: 1, guest: 0 }, 10: { member: 0, guest: 1 } },
+      waits: { tea: { day: null, byHour: {} }, shake: { day: null, byHour: {} } },
+      peakHour: 9,
+      tokensUsed: 2,
+    });
+    const html = await renderComponent(await component(VIEW_COMPONENT, 'DailyCountsView'), props(c));
+    expect(textOf(html)).toContain('1 member · 1 guest');
+    expect(visibleText(byTestId(html, 'counts-tile-credit-backs-sub') ?? '')).toBe('100% of member visits · 1 refund · 0 adjustments');
+    expect(visibleText(byTestId(html, 'counts-busiest') ?? '')).toBe('Busiest hour: 9–10 am (1 visit).');
+  });
+
+  it('"Visits by outcome": rows Member visits / Guest visits / Total (tfoot) × All, Served, Cancelled by staff, Ended at day close, Still open; definitions line', async () => {
+    const html = await renderComponent(await component(VIEW_COMPONENT, 'DailyCountsView'), props(golden()));
+    const rows = tableRows(html, 'Visits by outcome, ');
+    const header = rows[0]!;
+    expect(header.slice(1).map((c) => c.text), 'column headers').toEqual(['All', 'Served', 'Cancelled by staff', 'Ended at day close', 'Still open']);
+    for (const c of header.slice(1)) expect(c.attrs, `${c.text}: scope="col"`).toContain('scope="col"');
+    const body = rows.slice(1).map((r) => r.map((c) => c.text));
+    expect(body).toEqual([
+      ['Member visits', '4', '1', '1', '1', '1'],
+      ['Guest visits', '3', '1', '1', '0', '1'],
+      ['Total', '7', '2', '2', '1', '2'],
+    ]);
+    for (const r of rows.slice(1)) expect(r[0]!.tag === 'th' && r[0]!.attrs.includes('scope="row"'), `${r[0]!.text}: th scope="row"`).toBe(true);
+    expect(html, 'Total row in <tfoot>').toMatch(/<tfoot[\s\S]*Total[\s\S]*<\/tfoot>/);
+    expect(textOf(html)).toContain(
+      'Served: the shake was served. Ended at day close: still open when the service day ended; for members the credit stays used unless someone gives it back. Still open: in a queue now (today) or not yet closed (the day-close job runs every 15 minutes).',
+    );
+  });
+
+  it('"Guest drinks": Teas served to guests 2 · Shakes served to guests 1; note exact (UX-AC-A33)', async () => {
+    const html = await renderComponent(await component(VIEW_COMPONENT, 'DailyCountsView'), props(golden()));
+    expect(visibleText(byTestId(html, 'counts-guest-tea') ?? '∅')).toBe('2');
+    expect(visibleText(byTestId(html, 'counts-guest-shake') ?? '∅')).toBe('1');
+    const text = textOf(html);
+    for (const s of ['Guest drinks', 'Teas served to guests', 'Shakes served to guests', 'Guests use no credit. These are drinks served without a credit.']) expect(text, s).toContain(s);
+  });
+
+  it('hourly table: rows 7–8 am … 10–11 am (gap hours 8, 9 with 0 and "—") + Whole day; wait cells carry data-ms = exact ms, "—" cells none; busiest line; footnote (AC-A11, A12, UX-AC-A17, A32)', async () => {
+    const html = await renderComponent(await component(VIEW_COMPONENT, 'DailyCountsView'), props(golden()));
+    const rows = tableRows(html, 'Waits and visits by hour, ');
+    expect(rows[0]!.map((c) => c.text), 'column headers').toEqual([
+      'Hour',
+      'Visits',
+      'Guests',
+      'Teas served',
+      'Tea wait, median',
+      'Tea wait, 90th percentile',
+      'Shakes served',
+      'Shake wait, median',
+      'Shake wait, 90th percentile',
+    ]);
+    for (const c of rows[0]!) expect(c.attrs, `${c.text}: scope="col"`).toContain('scope="col"');
+    const body = rows.slice(1);
+    expect(body.map((r) => r[0]!.text), 'row headers: first..last hour with data, gaps included, then Whole day').toEqual(['7–8 am', '8–9 am', '9–10 am', '10–11 am', 'Whole day']);
+    for (const r of body) expect(r[0]!.tag === 'th' && r[0]!.attrs.includes('scope="row"'), `${r[0]!.text}: th scope="row"`).toBe(true);
+    const D = '—';
+    // [Visits, Guests, Teas served, tea median, tea p90, Shakes served, shake median, shake p90]
+    expect(body.map((r) => r.slice(1).map((c) => (c.text.startsWith(D) ? D : c.text)))).toEqual([
+      ['4', '1', '2', '1 min 5 s', '3 min 10 s', '2', '59 s', '1 min'],
+      ['0', '0', '0', D, D, '0', D, D],
+      ['0', '0', '0', D, D, '0', D, D],
+      ['3', '2', '1', '1 h 12 min', '1 h 12 min', '0', D, D],
+      ['7', '3', '3', '1 min 5 s', '1 h 12 min', '2', '59 s', '1 min'],
+    ]);
+    const WAIT_COLS = [4, 5, 7, 8];
+    expect(body.map((r) => WAIT_COLS.map((i) => r[i]!.ms)), 'data-ms on wait cells = the exact medianMs/p90Ms; none on "—" cells').toEqual([
+      ['65400', '190000', '59499', '59500'],
+      [null, null, null, null],
+      [null, null, null, null],
+      ['4360000', '4360000', null, null],
+      ['65400', '4360000', '59499', '59500'],
+    ]);
+    for (const r of body) for (const i of [0, 1, 2, 3, 6]) expect(r[i]!.ms, `${r[0]!.text} col ${i}: no data-ms on a non-wait cell`).toBeNull();
+    expect(html.match(/data-ms="/g)?.length, 'exactly 10 data-ms attributes on the page').toBe(10);
+    expect(html, 'Whole day row in <tfoot>').toMatch(/<tfoot[\s\S]*Whole day[\s\S]*<\/tfoot>/);
+    expect(visibleText(byTestId(html, 'counts-busiest') ?? '∅')).toBe('Busiest hour: 7–8 am (4 visits).');
+    expect(textOf(html)).toContain(
+      'Wait = time from joining the queue to served. Tea joins at check-in; the shake joins when the tea is done. 90th percentile: 9 in 10 orders were served within this time. Teas served and Shakes served are counted in the hour the order joined its queue, the same hour as its wait.',
+    );
+  });
+
+  it('hourly table scroll region: role="region", aria-label "Waits and visits by hour (scrolls sideways)", tabIndex 0 (UX §2b 9, UX-AC-A21)', async () => {
+    const html = await renderComponent(await component(VIEW_COMPONENT, 'DailyCountsView'), props(golden()));
+    const region = /<[a-z]+(?=[^>]*role="region")(?=[^>]*aria-label="Waits and visits by hour \(scrolls sideways\)")(?=[^>]*tabindex="0")[^>]*>/i.exec(html);
+    expect(region, 'focusable labelled scroll region').not.toBeNull();
+  });
+
+  it('footer: "Times in Asia/Kolkata. Counts only: no names or phone numbers. Adjustments not linked to a visit are in the Audit log." ("Audit log" → /console/audit)', async () => {
+    const html = await renderComponent(await component(VIEW_COMPONENT, 'DailyCountsView'), props(golden()));
+    expect(textOf(html)).toContain('Times in Asia/Kolkata. Counts only: no names or phone numbers. Adjustments not linked to a visit are in the Audit log.');
+    expect(html).toMatch(/<a[^>]*href="\/console\/audit"[^>]*>\s*Audit log\s*<\/a>/);
+    expect(html.match(UUID_G), 'no UUID in the counts markup').toBeNull();
+  });
+
+  it('no visits today → only the dashed card "No visits at E2E Center yet today. Check-ins and guest visits appear here." (counts-empty); no tiles, tables or guest section (UX-AC-A19)', async () => {
+    const html = await renderComponent(await component(VIEW_COMPONENT, 'DailyCountsView'), props(emptyDay(T), true));
+    expect(visibleText(byTestId(html, 'counts-empty') ?? '∅')).toBe('No visits at E2E Center yet today. Check-ins and guest visits appear here.');
+    expect(html).not.toContain('<table');
+    expect(html).not.toContain('data-ms');
+    for (const id of ['counts-tile-visits', 'counts-tile-tokens', 'counts-guest-tea', 'counts-busiest']) expect(html, `no ${id}`).not.toContain(`data-testid="${id}"`);
+    expect(textOf(html), 'no Tokens used tile').not.toContain('of 9,999');
+  });
+
+  it('no visits on a past day → "No visits at E2E Center on 14 Dec 2026." (counts-empty)', async () => {
+    const html = await renderComponent(await component(VIEW_COMPONENT, 'DailyCountsView'), props(emptyDay('2026-12-14'), false));
+    expect(visibleText(byTestId(html, 'counts-empty') ?? '∅')).toBe('No visits at E2E Center on 14 Dec 2026.');
+    expect(html).not.toContain('<table');
   });
 });

@@ -1,6 +1,6 @@
 // 08-A Playwright helpers for the console Queue (spec-08a.md Test strategy §1, §5; plan A10, appended by A11).
 // New file, tester-owned; changes no existing helper. Used by queue-monitor.spec.ts, queue-monitor-states.spec.ts and
-// ops-a11y.spec.ts (A10), daily-counts.spec.ts (A11).
+// ops-a11y.spec.ts (A10), daily-counts.spec.ts and ops-a11y.spec.ts counts cases (A11).
 // - Copy (QCOPY) and the UX §0.6 "Waiting (monitor)" formatter are typed from ux-08a.md §1/§7, never imported from
 //   the source.
 // - MonitorMock: page.route for the page's own GET /console/queue/live (same origin). It answers each request from a
@@ -15,6 +15,8 @@ import { formatToken } from '@wp/domain';
 import { expect, type BrowserContext, type Locator, type Page, type Route } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { adminDb, runId, type ThrowawayUser } from './admin-db';
+import { sessionTokenFor, type CheckInCenter, type CheckInMember } from './checkin';
+import { localSql } from './local-sql';
 import { postQueueAction } from './queue-action';
 
 export const BASE_URL = process.env.WP_BASE_URL ?? 'http://localhost:3000';
@@ -475,4 +477,340 @@ export async function openRowIds(centerId: string): Promise<Record<Kind, string[
     for (const o of row.orders ?? []) if (o.state === 'queued' || o.state === 'preparing') out[o.kind].push(rowTestId(o.kind, row.token_no));
   }
   return out;
+}
+
+// =====================================================================================================================
+// A11 — Daily counts (`/console/queue/counts`): copy, the UX §0.6 formats re-typed, DOM readers, the spec §4 SQL checks
+// and the fixture helpers of daily-counts.spec.ts / ops-a11y.spec.ts. Copy typed from ux-08a.md §2/§7 (never imported).
+// =====================================================================================================================
+export const COUNTS_PATH = '/console/queue/counts';
+const MONTHS_LONG = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const WEEKDAYS_LONG = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const WEEKDAYS_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const ymd = (day: string) => {
+  const [y, m, d] = day.split('-').map(Number) as [number, number, number];
+  return { y, m, d, wd: new Date(Date.UTC(y, m - 1, d)).getUTCDay() };
+};
+/** "Mon 14 Dec" (day picker, UX §0.6 Date). */
+export const pickerLabel = (day: string) => {
+  const { m, d, wd } = ymd(day);
+  return `${WEEKDAYS_SHORT[wd]} ${d} ${MONTHS_SHORT[m - 1]}`;
+};
+/** "16 December 2026" (picker accessible names). */
+export const fullDate = (day: string) => {
+  const { y, m, d } = ymd(day);
+  return `${d} ${MONTHS_LONG[m - 1]} ${y}`;
+};
+/** "Wednesday 16 December 2026" (day heading line h2). */
+export const headingDate = (day: string) => `${WEEKDAYS_LONG[ymd(day).wd]} ${fullDate(day)}`;
+/** "16 Dec 2026" (UX §0.6 Date; past-day empty card). */
+export const shortDate = (day: string) => {
+  const { y, m, d } = ymd(day);
+  return `${d} ${MONTHS_SHORT[m - 1]} ${y}`;
+};
+/** [T, T-1, …, T-6] (UTC date math). */
+export function windowDays(today: string): string[] {
+  const { y, m, d } = ymd(today);
+  return Array.from({ length: 7 }, (_, i) => new Date(Date.UTC(y, m - 1, d - i)).toISOString().slice(0, 10));
+}
+
+export const CCOPY = {
+  h1: 'Daily counts',
+  intro: (center: string, tz: string) => `Visits, credits and waits at ${center} for one service day. Service days follow ${center}'s local date (${tz}).`,
+  pickerNav: 'Service day',
+  today: 'Today',
+  yesterday: 'Yesterday',
+  refresh: 'Refresh',
+  soFar: /So far today · counted at (?:[1-9]|1[0-2]):[0-5]\d\s[ap]m/,
+  countedAt: /Counted at (?:[1-9]|1[0-2]):[0-5]\d\s[ap]m/,
+  emptyToday: (center: string) => `No visits at ${center} yet today. Check-ins and guest visits appear here.`,
+  emptyPast: (center: string, day: string) => `No visits at ${center} on ${shortDate(day)}.`,
+  loadError: "We couldn't load the counts.",
+  outcomeCaption: /^Visits by outcome, /,
+  hoursCaption: /^Waits and visits by hour, /,
+  outcomeHeaders: ['All', 'Served', 'Cancelled by staff', 'Ended at day close', 'Still open'],
+  hourHeaders: ['Hour', 'Visits', 'Guests', 'Teas served', 'Tea wait, median', 'Tea wait, 90th percentile', 'Shakes served', 'Shake wait, median', 'Shake wait, 90th percentile'],
+  region: 'Waits and visits by hour (scrolls sideways)',
+  guestNote: 'Guests use no credit. These are drinks served without a credit.',
+  footnote:
+    'Wait = time from joining the queue to served. Tea joins at check-in; the shake joins when the tea is done. 90th percentile: 9 in 10 orders were served within this time. Teas served and Shakes served are counted in the hour the order joined its queue, the same hour as its wait.',
+  footer: (tz: string) => `Times in ${tz}. Counts only: no names or phone numbers. Adjustments not linked to a visit are in the Audit log.`,
+  noData: '—',
+} as const;
+
+// ---- UX §0.6 formats (re-typed from the UX and API §9 rulings 1–3, never imported from the source) ----
+export const fmtCount = (n: number) => new Intl.NumberFormat('en-IN', { maximumFractionDigits: 0 }).format(n);
+export const plural = (n: number, one: string, many: string) => `${fmtCount(n)} ${n === 1 ? one : many}`;
+/** Wait statistic: round once to whole seconds, then truncate (ruling 2). */
+export function fmtWait(ms: number | null): string {
+  if (ms === null) return CCOPY.noData;
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s} s`;
+  if (s < 3600) return s % 60 === 0 ? `${Math.floor(s / 60)} min` : `${Math.floor(s / 60)} min ${s % 60} s`;
+  return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
+}
+/** Percentage (ruling 3). */
+export function fmtPercent(part: number, whole: number): string {
+  if (whole === 0) return CCOPY.noData;
+  const pct = (part * 100) / whole;
+  if (part > 0 && pct < 0.5) return '<1%';
+  return `${Math.round(pct)}%`;
+}
+/** Hour bucket (ruling 1). */
+export function fmtHour(h: number): string {
+  const half = (x: number) => (x < 12 || x === 24 ? 'am' : 'pm');
+  const t = (x: number) => (x % 12 === 0 ? 12 : x % 12);
+  return half(h) === half(h + 1) ? `${t(h)}–${t(h + 1)} ${half(h)}` : `${t(h)} ${half(h)} – ${t(h + 1)} ${half(h + 1)}`;
+}
+
+// ---- DOM readers ----
+/** First assertion of every counts page test (plan A11 / spec §10 named guard). */
+export async function guardCounts(page: Page): Promise<void> {
+  await expect(page.getByRole('heading', { level: 1, name: CCOPY.h1, exact: true }), '08 counts page not built').toBeVisible();
+}
+export const pickerNav = (page: Page) => page.getByRole('navigation', { name: CCOPY.pickerNav });
+export const countsTestId = (page: Page, id: string) => page.getByTestId(id);
+/** The center timezone as the page states it in its intro ("… local date ({tz})."). */
+export async function introTimezone(page: Page, center: string): Promise<string> {
+  const intro = main(page).getByText(new RegExp(`^Visits, credits and waits at ${esc(center)} for one service day\\.`));
+  const m = /\(([^()]+)\)\.\s*$/.exec(norm((await intro.textContent()) ?? ''));
+  expect(m, 'intro names the timezone').not.toBeNull();
+  return m![1]!;
+}
+
+export type CountsCell = { text: string; ms: string | null; tag: string; scope: string | null };
+/** Cells of every row of the table whose accessible name (caption) matches `caption`; visible text only (sr-only dropped). */
+export async function readCountsTable(page: Page, caption: RegExp): Promise<CountsCell[][]> {
+  const table = main(page).getByRole('table', { name: caption });
+  await expect(table, `table ${caption}`).toHaveCount(1);
+  return table.evaluate((t) => {
+    const hiddenForSight = (el: Element) => {
+      if (el.classList.contains('sr-only')) return true;
+      const s = getComputedStyle(el);
+      return s.position === 'absolute' && parseFloat(s.width) <= 1 && parseFloat(s.height) <= 1;
+    };
+    const visible = (root: Element) => {
+      const parts: string[] = [];
+      const walk = (n: Node) => {
+        if (n.nodeType === Node.ELEMENT_NODE && hiddenForSight(n as Element)) return;
+        if (n.nodeType === Node.TEXT_NODE) parts.push(n.textContent ?? '');
+        n.childNodes.forEach(walk);
+      };
+      walk(root);
+      return parts.join(' ').replace(/\s+/g, ' ').trim();
+    };
+    return Array.from(t.querySelectorAll('tr')).map((tr) =>
+      Array.from(tr.querySelectorAll(':scope > th, :scope > td')).map((c) => ({
+        text: visible(c),
+        ms: c.getAttribute('data-ms'),
+        tag: c.tagName.toLowerCase(),
+        scope: c.getAttribute('scope'),
+      })),
+    );
+  });
+}
+
+// ---- spec §4 SQL checks (read-only, as postgres on the ephemeral stack; one statement, `key|value` lines) ----
+export type CountsTruth = {
+  member: { total: number; served: number; staffCancelled: number; dayClosed: number; active: number };
+  guest: { total: number; served: number; staffCancelled: number; dayClosed: number; active: number };
+  creditBacks: { total: number; refund: number; adjustment: number };
+  guestServed: { tea: number; shake: number };
+  tokensUsed: number;
+  visitsByHour: Record<number, { member: number; guest: number }>;
+  waits: Record<Kind, { day: { n: number; median: number; p90: number } | null; byHour: Record<number, { n: number; median: number; p90: number }> }>;
+};
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+/** The API §2.4 waits SQL, verbatim in substance, per hour (`grouped`) or for the whole day. */
+function waitsSql(kind: Kind, centerId: string, day: string, grouped: boolean): string {
+  const ms = 'floor(extract(epoch from o.served_at)*1000) - floor(extract(epoch from o.queued_at)*1000)';
+  const hour = 'extract(hour from o.queued_at at time zone c.timezone)';
+  return `select 'wait|${kind}|' || ${grouped ? `${hour}::text` : `'day'`} || '|' || count(*) || '|' ||
+    percentile_disc(0.5) within group (order by ${ms}) || '|' || percentile_disc(0.9) within group (order by ${ms})
+    from public.orders o join public.visits v on v.id = o.visit_id join public.centers c on c.id = v.center_id
+    where v.center_id = '${centerId}' and v.service_day = '${day}' and o.kind = '${kind}' and o.served_at is not null
+    ${grouped ? `group by ${hour}` : ''}`;
+}
+export function countsTruth(centerId: string, day: string): CountsTruth {
+  if (!UUID_RE.test(centerId) || !DAY_RE.test(day)) throw new Error('ops: countsTruth needs a UUID and a YYYY-MM-DD day');
+  const v = `(select * from public.visits where center_id = '${centerId}' and service_day = '${day}')`;
+  const sql = `
+    select 'visits|' || kind || '|total|' || count(*) from ${v} x group by kind
+    union all select 'visits|' || kind || '|served|' || count(*) from ${v} x where status = 'completed' group by kind
+    union all select 'visits|' || kind || '|staffCancelled|' || count(*) from ${v} x where status = 'cancelled' and end_reason = 'staff_cancelled' group by kind
+    union all select 'visits|' || kind || '|dayClosed|' || count(*) from ${v} x where status = 'cancelled' and end_reason = 'day_closed' group by kind
+    union all select 'visits|' || kind || '|active|' || count(*) from ${v} x where status = 'active' group by kind
+    union all select 'cb|total|' || count(distinct l.visit_id) from public.credit_ledger l join ${v} x on x.id = l.visit_id
+      where x.kind = 'member' and l.entry_type in ('refund','adjustment')
+    union all select 'cb|' || l.entry_type || '|' || count(distinct l.visit_id) from public.credit_ledger l join ${v} x on x.id = l.visit_id
+      where x.kind = 'member' and l.entry_type in ('refund','adjustment') group by l.entry_type
+    union all select 'gs|tea|' || count(*) from public.orders o join ${v} x on x.id = o.visit_id where x.kind = 'guest' and o.kind = 'tea' and o.state in ('served','completed')
+    union all select 'gs|shake|' || count(*) from public.orders o join ${v} x on x.id = o.visit_id where x.kind = 'guest' and o.kind = 'shake' and o.state = 'served'
+    union all select 'tokens|' || coalesce(max(token_no), 0) from ${v} x
+    union all select 'vh|' || extract(hour from x.accepted_at at time zone c.timezone)::text || '|' || x.kind || '|' || count(*)
+      from ${v} x join public.centers c on c.id = x.center_id group by extract(hour from x.accepted_at at time zone c.timezone), x.kind
+    union all ${waitsSql('tea', centerId, day, true)}
+    union all ${waitsSql('tea', centerId, day, false)}
+    union all ${waitsSql('shake', centerId, day, true)}
+    union all ${waitsSql('shake', centerId, day, false)}`;
+  const zero = () => ({ total: 0, served: 0, staffCancelled: 0, dayClosed: 0, active: 0 });
+  const t: CountsTruth = {
+    member: zero(),
+    guest: zero(),
+    creditBacks: { total: 0, refund: 0, adjustment: 0 },
+    guestServed: { tea: 0, shake: 0 },
+    tokensUsed: 0,
+    visitsByHour: {},
+    waits: { tea: { day: null, byHour: {} }, shake: { day: null, byHour: {} } },
+  };
+  for (const line of localSql(sql).split('\n').map((l) => l.trim()).filter(Boolean)) {
+    const p = line.split('|');
+    if (p[0] === 'visits') (t[p[1] as 'member' | 'guest'] as Record<string, number>)[p[2]!] = Number(p[3]);
+    else if (p[0] === 'cb') (t.creditBacks as Record<string, number>)[p[1]!] = Number(p[2]);
+    else if (p[0] === 'gs') (t.guestServed as Record<string, number>)[p[1]!] = Number(p[2]);
+    else if (p[0] === 'tokens') t.tokensUsed = Number(p[1]);
+    else if (p[0] === 'vh') {
+      const h = Number(p[1]);
+      t.visitsByHour[h] ??= { member: 0, guest: 0 };
+      t.visitsByHour[h]![p[2] as 'member' | 'guest'] = Number(p[3]);
+    } else if (p[0] === 'wait') {
+      const s = { n: Number(p[3]), median: Number(p[4]), p90: Number(p[5]) };
+      if (p[2] === 'day') t.waits[p[1] as Kind].day = s;
+      else t.waits[p[1] as Kind].byHour[Number(p[2])] = s;
+    }
+  }
+  return t;
+}
+
+/** What the counts page must show for `t` (UX §2b), built with the test's own formatters. */
+export function expectedCounts(t: CountsTruth) {
+  const total = (k: 'member' | 'guest') => t[k].total;
+  const hours = [...Object.keys(t.visitsByHour), ...Object.keys(t.waits.tea.byHour), ...Object.keys(t.waits.shake.byHour)].map(Number);
+  const rows = hours.length === 0 ? [] : Array.from({ length: Math.max(...hours) - Math.min(...hours) + 1 }, (_, i) => Math.min(...hours) + i);
+  const waitCells = (s: { median: number; p90: number } | null | undefined) =>
+    s ? [{ text: fmtWait(s.median), ms: String(s.median) }, { text: fmtWait(s.p90), ms: String(s.p90) }] : [{ text: CCOPY.noData, ms: null }, { text: CCOPY.noData, ms: null }];
+  const hourRow = (label: string, visits: number, guests: number, tea: { n: number; median: number; p90: number } | null | undefined, shake: { n: number; median: number; p90: number } | null | undefined) => [
+    { text: label, ms: null },
+    { text: fmtCount(visits), ms: null },
+    { text: fmtCount(guests), ms: null },
+    { text: fmtCount(tea?.n ?? 0), ms: null },
+    ...waitCells(tea),
+    { text: fmtCount(shake?.n ?? 0), ms: null },
+    ...waitCells(shake),
+  ];
+  let peak: number | null = null;
+  for (const h of Object.keys(t.visitsByHour).map(Number).sort((a, b) => a - b)) {
+    const n = t.visitsByHour[h]!.member + t.visitsByHour[h]!.guest;
+    if (peak === null || n > t.visitsByHour[peak]!.member + t.visitsByHour[peak]!.guest) peak = h;
+  }
+  const kindRow = (label: string, k: { total: number; served: number; staffCancelled: number; dayClosed: number; active: number }) =>
+    [label, k.total, k.served, k.staffCancelled, k.dayClosed, k.active].map((x) => (typeof x === 'number' ? fmtCount(x) : x));
+  const sum = (f: 'total' | 'served' | 'staffCancelled' | 'dayClosed' | 'active') => t.member[f] + t.guest[f];
+  return {
+    tiles: {
+      'counts-tile-visits': fmtCount(total('member') + total('guest')),
+      'counts-tile-credits-used': fmtCount(total('member')),
+      'counts-tile-credit-backs': fmtCount(t.creditBacks.total),
+      'counts-tile-tokens': `${fmtCount(t.tokensUsed)} of 9,999`,
+      'counts-tile-credit-backs-sub': `${fmtPercent(t.creditBacks.total, total('member'))} of member visits · ${plural(t.creditBacks.refund, 'refund', 'refunds')} · ${plural(t.creditBacks.adjustment, 'adjustment', 'adjustments')}`,
+      'counts-guest-tea': fmtCount(t.guestServed.tea),
+      'counts-guest-shake': fmtCount(t.guestServed.shake),
+    } as Record<string, string>,
+    visitsSub: `${plural(total('member'), 'member', 'members')} · ${plural(total('guest'), 'guest', 'guests')}`,
+    busiest: peak === null ? null : `Busiest hour: ${fmtHour(peak)} (${plural(t.visitsByHour[peak]!.member + t.visitsByHour[peak]!.guest, 'visit', 'visits')}).`,
+    outcome: [
+      kindRow('Member visits', t.member),
+      kindRow('Guest visits', t.guest),
+      ['Total', ...(['total', 'served', 'staffCancelled', 'dayClosed', 'active'] as const).map((f) => fmtCount(sum(f)))],
+    ],
+    hours: [
+      ...rows.map((h) => hourRow(fmtHour(h), (t.visitsByHour[h]?.member ?? 0) + (t.visitsByHour[h]?.guest ?? 0), t.visitsByHour[h]?.guest ?? 0, t.waits.tea.byHour[h], t.waits.shake.byHour[h])),
+      hourRow('Whole day', total('member') + total('guest'), total('guest'), t.waits.tea.day, t.waits.shake.day),
+    ],
+  };
+}
+
+/** Reads every number of the counts page (success state) in the shape of expectedCounts(). */
+export async function readCountsPage(page: Page) {
+  const tiles: Record<string, string> = {};
+  for (const id of ['counts-tile-visits', 'counts-tile-credits-used', 'counts-tile-credit-backs', 'counts-tile-tokens', 'counts-tile-credit-backs-sub', 'counts-guest-tea', 'counts-guest-shake']) {
+    tiles[id] = norm((await page.getByTestId(id).innerText()) ?? '');
+  }
+  const busiestLoc = page.getByTestId('counts-busiest');
+  const busiest = (await busiestLoc.count()) ? norm(await busiestLoc.innerText()) : null;
+  const outcome = (await readCountsTable(page, CCOPY.outcomeCaption)).slice(1).map((r) => r.map((c) => c.text));
+  const hours = (await readCountsTable(page, CCOPY.hoursCaption)).slice(1).map((r) => r.map((c) => ({ text: c.text.startsWith(CCOPY.noData) ? CCOPY.noData : c.text, ms: c.ms })));
+  return { tiles, busiest, outcome, hours };
+}
+
+// ---- fixture helpers (L) ----
+export async function setCenterTimezone(centerId: string, tz: string): Promise<void> {
+  const c = await adminDb().from('centers').select('slug').eq('id', centerId).single();
+  if (c.error || !c.data || !String(c.data.slug).startsWith('e2e-tmp-')) throw new Error('ops: timezone changes only at throwaway e2e-tmp-* centers');
+  const { error } = await adminDb().from('centers').update({ timezone: tz }).eq('id', centerId);
+  if (error) throw new Error(`ops: set timezone failed: ${error.code ?? 'error'}`);
+}
+
+/** member-checkin with the member's own session, without checkIn()'s "no active visit" pre-check (lazy close, D-54). */
+export async function checkInOverStaleVisit(m: CheckInMember): Promise<{ visitId: string; tokenNo: number; serviceDay: string }> {
+  const url = process.env.SUPABASE_URL;
+  const anonKey = process.env.SUPABASE_ANON_KEY;
+  if (!url || !anonKey) throw new Error('ops: SUPABASE_URL / SUPABASE_ANON_KEY not set');
+  const token = await sessionTokenFor(m.user.id);
+  const res = await fetch(`${url}/functions/v1/member-checkin`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, apikey: anonKey, 'content-type': 'application/json', 'x-region': 'ap-south-1' },
+    body: JSON.stringify({ idempotencyKey: randomUUID(), centerSlug: m.center.slug, surprise: false, ...m.center.menu }),
+  });
+  type Answer = { ok?: boolean; code?: string; visitId?: string; tokenNo?: number; serviceDay?: string };
+  let body: Answer | null = null;
+  try {
+    body = (await res.json()) as Answer;
+  } catch {
+    // reported below
+  }
+  if (res.status !== 200 || !body?.ok || typeof body.visitId !== 'string') throw new Error(`ops: member-checkin → ${res.status} ${body?.code ?? 'non-JSON body'}`);
+  return { visitId: body.visitId, tokenNo: Number(body.tokenNo), serviceDay: String(body.serviceDay) };
+}
+
+/** SQL string literal (single quotes doubled). */
+const lit = (s: string) => `'${s.replace(/'/g, "''")}'`;
+function assertUuid(...ids: string[]): void {
+  for (const id of ids) if (!UUID_RE.test(id)) throw new Error('ops: not a UUID');
+}
+
+/**
+ * `n` guest visits at throwaway center `center` in one psql statement as owner (`queue_create_guest_visit` in a loop,
+ * fresh keys, sha256 hashes, pool staff actor; spec §3 row A13). Throws unless every call answered ok.
+ */
+export function createGuestVisitsSql(o: { center: CheckInCenter; staffId: string; n: number }): void {
+  if (!o.center.slug.startsWith('e2e-tmp-')) throw new Error('ops: bulk guests only at throwaway centers');
+  assertUuid(o.center.id, o.staffId, o.center.menu.teaFlavorId, o.center.menu.temperatureId, o.center.menu.shakeId);
+  if (!Number.isInteger(o.n) || o.n < 1 || o.n > 2000) throw new Error('ops: bulk guest count out of range');
+  localSql(`do $$ declare i int; k uuid; r jsonb; begin
+    for i in 1..${o.n} loop
+      k := gen_random_uuid();
+      r := public.queue_create_guest_visit('${o.staffId}', k, encode(sha256(convert_to(k::text, 'UTF8')), 'hex'), '${o.center.id}',
+             '${o.center.menu.teaFlavorId}', false, '${o.center.menu.temperatureId}', '${o.center.menu.shakeId}');
+      if coalesce((r->>'ok')::boolean, false) is not true then raise exception 'guest create refused: %', r->>'code'; end if;
+    end loop; end $$;`);
+}
+
+/** Staff-cancels every active visit at throwaway center `centerId` in one psql statement (`queue_cancel_visit`, no refund). */
+export function cancelActiveVisitsSql(o: { centerId: string; centerSlug: string; staffId: string; reason: string }): void {
+  if (!o.centerSlug.startsWith('e2e-tmp-')) throw new Error('ops: bulk cancel only at throwaway centers');
+  assertUuid(o.centerId, o.staffId);
+  localSql(`do $$ declare v record; k uuid; r jsonb; begin
+    for v in select id from public.visits where center_id = '${o.centerId}' and status = 'active' loop
+      k := gen_random_uuid();
+      r := public.queue_cancel_visit('${o.staffId}', k, encode(sha256(convert_to(k::text, 'UTF8')), 'hex'), v.id, ${lit(o.reason)}, false);
+      if coalesce((r->>'ok')::boolean, false) is not true then raise exception 'cancel refused: %', r->>'code'; end if;
+    end loop; end $$;`);
+}
+
+/** Runs the 15-min day-close job once (psql as owner; the function is revoked from service_role). L only. */
+export function runCloseStaleVisits(): void {
+  localSql('select private.close_stale_visits()');
 }

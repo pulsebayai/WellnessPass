@@ -1,5 +1,6 @@
 // 08-A accessibility of the ops pages (spec-08a.md Test strategy §3a UX-AC-A14, A21, A26; plan A10, appended by A11
-// (counts) and A13 (settings, L only)). A10 part: the console Queue monitor `/console/queue` in its success, empty,
+// (counts: N on E2E Center as it stands, L success / empty / 800 px scroll region at throwaway centers) and A13
+// (settings, L only)). A10 part: the console Queue monitor `/console/queue` in its success, empty,
 // failed-refresh, stale and offline states, and the web Guest tag contrast (UX §1b: border ≥ 3:1 on paper, text ≥ 4.5:1).
 // N: read-only, runs on PR CI and the hosted nightly. Later refreshes are answered by MonitorMock (test-utils/ops.ts)
 // with test-made token numbers; page.clock steps time. Viewer: fixture center admin …0003 (storageState, 0 pin-login).
@@ -8,6 +9,9 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 import { storageFor } from './helpers';
+import { createGuestVisit, deactivateThrowawayCenters, endGuestVisit, hasServiceKey } from './test-utils/admin-db';
+import { checkinCenter } from './test-utils/checkin';
+import { isLocalStack } from './test-utils/local-sql';
 import { contrastRatio } from './test-utils/tv';
 import {
   MonitorMock,
@@ -30,7 +34,15 @@ import {
   snapshot,
   stepLive,
   type SnapshotSpec,
+  CCOPY,
+  COUNTS_PATH,
+  advance,
+  guardCounts,
+  opsReason,
+  setActiveCenter,
+  spokenText,
 } from './test-utils/ops';
+import { freshPoolStaff } from './test-utils/queue-action';
 
 async function expectNoSeriousAxeViolations(page: Page, what: string) {
   // axe-core schedules its checks with setTimeout, which a paused page.clock never fires (run 49763770624: analyze()
@@ -146,5 +158,93 @@ test.describe('08 ops a11y (N): Queue monitor', () => {
       expect(contrastRatio(tag.border, tag.background), 'Guest tag border ≥ 3:1').toBeGreaterThanOrEqual(3);
       expect(contrastRatio(tag.color, tag.background), 'Guest tag text ≥ 4.5:1').toBeGreaterThanOrEqual(4.5);
     }
+  });
+});
+
+// =====================================================================================================================
+// A11: Daily counts `/console/queue/counts` (UX-AC-A14 counts part, UX-AC-A21). Guard "08 counts page not built" first.
+// =====================================================================================================================
+test.describe('08 ops a11y (N): Daily counts on E2E Center', () => {
+  test.use({ storageState: storageFor('ca') });
+
+  test('UX-AC-A21: today at E2E Center (success or empty, as it stands) → 0 serious/critical', async ({ page }) => {
+    await page.goto(COUNTS_PATH);
+    await guardCounts(page);
+    await expect(page.getByTestId('counts-empty').or(page.getByTestId('counts-tile-visits'))).toBeVisible();
+    await expectNoSeriousAxeViolations(page, 'counts today');
+  });
+});
+
+test.describe('08 ops a11y (L): Daily counts at throwaway centers', () => {
+  test.use({ storageState: storageFor('pa') });
+
+  test.afterAll(async () => {
+    if (isLocalStack() && hasServiceKey()) await deactivateThrowawayCenters();
+  });
+
+  function skipUnlessLocal() {
+    test.skip(!isLocalStack(), 'local stack only (writes visits; spec Test strategy L)');
+    test.skip(!hasServiceKey(), 'needs a service key (local stack)');
+  }
+
+  test('UX-AC-A21: success state → captions, scope="col"/"row", totals in <tfoot>, "—" cells read "no data"; 0 serious/critical; at 800 px the hourly table sits in a focusable labelled region that scrolls with the arrow keys', async ({ page, context }) => {
+    skipUnlessLocal();
+    test.setTimeout(120_000);
+    await page.goto(COUNTS_PATH);
+    await guardCounts(page); // page guard first: fail fast before any write
+    const c = await checkinCenter();
+    const staff = await freshPoolStaff(c);
+    const g = await createGuestVisit(c.id, staff.id);
+    try {
+      await advance(staff, g.visitId, 'tea', 'queued');
+      await advance(staff, g.visitId, 'tea', 'preparing'); // one tea wait sample; no shake sample → "—" cells
+      await setActiveCenter(context, c.id);
+      await page.goto(COUNTS_PATH);
+      await guardCounts(page);
+      for (const caption of [CCOPY.outcomeCaption, CCOPY.hoursCaption]) {
+        const table = page.getByRole('main').getByRole('table', { name: caption });
+        await expect(table).toHaveCount(1);
+        await expect(table.locator('caption')).toHaveCount(1);
+        expect(await table.locator('thead th').evaluateAll((ths) => ths.every((th) => th.getAttribute('scope') === 'col')), `${caption}: every header scope="col"`).toBe(true);
+        expect(await table.locator('tbody tr, tfoot tr').evaluateAll((trs) => trs.every((tr) => tr.querySelector(':scope > th[scope="row"]') !== null)), `${caption}: every row has a th scope="row"`).toBe(true);
+        await expect(table.locator('tfoot tr'), `${caption}: totals in <tfoot>`).toHaveCount(1);
+      }
+      const hours = page.getByRole('main').getByRole('table', { name: CCOPY.hoursCaption });
+      const dashCells = hours.locator('td').filter({ hasText: CCOPY.noData });
+      expect(await dashCells.count(), 'shake waits are "—"').toBeGreaterThan(0);
+      for (let i = 0; i < (await dashCells.count()); i++) {
+        const cell = dashCells.nth(i);
+        const label = await cell.getAttribute('aria-label');
+        expect(label ?? (await spokenText(cell)), `"—" cell ${i}: accessible text "no data"`).toBe('no data');
+      }
+      await expectNoSeriousAxeViolations(page, 'counts success');
+
+      await page.setViewportSize({ width: 800, height: 900 });
+      const region = page.getByRole('region', { name: CCOPY.region, exact: true });
+      await expect(region).toBeVisible();
+      await expect(region).toHaveAttribute('tabindex', '0');
+      await region.focus();
+      await expect(region).toBeFocused();
+      const overflow = await region.evaluate((el) => el.scrollWidth > el.clientWidth);
+      expect(overflow, 'at 800 px the hourly table is wider than its region').toBe(true);
+      const before = await region.evaluate((el) => el.scrollLeft);
+      await page.keyboard.press('ArrowRight');
+      await page.keyboard.press('ArrowRight');
+      await expect.poll(() => region.evaluate((el) => el.scrollLeft), { message: 'the region scrolls with the arrow keys' }).toBeGreaterThan(before);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'no horizontal page scroll').toBe(true);
+      await expectNoSeriousAxeViolations(page, 'counts success at 800 px');
+    } finally {
+      await endGuestVisit({ visitId: g.visitId, actorId: staff.id, reason: opsReason() });
+    }
+  });
+
+  test('UX-AC-A14/A21: empty day (fresh center) → dashed card only; 0 serious/critical', async ({ page, context }) => {
+    skipUnlessLocal();
+    const c = await checkinCenter();
+    await setActiveCenter(context, c.id);
+    await page.goto(COUNTS_PATH);
+    await guardCounts(page);
+    await expect(page.getByTestId('counts-empty')).toHaveText(CCOPY.emptyToday(c.name));
+    await expectNoSeriousAxeViolations(page, 'counts empty');
   });
 });
