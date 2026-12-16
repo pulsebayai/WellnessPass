@@ -579,3 +579,8 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - Scope OK; migration append-only vs 040be46 (461/0, F-2); down = spec; SQL = spec §3–§6 (step order, lock order key → center FOR SHARE → class 8 → FOR NO KEY UPDATE, add no row lock, no plain FOR UPDATE, `lower(x collate "C")`, `no_change` before `state_changed`, renumber changed rows only, grants service_role only); builder's `array_ndims = 1` check accepted. F-1: no deploy.yml run on the branch.
 - State: **PASS**. Orchestrator: B3 ticked. Lesson: audit-action closed lists (0042 #31, 0046 `t46_actions`) must be in every future L-1 sweep that adds an audit action.
 - Next: B4 (tests a6764a8 → red `unit` wiring → build d4af1cc).
+
+#### tester · 08-B B4 red · 2026-12-16 (recorded by orchestrator from the tester's local report)
+- Produced: d94c8ea (`test:`, drafted a6764a8): new `supabase/tests/migrations/08b_down.test.sh` (18 TAP lines; 18/18 on the tester's scratch PG16) and `scripts/tests/regression-wiring.test.sh` — case 12 per spec §9 #2 (owner Q-P1 (a)) + new cases 35–36 (08-B downs step and its JUnit line, plan B4; additions, modelled on 07-B cases 32–33).
+- Red run **49828771747** (d94c8ea), `unit` (regression-wiring): 5 FAIL — case 12 (8 migration-test steps incl. 08b_down; 9 cron switch-offs), case 35 (no "Migration test 08-B downs" step), case 36 (no `db-migrations-08b.tap` → `junit-db-migrations-08b.xml` line; its `if: always()`). All other wiring cases ok. `08b_down.test.sh` itself is not run until the builder wires the step (proof = it appears and passes in the green `db` job).
+- Next: builder B4 (drafted d4af1cc, ci.yml +5 lines, db job only).
