@@ -1,8 +1,18 @@
 'use server';
 import { redirect } from 'next/navigation';
-import { isValidPin, isValidQuantity, normalizeOrderId, normalizePhoneIN, type ErrorCode, type StaffRole } from '@wp/domain';
+import {
+  MENU_ITEM_KINDS,
+  isValidPin,
+  isValidQuantity,
+  normalizeOrderId,
+  normalizePhoneIN,
+  type ErrorCode,
+  type MenuItemKind,
+  type StaffRole,
+} from '@wp/domain';
 import { ConsoleUnavailableError, requireConsoleAccess, type Admitted } from '@/lib/access';
 import { isValidAdjustment } from '@/lib/adjustment';
+import { MENU_ITEMS_MAX, normalizeMenuLabel, type MenuLocalCode } from '@/lib/menu';
 import { loadPlatformSettings, settingsError, type PlatformSettings } from '@/lib/platform-settings';
 import { consoleAdmin, type ConsoleAction } from '@/lib/supabase-server';
 
@@ -21,6 +31,10 @@ export type ActionFailure = {
   balance?: number;
 };
 export type ActionResult<T extends object = object> = ({ ok: true } & T) | ActionFailure;
+/** 08-B menu actions only: a failure may also carry a web-local menu code (`last_active_item`, `menu_full`; Q-1 (a)).
+ * Kept apart from `ActionFailure` so the existing actions and their dialogs keep `ErrorCode`. */
+export type MenuActionFailure = Omit<ActionFailure, 'code'> & { code: ErrorCode | MenuLocalCode };
+export type MenuActionResult<T extends object = object> = ({ ok: true } & T) | MenuActionFailure;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const isUuid = (v: unknown): v is string => typeof v === 'string' && UUID_RE.test(v);
@@ -40,9 +54,18 @@ const failed = (x: Admitted | ActionFailure): x is ActionFailure => 'ok' in x;
 /** console-admin call; `unauthorized` / `pin_change_required` → the access-changed route (spec UX §2, §10).
  * `ledger.adjust` (07) is not in the shared `ConsoleAction` list (`lib/supabase-server.ts` is outside 07-A A10's
  * files); `consoleAdmin` forwards the action name unchanged. */
-async function call(action: ConsoleAction | 'ledger.adjust', body: Record<string, unknown>) {
+type MenuAction = 'menu.add' | 'menu.rename' | 'menu.deactivate' | 'menu.reactivate' | 'menu.reorder';
+type CallOk = { ok: true } & Record<string, unknown>;
+const isMenuAction = (a: string): a is MenuAction => a.startsWith('menu.');
+
+// The web-local menu codes (08-B) are answers of `menu.*` only: for every other action such a code is not an answer
+// it can give, so it stays `error` as before 08-B.
+async function call(action: Exclude<ConsoleAction, MenuAction> | 'ledger.adjust', body: Record<string, unknown>): Promise<CallOk | ActionFailure>;
+async function call(action: MenuAction, body: Record<string, unknown>): Promise<CallOk | MenuActionFailure>;
+async function call(action: ConsoleAction | 'ledger.adjust', body: Record<string, unknown>): Promise<CallOk | MenuActionFailure> {
   const r = await consoleAdmin(action as ConsoleAction, body);
   if (!r.ok && (r.code === 'unauthorized' || r.code === 'pin_change_required')) redirect('/console/access-changed');
+  if (!r.ok && !isMenuAction(action) && (r.code === 'last_active_item' || r.code === 'menu_full')) return { ok: false, code: 'error' };
   return r;
 }
 
@@ -384,4 +407,127 @@ export async function savePlatformSettings(input: SaveSettingsInput): Promise<Sa
   const r = await call('platform.settings', { idempotencyKey: input.idempotencyKey, ...saved });
   if (!r.ok) return r;
   return { ok: true, noop: r.noop === true, saved };
+}
+
+// ---------- 08-B Drinks menu (spec-08b API §1, §5; F-4; R-B10; D-22, D-30, D-66) ----------
+// Check order (plan-08b B7): admission → shape (`invalid_request`, no call) → label (`invalid_name`, no call) → one
+// console-admin call. The body is built from the named fields only (no spread of the input). The center is the
+// argument, validated as a UUID and forwarded exactly as given (D-30); SQL decides `forbidden` / `center_inactive`.
+// `expectedLabel` is only checked to be a string and is forwarded as rendered (SQL compares it, `state_changed`).
+// Nothing here logs input.
+
+const isMenuKind = (v: unknown): v is MenuItemKind => typeof v === 'string' && (MENU_ITEM_KINDS as readonly string[]).includes(v);
+
+/** 1–50 UUID strings, unique case-insensitively (the console-admin rule, API §1). */
+function isIdList(v: unknown): v is string[] {
+  if (!Array.isArray(v) || v.length < 1 || v.length > MENU_ITEMS_MAX) return false;
+  if (!v.every(isUuid)) return false;
+  return new Set(v.map((x: string) => x.toLowerCase())).size === v.length;
+}
+
+export type AddMenuItemInput = {
+  idempotencyKey: string;
+  /** The center the page was rendered for (D-30): validated as a UUID and passed unchanged. */
+  centerId: string;
+  kind: MenuItemKind;
+  /** As typed; trimmed and checked by `normalizeMenuLabel` before the call. */
+  label: string;
+};
+
+/** Adds a menu item at the end of its kind (`menu.add`). */
+export async function addMenuItem(input: AddMenuItemInput): Promise<MenuActionResult<{ itemId: string }>> {
+  const access = await admit();
+  if (failed(access)) return access;
+  if (!isUuid(input?.idempotencyKey) || !isUuid(input.centerId) || !isMenuKind(input.kind) || typeof input.label !== 'string') {
+    return { ok: false, code: 'invalid_request' };
+  }
+  const label = normalizeMenuLabel(input.label);
+  if (label === null) return { ok: false, code: 'invalid_name' };
+  const r = await call('menu.add', { idempotencyKey: input.idempotencyKey, centerId: input.centerId, kind: input.kind, label });
+  if (!r.ok) return r;
+  return { ok: true, itemId: id(r, 'itemId') ?? '' };
+}
+
+export type RenameMenuItemInput = {
+  idempotencyKey: string;
+  centerId: string;
+  itemId: string;
+  /** The label the page showed, exactly as rendered (not trimmed, not normalised). */
+  expectedLabel: string;
+  label: string;
+};
+
+/** Renames a menu item (`menu.rename`); id and code are kept (D-66). */
+export async function renameMenuItem(input: RenameMenuItemInput): Promise<MenuActionResult> {
+  const access = await admit();
+  if (failed(access)) return access;
+  if (
+    !isUuid(input?.idempotencyKey) ||
+    !isUuid(input.centerId) ||
+    !isUuid(input.itemId) ||
+    typeof input.expectedLabel !== 'string' ||
+    typeof input.label !== 'string'
+  ) {
+    return { ok: false, code: 'invalid_request' };
+  }
+  const label = normalizeMenuLabel(input.label);
+  if (label === null) return { ok: false, code: 'invalid_name' };
+  const r = await call('menu.rename', {
+    idempotencyKey: input.idempotencyKey,
+    centerId: input.centerId,
+    itemId: input.itemId,
+    expectedLabel: input.expectedLabel,
+    label,
+  });
+  return r.ok ? { ok: true } : r;
+}
+
+export type SetMenuItemActiveInput = { idempotencyKey: string; centerId: string; itemId: string; active: boolean };
+
+/** Deactivates (`menu.deactivate`) or reactivates (`menu.reactivate`) a menu item; the action name carries `active`. */
+export async function setMenuItemActive(input: SetMenuItemActiveInput): Promise<MenuActionResult> {
+  const access = await admit();
+  if (failed(access)) return access;
+  if (!isUuid(input?.idempotencyKey) || !isUuid(input.centerId) || !isUuid(input.itemId) || typeof input.active !== 'boolean') {
+    return { ok: false, code: 'invalid_request' };
+  }
+  const r = await call(input.active ? 'menu.reactivate' : 'menu.deactivate', {
+    idempotencyKey: input.idempotencyKey,
+    centerId: input.centerId,
+    itemId: input.itemId,
+  });
+  return r.ok ? { ok: true } : r;
+}
+
+export type ReorderMenuItemsInput = {
+  idempotencyKey: string;
+  centerId: string;
+  kind: MenuItemKind;
+  /** The kind's ids in the order the page read them (`sort_order, id`). */
+  expectedItemIds: string[];
+  /** The new full order of the kind (`moveItem`). */
+  itemIds: string[];
+};
+
+/** Saves a new order of one kind (`menu.reorder`); refused with `state_changed` if the page's order is stale. */
+export async function reorderMenuItems(input: ReorderMenuItemsInput): Promise<MenuActionResult> {
+  const access = await admit();
+  if (failed(access)) return access;
+  if (
+    !isUuid(input?.idempotencyKey) ||
+    !isUuid(input.centerId) ||
+    !isMenuKind(input.kind) ||
+    !isIdList(input.expectedItemIds) ||
+    !isIdList(input.itemIds)
+  ) {
+    return { ok: false, code: 'invalid_request' };
+  }
+  const r = await call('menu.reorder', {
+    idempotencyKey: input.idempotencyKey,
+    centerId: input.centerId,
+    kind: input.kind,
+    expectedItemIds: input.expectedItemIds,
+    itemIds: input.itemIds,
+  });
+  return r.ok ? { ok: true } : r;
 }
