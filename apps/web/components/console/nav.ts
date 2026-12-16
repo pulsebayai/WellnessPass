@@ -29,15 +29,9 @@ export const NAV_ITEMS: readonly NavItem[] = [
     needsCenter: 'Create a center first',
   },
   { kind: 'link', label: 'Audit log', href: '/console/audit', roles: ['platform_admin', 'center_admin'] },
-  {
-    kind: 'link',
-    label: 'Queue',
-    href: '/console/queue',
-    roles: ['platform_admin', 'center_admin'],
-    needsCenter: 'Create a center first',
-  },
-  { kind: 'link', label: 'Settings', href: '/console/settings', roles: ['platform_admin'] },
   { kind: 'soon', label: 'Credits' },
+  { kind: 'soon', label: 'Queue' },
+  { kind: 'soon', label: 'Settings' },
 ];
 
 export type ResolvedNavItem =
