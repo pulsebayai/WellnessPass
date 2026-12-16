@@ -392,3 +392,17 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - Assumptions: [Certain] SQL replay/noop order (M 20261210000002 l.17–75); [Certain] poller clamps negative delays (logic l.229, 237); [Likely] Navigation Timing does not reflect Next client-router back/forward; [Likely] existing pw cases are unaffected (they time from `lastAnswer`); [Uncertain] whether Next restores or refetches the RSC on back, so the pw case is written to hold either way.
 - Flag for planner: every file is already in Files that change (A9/A10/A13 rows). Proposed loops: **F-I1 single** (settings write path, as A13). **F-I2+N4** as one batch (read-only logic/UI): one `test:` red commit, then builder. A16 re-runs on the new head. N-8 follows the designer's ruling.
 - Next: planner adds the fix steps → tester red commit(s) → builder → verifier → A16 re-run.
+
+#### tester · 08-A R1 red (I-1 settings write path, single; §9 37) · 2026-12-16
+- Read: CLAUDE.md, architecture.md (D-48, D-59), spec-08a.md API §3 and §9 37, architect handoff "A17 early reviewer rulings (I-1, I-2, N-4)"; `apps/web/lib/console-actions-settings.test.ts`, `settings-form.test.ts`.
+- Produced: b9a0fe6 (`test:`), `apps/web/lib/console-actions-settings.test.ts` only. (1) The row `'stored already equals next (the other admin saved the same values)'` was moved out of "changed meanwhile (row A16)" (owner OK 16 Dec in chat; contract change by ruling 37, not a weakened test). The table keeps 3 rows (staff 4000, tv 5000, linger 0). (2) New describe "savePlatformSettings: stored already equals next (§9 37, I-1)" with cases (a)–(d). Nothing else in the file changed. `settings-form.test.ts` needed no change: it mocks the action and does not depend on the old guard.
+- Red run **49796421550** (b9a0fe6), `unit` job 153417076981: failure. apps/web has 1 failed file and 37 passed. packages/domain: 14 passed.
+  - (a) "stored = next ≠ expected → forwarded with the same key, stored answer replayed → {ok:true, noop:false, saved}": `forwarded()` fails with "expected [] to deeply equal ['platform.settings']". The current guard returns `settings_changed` before any console-admin call.
+  - (b) "stored = next ≠ expected, console-admin noop:true → passed through": same reason.
+  - (c) "stored = next ≠ expected, console-admin idempotency_conflict → passed through, not settings_changed": same reason.
+  - (d) "stored differs from both expected and next (one field) → settings_changed": passes, as expected. It pins that the guard is not "any overlap".
+- Local vt (console-actions-settings + settings-form): 3 failed, 96 passed. The failures are the same 3 with the same reason. eslint 0, web tsc 0.
+- testIDs: none.
+- State: red confirmed. Pushed only the `test:` commit. This entry is committed locally, not pushed.
+- Assumptions: [Certain] the 3 failures are the ruling-37 behaviour, not a setup error (the guard passed and the assertion is on the console-admin call list); [Likely] the existing "nothing logged" case and "fresh read on every call" stay green after the fix (the first now forwards with the default ok mock, and the second already had stored = expected).
+- Next: builder R1 (`actions.ts` guard line + doc comment) → full green → verifier.
