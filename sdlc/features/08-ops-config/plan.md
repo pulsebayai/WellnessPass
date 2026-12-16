@@ -573,3 +573,9 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - State: §9 #3/#4 **pending owner approval**. The B3 green attempt stays red in `db` until the tester applies them.
 - Assumptions: [Certain] the view and the index use the same CASE (M 1203 l.13–15, l.30–31; M 1502 l.502–503); [Certain] no other test scans `audit_events` insert literals (grep); [Likely] 49821799002 has no other `db` failure (orchestrator report, not re-read).
 - Next: owner approves §9 #3/#4 → tester commits the edits (`test:`) → CI full run on the B3 tip → verifier B3 (also checks that only the §9 #3/#4 lines changed in 0042/0046).
+
+#### verifier · 08-B B3 · 2026-12-16 (recorded by orchestrator)
+- Red run 49821126850 (9ed5d75) `db`: 0053 109, 0054 71, 0055 8 — missing functions / no write; no setup error. First green attempt 49821799002 (4f21653) failed only 0042 #31 and 0046 #4 (closed audit-action lists, missed by L-1); ruling R-B3A (test edits only; the view's category `else` already maps `menu.*` → `menu`); **owner approved §9 #3/#4 (chat 16 Dec)**; 67d0050 applied them verbatim, nothing weakened. Green run **49825121702** (67d0050): all 11 jobs; 0042/0046/0053/0054/0055 ok, Files=54 Tests=5343.
+- Scope OK; migration append-only vs 040be46 (461/0, F-2); down = spec; SQL = spec §3–§6 (step order, lock order key → center FOR SHARE → class 8 → FOR NO KEY UPDATE, add no row lock, no plain FOR UPDATE, `lower(x collate "C")`, `no_change` before `state_changed`, renumber changed rows only, grants service_role only); builder's `array_ndims = 1` check accepted. F-1: no deploy.yml run on the branch.
+- State: **PASS**. Orchestrator: B3 ticked. Lesson: audit-action closed lists (0042 #31, 0046 `t46_actions`) must be in every future L-1 sweep that adds an audit action.
+- Next: B4 (tests a6764a8 → red `unit` wiring → build d4af1cc).
