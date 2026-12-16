@@ -552,3 +552,9 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - Red run 49816386106 (0e7c2bc) `db`: 0053 45/45 on 42883/missing, 0055 2/4 (pins 3–4 green), all other files ok. d0ce514 (`prosecdef::text`) same strictness. Green run **49817115226** (040be46): all 11 jobs, `db` Files=53 Tests=5149 PASS incl. 0009/0028/0037/0053/0055. Scope: migration + down + plan.md (build), 0053 + plan.md (test). SQL = spec §1–§2 (trim set byte-identical to M 1202 l.188; regex = label CHECK); grants service_role only; down drops only the helpers; header allows append (F-2). No table/policy/index change, no data write, no hosted apply (no deploy.yml run on this branch).
 - State: **PASS**. Orchestrator: B2 ticked.
 - Next: tester lands B3 tests (drafted a393b72), red from `db`; builder B3 (drafting) after.
+
+#### tester · 08-B B3 red · 2026-12-16 (recorded by orchestrator from the tester's local report)
+- Produced: 9ed5d75 (`test:`, drafted a393b72): 0053 (B3 part, plan 45→154), new 0054 (74), 0055 (B3 part, plan 4→15).
+- Red run **49821126850** (9ed5d75), `db`: 0053 failed 109 (46–154; 42883 on the four `admin_*menu*` functions, or no write happened), 0054 failed 71 (1–59, 63–74; same), 0055 failed 8 (5–12: catalog `overloads=0 … missing`, lock text `missing`). Green on arrival as pins: 0053 1–45 (B2), 0054 60–62 (seed + RLS reads), 0055 1–4 and 13–15. Files=54, Tests=5343. Exactly the counts predicted on the tester's scratch cluster; no setup error.
+- testIDs: none.
+- Next: builder B3 (pre-drafted 1f306d4; scratch PG16/ICU: 0053 154/154, 0054 74/74, 0055 15/15, 0009/0022/0028/0029/0030/0037/0047/0052 all green; down + re-apply clean; append-only vs 040be46: 461 added, 0 removed).
