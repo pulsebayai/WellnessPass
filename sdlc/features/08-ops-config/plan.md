@@ -547,3 +547,8 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - State: build done; step not tickable until the 0053 fix + green CI.
 - Assumptions: [Certain] the two failures are test-side (shown by `select format('%s', false)` → `f`); [Certain] the header and the trailing grant block leave room for B3 to append without changing a line (F-2); [Likely] the scratch stubs (auth, cron) do not change the result of these files.
 - Next: tester fixes `cat53` (test: commit) → push → CI db green → verifier B2.
+
+#### verifier · 08-B B2 · 2026-12-16 (recorded by orchestrator)
+- Red run 49816386106 (0e7c2bc) `db`: 0053 45/45 on 42883/missing, 0055 2/4 (pins 3–4 green), all other files ok. d0ce514 (`prosecdef::text`) same strictness. Green run **49817115226** (040be46): all 11 jobs, `db` Files=53 Tests=5149 PASS incl. 0009/0028/0037/0053/0055. Scope: migration + down + plan.md (build), 0053 + plan.md (test). SQL = spec §1–§2 (trim set byte-identical to M 1202 l.188; regex = label CHECK); grants service_role only; down drops only the helpers; header allows append (F-2). No table/policy/index change, no data write, no hosted apply (no deploy.yml run on this branch).
+- State: **PASS**. Orchestrator: B2 ticked.
+- Next: tester lands B3 tests (drafted a393b72), red from `db`; builder B3 (drafting) after.
