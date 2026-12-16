@@ -319,3 +319,12 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - State: item 2 fixed and pushed; item 1 blocked on tester.
 - Assumptions: [Likely] the sr-only escape is the only page-width overflow at 800 px (content column 512 px; tiles `grid-cols-2` are `minmax(0,1fr)`, picker and guest-drinks wrap, outcome table sits in its own scroll wrapper); [Likely] item 1 is the loading-state race (artifacts not downloadable from this workspace).
 - Next: tester (item 1) → push → full green run → verifier W2b.
+
+### Tester — 08-A W2b centers-active loading.tsx race (16 Dec)
+- Read: builder W2b fix-1 handoff (item 1); run 49772525042 web e2e failure (`centers-active.spec.ts:148`, l.169 Expected 16 / Received 0); `centers-query.ts` `loadCenters`/`loadCentersList`, `CentersTable.tsx` `CentersSection`, `console/centers/page.tsx`, `console/loading.tsx` (read only).
+- Verdict: agree with the builder. `loadCentersList(true)` → `loadCenters({activeOnly:false})` pages every center; the non-empty branch renders the result line, the toggle and `CentersTable` with all rows. The client navigation from `/console` commits `loading.tsx` with the new URL, so `toHaveURL` passes and the non-retrying `count()` read 0. Test defect, not code.
+- Produced (commit 53d4fe8, `test:`; test path only): before the l.168 count, `await expect(toggle(page, COPY.hide)).toHaveAttribute('href', CENTERS)` + `await expect(resultLine(page)).toBeVisible()`; in the N test's `?show=` loop, `await expect(resultLine(page)).toBeVisible()` after each `goto` so its `toHaveCount(0)` cannot pass on an unrendered page. No assertion loosened (exact count, all-inactive check, result-line copy unchanged). Other count reads checked: l.83 (after h1 visible + toggle href; h1 renders inside `CentersSection` with the data), l.96 (after h1 focus + Hide toggle), l.139/l.159 h1 waits, l.142/l.177 auto-retrying: no race.
+- Run 49775947334 (53d4fe8): success; all jobs green: what changed, lint, typecheck, unit, scripts volume 1/2 and 2/2, build, db (pgTAP), functions, web e2e (378 passed, 1 skipped, 0 failed; `centers-active.spec.ts:149` passed 1.3 s), evidence summary. android-e2e skipped (no label).
+- Assumptions: [Certain] the failure was the loading-state race (code path read; test now green on the same code); [Likely] no other spec reads a count right after a client navigation out of `/console`.
+- Testability IDs: none new.
+- Next: verifier W2b (red runs per earlier tester handoff; green run 49775947334).
