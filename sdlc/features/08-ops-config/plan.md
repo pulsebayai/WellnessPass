@@ -446,3 +446,8 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - State: scope gap closed in the plan; R2 boxes not ticked here (verifier re-checks scope; no approval implied).
 - Assumptions: [Certain] the eight other R2 test paths and five build paths were already listed (checked by grep); [Likely] no further scope finding in R2.
 - Next: verifier re-checks R2 scope on this commit → A16 re-run.
+
+#### verifier · R2 (reviewer I-2, N-2, N-3, N-4, N-8, N-9) · 2026-12-16 (recorded by orchestrator)
+- Red run 49799640016 (a434fc4): unit 11 + web e2e 3, each for its stated reason. Green run **49801950560** (cfcba7b, last code commit): all 11 jobs, web e2e 390 passed / 1 skipped, no flakes. No test weakened (owner-approved `days` removal; oracle and guard tightening only). Ruling 36 exact; `days` removed (page reads T once); `FocusHeadingOnChange` ref-per-instance (Next 16 segment key ignores search params — spot-checked; proven by green N-2 positive + negative cases); `>99%` rule. First pass FAIL on scope (missing Files-that-change row), fixed by the planner in 1482074; re-check PASS. The tester's I-2 pw deviation proves ruling 36 (verifier; no architect confirmation needed).
+- State: **PASS**. Reviewer Important findings I-1 and I-2 closed; Nits N-2, N-3, N-4, N-8, N-9 closed; N-1 (= F-2), N-5, N-6, N-7 deferred as follow-ups.
+- Next: wait for 07 B16 on main → A15 merge main → A16 full suite on the merged head → A17 final reviewer pass (delta since c82b41e) → A18 merge with owner OK.
