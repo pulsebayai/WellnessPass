@@ -122,6 +122,7 @@ test.describe('08 centers list (N): active by default, toggle, result line', () 
     expect(await main(page).evaluate((el) => el.outerHTML), 'the raw ?show value is not rendered').not.toContain(marker);
     for (const v of ['INACTIVE', 'inactive ', '1']) {
       await page.goto(`${CENTERS}?show=${encodeURIComponent(v)}`);
+      await expect(resultLine(page), `?show=${JSON.stringify(v)}: list rendered`).toBeVisible();
       await expect(listRows(page).filter({ hasText: INACTIVE }), `?show=${JSON.stringify(v)} → default`).toHaveCount(0);
     }
   });
@@ -165,6 +166,10 @@ test.describe('08 centers list (L): deactivated center, no active centers', () =
       }
       await toggle(page, COPY.show).click();
       await expect(page).toHaveURL(new RegExp(`${CENTERS}\\?show=inactive$`));
+      // The client navigation from /console shows app/console/loading.tsx with the new URL first; wait for the rendered
+      // list (Hide toggle + result line) before the non-retrying count (run 49772525042: count() read 0 on "Loading…").
+      await expect(toggle(page, COPY.hide)).toHaveAttribute('href', CENTERS);
+      await expect(resultLine(page)).toBeVisible();
       const all = await listRows(page).count();
       expect(all, 'every center listed, all inactive').toBe(await centerCount(null));
       await expect(listRows(page).filter({ hasText: ACTIVE })).toHaveCount(0);
