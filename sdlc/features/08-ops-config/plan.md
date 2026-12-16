@@ -638,3 +638,11 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - Deviations to log: new test-path file `apps/web/lib/test-utils/menu-dom.ts` (shared jsdom harness; not in Files that change); B9's editor write-state cases live in menu-dialogs.test.ts (through the editor), not appended to menu-editor.test.ts.
 - Assumptions: [Likely] the editor focuses after the refreshed `rows` prop lands (tests re-render, then check focus); [Likely] UX-AC-B15's CA case is unreachable as written (SQL §2: a CA at an inactive center gets `forbidden`), so pw B15 uses the PA (`center_inactive`) and vt pins both copies; [Uncertain] server `name_taken` with an unknown item id: tests accept either duplicate sentence.
 - Next: orchestrator pushes d87fae3 + 18d0f07 (with this entry, L-8) → read CI `unit` + `web e2e` red → builder W2 (+ the testIDs above) → green → verifier.
+
+#### tester · 08-B W2 (B8, B9) red · 2026-12-16 (recorded by orchestrator)
+- Produced: d87fae3 (B8) + 18d0f07 (B9) (`test:`), handoff d5d1b25. `console-nav.test.ts` change = only the owner-approved DB1 constants (l.128–129) + new "Drinks menu" describe.
+- Red run **49850573038** (f388935):
+  - `unit`: apps/web 4 files / 112 failed, 1641 passed: console-nav 11 ("Drinks menu" absent), menu-page 6 and menu-editor 43 (missing `@/app/console/menu/page`, `@/components/console/MenuEditor`), menu-dialogs 52 (missing MenuEditor/MenuItemDialog).
+  - `web e2e`: 41 failed, 396 passed, 1 skipped — menu.spec 24, menu-a11y 15, menu-effects 2, all on the guard `08-B menu page not built`. Smoke pins (anon RPC refusals, signed-out redirect) and the audit "Menu" option case green on arrival.
+- testIDs for the builder: `menu-announcer`, `menu-notice`, `menu-inactive-{kind}`, `menu-empty-{kind}`, `menu-alert-{kind}`.
+- Next: builder W2 (drafted 362bdf9 + 5903ef5).
