@@ -415,3 +415,8 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - Assumptions: [Certain] behaviour matches ruling 37 cases a–d (local green); [Likely] full CI green, since only this one line and a comment changed.
 - Deviations from plan: none.
 - Next: full green run on this commit → verifier R1 → A16 re-run.
+
+#### verifier · R1 (reviewer I-1, §9 37) · 2026-12-16 (recorded by orchestrator)
+- Red run 49796421550 (b9a0fe6): only cases (a)–(c) of the new I-1 describe fail ("expected [] to deeply equal ['platform.settings']"), (d) passes. Green run **49797036287** (4bd8ab2): all 11 jobs. Test change = exactly the owner-approved row move + new describe, nothing loosened; build changes only the guard line + comment; rest of `savePlatformSettings` unchanged. Safety argument confirmed against `admin_set_platform_settings` (same-key replay before any write; different key + equal values = noop, no audit row; hash mismatch = `idempotency_conflict` passed through).
+- State: **PASS**. R1 done.
+- Next: R2 batch (I-2, N-2, N-3, N-4, N-8, N-9): tests (drafted 575c228) → red → build (drafted 209670a) → green → verifier. The tester's I-2 pw case resumes the page clock for router navigations (architect to confirm at the R2 verifier pass).
