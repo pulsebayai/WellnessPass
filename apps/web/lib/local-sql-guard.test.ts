@@ -1,7 +1,8 @@
 // 08-A ops-config, plan step A1, session A (spec-08a.md Test strategy §1, T-A8; plan L-5 author ≠ checker):
 // unit cases for the test-path helper `apps/web/e2e/test-utils/local-sql.ts`, which runs `psql` against the constant
 // local stack URL. The guard must refuse, before any spawn, unless SUPABASE_URL is `http://127.0.0.1:<port>` or
-// `http://localhost:<port>` and WP_BASE_URL is unset or starts with `http://localhost` (playwright.config.ts `local`).
+// `http://localhost:<port>` and WP_BASE_URL is unset or matches `^http://localhost(:\d{1,5})?(/|$)` (R2 N-3; was a prefix
+// check; playwright.config.ts `local`).
 // `isLocalStack()` exports the same check. On refusal nothing is spawned and nothing is printed.
 //
 // Loading (tv-board-logic.test.ts precedent): the helper is loaded with a NON-literal specifier and a local type, so
@@ -75,6 +76,12 @@ describe('local-sql guard: refusals (throw before any spawn, print nothing)', ()
     { name: 'look-alike http://127.0.0.1.evil.test:54321', env: { SUPABASE_URL: 'http://127.0.0.1.evil.test:54321' } },
     { name: 'SUPABASE_URL unset', env: {} },
     { name: 'https scheme on a loopback host', env: { SUPABASE_URL: 'https://127.0.0.1:54321' } },
+    // R2 N-3 (reviewer): a prefix check on WP_BASE_URL let a look-alike host through; the check is anchored
+    // `^http://localhost(:\d{1,5})?(/|$)`.
+    {
+      name: 'look-alike WP_BASE_URL=http://localhost.example.com with a local SUPABASE_URL (N-3)',
+      env: { SUPABASE_URL: 'http://127.0.0.1:54321', WP_BASE_URL: 'http://localhost.example.com' },
+    },
   ];
 
   for (const r of refusals) {

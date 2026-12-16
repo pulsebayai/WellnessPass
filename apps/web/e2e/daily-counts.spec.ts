@@ -111,6 +111,29 @@ test.describe('08 daily counts (N): navigation, day picker, refresh', () => {
     await expect(main(page).getByText(CCOPY.intro('E2E Center', await introTimezone(page, 'E2E Center')), { exact: true })).toBeVisible();
   });
 
+  // R2 N-2 (ux-08a.md §14 1): "Live queue" ↔ "Daily counts" are two pages, so arriving on Daily counts from the Live
+  // queue tab is a first load: focus is not moved, even though `day` differs from the previous Daily counts visit.
+  test('UX §14 1 / N-2: ?day=T-1 → tab "Live queue" → tab "Daily counts": focus is NOT moved to the h1', async ({ page }) => {
+    await openCounts(page);
+    const T = serviceDayIn(await introTimezone(page, 'E2E Center'));
+    const days = windowDays(T);
+    await openCounts(page, `?day=${days[1]}`);
+    await expect(pickerNav(page).getByRole('link').nth(1), 'T-1 selected').toHaveAttribute('aria-current', 'page');
+    await page.evaluate(() => {
+      (window as unknown as { __wpN2?: number }).__wpN2 = 1;
+    });
+    await tabsNav(page).getByRole('link', { name: QCOPY.tabLive, exact: true }).click();
+    await expect(page).toHaveURL(new RegExp(`${QUEUE_PATH}$`));
+    await guardQueue(page);
+    await tabsNav(page).getByRole('link', { name: QCOPY.tabCounts, exact: true }).click();
+    await expect(page).toHaveURL(new RegExp(`${COUNTS_PATH}$`));
+    await guardCounts(page);
+    await expect(pickerNav(page).getByRole('link').nth(0), 'today selected (rendered page, not loading.tsx)').toHaveAttribute('aria-current', 'page');
+    await page.waitForTimeout(500);
+    expect(await page.evaluate(() => (window as unknown as { __wpN2?: number }).__wpN2), 'precondition: same document (client navigations, no full load)').toBe(1);
+    await expect(h1(page), 'arrival from another page = first load: focus not on the h1').not.toBeFocused();
+  });
+
   test('AC-A7 / UX-AC-A18: picker = Today, Yesterday + 5 dates (center-local); "Today" → the bare path, the others ?day= (ruling 28); exact accessible names, aria-hidden visible text + sr-only name, no aria-label (UX §13 3); "Yesterday" → ?day=T-1, aria-current, focus on the h1; untrusted ?day → today, never echoed', async ({ page }) => {
     await openCounts(page);
     const tz = await introTimezone(page, 'E2E Center');

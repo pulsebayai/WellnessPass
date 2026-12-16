@@ -273,6 +273,25 @@ describe('SettingsForm: fields, units, help (row A14, UX §3a, UX-AC-A23 vt half
   });
 });
 
+describe('SettingsForm: error summary copy (R2 N-9, ux-08a.md §14 3)', () => {
+  for (const [label, staff, tv, linger, want] of [
+    ['one invalid field', '0', '2', '60', 'Fix 1 field to continue.'],
+    ['two invalid fields', '0', '31', '60', 'Fix 2 fields to continue.'],
+  ] as const) {
+    it(`${label} → the alert reads exactly "${want}"; "field(s)" never appears`, async () => {
+      await render();
+      await type(COPY.staff, staff);
+      await type(COPY.tv, tv);
+      await type(COPY.linger, linger);
+      await review();
+      expect(save()).not.toHaveBeenCalled();
+      const alerts = Array.from(document.querySelectorAll('[role="alert"]')).map((el) => norm(el.textContent)).filter(Boolean);
+      expect(alerts, `an alert reads exactly "${want}"`).toContain(want);
+      expect(bodyText()).not.toContain('field(s)');
+    });
+  }
+});
+
 describe('SettingsForm: client checks before any call (row A15, UX-AC-A24)', () => {
   it('"0", "31", "2.5" → "Fix 3 fields to continue." (alert), each range error, aria-invalid + aria-describedby, focus on "Staff refresh"; no dialog, no call', async () => {
     await render();

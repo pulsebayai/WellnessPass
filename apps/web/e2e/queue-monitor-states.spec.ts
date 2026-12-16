@@ -33,6 +33,7 @@ import {
   counterTable,
   emptyOf,
   expectRows,
+  guardCounts,
   guardQueue,
   isoShift,
   liveError,
@@ -330,6 +331,53 @@ test.describe('08 queue monitor states (N): center admin', () => {
     await expect(refreshLine(page), 'both lines gone after a good read').toHaveCount(0);
     await expect(refreshStatus(page)).toHaveText(statusAt('live', await lastAnswer(page)));
     await expect(announcer(page), 'recovered wins over manual_ok').toHaveText(QCOPY.announce.recovered);
+  });
+
+  // R2 I-2 (spec §9 36, D-57): back to a cached monitor must not present the old snapshot as current. initialAt =
+  // min(client now, serverNow): after 120 s of page time on Daily counts, the server's serverNow (cached RSC or a refetch,
+  // both ≤ real time) is ≥ 120 s behind the page clock, so the monitor mounts stale and reads at once.
+  // Clock: the page clock runs (resumed) for the two client navigations, because Next's router is not exercised under a
+  // paused page.clock anywhere else in this suite; it is paused again before the held read is released, so the "Updated"
+  // time equals the probe's answer time (as in the other cases). With a running clock the back navigation itself takes
+  // page time, so "at once" is bounded by 10 s, well under the 30 s cadence the old initialAt (= mount time) gives.
+  test("D-57 / I-2: back to a cached monitor is shown stale and reads at once, never 'Updated <now>'", async ({ page }) => {
+    const mock = new MonitorMock({ fallback: snapshot(exampleBoard(NOW())) });
+    await openMocked(page, mock);
+    await page.evaluate(() => {
+      (window as unknown as { __wpI2?: number }).__wpI2 = 1;
+    });
+    await page.clock.resume();
+    await tabsNav(page).getByRole('link', { name: QCOPY.tabCounts, exact: true }).click();
+    await expect(page).toHaveURL(/\/console\/queue\/counts$/);
+    await guardCounts(page);
+    await page.clock.fastForward(120_000);
+    const n = mock.seen.length;
+    mock.queue.length = 0;
+    mock.push(LIVE_HOLD);
+    const tBack = await page.evaluate(() => Date.now());
+    await page.goBack();
+    await expect(page).toHaveURL(new RegExp(`${QUEUE_PATH}$`));
+    await guardQueue(page);
+    expect(await page.evaluate(() => (window as unknown as { __wpI2?: number }).__wpI2), 'precondition: same document (client back navigation, no full load)').toBe(1);
+
+    await expect.poll(() => mock.seen.length, { message: 'one refresh read at once after back', timeout: 10_000 }).toBe(n + 1);
+    const p = await liveProbe(page);
+    const started = p.starts[p.starts.length - 1]!;
+    expect(started - tBack, 'the read starts at mount, not at the 30 s cadence').toBeLessThan(10_000);
+    expect(mock.heldCount, 'the read is held').toBe(1);
+    await pauseLive(page);
+    await expect(refreshLine(page), 'the stale line, not a current snapshot').toHaveText(STALE_LINE);
+    await expect(refreshStatus(page), 'the stale status form ("Last updated …")').toHaveText(STATUS_STALE);
+    await expect(refreshStatus(page), "never 'Updated <now> · refreshes every 30 seconds'").not.toHaveText(STATUS_LIVE);
+    await expect(announcer(page), 'stale announced at mount').toHaveText(QCOPY.announce.stale);
+    expect(mock.seen.length, 'exactly one read in flight').toBe(n + 1);
+
+    await mock.release(snapshot(exampleBoard(NOW())));
+    await settleLive(page, mock);
+    await expect(refreshLine(page), 'both lines gone after the read lands').toHaveCount(0);
+    await expect(refreshStatus(page)).toHaveText(statusAt('live', await lastAnswer(page)));
+    await expect(announcer(page)).toHaveText(QCOPY.announce.recovered);
+    expect(mock.seen.length).toBe(n + 1);
   });
 
   test('UX-AC-A9: offline → "Refresh now" disabled with "Connect to the internet to refresh." under it, no request for 90 s, stale still appears; online → exactly one read at once', async ({ page, context }) => {

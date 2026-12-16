@@ -128,6 +128,33 @@ test.describe('08 centers list (N): active by default, toggle, result line', () 
   });
 });
 
+// R2 N-2 (ux-08a.md §14 1): focus moves to the h1 only when `show` changes while the Centers page stays mounted. An
+// arrival from another page (console nav) is a first load: focus is not moved, even when `show` differs from the value
+// the previous Centers visit had. The toggle cases above stay unchanged.
+test.describe('08 centers list (N): focus on arrival from another page (R2 N-2)', () => {
+  test('UX §14 1 / N-2: ?show=inactive → nav "Staff" → nav "Centers": focus is NOT moved to the h1', async ({ page }) => {
+    const nav = page.getByRole('navigation', { name: 'Console' });
+    await page.goto(`${CENTERS}?show=inactive`);
+    await expect(h1(page)).toBeVisible();
+    await expect(toggle(page, COPY.hide), 'inactive view rendered').toHaveAttribute('href', CENTERS);
+    await page.evaluate(() => {
+      (window as unknown as { __wpN2?: number }).__wpN2 = 1;
+    });
+    await nav.getByRole('link', { name: 'Staff', exact: true }).click();
+    await expect(page).toHaveURL(/\/console\/staff$/);
+    await expect(page.getByRole('heading', { level: 1, name: 'Staff', exact: true })).toBeVisible();
+    await nav.getByRole('link', { name: 'Centers', exact: true }).click();
+    await expect(page).toHaveURL(new RegExp(`${CENTERS}$`));
+    // Wait for the rendered list (not app/console/loading.tsx), then give a focus effect time to run.
+    await expect(toggle(page, COPY.show)).toHaveAttribute('href', `${CENTERS}?show=inactive`);
+    await expect(resultLine(page)).toBeVisible();
+    await page.waitForTimeout(500);
+    expect(await page.evaluate(() => (window as unknown as { __wpN2?: number }).__wpN2), 'precondition: same document (client navigations, no full load)').toBe(1);
+    await expect(h1(page), 'arrival from another page = first load: focus not on the h1').not.toBeFocused();
+    expect(await page.evaluate(() => document.activeElement?.id ?? ''), 'activeElement is not the Centers h1').not.toBe('centers-title');
+  });
+});
+
 test.describe('08 centers list (L): deactivated center, no active centers', () => {
   test('UX-AC-A29: a center just deactivated leaves the default list, is listed "○ Inactive" in the inactive view, and its detail page still opens by slug', async ({ page }) => {
     test.skip(!isLocalStack(), 'local stack only (writes a center)');

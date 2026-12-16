@@ -282,8 +282,7 @@ const WINDOW = ['2026-12-16', '2026-12-15', '2026-12-14', '2026-12-13', '2026-12
 type KindCounts = { total: number; served: number; staffCancelled: number; dayClosed: number; active: number };
 type WaitStats = { n: number; medianMs: number; p90Ms: number };
 type DailyCounts = {
-  serviceDay: string;
-  days: string[];
+  serviceDay: string; // R2 N-4 (spec §9 38): no `days`; the page reads T once
   member: KindCounts;
   guest: KindCounts;
   creditBacks: { total: number; refund: number; adjustment: number };
@@ -298,7 +297,6 @@ type DailyCounts = {
 function golden(over: Partial<DailyCounts> = {}): DailyCounts {
   return {
     serviceDay: T,
-    days: [...WINDOW],
     member: { total: 4, served: 1, staffCancelled: 1, dayClosed: 1, active: 1 },
     guest: { total: 3, served: 1, staffCancelled: 1, dayClosed: 0, active: 1 },
     creditBacks: { total: 2, refund: 1, adjustment: 1 },
@@ -320,7 +318,6 @@ function emptyDay(day: string): DailyCounts {
   const zero = { total: 0, served: 0, staffCancelled: 0, dayClosed: 0, active: 0 };
   return {
     serviceDay: day,
-    days: [...WINDOW],
     member: { ...zero },
     guest: { ...zero },
     creditBacks: { total: 0, refund: 0, adjustment: 0 },

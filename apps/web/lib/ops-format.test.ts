@@ -152,6 +152,24 @@ describe('ops-format: formatPercent (whole percent, half up, "<1%", "—")', () 
     // 14.5 % exactly: half up → 15 (part/whole*100 is 14.499999999999998 in binary floating point)
     expect(formatPercent(29, 200)).toBe('15%');
   });
+
+  // R2 N-8 (ux-08a.md §14 2, designer 16 Dec): part < whole never shows "100%"; mirrors "<1%".
+  it('part < whole and half up would give 100 → ">99%" (199/200; 999/1000) (N-8)', async () => {
+    const { formatPercent } = await load();
+    expect(formatPercent(199, 200)).toBe('>99%');
+    expect(formatPercent(999, 1000)).toBe('>99%');
+  });
+
+  it('only part = whole → "100%" (200/200; 1/1) (N-8)', async () => {
+    const { formatPercent } = await load();
+    expect(formatPercent(200, 200)).toBe('100%');
+    expect(formatPercent(1, 1)).toBe('100%');
+  });
+
+  it('99.4 % still rounds to "99%", not ">99%" (N-8 boundary)', async () => {
+    const { formatPercent } = await load();
+    expect(formatPercent(994, 1000)).toBe('99%');
+  });
 });
 
 describe('ops-format: formatHourBucket (12-hour, center-local, API §7 examples)', () => {

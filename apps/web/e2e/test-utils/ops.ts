@@ -563,6 +563,8 @@ export function fmtPercent(part: number, whole: number): string {
   if (whole === 0) return CCOPY.noData;
   const pct = (part * 100) / whole;
   if (part > 0 && pct < 0.5) return '<1%';
+  // R2 N-8 (ux-08a.md §14 2): part < whole never shows "100%".
+  if (part < whole && Math.round(pct) >= 100) return '>99%';
   return `${Math.round(pct)}%`;
 }
 /** Hour bucket (ruling 1). */

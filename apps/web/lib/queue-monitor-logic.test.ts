@@ -71,6 +71,8 @@ type LogicModule = {
   parseLiveBody(json: unknown, centerId: string): LiveBody | null;
   classifyLiveResponse(r: { type: string; status: number; json: unknown } | 'timeout' | 'network', centerId: string): LiveOutcome;
   createMonitorPoller(cfg: { centerId: string; initial: LiveBody; initialAt: number }, env: MonitorEnv, onChange: (s: MonitorState) => void): MonitorPoller;
+  // R2 I-2 (spec §9 36): the poller's initialAt for a server-rendered snapshot
+  monitorInitialAt(serverNow: string, clientNow: number): number;
 };
 const LOGIC_MODULE: string = '@/lib/queue-monitor-logic';
 const load = async () => (await import(/* @vite-ignore */ LOGIC_MODULE)) as LogicModule;
@@ -1028,6 +1030,49 @@ describe('queue-monitor-logic: createMonitorPoller — announcements (UX §1f)',
     expect(announcements(h)).toEqual(['stale', 'recovered']);
     await at(120_000);
     expect(announcements(h)).toEqual(['stale', 'recovered', 'stale']);
+  });
+});
+
+// R2 I-2 (spec §9 36, D-57): back/forward must not present a cached snapshot as current. `monitorInitialAt` =
+// min(clientNow, Date.parse(serverNow)); unparsable → clientNow − MONITOR_STALE_MS (fails safe: stale, read at once).
+describe('queue-monitor-logic: monitorInitialAt (R2 I-2, spec §9 36)', () => {
+  it('(1) client ahead / cached snapshot: serverNow 300 s before the client clock → T0 − 300,000', async () => {
+    const { monitorInitialAt } = await load();
+    expect(monitorInitialAt(iso(T0 - 300_000), T0)).toBe(T0 - 300_000);
+  });
+
+  it('(2) client behind: serverNow 5 s after the client clock → T0 (never in the client future)', async () => {
+    const { monitorInitialAt } = await load();
+    expect(monitorInitialAt(iso(T0 + 5_000), T0)).toBe(T0);
+  });
+
+  it('(3) equal clocks → T0', async () => {
+    const { monitorInitialAt } = await load();
+    expect(monitorInitialAt(iso(T0), T0)).toBe(T0);
+  });
+
+  it("(4) unparsable serverNow ('' and 'not a date') → T0 − 60,000 (stale at once)", async () => {
+    const { monitorInitialAt } = await load();
+    expect(monitorInitialAt('', T0)).toBe(T0 - 60_000);
+    expect(monitorInitialAt('not a date', T0)).toBe(T0 - 60_000);
+  });
+
+  it('(5) a poller built from a 120 s old snapshot: read at once (not at +30 s), stale + one stale announcement before it lands, recovered when it lands ok', async () => {
+    const mod = await load();
+    const initialAt = mod.monitorInitialAt(iso(T0 - 120_000), T0);
+    const h = harness(mod, { initialAt, initial: body(iso(T0 - 120_000)), answer: (n) => (n === 0 ? { hold: true } : OK_NOW()) });
+    h.poller.start();
+    await at(0);
+    expect(h.calls, 'one read after advancing 0 ms').toHaveLength(1);
+    expect(rel(h.calls[0]!), 'the read starts at T0, not T0 + 30,000').toBe(0);
+    expect(mod.monitorStatus(h.poller.state(), Date.now()), 'stale while the read is in flight').toBe('stale');
+    expect(announcements(h), 'one stale announcement before the read lands').toEqual(['stale']);
+    h.calls[0]!.settle(okAt(0));
+    await flush();
+    expect(h.calls).toHaveLength(1);
+    expect(mod.monitorStatus(h.poller.state(), Date.now())).toBe('live');
+    expect(h.poller.state().lastOkAt).toBe(T0);
+    expect(announcements(h)).toEqual(['stale', 'recovered']);
   });
 });
 

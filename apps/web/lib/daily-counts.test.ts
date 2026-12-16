@@ -2,7 +2,8 @@
 // Test strategy §3 rows A7–A13). `apps/web/lib/daily-counts-query.ts`:
 // - pure: `parseCountsDay(raw, today)` (window [T, T−6], fallback T, never echoes a bad value), `countsDays(T)`
 //   ([T, T−1, …, T−6], UTC calendar arithmetic), `hourRows(counts)` (UI gap fill over the three sparse maps),
-//   `aggregateDailyCounts({visits, creditBacks, timezone, day, days})`;
+//   `aggregateDailyCounts({visits, creditBacks, timezone, day})` (R2 N-4, spec §9 38: no `days` in the input or the
+//   result; the page alone reads the clock for T);
 // - reads (fake client): `loadCenterTimezone(centerId)` = `centers.select('timezone').eq('id', id).maybeSingle()` through
 //   `validTimezone` (no Asia/Kolkata fallback); `loadDailyCounts(centerId, day)` = that read, then visits keyset-paged by
 //   token_no with `orders!orders_visit_center_fk(kind, state, queued_at, served_at)` (Risk 1), and credit-backs
@@ -49,7 +50,6 @@ type KindCounts = { total: number; served: number; staffCancelled: number; dayCl
 type WaitStats = { n: number; medianMs: number; p90Ms: number };
 type DailyCounts = {
   serviceDay: string;
-  days: string[];
   member: KindCounts;
   guest: KindCounts;
   creditBacks: { total: number; refund: number; adjustment: number };
@@ -65,7 +65,7 @@ type CountsModule = {
   hourRows(c: DailyCounts): number[];
   loadCenterTimezone(centerId: string): Promise<string | null>;
   loadDailyCounts(centerId: string, day: string): Promise<DailyCounts | null>;
-  aggregateDailyCounts(input: { visits: VisitRow[]; creditBacks: CreditBackRow[]; timezone: string; day: string; days: string[] }): DailyCounts;
+  aggregateDailyCounts(input: { visits: VisitRow[]; creditBacks: CreditBackRow[]; timezone: string; day: string }): DailyCounts;
 };
 const COUNTS_MODULE: string = '@/lib/daily-counts-query';
 const load = async () => (await import(/* @vite-ignore */ COUNTS_MODULE)) as CountsModule;
@@ -184,7 +184,7 @@ function goldenCreditBacks(): CreditBackRow[] {
   ];
 }
 const agg = (m: CountsModule, visits: VisitRow[], creditBacks: CreditBackRow[] = [], timezone = TZ, day = DAY) =>
-  m.aggregateDailyCounts({ visits, creditBacks, timezone, day, days: DAYS_T });
+  m.aggregateDailyCounts({ visits, creditBacks, timezone, day });
 
 /** One served tea per wait value, every one queued in IST hour 9 (09:00 + i min), each its own guest visit. */
 function teaWaits(waits: number[]): VisitRow[] {
@@ -283,11 +283,11 @@ describe('daily-counts: countsDays (AC-A7, UTC calendar arithmetic)', () => {
 
 // ======================================================================================================================
 describe('daily-counts: aggregateDailyCounts golden day (AC-A8..A12, metric 3)', () => {
-  it('serviceDay = input day, days passed through', async () => {
+  it('serviceDay = input day; no `days` key (R2 N-4, spec §9 38)', async () => {
     const m = await load();
-    const c = m.aggregateDailyCounts({ visits: goldenVisits(), creditBacks: [], timezone: TZ, day: '2026-12-14', days: DAYS_T });
+    const c = m.aggregateDailyCounts({ visits: goldenVisits(), creditBacks: [], timezone: TZ, day: '2026-12-14' });
     expect(c.serviceDay).toBe('2026-12-14');
-    expect(c.days).toEqual(DAYS_T);
+    expect(c).not.toHaveProperty('days');
   });
 
   it('AC-A8 outcomes per kind: member {5, 2, 1, 1, 1}, guest {4, 1, 1, 0, 2}; outcomes sum to total', async () => {
@@ -366,7 +366,6 @@ describe('daily-counts: aggregateDailyCounts golden day (AC-A8..A12, metric 3)',
     const m = await load();
     expect(agg(m, goldenVisits(), goldenCreditBacks())).toEqual({
       serviceDay: DAY,
-      days: DAYS_T,
       member: { total: 5, served: 2, staffCancelled: 1, dayClosed: 1, active: 1 },
       guest: { total: 4, served: 1, staffCancelled: 1, dayClosed: 0, active: 2 },
       creditBacks: { total: 2, refund: 1, adjustment: 1 },
@@ -391,7 +390,6 @@ describe('daily-counts: aggregateDailyCounts golden day (AC-A8..A12, metric 3)',
     const m = await load();
     expect(agg(m, [], [])).toEqual({
       serviceDay: DAY,
-      days: DAYS_T,
       member: { total: 0, served: 0, staffCancelled: 0, dayClosed: 0, active: 0 },
       guest: { total: 0, served: 0, staffCancelled: 0, dayClosed: 0, active: 0 },
       creditBacks: { total: 0, refund: 0, adjustment: 0 },
@@ -527,7 +525,6 @@ describe('daily-counts: hour buckets (AC-A11 by queued_at, AC-A12 by accepted_at
 function emptyCounts(): DailyCounts {
   return {
     serviceDay: DAY,
-    days: DAYS_T,
     member: { total: 0, served: 0, staffCancelled: 0, dayClosed: 0, active: 0 },
     guest: { total: 0, served: 0, staffCancelled: 0, dayClosed: 0, active: 0 },
     creditBacks: { total: 0, refund: 0, adjustment: 0 },
@@ -705,25 +702,25 @@ describe('daily-counts: loadDailyCounts reads (API §2.1, Risk 1)', () => {
 });
 
 describe('daily-counts: loadDailyCounts result (API §2, §2.3 JS filter)', () => {
-  it('= aggregateDailyCounts of the read rows; serviceDay = the day passed; days = countsDays(T) with T from the center clock', async () => {
+  it('= aggregateDailyCounts of the read rows; serviceDay = the day passed; no `days` key (R2 N-4, spec §9 38)', async () => {
     const m = await load();
     use({ centers: [ok({ timezone: TZ })], visits: [ok(goldenVisits())], credit_ledger: [ok(goldenCreditBacks())] });
     const c = await m.loadDailyCounts(CENTER, '2026-12-14');
-    expect(c).toEqual(m.aggregateDailyCounts({ visits: goldenVisits(), creditBacks: goldenCreditBacks(), timezone: TZ, day: '2026-12-14', days: DAYS_T }));
+    expect(c).toEqual(m.aggregateDailyCounts({ visits: goldenVisits(), creditBacks: goldenCreditBacks(), timezone: TZ, day: '2026-12-14' }));
     expect(c!.serviceDay).toBe('2026-12-14');
-    expect(c!.days).toEqual(DAYS_T);
+    expect(c).not.toHaveProperty('days');
     expect(c!.creditBacks).toEqual({ total: 2, refund: 1, adjustment: 1 }); // superset read, filtered in JS
     expect(c!.member.total).toBe(5);
     expect(c!.guest.total).toBe(4);
   });
 
-  it('T comes from the center timezone: Pacific/Kiritimati at 12:00Z → days start 2026-12-17; hours in that zone', async () => {
+  it('Pacific/Kiritimati at 12:00Z, day 2026-12-17: hours in that zone; no `days` key (R2 N-4: T is read by the page only)', async () => {
     vi.setSystemTime(Date.parse('2026-12-16T12:00:00.000Z'));
     const m = await load();
     const v = visit(1, 'guest', 'active', null, '2026-12-16T10:00:00+00:00', [tea('queued', '2026-12-16T10:00:00+00:00'), shake('locked', null)]);
     use({ centers: [ok({ timezone: 'Pacific/Kiritimati' })], visits: [ok([v])], credit_ledger: [ok([])] });
     const c = await m.loadDailyCounts(CENTER, '2026-12-17');
-    expect(c!.days).toEqual(['2026-12-17', '2026-12-16', '2026-12-15', '2026-12-14', '2026-12-13', '2026-12-12', '2026-12-11']);
+    expect(c).not.toHaveProperty('days');
     expect(c!.serviceDay).toBe('2026-12-17');
     expect(c!.visitsByHour).toEqual({ 0: { member: 0, guest: 1 } });
   });
