@@ -522,3 +522,8 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - State: done. B1 is docs only; no code, test or migration touched.
 - Assumptions: [Certain] spec items applied as written, wording shortened; [Likely] the D-66 row's "spec gate decisions DB1–DB12 (owner default)" is the right provenance (approved by owner default, not in person).
 - Next: tester B2 red (push after this commit lands).
+
+#### verifier · 08-B B1 · 2026-12-16 (recorded by orchestrator)
+- 344055f (`arch:`): architecture.md only (+ handoff). spec-08b items 1–8 (D-66), spec-08a items 1–4 and 6, 07 stale lines; amended D-rows only gain clauses; 08-A facts match code on main; 08 architecture lock on main (#124). **PASS.**
+- Owner-facing notes: D-59 "per-center override later (08)" → "later" (08 does not build it; scope moved to unscheduled); the per-environment change rule removed by the spec item was restored in 84802fe ("Claude on dev only, owner on staging/prod"); `settings_changed` is enforced in the web action, not SQL (accepted Risk 6 window).
+- Orchestrator: B1 ticked.
