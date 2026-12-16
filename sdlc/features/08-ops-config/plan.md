@@ -180,3 +180,9 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - State: done (committed locally, not pushed)
 - Assumptions: [Certain] `isUuid` is case-insensitive; [Certain] `createThrowawayCenter` omits `timezone`; [Likely] PostgREST returns uuid ids in lower case, so an upper-case id never equals an `access.centers` id; [Uncertain] designer's final ruling on the nameless 409 (26 covers both outcomes)
 - Next: tester — pin the upper-case case to exactly 403 (ruling 23) and keep one malformed case at 400; optional 409-without-name → failed row (26); record the two nav describe names in the handoff (25); then builder for A10
+
+#### tester · W1b (A7–A8) red · 2026-12-16 (recorded by orchestrator from the tester's local report)
+- Produced: 1e4ef00 + e2a1103 (`test:`, drafted bcfbdc5 + 505da13, cherry-picked unchanged); same push carried the A10 rulings (d31b756 arch §9 23–26, ea031bb design ux §11).
+- Red run **49747755598** (ea031bb), `unit`: apps/web 2 files failed, 31 passed; domain 14 passed. 140 failing cases, matching local: `lib/queue-monitor-query.test.ts` 33/33 and `lib/queue-monitor-logic.test.ts` 107/107, every case on `Cannot find package '@/lib/queue-monitor-query'` / `'@/lib/queue-monitor-logic'` from its own `load()` (the log shows the first occurrence per case; source-scan case also via `load()`).
+- testIDs: none.
+- Next: builder W1b code (pre-drafted d3cfa33) → full green run → verifier.
