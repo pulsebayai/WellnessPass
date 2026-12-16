@@ -366,3 +366,17 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - Non-blocking: the form's local linger range 0–600 (server module is server-only) — small drift risk, guarded by the action's `settingsError` and the DB CHECK; candidate tidy-up to a client-safe bounds module. Copy deck still says "Fix {n} field(s)" (designer, ruling 34).
 - State: **PASS**. Orchestrator: A13 ticked (incl. P-A11 Settings half; A5 content now fully landed).
 - Next: A14 (dev measurement — needs owner: DEV_DB_URL is CI-only), A15 waits for 07 B16 on main; reviewer (A17) started early on the current branch, read-only.
+
+#### planner · 08-A A14 not measured (owner); W2b/A13 notes recorded · 2026-12-16
+- Read: CLAUDE.md, architecture.md, plan-08a.md, plan.md (W2b and A13 verifier entries), ux-08a.md §2 states (§13 1), spec-08a.md §9 27; `git log` for `queue-monitor-logic.ts`/`.test.ts`.
+- Produced (plan-08a.md only):
+  1. **A14 ticked: not measured (owner 16 Dec); no 08-A timing gate (NFR).** `DEV_DB_URL` is CI-only and the workspace cannot reach the dev DB (D-08). The original step text is kept for the record. New "Follow-ups" section: **F-1** nightly timing gate T19 for `loadDailyCounts` at a 300-visit day (architect, later; candidate for 08-B or maint). Risk 6 and the proposal-7 row now point to F-1. A20 lists F-1 for the close-out roadmap proposal.
+  2. A11 step text amended to UX §13 1 (designer): when the loader returns null, the day picker shows above the counts read-failed card; when the timezone is unreadable, the card has no picker. This text was amended after the step landed and was verified (W2b PASS, run 49775947334); the code is unchanged.
+  3. Files that change: the `ops-pages.test.ts` row now includes A12 (the `CentersSection` cases).
+  4. `apps/web/components/console/FocusHeadingOnChange.tsx` added to Files that change (A11, A12). The deviation line is marked **accepted (verifier W2b, 16 Dec)**.
+  5. Ruling 27 check: `queue-monitor-logic.ts` (8a8e5ae) and its test (1b79aac, ba7e667) were changed in A10 but were listed under A8 only. They are now in A10's rows, and a deviation line is logged.
+  6. **F-2 (Nit, later):** move the linger bounds to a client-safe module (A13 verifier note).
+- No other step changed. A15–A20 text is unchanged, except that A20 now names F-1/F-2.
+- State: done. Nothing approved.
+- Assumptions: [Certain] A14 not measured is an owner decision (orchestrator relay, 16 Dec chat); [Certain] the ruling-27 files were missing from A10 (Files table at c82b41e); [Likely] T19 fits as a DB gate under D-62 confirm-on-breach once it is designed.
+- Next: A15 waits for 07 B16 on main; A17 reviewer continues; A20 carries F-1/F-2 into the roadmap proposal.
