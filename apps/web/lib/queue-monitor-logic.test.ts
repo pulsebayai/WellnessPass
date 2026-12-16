@@ -29,6 +29,7 @@ type MonitorState = {
   lastOkAt: number;
   inFlight: boolean;
   manualInFlight: boolean;
+  adoptedInFlight: boolean; // spec API §1b, §9 27
   lastAttemptFailed: boolean;
   online: boolean;
   stopReason: MonitorStopReason | null;
@@ -243,6 +244,7 @@ function baseState(over: Partial<MonitorState> = {}): MonitorState {
     lastOkAt: T0,
     inFlight: false,
     manualInFlight: false,
+    adoptedInFlight: false,
     lastAttemptFailed: false,
     online: true,
     stopReason: null,
