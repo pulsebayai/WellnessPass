@@ -594,3 +594,7 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - Produced: 01a626e (`test:`, drafted a24c7ae): `supabase/tests/functions/console-admin-menu.test.ts` (23 cases) and `menu-concurrency.test.ts` (6 cases), local stack only.
 - Red run **49834454424** (01a626e), `functions`: console-admin-menu 17/23 failed (every `menu.*` call answered 400 `invalid_request` — unknown action — so "one row, one audit row, one idempotency row" etc. fail; 6 green on arrival: self-check, token-less 401, setup, shape, fixture menus unchanged, cleanup). menu-concurrency 3/6 failed (§5.3 menu.rename → 400 `invalid_request`; §5.4 and §5.5 "answered before waiting on T1 … 400"); §5.1/§5.2 green on arrival (T1 calls the B3 SQL directly, T2 via member-checkin/queue-action, unchanged by B5). Migration applied cleanly; no setup error.
 - Next: builder B5 (drafted 3b3362d).
+
+#### verifier · 08-B B5 · 2026-12-16 (recorded by orchestrator)
+- Red run 49834454424 (01a626e) `functions`: console-admin-menu 17/23 and menu-concurrency 3/6 failed, all on 400 `invalid_request` (unknown action); 0 errors. Green run **49839254684** (8c5faf7): all 11 jobs; functions 740/0 incl. console-admin-menu 23/0 and menu-concurrency 6/0. Build = index.ts + docs/test-data.md only; five actions, shape before SQL, exact SQL names/args, STATUS map (+state_changed/last_active_item/menu_full 409), no new logging (D-32), hash unchanged; test ranges only. **PASS**. Orchestrator: B5 ticked.
+- Next: W1 = B6 (tests 080c548 + rulings 8284df9 → red `unit` → build 45a7bd0).
