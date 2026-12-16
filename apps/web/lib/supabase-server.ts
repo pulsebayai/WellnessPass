@@ -146,7 +146,8 @@ export type ConsoleAction =
   | 'menu.reorder';
 
 /** Failure extras (03, API → Error codes): `membershipId` (already_member), `orderId` (order_id_taken), `balance`
- * (would_go_negative). 08-B: `code` may also be a web-local menu code (`MENU_LOCAL_CODES`, Q-1 (a)). */
+ * (would_go_negative). 08-B: `code` may also be a web-local menu code (`MENU_LOCAL_CODES`, Q-1 (a)); `itemId` is the
+ * clashing item of `name_taken` (spec-08b API §2), kept only when it is a UUID. */
 export type ConsoleAdminFailure = {
   ok: false;
   code: ErrorCode | MenuLocalCode;
@@ -154,11 +155,13 @@ export type ConsoleAdminFailure = {
   membershipId?: string;
   orderId?: string;
   balance?: number;
+  itemId?: string;
 };
 
 export type ConsoleAdminResult = ({ ok: true } & Record<string, unknown>) | ConsoleAdminFailure;
 
 const isErrorCode = (v: unknown): v is ErrorCode => typeof v === 'string' && (ERROR_CODES as readonly string[]).includes(v);
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const isMenuLocalCode = (v: unknown): v is MenuLocalCode =>
   typeof v === 'string' && (MENU_LOCAL_CODES as readonly string[]).includes(v);
 
@@ -195,6 +198,7 @@ export async function consoleAdmin(action: ConsoleAction, body: Record<string, u
     if (typeof out?.membershipId === 'string') failure.membershipId = out.membershipId;
     if (typeof out?.orderId === 'string') failure.orderId = out.orderId;
     if (typeof out?.balance === 'number') failure.balance = out.balance;
+    if (typeof out?.itemId === 'string' && UUID_RE.test(out.itemId)) failure.itemId = out.itemId;
     return failure;
   } catch {
     return { ok: false, code: 'error' };

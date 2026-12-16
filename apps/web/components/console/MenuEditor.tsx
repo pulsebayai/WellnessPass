@@ -352,6 +352,7 @@ export function MenuEditor({
                             type="button"
                             aria-label={`Deactivate ${item.label}`}
                             aria-disabled={blocked || only ? true : undefined}
+                            aria-describedby={only ? `menu-last-active-reason-${kind}` : undefined}
                             onClick={() => open({ type: 'deactivate', item }, only)}
                             className={textButtonClass}
                           >
@@ -360,7 +361,7 @@ export function MenuEditor({
                         </div>
                       </div>
                       {only && (
-                        <p className="mt-1 text-sm text-muted">
+                        <p id={`menu-last-active-reason-${kind}`} className="mt-1 text-sm text-muted">
                           {`At least one ${words.singular} must stay active. Add or reactivate another first.`}
                         </p>
                       )}

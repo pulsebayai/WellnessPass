@@ -700,3 +700,14 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - Assumptions: [Certain] §3d `name_taken` = §3a duplicate copy for the clashing item, inactive sentence when that item is inactive; [Likely] dropping a non-UUID `itemId` matches the reviewer/orchestrator intent (spec names a UUID); [Likely] `toBeNull()` on non-only Deactivate is right (UX gives those buttons no description).
 - Testability IDs: none.
 - Next: builder — N-1 copy a UUID `itemId` onto the failure in `consoleAdmin`; N-2 link the last-active reason line by `aria-describedby`; designer answer on the two open points.
+
+#### builder · 08-B N-1/N-2 · 2026-12-17
+- Read: CLAUDE.md, architecture.md, plan.md handoffs "reviewer · 08-B B11" and "tester · 08-B N-1/N-2", ux-08b §2b, §3a, §3d; tester red run 49884336657 (unit job 153728181429: exactly the 5 new cases).
+- Produced (`build:`, two files, both in plan-08b "Files that change" B7/B8):
+  - `apps/web/lib/supabase-server.ts`: `ConsoleAdminFailure.itemId?: string`; `consoleAdmin` copies `out.itemId` only when it is a UUID string (non-string / non-UUID dropped). `MenuActionFailure` is unchanged: `call()` returns the `consoleAdmin` failure object as is, so `itemId` reaches `MenuItemDialog` (`'itemId' in r`).
+  - `apps/web/components/console/MenuEditor.tsx`: the last-active reason line gets `id="menu-last-active-reason-<kind>"`; Deactivate sets `aria-describedby` to it only when it is the only active item of its kind (none otherwise). No testID, no other accessibility prop.
+- Orchestrator decision (owner standing default, recorded): follow ux-08b as written: (a) no page re-read on `name_taken` (§3d defines none); (b) a server `name_taken` whose `itemId` the page has not read keeps today's fallback (the active-item sentence). No `router.refresh`, no new copy. This closes the tester's "Blocked - needs designer" points.
+- State: local web vitest 49 files / 1771 passed (incl. the 5); `pnpm lint` 0, `pnpm typecheck` 0, `pnpm build` exit 0. CI run on this commit: see orchestrator report.
+- Assumptions: [Certain] one kind = at most one "only active" row per editor page, so the id is unique; [Likely] copying a UUID `itemId` for any failure code (not only `name_taken`) is harmless (only menu dialogs read it).
+- Testability IDs: none.
+- Next: verifier — N-1/N-2 (red 49884336657, green run on this commit).
