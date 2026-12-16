@@ -1270,3 +1270,11 @@ Not recommended to cut: B1 characterization, B2 shape tests, B5 isolation, B7 do
 - **State:** rebased onto the tester's aligned cases (4176082/fff02be). Locally: mobile jest **586/586** green (583 + the 3 N-1 cases); `pnpm lint` 0, `pnpm typecheck` 0, `mobile-native-unchanged.test.sh` ok (native deps/app.json fingerprint unchanged; the Android E2E APK input fingerprint does change, so a cold build is expected), `pnpm build` exit 0, `scripts/tests/run.sh fast` 0 failures. Pushed on the orchestrator's go; CI and android e2e run ids in the orchestrator's record.
 - **Assumptions:** [Certain] spec copy used verbatim. [Likely] the alert keeps the existing `s.alert` card + `ErrorLine` ("!" glyph hidden from TalkBack, danger text), as for no answer. [Likely] the OfflineBanner still shows when offline in this state (spec: offline does not change the state).
 - **Next:** full green PR #121 run + android e2e (cache miss, cold build, 23/23 attempt 1, B13 candidate) → verifier (mobile checklist).
+
+#### verifier · B14 review fix N-1 (+ N-3) · 2026-12-16 (recorded by the orchestrator)
+- Read: owner ruling (N-1 fix now), designer §B4 "Answer unreadable" (7172d19), tester N-1/N-3 handoffs, builder N-1 handoff; red runs 49709289230 (e224242) and 49710092722 (4176082), green ci 49711116731 (bc48628), android 49711116769 (bc48628).
+- State: **PASS.** Red: 2 then 3 N-1 cases (same root cause: "Try again" offered / old line shown), no setup error. Tests: appended `it.each` only; 4176082 stricter (3rd case via scrim, focus once, only button = header Close); N-3 helpers `error.message` → `error.code` only. Builder: `GuestVisitSheet.tsx` only — `unreadable` phase from a 200 lacking visitId/tokenNo, exact §B4 copy, no footer buttons, header Close/back/scrim → `onClose({unconfirmed:true})`, `answered` flag blocks any resend; other states unchanged; no testIDs; no native change. Green: ci 11/11 attempt 1 (mobile 586/586); **android cold build** `wp-e2e-apk-v1-8158056b…`, 23/23 FULL, `#44 summary` all 0, attempt 1.
+
+#### orchestrator · B13 trigger · 2026-12-16
+- This docs-only commit is the final head before B14 (no source change after bc48628): its labelled android run must be a **cache hit** of `wp-e2e-apk-v1-8158056b…` with 23/23 (B13, AC-B13 cache-hit half, T-B1), and its ci run the full attempt-1 green on the last commit.
+
