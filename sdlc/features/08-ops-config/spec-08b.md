@@ -234,11 +234,11 @@ The kinds list is local to the function (`['tea_flavor','tea_temperature','shake
 ### 4. Web pure helpers (`web/lib/menu.ts`, new; web-local, not `packages/**`)
 - `MENU_ITEMS_MAX = 50`, `MENU_LABEL_MAX = 40`.
 - `normalizeMenuLabel(raw: string): string | null` — JS `trim()`, then null if empty, more than 40 code points (`[...s].length`), any control character (`/\p{Cc}/u`), or the phone/bcrypt pattern `/\+91[6-9]\d{9}|\$2[aby]\$/`. Mirrors `private.menu_label`; SQL stays the authority.
-- `foldLabel(s)` — ASCII-only lower case: `s.replace(/[A-Z]/g, (c) => c.toLowerCase())` (mirrors `lower(… collate "C")`, R-T5). `sameLabel(a, b)` — `foldLabel(a) === foldLabel(b)` (client hint for `name_taken`; SQL decides).
+- `foldLabel(s)` — ASCII-only lower case: `s.replace(/[A-Z]/g, (c) => c.toLowerCase())` (mirrors `lower(… collate "C")`, R-T5). `sameLabel(a, b)` — `foldLabel(a) === foldLabel(b)` (client hint for `name_taken`; SQL decides). Neither trims (R-B7): callers pass `normalizeMenuLabel` output.
 - `compareInactive(a: MenuRow, b: MenuRow): number` — order of the inactive list (UX §2b "by name A→Z", R-T9): `foldLabel(a.label)` vs `foldLabel(b.label)` by plain code-unit comparison (`<` / `>`), ties by `id` the same way. No `localeCompare` and no `Intl` (server and client render the same order, no hydration difference). Consequence: labels starting with non-ASCII letters sort after the ASCII ones, by code point.
 - `moveItem(rows: MenuRow[] /* one kind, read order */, itemId: string, dir: 'up' | 'down'): string[] | null` — returns the new full order of that kind: the active items in read order with `itemId` swapped with its active neighbour, followed by the inactive items in read order (`sort_order, id`). Returns `null` (never an unchanged order) when no move is possible: `itemId` is not an active row of `rows`, or it is the first active row and `dir` is `'up'`, or the last and `dir` is `'down'`; the editor makes no call on `null` (architect plan review 16 Dec, P-B5). Used by Move up/down; `expectedItemIds` is the same rows' ids in read order. (Inactive items carry no visible position; putting them last is invisible to members and keeps active positions = list positions.)
 - `MENU_LOCAL_CODES = ['last_active_item', 'menu_full'] as const` (Q-1 (a), web-local). `state_changed`, `no_change`, `name_taken`, `invalid_name` are already in `@wp/domain` `ERROR_CODES` [Certain: packages/domain/src/errorCopy.ts l.10, 25, 28, 55]; the menu page uses its own copy for them (designer §3d), not `errorCopy()` (whose `no_change` needs a center/membership direction).
-- Copy (designer §7) lives in `web/lib/menu-copy.ts` (new, web-local): kind words, list joins, plural forms and `menuErrorCopy(code)`.
+- Copy (designer §7) lives in `web/lib/menu-copy.ts` (new, web-local): kind words, list joins, plural forms and `menuErrorCopy(code, ctx)`; exact shape in §5 ruling R-B6.
 
 ### 5. Web server actions (`web/app/console/actions.ts`)
 Each: `admit()` first; UUID-check `idempotencyKey`, `centerId` (and `itemId` / every `itemIds` entry); `kind ∈ MENU_ITEM_KINDS`; label through `normalizeMenuLabel` (null → `invalid_name`, no call); then `call('menu.*', {...})` with the normalised label and the dialog's `centerId` unchanged (D-30).
@@ -247,6 +247,34 @@ Each: `admit()` first; UUID-check `idempotencyKey`, `centerId` (and `itemId` / e
 - `setMenuItemActive({idempotencyKey, centerId, itemId, active})` → `ActionResult` (`menu.deactivate` / `menu.reactivate`)
 - `reorderMenuItems({idempotencyKey, centerId, kind, expectedItemIds, itemIds})` → `ActionResult` (each 1–50 unique UUIDs, else `invalid_request`, no call)
 `ConsoleAction` (web/lib/supabase-server.ts l.123–139) gains the five action names. Under Q-1 (a), `consoleAdmin()` keeps a code that is in `ERROR_CODES` **or** in `MENU_LOCAL_CODES`, and `ConsoleAdminFailure.code` / `ActionFailure.code` widen to `ErrorCode | MenuLocalCode`; every other unknown code still becomes `error`. After an ok answer the dialog refreshes the page (the existing dialog pattern).
+
+**Interface rulings for B6/B7 (architect, 16 Dec; tester questions on the drafts 080c548 / f61b2a5). None of them changes a test.**
+- **R-B6 `menu-copy.ts` shape: accepted as the tester pinned it.**
+  - `MENU_KIND_WORDS: Record<MenuItemKind, {heading, singular, plural}>`.
+  - `joinKinds(words)`: "A" / "A and B" / "A, B and C".
+  - `menuFullCopy(kind)` (UX-AC-B20).
+  - `nameTakenCopy(kind, name, isActive)`: the §3a active and inactive sentences.
+  - `menuErrorCopy(code, {kind, centerName, role})`.
+
+  `not_found` returns the `state_changed` text (ux-08b §3d: "treated as `state_changed`"). An unknown code returns "Something went wrong. Try again." `role` is there only to pick between the two `center_inactive` sentences. The module is pure and web-local, and it imports only types from `@wp/domain`. This replaces the bare `menuErrorCopy(code)` in API §4.
+- **R-B7 `sameLabel` does not trim, and neither does `foldLabel`.** Both are pure ASCII folds. Callers pass labels already normalised by `normalizeMenuLabel`:
+  - The dialog compares the normalised typed value with the stored labels.
+  - Stored labels are already trimmed: `private.menu_label` trims.
+
+  The Test strategy row B6 case " GINGER " ≡ "Ginger" means "after `normalizeMenuLabel`". The vt tests already say this (`sameLabel(normalizeMenuLabel(' GINGER ')!, 'Ginger')`, and `foldLabel('  MINT  ')` = `'  mint  '`).
+- **R-B8 `auditAbout` widening: confirmed.** In `audit-copy.ts` (files list, API §6), the parameter becomes `Pick<AuditRow, 'action' | 'object_type' | 'subject_name' | 'token_no' | 'center_name' | 'visit_kind'>`.
+  - **Rule:** a row whose `action` starts with `menu.` returns "Drinks menu". This check runs before the `object_type` switch, so it covers both the `menu_item` rows and the `menu.reordered` `center` row.
+  - **Every other row is unchanged.** That includes a row with no `action`: `audit-copy.test.ts` (l.36, l.543ff) still calls it with its own narrower type. Use `typeof row.action === 'string' && row.action.startsWith('menu.')`, never an unguarded `row.action.startsWith`.
+  - **Only one caller.** `AuditLogTable.tsx` l.44 already passes the full row, so no other file changes.
+- **R-B9 extra coverage: both accepted.**
+  - **`AuditFilters` server render (W1):** a `renderToStaticMarkup` check that "Menu" is the last Category option. `AuditFilters.tsx` is in the files list. It is a client component with no server-only import, so a static render needs no builder change. (`audit-filters-props.test.ts` checks its props, not its markup.)
+  - **Source check on `apps/web/lib/menu.ts`:** no `localeCompare`, no `Intl`. This is R-T9's rule as text. It applies to `menu.ts` only.
+- **R-B10 implicit behaviours: all five confirmed.**
+  1. **`loadMenu` failures return `null`:** an `error` (even with `data`), `null` data without an error, a rejection, or a throw. No rows (`data: []`, no error) returns `[]`. Never a partial list.
+  2. **Each server action builds its body from the named fields of §5 only.** An extra input key is never forwarded (no spread of the input). `setMenuItemActive` sends no `active` key: the action name carries it.
+  3. **UUIDs are checked case-insensitively and forwarded exactly as given** (D-30: unchanged; SQL casts). The array uniqueness check compares lower-cased values (the `console-admin` rule, API §1).
+  4. **`expectedLabel` is only type-checked as a string.** It is never trimmed, normalised or validated as a label; SQL compares it with the stored label (`state_changed`). The function never logs it (API §1).
+  5. **On `ok`, `addMenuItem` returns `{ok:true, itemId}` and nothing else,** with `itemId` taken from the `console-admin` reply. The other three return `{ok:true}`.
 
 ### 6. Audit copy (Q-7 (a); web only)
 `web/lib/audit-copy.ts` (words from `ux-08b.md` §6): `ACTION_LABELS` + `menu.item_added` "Menu item added", `menu.item_renamed` "Menu item renamed", `menu.reordered` "Menu order changed", `menu.item_deactivated` "Menu item deactivated", `menu.item_reactivated` "Menu item reactivated"; About "Drinks menu"; `CATEGORY_LABELS` + `menu: 'Menu'`; Details from allow-listed keys only (`kind` word, `label`, old → new label, `is_active`, `item_ids`/`labels`/`active` for positions), labels through `maskReasonPhones`, never `code` or ids. **Reorder Details rule:** rank the active items of `before` and `after` (1-based); if exactly two active items changed rank and they swapped adjacent places (every console move), show the one that moved up: "Tea flavor · Lemon · position 2 → 1" (a "Move Ginger down" press is the same change and reads as Lemon moving up). Any other shape (only reachable by a direct API call) shows "{Kind} · New order: " + the active labels of `after`, joined ", " (words settled by the designer in 5adf673). `web/lib/audit-query.ts` `AuditCategory` and `CATEGORIES` + `'menu'`; `web/components/console/AuditFilters.tsx` `CATEGORIES` + Menu. No view or index change. The web audit tests stay green: they iterate their own action list and category map [Certain: `lib/audit-copy.test.ts` l.60–75, l.475–498; `lib/audit-query.test.ts` l.130–141 (`'menu'` is not in its "unknown" list)]. **Corrected 16 Dec (B3 audit-guard ruling, R-B3A):** two 07 pgTAP guards scan the definer bodies for every audit action written and compare it with a closed list (0042 #31, 0046 #4), so the five new literals need the §9 #3 and #4 test edits. The view, the index and M 1701 still do not change.
