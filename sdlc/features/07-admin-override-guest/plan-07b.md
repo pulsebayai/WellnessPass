@@ -1254,3 +1254,12 @@ Not recommended to cut: B1 characterization, B2 shape tests, B5 isolation, B7 do
   - [Uncertain] The kept copy "We couldn't confirm the guest visit. Try again to check." mentions "Try again" with no such control in this state; the test only requires the copy to show. A wording change for this state would be a designer ruling, and the test would then need its copy assertion updated (owner approval).
   - [Certain] No new testIDs needed.
 - **Next:** builder N-1 (`GuestVisitSheet.tsx` only: a distinct unreadable-200 state with no resend controls; `leave` → `onClose({unconfirmed:true})`), then green run, verifier (mobile checklist).
+
+#### tester · B14 N-1 cases aligned to §B4 "Answer unreadable" · 2026-12-16
+- **Read:** spec-07b.md §B4 row "Answer unreadable" and the new UX-AC-B7 bullet (designer 7172d19).
+- **Produced (commit 4176082, `test:`):** the N-1 `it.each` from e224242 replaced in place (same unfinished step; stricter, nothing loosened), now 3 cases: `{ok:true}` via header Close, no `tokenNo` via back, no `visitId` via scrim. Asserts the new alert "We couldn't read the answer. The guest may already be in the queue. Check the Tea queue before adding them again." (in the sheet, not a live region, focused exactly once), the old no-answer line absent, title stays "Add a guest", no token/`onCreated`/vibration/announcement; no "Try again", "Change drinks", "Add guest visit" or "Cancel" (role, text and testIDs); the only button in the sheet is the header "Close"; radios locked; 1 request after 10 s; close → `onClose({unconfirmed:true})` once, `onAdded`/`onAccess` never, 1 request total. N-3 unchanged.
+- **Run:** ci **49710092722** (4176082), `unit` job 153128689923 failed with exactly the 3 new cases (mobile 3 failed / 583 passed; domain 2331, web 643 passed). Reason: `getByText` finds no element with the answer-unreadable text (the current code shows the no-answer line with "Try again"). The red evidence stays run 49709289230 (same root cause); this run is recorded.
+- **Local:** lint 0, typecheck 0, `test-pitfalls` 14/14, mobile jest 3 failed (the new cases only) / 583 passed.
+- **State:** ready for the builder (N-1, `GuestVisitSheet.tsx` only). No testIDs needed.
+- **Assumptions:** [Certain] The "!" glyph is a separate element hidden from TalkBack (as `ErrorLine`), so the alert text is matched without it. [Likely] The `BottomSheet` scrim has no button role, so "only button = Close" holds for a correct build.
+- **Next:** builder N-1 → green run → verifier (mobile checklist).
