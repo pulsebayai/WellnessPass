@@ -264,3 +264,11 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - Scope ⊆ A10 files; existing-test edits only the allowed three (owner-approved `baseState` field + type line; O-4 #1 part 1 l.11/14/24/33; 2 `@smoke` appends). Copy, D-30, payload (only the center UUID), testIDs exactly the list, ARIA per UX, Settings still `soon`. P-A12 four conditions hold. §9 27 implemented as ruled.
 - State: **PASS**. Orchestrator: A10 ticked (incl. P-A11 Queue half).
 - Next: tester lands W2b (A11–A12) tests + rulings (§9 28–30, ux §13); then builder W2b.
+#### architect · 08-A W2b API rulings (spec §9 28–30) · 2026-12-16
+- Read: CLAUDE.md, architecture.md, spec-08a.md API §2.7 and §9 rulings 25–27, Test strategy §1 and §5; ux-08a.md §0 item 4, §2 (day picker, states, l.174), UX-AC-A18/A19; plan.md l.243 (A12 retry href); `queue-monitor-states.spec.ts:132`; `audit-log.spec.ts:746–751` (timezone trick).
+- Produced: spec-08a.md §9 rulings 28–30 (W2b block). Commit `arch: 08-A W2b API rulings`, local only.
+- Decisions: **28** counts href canonical form: D === T (absent, `?day=T`, invalid/out of window) or T null → `/console/queue/counts`; D ≠ T → `/console/queue/counts?day=<D>`; same rule for the retry link and the day picker ("Today" bare). **29** Pago_Pago/Honolulu-then-Kiritimati variant accepted, with conditions (zone chosen once before the first visit; D read from DB and all D-visits asserted on it; T asserted ≠ D, D may be T−1 or T−2; open via `?day=D`; hours from the current timezone/SQL). §5 is the tester's section; the tester amends it. **30** Test strategy §1 describe name stays with the tester (as ruling 25).
+- Test changes named: 28 → `ops-pages.test.ts` retry-href cases (no day, `?day=T`, `?day=bogus`, T null → bare; `?day=T−1` → `?day=T−1`) and pw picker "Today" href = `/console/queue/counts`; 29 → fixture keeps conditions (b)–(e); 30 → none.
+- State: done (nothing approved)
+- Assumptions: [Certain] none of Pago_Pago, Honolulu, Kiritimati observes DST; [Certain] no existing test pins a counts href other than the A10 tab (`/console/queue/counts`); [Likely] the A11 tests are not yet committed, so ruling 28 edits no committed test.
+- Next: tester applies 28/29 in the A11/A12 red commit and updates its §1/§5 lines; builder implements the href rule in `counts/page.tsx` and `DayPicker.tsx`.
