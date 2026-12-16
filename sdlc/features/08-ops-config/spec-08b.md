@@ -242,11 +242,20 @@ The kinds list is local to the function (`['tea_flavor','tea_temperature','shake
 
 ### 5. Web server actions (`web/app/console/actions.ts`)
 Each: `admit()` first; UUID-check `idempotencyKey`, `centerId` (and `itemId` / every `itemIds` entry); `kind ∈ MENU_ITEM_KINDS`; label through `normalizeMenuLabel` (null → `invalid_name`, no call); then `call('menu.*', {...})` with the normalised label and the dialog's `centerId` unchanged (D-30).
-- `addMenuItem({idempotencyKey, centerId, kind, label})` → `ActionResult<{itemId}>`
-- `renameMenuItem({idempotencyKey, centerId, itemId, expectedLabel, label})` → `ActionResult` (`expectedLabel` passed unchanged, the label as rendered)
-- `setMenuItemActive({idempotencyKey, centerId, itemId, active})` → `ActionResult` (`menu.deactivate` / `menu.reactivate`)
-- `reorderMenuItems({idempotencyKey, centerId, kind, expectedItemIds, itemIds})` → `ActionResult` (each 1–50 unique UUIDs, else `invalid_request`, no call)
-`ConsoleAction` (web/lib/supabase-server.ts l.123–139) gains the five action names. Under Q-1 (a), `consoleAdmin()` keeps a code that is in `ERROR_CODES` **or** in `MENU_LOCAL_CODES`, and `ConsoleAdminFailure.code` / `ActionFailure.code` widen to `ErrorCode | MenuLocalCode`; every other unknown code still becomes `error`. After an ok answer the dialog refreshes the page (the existing dialog pattern).
+- `addMenuItem({idempotencyKey, centerId, kind, label})` → `MenuActionResult<{itemId}>`
+- `renameMenuItem({idempotencyKey, centerId, itemId, expectedLabel, label})` → `MenuActionResult` (`expectedLabel` passed unchanged, the label as rendered)
+- `setMenuItemActive({idempotencyKey, centerId, itemId, active})` → `MenuActionResult` (`menu.deactivate` / `menu.reactivate`)
+- `reorderMenuItems({idempotencyKey, centerId, kind, expectedItemIds, itemIds})` → `MenuActionResult` (each 1–50 unique UUIDs, else `invalid_request`, no call)
+`ConsoleAction` (web/lib/supabase-server.ts l.123–139) gains the five action names. Under Q-1 (a), `consoleAdmin()` keeps a code that is in `ERROR_CODES` **or** in `MENU_LOCAL_CODES`, and `ConsoleAdminFailure.code` widens to `ErrorCode | MenuLocalCode`; every other unknown code still becomes `error`. After an ok answer the dialog refreshes the page (the existing dialog pattern).
+
+**Amended 16 Dec (architect, ruling R-B7A; B7 builder deviation accepted).** `ActionFailure` / `ActionResult` stay as they are (`code: ErrorCode`). Widening them broke `tsc` in seven existing dialogs outside "Files that change" (`AddPersonDialog`, `EditMemberNameDialog`, `MemberStatusAction`, `NewCenterDialog`, `OpeningBalanceDialog`, `RecordSubscriptionDialog`, `VoidEntryAction`) and contradicted the plan's "existing exports unchanged". Instead, `actions.ts` exports:
+```ts
+export type MenuActionFailure = Omit<ActionFailure, 'code'> & { code: ErrorCode | MenuLocalCode };
+export type MenuActionResult<T extends object = object> = ({ ok: true } & T) | MenuActionFailure;
+```
+- Only the four menu actions return `MenuActionResult`. Every existing action keeps its type and its behaviour.
+- The private `call()` has two overloads. For `menu.*` it returns `MenuActionFailure`. For every other action it returns `ActionFailure`, and it maps a `last_active_item` / `menu_full` answer to `error` (exactly what those actions got before 08-B, when `consoleAdmin()` mapped every unknown code to `error`).
+- **W2 (B8, B9):** `MenuEditor`, `MenuItemDialog` and `DeactivateMenuItemDialog` type their results as `MenuActionResult` (type-only import from `@/app/console/actions`). They show failures with `menuErrorCopy(code, {kind, centerName, role})` from `lib/menu-copy.ts` (R-B6), never with `errorCopy.ts`. They never widen or cast `ActionResult`. `errorCopy.ts` and the seven dialogs above stay untouched.
 
 **Interface rulings for B6/B7 (architect, 16 Dec; tester questions on the drafts 080c548 / f61b2a5). None of them changes a test.**
 - **R-B6 `menu-copy.ts` shape: accepted as the tester pinned it.**
