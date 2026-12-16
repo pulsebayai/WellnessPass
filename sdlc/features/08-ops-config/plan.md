@@ -604,3 +604,8 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - State: committed locally only (no push), `arch:` commit on `08b-web-draft`.
 - Assumptions: [Certain] the existing `audit-copy.test.ts` calls `auditAbout` without `action`, so the guard in R-B8 is required; [Certain] `AuditFilters.tsx` is `'use client'` with no server-only import; [Likely] the tester's B7 file pins only `addMenuItem`'s ok payload, so `{ok:true}` for the other three is a spec rule, not yet a test.
 - Next: tester pushes B6/B7 tests (with this docs commit, L-8) → red → builder B6 (W1) / B7 per these rulings.
+
+#### tester · 08-B W1 (B6) red · 2026-12-16 (recorded by orchestrator from the tester's local report)
+- Produced: 080c548 → pushed as part of 885e64e's parent (`test:`): `lib/menu.test.ts`, `menu-copy.test.ts`, `menu-query.test.ts`, `audit-menu.test.ts` (new); existing audit-copy/query/filter tests unedited. Rulings R-B6..R-B10 pushed alongside (885e64e).
+- Red run **49843456016** (885e64e), `unit`: apps/web 4 files / 156 failed, 1219 passed; domain green. menu 69, menu-copy 39, menu-query 11 (`Cannot find package '@/lib/…'` — Vitest wording for a missing module; the source check fails on "08-B lib/menu.ts not built"), audit-menu 37 (assertion diffs: "Other change", raw code in Details, About not "Drinks menu", no `menu` category/filter option); 6 audit-menu pins green on arrival.
+- Next: builder B6 (drafted 45a7bd0).
