@@ -19,6 +19,7 @@ const CATEGORIES: ReadonlyArray<{ value: string; label: string }> = [
   { value: 'role', label: 'Staff and accounts' },
   { value: 'visit', label: 'Queue and visits' },
   { value: 'center', label: 'Centers and settings' },
+  { value: 'menu', label: 'Menu' },
 ];
 
 const fieldClass =

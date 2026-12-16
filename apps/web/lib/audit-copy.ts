@@ -52,6 +52,11 @@ const ACTION_LABELS: Record<string, string> = {
   'visit.cancelled': 'Visit cancelled',
   'visit.day_closed': 'Visit ended at day close',
   'visit.guest_created': 'Guest visit added',
+  'menu.item_added': 'Menu item added',
+  'menu.item_renamed': 'Menu item renamed',
+  'menu.reordered': 'Menu order changed',
+  'menu.item_deactivated': 'Menu item deactivated',
+  'menu.item_reactivated': 'Menu item reactivated',
 };
 
 const CATEGORY_LABELS: Record<string, string> = {
@@ -60,6 +65,7 @@ const CATEGORY_LABELS: Record<string, string> = {
   role: 'Staff and accounts',
   visit: 'Queue and visits',
   center: 'Centers and settings',
+  menu: 'Menu',
 };
 
 const ROLE_WORDS: Record<string, string> = {
@@ -81,6 +87,15 @@ const STATE_WORDS: Record<string, string> = {
 };
 
 const STATUS_WORDS: Record<string, string> = { active: 'Active', paused: 'Paused' };
+
+/** 08-B menu kind words in Details (ux-08b §6). */
+const MENU_KIND_WORDS: Record<string, string> = {
+  tea_flavor: 'Tea flavor',
+  tea_temperature: 'Tea temperature',
+  shake: 'Shake',
+};
+
+const MENU_ABOUT = 'Drinks menu';
 
 function obj(v: unknown): Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
@@ -149,6 +164,60 @@ function activeChange(before: Record<string, unknown>, after: Record<string, unk
   if (typeof before.is_active !== 'boolean' || typeof after.is_active !== 'boolean') return undefined;
   const word = (v: boolean) => (v ? 'Active' : 'Inactive');
   return `${word(before.is_active)}${ARROW}${word(after.is_active)}`;
+}
+
+/** A label from an allow-listed key, phone-like digits masked (A-R4); anything but a string → undefined. */
+function menuLabel(v: unknown): string | undefined {
+  return typeof v === 'string' && v.length > 0 ? maskReasonPhones(v) : undefined;
+}
+
+/** The active items of one side of a `menu.reordered` row, in order; a malformed side → undefined. */
+function activeItems(side: Record<string, unknown>): Array<{ id: string; label: string }> | undefined {
+  const { item_ids: ids, labels, active } = side;
+  if (!Array.isArray(ids) || !Array.isArray(labels) || !Array.isArray(active)) return undefined;
+  if (ids.length !== labels.length || ids.length !== active.length) return undefined;
+  const out: Array<{ id: string; label: string }> = [];
+  for (let i = 0; i < ids.length; i++) {
+    const id = ids[i];
+    const label = labels[i];
+    const isActive = active[i];
+    if (typeof id !== 'string' || typeof label !== 'string' || typeof isActive !== 'boolean') return undefined;
+    if (isActive) out.push({ id, label });
+  }
+  return out;
+}
+
+/**
+ * Reorder Details (spec API §6): one adjacent swap among the active items → the item that moved up, "{label} · position
+ * a → b" (1-based); any other shape → "New order: " + the active labels of `after`.
+ */
+function reorderChange(before: Record<string, unknown>, after: Record<string, unknown>): string | undefined {
+  const next = activeItems(after);
+  if (!next || next.length === 0) return undefined;
+  const prev = activeItems(before);
+  if (prev && prev.length === next.length) {
+    const rankBefore = new Map(prev.map((item, i) => [item.id, i]));
+    const moved = next
+      .map((item, i) => ({ item, from: rankBefore.get(item.id), to: i }))
+      .filter((m) => m.from !== m.to);
+    const [a, b] = moved;
+    if (
+      moved.length === 2 &&
+      a &&
+      b &&
+      a.from !== undefined &&
+      b.from !== undefined &&
+      a.from === b.to &&
+      b.from === a.to &&
+      Math.abs(a.to - b.to) === 1
+    ) {
+      const up = a.to < a.from ? a : b;
+      const label = menuLabel(up.item.label);
+      if (label && up.from !== undefined) return `${label}${DOT}position ${up.from + 1}${ARROW}${up.to + 1}`;
+    }
+  }
+  const labels = next.map((item) => menuLabel(item.label)).filter((l): l is string => l !== undefined);
+  return labels.length > 0 ? `New order: ${labels.join(', ')}` : undefined;
 }
 
 const SETTINGS: Array<{ key: string; label: string; toSeconds: (n: number) => number }> = [
@@ -261,6 +330,18 @@ export function auditSummary(row: Pick<AuditRow, 'action' | 'before' | 'after' |
         after.visit_completed === true ? 'visit complete' : undefined,
       ]);
     }
+    case 'menu.item_added':
+      return join([own(MENU_KIND_WORDS, after.kind), menuLabel(after.label)]);
+    case 'menu.item_renamed': {
+      const from = menuLabel(before.label);
+      const to = menuLabel(after.label);
+      return join([own(MENU_KIND_WORDS, after.kind), from && to ? `${from}${ARROW}${to}` : undefined]);
+    }
+    case 'menu.item_deactivated':
+    case 'menu.item_reactivated':
+      return join([own(MENU_KIND_WORDS, after.kind), menuLabel(after.label), activeChange(before, after)]);
+    case 'menu.reordered':
+      return join([own(MENU_KIND_WORDS, after.kind) ?? own(MENU_KIND_WORDS, before.kind), reorderChange(before, after)]);
     default:
       return row.action;
   }
@@ -278,10 +359,12 @@ export function auditWho(row: Pick<AuditRow, 'actor_role' | 'actor_name' | 'acti
   return { name, role };
 }
 
-/** "About" cell (UX §2d; guest visit/order rows: UX §B8.1). */
+/** "About" cell (UX §2d; guest visit/order rows: UX §B8.1; every `menu.*` row: "Drinks menu", ux-08b §6, R-B8). */
 export function auditAbout(
-  row: Pick<AuditRow, 'object_type' | 'subject_name' | 'token_no' | 'center_name' | 'visit_kind'>,
+  row: Pick<AuditRow, 'action' | 'object_type' | 'subject_name' | 'token_no' | 'center_name' | 'visit_kind'>,
 ): string {
+  // Guarded: older callers may pass a row without `action` (R-B8).
+  if (typeof row.action === 'string' && row.action.startsWith('menu.')) return MENU_ABOUT;
   switch (row.object_type) {
     case 'membership':
     case 'ledger_entry':
