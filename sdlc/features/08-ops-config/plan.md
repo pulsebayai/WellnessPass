@@ -342,3 +342,11 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - State: done (nothing approved)
 - Assumptions: [Certain] ux §10 5 covers every count + noun pair; [Likely] the builder holds the baseline as local state seeded from props (§3 note), so the mocked `router.refresh` in vt has no effect on any assertion.
 - Next: orchestrator pushes the A13 red commit → tester records the red run → builder A13 (`SettingsForm.tsx`, settings page, `savePlatformSettings`, nav Settings entry).
+
+#### tester · A13 red · 2026-12-16 (recorded by orchestrator from the tester's local report)
+- Produced (cherry-picked unchanged): 4af66aa (`test:`) + rulings efee163 (§9 31–35). `console-nav.test.ts` l.11/14/24/33 now at the spec §9 #1 final text (O-4 #1 part 2).
+- Red run **49783216888** (efee163):
+  - `unit`: apps/web 4 files failed, 34 passed. `console-actions-settings.test.ts` 58 (guard `08 savePlatformSettings not built`), `settings-form.test.ts` 38 (missing `@/components/console/SettingsForm`), `ops-pages.test.ts` 4 (missing settings page), `console-nav.test.ts` 7 (Settings still `soon`).
+  - `web e2e`: 9 failed, 378 passed, 1 skipped. `console-settings.spec.ts` 8 + `ops-a11y.spec.ts` 1: 7 on the guard `08 settings page not built`, 1 CA redirect (`/console/settings` 404, not `/console`), 1 N case (nav still has "Settings · soon").
+- testIDs: none.
+- Next: builder A13 (pre-drafted 26f738f) → full green → verifier.
