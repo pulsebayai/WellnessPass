@@ -9,21 +9,25 @@ import { StatusBadge } from '@/components/ui/StatusBadge';
 import { useToast } from '@/components/ui/Toast';
 import { compareInactive, moveItem, MENU_ITEMS_MAX, type MenuRow } from '@/lib/menu';
 import { MENU_KIND_WORDS, joinKinds, menuErrorCopy, menuFullCopy } from '@/lib/menu-copy';
+import { DeactivateMenuItemDialog } from './DeactivateMenuItemDialog';
+import { MenuItemDialog, MenuWriteContext, type MenuWriteOutcome, type MenuWriteSlot } from './MenuItemDialog';
 import type { ConsoleRole } from './nav';
 
 // Drinks menu editor (08-B B8/B9; spec-08b API §4–§5 (R-B7A: `MenuActionResult` + `menuErrorCopy`); ux-08b.md §0, §2,
-// §3c Reactivate, §3d). Three sections in kind order; active items in an <ol> with Move up / Move down / Rename /
+// §3, §3d). Three sections in kind order; active items in an <ol> with Move up / Move down / Rename /
 // Deactivate, inactive items in a <ul> sorted by `compareInactive`. Every write names `centerId` explicitly (D-30), one
 // write in flight per page (synchronous ref; every write control aria-disabled meanwhile, never native disabled), one
 // fresh idempotency key per send attempt (D-48: a move or reactivate is never retried with its key; after no answer the
 // list re-reads and the next press is a new attempt). After every definite answer the page re-reads (router.refresh);
 // the list always shows server state. Focus that depends on the new list (the moved item's button, "Move {name} up"
 // after Reactivate) is applied once the refreshed `rows` prop lands. A Next redirect rejection is rethrown. Nothing is
-// logged; no code and no id but item ids (keys and action args) reach the DOM.
+// logged; no code and no id but item ids (keys and action args) reach the DOM. The Add / Rename / Deactivate dialogs
+// send through this page's write slot (`MenuWriteContext`) and report page-level answers back here.
 
 type Kind = MenuItemKind;
 type AlertState = { text: string; reload: boolean };
 type FocusRequest = { itemId: string; which: 'up' | 'down' | 'rename'; announce: boolean } | { heading: Kind };
+type OpenDialog = { type: 'add'; kind: Kind } | { type: 'rename'; item: MenuRow } | { type: 'deactivate'; item: MenuRow } | null;
 
 const MOVE_UNCONFIRMED = "We couldn't confirm the move. Check the list and try again.";
 const GENERIC = 'Something went wrong. Try again.';
@@ -61,6 +65,7 @@ export function MenuEditor({
   const [busy, setBusy] = useState(false);
   const [alerts, setAlerts] = useState<Partial<Record<Kind, AlertState>>>({});
   const [announcement, setAnnouncement] = useState('');
+  const [dialog, setDialog] = useState<OpenDialog>(null);
   const inFlight = useRef(false);
   const pendingFocus = useRef<FocusRequest | null>(null);
   const focusAlert = useRef<Kind | null>(null);
@@ -200,6 +205,26 @@ export function MenuEditor({
     showFailure(kind, r.code);
   };
 
+  /** A dialog's page-level answer: toast + re-read (+ focus once the list lands), or the section alert. */
+  const report = (kind: Kind, outcome: MenuWriteOutcome) => {
+    if (outcome.type === 'failure') {
+      showFailure(kind, outcome.code);
+      return;
+    }
+    toast(outcome.toast);
+    const f = outcome.focus;
+    if (f !== null) pendingFocus.current = 'heading' in f ? { heading: f.heading } : { itemId: f.itemId, which: 'rename', announce: false };
+    router.refresh();
+  };
+
+  const slot: MenuWriteSlot = { online, start, stop, report };
+
+  /** Opens a dialog unless a write is out, the page is offline or the control is aria-disabled. */
+  const open = (next: Exclude<OpenDialog, null>, disabled = false) => {
+    if (inFlight.current || !online || disabled) return;
+    setDialog(next);
+  };
+
   const reload = (kind: Kind) => {
     setAlerts((a) => ({ ...a, [kind]: undefined }));
     router.refresh();
@@ -245,7 +270,7 @@ export function MenuEditor({
                   type="button"
                   aria-disabled={blocked || full ? true : undefined}
                   aria-describedby={full ? fullId : undefined}
-                  onClick={() => undefined}
+                  onClick={() => open({ type: 'add', kind }, full)}
                   className={addButtonClass}
                 >
                   {`Add ${words.singular}`}
@@ -318,7 +343,7 @@ export function MenuEditor({
                             ref={buttonRef(`${item.id}:rename`)}
                             aria-label={`Rename ${item.label}`}
                             aria-disabled={blocked ? true : undefined}
-                            onClick={() => undefined}
+                            onClick={() => open({ type: 'rename', item })}
                             className={textButtonClass}
                           >
                             Rename
@@ -327,7 +352,7 @@ export function MenuEditor({
                             type="button"
                             aria-label={`Deactivate ${item.label}`}
                             aria-disabled={blocked || only ? true : undefined}
-                            onClick={() => undefined}
+                            onClick={() => open({ type: 'deactivate', item }, only)}
                             className={textButtonClass}
                           >
                             Deactivate
@@ -371,7 +396,7 @@ export function MenuEditor({
                           ref={buttonRef(`${item.id}:rename`)}
                           aria-label={`Rename ${item.label}`}
                           aria-disabled={blocked ? true : undefined}
-                          onClick={() => undefined}
+                          onClick={() => open({ type: 'rename', item })}
                           className={textButtonClass}
                         >
                           Rename
@@ -404,6 +429,33 @@ export function MenuEditor({
           Every change is recorded in the Audit log.
         </a>
       </p>
+
+      <MenuWriteContext.Provider value={slot}>
+        {dialog?.type === 'add' && (
+          <MenuItemDialog
+            mode="add"
+            centerId={centerId}
+            centerName={centerName}
+            kind={dialog.kind}
+            siblings={rows.filter((r) => r.kind === dialog.kind)}
+            onClose={() => setDialog(null)}
+          />
+        )}
+        {dialog?.type === 'rename' && (
+          <MenuItemDialog
+            mode="rename"
+            centerId={centerId}
+            centerName={centerName}
+            kind={dialog.item.kind}
+            item={dialog.item}
+            siblings={rows.filter((r) => r.kind === dialog.item.kind)}
+            onClose={() => setDialog(null)}
+          />
+        )}
+        {dialog?.type === 'deactivate' && (
+          <DeactivateMenuItemDialog centerId={centerId} centerName={centerName} item={dialog.item} onClose={() => setDialog(null)} />
+        )}
+      </MenuWriteContext.Provider>
     </div>
   );
 }
