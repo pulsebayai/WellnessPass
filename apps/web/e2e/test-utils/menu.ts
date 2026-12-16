@@ -10,7 +10,7 @@
 //   test starts is ended in `finally` through the real writer (staff cancel without refund).
 // - Placeholder words are typed here (scripts/menu-default.ts), never imported; copy typed from ux-08b.md §7.
 // No phone, name, id or token is printed.
-import { expect, type BrowserContext, type Page, type Request } from '@playwright/test';
+import { expect, type BrowserContext, type Locator, type Page, type Request } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import {
   adminDb,
@@ -391,6 +391,17 @@ export async function expectAllWritesDisabled(page: Page, what: string): Promise
     if ((await controls.nth(i).getAttribute('aria-disabled')) !== 'true') enabled.push((await controls.nth(i).getAttribute('aria-label')) ?? `#${i}`);
   }
   expect(enabled, `${what}: every write control aria-disabled`).toEqual([]);
+}
+
+/**
+ * A real mouse click on a control that must be aria-disabled (ux-08b: aria-disabled, never native `disabled`).
+ * Asserts aria-disabled="true" first, then clicks with `force: true`: Playwright's actionability check counts
+ * aria-disabled as "not enabled" and would retry until the test timeout, so the press is forced. The caller still
+ * asserts that nothing was sent, nothing changed and no dialog opened.
+ */
+export async function pressAriaDisabled(control: Locator, what: string): Promise<void> {
+  await expect(control, `${what}: aria-disabled before the press`).toHaveAttribute('aria-disabled', 'true');
+  await control.click({ force: true });
 }
 
 // ---------------------------------------------------------------------------------------------------------------

@@ -26,6 +26,7 @@ import {
   openMenu,
   openMenuAt,
   pageBtn,
+  pressAriaDisabled,
   placeholderWith,
   region,
   watchActions,
@@ -181,7 +182,7 @@ test.describe('08-B menu a11y (N): center admin, E2E Center', () => {
       await expect(main(page).getByText(MCOPY.offlineLine, { exact: true })).toBeVisible();
       await expectAllWritesDisabled(page, 'offline');
       for (const name of [MCOPY.moveUp('Lemon'), MCOPY.moveDown('Ginger'), MCOPY.add('shake'), MCOPY.rename('Hot'), MCOPY.deactivate('Vanilla')]) {
-        await pageBtn(page, name).click();
+        await pressAriaDisabled(pageBtn(page, name), `offline: ${name}`);
       }
       await page.waitForTimeout(300);
       await expect(page.getByRole('dialog')).toHaveCount(0);

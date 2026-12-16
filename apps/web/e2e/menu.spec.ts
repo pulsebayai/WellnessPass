@@ -39,6 +39,7 @@ import {
   pageBtn,
   placeholderWith,
   poolCenterAdmin,
+  pressAriaDisabled,
   poolMemberAt,
   region,
   setActiveCenter,
@@ -120,7 +121,7 @@ test.describe('08-B menu (N): center admin, E2E Center (read-only)', () => {
     for (const name of [MCOPY.moveUpFirst('Ginger'), MCOPY.moveDownLast('Peach'), MCOPY.moveUpFirst('Vanilla'), MCOPY.moveDownLast('Cold')]) {
       await pageBtn(page, name).focus();
       await page.keyboard.press('Enter');
-      await pageBtn(page, name).click();
+      await pressAriaDisabled(pageBtn(page, name), name);
     }
     await page.waitForTimeout(500);
     expect(posts, '0 server-action POSTs').toHaveLength(0);
@@ -290,9 +291,9 @@ test.describe('08-B menu (L): list states and moves', () => {
     await expect.poll(() => hold.held.length).toBe(1);
     await expect(pressed, 'the pressed button keeps focus').toBeFocused();
     await expectAllWritesDisabled(page, 'move in flight');
-    await pageBtn(page, MCOPY.moveDown('Ginger')).click();
-    await pageBtn(page, MCOPY.reactivate('Cold')).click();
-    await pageBtn(page, MCOPY.add('shake')).click();
+    await pressAriaDisabled(pageBtn(page, MCOPY.moveDown('Ginger')), 'move in flight: Move Ginger down');
+    await pressAriaDisabled(pageBtn(page, MCOPY.reactivate('Cold')), 'move in flight: Reactivate Cold');
+    await pressAriaDisabled(pageBtn(page, MCOPY.add('shake')), 'move in flight: Add shake');
     await expect(page.getByRole('dialog')).toHaveCount(0);
     expect(posts, 'still one POST').toHaveLength(1);
     hold.release();
@@ -325,7 +326,7 @@ test.describe('08-B menu (L): list states and moves', () => {
     const b = pageBtn(page, MCOPY.deactivate('Hot'));
     await expect(b).toHaveAttribute('aria-disabled', 'true');
     await expect(region(page, 'tea_temperature').getByText(MCOPY.lastActive('tea_temperature'), { exact: true })).toBeVisible();
-    await b.click();
+    await pressAriaDisabled(b, 'Deactivate Hot');
     await b.focus();
     await page.keyboard.press('Enter');
     await page.waitForTimeout(300);
@@ -346,7 +347,7 @@ test.describe('08-B menu (L): list states and moves', () => {
     await add.focus();
     await expect(add, 'stays focusable').toBeFocused();
     await page.keyboard.press('Enter');
-    await add.click();
+    await pressAriaDisabled(add, 'Add shake (full)');
     await page.waitForTimeout(300);
     await expect(page.getByRole('dialog')).toHaveCount(0);
     expect(posts).toHaveLength(0);
@@ -413,6 +414,10 @@ test.describe('08-B menu (L): dialogs and write states', () => {
     const menuOnly = await menuAuditPage(page);
     expect(menuOnly.map((e) => [e.Action, e.About, e.Details]), '?category=menu: only the add').toEqual([[MCOPY.audit.added, MCOPY.audit.about, 'Tea flavor · Mint']]);
     await page.goto('/console/audit');
+    // The console streams the page behind app/console/loading.tsx: wait for the page itself (h1) and its rows before
+    // reading them, as audit-log.spec.ts does (guard after goto).
+    await expect(page.getByRole('heading', { level: 1, name: 'Audit log', exact: true })).toBeVisible();
+    await expect(page.getByTestId('audit-entry').locator('visible=true').nth(1), 'a second entry is shown').toBeVisible();
     const all = await auditEntries(page);
     expect(all.length, 'the unfiltered log has the non-menu row too').toBeGreaterThan(1);
   });
