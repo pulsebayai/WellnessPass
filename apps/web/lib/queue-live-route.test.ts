@@ -122,6 +122,8 @@ describe('GET /console/queue/live — row 1: center missing or not a UUID → 40
     ['UUID with a leading space', `?center=%20${A.id}`],
     ['UUID without dashes', `?center=${A.id.replace(/-/g, '')}`],
     ['UUID inside a longer value', `?center=${A.id},${B.id}`],
+    ['35 characters (one hex digit short)', `?center=${A.id.slice(0, -1)}`],
+    ['non-hex characters in UUID shape', '?center=1000000g-0000-4000-8000-0000000000a1'],
   ];
   for (const [what, search] of BAD) {
     it(`${what} → 400 {ok:false, code:'invalid_request'}, loader not called`, async () => {
@@ -260,10 +262,16 @@ describe('GET /console/queue/live — row 7: 200 snapshot', () => {
     expect(vi.mocked(loadQueueMonitor).mock.calls).toEqual([[B.id]]);
   });
 
-  it('a UUID in upper case names the same center only if eligible: an unlisted upper-case id → 403, never a read', async () => {
+  it('architect ruling 23: an upper-case UUID passes row 1 (case-insensitive) and matches no eligible id → exactly 403 center_unavailable, loader not called', async () => {
     const { GET } = await load();
-    const res = await GET(forCenter('10000000-0000-4000-8000-0000000000FF'));
-    expect([400, 403], 'refused (400 if upper case is not a UUID here, else 403)').toContain(res.status);
-    expect(loadQueueMonitor).not.toHaveBeenCalled();
+    for (const id of [A.id.toUpperCase(), '10000000-0000-4000-8000-0000000000FF']) {
+      vi.clearAllMocks();
+      vi.mocked(getConsoleAccess).mockResolvedValue(admitted() as never);
+      const res = await GET(forCenter(id));
+      expect(res.status, id).toBe(403);
+      expect(await bodyOf(res)).toEqual({ ok: false, code: 'center_unavailable' });
+      expectHeaders(res, `upper-case ${id}`);
+      expect(loadQueueMonitor).not.toHaveBeenCalled();
+    }
   });
 });

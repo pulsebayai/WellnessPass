@@ -49,6 +49,8 @@ import {
   rowIds,
   setActiveCenter,
   setHidden,
+  staleLineAt,
+  statusAt,
   settleLive,
   shakeContext,
   snapshot,
@@ -229,20 +231,23 @@ test.describe('08 queue monitor states (N): center admin', () => {
     await nextLiveRead(page, mock);
     const lastOk = await lastAnswer(page);
     await expect(refreshLine(page)).toHaveCount(0);
+    await expect(refreshStatus(page), 'designer ruling 1: the client clock at the last good read, center timezone').toHaveText(statusAt('live', lastOk));
 
     await advanceTo(page, mock, lastOk + 30_000, 'the failing read');
     await expect(refreshLine(page)).toHaveText(REFRESH_FAILED_LINE);
     await expectRows(page, 'tea', ['queue-row-tea-015', 'queue-row-tea-012', 'queue-row-tea-013'], 'last good rows stay');
     await expect(announcer(page)).toHaveText(QCOPY.announce.failed);
-    await expect(refreshStatus(page)).toHaveText(STATUS_LIVE);
+    await expect(refreshStatus(page), 'a failed read keeps the last good time').toHaveText(statusAt('live', lastOk));
 
     await advanceTo(page, mock, lastOk + STALE_MS - 1, '59,999 ms');
     await expect(refreshLine(page), 'not stale at 59,999 ms').not.toHaveText(STALE_LINE);
-    await expect(refreshStatus(page)).toHaveText(STATUS_LIVE);
+    await expect(refreshStatus(page)).toHaveText(statusAt('live', lastOk));
     await page.clock.runFor(1);
     await settleLive(page, mock);
     await expect(refreshLine(page), 'stale at 60,000 ms').toHaveText(STALE_LINE);
+    await expect(refreshLine(page), 'stale banner = h:mm am/pm of the last good read').toHaveText(staleLineAt(lastOk));
     await expect(refreshStatus(page)).toHaveText(STATUS_STALE);
+    await expect(refreshStatus(page)).toHaveText(statusAt('stale', lastOk));
     await expect(announcer(page)).toHaveText(QCOPY.announce.stale);
     await expectRows(page, 'tea', ['queue-row-tea-015', 'queue-row-tea-012', 'queue-row-tea-013'], 'rows still visible while stale');
 
@@ -250,7 +255,7 @@ test.describe('08 queue monitor states (N): center admin', () => {
     await refreshButton(page).click();
     await settleLive(page, mock);
     await expect(refreshLine(page), 'both lines gone after a good read').toHaveCount(0);
-    await expect(refreshStatus(page)).toHaveText(STATUS_LIVE);
+    await expect(refreshStatus(page)).toHaveText(statusAt('live', await lastAnswer(page)));
     await expect(announcer(page), 'recovered wins over manual_ok').toHaveText(QCOPY.announce.recovered);
   });
 
@@ -307,6 +312,21 @@ test.describe('08 queue monitor states (N): center admin', () => {
     const n = mock.seen.length;
     await stepLive(page, mock, 90_000);
     expect(mock.seen.length, 'polling stopped').toBe(n);
+  });
+
+  test('designer ruling 3 / architect 26: a 409 center_changed without activeCenterName is an ordinary failed refresh (failure line, rows kept, polling continues)', async ({ page }) => {
+    const mock = new MonitorMock({
+      replies: [snapshot(exampleBoard(NOW())), { type: 'json', status: 409, body: { ok: false, code: 'center_changed' } }],
+      fallback: snapshot(exampleBoard(NOW())),
+    });
+    await openMocked(page, mock);
+    await nextLiveRead(page, mock);
+    await nextLiveRead(page, mock, 'the nameless 409 read');
+    await expect(refreshLine(page)).toHaveText(REFRESH_FAILED_LINE);
+    await expect(main(page).getByText(/The center changed in another tab/), 'no center-changed card').toHaveCount(0);
+    await expectRows(page, 'tea', ['queue-row-tea-015', 'queue-row-tea-012', 'queue-row-tea-013'], 'last good rows stay');
+    await nextLiveRead(page, mock, 'polling continues after the failed read');
+    await expect(refreshLine(page), 'a good read clears the failure line').toHaveCount(0);
   });
 
   test('AC-A6 / UX-AC-A10 (mocked 403): "This center\'s queue is no longer available to you. Reload the page." + "Reload"; rows hidden; no further request', async ({ page }) => {
@@ -377,7 +397,7 @@ test.describe('08 queue monitor states (N): center admin', () => {
     await expect(counterTable(page, 'shake')).toBeVisible();
     await readCounter(page, 'tea'); // asserts the scope="col" headers Token · State · Waiting
     await expect(page.getByTestId('queue-row-tea-015').getByRole('rowheader')).toHaveAccessibleName(/^token 0 1 5[,\s]*Guest$/);
-    await expect(page.getByTestId('queue-row-tea-012').getByRole('rowheader')).toHaveAccessibleName(/^token 0 1 2$/);
+    await expect(page.getByTestId('queue-row-tea-012').getByRole('rowheader')).toHaveAccessibleName('token 0 1 2');
     for (const glyph of ['○', '◐', '◇']) {
       const hidden = await main(page).evaluate((root, g) => {
         const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);

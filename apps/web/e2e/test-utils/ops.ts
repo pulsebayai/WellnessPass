@@ -66,15 +66,35 @@ export const teaContext = (k: number) => (k === 1 ? 'Also 1 tea served, waiting 
 export const shakeContext = (k: number) => (k === 1 ? 'Also 1 shake locked until its tea is done.' : `Also ${k} shakes locked until their tea is done.`);
 
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const CLOCK_S = String.raw`\d{1,2}:\d{2}:\d{2}\s?[ap]m`;
-const CLOCK_M = String.raw`\d{1,2}:\d{2}\s?[ap]m`;
+// UX §0.6 / §11.1 (designer ruling 16 Dec): h:mm:ss am/pm (status line) and h:mm am/pm (stale banner), no leading zero
+// on the hour, lower-case am/pm, en-IN in the center timezone; the time is the client clock at the last good read.
+const CLOCK_S = String.raw`(?:[1-9]|1[0-2]):[0-5]\d:[0-5]\d\s[ap]m`;
+const CLOCK_M = String.raw`(?:[1-9]|1[0-2]):[0-5]\d\s[ap]m`;
 /** Whole-element text with an optional leading aria-hidden glyph (e.g. "!", "○"). */
 export const glyphText = (glyph: string, text: string) => new RegExp(`^\\s*${esc(glyph)}\\s*${esc(text)}\\s*$`);
 export const STATE_TEXT = { queued: glyphText('○', 'In queue'), preparing: glyphText('◐', 'Preparing') } as const;
-export const STATUS_LIVE = new RegExp(`^\\s*Updated ${CLOCK_S} · refreshes every 30 seconds\\s*$`, 'i');
-export const STATUS_STALE = new RegExp(`^\\s*Last updated ${CLOCK_S}\\s*$`, 'i');
+export const STATUS_LIVE = new RegExp(`^\\s*Updated ${CLOCK_S} · refreshes every 30 seconds\\s*$`);
+export const STATUS_STALE = new RegExp(`^\\s*Last updated ${CLOCK_S}\\s*$`);
 export const REFRESH_FAILED_LINE = glyphText('!', "Couldn't refresh. Trying again in 30 seconds.");
-export const STALE_LINE = new RegExp(`^\\s*!\\s*Not updated since ${CLOCK_M}\\. These orders may have changed\\.\\s*$`, 'i');
+export const STALE_LINE = new RegExp(`^\\s*!\\s*Not updated since ${CLOCK_M}\\. These orders may have changed\\.\\s*$`);
+
+/** Clock text of epoch `ms` in `tz` (UX §0.6, re-typed): "10:42:15 am" (seconds) or "10:42 am". */
+export function clockText(ms: number, tz: string, seconds: boolean): string {
+  const parts = new Intl.DateTimeFormat('en-US', { timeZone: tz, hour: 'numeric', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(ms));
+  const get = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? NaN);
+  const h23 = get('hour') % 24;
+  const h12 = h23 % 12 === 0 ? 12 : h23 % 12;
+  const mm = String(get('minute')).padStart(2, '0');
+  const ss = String(get('second')).padStart(2, '0');
+  return `${h12}:${mm}${seconds ? `:${ss}` : ''} ${h23 < 12 ? 'am' : 'pm'}`;
+}
+/** Whole-element text matcher for the status line / stale banner at a known time (any whitespace before am/pm). */
+export const statusAt = (kind: 'live' | 'stale', ms: number, tz = 'Asia/Kolkata') => {
+  const t = esc(clockText(ms, tz, true)).replace(' ', '\\s');
+  return new RegExp(kind === 'live' ? `^\\s*Updated ${t} · refreshes every 30 seconds\\s*$` : `^\\s*Last updated ${t}\\s*$`);
+};
+export const staleLineAt = (ms: number, tz = 'Asia/Kolkata') =>
+  new RegExp(`^\\s*!\\s*Not updated since ${esc(clockText(ms, tz, false)).replace(' ', '\\s')}\\. These orders may have changed\\.\\s*$`);
 
 /** UX §0.6 "Waiting (monitor)": floor minutes; < 1 min "Under 1 min"; < 60 min "{m} min"; else "{h} h {m} min". */
 export function formatWaiting(ms: number): string {
