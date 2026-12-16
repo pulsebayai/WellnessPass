@@ -7,6 +7,8 @@
 //   `validTimezone` (no Asia/Kolkata fallback); `loadDailyCounts(centerId, day)` = that read, then visits keyset-paged by
 //   token_no with `orders!orders_visit_center_fk(kind, state, queued_at, served_at)` (Risk 1), and credit-backs
 //   keyset-paged by id with `.gte('created_at', '<day − 1>T00:00:00Z')`; any page error or null data → null.
+// Architect rulings (spec API §9): 17 no `abortSignal` on any request; 18 a rejected request → null in both loaders,
+// and every request without a queued reply is recorded and asserted empty after each case; 19–21 need no test change.
 // Expected values are hand-derived and written next to each case (metric 2: nearest rank = percentile_disc,
 // `value[ceil(p·n) − 1]`; metric 3: outcomes per kind). `supabaseServer` is mocked; `service-day.ts` is the real
 // module (W1a). No network. Fixture-style ids only; no names, no phones.
@@ -70,13 +72,17 @@ const load = async () => (await import(/* @vite-ignore */ COUNTS_MODULE)) as Cou
 
 // ---- fake PostgREST client: replies are queued per table, so the order of the visits and credit-back reads is free ----
 type Call = { method: string; args: unknown[] };
-type Reply = { data: unknown; error: { message: string } | null };
+type Reply = { data: unknown; error: { message: string } | null } | 'reject';
 type Req = { table: string; calls: Call[] };
 let requests: Req[] = [];
+/** Requests with no queued reply (ruling 18: the loaders swallow rejections, so these are asserted empty in afterEach). */
+let unexpected: string[] = [];
 
-/** The n-th request to `table` resolves to replies[table][n]; an unexpected request rejects (and so fails the case). */
+/** The n-th request to `table` resolves to replies[table][n] ('reject' → the awaited builder rejects); a request with no
+ * queued reply is recorded in `unexpected` (asserted empty after every case) and rejects. */
 function fakeClient(replies: Record<string, Reply[]>) {
   requests = [];
+  unexpected = [];
   const used: Record<string, number> = {};
   return {
     from(table: string) {
@@ -96,7 +102,11 @@ function fakeClient(replies: Record<string, Reply[]>) {
       }
       builder.then = (resolve: (r: unknown) => unknown, reject: (e: unknown) => unknown) => {
         const reply = replies[table]?.[index];
-        if (!reply) return Promise.reject(new Error(`unexpected request #${index + 1} to ${table}`)).then(resolve, reject);
+        if (!reply) {
+          unexpected.push(`${table}#${index + 1}`);
+          return Promise.reject(new Error(`unexpected request #${index + 1} to ${table}`)).then(resolve, reject);
+        }
+        if (reply === 'reject') return Promise.reject(new Error('fetch failed')).then(resolve, reject);
         return Promise.resolve(reply).then(resolve, reject);
       };
       return builder;
@@ -187,10 +197,13 @@ function teaWaits(waits: number[]): VisitRow[] {
 
 beforeEach(() => {
   vi.mocked(supabaseServer).mockReset();
+  requests = [];
+  unexpected = [];
   vi.useFakeTimers({ toFake: ['Date'], now: Date.parse(NOW_ISO) });
 });
 afterEach(() => {
   vi.useRealTimers();
+  expect(unexpected, 'requests with no queued reply').toEqual([]);
 });
 
 // ======================================================================================================================
@@ -592,6 +605,14 @@ describe('daily-counts: loadCenterTimezone (API §2.1, P-A5; FR-2 no fallback)',
     expect(callsOf(c, 'eq')).toEqual([['id', CENTER]]);
     expect(callsOf(c, 'maybeSingle')).toEqual([[]]);
     expect(callsOf(c, 'single')).toEqual([]);
+    expect(callsOf(c, 'abortSignal')).toEqual([]); // ruling 17: no request deadline
+  });
+
+  it('ruling 18: a rejected centers read → null; only the centers request', async () => {
+    const { loadCenterTimezone } = await load();
+    use({ centers: ['reject'] });
+    expect(await loadCenterTimezone(CENTER)).toBeNull();
+    expect(requests.map((r) => r.table)).toEqual(['centers']);
   });
 
   for (const [name, reply] of [
@@ -629,7 +650,7 @@ describe('daily-counts: loadDailyCounts reads (API §2.1, Risk 1)', () => {
     if (order[0]!.length > 1) expect((order[0]![1] as { ascending?: boolean }).ascending).not.toBe(false);
     expect(callsOf(v, 'limit')).toEqual([[1000]]);
     expect(callsOf(v, 'gt')).toEqual([]);
-    for (const m of ['neq', 'gte', 'lt', 'lte', 'in', 'is', 'not', 'or', 'filter', 'match', 'range', 'maybeSingle', 'single']) {
+    for (const m of ['neq', 'gte', 'lt', 'lte', 'in', 'is', 'not', 'or', 'filter', 'match', 'range', 'maybeSingle', 'single', 'abortSignal']) {
       expect(callsOf(v, m)).toEqual([]);
     }
   });
@@ -652,7 +673,7 @@ describe('daily-counts: loadDailyCounts reads (API §2.1, Risk 1)', () => {
     if (order[0]!.length > 1) expect((order[0]![1] as { ascending?: boolean }).ascending).not.toBe(false);
     expect(callsOf(c, 'limit')).toEqual([[1000]]);
     expect(callsOf(c, 'gt')).toEqual([]);
-    for (const m of ['neq', 'lt', 'lte', 'is', 'or', 'filter', 'match', 'range', 'maybeSingle', 'single']) {
+    for (const m of ['neq', 'lt', 'lte', 'is', 'or', 'filter', 'match', 'range', 'maybeSingle', 'single', 'abortSignal']) {
       expect(callsOf(c, m)).toEqual([]);
     }
   });
@@ -831,6 +852,47 @@ describe('daily-counts: paging past max_rows 1000 (AC-A13)', () => {
       expect(await loadDailyCounts(CENTER, DAY)).toBeNull();
     });
   }
+});
+
+describe('daily-counts: ruling 17 no request deadline, ruling 18 rejections → null', () => {
+  it('no abortSignal on any request of loadDailyCounts (centers, both visits pages, both credit-back pages)', async () => {
+    const { loadDailyCounts } = await load();
+    const visits = memberVisits(1, 1001);
+    const backs: CreditBackRow[] = visits.map((v, i) => ({ id: cid(i + 1), visit_id: v.id, entry_type: 'refund' }));
+    use({
+      centers: [ok({ timezone: TZ })],
+      visits: [ok(visits.slice(0, 1000)), ok(visits.slice(1000))],
+      credit_ledger: [ok(backs.slice(0, 1000)), ok(backs.slice(1000))],
+    });
+    expect(await loadDailyCounts(CENTER, DAY)).not.toBeNull();
+    expect(requests.map((r) => r.table).sort()).toEqual(['centers', 'credit_ledger', 'credit_ledger', 'visits', 'visits']);
+    for (const r of requests) expect(callsOf(r, 'abortSignal')).toEqual([]);
+  });
+
+  it('centers rejects → loadDailyCounts null; only the centers request was sent', async () => {
+    const { loadDailyCounts } = await load();
+    use({ centers: ['reject'], visits: [ok([])], credit_ledger: [ok([])] });
+    expect(await loadDailyCounts(CENTER, DAY)).toBeNull();
+    expect(requests.map((r) => r.table)).toEqual(['centers']);
+  });
+
+  it('visits page 2 rejects → null (never partial counts)', async () => {
+    const { loadDailyCounts } = await load();
+    use({ centers: [ok({ timezone: TZ })], visits: [ok(memberVisits(1, 1000)), 'reject'], credit_ledger: [ok([])] });
+    expect(await loadDailyCounts(CENTER, DAY)).toBeNull();
+    expect(reqsTo('visits')).toHaveLength(2);
+    expect(reqsTo('centers')).toHaveLength(1);
+    expect(reqsTo('credit_ledger').length).toBeLessThanOrEqual(1);
+  });
+
+  it('credit-back page 1 rejects → null (never partial counts)', async () => {
+    const { loadDailyCounts } = await load();
+    use({ centers: [ok({ timezone: TZ })], visits: [ok(memberVisits(1, 3))], credit_ledger: ['reject'] });
+    expect(await loadDailyCounts(CENTER, DAY)).toBeNull();
+    expect(reqsTo('credit_ledger')).toHaveLength(1);
+    expect(reqsTo('centers')).toHaveLength(1);
+    expect(reqsTo('visits').length).toBeLessThanOrEqual(1);
+  });
 });
 
 describe('daily-counts: source rules (plan A9 verifier items, Risk 1, FR-2)', () => {
