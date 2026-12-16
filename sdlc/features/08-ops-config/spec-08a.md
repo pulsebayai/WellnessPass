@@ -1,40 +1,40 @@
 # Spec 08-A: Queue monitor, daily counts, settings form, centers list
-Intent: ./intent.md (approved, owner 16 Dec 2026 ~12:00 IST: O-1 (b), O-2 (b), O-3 (b), O-4 approved, O-5 fixed; P-1..P-8 accepted) · Status: **draft** · Date: 2026-12-16
+Intent: ./intent.md (approved, owner 16 Dec 2026 ~12:00 IST: O-1 (b), O-2 (b), O-3 (b), O-4 approved, O-5 fixed; P-1..P-8 accepted) · Status: **draft, reconciled** (owner defaults D1–D9 applied, owner standing instruction 16 Dec 11:47; planner items (b)–(h) and tester flags T-A1..T-A10 answered) · Date: 2026-12-16
 Drafted by sdlc-architect (technical sections). UX: designer, separately (placeholder heading below). Test strategy: tester, after the UX merge.
 Locks: 07 holds the schema lock and the architecture lock until its B16 close-out (roadmap.md l.2). **08-A adds no migration and does not edit architecture.md, roadmap.md or `regression.yml`.** Cross-cutting items are listed under "Proposed architecture changes" for later application.
 Evidence tags: [Certain] (file:line, read on `feat/08-ops-config` at ef0e8cb) · [Likely] · [Uncertain]. Migration short names as 07: "M 0610" = `20261206000001_visits_orders.sql`, "M 0420" = `20261204000001_memberships_ledger.sql`, "M 1001" = `20261210000001_queue_states.sql`, "M 1002" = `20261210000002_queue_functions.sql`, "M 1202" = `20261212000002_credit_adjustment.sql`, "M 1501" = `20261215000001_guest_visits.sql`, "M 1502" = `20261215000002_guest_functions.sql`. "web" = `apps/web/`.
 
 ## Conflicts with the intent or architecture (read first)
 - **None blocking.** Three spec-level refinements of the intent, each decided below or put to the owner:
-  1. **The intent's "validation bounds from @wp/domain" applies only to the two intervals.** `POLL_INTERVAL_MIN_MS`/`POLL_INTERVAL_MAX_MS` are in `@wp/domain` [Certain: packages/domain/src/queue.ts:38–39]. The linger bounds 0–600 exist only in SQL [Certain: M 1001 l.401; M 1002 l.56]. Adding them to `@wp/domain` would change `packages/**` and cost a cold Android E2E build, which the intent excludes (Constraints, "Android build reuse"). So the linger bounds become web-local constants in `web/lib/platform-settings.ts`, with a comment naming the SQL CHECK. [Certain]
-  2. **O-4's change to centers-query case (a) is avoidable** (decision A-2). If `loadCenters()` keeps its current behaviour and gains an optional `{ activeOnly }` argument, case (a) at `web/lib/centers-query.test.ts:109–139` stays green without an edit. The owner approved the change. This spec recommends not using that approval.
-  3. **Where the daily counts live** is not stated in the intent. P-5 adds only "Queue" and "Settings" to the nav. This spec puts the counts on their own route under Queue, with no new nav entry (decision A-1).
+  1. **Where the form's bounds come from.** The intent says the settings form "validates bounds itself and uses web-local copy" (intent l.65, Constraints, "Android build reuse"); it does not name a source for the bounds. The two interval bounds are imported from `@wp/domain` (`POLL_INTERVAL_MIN_MS`/`POLL_INTERVAL_MAX_MS`, import only) [Certain: packages/domain/src/queue.ts:38–39]. The linger bounds 0–600 exist only in SQL [Certain: M 1001 l.401; M 1002 l.56]; adding them to `@wp/domain` would change `packages/**` and cost a cold Android E2E build, which l.65 excludes. So the linger bounds are web-local constants in `web/lib/platform-settings.ts`, with a comment naming the SQL CHECK. [Certain]
+  2. **O-4's change to centers-query case (a) is not used** (A-2 (a) = D2, owner default (16 Dec 11:47)). `loadCenters()` keeps its current behaviour and gains an optional `{ activeOnly }` argument, so case (a) at `web/lib/centers-query.test.ts:109–139` stays green without an edit.
+  3. **Where the daily counts live** is not stated in the intent. P-5 adds only "Queue" and "Settings" to the nav. The counts sit on their own route `/console/queue/counts` behind a "Daily counts" tab under Queue, with no new nav entry (A-1 (a) = D1, owner default (16 Dec 11:47)).
 - **Order embedding trap (not a conflict, but load-bearing).** `orders` has two FKs to `visits`: `orders_visit_fk (visit_id, user_id, center_id)` [Certain: M 0610 l.64–65] and `orders_visit_center_fk (visit_id, center_id)` [Certain: M 1501 l.21–22]. A PostgREST embed without a hint is ambiguous (PGRST201) [Likely]. An embed hinted to `orders_visit_fk` joins on `user_id`, which is null for guest orders, so **guest orders would silently disappear** [Certain: SQL equality on null; Likely: PostgREST joins on every FK column]. Every read below therefore names `orders!orders_visit_center_fk`.
 
 ## User stories & acceptance criteria (08-A)
 Personas: CA@A (center admin of active center A), CA@B, PA (platform admin with no center role), S@A (staff of A; not admitted to the console), M (member). Fixture day D at A holds member and guest visits in every outcome, one `refund` and one visit-linked `adjustment`. "No names" means the response, the HTML and the RSC payload contain no display name, phone, `user_id` or `membership_id`.
 
 **Queue monitor `/console/queue`**
-- **AC-A1 Open orders.** Given CA@A with active center A, when they open `/console/queue`, then they see every tea and shake order of A's current center-local service day in state `queued` or `preparing` (the TV's open set), grouped by counter (order kind). Each row shows token (`formatToken`), a guest marker when `visits.kind = 'guest'`, state, and time waiting since `orders.queued_at`. Each counter is sorted by `queued_at` ascending (longest wait first, ties by token) and shows open counts (queued, preparing). Two counts are shown but not listed as rows: teas in `served` (waiting for Tea done) and shakes in `locked` (waiting for their tea), both from active visits of today (UX-3). The monitor offers no action, never lists `locked`, `served`, `completed` or `cancelled` orders as rows, and shows nothing from an earlier service day.
+- **AC-A1 Open orders.** Given CA@A with active center A, when they open `/console/queue`, then they see every tea and shake order of A's current center-local service day in state `queued` or `preparing` (the TV's open set), grouped by counter (order kind). Each row shows token (`formatToken`), a guest marker when `visits.kind = 'guest'`, state, and time waiting since `orders.queued_at`. Each counter is sorted by `queued_at` ascending (longest wait first, ties by token) and shows open counts (queued, preparing). Two context lines are shown but not listed as rows, each only when non-zero: teas in `served` ("Also {k} teas served, waiting for Tea done.") and shakes in `locked` ("Also {k} shakes locked until their tea is done."), both from active visits of today (UX-3 (a) = D8, owner default (16 Dec 11:47); singular forms in `ux-08a.md` §1b/§7). The monitor offers no action, never lists `locked`, `served`, `completed` or `cancelled` orders as rows, and shows nothing from an earlier service day.
 - **AC-A2 No names, no ids.** The monitor's server render and every refresh response contain only the fields in API §1 (center id and name, token, visit kind, order kind, state, `queued_at`, server time, counts). They contain no visit, order or user id, no name and no phone.
-- **AC-A3 Refresh (O-3 (b)).** Given the monitor is open and visible, it re-reads every 30 s and on a manual "Refresh", with at most one read in flight. When the tab is hidden it stops reading, and it reads once when the tab is shown again. A staff `advance` at A shows on the monitor within 30 s + 1 s (intent metric 4).
-- **AC-A4 Stale.** If the last good read is older than 2 × 30 s (`pollIsStale`), the monitor marks itself stale and never shows old rows as current. A failed read never clears the last good rows.
+- **AC-A3 Refresh (O-3 (b)).** Given the monitor is open and visible, it re-reads every 30 s and on a manual "Refresh now" (the counts page's button stays "Refresh", FR-5), with at most one read in flight. When the tab is hidden it stops reading, and it reads once when the tab is shown again. A staff `advance` at A shows on the monitor within 30 s + 1 s (intent metric 4).
+- **AC-A4 Stale.** When at least 2 × 30 s = 60,000 ms have passed since the last good read (`now − lastOkAt ≥ 60_000`, inclusive; `monitorIsStale`, API §1b), the monitor marks itself stale and never shows old rows as current. 60,000 ms is stale, 59,999 ms is not (matches the UX "after 60 s" / "≥ 60 s"). A failed read never clears the last good rows. Offline: auto-refresh is paused and "Refresh now" is disabled (FR-4); staleness still runs on the clock.
 - **AC-A5 Center named, never substituted (D-30 for reads).** Each refresh sends the `centerId` the page was rendered for. If the server's current active center (cookie resolved against `access.centers`) is a different center, the answer is 409 `center_changed` with that center's name, no rows are returned, and polling stops. The server never reads the other center instead.
 - **AC-A6 Isolation and availability.** Given CA@A, a refresh naming B's id answers 403 `center_unavailable` with no rows (the same answer as a deactivated center or a removed role, so it reveals nothing about B). Given PA, the monitor works for any active center they pick (RLS `is_platform_admin`). A signed-out or no-longer-admitted caller gets 401 `unauthorized`, and the page goes to `/console/access-changed`. S@A and M are never admitted (existing console admission).
 
 **Daily counts `/console/queue/counts?day=YYYY-MM-DD`**
 - **AC-A7 Day window (O-2 (b)).** Given CA@A, the page offers A's current center-local service day T and the six days before it. `day` defaults to T. A missing, malformed or out-of-window `day` falls back to T and is never echoed.
 - **AC-A8 Visits and outcomes by kind.** For A and day D the page shows, per kind (`member`, `guest`): total visits, served (`status completed`), staff-cancelled (`cancelled`/`staff_cancelled`), day-closed (`cancelled`/`day_closed`), and still active. Each equals the SQL count over `visits where center_id = A and service_day = D` (intent metric 3). The four outcomes add up to the total.
-- **AC-A9 Credit-backs (member visits only).** "Credit-backs" = the number of member visits of D that have a `credit_ledger` row with `entry_type in ('refund','adjustment')` and that `visit_id`, matching the D-63 "refunded" flag. It is also shown split into refund and visit-linked adjustment. Guest visits never count, and unlinked adjustments never count.
+- **AC-A9 Credit-backs (member visits only).** "Credit-backs" = the number of member visits of D that have a `credit_ledger` row with `entry_type in ('refund','adjustment')` and that `visit_id`, matching the D-63 "refunded" flag. It is shown split into refunds and visit-linked adjustments, and as a percentage of D's member visits ("—" when there are none) (UX-4 (a) = D9, owner default (16 Dec 11:47)). Guest visits never count, and unlinked adjustments never count.
 - **AC-A10 Drinks served without a credit.** Guest teas served = guest tea orders in `served` or `completed`. Guest shakes served = guest shake orders in `served`. Both equal SQL counts.
-- **AC-A11 Waits (P-6, O-1).** Tea wait = `served_at − queued_at` of tea orders with `served_at` set. Shake wait = `served_at − queued_at` (unlock to served) of shake orders with `served_at` set. Both cover members and guests together. For each center-local hour of `queued_at` with at least one sample, the page shows n, median and p90 by the nearest-rank rule (API §2.4), plus the whole-day median and p90. Every value equals the SQL check in API §2.4 at millisecond precision (intent metric 2).
+- **AC-A11 Waits (P-6, O-1).** Tea wait = `served_at − queued_at` of tea orders with `served_at` set. Shake wait = `served_at − queued_at` (unlock to served) of shake orders with `served_at` set. Both cover members and guests together. Samples are bucketed by the center-local hour of `queued_at` (the per-hour "Teas served"/"Shakes served" columns are these sample counts; `ux-08a.md` §2 footnote). The data layer returns only hours that hold data; the page shows every hour from the first to the last hour with data (a visit or a served order), empty hours in between with 0 and "—" (UX-AC-A32). Each hour shows n, median and p90 by the nearest-rank rule (A-5 (a) = D5, owner default (16 Dec 11:47); API §2.4), plus the whole-day median and p90. Every value equals the SQL check in API §2.4 at millisecond precision (intent metric 2), exposed per wait cell as `data-ms` (API §2.8).
 - **AC-A12 Signals (P-7).** Tokens used = `max(token_no)` of D (0 if none), shown "of 9999". Visits per center-local hour of `accepted_at` are shown by kind. The peak hour is the hour with the most visits (members and guests), earliest on a tie. No threshold, colour or alert is attached to any of these.
 - **AC-A13 Above 1000 visits.** On a day with 1,200 visits at A (CI fixture), every count equals SQL: the read pages past PostgREST `max_rows` 1000.
 
 **Settings `/console/settings` (platform admin)**
 - **AC-A14 Read and save.** Given PA, the page shows the three current values from `platform_settings`. Saving changed, valid values through `platform.settings` writes exactly one `platform.settings_changed` audit row and updates the row. Saving identical values answers `noop` and writes no audit row (intent metric 6). A note says devices pick a change up within 10 minutes (`SETTINGS_REFRESH_MS`).
 - **AC-A15 Bounds before any call.** A non-integer value, an interval outside 1000–30000 or a linger outside 0–600 is refused in the form and again in the server action, and no `console-admin` request is sent.
-- **AC-A16 Changed meanwhile.** If the stored values differ from the values the form was opened with, the save is refused with `settings_changed`, nothing is sent to `console-admin`, and the page shows the current values.
+- **AC-A16 Changed meanwhile (A-4 (a) = D4, owner default (16 Dec 11:47)).** If the stored values differ from the values the form was opened with, the save is refused with `settings_changed`, nothing is sent to `console-admin`, and the page shows the current values with the designer's alert (`ux-08a.md` §3c, UX-AC-A31).
 - **AC-A17 Access.** CA opening `/console/settings` is redirected to `/console` (the centers-page pattern, `web/app/console/centers/page.tsx:8`). The server action answers `forbidden` for a non-PA before any call. SQL stays the authority (`admin_set_platform_settings` gate, M 1002 l.44–52).
 
 **Centers list (P-2)**
@@ -49,10 +49,10 @@ Personas: CA@A (center admin of active center A), CA@B, PA (platform admin with 
 
 ## Functional requirements
 - **FR-1 Read path.** The monitor and the counts read the base tables `visits`, `orders` and `credit_ledger` and the `centers` row, under the viewer's own RLS session (`supabaseServer()`). There is no view, RPC, service key or new helper. Why not `staff_queue`: it filters on `my_center_ids('{staff,center_admin}')` only [Certain: M 1502 l.469], so a PA without a center role reads 0 rows. The base-table policies admit CA and PA [Certain: M 1001 l.291–304 visits/orders; M 0420 l.379–384 credit_ledger (center_admin + PA; staff excluded, which does not matter here)].
-- **FR-2 Service day.** Today T = the center-local calendar date of the Vercel clock in `centers.timezone`, computed in JS with `Intl.DateTimeFormat('en-CA', { timeZone })`. This matches `private.service_day` = `(now at time zone tz)::date` [Certain: `supabase/migrations/20261206000002_checkin_functions.sql:9–13`] and the `staff_queue` filter [Certain: M 1502 l.470]. An invalid or empty timezone falls back to `Asia/Kolkata`, as the audit page does (`web/app/console/audit/page.tsx:19–31,111–114`). Clock skew near midnight: see Risk 4.
+- **FR-2 Service day.** Today T = the center-local calendar date of the Vercel clock in `centers.timezone`, computed in JS with `Intl.DateTimeFormat('en-CA', { timeZone })` by `centerServiceDay` (`web/lib/service-day.ts`, API §6). This matches `private.service_day` = `(now at time zone tz)::date` [Certain: `supabase/migrations/20261206000002_checkin_functions.sql:9–13`] and the `staff_queue` filter [Certain: M 1502 l.470]. **An unreadable timezone (read error, 0 rows, empty, not a string, or rejected by `Intl`) is an error, with no fallback:** the monitor loader and the counts loader return null (monitor: 503 `error` / "couldn't load" card; counts: "couldn't load" card). This is what the audit page does for its active center: `validTz` returns null and the page sets `readFailed` and shows its error card (`web/app/console/audit/page.tsx:22–30,111–113`); its `Asia/Kolkata` constant is only a display placeholder behind that card, not a fallback, and 08-A does not copy it. Clock skew near midnight: see Risk 4.
 - **FR-3 Center.** Pages use `access.activeCenter` (server-side, already checked against `access.centers` by `resolveActiveCenter`, `web/lib/active-center.ts:25–34`). The refresh endpoint takes `centerId` explicitly. It answers `center_unavailable` for any id not in `access.centers` (for a PA that list holds all active centers [Certain: `web/lib/access.ts:67–75`]), and `center_changed` when the id is eligible but is not the current `access.activeCenter`. It never reads a center other than the one named. RLS remains the boundary.
-- **FR-4 Monitor refresh.** The client polls at `MONITOR_REFRESH_MS = 30_000` (web-local) while `document.visibilityState === 'visible'`, with one request in flight and a client time limit of 10 s. Staleness uses `pollIsStale(lastOkAt, now, 30_000)` from `@wp/domain` (import only). The pure state logic sits in `web/lib/queue-monitor-logic.ts`, modelled on `web/lib/tv-board-logic.ts` (testable without a browser).
-- **FR-5 Counts are read per request.** They are server-rendered on each navigation, with no auto-refresh (one day can be up to 10 pages). A manual "Refresh" reloads the route.
+- **FR-4 Monitor refresh.** The client polls at `MONITOR_REFRESH_MS = 30_000` (web-local) while the tab is visible **and online**, with one request in flight and a client time limit of 10 s (`MONITOR_TIMEOUT_MS = 10_000`). **Offline** (`navigator.onLine === false`, plus the `offline`/`online` events): auto-refresh is paused, "Refresh now" is disabled with "Connect to the internet to refresh." (UX §1c, UX-AC-A9), no request is sent; staleness keeps running on the clock; on `online` one read runs at once. D-57's "ignore `navigator.onLine`" amendment applies to the TV only (old TV engines misreport it); the console runs on current desktop browsers and the shell already shows "No connection" from the same signal. **Stale** = `now − lastOkAt ≥ 2 × MONITOR_REFRESH_MS` (inclusive, `monitorIsStale`, web-local), deliberately not `pollIsStale` from `@wp/domain`, which is strict `>` (`packages/domain/src/queue.ts:49–50`) and must stay unchanged (no `packages/**` edit). Waiting times do **not** tick in the browser: each row's "Waiting" is computed once per snapshot as `serverNow − queuedAt` and changes only when a new snapshot lands (UX §1b "not a live ticker"). The pure poller logic is `web/lib/queue-monitor-logic.ts` (API §1b), modelled on `web/lib/tv-board-logic.ts` (testable without a browser).
+- **FR-5 Counts are read per request.** They are server-rendered on each navigation, with no auto-refresh (one day can be up to 10 pages). A manual "Refresh" (label stays "Refresh" here; the monitor's is "Refresh now") reloads the route.
 - **FR-6 Settings save** = new server action `savePlatformSettings` in `web/app/console/actions.ts`, reusing its local `admit()`/`call()` (they cannot be exported from a `'use server'` file without becoming endpoints). It checks: PA, the idempotency key is a UUID, the six values are integers within the bounds, then a fresh read of `platform_settings` equals the `expected` values, and only then `call('platform.settings', …)`.
 - **FR-7 Centers.** `loadCenters(opts?: { activeOnly?: boolean })`. With `activeOnly: true` every page adds `.eq('is_active', true)`, and the keyset paging is unchanged. `CentersSection` gets `showInactive: boolean`. Both `/console/centers` and `/console` parse `?show=inactive` (any other value → active only) and pass `activeOnly: !showInactive`.
 - **FR-8 Nav** per AC-A20 in `web/components/console/nav.ts`. New `NAV_ITEMS` order: Centers, Staff, Members, Audit log, **Queue**, **Settings**, Credits (soon).
@@ -68,12 +68,12 @@ Authoritative UX section (designer, 16 Dec): **[`ux-08a.md`](./ux-08a.md)** — 
 - **Security.**
   - RLS only. No service key in any 08-A path, and no new grant.
   - Explicit `centerId` on the refresh endpoint (D-30 applied to a polled read: the screen keeps the center it was opened for), checked against `access.centers` and then RLS.
-  - Least data (principle 5, P-3). Select lists exclude `user_id`, `membership_id`, names, phones, labels and ids beyond what aggregation needs. Ids used for aggregation (`visits.id`, `credit_ledger.visit_id`) stay on the server and are never serialised to the client. The monitor payload has no ids at all.
+  - Least data (principle 5, P-3). Select lists exclude `user_id`, `membership_id`, names, phones, labels and ids beyond what aggregation needs. Ids used for aggregation (`visits.id`, `credit_ledger.visit_id`) stay on the server and are never serialised to the client. The monitor payload has no id except the rendered center's own id (API §1a item 3): **the only UUID in the monitor's HTML, RSC payload and every `/console/queue/live` body is that center id** (T-A10); visible text and accessible names hold none. The counts page serialises no UUID at all except the same center id where a client component needs it (none planned); `data-ms` values are durations.
   - Platform admins see no names because none are selected. No profile or membership table is read.
   - URL params (`day`, `show`, `center`) are untrusted. They are validated and fall back to a default, and their text is never rendered.
   - The refresh endpoint is GET, read-only, `Cache-Control: no-store`, sends no CORS headers and is same-origin, behind `proxy.ts` (`matcher: ['/console/:path*']`, `web/proxy.ts:38`).
   - Settings: the PA check in the action, bounds and the expected-values check before any call; SQL re-checks gate and bounds. The action never logs its input.
-- **Accessibility handoff (designer).** State is shown with text + icon, never colour alone (architecture "Accessibility"). The guest marker is text ("Guest"), not colour. Counts and waits are real `<table>`s with captions and `scope` headers. Refresh status (stale, failed) is announced via `role="status"` without stealing focus. The 30 s update must not re-announce the whole table (polite live region on the summary only). Settings fields have labels, units (ms / s) and inline errors tied by `aria-describedby`. The centers toggle is a link or a pressed-state button. An axe test is needed on each new page (tester).
+- **Accessibility handoff (designer).** State is shown with text + icon, never colour alone (architecture "Accessibility"). The guest marker is text ("Guest"), not colour. Counts and waits are real `<table>`s with captions and `scope` headers. Refresh status (stale, failed) is announced via `role="status"` without stealing focus. The 30 s update must not re-announce the whole table: tables and status text are not live regions, and a separate hidden announcer speaks only the four events of `ux-08a.md` §1f (`MonitorAnnouncement`, API §1b). Settings fields have labels, units (ms / s) and inline errors tied by `aria-describedby`. The centers toggle is a link or a pressed-state button. An axe test is needed on each new page (tester).
 - **Privacy in logs.** No new logging. Sentry `scrubEvent` already covers web.
 
 ## Data model changes
@@ -97,10 +97,10 @@ export async function loadQueueMonitor(centerId: string): Promise<MonitorSnapsho
 - Read 2 (paged by `token_no`, 1000 per page, `.gt('token_no', last)`):
   `visits` `select('token_no, kind, orders!orders_visit_center_fk(kind, state, queued_at)')` `.eq('center_id', centerId).eq('service_day', T).eq('status', 'active').order('token_no').limit(1000)`.
   Only active visits can hold a `queued`/`preparing` order, a `served` tea or a `locked` shake: staff cancel, day close and shake served all move every open order out first, and a visit completes only when its shake is served (architecture "Order states"; deferred consistency check, M 1001 header l.6–7) [Certain].
-- Aggregation: rows = orders with `state in ('queued','preparing')`, with `visitKind` from `visits.kind`, each kind sorted by `queued_at` ascending then `token_no` ascending. `open` = row counts by state. `context.teaServed` = tea orders in `served`. `context.shakeLocked` = shake orders in `locked`. `serverNow` = `new Date().toISOString()` at read time (the client shows waiting time from `serverNow − queuedAt`, ticking locally from receipt, so the client clock is not trusted).
-- Each read carries `.abortSignal(AbortSignal.timeout(8_000))`. Any error or null data → null.
+- Aggregation: rows = orders with `state in ('queued','preparing')`, with `visitKind` from `visits.kind`, each kind sorted by `queued_at` ascending then `token_no` ascending. `open` = row counts by state. `context.teaServed` = tea orders in `served`. `context.shakeLocked` = shake orders in `locked`. `serverNow` = `new Date().toISOString()` at read time. The client shows each row's waiting time as `serverNow − queuedAt` of that snapshot, fixed until the next snapshot (no local ticking, FR-4), so the client clock is never used for waits.
+- The `timezone` must pass `centerServiceDay` (FR-2); otherwise → null (no fallback). Each read carries `.abortSignal(AbortSignal.timeout(8_000))`. Any error or null data → null.
 
-### 1a. Monitor refresh endpoint — `web/app/console/queue/live/route.ts` (decision A-3; recommended over a server action)
+### 1a. Monitor refresh endpoint — `web/app/console/queue/live/route.ts` (A-3 (a) = D3, owner default (16 Dec 11:47))
 - `GET /console/queue/live?center=<uuid>`. Response headers `Cache-Control: no-store`, `content-type: application/json`.
 - Checks, in order (first match answers; every refusal carries no rows):
 
@@ -115,7 +115,7 @@ export async function loadQueueMonitor(centerId: string): Promise<MonitorSnapsho
   | 7 | otherwise | 200 | `{ok:true, centerId, centerName, ...MonitorSnapshot}` |
 
   `center_unavailable` and `center_changed` are web-local codes (not `ERROR_CODES`, so `packages/**` is untouched). Rows 4–5 use only the already-loaded admission data: no extra read, and the cookie is used only to say *that* it changed, never to choose what is read (D-30).
-- The client calls with `fetch(url, { cache: 'no-store', redirect: 'manual', signal })`. An opaque redirect (from `proxy.ts` sign-out handling) or a 401 → navigate to `/console/access-changed`. 403 → UX "no longer available" card, polling stops. 409 → UX "center changed" card with `activeCenterName`, polling stops. 400/503, a 10 s timeout or a network error → a failed attempt (stale logic, AC-A4). A non-JSON body counts as a failed attempt.
+- The client calls with `fetch(url, { cache: 'no-store', redirect: 'manual', signal })` (built by `liveRequest`, API §1b). An opaque redirect (from `proxy.ts` sign-out handling) or a 401 → navigate to `/console/access-changed`. 403 → UX "no longer available" card, polling stops. 409 → UX "center changed" card with `activeCenterName`, polling stops. 400/503, any other status, a 10 s timeout or a network error → a failed attempt (stale logic, AC-A4). A non-JSON body, or a 200 body that fails `parseLiveBody`, counts as a failed attempt. The mapping is `classifyLiveResponse` (API §1b).
 - The page `web/app/console/queue/page.tsx` renders the first snapshot on the server through the same `loadQueueMonitor`, then hands `centerId`, the center name and the snapshot to the client component.
 - **The center id in the browser (orchestrator question 3): allowed.** The poller holds the center UUID as a prop and sends it as `?center=`. Reasons:
   1. D-30 needs the request to name its center, so the id (or something equivalent) has to come back from the browser on every poll.
@@ -123,6 +123,69 @@ export async function loadQueueMonitor(centerId: string): Promise<MonitorSnapsho
   3. A center UUID is not personal data (principle 5 is about members). It is already a client prop in 07's own write dialog (`web/components/console/AdjustCreditsDialog.tsx:58,69`, `centerId` prop, D-30).
   4. The 07 review fix #4 (07 spec.md l.617) kept ids out of `AuditFilters` because that component needed none. It was least data for that component, not a ban.
   5. Tampering gains nothing: rows 4–5 and RLS decide. The id stays out of visible text and accessible names (UX rule 2).
+
+### 1b. Monitor poller logic — `web/lib/queue-monitor-logic.ts` (T-A2; pure, no React, no Next, no Supabase import)
+The `QueueMonitor` client component only renders `state()` and wires browser events to the poller; every decision below lives here and is unit-tested with an injected env and fake timers (the `tv-board-logic.ts` pattern).
+```ts
+import type { MonitorSnapshot } from './queue-monitor-query';   // type-only import (the query module is server-only at runtime)
+export const MONITOR_REFRESH_MS = 30_000;
+export const MONITOR_TIMEOUT_MS = 10_000;
+export const MONITOR_STALE_MS = 2 * MONITOR_REFRESH_MS;          // 60_000
+export type LiveBody = MonitorSnapshot & { centerId: string; centerName: string };
+export type MonitorStopReason = 'center_changed' | 'center_unavailable' | 'access_changed';
+export type MonitorStatus = 'live' | 'failed' | 'stale' | 'stopped';
+export type MonitorAnnouncement = 'manual_ok' | 'failed' | 'stale' | 'recovered';   // ux-08a.md §1f, in that order
+export type MonitorState = {
+  body: LiveBody;                    // last good body; never merged with older reads, never cleared by a failure
+  lastOkAt: number;                  // env.now() when the last good body was accepted (the server render counts as the first)
+  inFlight: boolean;
+  manualInFlight: boolean;           // the current read was started by "Refresh now"
+  lastAttemptFailed: boolean;
+  online: boolean;
+  stopReason: MonitorStopReason | null;
+  activeCenterName: string | null;   // set only with stopReason 'center_changed'
+  announcement: { kind: MonitorAnnouncement; seq: number } | null;   // seq increments per announcement, so equal text can repeat
+};
+export type MonitorEnv = {
+  now(): number;
+  setTimeout(fn: () => void, ms: number): unknown;
+  clearTimeout(handle: unknown): void;
+  fetch(url: string, init: RequestInit): Promise<Response>;
+  isHidden(): boolean;
+  isOnline(): boolean;
+  navigate(path: '/console/access-changed'): void;
+};
+export type LiveOutcome =
+  | { kind: 'ok'; body: LiveBody }
+  | { kind: 'failed' }
+  | { kind: 'stop'; reason: MonitorStopReason; activeCenterName?: string };
+export type MonitorPoller = {
+  start(): void; stop(): void;
+  refreshNow(): void;                // no-op while inFlight, offline or stopped (a held read + two presses = 1 request)
+  onVisible(): void; onHidden(): void; onOnline(): void; onOffline(): void;
+  state(): MonitorState;
+};
+export function monitorIsStale(lastOkAt: number, now: number): boolean;            // now - lastOkAt >= MONITOR_STALE_MS (inclusive)
+export function monitorStatus(s: MonitorState, now: number): MonitorStatus;         // stopped > stale > failed > live
+export function nextDelayMs(s: MonitorState, hidden: boolean): number | null;        // null when hidden, offline, stopped or inFlight; else MONITOR_REFRESH_MS
+export function waitingMs(row: { queuedAt: string }, serverNow: string): number;    // max(0, Date.parse(serverNow) - Date.parse(row.queuedAt)); fixed per snapshot
+export function liveRequest(centerId: string, signal: AbortSignal): { url: string; init: RequestInit };
+  // url = `/console/queue/live?center=${encodeURIComponent(centerId)}`; init = { cache: 'no-store', redirect: 'manual', signal, headers: { accept: 'application/json' } }
+export function parseLiveBody(json: unknown, centerId: string): LiveBody | null;     // ok === true, centerId equal, every field of API §1 typed and enumerated, rows only queued|preparing; else null
+export function classifyLiveResponse(r: { type: string; status: number; json: unknown } | 'timeout' | 'network', centerId: string): LiveOutcome;
+  // type 'opaqueredirect' or status 0 with type 'opaqueredirect', or 401 → stop access_changed; 403 → stop center_unavailable;
+  // 409 with code 'center_changed' and a string activeCenterName → stop center_changed; 200 + parseLiveBody ok → ok; everything else → failed
+export function createMonitorPoller(cfg: { centerId: string; initial: LiveBody; initialAt: number }, env: MonitorEnv, onChange: (s: MonitorState) => void): MonitorPoller;
+```
+Behaviour (each line is a unit-test row):
+- `start()` schedules the first read `MONITOR_REFRESH_MS` after `initialAt` (the server render was the first read) and a stale wake-up at `lastOkAt + MONITOR_STALE_MS`. One read in flight; every read has its own `AbortController` aborted at `MONITOR_TIMEOUT_MS` → `'timeout'` → failed.
+- After any answer (ok or failed) the next read is scheduled `MONITOR_REFRESH_MS` after that answer, never overlapping. A manual read replaces the pending timer.
+- `onHidden()` clears the read timer (an in-flight read may finish and is applied); `onVisible()` reads once at once (unless inFlight, offline or stopped), then resumes the 30 s cadence.
+- `onOffline()` sets `online:false`, clears the read timer, keeps the stale wake-up; `onOnline()` reads once at once. `refreshNow()` is ignored while offline (the button is disabled; the guard is defensive).
+- Stale: the stale wake-up fires `onChange` when `monitorIsStale` becomes true, even with no read (hidden, offline, slow); it re-arms after every good read.
+- ok → replace `body`, set `lastOkAt`, clear `lastAttemptFailed`. failed → keep `body`, set `lastAttemptFailed`. stop → set `stopReason` (+ `activeCenterName`), clear every timer, never read again; `access_changed` also calls `env.navigate('/console/access-changed')`.
+- Announcements (§1f): `manual_ok` when a `refreshNow()` read lands ok; `failed` on the first failure after a good read only; `stale` once when stale begins; `recovered` on the first good read after a failure or a stale period (`recovered` wins over `manual_ok` if both apply). Automatic good reads announce nothing.
+- `stop()` (unmount) clears every timer and aborts the in-flight read without changing state.
 
 ### 2. Daily counts read — `web/lib/daily-counts-query.ts`
 ```ts
@@ -133,17 +196,19 @@ export type DailyCounts = {
   member: KindCounts; guest: KindCounts;
   creditBacks: { total: number; refund: number; adjustment: number };
   guestServed: { tea: number; shake: number };
-  waits: { tea: { day: WaitStats | null; byHour: Record<number, WaitStats> }; shake: { day: WaitStats | null; byHour: Record<number, WaitStats> } };
+  waits: { tea: { day: WaitStats | null; byHour: Record<number, WaitStats> }; shake: { day: WaitStats | null; byHour: Record<number, WaitStats> } };   // sparse: only hours with n ≥ 1
   tokensUsed: number;                                    // of TOKEN cap 9999
-  visitsByHour: Record<number, { member: number; guest: number }>;
+  visitsByHour: Record<number, { member: number; guest: number }>;   // sparse: only hours with ≥ 1 visit
   peakHour: number | null;
 };
 export function parseCountsDay(raw: unknown, today: string): string;   // window check, fallback = today
+export function countsDays(today: string): string[];                  // [T, T-1, …, T-6], pure calendar arithmetic on YYYY-MM-DD (UTC date math, no timezone)
+export function hourRows(c: DailyCounts): number[];                   // UI gap fill: every hour from min to max of the keys of visitsByHour ∪ waits.*.byHour, ascending; [] when none
 export async function loadDailyCounts(centerId: string, day: string): Promise<DailyCounts | null>;
 export function aggregateDailyCounts(input: { visits: VisitRow[]; creditBacks: CreditBackRow[]; timezone: string; day: string; days: string[] }): DailyCounts; // pure, unit-tested
 ```
 **2.1 Reads**
-- `centers` `select('timezone').eq('id', centerId).maybeSingle()`.
+- `centers` `select('timezone').eq('id', centerId).maybeSingle()`. Error, 0 rows or a timezone that `centerServiceDay` rejects → null (FR-2: no `Asia/Kolkata` fallback). The page computes T with the same helper; null there → the "couldn't load" card.
 - Visits (paged by `token_no`):
   `visits` `select('id, kind, status, end_reason, token_no, accepted_at, orders!orders_visit_center_fk(kind, state, queued_at, served_at)')` `.eq('center_id', centerId).eq('service_day', day).order('token_no').limit(1000)` [+ `.gt('token_no', last)`].
 - Credit-backs (paged by `id`):
@@ -161,14 +226,17 @@ export function aggregateDailyCounts(input: { visits: VisitRow[]; creditBacks: C
 - Percentile = **nearest rank**: sort ascending, `value[ceil(p × n) − 1]` (p = 0.5, 0.9). This equals Postgres `percentile_disc(p) within group (order by wait)` [Certain: definition]. The SQL check for tests:
   `percentile_disc(0.5|0.9) within group (order by floor(extract(epoch from o.served_at)*1000) - floor(extract(epoch from o.queued_at)*1000))` grouped by `extract(hour from o.queued_at at time zone c.timezone)`, over `orders o join visits v on v.id = o.visit_id join centers c on c.id = v.center_id where v.center_id = A and v.service_day = D and o.kind = K and o.served_at is not null`.
 - `day` = the same over all samples of the kind. `null` / absent hour when n = 0.
-- **The bucket rule is the same for every per-hour wait column.** The UX's per-hour "Teas served" / "Shakes served" columns are the sample counts `n` of the wait buckets, so they are bucketed by the hour the order **joined its queue** (`queued_at`), not by the hour it was served. The UX note "served counts sit next to the waits" relies on this. The column header or footnote should say so (designer; see "Answers to the UX draft" item 4).
-- **Method: nearest rank (= `percentile_disc`), not `percentile_cont`** (decision A-5). Metric 2's exact-match test uses the SQL above verbatim.
+- **Sparse in the data layer, filled in the UI.** `aggregateDailyCounts` returns `byHour` and `visitsByHour` with keys only for hours that hold at least one sample / visit; it never invents empty hours and never extends to the current hour. The page renders `hourRows(counts)`: every hour from the first to the last hour present in any of the three maps, empty hours in between shown with 0 and "—" (UX §2 rows rule, UX-AC-A32). Tests compare the data layer with SQL (which also returns only non-empty groups) and the page with the filled rows.
+- **The bucket rule is the same for every per-hour wait column.** The UX's per-hour "Teas served" / "Shakes served" columns are the sample counts `n` of the wait buckets, so they are bucketed by the hour the order **joined its queue** (`queued_at`), not by the hour it was served. The designer states this in the footnote under the table (`ux-08a.md` §2, l.164: "Teas served and Shakes served are counted in the hour the order joined its queue, the same hour as its wait."; planner check (g)); column names stay short.
+- **Method: nearest rank (= `percentile_disc`), not `percentile_cont`** (A-5 (a) = D5, owner default (16 Dec 11:47)). Metric 2's exact-match test uses the SQL above verbatim.
 
 **2.5 Signals**: `tokensUsed = max(token_no)` (0 if none). `visitsByHour` = center-local hour of `visits.accepted_at`, per kind. For a member that is the check-in time; for a guest it is the creation time (the guest insert sets `accepted_at`, M 1502 l.111). `peakHour` = argmax of member + guest, earliest hour on a tie, null if no visits.
 
 **2.6 Guest drinks served**: tea orders of guest visits with `state in ('served','completed')`; shake orders of guest visits with `state = 'served'`.
 
-**2.7 Page** `web/app/console/queue/counts/page.tsx`: `requireConsoleAccess()`, no active center → designer's "Create a center first" state. `day = parseCountsDay(searchParams.day, T)`. Renders `loadDailyCounts(access.activeCenter.id, day)`. null → "couldn't load" card with a retry link built from the parsed day.
+**2.7 Page** `web/app/console/queue/counts/page.tsx`: `requireConsoleAccess()`, no active center → designer's "Create a center first" state. `day = parseCountsDay(searchParams.day, T)`. Renders `loadDailyCounts(access.activeCenter.id, day)`. null → "couldn't load" card with a retry link built from the parsed day. Credit-backs percentage = `creditBacks.total / member.total` formatted by `formatPercent` ("—" when `member.total` = 0), with "{r} refunds · {a} adjustments" (UX-4 (a) = D9).
+
+**2.8 `data-ms` on wait cells (T-A1, accepted).** Every wait `<td>` of the counts page (median and p90, every hour row and "Whole day", tea and shake) carries `data-ms="<integer>"` = the exact `medianMs`/`p90Ms` from `aggregateDailyCounts`; cells showing "—" carry none. It is a testability attribute, not visible and not read by assistive technology (no ARIA change). It holds a duration only, no id or personal data, so it is allowed in the HTML/RSC payload (NFR Security). The visible text is `formatWaitStat(ms)` (API §7).
 
 ### 3. Settings — `web/lib/platform-settings.ts`, `web/app/console/settings/page.tsx`, `web/app/console/actions.ts`
 ```ts
@@ -184,11 +252,11 @@ export type SaveSettingsInput = { idempotencyKey: string; expected: PlatformSett
 export type SaveSettingsResult = { ok: true; noop: boolean; saved: PlatformSettings } | ActionFailure | { ok: false; code: 'settings_changed'; current: PlatformSettings };
 export async function savePlatformSettings(input: SaveSettingsInput): Promise<SaveSettingsResult>;
 ```
-- Steps: `admit()` → not PA → `forbidden`. Key not a UUID → `invalid_request`. `settingsError(expected)` or `settingsError(next)` → `invalid_value`. `loadPlatformSettings()` null → `error`. Current ≠ `expected` → `settings_changed` + `current` (web-local code, not in `ERROR_CODES`, so `packages/**` is untouched). Then `call('platform.settings', { idempotencyKey, staffPollIntervalMs, tvPollIntervalMs, tvServedLingerS })` [Certain body keys: `supabase/functions/console-admin/index.ts:217–228`]. Success → `{ok:true, noop: r.noop === true, saved}`.
+- Guard (A-4 (a) = D4, owner default (16 Dec 11:47)). Steps: `admit()` → not PA → `forbidden`. Key not a UUID → `invalid_request`. `settingsError(expected)` or `settingsError(next)` → `invalid_value`. `loadPlatformSettings()` null → `error`. Current ≠ `expected` → `settings_changed` + `current` (web-local code, not in `ERROR_CODES`, so `packages/**` is untouched). Then `call('platform.settings', { idempotencyKey, staffPollIntervalMs, tvPollIntervalMs, tvServedLingerS })` [Certain body keys: `supabase/functions/console-admin/index.ts:217–228`]. Success → `{ok:true, noop: r.noop === true, saved}`.
 - Failure codes passed through: `invalid_value`, `forbidden`, `idempotency_conflict`, `rate_limited`, `error`. `unauthorized`/`pin_change_required` redirect via `call()` (`web/app/console/actions.ts:42–46`). Idempotency keys follow D-48 as 07 amended it (13 Dec): the same key only after no answer (network, timeout, 5xx), a new key after any definite answer or a changed value (UX §3b).
 - `ConsoleAction` in `web/lib/supabase-server.ts:123` gains `'platform.settings'` (P-8). `ledger.adjust` is left as 07 left it.
 - Page: PA only (CA → `redirect('/console')`). null → "couldn't load" card.
-- Units (UX-2 (a), whole seconds): the form shows and accepts whole seconds. The action receives **milliseconds** for the intervals (`seconds × 1000`) and seconds for linger, exactly the `platform.settings` body. `settingsError` validates the ms/s values, so a stored non-whole-second interval (possible only from an old raw call) is still a valid `expected` value.
+- Units (UX-2 (a) = D7, owner default (16 Dec 11:47), whole seconds): the form shows and accepts whole seconds. The action receives **milliseconds** for the intervals (`seconds × 1000`) and seconds for linger, exactly the `platform.settings` body. `settingsError` validates the ms/s values, so a stored non-whole-second interval (possible only from an old raw call) is still a valid `expected` value.
 - The expected-values check narrows but does not close a lost update between the read and the SQL update. SQL has no compare-and-set on settings [Certain: M 1002 l.67–79]. Accepted: one platform-wide row, a handful of PAs, and the audit row records before/after (Risk 6).
 
 ### 4. Centers — `web/lib/centers-query.ts`, `web/components/console/CentersTable.tsx`
@@ -204,6 +272,26 @@ export async function savePlatformSettings(input: SaveSettingsInput): Promise<Sa
 ```
 (inserted after "Audit log"; the two `soon` entries for Queue and Settings are removed.)
 
+### 6. Service day — `web/lib/service-day.ts` (T-A3; pure)
+```ts
+export function validTimezone(tz: unknown): string | null;              // non-empty string accepted by Intl.DateTimeFormat; else null
+export function centerServiceDay(tz: unknown, atMs: number): string | null;   // 'YYYY-MM-DD' of atMs in tz via Intl 'en-CA'; null if validTimezone(tz) is null (FR-2, no fallback)
+export function centerHour(tz: string, iso: string): number;           // 0–23, Intl { hour: 'numeric', hourCycle: 'h23' } (API §2.4/2.5)
+```
+Used by `loadQueueMonitor`, `loadDailyCounts`, `aggregateDailyCounts` and both pages. `parseCountsDay` and `countsDays` live in `daily-counts-query.ts` (they take T as input).
+
+### 7. Number formats — `web/lib/ops-format.ts` (T-A3; pure, web-local per UX §0.6, never `packages/**`)
+```ts
+export const NO_DATA = '—';
+export function formatCount(n: number): string;                 // en-IN grouping, 0 → '0'
+export function formatTokensUsed(highest: number): string;      // '{formatCount(highest)} of 9,999'
+export function formatMonitorWaiting(ms: number): string;       // floor minutes: 'Under 1 min' | '{m} min' | '{h} h {m} min'
+export function formatWaitStat(ms: number | null): string;      // null → NO_DATA; nearest second: '{s} s' | '{m} min {s} s' ('4 min' when s = 0) | '{h} h {m} min'
+export function formatPercent(part: number, whole: number): string;   // whole 0 → NO_DATA; >0 and <0.5 % → '<1%'; else whole percent, half up
+export function formatHourBucket(hour: number): string;         // '7–8 am', '11 am – 12 pm', '12–1 pm', '11 pm – 12 am'
+```
+Tokens use `formatToken` from `@wp/domain` (import only). Screen-reader variants (e.g. "token 0 1 5", "no data") are the component's job, from UX §0.6/§7.
+
 ## Existing code affected
 | File | Change | Tests touching it today |
 |---|---|---|
@@ -213,7 +301,7 @@ export async function savePlatformSettings(input: SaveSettingsInput): Promise<Sa
 | `web/app/console/centers/page.tsx`, `web/app/console/page.tsx` | pass `showInactive` from `searchParams.show` | same as above |
 | `web/lib/supabase-server.ts:123–137` | `ConsoleAction` + `'platform.settings'` | none direct |
 | `web/app/console/actions.ts` | new export `savePlatformSettings` | `web/lib/console-actions-*.test.ts` (existing exports unchanged) |
-| new: `web/lib/queue-monitor-query.ts`, `web/lib/queue-monitor-logic.ts`, `web/lib/daily-counts-query.ts`, `web/lib/platform-settings.ts`, `web/app/console/queue/page.tsx`, `web/app/console/queue/live/route.ts`, `web/app/console/queue/counts/page.tsx`, `web/app/console/settings/page.tsx`, `web/components/console/QueueMonitor.tsx` (client), `DailyCountsView.tsx`, `SettingsForm.tsx` (client) | — | — |
+| new: `web/lib/queue-monitor-query.ts`, `web/lib/queue-monitor-logic.ts` (API §1b), `web/lib/daily-counts-query.ts`, `web/lib/service-day.ts` (API §6), `web/lib/ops-format.ts` (API §7), `web/lib/platform-settings.ts`, `web/app/console/queue/page.tsx`, `web/app/console/queue/live/route.ts`, `web/app/console/queue/counts/page.tsx`, `web/app/console/settings/page.tsx`, `web/components/console/QueueMonitor.tsx` (client), `DailyCountsView.tsx`, `SettingsForm.tsx` (client) | — | — |
 
 **Existing tests that change (owner O-4; nothing else may change):**
 1. `apps/web/lib/console-nav.test.ts:11–36`: in the three characterization cases, the loops `for (const label of ['Credits', 'Queue', 'Settings'])` at l.14, l.24 and l.33 shrink to `['Credits']` (the Credits "soon" assertions stay), and the title at l.11 drops "Queue/Settings". New Queue/Settings assertions go in a new describe. Cases l.38–42 and l.47–88 are unedited.
@@ -402,7 +490,7 @@ Tables, tabs, picker, fields, dialog and buttons are found by role, caption, hea
 To be applied in one `arch:` commit when 08 next holds the architecture lock (08-B start, after 07 B16), or by the owner on main:
 1. **Stack → apps/web:** "From 08 the console Queue monitor (`/console/queue`, 30 s, through Vercel) and daily counts read the base tables `visits`/`orders`/`credit_ledger` under the viewer's RLS (CA own centers, PA all). No view or RPC; no names or ids to the client."
 2. **D-56 amendment:** console read path for CA/PA = base tables, because `staff_queue` is staff/CA-scoped and returns 0 rows to a PA without a center role. `staff_queue` stays the staff app's read.
-3. **D-57 amendment:** the console monitor polls a Vercel route at 30 s (not the platform interval), pauses when hidden, and is stale after 60 s.
+3. **D-57 amendment:** the console monitor polls a Vercel route at 30 s (not the platform interval), pauses when hidden or offline (the TV's ignore-`onLine` rule stays TV-only), shows waits fixed per snapshot, and is stale at ≥ 60 s since the last good read.
 4. **D-59 amendment:** "edit UI in 08" is done: `/console/settings` (PA). It refuses if the row changed since the form opened. Remove "Until 08 (R-10 (a))…".
 5. **D-62:** propose dropping the hosted `/console/centers` 90 s axe relaxation once one nightly after 08's merge shows the active-only render well inside 60 s (evidence: the `centers rows scanned` annotation, `e2e/console-a11y.spec.ts:48–51`). This needs the owner's OK and a test change.
 6. **Release policy 3(c):** the 07-B paper tally gains the O-1 "member / walk-in" column, and R1.md compares member + guest visits per day with the paper total (adoption). The paper peak-wait baseline uses the O-1 spans.
@@ -410,22 +498,48 @@ To be applied in one `arch:` commit when 08 next holds the architecture lock (08
 8. **product.md (owner):** define "Adoption" per O-1 (b) in the metrics table (not architecture.md).
 
 ## Answers to the UX draft (`ux-08a.md`, orchestrator questions 16 Dec)
-1. **Open orders = `queued` + `preparing` (the TV's open set): confirmed.** Served teas (`tea.state = 'served'`, waiting for Tea done) and locked shakes (`shake.state = 'locked'`, waiting for their tea) become count lines only (`context.teaServed`, `context.shakeLocked`, API §1). They come from the same read: every such order belongs to an active visit of today [Certain: architecture "Order states"]. One correction to the wording: "Also k shakes waiting for their tea" counts **every** locked shake, including those whose tea is still in queue. So the number usually equals the open tea visits plus the served teas. It is true as written, but the designer may want "Also k shakes locked until their tea is done" (UX-3 owner call).
+1. **Open orders = `queued` + `preparing` (the TV's open set): confirmed.** Served teas (`tea.state = 'served'`, waiting for Tea done) and locked shakes (`shake.state = 'locked'`, waiting for their tea) become count lines only (`context.teaServed`, `context.shakeLocked`, API §1). They come from the same read: every such order belongs to an active visit of today [Certain: architecture "Order states"]. "Also k shakes locked until their tea is done" counts **every** locked shake, including those whose tea is still in queue (so it usually equals the open tea visits plus the served teas); the designer adopted that wording (UX-3 (a) = D8, owner default (16 Dec 11:47)).
 2. **Refresh API = GET route handler `/console/queue/live?center=<uuid>`** (decision A-3 (a)). Definite answers: 200 snapshot; 409 `center_changed` + `activeCenterName` (another tab switched the active center); 403 `center_unavailable` (deactivated, role removed, or never eligible: one answer, no oracle); 401 `unauthorized` (or an opaque redirect from `proxy.ts`) → `/console/access-changed`; 400 `invalid_request`; 503 `error` (transient → stale logic). It never falls back to the cookie's center: the cookie only tells the server *that* the center changed (API §1a table).
 3. **Center id in the browser: allowed.** The poller holds the UUID and sends it on each poll. A server action would carry it through the client too (bound arguments are not encrypted), the id is not personal data, 07's own `AdjustCreditsDialog` already takes `centerId` as a prop (D-30), and 07 fix #4 was least data for a component that needed no id. Reasons in full under API §1a.
 4. **Hour buckets and percentile.** Visits and Guests by the center-local hour of `visits.accepted_at` (member check-in, guest creation). Waits **and the per-hour "Teas served"/"Shakes served" columns** by the center-local hour of `orders.queued_at` (tea: check-in; shake: unlock), because those columns are the samples behind the waits. Percentile = **nearest rank** = Postgres `percentile_disc(p)`: sort ascending, take `value[ceil(p·n) − 1]`. Waits in whole ms on both sides (`floor(epoch·1000)` difference). The exact SQL is in API §2.4. The UX formats seconds afterwards (rounding is display only and never enters the comparison; the tester compares the data layer, `aggregateDailyCounts`, to SQL, and the page to the formatted value).
-5. **UX-5 setting names: recommend (b)**, the existing audit labels "Staff refresh", "TV refresh", "TV keeps served orders" (`web/lib/audit-copy.ts:154–158`). That keeps `audit-copy.ts` and its unit test untouched, which stays inside O-4's three approved test changes. (a) would be a fourth existing-test change that needs a new owner ruling.
+5. **UX-5 setting names: (b)** (= A-6 (b) = D6, owner default (16 Dec 11:47)), the existing audit labels "Staff refresh", "TV refresh", "TV keeps served orders" (`web/lib/audit-copy.ts:154–158`). That keeps `audit-copy.ts` and its unit test untouched, which stays inside O-4's three approved test changes. (a) would be a fourth existing-test change that needs a new owner ruling.
 6. **Settings audit link:** `/console/audit?scope=platform&category=center` is correct. `platform.*` actions fall in category `center` [Certain: `supabase/migrations/20261212000003_audit_read.sql:14,31`].
-7. **UX-2 whole seconds:** compatible. API §3 sends ms for intervals, and a stored non-whole-second value stays a valid "expected" value.
+7. **UX-2 whole seconds (D7, owner default (16 Dec 11:47)):** compatible. API §3 sends ms for intervals, and a stored non-whole-second value stays a valid "expected" value.
 8. **Centers result line "Showing {n} active centers"** needs only the list length (no count query). AC-A19's extra one-row probe runs only when the active list is empty.
 
-## Decisions for the owner (A-*)
-- **A-1 Where the daily counts live.** (a) Their own route `/console/queue/counts`, linked from the Queue page (tab/link), no new nav item, no auto-refresh. (b) The same page below the monitor: the 30 s refresh would then either re-read a whole day every 30 s or refresh only half the page, which is confusing. (c) A new nav entry "Daily counts": outside P-5. **Recommend (a).**
-- **A-2 Centers loader signature.** (a) `loadCenters({ activeOnly })`, with the no-argument call unchanged: 0 edits to `centers-query.test.ts`, and the new cases are added by the tester. (b) Change the default to active-only and use the O-4 approval for case (a). **Recommend (a)**: fewer test edits, same behaviour.
-- **A-3 Monitor refresh transport.** (a) GET route handler `/console/queue/live?center=` (abortable with `AbortController`, not queued behind other server actions, plain HTTP status codes for the stale, `center_changed`, `center_unavailable` and signed-out states; the center id travels in the URL). (b) A server action returning the snapshot (matches the console's write pattern, but Next.js runs server actions one at a time per client and the browser cannot abort one, so a slow poll delays any other action on the page and needs a client-side "ignore late result" timer). (c) `router.refresh()` every 30 s (re-renders the whole layout, including admission, gives no clean success/failure signal for staleness, and causes focus/scroll churn for screen readers). **Recommend (a).**
-- **A-4 Settings "changed meanwhile" guard.** (a) Re-read before the call and refuse with `settings_changed` (web-only, narrows the race, no migration). (b) No guard: the last writer wins, and the audit row shows it. (c) A real compare-and-set in SQL: a migration, so not possible in 08-A. **Recommend (a).**
-- **A-6 Setting labels (= UX-5).** (a) New form labels, with the audit Details labels changed to match (a fourth existing-test change outside O-4). (b) Reuse the audit labels "Staff refresh", "TV refresh", "TV keeps served orders". **Recommend (b).**
-- **A-5 Waits percentile rule.** (a) Nearest rank (= `percentile_disc`): always a real observed wait, easy to match exactly in SQL. (b) Interpolated (= `percentile_cont`): smoother, but a JS/SQL float mismatch risk in the exact-match test. **Recommend (a).**
+## Decisions (owner default (16 Dec 11:47))
+Owner standing instruction, 16 Dec 11:47 (plan.md): the recommended option applies until the owner returns; each is logged as "owner default (16 Dec 11:47)" and the owner may reverse any of them. D-numbers are the orchestrator's list; A-/UX- numbers are this spec's and `ux-08a.md` §9.
+
+| D | Spec / UX id | Decision (owner default (16 Dec 11:47)) | Rejected (why) |
+|---|---|---|---|
+| D1 | A-1 = UX-1 | (a) counts on their own route `/console/queue/counts`, behind a "Daily counts" tab under the one "Queue" nav item; no auto-refresh | (b) below the monitor: a 30 s refresh would re-read a whole day or refresh half a page; (c) a new nav item: outside P-5 |
+| D2 | A-2 | (a) `loadCenters({ activeOnly })`; the no-argument call is byte-for-byte unchanged, so `centers-query.test.ts` (a) needs no edit | (b) active-only default: uses the O-4 approval for one more test edit, same behaviour |
+| D3 | A-3 | (a) GET route `/console/queue/live?center=` (abortable, not queued behind server actions, plain status codes) | (b) server action: serialised per client, not abortable; (c) `router.refresh()`: re-renders the layout, no success/failure signal, focus churn |
+| D4 | A-4 | (a) re-read before the call and refuse `settings_changed` (copy: `ux-08a.md` §3c, UX-AC-A31) | (b) last writer wins; (c) SQL compare-and-set: a migration, not possible in 08-A |
+| D5 | A-5 | (a) nearest rank = `percentile_disc` | (b) `percentile_cont`: float mismatch risk in the exact-match test |
+| D6 | A-6 = UX-5 | (b) reuse the audit labels "Staff refresh", "TV refresh", "TV keeps served orders"; `audit-copy.ts` and its test unchanged | (a) new labels: a fourth existing-test change outside O-4 |
+| D7 | UX-2 | (a) whole seconds in the form; ms to the action for the intervals | (b) one decimal |
+| D8 | UX-3 | (a) context lines "Also {k} teas served, waiting for Tea done." and "Also {k} shakes locked until their tea is done." (AC-A1, no longer conditional; cut first if 08-A slips) | (b) leave them out |
+| D9 | UX-4 | (a) "Credits given back" with the refund / adjustment split and the % of member visits (AC-A9, no longer conditional) | (b) one number only |
+
+## Planner reconciliations (16 Dec)
+- (b) Monitor button "Refresh now"; counts keeps "Refresh" (AC-A3, FR-5).
+- (c) Waiting times do not tick locally; they change only when a snapshot lands (FR-4, API §1, `waitingMs` in §1b).
+- (e) Unreadable center timezone → error card, no `Asia/Kolkata` fallback; the audit-page citation corrected (FR-2, API §1, §2.1, §6).
+- (f) Data layer returns sparse hour buckets; the UI fills from the first to the last hour with data (AC-A11, API §2.4, `hourRows`).
+- (g) Served counts are bucketed by `queued_at` hour; the designer's footnote states it (API §2.4, `ux-08a.md` l.164).
+- (h) Offline: auto-refresh paused, "Refresh now" disabled; D-57's ignore-`onLine` rule is TV-only (FR-4, AC-A4).
+- Conflicts item 1 now quotes intent l.65 correctly ("validates bounds itself").
+
+## Answers to the tester flags (Test strategy §11)
+- **T-A1 accepted:** `data-ms` on every wait cell (API §2.8). Testability only, not visible, no ARIA; durations, no ids.
+- **T-A2 answered:** `queue-monitor-logic.ts` API and behaviour rows in API §1b (`createMonitorPoller`, `monitorIsStale`, `monitorStatus`, `nextDelayMs`, `classifyLiveResponse`, `parseLiveBody`, `liveRequest`, `waitingMs`).
+- **T-A3 answered:** `web/lib/ops-format.ts` (API §7) and `web/lib/service-day.ts` (API §6) are in "Existing code affected". Note for the tester: FR-2 now makes an invalid or empty timezone return **null** (error), not `Asia/Kolkata`; the §3 row A7 expectation "empty or invalid timezone → `Asia/Kolkata`" must follow (Test strategy is the tester's section; not edited here).
+- **T-A7 chosen: inclusive `≥`.** Stale when `now − lastOkAt ≥ 60_000` (60,000 ms stale, 59,999 ms not), via web-local `monitorIsStale`; `pollIsStale` (strict `>`) is not used by the monitor and stays unchanged in `packages/**`. UX "after 60 s" / "≥ 60 s" matches with no copy change. The §3 row A4 boundary (60,000 not stale / 60,001 stale) must flip to 59,999 not stale / 60,000 stale (tester).
+- **T-A8 confirmed, no CI change.** The `web e2e (Playwright, ephemeral)` job runs on `ubuntu-latest`, which has the `psql` client, and the job already calls `psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres"` in its "Disable wp-* cron jobs" step (`.github/workflows/ci.yml:229–230`) before Playwright runs in the same job (l.256). The DB URL is not exported to the environment (only `SUPABASE_URL`, keys; l.235–244), so the helper hard-codes the local URL, as the cron step does. Guard for `e2e/test-utils/local-sql.ts`: refuse (throw before any spawn) unless `SUPABASE_URL` is `http://127.0.0.1:<port>` or `http://localhost:<port>` and `WP_BASE_URL` is unset or starts with `http://localhost` (the `local` rule of `playwright.config.ts:4–5`; PR CI leaves `WP_BASE_URL` unset); the connection string is a constant, never read from the environment; `execFileSync('psql', [...])` with no shell; print no result rows. On the hosted nightly (`regression.yml`, hosted `SUPABASE_URL`) the guard refuses, so every L test must `test.skip` on the same local check before calling it. It is a test path (`**/test-utils/**`), tester-owned; the builder writes nothing for it.
+- **T-A6 owner default (16 Dec 11:47): every settings e2e case is local-only (L)**, the read-only ones included (CA redirect, prefilled values, validation with the 0-POST watcher, dialog open → Cancel), per the intent ("must never run on hosted dev", l.68). 08-A adds 0 hosted settings rows; the hosted nightly covers settings only through `@smoke` pins and unit tests.
+- **T-A10 confirmed:** the privacy check is "the only UUID in the client payload (HTML, RSC payload, `/console/queue/live` bodies) is the rendered center's id"; visible text and accessible names hold no UUID (NFR Security).
+- T-A4 (designer copy), T-A5, T-A9: no architect change (T-A4 done in `ux-08a.md` §3c / UX-AC-A31).
 
 ## Risks & areas of concern (ranked)
 1. **Guest orders dropped by a wrong embed** (PostgREST FK hint). Without `!orders_visit_center_fk` the read is ambiguous or, if hinted to `orders_visit_fk`, silently loses every guest order (null `user_id`). Control: the exact select strings above, plus a guest-visit e2e/unit case that fails if guest orders are missing. [Likely → must be tested]
