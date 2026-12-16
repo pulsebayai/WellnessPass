@@ -620,3 +620,8 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - State: committed locally (`arch:`), not pushed.
 - Assumptions: [Certain] widening `ActionFailure` breaks the seven existing dialogs (builder report; their `errorCopy` takes `ErrorCode`); [Certain] before 08-B a non-menu action could never return `last_active_item`/`menu_full` (`consoleAdmin` mapped unknown codes to `error`), so the overload preserves behaviour; [Likely] `console-admin` never answers a menu-local code for a non-menu action, so that mapping is defensive only.
 - Next: tester pushes B7 tests (f61b2a5) if not yet red-confirmed → builder B7 (08f992c) → green → verifier B7 (checks the deviation entry, `ActionFailure` unchanged vs origin/main, the seven dialogs untouched). W2 tester/builder follow API §5 as amended.
+
+#### tester · 08-B B7 red · 2026-12-16 (recorded by orchestrator from the tester's local report)
+- Produced: f61b2a5 (`test:`): `lib/console-actions-menu.test.ts` (249 cases: F-4 shape checks, exact bodies at the argument's `centerId`, refusals passed through, redirect, no logging) and `lib/console-admin-menu-codes.test.ts` (21). Ruling R-B7A (5f7f77e) pushed alongside: menu actions return `MenuActionResult`; `ActionFailure` unchanged.
+- Red run **49846952518** (d84a3a0), `unit`: apps/web 2 files / 251 failed, 1394 passed. console-actions-menu 249 (each on its guard "08-B <name> not built"); console-admin-menu-codes 2 (`last_active_item` and `menu_full` mapped to `error`); 19 code pins green.
+- Next: builder B7 (drafted 08f992c).
