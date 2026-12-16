@@ -247,9 +247,9 @@ describe('loadCenters pages past PostgREST max_rows by keyset on id (centers lis
 });
 
 describe('the centers page uses the paged loader', () => {
-  it('CentersTable.tsx imports loadCenters from @/lib/centers-query and runs no centers query of its own', () => {
+  it('CentersTable.tsx imports loadCenters or loadCentersList from @/lib/centers-query and runs no centers query of its own', () => {
     const src = readFileSync(fileURLToPath(new URL('../components/console/CentersTable.tsx', import.meta.url)), 'utf8');
-    expect(src).toMatch(/import\s*\{[^}]*\bloadCenters\b[^}]*\}\s*from\s*'@\/lib\/centers-query'/);
+    expect(src).toMatch(/import\s*\{[^}]*\bloadCenters(?:List)?\b[^}]*\}\s*from\s*'@\/lib\/centers-query'/);
     expect(src.includes(".from('centers')")).toBe(false);
   });
 });

@@ -378,3 +378,28 @@ test('@smoke anon rpc/queue_create_guest_visit is refused, nothing executed', as
   expect((parsed as { ok?: unknown } | null)?.ok, 'queue_create_guest_visit: no function body returned').toBeUndefined();
   expect(['42501', 'PGRST202'], 'queue_create_guest_visit: permission denied').toContain((parsed as { code?: string } | null)?.code);
 });
+
+// 08-A A10 (spec-08a.md Test strategy §7): read-only, no sign-in, safe for prod (`--grep @smoke --no-deps`).
+// Pins, green on arrival: proxy.ts already sends every signed-out /console/* request to /login, so nothing runs past the
+// proxy. Recorded as pins in the A10 red run, not as red tests.
+test('@smoke signed-out GET /console/queue/live → redirect to /login (or 401), no rows', async ({ request }) => {
+  const res = await request.get('/console/queue/live?center=00000000-0000-4000-8000-000000000000', { maxRedirects: 0 });
+  const status = res.status();
+  expect(status, 'never 200').not.toBe(200);
+  if (status === 401) {
+    expect(await res.json()).toEqual({ ok: false, code: 'unauthorized' });
+  } else {
+    expect([302, 303, 307, 308], `redirect (got ${status})`).toContain(status);
+    expect(new URL(res.headers()['location'] ?? '', 'http://x').pathname, 'redirect target').toBe('/login');
+  }
+  const body = await res.text();
+  expect(body, 'no tea key').not.toContain('"tea"');
+  expect(body, 'no shake key').not.toContain('"shake"');
+});
+
+test('@smoke signed-out /console/queue, /console/queue/counts, /console/settings redirect to /login', async ({ page }) => {
+  for (const path of ['/console/queue', '/console/queue/counts', '/console/settings']) {
+    await page.goto(path);
+    await expect(page, path).toHaveURL(/\/login(\?|$)/);
+  }
+});

@@ -3,6 +3,7 @@ import { redirect } from 'next/navigation';
 import { isValidPin, isValidQuantity, normalizeOrderId, normalizePhoneIN, type ErrorCode, type StaffRole } from '@wp/domain';
 import { ConsoleUnavailableError, requireConsoleAccess, type Admitted } from '@/lib/access';
 import { isValidAdjustment } from '@/lib/adjustment';
+import { loadPlatformSettings, settingsError, type PlatformSettings } from '@/lib/platform-settings';
 import { consoleAdmin, type ConsoleAction } from '@/lib/supabase-server';
 
 // Console writes (spec API → Web server actions; D-22, A-35/A-36). Each action re-checks admission first, then calls
@@ -339,4 +340,48 @@ export async function adjustCredits(input: AdjustCreditsInput): Promise<LedgerWr
   const out: LedgerWriteResult & { visitId?: string | null } = ledgerOk(r);
   out.visitId = id(r, 'visitId') ?? null;
   return out;
+}
+
+// ---------- 08-A platform settings (spec API §3; FR-6; D-22, D-48, D-59) ----------
+
+export type SaveSettingsInput = {
+  idempotencyKey: string;
+  /** The values the form holds as current (its baseline); the save is refused if the stored row differs. */
+  expected: PlatformSettings;
+  /** The new values: intervals in ms, linger in s (the `platform.settings` body). */
+  next: PlatformSettings;
+};
+export type SaveSettingsResult =
+  | { ok: true; noop: boolean; saved: PlatformSettings }
+  | ActionFailure
+  | { ok: false; code: 'settings_changed'; current: PlatformSettings };
+
+const sameSettings = (a: PlatformSettings, b: PlatformSettings) =>
+  a.staffPollIntervalMs === b.staffPollIntervalMs && a.tvPollIntervalMs === b.tvPollIntervalMs && a.tvServedLingerS === b.tvServedLingerS;
+
+/** Saves the three platform-wide values (platform admin only). Check order (API §3): admission → role → key → values
+ * → fresh read → compare with `expected` (owner default D4: `settings_changed` + the stored values, nothing written)
+ * → one console-admin call. SQL has no compare-and-set on settings; the compare narrows the lost-update window only.
+ * A stored row that already equals `next` is forwarded too (spec §9 37, I-1): after a lost answer the retry carries
+ * the same key, and console-admin replays the stored answer or answers noop, so the save never shows a false
+ * `settings_changed`. The caller's key and body are forwarded unchanged. */
+export async function savePlatformSettings(input: SaveSettingsInput): Promise<SaveSettingsResult> {
+  const access = await admit();
+  if (failed(access)) return access;
+  if (access.role !== 'platform_admin') return { ok: false, code: 'forbidden' };
+  if (!isUuid(input?.idempotencyKey)) return { ok: false, code: 'invalid_request' };
+  const expected = input.expected ?? ({} as PlatformSettings);
+  const next = input.next ?? ({} as PlatformSettings);
+  if (settingsError(expected) || settingsError(next)) return { ok: false, code: 'invalid_value' };
+  const current = await loadPlatformSettings();
+  if (current === null) return { ok: false, code: 'error' };
+  if (!sameSettings(current, expected) && !sameSettings(current, next)) return { ok: false, code: 'settings_changed', current };
+  const saved: PlatformSettings = {
+    staffPollIntervalMs: next.staffPollIntervalMs,
+    tvPollIntervalMs: next.tvPollIntervalMs,
+    tvServedLingerS: next.tvServedLingerS,
+  };
+  const r = await call('platform.settings', { idempotencyKey: input.idempotencyKey, ...saved });
+  if (!r.ok) return r;
+  return { ok: true, noop: r.noop === true, saved };
 }

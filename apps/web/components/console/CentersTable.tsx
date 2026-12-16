@@ -1,7 +1,9 @@
 import Link from 'next/link';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { NewCenterButton } from './NewCenterDialog';
-import { loadCenters, type CenterRow } from '@/lib/centers-query';
+import { loadCentersList, type CenterRow } from '@/lib/centers-query';
+import { formatCount } from '@/lib/ops-format';
+import { FocusHeadingOnChange } from './FocusHeadingOnChange';
 
 // Platform admin centers list (spec UX §3a) with "+ New center" (B, step 22). Rows come from the paged loader.
 
@@ -45,35 +47,79 @@ export function CentersTable({ rows }: { rows: CenterRow[] }) {
   );
 }
 
-/** Centers content: `/console/centers`, and the `/console` landing for a platform admin without an active center. */
-export async function CentersSection({ retryHref }: { retryHref: string }) {
-  const rows = await loadCenters();
+const CENTERS_PATH = '/console/centers';
+const linkClass = 'font-medium text-green underline focus:outline-none focus-visible:ring-2 focus-visible:ring-green';
+const toggleClass =
+  'inline-flex min-h-12 items-center rounded-lg border border-line bg-paper px-4 font-medium text-ink hover:bg-mint focus:outline-none focus-visible:ring-2 focus-visible:ring-green';
+
+/** Result line (UX §4, §13 5): default "Showing {n} active centers."; inactive shown "Showing all {n} centers, active first.". */
+function resultLine(n: number, showInactive: boolean): string {
+  if (showInactive) return n === 1 ? 'Showing 1 center.' : `Showing all ${formatCount(n)} centers, active first.`;
+  return n === 1 ? 'Showing 1 active center.' : `Showing ${formatCount(n)} active centers.`;
+}
+
+/**
+ * Centers content: `/console/centers`, and the `/console` landing for a platform admin without an active center.
+ * 08-A (FR-7, UX §4): active centers only unless `showInactive` (`?show=inactive`); the toggle always targets
+ * `/console/centers` and shows in every state but the couldn't-load card; the retry keeps the toggle. Reads only through
+ * `loadCentersList` (the probe for inactive centers lives there, L-1).
+ */
+export async function CentersSection({ retryHref, showInactive }: { retryHref: string; showInactive: boolean }) {
+  const list = await loadCentersList(showInactive);
+  const toggleHref = showInactive ? CENTERS_PATH : `${CENTERS_PATH}?show=inactive`;
+  const toggle = (
+    <Link href={toggleHref} className={toggleClass}>
+      {showInactive ? 'Hide inactive centers' : 'Show inactive centers'}
+    </Link>
+  );
   return (
     <section aria-labelledby="centers-title">
       <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
         <div>
           <p className="text-sm font-semibold uppercase tracking-widest text-green">Network</p>
-          <h1 id="centers-title" className="mt-1 text-2xl font-semibold">
+          <h1 id="centers-title" tabIndex={-1} className="mt-1 text-2xl font-semibold focus:outline-none">
             Centers
           </h1>
         </div>
         <NewCenterButton />
       </div>
-      {rows === null ? (
+      <FocusHeadingOnChange scope="centers-show" value={showInactive ? 'inactive' : 'active'} headingId="centers-title" />
+      {list === null ? (
         <div role="alert" className="rounded-3xl border border-line bg-paper p-6">
           <p className="font-medium text-danger">
             <span aria-hidden="true">! </span>We couldn&apos;t load centers.
           </p>
-          <a href={retryHref} className="mt-2 inline-block font-medium text-green underline">
+          <a href={retryHref + (showInactive ? '?show=inactive' : '')} className="mt-2 inline-block font-medium text-green underline">
             Try again
           </a>
         </div>
-      ) : rows.length === 0 ? (
-        <p className="rounded-3xl border border-dashed border-line bg-paper p-10 text-center">
-          No centers yet. Create the first center, then add its center admin.
-        </p>
+      ) : list.rows.length === 0 ? (
+        <>
+          <div className="mb-4">{toggle}</div>
+          {!showInactive && list.inactiveExist ? (
+            <p className="rounded-3xl border border-dashed border-line bg-paper p-10 text-center">
+              No active centers. Create a center, or{' '}
+              <Link href={toggleHref} className={linkClass}>
+                show inactive centers to reactivate one
+              </Link>
+              .
+            </p>
+          ) : (
+            <p className="rounded-3xl border border-dashed border-line bg-paper p-10 text-center">
+              No centers yet. Create the first center, then add its center admin.
+            </p>
+          )}
+        </>
       ) : (
-        <CentersTable rows={rows} />
+        <>
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-4">
+            <p data-testid="centers-result-line" className="text-sm text-muted">
+              {resultLine(list.rows.length, showInactive)}
+            </p>
+            {toggle}
+          </div>
+          <CentersTable rows={list.rows} />
+        </>
       )}
     </section>
   );

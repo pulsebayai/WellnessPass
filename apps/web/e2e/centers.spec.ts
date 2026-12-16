@@ -264,7 +264,7 @@ test.describe('Centers screens: platform admin …0004 (storageState)', () => {
 
     await expect(main(page)).toContainText(/○\s*Inactive/);
     await expect(main(page)).toContainText(INACTIVE_TEXT);
-    await page.goto('/console/centers');
+    await page.goto('/console/centers?show=inactive');
     await expect(centerRow(page, name)).toContainText(/○\s*Inactive/);
 
     if (hasServiceKey()) {
