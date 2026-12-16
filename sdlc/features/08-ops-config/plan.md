@@ -82,3 +82,20 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - A0 result: origin/main = c55bbf7 (#121 07-B) is already an ancestor of the branch, so the merge was a no-op; **BASE_08A = c55bbf7e513f37364233ff6e9933fdcecdd37277**. Restricted-paths diff (origin/main...HEAD over packages, apps/mobile, supabase, .github, lockfile, package.json files, tsconfig*, eslint.config.mjs, playwright.config.ts, sdlc/product) = 0 files. Docs-only so far.
 - State: done
 - Next: tester — A1 (`e2e/test-utils/local-sql.ts` + `lib/local-sql-guard.test.ts`, two tester sessions per L-5); in parallel a tester drafts W1a (A2–A6) tests in a separate worktree, pushed only after A1 is ticked (N-6).
+
+#### tester (session A) · A1 red · 2026-12-16
+- Read: CLAUDE.md, architecture.md (Test paths, D-44), plan-08a.md A1 + L-5, spec-08a.md Test strategy §1 and T-A8, `lib/tv-board-logic.test.ts` (load() precedent), `vitest.config.ts`
+- Produced: `apps/web/lib/local-sql-guard.test.ts` (new, 8 cases, names `local-sql guard: …`), commit ad3ee36 (`test:`). `node:child_process` module-mocked; console log/info/warn/error/debug spied; env SUPABASE_URL/WP_BASE_URL saved and restored per test; `vi.resetModules()` per test. Module loaded through `load()` with the non-literal specifier `@/e2e/test-utils/local-sql` (a bare relative non-literal specifier resolves from the Vite root, not the test file, so it would never go green). Local: `pnpm --filter @wp/web test` 8 failed / 643 passed; `pnpm lint` and `pnpm --filter @wp/web typecheck` clean.
+- Red (CI run **49738007509**, job `unit` 153219745646, failure): every case fails in `load()` (l.27) with `Cannot find package '@/e2e/test-utils/local-sql'` (helper not written yet; Vite reports an unresolved alias path as "package"):
+  - `local-sql guard: hosted SUPABASE_URL → localSql throws, isLocalStack() false, execFileSync never called` — helper missing
+  - `local-sql guard: WP_BASE_URL=https://… with a local SUPABASE_URL → …` — helper missing
+  - `local-sql guard: look-alike http://127.0.0.1.evil.test:54321 → …` — helper missing
+  - `local-sql guard: SUPABASE_URL unset → …` — helper missing
+  - `local-sql guard: https scheme on a loopback host → …` — helper missing
+  - `local-sql guard: http://localhost:54321 + WP_BASE_URL unset → isLocalStack() true` — helper missing
+  - `local-sql guard: http://127.0.0.1:54321 + WP_BASE_URL=http://localhost:3000 → isLocalStack() true` — helper missing
+  - `local-sql guard: accepted call runs psql with the constant URL, no shell, returns stdout, prints nothing` — helper missing
+- Contract pinned for session B (all from plan A1 / spec §1): refusal message matches `/local-sql: refused \(not a local stack\)/`; refusal → `isLocalStack()` false, no `execFileSync` call, no console output; accepted call → `execFileSync('psql', ['postgresql://postgres:postgres@127.0.0.1:54322/postgres', '-X', '-A', '-t', '-v', 'ON_ERROR_STOP=1', '-c', sql], opts)` with no truthy `shell`, returns stdout unchanged, prints nothing. Env must be read at call time or module load (both work: modules reset per test).
+- State: done (red confirmed for the expected reason)
+- Assumptions: [Certain] red reason is the missing helper only (all other 26 web files pass); [Likely] the two extra refusal cases (SUPABASE_URL unset, https loopback) and the second accept case (127.0.0.1 + WP_BASE_URL=http://localhost:3000) follow directly from the spec §1 rule; [Likely] the accepted-call case is within §1 (exact psql argv is in plan A1 session B)
+- Next: tester session B (a different session, L-5) — write `apps/web/e2e/test-utils/local-sql.ts`; then full green run; verifier per *script/CI* checklist. testIDs: none.
