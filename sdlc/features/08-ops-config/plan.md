@@ -106,3 +106,10 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - State: done
 - Assumptions: [Certain] the 05 settings read has no per-call signal (limit = mobile global `timedFetch`, D-53); [Certain] no web console server read sets a time limit; [Certain] percent formula equals the integer half-up form for whole ≤ 5,000 (checked); [Likely] the tester's existing W1a cases already match rulings 2 and 3
 - Next: tester — align W1a tests to API §9, push after A1 is ticked
+
+#### architect · W1b API rulings · 2026-12-16
+- Read: spec-08a.md API §1/§1a/§1b, tester W1b draft `lib/queue-monitor-query.test.ts`, `lib/queue-monitor-logic.test.ts` (wp-08-w1b bcfbdc5, unpushed)
+- Produced: spec-08a.md API §9 items 9–16. (9) a thrown builder → null → 503. (10) `queuedAt` is passed through and sorted by code-unit string order, then token. (11) `parseLiveBody` returns exactly the `LiveBody` keys, with `ok` and unknown keys stripped. (12) `parseLiveBody` also rejects a row in the wrong list, a token outside 1–9999 and `open` counts that disagree with the rows. (13) after `stop()` the state is unchanged and onChange is not called. (14) the poller starts offline when `isOnline()` is false at creation: no read, stale wake-up armed. (15) one shared `AbortSignal.timeout(8_000)` per `loadQueueMonitor` call. (16) the visits select string is matched exactly.
+- State: done
+- Assumptions: [Likely] PostgREST emits `timestamptz` as UTC `+00:00` on Supabase (no role-level TimeZone in our migrations); [Certain] Postgres trims trailing fractional zeros, so code-unit order = chronological order for one offset; [Certain] the server builds `open` from uncapped rows, so a mismatch means a bad body
+- Next: tester — test changes for rulings 11 (exact return, extra keys dropped), 12 (three rejection cases), 14 (offline-at-creation test), 15 (exactly one timeout call, same signal on every request); rulings 9, 10, 13, 16 need no change; then push and confirm red
