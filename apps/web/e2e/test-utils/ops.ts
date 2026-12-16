@@ -509,6 +509,14 @@ export const shortDate = (day: string) => {
   const { y, m, d } = ymd(day);
   return `${d} ${MONTHS_SHORT[m - 1]} ${y}`;
 };
+/**
+ * Exact accessible name of picker link `index` (0 = Today, 1 = Yesterday) for `day` (ux-08a.md §13 3):
+ * "Today, 16 December 2026", "Yesterday, 15 December 2026", "Monday, 14 December 2026".
+ */
+export const pickerName = (day: string, index: number) =>
+  `${index === 0 ? 'Today' : index === 1 ? 'Yesterday' : WEEKDAYS_LONG[ymd(day).wd]}, ${fullDate(day)}`;
+/** Exact href of picker link `index` for `day` (spec §9 ruling 28: "Today" is the bare path, never `?day=T`). */
+export const pickerHref = (day: string, index: number) => (index === 0 ? '/console/queue/counts' : `/console/queue/counts?day=${day}`);
 /** [T, T-1, …, T-6] (UTC date math). */
 export function windowDays(today: string): string[] {
   const { y, m, d } = ymd(today);
@@ -684,6 +692,27 @@ export function countsTruth(centerId: string, day: string): CountsTruth {
   return t;
 }
 
+/**
+ * `visits.service_day` of each visit id, read from the DB (spec §9 ruling 29 (b): D is read, never computed as "T−1").
+ * Read-only select as postgres on the ephemeral stack; throws unless every id has exactly one row.
+ */
+export function visitServiceDays(visitIds: string[]): Record<string, string> {
+  if (visitIds.length === 0) return {};
+  assertUuid(...visitIds);
+  const out: Record<string, string> = {};
+  const lines = localSql(`select id || '|' || service_day::text from public.visits where id in (${visitIds.map((id) => `'${id}'`).join(', ')})`)
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+  for (const line of lines) {
+    const [id, day] = line.split('|');
+    if (!id || !day || !DAY_RE.test(day)) throw new Error('ops: unexpected service_day row');
+    out[id] = day;
+  }
+  if (Object.keys(out).length !== new Set(visitIds).size) throw new Error('ops: a fixture visit has no row');
+  return out;
+}
+
 /** What the counts page must show for `t` (UX §2b), built with the test's own formatters. */
 export function expectedCounts(t: CountsTruth) {
   const total = (k: 'member' | 'guest') => t[k].total;
@@ -714,7 +743,11 @@ export function expectedCounts(t: CountsTruth) {
       'counts-tile-credits-used': fmtCount(total('member')),
       'counts-tile-credit-backs': fmtCount(t.creditBacks.total),
       'counts-tile-tokens': `${fmtCount(t.tokensUsed)} of 9,999`,
-      'counts-tile-credit-backs-sub': `${fmtPercent(t.creditBacks.total, total('member'))} of member visits · ${plural(t.creditBacks.refund, 'refund', 'refunds')} · ${plural(t.creditBacks.adjustment, 'adjustment', 'adjustments')}`,
+      // ux-08a.md §13 4: with 0 member visits the sub reads exactly "No member visits · 0 refunds · 0 adjustments".
+      'counts-tile-credit-backs-sub':
+        total('member') === 0
+          ? 'No member visits · 0 refunds · 0 adjustments'
+          : `${fmtPercent(t.creditBacks.total, total('member'))} of member visits · ${plural(t.creditBacks.refund, 'refund', 'refunds')} · ${plural(t.creditBacks.adjustment, 'adjustment', 'adjustments')}`,
       'counts-guest-tea': fmtCount(t.guestServed.tea),
       'counts-guest-shake': fmtCount(t.guestServed.shake),
     } as Record<string, string>,

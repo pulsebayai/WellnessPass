@@ -31,7 +31,7 @@ const COPY = {
   show: 'Show inactive centers',
   hide: 'Hide inactive centers',
   activeLine: (n: number) => (n === 1 ? 'Showing 1 active center.' : `Showing ${fmt(n)} active centers.`),
-  allLine: (n: number) => `Showing all ${fmt(n)} centers, active first.`,
+  allLine: (n: number) => (n === 1 ? 'Showing 1 center.' : `Showing all ${fmt(n)} centers, active first.`),
   emptyActive: 'No active centers. Create a center, or show inactive centers to reactivate one.',
   noCentersYet: 'No centers yet. Create the first center, then add its center admin.',
 };
@@ -45,6 +45,12 @@ const resultLine = (page: Page) => page.getByTestId('centers-result-line');
 const listRows = (page: Page) => main(page).getByRole('table', { name: 'Centers' }).locator('tbody tr');
 const centerRow = (page: Page, name: string) => main(page).getByRole('row').filter({ hasText: name });
 const toggle = (page: Page, name: string) => main(page).getByRole('link', { name, exact: true });
+
+/** UX §13 8: the result line is plain text: no role="status", no live region on it or any ancestor. */
+async function expectPlainResultLine(page: Page): Promise<void> {
+  await expect(resultLine(page)).toHaveCount(1);
+  await expect(resultLine(page).locator('xpath=ancestor-or-self::*[@role="status" or @role="alert" or @role="log" or @aria-live]'), 'result line: no role="status" / live region (UX §13 8)').toHaveCount(0);
+}
 
 async function centerCount(active: boolean | null): Promise<number> {
   let q = adminDb().from('centers').select('id', { count: 'exact', head: true });
@@ -70,6 +76,7 @@ test.describe('08 centers list (N): active by default, toggle, result line', () 
     test.setTimeout(120_000);
     await page.goto(CENTERS);
     await expect(h1(page)).toBeVisible();
+    await expect(h1(page), 'first load: focus is not moved to the h1 (UX §13 8)').not.toBeFocused();
     await expect(toggle(page, COPY.show), 'toggle link "Show inactive centers" (08 centers toggle not built)').toHaveAttribute('href', `${CENTERS}?show=inactive`);
     await expect(toggle(page, COPY.hide)).toHaveCount(0);
     await expect(listRows(page).filter({ hasText: INACTIVE }), 'no inactive row by default').toHaveCount(0);
@@ -78,6 +85,7 @@ test.describe('08 centers list (N): active by default, toggle, result line', () 
     await expect(listRows(page).filter({ hasText: ACTIVE }), 'every row "● Active"').toHaveCount(shown);
     if (hasServiceKey()) expect(shown, 'row count = active centers (service-role count)').toBe(await centerCount(true));
     await expect(resultLine(page)).toHaveText(COPY.activeLine(shown));
+    await expectPlainResultLine(page);
     expect((await toggle(page, COPY.show).boundingBox())?.height ?? 0, 'toggle ≥ 48 px high').toBeGreaterThanOrEqual(48);
 
     await toggle(page, COPY.show).click();
@@ -89,6 +97,7 @@ test.describe('08 centers list (N): active by default, toggle, result line', () 
     if (hasServiceKey()) expect(all, 'row count = all centers (service-role count)').toBe(await centerCount(null));
     expect(all).toBeGreaterThanOrEqual(shown);
     await expect(resultLine(page)).toHaveText(COPY.allLine(all));
+    await expectPlainResultLine(page);
     const st = await statuses(page);
     const firstInactive = st.indexOf('inactive');
     if (firstInactive !== -1) expect(st.slice(firstInactive).every((s) => s === 'inactive'), 'inactive centers after the active ones').toBe(true);
@@ -97,6 +106,11 @@ test.describe('08 centers list (N): active by default, toggle, result line', () 
     await expect(page).toHaveURL(new RegExp(`${CENTERS}$`));
     await expect(h1(page)).toBeFocused();
     await expect(resultLine(page)).toHaveText(COPY.activeLine(shown));
+
+    await page.goto(`${CENTERS}?show=inactive`);
+    await expect(h1(page)).toBeVisible();
+    await expect(resultLine(page)).toHaveText(COPY.allLine(all));
+    await expect(h1(page), 'first load of ?show=inactive: focus is not moved to the h1 (UX §13 8)').not.toBeFocused();
 
     const marker = 'bogus-show-zz9';
     await page.goto(`${CENTERS}?show=${marker}`);
@@ -147,6 +161,7 @@ test.describe('08 centers list (L): deactivated center, no active centers', () =
         await expect(main(page).getByText(COPY.noCentersYet), `${path}: not the "no centers yet" card`).toHaveCount(0);
         await expect(toggle(page, COPY.show), `${path}: the toggle targets /console/centers`).toHaveAttribute('href', `${CENTERS}?show=inactive`);
         await expect(main(page).getByRole('table', { name: 'Centers' })).toHaveCount(0);
+        await expect(resultLine(page), `${path}: no result line when the list is empty (UX §13 5)`).toHaveCount(0);
       }
       await toggle(page, COPY.show).click();
       await expect(page).toHaveURL(new RegExp(`${CENTERS}\\?show=inactive$`));
@@ -154,6 +169,16 @@ test.describe('08 centers list (L): deactivated center, no active centers', () =
       expect(all, 'every center listed, all inactive').toBe(await centerCount(null));
       await expect(listRows(page).filter({ hasText: ACTIVE })).toHaveCount(0);
       await expect(resultLine(page)).toHaveText(COPY.allLine(all));
+
+      // UX §13 5 singular: exactly one active center → "Showing 1 active center." (a throwaway, deactivated again below).
+      const one = await createThrowawayCenter();
+      await page.goto(CENTERS);
+      await expect(h1(page)).toBeVisible();
+      await expect(listRows(page)).toHaveCount(1);
+      await expect(centerRow(page, one.name)).toContainText(ACTIVE);
+      await expect(resultLine(page)).toHaveText('Showing 1 active center.');
+      await expectPlainResultLine(page);
+      await setCenterActive(one.id, false);
     } finally {
       await setCentersActive(restore, true);
     }

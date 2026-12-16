@@ -187,7 +187,7 @@ test.describe('08 ops a11y (L): Daily counts at throwaway centers', () => {
     test.skip(!hasServiceKey(), 'needs a service key (local stack)');
   }
 
-  test('UX-AC-A21: success state → captions, scope="col"/"row", totals in <tfoot>, "—" cells read "no data"; 0 serious/critical; at 800 px the hourly table sits in a focusable labelled region that scrolls with the arrow keys', async ({ page, context }) => {
+  test('UX-AC-A21: success state → captions, scope="col"/"row", totals in <tfoot>, "—" cells = aria-hidden "—" + sr-only "no data", no aria-label (UX §13 6); 0 serious/critical; the hourly table sits in a focusable labelled region that overflows and scrolls with the arrow keys at 800 px and fits at 1280 px (UX §13 7)', async ({ page, context }) => {
     skipUnlessLocal();
     test.setTimeout(120_000);
     await page.goto(COUNTS_PATH);
@@ -214,19 +214,28 @@ test.describe('08 ops a11y (L): Daily counts at throwaway centers', () => {
       expect(await dashCells.count(), 'shake waits are "—"').toBeGreaterThan(0);
       for (let i = 0; i < (await dashCells.count()); i++) {
         const cell = dashCells.nth(i);
-        const label = await cell.getAttribute('aria-label');
-        expect(label ?? (await spokenText(cell)), `"—" cell ${i}: accessible text "no data"`).toBe('no data');
+        expect(await cell.getAttribute('aria-label'), `"—" cell ${i}: no aria-label on the cell (UX §13 6)`).toBeNull();
+        await expect(cell.locator('[aria-label]'), `"—" cell ${i}: no aria-label inside`).toHaveCount(0);
+        await expect(cell.locator('span[aria-hidden="true"]'), `"—" cell ${i}: "—" in an aria-hidden span`).toHaveText(CCOPY.noData);
+        await expect(cell.locator('span.sr-only'), `"—" cell ${i}: sr-only "no data"`).toHaveText('no data');
+        expect(await spokenText(cell), `"—" cell ${i}: accessible text "no data"`).toBe('no data');
       }
       await expectNoSeriousAxeViolations(page, 'counts success');
 
-      await page.setViewportSize({ width: 800, height: 900 });
       const region = page.getByRole('region', { name: CCOPY.region, exact: true });
+      await expect(region.getByRole('table', { name: CCOPY.hoursCaption }), 'the hourly table sits inside the region (UX §13 7: always)').toHaveCount(1);
+
+      await page.setViewportSize({ width: 1280, height: 900 });
+      await expect(region).toBeVisible();
+      expect(await region.evaluate((el) => el.scrollWidth > el.clientWidth), 'at 1280 px the hourly table fits its region (no overflow, UX §13 7)').toBe(false);
+
+      await page.setViewportSize({ width: 800, height: 900 });
       await expect(region).toBeVisible();
       await expect(region).toHaveAttribute('tabindex', '0');
       await region.focus();
       await expect(region).toBeFocused();
       const overflow = await region.evaluate((el) => el.scrollWidth > el.clientWidth);
-      expect(overflow, 'at 800 px the hourly table is wider than its region').toBe(true);
+      expect(overflow, 'at 800 px the hourly table is wider than its region (min-width 56rem, UX §13 7)').toBe(true);
       const before = await region.evaluate((el) => el.scrollLeft);
       await page.keyboard.press('ArrowRight');
       await page.keyboard.press('ArrowRight');

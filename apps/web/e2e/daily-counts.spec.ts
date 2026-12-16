@@ -53,7 +53,9 @@ import {
   introTimezone,
   main,
   opsReason,
+  pickerHref,
   pickerLabel,
+  pickerName,
   pickerNav,
   readCountsPage,
   readCountsTable,
@@ -63,6 +65,7 @@ import {
   setCenterTimezone,
   tabsNav,
   windowDays,
+  visitServiceDays,
   type CountsTruth,
 } from './test-utils/ops';
 import { cancelWithRefund, freshPoolStaff } from './test-utils/queue-action';
@@ -98,7 +101,7 @@ test.describe('08 daily counts (N): navigation, day picker, refresh', () => {
     await guardQueue(page);
     await tabsNav(page).getByRole('link', { name: QCOPY.tabCounts, exact: true }).click();
     await guardCounts(page);
-    await expect(page).toHaveURL(new RegExp(`${COUNTS_PATH}(\\?day=\\d{4}-\\d{2}-\\d{2})?$`));
+    await expect(page, 'spec §9 ruling 28: today is the bare path, no ?day=').toHaveURL(new RegExp(`${COUNTS_PATH}$`));
     const tabs = tabsNav(page);
     await expect(tabs.getByRole('link', { name: QCOPY.tabCounts, exact: true })).toHaveAttribute('aria-current', 'page');
     await expect(tabs.getByRole('link', { name: QCOPY.tabLive, exact: true })).not.toHaveAttribute('aria-current', /.+/);
@@ -108,7 +111,7 @@ test.describe('08 daily counts (N): navigation, day picker, refresh', () => {
     await expect(main(page).getByText(CCOPY.intro('E2E Center', await introTimezone(page, 'E2E Center')), { exact: true })).toBeVisible();
   });
 
-  test('AC-A7 / UX-AC-A18: picker = Today, Yesterday + 5 dates (center-local), each ?day=; "Yesterday" → ?day=T-1, aria-current, focus on the h1; untrusted ?day → today, never echoed', async ({ page }) => {
+  test('AC-A7 / UX-AC-A18: picker = Today, Yesterday + 5 dates (center-local); "Today" → the bare path, the others ?day= (ruling 28); exact accessible names, aria-hidden visible text + sr-only name, no aria-label (UX §13 3); "Yesterday" → ?day=T-1, aria-current, focus on the h1; untrusted ?day → today, never echoed', async ({ page }) => {
     await openCounts(page);
     const tz = await introTimezone(page, 'E2E Center');
     const T = serviceDayIn(tz);
@@ -118,12 +121,17 @@ test.describe('08 daily counts (N): navigation, day picker, refresh', () => {
     for (let i = 0; i < 7; i++) {
       const link = links.nth(i);
       const label = i === 0 ? CCOPY.today : i === 1 ? CCOPY.yesterday : pickerLabel(days[i]!);
-      await expect(link, `link ${i}: href`).toHaveAttribute('href', `${COUNTS_PATH}?day=${days[i]}`);
+      await expect(link, `link ${i}: href (spec §9 ruling 28)`).toHaveAttribute('href', pickerHref(days[i]!, i));
       await expect(link, `link ${i}: visible label`).toContainText(label);
-      await expect(link, `link ${i}: accessible name adds the full date`).toHaveAccessibleName(new RegExp(`^${label}.*${fullDate(days[i]!)}$`));
+      await expect(link, `link ${i}: exact accessible name (UX §13 3)`).toHaveAccessibleName(pickerName(days[i]!, i));
+      expect(await link.getAttribute('aria-label'), `link ${i}: no aria-label (UX §13 3)`).toBeNull();
+      await expect(link.locator('[aria-label]'), `link ${i}: no aria-label inside`).toHaveCount(0);
+      await expect(link.locator('span[aria-hidden="true"]'), `link ${i}: visible text in an aria-hidden span`).toHaveText(label);
+      await expect(link.locator('span.sr-only'), `link ${i}: full name in an sr-only span`).toHaveText(pickerName(days[i]!, i));
       expect((await link.boundingBox())?.height ?? 0, `link ${i}: ≥ 48 px high`).toBeGreaterThanOrEqual(48);
     }
     await expect(pickerNav(page).getByRole('link', { name: `${CCOPY.today}, ${fullDate(T)}`, exact: true }), 'Today accessible name (UX §2b 4)').toBeVisible();
+    await expect(pickerNav(page).getByRole('link', { name: `${CCOPY.yesterday}, ${fullDate(days[1]!)}`, exact: true }), 'Yesterday accessible name').toBeVisible();
     await expect(links.nth(0)).toHaveAttribute('aria-current', 'page');
     for (let i = 1; i < 7; i++) await expect(links.nth(i)).not.toHaveAttribute('aria-current', /.+/);
     await expect(main(page).getByRole('heading', { level: 2 }).filter({ hasText: headingDate(T) }), 'day heading line names today').toBeVisible();
@@ -134,6 +142,7 @@ test.describe('08 daily counts (N): navigation, day picker, refresh', () => {
     await guardCounts(page);
     await expect(pickerNav(page).getByRole('link').nth(1)).toHaveAttribute('aria-current', 'page');
     await expect(pickerNav(page).getByRole('link').nth(0)).not.toHaveAttribute('aria-current', /.+/);
+    await expect(pickerNav(page).getByRole('link').nth(0), 'on T-1, "Today" still links to the bare path (ruling 28)').toHaveAttribute('href', COUNTS_PATH);
     await expect(h1(page), 'focus on the h1 after a day change').toBeFocused();
     await expect(main(page).getByRole('heading', { level: 2 }).filter({ hasText: headingDate(days[1]!) })).toBeVisible();
     await expect(main(page)).toContainText(CCOPY.countedAt);
@@ -142,6 +151,7 @@ test.describe('08 daily counts (N): navigation, day picker, refresh', () => {
     for (const raw of ['2020-01-01', 'bogus', 'zz9-UNTRUSTED']) {
       await openCounts(page, `?day=${encodeURIComponent(raw)}`);
       await expect(pickerNav(page).getByRole('link').nth(0), `?day=${raw} → today`).toHaveAttribute('aria-current', 'page');
+      await expect(pickerNav(page).getByRole('link').nth(0), `?day=${raw}: "Today" is the bare path (ruling 28)`).toHaveAttribute('href', COUNTS_PATH);
       await expect(main(page).getByRole('heading', { level: 2 }).filter({ hasText: headingDate(T) })).toBeVisible();
       await expect(main(page).getByRole('alert'), `?day=${raw}: no error`).toHaveCount(0);
       // Next 16 puts the request URL into the raw HTML's router state; the rendered page must not echo it (07 A8/A9 rule).
@@ -240,8 +250,9 @@ test.describe('08 daily counts (L): fixture day D, every outcome, two snapshots'
       const m2 = await member(); // staff-cancelled with refund
       const m3 = await member(); // left active → day_closed by the job (snapshot 2)
       const m4 = await member(); // day_closed by its own next check-in (lazy close, snapshot 1)
-      const D = m1.day;
-      for (const v of [m2, m3, m4]) expect(v.day, 'fixture stayed inside one service day').toBe(D);
+      // spec §9 ruling 29 (b): D is read from the DB (visits.service_day of the first fixture visit), never computed.
+      const D = visitServiceDays([m1.visitId])[m1.visitId]!;
+      expect(m1.day, 'check-in answer names the same service day as the row').toBe(D);
 
       await pause(1200);
       await completeTea(staff, m1.visitId);
@@ -258,6 +269,10 @@ test.describe('08 daily counts (L): fixture day D, every outcome, two snapshots'
       const g3 = await createGuestVisit(d.id, staff.id); // tea served, left active → day_closed by the job
       const g4 = await createGuestVisit(d.id, staff.id); // untouched, left active → day_closed by the job
       guestVisits.push(g1.visitId, g2.visitId, g3.visitId, g4.visitId);
+      // ruling 29 (b): every D-visit of the fixture has that same service_day (catches a midnight crossing, not a wrong count).
+      const dVisitIds = [...[m1, m2, m3, m4].map((v) => v.visitId), ...guestVisits];
+      const dDays = visitServiceDays(dVisitIds);
+      for (const id of dVisitIds) expect(dDays[id], 'fixture visit on service day D (no midnight crossing)').toBe(D);
       await pause(2500);
       await completeTea(staff, g1.visitId);
       await pause(3000);
@@ -276,9 +291,14 @@ test.describe('08 daily counts (L): fixture day D, every outcome, two snapshots'
 
       // ---- move D to UTC+14: D becomes an earlier service day; m4's next check-in closes its D visit (D-54) ----
       await setCenterTimezone(d.id, 'Pacific/Kiritimati');
+      // ruling 29 (c): T (Kiritimati) is computed and asserted ≠ D; D is T−1 (Honolulu) or T−1/T−2 (Pago_Pago), in the window.
+      const T = serviceDayIn('Pacific/Kiritimati');
+      expect(T, 'after the switch D is an earlier service day').not.toBe(D);
+      expect(windowDays(T).slice(1, 3), 'D is T−1 or T−2 (inside the picker window)').toContain(D);
       const m4t = await checkInOverStaleVisit(m4.m);
       memberVisits.push(m4t.visitId);
       expect(m4t.serviceDay, 'the new visit is on a later service day').not.toBe(D);
+      expect(visitServiceDays([m4t.visitId])[m4t.visitId], 'the lazy-close check-in visit is on T (DB row)').toBe(T);
       await cancelWithRefund({ staff, visitId: m4t.visitId, reason: opsReason() }); // trap: counts on T, never on D
 
       // ---- snapshot 1 ----
@@ -292,8 +312,12 @@ test.describe('08 daily counts (L): fixture day D, every outcome, two snapshots'
       expect(s1.waits.tea.day?.n, 'tea wait samples: m1, g1, g3').toBe(3);
       expect(s1.waits.shake.day?.n, 'shake wait samples: m1, g1').toBe(2);
       await setActiveCenter(context, d.id);
+      // ruling 29 (d): opened with ?day=${D} (ruling 28 form), never by clicking "Yesterday".
       await openCounts(page, `?day=${D}`);
-      await expect(pickerNav(page).getByRole('link', { name: new RegExp(fullDate(D)) })).toHaveAttribute('aria-current', 'page');
+      const dIndex = windowDays(T).indexOf(D);
+      const dLink = pickerNav(page).getByRole('link', { name: pickerName(D, dIndex), exact: true });
+      await expect(dLink).toHaveAttribute('aria-current', 'page');
+      await expect(dLink, 'a past day links with ?day= (ruling 28)').toHaveAttribute('href', `${COUNTS_PATH}?day=${D}`);
       await expectPageMatches(page, s1, 'snapshot 1');
       await expect(main(page)).toContainText(CCOPY.countedAt);
       await expect(main(page).getByText(CCOPY.footer('Pacific/Kiritimati'), { exact: true }), 'footer names the current timezone').toBeVisible();
