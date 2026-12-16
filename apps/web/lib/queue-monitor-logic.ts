@@ -18,7 +18,8 @@ export type MonitorState = {
   body: LiveBody; // last good body; never merged with older reads, never cleared by a failure
   lastOkAt: number; // env.now() when the last good body was accepted (the server render counts as the first)
   inFlight: boolean;
-  manualInFlight: boolean; // the current read was started by "Refresh now"
+  manualInFlight: boolean; // the current read counts as manual: started by "Refresh now", or adopted (§9 27)
+  adoptedInFlight: boolean; // an automatic read adopted by a later "Refresh now" (§9 27); implies manualInFlight
   lastAttemptFailed: boolean;
   online: boolean;
   stopReason: MonitorStopReason | null;
@@ -178,6 +179,7 @@ export function createMonitorPoller(
     lastOkAt: cfg.initialAt,
     inFlight: false,
     manualInFlight: false,
+    adoptedInFlight: false,
     lastAttemptFailed: false,
     online: env.isOnline(), // ruling 14: a poller created offline starts offline
     stopReason: null,
@@ -259,6 +261,7 @@ export function createMonitorPoller(
       set({
         inFlight: false,
         manualInFlight: false,
+        adoptedInFlight: false,
         stopReason: outcome.reason,
         activeCenterName: outcome.reason === 'center_changed' ? (outcome.activeCenterName ?? null) : null,
       });
@@ -276,6 +279,7 @@ export function createMonitorPoller(
         lastAttemptFailed: false,
         inFlight: false,
         manualInFlight: false,
+        adoptedInFlight: false,
         ...(kind !== null ? { announcement: announce(kind) } : {}),
       });
       armStale();
@@ -285,6 +289,7 @@ export function createMonitorPoller(
         lastAttemptFailed: true,
         inFlight: false,
         manualInFlight: false,
+        adoptedInFlight: false,
         ...(first ? { announcement: announce('failed') } : {}),
       });
     }
@@ -304,7 +309,7 @@ export function createMonitorPoller(
       ctrl.abort();
       finish(seq, classifyLiveResponse('timeout', cfg.centerId));
     }, MONITOR_TIMEOUT_MS);
-    set({ inFlight: true, manualInFlight: manual });
+    set({ inFlight: true, manualInFlight: manual, adoptedInFlight: false });
     emit();
     const { url, init } = liveRequest(cfg.centerId, ctrl.signal);
     let res: Promise<Response>;
@@ -345,6 +350,15 @@ export function createMonitorPoller(
       controller = null;
     },
     refreshNow() {
+      // §9 27: stopped or offline → nothing; an automatic read in flight is adopted (no request, its own deadline kept);
+      // a manual or adopted read in flight → nothing; otherwise a new manual read.
+      if (stopped() || !s.online) return;
+      if (s.inFlight && !s.manualInFlight) {
+        set({ manualInFlight: true, adoptedInFlight: true });
+        emit();
+        return;
+      }
+      if (s.inFlight) return;
       read(true);
     },
     onVisible() {

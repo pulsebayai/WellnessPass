@@ -109,6 +109,7 @@ export function QueueMonitor({ centerId, centerName, snapshot }: QueueMonitorPro
 
   const s = view.s;
   const manualBusy = s?.manualInFlight === true;
+  const adopted = s?.adoptedInFlight === true;
 
   // After "Refresh now" focus stays on the button (§1f), even if the browser dropped it while the button was disabled.
   useEffect(() => {
@@ -155,6 +156,11 @@ export function QueueMonitor({ centerId, centerName, snapshot }: QueueMonitorPro
   }
 
   const refreshNow = () => {
+    // A press while busy (adopted read, aria-disabled) is ignored by the poller and must not reset the focus flag.
+    if (s?.manualInFlight) {
+      pollerRef.current?.refreshNow();
+      return;
+    }
     keepFocusRef.current = document.activeElement === buttonRef.current;
     pollerRef.current?.refreshNow();
   };
@@ -174,8 +180,9 @@ export function QueueMonitor({ centerId, centerName, snapshot }: QueueMonitorPro
             ref={buttonRef}
             type="button"
             onClick={refreshNow}
-            disabled={manualBusy || !online}
-            className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-full border border-green bg-paper px-5 font-medium text-green hover:bg-mint focus:outline-none focus-visible:ring-2 focus-visible:ring-green disabled:cursor-not-allowed disabled:border-line disabled:text-muted md:w-auto"
+            disabled={!online || (manualBusy && !adopted)}
+            aria-disabled={adopted && online ? 'true' : undefined}
+            className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-full border border-green bg-paper px-5 font-medium text-green hover:bg-mint focus:outline-none focus-visible:ring-2 focus-visible:ring-green disabled:cursor-not-allowed disabled:border-line disabled:text-muted aria-disabled:cursor-not-allowed aria-disabled:border-line aria-disabled:text-muted md:w-auto"
           >
             {manualBusy && (
               <span aria-hidden="true" className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
