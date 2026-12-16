@@ -420,3 +420,11 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - Red run 49796421550 (b9a0fe6): only cases (a)–(c) of the new I-1 describe fail ("expected [] to deeply equal ['platform.settings']"), (d) passes. Green run **49797036287** (4bd8ab2): all 11 jobs. Test change = exactly the owner-approved row move + new describe, nothing loosened; build changes only the guard line + comment; rest of `savePlatformSettings` unchanged. Safety argument confirmed against `admin_set_platform_settings` (same-key replay before any write; different key + equal values = noop, no audit row; hash mismatch = `idempotency_conflict` passed through).
 - State: **PASS**. R1 done.
 - Next: R2 batch (I-2, N-2, N-3, N-4, N-8, N-9): tests (drafted 575c228) → red → build (drafted 209670a) → green → verifier. The tester's I-2 pw case resumes the page clock for router navigations (architect to confirm at the R2 verifier pass).
+
+#### tester · R2 red · 2026-12-16 (recorded by orchestrator from the tester's local report)
+- Produced: a434fc4 (`test:`, drafted 575c228; includes the N-3 tightening of the tester-owned `e2e/test-utils/local-sql.ts`, its new guard case green in the same commit).
+- Red run **49799640016** (a434fc4):
+  - `unit`: apps/web 4 files / 11 tests failed. `queue-monitor-logic` 5 (`monitorInitialAt is not a function`), `daily-counts` 3 (`not.toHaveProperty('days')`, ruling 38, owner OK 16 Dec), `ops-format` 1 (199/200 → `'100%'` not `'>99%'`), `focus-heading-on-change` 2 (module-level map moves focus).
+  - `web e2e`: 3 failed, 387 passed, 1 skipped. Both N-2 negative cases ("arrival from another page = first load: focus not on the h1") and the I-2 back case ("one refresh read at once after back").
+- testIDs: none.
+- Next: builder R2 (drafted 209670a) → full green → verifier.
