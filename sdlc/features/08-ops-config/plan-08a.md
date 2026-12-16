@@ -76,6 +76,11 @@ This table is the diff-scope boundary for the verifier. Anything outside it is a
 | `web/lib/console-actions-settings.test.ts` | new | A14–A17 | A13 |
 | `web/lib/settings-form.test.ts` (jsdom) | new | A14, A15, UX-AC-A27 | A13 |
 | `web/e2e/console-settings.spec.ts` | new (every case L) | A14–A17, UX-AC-A23–A25, A31 | A13 |
+| `web/lib/focus-heading-on-change.test.ts` (jsdom) | new | UX §14 1 N-2 instance rule (ref per mounted helper, cleared on unmount) | R2 |
+
+**Reviewer fix loops (after A15, before A16 re-run; each a single tester → builder → verifier loop; files are already listed above):**
+- R1 (I-1, UX §9 37, owner OK 16 Dec): `web/lib/console-actions-settings.test.ts` (test, b9a0fe6); `web/app/console/actions.ts` (build, 4bd8ab2).
+- R2 (I-2, N-2, N-3, N-4, N-8, N-9): tests (a434fc4) `web/e2e/centers-active.spec.ts`, `web/e2e/daily-counts.spec.ts`, `web/e2e/queue-monitor-states.spec.ts`, `web/e2e/test-utils/local-sql.ts`, `web/e2e/test-utils/ops.ts`, `web/lib/daily-counts.test.ts`, `web/lib/focus-heading-on-change.test.ts` (new), `web/lib/local-sql-guard.test.ts`, `web/lib/ops-format.test.ts`, `web/lib/ops-pages.test.ts`, `web/lib/queue-monitor-logic.test.ts`, `web/lib/settings-form.test.ts`; build (cfcba7b) `web/components/console/FocusHeadingOnChange.tsx`, `web/components/console/QueueMonitor.tsx`, `web/lib/daily-counts-query.ts`, `web/lib/ops-format.ts`, `web/lib/queue-monitor-logic.ts`.
 
 **Docs:** this plan and `plan.md` (all roles' handoffs). `spec-08a.md`: tester/architect sections only, via `Blocked - needs …`.
 **Not changed (verifier checks the diff):** everything under the Hard limits; `web/lib/centers-query.test.ts`, `audit-copy.ts`/`.test.ts`, `error-copy*`, `audit-log.spec.ts`, `console-a11y.spec.ts`, `console-shell.spec.ts`, `tv-*.spec.ts`, every test not listed above; `web/proxy.ts`, `web/lib/access.ts`, `web/lib/active-center.ts`, `ConsoleShell.tsx` (its "No centers yet" header label is pinned by `console-shell.spec.ts:410`), `StatusBadge`, `Modal.tsx`, the TV client, `regression.yml`, `ci.yml`.

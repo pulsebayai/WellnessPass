@@ -438,3 +438,11 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - State: code complete locally; boxes not ticked (needs push, full green run, verifier).
 - Assumptions: [Likely] the toggle/day-link e2e cases (UX-AC-A18, A28) stay green with the ref (Next source as above; e2e unproven); [Likely] React StrictMode dev double effects do not move focus (ref survives the simulated remount; no explicit clear in cleanup on purpose); [Uncertain] the I-2 pw back-navigation case timing on CI.
 - Next: orchestrator pushes → full green run → verifier R2 → A16 re-run.
+
+### Handoff — planner, 16 Dec 2026 (R2 verifier scope FAIL)
+- Read: verifier R2 result (FAIL on scope only), plan-08a.md Files that change, commits b9a0fe6, 4bd8ab2, a434fc4, cfcba7b.
+- Produced: plan-08a.md Tests table row `web/lib/focus-heading-on-change.test.ts` (jsdom, new, UX §14 1 N-2 instance rule: ref per mounted helper, cleared on unmount, R2); "Reviewer fix loops" note listing R1 (I-1, §9 37) and R2 (I-2, N-2, N-3, N-4, N-8, N-9) with their files. Every other R1/R2 path was already in Files that change.
+- Recorded: the verifier ruled that the tester's I-2 Playwright deviation proves ruling 36 and needs no architect confirmation.
+- State: scope gap closed in the plan; R2 boxes not ticked here (verifier re-checks scope; no approval implied).
+- Assumptions: [Certain] the eight other R2 test paths and five build paths were already listed (checked by grep); [Likely] no further scope finding in R2.
+- Next: verifier re-checks R2 scope on this commit → A16 re-run.
