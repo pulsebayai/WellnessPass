@@ -539,3 +539,11 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - Assumptions: [Certain] `bool::text` renders `false`/`true`; [Certain] no other cat53 expectation depends on the old `f` rendering (only #22 and #45 use it, both `definer=false`).
 - Testability IDs: none for B2 (pgTAP only).
 - Next: orchestrator pushes; builder B2 re-runs on this commit.
+#### builder · 08-B B2 migration part 1 (pre-draft, local only, not pushed) · 2026-12-16
+- Read: CLAUDE.md, architecture.md (D-66), roadmap.md (schema lock 08 for 08-B), plan-08b.md B2 + Migration (P-B1, F-1, F-2), spec-08b.md SQL §1–§2, Grants, Down script; pgTAP 0053/0055 (B2 parts); M 1202 l.188, M 0610 l.21, M 0103 l.82–83.
+- Produced: `supabase/migrations/20261217000001_admin_menu.sql` (header, §1 `private.menu_label`, §2 `private.menu_center_check` as the spec writes them, their revoke/grant lines); `supabase/migrations/down/20261217000001_admin_menu.down.sql` (spec header + the two helper drops, `menu_center_check` then `menu_label`). Trim literal copied byte for byte from M 1202 l.188 (scripted extraction + diff: equal); regex equal to the M 0610 CHECK. Nothing else.
+- Validation (scratch PG 16 + pgTAP, Supabase roles/auth stubs, pg_cron stubbed, every migration applied, cluster deleted afterwards): 0055 4/4, 0009 68/68, 0028 58/58, 0037 76/76 ok; 0053 43/45 ok; down drops both helpers, re-apply clean.
+- **Blocked - needs tester:** 0053 #22 and #45 can never pass. `pg_temp.cat53` builds `format('lang=%s volatility=%s definer=%s', …, p.prosecdef)`, and `format('%s', false)` renders `f` (have `definer=f`, want `definer=false`). Every implementation fails, invoker or definer. Fix options: `p.prosecdef::text` in `cat53` (as 0055 does), or expect `definer=f`. The CI `db` red/green for B2 cannot pass until the tester changes this.
+- State: build done; step not tickable until the 0053 fix + green CI.
+- Assumptions: [Certain] the two failures are test-side (shown by `select format('%s', false)` → `f`); [Certain] the header and the trailing grant block leave room for B3 to append without changing a line (F-2); [Likely] the scratch stubs (auth, cron) do not change the result of these files.
+- Next: tester fixes `cat53` (test: commit) → push → CI db green → verifier B2.
