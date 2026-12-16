@@ -512,3 +512,7 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - State: done. Approved by owner default only, not by the owner in person.
 - Assumptions: [Certain] main 49abfde holds the architecture lock line; [Certain] the case 12 edit is the only existing-test change beyond DB1 constants; [Likely] B0 merge of main brings no conflict in sdlc/features/08-ops-config/.
 - Next: orchestrator B0 (merge main ≥ 49abfde, draft PR, lock check) → tester B2 red (plus F-4 cases in B7 tests and §9 row #2 before B4's builder); architect B1 any time after B0.
+
+#### orchestrator · 08-B B0 · 2026-12-16 ~20:15 IST
+- Merged origin/main (49abfde: #122 08-A, #123 07 close-out, #124 architecture lock → 08) into `feat/08-ops-config-b`; **BASE_08B = 49abfdeed4435f69819909431efded78250c5e18**. Restricted-paths diff vs main (packages, apps/mobile, supabase, .github, lockfile, package.json, apps/web) = 0 files. Roadmap on main: architecture lock 08 (08-B), schema lock 08. Draft PR to main opened (see below) so CI runs per step.
+- Next: architect B1 (architecture.md D-66; docs, before the first `test:` push so it cannot cancel a run); tester drafts B2 tests in parallel and pushes only after B1 lands.
