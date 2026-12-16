@@ -137,3 +137,9 @@ Spec: ./spec.md · Status: not started (intent draft only)
   - `lib/centers-active.test.ts` 18 — 17 × `loadCentersList`/`parseShowInactive` is not a function, 1 × no `eq('is_active', true)`; 3 pins green on arrival
 - testIDs: none.
 - Next: builder W1a code (432f54e, pre-drafted) → full green run → verifier.
+#### architect · A9 API rulings · 2026-12-16
+- Read: spec-08a.md API §2/§8/§9, tester A9 draft `apps/web/lib/daily-counts.test.ts` (wp-08-a9 8a6d3b5, unpushed), `apps/web/vitest.config.ts`, root `.gitignore`
+- Produced: spec-08a.md API §9 items 17–22: (17) no `abortSignal` on the counts loaders (ruling 6; server render, no poller); (18) a thrown builder → null in both loaders, page shows the couldn't-load card; (19) an out-of-window `day` is trusted (caller passes `parseCountsDay`), no re-check, no fallback; (20) `serviceDay` = D, `days` = `countsDays(T)` with T from the same centers read; (21) no defensive rule for two credit-backs on one visit (unique index); (22) `apps/web/.vitest/` comes from a local `--outputFile` run, not 08-A scope; maint note for `.gitignore`
+- State: done (committed locally, not pushed; the orchestrator pushes it with the next code push)
+- Assumptions: [Certain] no repo config writes `.vitest/`; [Certain] the A9 test computes T inside `loadDailyCounts` (l.699) with one centers request (l.673); [Likely] a midnight race between the page's T and a loader re-check is the only behaviour difference ruling 19 avoids
+- Next: tester — test changes for rulings 17 (no `abortSignal` on every request) and 18 (rejection cases + an unexpected-request check that does not rely on a rejection, since the loaders now swallow them); rulings 19–21 need no change; then push and confirm red
