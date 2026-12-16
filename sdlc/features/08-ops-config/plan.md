@@ -609,3 +609,7 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - Produced: 080c548 → pushed as part of 885e64e's parent (`test:`): `lib/menu.test.ts`, `menu-copy.test.ts`, `menu-query.test.ts`, `audit-menu.test.ts` (new); existing audit-copy/query/filter tests unedited. Rulings R-B6..R-B10 pushed alongside (885e64e).
 - Red run **49843456016** (885e64e), `unit`: apps/web 4 files / 156 failed, 1219 passed; domain green. menu 69, menu-copy 39, menu-query 11 (`Cannot find package '@/lib/…'` — Vitest wording for a missing module; the source check fails on "08-B lib/menu.ts not built"), audit-menu 37 (assertion diffs: "Other change", raw code in Details, About not "Drinks menu", no `menu` category/filter option); 6 audit-menu pins green on arrival.
 - Next: builder B6 (drafted 45a7bd0).
+
+#### verifier · 08-B W1 (B6) · 2026-12-16 (recorded by orchestrator)
+- Red run 49843456016 (885e64e) `unit`: 156 = menu 69 + menu-copy 39 + menu-query 11 (missing modules) + audit-menu 37 (assertion diffs; 6 pins green). Green run **49843749514** (502992d): all 11 jobs. Build = the six W1 files; existing audit tests unedited. R-B6..R-B10, T-B5, T-B9 implemented (no trim, code-unit compare, no localeCompare/Intl, moveItem nulls, loadMenu null rules, exact select, guarded auditAbout, `menu` last). Copy exact; no testIDs/ARIA. **PASS**. Orchestrator: B6 ticked.
+- Next: B7 (tests f61b2a5 + ruling R-B7A 5f7f77e → red `unit` → build 08f992c).
