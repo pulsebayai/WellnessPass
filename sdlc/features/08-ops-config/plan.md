@@ -242,3 +242,11 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - Assumptions: [Certain] l.531/535 fail only on the missing key (the diff shows `+ "adoptedInFlight": false`); [Certain] the other 10 new cases and every other A8 case pass with the patch.
 - Next: tester (option a) or architect; then builder re-applies the patch, runs vt/lint/typecheck/build and commits `build: 08-A A10 adopted read (§9 27)`.
 - Resolved (tester, 16 Dec): option (a), owner OK in chat 16 Dec (relayed by the orchestrator): `baseState()` gains `adoptedInFlight: false`, plus the matching field in the test's local `MonitorState` copy (needed for typecheck; = spec API §1b); l.531/535 unchanged and now stricter. Blocker cleared; builder re-applies the patch.
+
+#### tester · A10 red · 2026-12-16 (recorded by orchestrator from the tester's local reports)
+- Produced (cherry-picked from the A10 drafts, unchanged): 2b2108e, 284fa31, 3875a78, 1b79aac, ba7e667 (`test:`) + rulings 1a59d4c (P-A12), 47ea9ee (ux §12), ebd5663 (§9 27).
+- Red run **49756954540** (ba7e667):
+  - `unit`: apps/web 4 files failed, 32 passed. `queue-live-route.test.ts` 25 (`Cannot find package '@/app/console/queue/live/route'`), `ops-pages.test.ts` 6 (`'@/app/console/queue/page'`), `console-nav.test.ts` 5 (Queue still `soon`), `queue-monitor-logic.test.ts` 11 (10 adopted-read cases + the A8 initial-state case after the owner-approved `baseState` field: `adoptedInFlight` undefined).
+  - `web e2e`: 35 failed, 330 passed, 1 skipped; all 35 on the guard `08 queue page not built`. Smoke pins green.
+- testIDs for the builder: `queue-row-{kind}-{token}`, `queue-count-tea|shake`, `queue-context-tea|shake`, `queue-empty-tea|shake`, `queue-refresh-status`, `queue-announcer`, `queue-refresh-line`.
+- Next: builder A10 (9e7203c + 071b045) → full green → verifier (incl. P-A12's four conditions).
