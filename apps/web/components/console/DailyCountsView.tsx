@@ -6,6 +6,8 @@ import { formatCount, formatHourBucket, formatPercent, formatTokensUsed, formatW
 // "Visits by outcome", "Guest drinks", "Waits and visits by hour" (+ busiest hour, footnote) and the footer; or the
 // dashed card for a day with no visits. Counts, tokens and durations only: no names, phones or ids (UX rule 2). Every
 // wait cell with a value carries `data-ms` (the exact ms, API §2.8); "—" cells carry none. Server-safe (no hooks).
+// Both table wrappers are `relative`: the sr-only spans (position: absolute) in far-right cells must have the scroll
+// container as their containing block, or they escape its clipping and widen the page (UX-AC-A21 at 800 px).
 
 const PATH = '/console/queue/counts';
 const MONTHS_LONG = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
@@ -159,7 +161,7 @@ export function DailyCountsView({ counts, centerName, timezone, isToday }: { cou
       </div>
 
       <h2 className="mt-8 text-lg font-semibold">Visits by outcome</h2>
-      <div className="mt-3 overflow-x-auto rounded-3xl border border-line bg-paper">
+      <div className="relative mt-3 overflow-x-auto rounded-3xl border border-line bg-paper">
         <table className="w-full text-left text-sm">
           <caption className="sr-only">{`Visits by outcome, ${caption}`}</caption>
           <thead className="border-b border-line text-muted">
@@ -233,7 +235,7 @@ export function DailyCountsView({ counts, centerName, timezone, isToday }: { cou
         role="region"
         aria-label="Waits and visits by hour (scrolls sideways)"
         tabIndex={0}
-        className="mt-3 overflow-x-auto rounded-3xl border border-line bg-paper focus:outline-none focus-visible:ring-2 focus-visible:ring-green"
+        className="relative mt-3 overflow-x-auto rounded-3xl border border-line bg-paper focus:outline-none focus-visible:ring-2 focus-visible:ring-green"
       >
         <table className="w-full min-w-[56rem] text-left text-sm">
           <caption className="sr-only">{`Waits and visits by hour, ${caption}`}</caption>
