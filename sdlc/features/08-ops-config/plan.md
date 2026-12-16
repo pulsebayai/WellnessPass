@@ -191,3 +191,9 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - Red run 49747755598 (ea031bb) unit: query 33/33, logic 107/107 on missing module only. Green run **49747967185** (103f7eb): all 11 jobs. Diff scope ⊆ plan; build commit source-only, test commits test-only; tests unchanged red→HEAD; rulings 9–16 spot-checked. Untested builder choices (onOnline reads once while hidden; onChange at read start) do not conflict with §1b; architect may tighten the first later (non-blocking).
 - State: **PASS**. Orchestrator: A7, A8 ticked.
 - Next: tester lands A9 tests (drafted 8a6d3b5 + deb8b3d); red run from `unit`.
+
+#### tester · A9 red · 2026-12-16 (recorded by orchestrator from the tester's local report)
+- Produced: daily-counts.test.ts (drafted 8a6d3b5 + deb8b3d, cherry-picked unchanged).
+- Red run **49750219228** (3983e54), `unit`: apps/web 1 file failed, 33 passed; domain 14 passed. `lib/daily-counts.test.ts` 103 failed (all on `Cannot find package '@/lib/daily-counts-query'` from `load()`; log shows the first occurrence per case), 1 passing by design (fixture self-check, never loads the module).
+- testIDs: none.
+- Next: builder A9 (pre-drafted baa5ff8) → full green run → verifier.
