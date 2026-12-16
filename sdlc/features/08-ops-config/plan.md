@@ -589,3 +589,8 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - Red run 49828771747 (d94c8ea) `unit`: exactly 5 wiring FAILs (case 12 ×2, 35, 36 ×2), all else ok. Green run **49829609537** (691bf59): all 11 jobs; `db` step 21 "Migration test 08-B downs" `1..18` all ok, re-disable step follows, `junit-db-migrations-08b.xml` created; `db` job 5 min 14 s (08-B downs 28 s; Risk 9 fine).
 - d94c8ea test-only (case 12 = owner-approved §9 #2; 07-B header only rewrapped; cases 35–36 added); 691bf59 `ci.yml` +5 lines, db job only. Guard first, no secret in logs, test-range phones, PIPESTATUS kept. **PASS**. Orchestrator: B4 ticked.
 - Next: B5 (tests a24c7ae → red `functions` → build 3b3362d).
+
+#### tester · 08-B B5 red · 2026-12-16 (recorded by orchestrator from the tester's local report)
+- Produced: 01a626e (`test:`, drafted a24c7ae): `supabase/tests/functions/console-admin-menu.test.ts` (23 cases) and `menu-concurrency.test.ts` (6 cases), local stack only.
+- Red run **49834454424** (01a626e), `functions`: console-admin-menu 17/23 failed (every `menu.*` call answered 400 `invalid_request` — unknown action — so "one row, one audit row, one idempotency row" etc. fail; 6 green on arrival: self-check, token-less 401, setup, shape, fixture menus unchanged, cleanup). menu-concurrency 3/6 failed (§5.3 menu.rename → 400 `invalid_request`; §5.4 and §5.5 "answered before waiting on T1 … 400"); §5.1/§5.2 green on arrival (T1 calls the B3 SQL directly, T2 via member-checkin/queue-action, unchanged by B5). Migration applied cleanly; no setup error.
+- Next: builder B5 (drafted 3b3362d).
