@@ -1,0 +1,235 @@
+// 08-B W2 accessibility of the Drinks menu `/console/menu` (spec-08b Test strategy §3a UX-AC-B9, B13 (offline), B16,
+// B17, B18, B19; ux-08b.md §0 9, §2b, §2c, §2d; plan B8, dialog cases appended by B9).
+// N = read-only, PR CI and the hosted nightly: the fixture center admin …0003 at E2E Center (storageState, 0 pin-login);
+// nothing is written (offline presses send nothing; dialogs are only opened and cancelled).
+// L = ephemeral stack only, at throwaway centers (test-utils/menu.ts `menuCenter`) viewed by the fixture platform admin:
+// the empty, inactive, full and offline states for axe and contrast.
+// Every case asserts the page guard "08-B menu page not built" first (h1 "Drinks menu"), so axe never scans a 404;
+// until B8's code every case is red on that guard. Axe: 0 serious/critical (console-a11y.spec.ts rule).
+// The read-failed state (UX-AC-B18 "error") is a server-side read failure with no browser seam; its markup is pinned by
+// lib/menu-page.test.ts (role="alert" card) and not scanned here.
+import AxeBuilder from '@axe-core/playwright';
+import { expect, test, type Locator, type Page } from '@playwright/test';
+import { storageFor } from './helpers';
+import { deactivateThrowawayCenters, hasServiceKey } from './test-utils/admin-db';
+import { isLocalStack } from './test-utils/local-sql';
+import {
+  KINDS,
+  LOCAL_ONLY,
+  MCOPY,
+  NEEDS_KEY,
+  PLACEHOLDER,
+  activeOl,
+  expectAllWritesDisabled,
+  main,
+  menuCenter,
+  openMenu,
+  openMenuAt,
+  pageBtn,
+  placeholderWith,
+  region,
+  watchActions,
+} from './test-utils/menu';
+import { colours, contrastRatio } from './test-utils/tv';
+
+function localOnly() {
+  test.skip(!isLocalStack(), LOCAL_ONLY);
+  test.skip(!hasServiceKey(), NEEDS_KEY);
+}
+
+async function expectNoSeriousAxeViolations(page: Page, what: string) {
+  const results = await new AxeBuilder({ page }).analyze();
+  const bad = results.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical');
+  expect(bad.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`), `${what}: axe serious/critical`).toEqual([]);
+}
+
+/** The TAB stops of E2E Center's placeholder menu, per UX-AC-B16 (Add → each active row's 4 → next section → footer). */
+function expectedStops(): string[] {
+  const stops: string[] = [];
+  for (const kind of KINDS) {
+    stops.push(MCOPY.add(kind));
+    const labels = PLACEHOLDER[kind];
+    labels.forEach((n, i) => {
+      stops.push(i === 0 ? MCOPY.moveUpFirst(n) : MCOPY.moveUp(n));
+      stops.push(i === labels.length - 1 ? MCOPY.moveDownLast(n) : MCOPY.moveDown(n));
+      stops.push(MCOPY.rename(n), MCOPY.deactivate(n));
+    });
+  }
+  return stops;
+}
+
+/** Green focus ring (box-shadow ring or outline) on the focused element, reached by keyboard. */
+async function hasFocusRing(page: Page): Promise<boolean> {
+  return page.evaluate(() => {
+    const el = document.activeElement as HTMLElement | null;
+    if (!el) return false;
+    const cs = getComputedStyle(el);
+    return (cs.boxShadow && cs.boxShadow !== 'none') || (cs.outlineStyle !== 'none' && cs.outlineWidth !== '0px');
+  });
+}
+
+async function box(loc: Locator) {
+  const b = await loc.boundingBox();
+  expect(b, 'element has a box').not.toBeNull();
+  return b!;
+}
+
+// =====================================================================================================================
+// N: E2E Center as it stands (read-only)
+// =====================================================================================================================
+test.describe('08-B menu a11y (N): center admin, E2E Center', () => {
+  test.use({ storageState: storageFor('ca') });
+
+  test('UX-AC-B16: TAB order per section (Add → Move up → Move down → Rename → Deactivate …) then the Audit log link; focus ring on every stop', async ({ page }) => {
+    await openMenu(page);
+    const stops = expectedStops();
+    await pageBtn(page, stops[0]!).focus();
+    // reach the first stop by keyboard too, so :focus-visible applies
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Tab');
+    await expect(pageBtn(page, stops[0]!)).toBeFocused();
+    const noRing: string[] = [];
+    for (let i = 0; i < stops.length; i++) {
+      if (i > 0) await page.keyboard.press('Tab');
+      await expect(pageBtn(page, stops[i]!), `TAB stop ${i + 1} of ${stops.length}: ${stops[i]}`).toBeFocused();
+      if (!(await hasFocusRing(page))) noRing.push(stops[i]!);
+    }
+    await page.keyboard.press('Tab');
+    await expect(main(page).getByRole('link', { name: MCOPY.footer, exact: true }), 'then the Audit log link').toBeFocused();
+    expect(noRing, 'visible focus ring on every stop').toEqual([]);
+  });
+
+  test('UX-AC-B16: every button ≥ 48 px high, move buttons ≥ 48 × 48; no draggable element', async ({ page }) => {
+    await openMenu(page);
+    const buttons = main(page).getByRole('button');
+    const n = await buttons.count();
+    expect(n).toBeGreaterThan(30);
+    const small: string[] = [];
+    for (let i = 0; i < n; i++) {
+      const b = await box(buttons.nth(i));
+      if (b.height < 48) small.push(`${(await buttons.nth(i).getAttribute('aria-label')) ?? (await buttons.nth(i).innerText())}: h ${b.height}`);
+    }
+    expect(small, 'every button ≥ 48 px high').toEqual([]);
+    for (const name of [MCOPY.moveUpFirst('Ginger'), MCOPY.moveDown('Ginger'), MCOPY.moveUp('Lemon'), MCOPY.moveDownLast('Strawberry')]) {
+      const b = await box(pageBtn(page, name));
+      expect(b.width, `${name}: width`).toBeGreaterThanOrEqual(48);
+      expect(b.height, `${name}: height`).toBeGreaterThanOrEqual(48);
+    }
+    await expect(page.locator('[draggable="true"]')).toHaveCount(0);
+  });
+
+  test('UX-AC-B17: regions named by h2, <ol>s with their names, names include the item, glyphs aria-hidden, one polite live region (toast aside)', async ({ page }) => {
+    await openMenu(page);
+    for (const kind of KINDS) {
+      await expect(region(page, kind)).toHaveCount(1);
+      await expect(activeOl(page, kind)).toHaveJSProperty('tagName', 'OL');
+    }
+    await expect(pageBtn(page, MCOPY.moveDown('Ginger'))).toHaveCount(1);
+    await expect(pageBtn(page, MCOPY.rename('Chocolate'))).toHaveCount(1);
+    const unhidden = await main(page).evaluate((m) => {
+      const out: string[] = [];
+      const walker = document.createTreeWalker(m, NodeFilter.SHOW_TEXT);
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+        const t = n.textContent ?? '';
+        if (/[↑↓○]/.test(t) && !n.parentElement?.closest('[aria-hidden="true"]')) out.push(t.trim());
+      }
+      return out;
+    });
+    expect(unhidden, 'glyphs ↑ ↓ ○ are aria-hidden').toEqual([]);
+    const live = await main(page).evaluate((m) => {
+      const toastBox = m.lastElementChild; // ToastProvider renders the toast region after the page content
+      return Array.from(m.querySelectorAll('[aria-live="polite"], [role="status"]'))
+        .filter((el) => el !== toastBox && !toastBox?.contains(el))
+        .map((el) => el.getAttribute('data-testid') ?? el.tagName);
+    });
+    expect(live, 'the announcer is the only polite live region of the page').toEqual(['menu-announcer']);
+  });
+
+  test('UX-AC-B18 (N): axe 0 serious/critical on the page', async ({ page }) => {
+    await openMenu(page);
+    await expectNoSeriousAxeViolations(page, 'success state');
+  });
+
+  for (const width of [1280, 768, 360]) {
+    test(`UX-AC-B19 (N): ${width} px → no horizontal page scroll, every button ≥ 48 px${width === 360 ? ', rows stack (name, then actions), "Add …" full width' : ''}`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await openMenu(page);
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      expect(overflow, 'no horizontal scroll').toBeLessThanOrEqual(0);
+      const buttons = main(page).getByRole('button');
+      const n = await buttons.count();
+      for (let i = 0; i < n; i++) expect((await box(buttons.nth(i))).height, `button ${i}`).toBeGreaterThanOrEqual(48);
+      if (width === 360) {
+        const row = activeOl(page, 'tea_flavor').locator(':scope > li').nth(1);
+        const name = await box(row.getByText('Lemon', { exact: true }).first());
+        const move = await box(pageBtn(page, MCOPY.moveUp('Lemon')));
+        expect(move.y, 'actions on the line under the name').toBeGreaterThanOrEqual(name.y + name.height - 1);
+        for (const kind of KINDS) {
+          const add = await box(pageBtn(page, MCOPY.add(kind)));
+          const list = await box(activeOl(page, kind));
+          expect(add.width, `${MCOPY.add(kind)} full width`).toBeGreaterThanOrEqual(list.width - 2);
+        }
+      }
+    });
+  }
+
+  test('UX-AC-B13 (N): offline → "Connect to the internet to change the menu.", every write control aria-disabled, presses send nothing', async ({ page, context }) => {
+    await openMenu(page);
+    const posts = watchActions(page);
+    await context.setOffline(true);
+    try {
+      await expect(main(page).getByText(MCOPY.offlineLine, { exact: true })).toBeVisible();
+      await expectAllWritesDisabled(page, 'offline');
+      for (const name of [MCOPY.moveUp('Lemon'), MCOPY.moveDown('Ginger'), MCOPY.add('shake'), MCOPY.rename('Hot'), MCOPY.deactivate('Vanilla')]) {
+        await pageBtn(page, name).click();
+      }
+      await page.waitForTimeout(300);
+      await expect(page.getByRole('dialog')).toHaveCount(0);
+      expect(posts, 'nothing sent').toHaveLength(0);
+      await expectNoSeriousAxeViolations(page, 'offline state');
+    } finally {
+      await context.setOffline(false);
+    }
+    await expect(main(page).getByText(MCOPY.offlineLine, { exact: true })).toHaveCount(0);
+  });
+});
+
+// =====================================================================================================================
+// L: states at throwaway centers (platform admin …0004)
+// =====================================================================================================================
+test.describe('08-B menu a11y (L): states', () => {
+  test.use({ storageState: storageFor('pa') });
+
+  test.afterAll(async () => {
+    if (isLocalStack() && hasServiceKey()) await deactivateThrowawayCenters();
+  });
+
+  test('UX-AC-B18 (L): axe on the empty state; the lime notice text ≥ 4.5:1 on its background', async ({ page, context }) => {
+    localOnly();
+    const x = await menuCenter([]);
+    await openMenuAt(page, context, x.id);
+    await expect(page.getByTestId('menu-notice')).toBeVisible();
+    await expectNoSeriousAxeViolations(page, 'empty state');
+    const c = await colours(page.getByTestId('menu-notice'));
+    expect(contrastRatio(c.color, c.background), 'notice contrast').toBeGreaterThanOrEqual(4.5);
+  });
+
+  test('UX-AC-B18 (L): axe on the inactive + last-active state; aria-disabled controls keep ink text ≥ 4.5:1', async ({ page, context }) => {
+    localOnly();
+    const x = await menuCenter(placeholderWith(['Peach', 'Cold', 'Strawberry']));
+    await openMenuAt(page, context, x.id);
+    await expect(page.getByTestId('menu-inactive-tea_flavor')).toBeVisible();
+    await expectNoSeriousAxeViolations(page, 'inactive state');
+    const c = await colours(pageBtn(page, MCOPY.deactivate('Hot')));
+    expect(contrastRatio(c.color, c.background), 'aria-disabled Deactivate contrast').toBeGreaterThanOrEqual(4.5);
+  });
+
+  test('UX-AC-B18 (L): axe on the full state (50 shakes)', async ({ page, context }) => {
+    localOnly();
+    const shakes = Array.from({ length: 50 }, (_, i) => ({ kind: 'shake' as const, label: `E2E shake ${String(i + 1).padStart(2, '0')}`, active: i < 48 }));
+    const x = await menuCenter([{ kind: 'tea_flavor', label: 'Ginger' }, { kind: 'tea_temperature', label: 'Hot' }, ...shakes]);
+    await openMenuAt(page, context, x.id);
+    await expect(pageBtn(page, MCOPY.add('shake'))).toHaveAttribute('aria-disabled', 'true');
+    await expectNoSeriousAxeViolations(page, 'full state');
+  });
+});

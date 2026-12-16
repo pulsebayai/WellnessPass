@@ -125,8 +125,8 @@ describe('console nav: Queue (08-A A10, AC-A20, UX-AC-A1)', () => {
 // platform-wide); "Credits" is the only `soon` entry, last. Full label lists per role (the end state of API §5).
 // Red at the test commit: Settings is still a `soon` entry (→ disabled, hint "soon", shown to both roles).
 describe('console nav: Settings (08-A A13, AC-A20, UX-AC-A1)', () => {
-  const CA_LABELS = ['Staff', 'Members', 'Audit log', 'Queue', 'Credits'];
-  const PA_LABELS = ['Centers', 'Staff', 'Members', 'Audit log', 'Queue', 'Settings', 'Credits'];
+  const CA_LABELS = ['Staff', 'Members', 'Audit log', 'Queue', 'Drinks menu', 'Credits'];
+  const PA_LABELS = ['Centers', 'Staff', 'Members', 'Audit log', 'Queue', 'Settings', 'Drinks menu', 'Credits'];
 
   it('config entry: link, platform admin only, no needsCenter', () => {
     expect(NAV_ITEMS.find((i) => i.label === 'Settings')).toEqual({
@@ -163,6 +163,58 @@ describe('console nav: Settings (08-A A13, AC-A20, UX-AC-A1)', () => {
       expect(labels.indexOf('Settings')).toBe(labels.indexOf('Queue') + 1);
       expect(nav.filter((i) => i.kind === 'disabled' && i.hint === 'soon').map((i) => i.label)).toEqual(['Credits']);
       expect(nav[nav.length - 1]).toEqual({ kind: 'disabled', label: 'Credits', hint: 'soon' });
+    });
+  }
+});
+
+// 08-B B8 (spec-08b Test strategy §3a UX-AC-B1; ux-08b.md §1 end state; decision DB1, owner 16 Dec): one link
+// "Drinks menu" → /console/menu for both console roles, `needsCenter` "Create a center first", directly after
+// "Settings" (platform admin) / "Queue" (center admin) and before "Credits · soon". The two full-list constants of the
+// 08-A describe above are the only edited lines (spec §9 #1, DB1); this describe is an addition.
+// Red at the test commit: there is no "Drinks menu" entry in NAV_ITEMS.
+describe('console nav: Drinks menu (08-B, DB1)', () => {
+  const ENTRY = {
+    kind: 'link',
+    label: 'Drinks menu',
+    href: '/console/menu',
+    roles: ['platform_admin', 'center_admin'],
+    needsCenter: 'Create a center first',
+  };
+
+  it('config entry: exactly one "Drinks menu" link to /console/menu, both roles, needsCenter "Create a center first"', () => {
+    expect(NAV_ITEMS.filter((i) => i.label === 'Drinks menu'), 'exactly one Drinks menu entry').toHaveLength(1);
+    expect(NAV_ITEMS.find((i) => i.label === 'Drinks menu')).toEqual(ENTRY);
+  });
+
+  it('NAV_ITEMS: "Drinks menu" directly after "Settings" and directly before "Credits"', () => {
+    const labels = NAV_ITEMS.map((i) => i.label);
+    expect(labels.indexOf('Drinks menu'), 'after Settings').toBe(labels.indexOf('Settings') + 1);
+    expect(labels.indexOf('Credits'), 'before Credits').toBe(labels.indexOf('Drinks menu') + 1);
+  });
+
+  it('no entry is named plain "Menu" (the narrow-screen nav button keeps that name, ux-08b §0 1)', () => {
+    expect(NAV_ITEMS.map((i) => i.label)).not.toContain('Menu');
+  });
+
+  for (const [role, want] of [
+    ['center_admin', ['Staff', 'Members', 'Audit log', 'Queue', 'Drinks menu', 'Credits']],
+    ['platform_admin', ['Centers', 'Staff', 'Members', 'Audit log', 'Queue', 'Settings', 'Drinks menu', 'Credits']],
+  ] as const) {
+    it(`${role} with center → labels exactly ${want.join(', ')}; "Drinks menu" a link to /console/menu before Credits`, () => {
+      const nav = navFor(role, true);
+      const labels = nav.map((i) => i.label);
+      expect(labels).toEqual(want);
+      expect(byLabel(nav, 'Drinks menu')).toEqual({ kind: 'link', label: 'Drinks menu', href: '/console/menu' });
+      expect(labels.indexOf('Drinks menu'), role === 'platform_admin' ? 'directly after Settings' : 'directly after Queue').toBe(
+        labels.indexOf(role === 'platform_admin' ? 'Settings' : 'Queue') + 1,
+      );
+      expect(nav[nav.length - 1]).toEqual({ kind: 'disabled', label: 'Credits', hint: 'soon' });
+    });
+
+    it(`${role} without center → "Drinks menu" disabled with hint "Create a center first" (not "soon")`, () => {
+      const nav = navFor(role, false);
+      expect(nav.map((i) => i.label)).toEqual(want);
+      expect(byLabel(nav, 'Drinks menu')).toEqual({ kind: 'disabled', label: 'Drinks menu', hint: 'Create a center first' });
     });
   }
 });
