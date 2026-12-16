@@ -137,7 +137,7 @@ describe('constants exact (timeouts, bounds, SETTINGS_REFRESH_MS, SERVED_LINGER_
 
   it('lists in order', () => {
     expect([...VISIT_END_REASONS]).toEqual(['served', 'staff_cancelled', 'day_closed']);
-    expect([...QUEUE_ACTIONS]).toEqual(['advance', 'tea_done', 'cancel', 'refund']);
+    expect([...QUEUE_ACTIONS]).toEqual(['advance', 'tea_done', 'cancel', 'refund', 'guest']);
   });
 
   it('./index re-exports queue (06 imports normalizePollInterval, pollIsStale, DEFAULT_POLL_INTERVAL_MS, SERVED_LINGER_DEFAULT_S)', () => {
@@ -151,8 +151,10 @@ describe('constants exact (timeouts, bounds, SETTINGS_REFRESH_MS, SERVED_LINGER_
   });
 });
 
+// 07-B B8, ruled #6 (owner 15 Dec 14:56; spec-07b §9): + 'visit_kind' last (D-56 amended, D-65). The view has 24
+// columns; the app selects these 21 (0038 keeps its 20-name subset check, N-1).
 describe('STAFF_QUEUE_COLUMNS exact list', () => {
-  it('P-3 column list, in order', () => {
+  it('STAFF_QUEUE_COLUMNS is exactly the 20 names + visit_kind last', () => {
     expect([...STAFF_QUEUE_COLUMNS]).toEqual([
       'visit_id',
       'center_id',
@@ -174,6 +176,7 @@ describe('STAFF_QUEUE_COLUMNS exact list', () => {
       'shake_queued_at',
       'shake_state_changed_at',
       'refunded',
+      'visit_kind',
     ]);
   });
 });
@@ -363,5 +366,98 @@ describe('validateQueueRequest', () => {
     expect(() => validateQueueRequest(proto)).not.toThrow();
     expect(validateQueueRequest(proto)).toEqual({ ok: false, code: 'invalid_request' });
     expect(() => validateQueueRequest(Object.create(null))).not.toThrow();
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// 07-B step B3 (spec-07b API → `queue-action` action `guest`, AC-B3 400 invalid_request row, FR-B5; ruled #5 above).
+// The guest body has exactly 7 keys: action, idempotencyKey, centerId, teaFlavorId, surprise, temperatureId, shakeId.
+// Shape only: centerId and idempotencyKey UUIDs; teaFlavorId, temperatureId, shakeId each null or a UUID; surprise a
+// boolean; anything else → invalid_request. The selection rules (shake_required, invalid_order) are NOT in
+// validateQueueRequest (queue.ts stays import-free; queue-action runs validateOrderSelection after it), so a body with
+// a null shake or a null temperature, or surprise true with a flavor, is still `ok` here.
+// Red before B3: every `ok` case below (QUEUE_ACTIONS lacks 'guest', so a guest body is invalid_request). The
+// invalid_request cases pass before B3 only vacuously (an unknown action is already invalid_request): they are
+// listed as green on arrival, not as red evidence.
+describe('validateQueueRequest guest (07-B B3, AC-B3, FR-B5)', () => {
+  const CENTER = '5e1f0c2a-7b3d-4e9f-a1b2-c3d4e5f6a7b8';
+  const FLAVOR = '0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d';
+  const TEMP = '1b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e';
+  const SHAKE = '2c3d4e5f-6a7b-4c8d-8e9f-1a2b3c4d5e6f';
+  const GUEST = {
+    action: 'guest',
+    idempotencyKey: KEY,
+    centerId: CENTER,
+    teaFlavorId: FLAVOR,
+    surprise: false,
+    temperatureId: TEMP,
+    shakeId: SHAKE,
+  } as const;
+  const SURPRISE = { ...GUEST, teaFlavorId: null, surprise: true } as const;
+  const GUEST_KEYS = ['action', 'idempotencyKey', 'centerId', 'teaFlavorId', 'surprise', 'temperatureId', 'shakeId'];
+  const ok = (body: unknown) => expect(validateQueueRequest(body)).toEqual({ ok: true, value: body });
+  const bad = (body: unknown) => expect(validateQueueRequest(body)).toEqual({ ok: false, code: 'invalid_request' });
+
+  describe('validateQueueRequest guest: the 7 keys → ok (value = the body)', () => {
+    it('flavor chosen, surprise false', () => ok({ ...GUEST }));
+    it('surprise true, teaFlavorId null', () => ok({ ...SURPRISE }));
+    it('null temperature (selection rules are left to queue-action: shape only here)', () => ok({ ...GUEST, temperatureId: null }));
+    it('null shake (shake_required is decided after validateQueueRequest)', () => ok({ ...GUEST, shakeId: null }));
+    it('surprise true with a flavor, surprise false with a null flavor (invalid_order is decided after validateQueueRequest)', () => {
+      ok({ ...GUEST, surprise: true });
+      ok({ ...GUEST, teaFlavorId: null, surprise: false });
+    });
+    it('all three menu ids null', () => ok({ ...SURPRISE, temperatureId: null, shakeId: null }));
+    it('upper-case UUIDs (same UUID check as the other actions)', () =>
+      ok({ ...GUEST, idempotencyKey: KEY.toUpperCase(), centerId: CENTER.toUpperCase(), shakeId: SHAKE.toUpperCase() }));
+    it('key order does not matter', () =>
+      ok({ shakeId: SHAKE, temperatureId: TEMP, surprise: false, teaFlavorId: FLAVOR, centerId: CENTER, idempotencyKey: KEY, action: 'guest' }));
+    it('the guest body has exactly the 7 spec keys (self-check of this fixture)', () => {
+      expect(Object.keys(GUEST).sort()).toEqual([...GUEST_KEYS].sort());
+    });
+  });
+
+  describe('validateQueueRequest guest: missing key → invalid_request', () => {
+    it.each(GUEST_KEYS.filter((k) => k !== 'action'))('without %s', (k) => bad(without(GUEST, k)));
+    it('without teaFlavorId on a surprise body (null must be sent, never omitted; D-48 hash)', () => bad(without(SURPRISE, 'teaFlavorId')));
+  });
+
+  describe('validateQueueRequest guest: extra key → invalid_request', () => {
+    it.each([
+      ['visitId', { ...GUEST, visitId: VISIT }],
+      ['orderId', { ...GUEST, orderId: ORDER }],
+      ['reason', { ...GUEST, reason: 'Member left' }],
+      ['refund', { ...GUEST, refund: false }],
+      ['centerSlug', { ...GUEST, centerSlug: 'e2e-center' }],
+      ['scanToSubmitMs', { ...GUEST, scanToSubmitMs: 1000 }],
+      ['name', { ...GUEST, name: 'Walk-in' }],
+    ])('+ %s', (_k, b) => bad(b));
+  });
+
+  describe('validateQueueRequest guest: centerId / idempotencyKey not a UUID → invalid_request', () => {
+    const BAD = ['', 'x', 'e2e-center', '5e1f0c2a7b3d4e9fa1b2c3d4e5f6a7b8', `{${CENTER}}`, ` ${CENTER}`, null, 1, true, [CENTER], {}];
+    it.each(BAD)('centerId %j', (v) => bad({ ...GUEST, centerId: v }));
+    it.each(BAD)('idempotencyKey %j', (v) => bad({ ...GUEST, idempotencyKey: v }));
+  });
+
+  describe('validateQueueRequest guest: a menu id neither null nor a UUID → invalid_request', () => {
+    const BAD = ['', 'x', 1, 0, false, true, 'ginger', [FLAVOR], {}, `${FLAVOR}x`];
+    it.each(BAD)('teaFlavorId %j', (v) => bad({ ...GUEST, teaFlavorId: v }));
+    it.each(BAD)('temperatureId %j', (v) => bad({ ...GUEST, temperatureId: v }));
+    it.each(BAD)('shakeId %j', (v) => bad({ ...GUEST, shakeId: v }));
+  });
+
+  describe('validateQueueRequest guest: surprise not a boolean → invalid_request', () => {
+    it.each([['true'], ['false'], [null], [0], [1], [{}], [[]]])('surprise %j', (v) => bad({ ...GUEST, surprise: v }));
+    it('surprise undefined (key present, value undefined)', () => bad({ ...GUEST, surprise: undefined }));
+  });
+
+  describe('validateQueueRequest guest: other actions keep their shapes (guest keys are not accepted there)', () => {
+    it('advance + centerId → invalid_request', () => bad({ ...ADVANCE, centerId: CENTER }));
+    it('tea_done with the guest keys → invalid_request', () => bad({ ...GUEST, action: 'tea_done' }));
+    it('action "Guest" / "guests" → invalid_request', () => {
+      bad({ ...GUEST, action: 'Guest' });
+      bad({ ...GUEST, action: 'guests' });
+    });
   });
 });

@@ -29,7 +29,8 @@
 #        (the existing sign-in) with `x-region: ap-south-1`; each reply must be 200 ok:true or 409
 #        active_visit_exists from region ap-south-1; p95 ≤ 1.5 s.
 #     5c. AC-2 reconciliation (psql step `reconcile`, read-only transaction, all of dev, after T8): per center
-#        count(debit) = count(visits), every visit exactly one −1 debit at its membership; 0 mismatches.
+#        count(debit) = count(visits), every visit exactly one −1 debit at its membership; 0 mismatches. From 07-B
+#        (O-10): member visits only, plus "no debit names a guest visit" (B6's PART1_MEMBER_SQL, all of dev).
 #     5d. 05 A19 (#8, AC-25) T10: psql step `T10`, ONE transaction as owner ending in its only rollback: member_check_in
 #        at vol-a for volume members 0032–0181, 50 teas → preparing and 25 other teas → completed via
 #        queue_advance_order (probe admin), a `t10|<active>|<preparing>|<completed>` line (must be t10|150|50|25), then
@@ -64,6 +65,10 @@
 #        limit 51); p95 ≤ 50 ms per query. q3a/q3b also report their plan's occurred_at Index Cond (not gated).
 #     5n. reconciliation part 6: psql step `reconcile07` (read-only, all of dev, after reconcile05): spec 6a–6d, one gate
 #        per part; a missing or garbled part fails.
+#     5o. 07-B B12 (AC-B11): reconciliation part 7: psql step `reconcile_guest` (read-only, all of dev, after
+#        reconcile07; B6's PART7_SQL): 7a guest visits with a ledger row, 7b without one tea + one shake (null user,
+#        the visit's center), 7c without exactly one matching visit.guest_created row, plus orphaned rows; one gate
+#        per sub-part; a missing or garbled line fails. Parts 3 and 6d count member visits only (B-4 (a)).
 #     6. Result lines in $TIMING_RESULTS_DIR/timing.txt (default <repo>/test-results/timing.txt). Any breach → exit 1.
 # Env (--full): DEV_DB_URL, SUPABASE_URL, SUPABASE_ANON_KEY, FIXTURE_PIN. No service key is used.
 # Never prints DEV_DB_URL (it holds the DB password), a PIN, a token, a phone or a name. psql output is never echoed
@@ -307,6 +312,7 @@ self_test() {
   nightly_green_self_test
   tv_board_self_test
   audit_read_self_test
+  reconcile_guest_self_test
 
   if [ "$fail" = 0 ]; then echo "volume-timing self-test: all cases pass"; else echo "volume-timing self-test: FAILURES"; fi
   return "$fail"
@@ -583,6 +589,9 @@ SQL
   fails=$((fails + T17_FAILS))
   reconcile07
   fails=$((fails + R07_FAILS))
+  # 5o. 07-B B12 (AC-B11): reconciliation part 7 (guest visits; read-only, all of dev). One gate per failing sub-part.
+  reconcile_guest
+  fails=$((fails + RG_FAILS))
 
   if [ "$fails" -eq 0 ]; then
     say "RESULT: PASS"
@@ -892,30 +901,40 @@ checkin_http_time() {
   return 1
 }
 
-# reconcile: AC-2 over every center of the target (read-only transaction): per center count(debit) = count(visits),
-# every visit exactly one −1 debit at its own membership and center, no debit without its visit. Prints only counts.
+# reconcile: AC-2 over every center of the target (read-only transaction), member visits only (07-B, O-10 = ruled #11):
+# every member visit exactly one −1 debit at its own membership and center, no debit without its member visit, per
+# center count(debit) = count(member visits), and no debit names a guest visit. Prints only counts
+# `<m>|<member visits>|<debits>`. The SQL is B6's canonical PART1_MEMBER_SQL (supabase/tests/functions/
+# admin-sql-concurrency.test.ts) verbatim, minus the lines carrying its one-center predicate (N-5: all of dev here).
 reconcile() {
   local m v d
   cat > "$TMP/reconcile.sql" <<'SQL'
 start transaction read only;
 with d as (
-  select e.id, e.visit_id, e.membership_id, e.center_id, e.quantity from public.credit_ledger e where e.entry_type = 'debit'
-), per_visit as (
-  select v.id,
-         (select count(*) from d where d.visit_id = v.id) as debits,
-         (select count(*) from d where d.visit_id = v.id and d.membership_id = v.membership_id
-                                   and d.center_id = v.center_id and d.quantity = -1) as good
+  select e.id, e.visit_id, e.membership_id, e.center_id, e.quantity
+    from public.credit_ledger e
+   where e.entry_type = 'debit'
+), mv as (
+  select v.id, v.membership_id, v.center_id
     from public.visits v
+   where v.kind = 'member'
+), per_visit as (
+  select mv.id,
+         (select count(*) from d where d.visit_id = mv.id) as debits,
+         (select count(*) from d where d.visit_id = mv.id and d.membership_id = mv.membership_id
+                                   and d.center_id = mv.center_id and d.quantity = -1) as good
+    from mv
 ), per_center as (
   select coalesce(a.center_id, b.center_id) as center_id, coalesce(a.n, 0) as visits, coalesce(b.n, 0) as debits
-    from (select v.center_id, count(*) as n from public.visits v group by v.center_id) a
+    from (select mv.center_id, count(*) as n from mv group by mv.center_id) a
     full join (select d.center_id, count(*) as n from d group by d.center_id) b on b.center_id = a.center_id
 )
-select (select count(*) from per_visit where debits <> 1 or good <> 1)
-     + (select count(*) from d where d.visit_id is null or not exists (select 1 from public.visits v where v.id = d.visit_id))
-     + (select count(*) from per_center where visits <> debits),
-       (select count(*) from public.visits),
-       (select count(*) from d);
+select ((select count(*) from per_visit where debits <> 1 or good <> 1)
+      + (select count(*) from d where d.visit_id is null or not exists (select 1 from mv where mv.id = d.visit_id))
+      + (select count(*) from per_center where visits <> debits)
+      + (select count(*) from d join public.visits g on g.id = d.visit_id where g.kind = 'guest'))::int as m,
+       (select count(*) from mv)::int as visits,
+       (select count(*) from d)::int as debits;
 rollback;
 SQL
   run_psql reconcile "$TMP/reconcile.sql"
@@ -1231,12 +1250,12 @@ select 'r2|' || count(*) filter (where not coalesce(
                              and a.after ->> 'refund_entry_id' = r.id::text)), false))
        || '|' || count(*)
   from r;
--- Part 3: per center, count(refund) ≤ count(cancelled visits).
+-- Part 3: per center, count(refund) ≤ count(cancelled member visits) (07-B B-4 (a): guests are never refunded).
 select 'r3|' || count(*) filter (where coalesce(f.n, 0) > coalesce(cv.n, 0)) || '|' || count(*)
   from public.centers c
   left join (select e.center_id, count(*) as n from public.credit_ledger e where e.entry_type = 'refund' group by e.center_id) f
          on f.center_id = c.id
-  left join (select v.center_id, count(*) as n from public.visits v where v.status = 'cancelled' group by v.center_id) cv
+  left join (select v.center_id, count(*) as n from public.visits v where v.status = 'cancelled' and v.kind = 'member' group by v.center_id) cv
          on cv.center_id = c.id;
 -- Part 4 (AC-13): every visit has exactly one tea and one shake order, and its status and their states form one of
 -- the consistent shapes (the visit_state_check rule).
@@ -1684,13 +1703,14 @@ select 'r6c|' || count(*) filter (where x.n > 1) || '|' || count(*) filter (wher
   from (select e.visit_id, count(*) as n from public.credit_ledger e
          where e.visit_id is not null and e.entry_type in ('refund', 'adjustment')
          group by e.visit_id) x;
--- 6d: per center, count(refund) + count(visit-linked adjustment) ≤ count(visits) (centers over | centers).
+-- 6d: per center, count(refund) + count(visit-linked adjustment) ≤ count(member visits) (centers over | centers;
+-- 07-B B-4 (a): guest visits take no credit-back, so they no longer loosen the limit).
 select 'r6d|' || count(*) filter (where coalesce(cb.n, 0) > coalesce(vv.n, 0)) || '|' || count(*)
   from public.centers c
   left join (select e.center_id, count(*) as n from public.credit_ledger e
               where e.entry_type = 'refund' or (e.entry_type = 'adjustment' and e.visit_id is not null)
               group by e.center_id) cb on cb.center_id = c.id
-  left join (select v.center_id, count(*) as n from public.visits v group by v.center_id) vv on vv.center_id = c.id;
+  left join (select v.center_id, count(*) as n from public.visits v where v.kind = 'member' group by v.center_id) vv on vv.center_id = c.id;
 rollback;
 SQL
   run_psql reconcile07 "$TMP/reconcile07.sql"
@@ -1698,6 +1718,101 @@ SQL
     line="$(grep -m 1 -E "^r$part\\|" "$TMP/reconcile07.out")"
     say "$(r07_line "$part" "$line")" || true
     r07_line "$part" "$line" >/dev/null || R07_FAILS=$((R07_FAILS + 1))
+  done
+}
+
+# rg_line <part> <psql line>: the timing.txt line of reconciliation part <part> (7a–7c) from its `r<part>|<m>|<n>` line;
+# exit 0 when it passes (m = 0), 1 when m > 0 or the line is missing or garbled (`… no usable result FAIL`).
+rg_line() {
+  local part="$1" line="$2" what m n
+  case "$part" in
+    7a) what="reconciliation-7a (guest visits: no ledger row; all of dev, read-only)" ;;
+    7b) what="reconciliation-7b (one tea + one shake, null user, the visit's center)" ;;
+    7c) what="reconciliation-7c (one visit.guest_created row per guest visit, token matches; none orphaned)" ;;
+    *) return 1 ;;
+  esac
+  if ! [[ "$line" =~ ^r$part\|([0-9]+)\|([0-9]+)$ ]]; then
+    echo "$what: no usable result FAIL"
+    return 1
+  fi
+  m="$((10#${BASH_REMATCH[1]}))"; n="$((10#${BASH_REMATCH[2]}))"
+  if [ "$m" -eq 0 ]; then
+    echo "$what: 0 mismatches over $n guest visits PASS"
+    return 0
+  fi
+  echo "$what: $m mismatches over $n guest visits FAIL"
+  return 1
+}
+
+# reconcile_guest: reconciliation part 7 (07-B, AC-B11; spec-07b NFR Reconciliation, Test strategy §7) over every
+# center of the target (read-only transaction, after reconcile07). The inner text is B6's canonical PART7_SQL
+# (supabase/tests/functions/admin-sql-concurrency.test.ts) verbatim, minus the lines carrying its one-center
+# predicate (N-5: all of dev here); the outer select only turns its one row (r7a, r7b, r7c, guests) into the lines
+# `r7a|<m>|<guest visits>`, `r7b|…`, `r7c|…`. Prints only counts. Step name `reconcile_guest`, never `reconcile07b`
+# (that would match VOLUME_SHARD_RE in scripts/tests/run.sh). Sets RG_FAILS to the number of failing sub-parts.
+reconcile_guest() {
+  local part line
+  RG_FAILS=0
+  cat > "$TMP/reconcile_guest.sql" <<'SQL'
+start transaction read only;
+with p as (
+with g as (
+  select v.id, v.center_id, v.token_no
+    from public.visits v
+   where v.kind = 'guest'
+), gc as (
+  select a.object_type, a.object_id, a.after ->> 'token_no' as token_no
+    from public.audit_events a
+   where a.action = 'visit.guest_created'
+)
+select (select count(*) from g
+         where exists (select 1 from public.credit_ledger e where e.visit_id = g.id))::int as r7a,
+       (select count(*) from g
+         where (select count(*) from public.orders o where o.visit_id = g.id and o.kind = 'tea') <> 1
+            or (select count(*) from public.orders o where o.visit_id = g.id and o.kind = 'shake') <> 1
+            or exists (select 1 from public.orders o
+                        where o.visit_id = g.id and (o.user_id is not null or o.center_id <> g.center_id)))::int as r7b,
+       ((select count(*) from g
+          where (select count(*) from gc where gc.object_type = 'visit' and gc.object_id = g.id) <> 1
+             or (select count(*) from gc where gc.object_type = 'visit' and gc.object_id = g.id
+                                           and gc.token_no = g.token_no::text) <> 1)
+      + (select count(*) from gc
+          where gc.object_type <> 'visit'
+             or not exists (select 1 from public.visits v where v.id = gc.object_id and v.kind = 'guest')))::int as r7c,
+       (select count(*) from g)::int as guests
+)
+select x.line
+  from p
+  cross join lateral (values (1, 'r7a|' || p.r7a || '|' || p.guests),
+                             (2, 'r7b|' || p.r7b || '|' || p.guests),
+                             (3, 'r7c|' || p.r7c || '|' || p.guests)) as x(n, line)
+ order by x.n;
+rollback;
+SQL
+  run_psql reconcile_guest "$TMP/reconcile_guest.sql"
+  for part in 7a 7b 7c; do
+    line="$(grep -m 1 -E "^r$part\\|" "$TMP/reconcile_guest.out")"
+    say "$(rg_line "$part" "$line")" || true
+    rg_line "$part" "$line" >/dev/null || RG_FAILS=$((RG_FAILS + 1))
+  done
+}
+
+# 07-B B12 self-test (called from self_test; dynamic scope: uses its `eq`, sets its `fail`). Pins the part 7 line
+# parsing (7a–7c). No connection.
+reconcile_guest_self_test() {
+  local got rc f
+  echo "# self-test verdict (07-B, AC-B11): reconcile_guest 7a–7c parsed, 0 → PASS, nonzero → FAIL, missing or garbled → no usable result FAIL; part 1 member visits only; parts 3 and 6d over member visits (B-4)"
+  got="$(rg_line 7a 'r7a|0|2')"; rc=$?
+  eq 'reconcile_guest 7a clean → PASS' "rc=0 reconciliation-7a (guest visits: no ledger row; all of dev, read-only): 0 mismatches over 2 guest visits PASS" "rc=$rc $got"
+  got="$(rg_line 7b 'r7b|2|5')"; rc=$?
+  eq 'reconcile_guest 7b 2 mismatches → FAIL' "rc=1 reconciliation-7b (one tea + one shake, null user, the visit's center): 2 mismatches over 5 guest visits FAIL" "rc=$rc $got"
+  got="$(rg_line 7c 'r7c|1|0')"; rc=$?
+  eq 'reconcile_guest 7c 1 orphaned row → FAIL' "rc=1 reconciliation-7c (one visit.guest_created row per guest visit, token matches; none orphaned): 1 mismatches over 0 guest visits FAIL" "rc=$rc $got"
+  got="$(rg_line 7a 'r7a|007|02')"; rc=$?
+  eq 'reconcile_guest 7a leading zeros read as decimal' "rc=1 reconciliation-7a (guest visits: no ledger row; all of dev, read-only): 7 mismatches over 2 guest visits FAIL" "rc=$rc $got"
+  for f in '7a:' '7b:r7b|x|y' '7c:r7c|-1|2' '7a:r7a|0' '7b:r7b|0|2|3' '7c:r7b|0|2'; do
+    got="$(rg_line "${f%%:*}" "${f#*:}")"; rc=$?
+    eq "reconcile_guest part ${f%%:*} line '${f#*:}' → no usable result FAIL" 'rc=1 yes' "rc=$rc $(grep -q ': no usable result FAIL$' <<<"$got" && echo yes || echo no)"
   done
 }
 

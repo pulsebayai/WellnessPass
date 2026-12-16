@@ -1,22 +1,14 @@
 // 07-A credit adjustment: limits, console label and dialog copy (spec API "Adjust dialog: code → copy", UX §1e/§1f/§5).
-// Web-local in 07-A (A-3 (a)); moves to @wp/domain in 07-B.
+// 07-B (B-2 (a), D-63 amended): ADJUSTMENT_MAX, isValidAdjustment and the labels live in @wp/domain and are re-exported
+// here; adjustErrorCopy stays web-local.
 import { errorCopy, ledgerEntryLabel, type ErrorCode, type LedgerEntryType } from '@wp/domain';
 
-export const ADJUSTMENT_MAX = 100;
+export { ADJUSTMENT_MAX, isValidAdjustment } from '@wp/domain';
 
 const GENERIC = 'Something went wrong. Try again.';
 
-/** Integer with 1 ≤ |n| ≤ ADJUSTMENT_MAX; a visit-linked adjustment is exactly +1. */
-export function isValidAdjustment(n: unknown, withVisit: boolean): boolean {
-  if (typeof n !== 'number' || !Number.isInteger(n)) return false;
-  if (withVisit) return n === 1;
-  const abs = Math.abs(n);
-  return abs >= 1 && abs <= ADJUSTMENT_MAX;
-}
-
-/** Console label for a ledger entry type: "Adjustment", else the 03/05 console label ("Other entry" if unknown). */
+/** Console label for a ledger entry type ("Adjustment" for adjustment; "Other entry" if unknown). */
 export function consoleLedgerLabel(entryType: string): string {
-  if (entryType === 'adjustment') return 'Adjustment';
   return ledgerEntryLabel(entryType as LedgerEntryType, 'console');
 }
 

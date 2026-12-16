@@ -64,6 +64,8 @@ const UUID_ID = '0a000000-0000-4000-8000-0000000000a1';
 const SELECT_COLUMNS = [
   'id:id::text', 'occurred_at', 'center_name', 'center_timezone', 'category', 'action', 'actor_role', 'actor_name', 'object_type',
   'reason', 'before', 'after', 'subject_membership_id', 'subject_name', 'token_no',
+  // 07-B B8, ruled #9 (owner 15 Dec 14:56; spec-07b §9, UX §B8.1): + 'visit_kind' (D-56 amended, D-65).
+  'visit_kind',
 ];
 
 function at<T>(a: readonly T[], i: number): T {

@@ -353,3 +353,28 @@ test('@smoke POST console-admin ledger.adjust without bearer → 401 unauthorize
   expect(res.status(), 'console-admin without Authorization: status').toBe(401);
   expect(await res.json(), 'unauthorized body').toEqual({ ok: false, code: 'unauthorized' });
 });
+
+// 07-B step B5 (T-B9, approved owner 15 Dec 14:56; spec-07b Test strategy §3a "Smoke"; architecture.md Release policy
+// 3, prod smoke from 07-B): anon RPC on the service-role-only guest writer is refused and executes nothing. Read-only and
+// prod-safe: no sign-in, no service key; anon holds no EXECUTE (revoked since B3), and the arguments are dummy UUIDs
+// with null menu ids, so even a granted call would be refused before any write. Refused = 401/403/404 with a PostgREST
+// error body (42501 permission denied, or PGRST202 if the schema cache hides a function anon cannot execute), never a
+// 2xx and never rows. Green on arrival (queue_create_guest_visit: B3): a regression guard, not B5's red.
+test('@smoke anon rpc/queue_create_guest_visit is refused, nothing executed', async ({ request }) => {
+  const url = process.env.SUPABASE_URL;
+  const key = process.env.SUPABASE_ANON_KEY;
+  test.skip(!url || !key, 'SUPABASE_URL / SUPABASE_ANON_KEY not provided');
+  const res = await request.post(`${url}/rest/v1/rpc/queue_create_guest_visit`, {
+    headers: { apikey: key!, 'content-type': 'application/json' },
+    data: {
+      p_actor: '00000000-0000-4000-8000-000000000000', p_request_id: '00000000-0000-4000-8000-000000000001',
+      p_request_hash: '0'.repeat(64), p_center_id: '00000000-0000-4000-8000-000000000002',
+      p_tea_flavor_id: null, p_surprise: false, p_temperature_id: null, p_shake_id: null,
+    },
+  });
+  const parsed = parseJson(await res.text());
+  expect([401, 403, 404], `queue_create_guest_visit: refused (401/403/404, got ${res.status()})`).toContain(res.status());
+  expect(Array.isArray(parsed), 'queue_create_guest_visit: no rows returned').toBe(false);
+  expect((parsed as { ok?: unknown } | null)?.ok, 'queue_create_guest_visit: no function body returned').toBeUndefined();
+  expect(['42501', 'PGRST202'], 'queue_create_guest_visit: permission denied').toContain((parsed as { code?: string } | null)?.code);
+});

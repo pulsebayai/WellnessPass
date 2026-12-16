@@ -42,6 +42,8 @@ const QUEUE_RETRY = "We couldn't confirm this change. Try again to check.";
 const OWN = "You can't refund your own visit. Ask another staff member.";
 const ALREADY = "This visit's credit was already refunded.";
 const CONSEQUENCE = 'Both drinks leave the queue. The credit stays used unless you refund it.';
+const GUEST_CONSEQUENCE =
+  'Both drinks leave the queue. Settle any cash with the guest at the counter; nothing is refunded in the app.';
 const HOST_CODES = new Set(['forbidden', 'center_inactive', 'unauthorized', 'pin_change_required']);
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -122,8 +124,10 @@ export function CancelSheet({ mode, row, centerName, onDone, onClose, onRefused 
   const token = formatToken(row.token_no);
   const isCancel = mode === 'cancel';
   const ownVisit = row.is_own;
+  // 07-B (UX §B6, D-55 amended): a guest visit is never refundable; the kind decides, never a null name.
+  const isGuest = row.visit_kind === 'guest';
   const alreadyRefunded = row.refunded || refundedKnown;
-  const refundOffered = isCancel && !ownVisit && !alreadyRefunded;
+  const refundOffered = isCancel && !isGuest && !ownVisit && !alreadyRefunded;
   const withRefund = refundOffered && refund;
   const sending = phase === 'sending' || phase === 'done';
   const locked = phase !== 'idle';
@@ -223,13 +227,13 @@ export function CancelSheet({ mode, row, centerName, onDone, onClose, onRefused 
   };
 
   const title = isCancel ? `Cancel token ${token}?` : `Refund token ${token}?`;
-  const name = row.member_name ?? '';
+  const name = isGuest ? 'Guest' : (row.member_name ?? '');
   const line = isCancel
     ? [name, row.tea_label, row.temperature_label, row.shake_label].filter(Boolean).join(' · ')
     : [name, serviceDayText(row.service_day), endReasonText(row.end_reason)]
         .filter(Boolean)
         .join(' · ');
-  const consequence = isCancel ? CONSEQUENCE : `Adds 1 shake credit back at ${centerName}.`;
+  const consequence = isCancel ? (isGuest ? GUEST_CONSEQUENCE : CONSEQUENCE) : `Adds 1 shake credit back at ${centerName}.`;
   const primaryText = sending
     ? isCancel
       ? 'Cancelling…'
@@ -240,7 +244,7 @@ export function CancelSheet({ mode, row, centerName, onDone, onClose, onRefused 
         : 'Cancel visit'
       : 'Refund 1 credit';
   const keepText = isCancel ? 'Keep visit' : 'Keep as is';
-  const mutedText = isCancel && !refundOffered ? (ownVisit ? OWN : ALREADY) : null;
+  const mutedText = isCancel && !isGuest && !refundOffered ? (ownVisit ? OWN : ALREADY) : null;
   const inlineProblem = problem && !problem.muted ? problem : null;
 
   return (

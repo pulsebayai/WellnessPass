@@ -939,3 +939,105 @@ describe('CancelSheet — "Keep visit" above the Android navigation bar (owner B
     expect(b9gClearance(keep(), 0)).toBeLessThanOrEqual(KEEP_BASE);
   });
 });
+
+// 07-B B10b — guest cancel (spec-07b UX §B6; UX-AC-B13; D-55 amended, D-65; C-2). Appended; the cases above are
+// untouched. Contract pinned here (tester, B10b):
+//   - The kind decides (UX §B0.2): a row with `visit_kind: 'guest'` (guest rows read `member_name` null, `is_own` false,
+//     `refunded` false, spec M5) renders the guest branch of cancel mode: title "Cancel token 015?" (unchanged), line
+//     "Guest · {tea} · {temp} · {shake}", consequence "Both drinks leave the queue. Settle any cash with the guest at the
+//     counter; nothing is refunded in the app.", the same reason chips, NO checkbox and no text or label containing
+//     "Refund" anywhere in the sheet, no muted own/refunded line, primary "Cancel visit" (danger fill), "Keep visit".
+//   - Request: exactly `{action:'cancel', idempotencyKey, visitId, reason, refund:false}` (one call).
+//   - In the Queue, success shows the toast "Guest token 015 cancelled." (and not the member toast "Token 015 cancelled.").
+//   - `not_refundable` with `{visitKind:'guest'}` → the generic 05 queue copy (C-2: no guest-specific line).
+const GUEST_CONSEQUENCE = 'Both drinks leave the queue. Settle any cash with the guest at the counter; nothing is refunded in the app.';
+const G15 = row(15, { visit_kind: 'guest', member_name: null, is_own: false, refunded: false });
+const noRefundAnywhere = () => {
+  expect(screen.queryAllByText(/Refund/, HIDDEN_OK)).toEqual([]);
+  expect(screen.queryAllByLabelText(/Refund/, HIDDEN_OK)).toEqual([]);
+};
+
+describe('CancelSheet — UX-AC-B13 guest (spec-07b UX §B6)', () => {
+  it('CancelSheet — UX-AC-B13 guest row: copy, no checkbox, no Refund text', async () => {
+    await openSheet(G15);
+    const title = screen.getByRole('header', { name: 'Cancel token 015?' });
+    const line = screen.getByText('Guest · Ginger · Warm · Vanilla');
+    const consequence = screen.getByText(GUEST_CONSEQUENCE);
+    expect(screen.queryByText(CONSEQUENCE)).toBeNull();
+    const group = screen.getByRole('radiogroup');
+    expect(screen.getAllByRole('radio').map((r) => String(r.props.accessibilityLabel ?? textOf(r)))).toEqual(CHIPS);
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    noRefundAnywhere();
+    // No muted own / already-refunded line for a guest.
+    expect(screen.queryByText(OWN)).toBeNull();
+    expect(screen.queryByText(ALREADY)).toBeNull();
+    const primary = screen.getByRole('button', { name: 'Cancel visit' });
+    expect(minH(primary)).toBeGreaterThanOrEqual(56);
+    expect(flat(primary).backgroundColor).toBe(colors.dangerSoft);
+    const keep = screen.getByRole('button', { name: 'Keep visit' });
+    const ord = orderOf(modalOf(title));
+    const seq = [title, line, consequence, group, primary, keep].map(ord);
+    expect([...seq].sort((a, b) => a - b)).toEqual(seq);
+
+    // Busy keeps the guest primary wording ("Cancelling…") and still offers no refund.
+    await press(radio('Member left'));
+    const held = holdNext();
+    await press(screen.getByRole('button', { name: 'Cancel visit' }));
+    expect(screen.getByRole('button', { name: 'Cancelling…' })).toBeOnTheScreen();
+    noRefundAnywhere();
+    await settle(held, okCancel(15, false));
+    expect(onDone).toHaveBeenCalledTimes(1);
+    expect(onDone.mock.calls[0]?.[0]?.refunded ?? false).toBe(false);
+  });
+
+  it("CancelSheet — UX-AC-B13 guest request {action:'cancel', visitId, reason, refund:false} and toast", async () => {
+    const M = row(14, { tea_queued_at: ago(4 * MIN) });
+    const G = { ...G15, tea_queued_at: ago(2 * MIN) };
+    mockDb.rows = [M, G];
+    await mountQueue();
+    await openCancelFrom('queue-more-tea-015', '015');
+    expect(screen.getByText('Guest · Ginger · Warm · Vanilla')).toBeOnTheScreen();
+    expect(screen.getByText(GUEST_CONSEQUENCE)).toBeOnTheScreen();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    await press(radio('Member left'));
+    answerNext(okCancel(15, false));
+    mockDb.rows = [M];
+    await press(screen.getByRole('button', { name: 'Cancel visit' }));
+    expect(requests()).toBe(1);
+    expect(mockInvoke.mock.calls[0]![0]).toBe('queue-action');
+    expect(Object.keys(bodyOf(0)).sort()).toEqual(['action', 'idempotencyKey', 'reason', 'refund', 'visitId']);
+    expect(bodyOf(0)).toEqual({
+      action: 'cancel',
+      idempotencyKey: expect.any(String),
+      visitId: visitId(15),
+      reason: 'Member left',
+      refund: false,
+    });
+    expect(screen.queryByRole('header', { name: 'Cancel token 015?' })).toBeNull();
+    expect(toastShown('Guest token 015 cancelled.')).toBe(true);
+    expect(screen.queryByText('Token 015 cancelled.')).toBeNull();
+    expect(screen.queryByText(/1 credit refunded/)).toBeNull();
+    expect(vibrate).toHaveBeenCalledTimes(1);
+    await advance(900);
+    expect(screen.queryByTestId('queue-card-tea-015')).toBeNull();
+    // The member card next to it still opens the member sheet (the kind decides per row).
+    await advance(4000);
+    await openCancelFrom('queue-more-tea-014', '014');
+    expect(screen.getByText('E2E Member 14 · Ginger · Warm · Vanilla')).toBeOnTheScreen();
+    expect(screen.getByRole('checkbox')).toBeOnTheScreen();
+    expect(screen.getByText(CONSEQUENCE)).toBeOnTheScreen();
+  });
+
+  it('CancelSheet — UX-AC-B13 not_refundable visitKind guest → generic 05 copy', async () => {
+    await openSheet(G15);
+    await press(radio('Member left'));
+    answerNext(refusal(409, 'not_refundable', { visitKind: 'guest' }));
+    await press(screen.getByRole('button', { name: 'Cancel visit' }));
+    expect(requests()).toBe(1);
+    expect(bodyOf(0).refund).toBe(false);
+    expectSheetError("The shake was served, so this visit can't be refunded here.", 'Cancel visit');
+    expect(screen.queryByText(/Guests pay in cash/)).toBeNull();
+    expect(onDone).not.toHaveBeenCalled();
+    expect(vibrate).not.toHaveBeenCalled();
+  });
+});

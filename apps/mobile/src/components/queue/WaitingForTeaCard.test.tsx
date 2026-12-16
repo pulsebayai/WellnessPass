@@ -212,3 +212,97 @@ describe('WaitingForTeaCard (UX §2c, UX-AC-8)', () => {
     expect(onRefusal).not.toHaveBeenCalled();
   });
 });
+
+// 07-B B10a (spec-07b UX §B5.2, UX-AC-B11, UX-AC-B21 card part; plan B10a "Tests first", batch WY).
+// Contract (tester, B10a): a guest visit (`visit_kind: 'guest'`, `member_name` null) shows the Guest tag ("◇" hidden
+// + "Guest", sibling Texts in the chip View, as on `QueueOrderCard`) in place of the name line; summary
+// "Token 0 1 5, guest, Vanilla, tea served."; the no-app hint "No app for guests: tap Tea done when they finish."
+// shows when the tea is served (after the primary, outside the summary); "Tea done" sends the same staff `advance`
+// as for members (one press). The tag shows whatever the tea state. No new testID.
+describe('WaitingForTeaCard — 07-B guest (UX §B5.2)', () => {
+  const GUEST_HINT = 'No app for guests: tap Tea done when they finish.';
+  const guest = (over: Partial<StaffQueueRow> = {}) => row({ visit_kind: 'guest', member_name: null, token_no: 15, ...over });
+  const ancestors = (el: unknown): HostNode[] => {
+    const out: HostNode[] = [];
+    let n = (el as HostNode).parent;
+    while (n) {
+      out.push(n);
+      n = n.parent;
+    }
+    return out;
+  };
+  const orderOf = (root: unknown) => {
+    const order = new Map<HostNode, number>();
+    let i = 0;
+    const walk = (n: HostNode | string) => {
+      if (typeof n === 'string') return;
+      order.set(n, i++);
+      n.children.forEach(walk);
+    };
+    walk(root as HostNode);
+    return (el: unknown) => order.get(el as HostNode) ?? -1;
+  };
+
+  it('WaitingForTeaCard — UX-AC-B11 guest: tag, summary, Tea done sends advance', async () => {
+    const view = await render(<Harness r={guest({ tea_state: 'queued' })} />);
+    const c = () => screen.getByTestId('waiting-card-015');
+    // Tag in place of the name line, whatever the tea state; no hint before the tea is served.
+    expect(within(c()).getByText('Guest')).toBeOnTheScreen();
+    const glyph = within(c()).getByText('◇', { includeHiddenElements: true });
+    expect(glyph.props.importantForAccessibility).toBe('no');
+    expect((glyph as unknown as HostNode).parent).toBe((within(c()).getByText('Guest') as unknown as HostNode).parent);
+    expect(within(c()).queryByText(GUEST_HINT)).toBeNull();
+    expect(screen.getByLabelText('Token 0 1 5, guest, Vanilla, tea in queue.')).toBeOnTheScreen();
+
+    await view.rerender(<Harness r={guest()} />);
+    const summary = screen.getByLabelText('Token 0 1 5, guest, Vanilla, tea served.');
+    expect(summary.props.accessible).toBe(true);
+    const word = within(c()).getByText('Guest');
+    expect(ancestors(word)).toContain(summary as unknown as HostNode);
+    expect(within(c()).queryByText('E2E Member')).toBeNull();
+
+    const action = () => screen.getByTestId('waiting-action-015');
+    expect(textOf(action())).toBe('Tea done');
+    expect(action().props.accessibilityLabel).toBe('Tea done, token 0 1 5');
+    expect(height(action())).toBeGreaterThanOrEqual(56);
+
+    // Hint after the primary, outside the summary.
+    const hint = within(c()).getByText(GUEST_HINT);
+    const order = orderOf(ancestors(c()).at(-1) ?? c());
+    expect(order(hint)).toBeGreaterThan(order(action()));
+    expect(ancestors(hint)).not.toContain(summary as unknown as HostNode);
+
+    // One press sends the staff advance of the tea, as for members.
+    const held = hold();
+    await press(action());
+    expect(mockInvoke).toHaveBeenCalledTimes(1);
+    expect(mockInvoke.mock.calls[0]![0]).toEqual({
+      action: 'advance',
+      orderId: TEA_1,
+      expectedState: 'served',
+      idempotencyKey: expect.stringMatching(/^[0-9a-f-]{36}$/),
+    });
+    held.resolve({
+      kind: 'ok',
+      body: {
+        ok: true,
+        noop: false,
+        orderId: TEA_1,
+        kind: 'tea',
+        state: 'completed',
+        visitId: VISIT_1,
+        visitStatus: 'active',
+        tokenNo: 15,
+        teaState: 'completed',
+        shakeState: 'queued',
+      },
+    });
+    await flush();
+    expect(textOf(action())).toBe('✓ Tea done');
+    expect(vibrate).toHaveBeenCalledTimes(1);
+    await advance(800);
+    expect(screen.queryByTestId('waiting-card-015')).toBeNull();
+    expect(onConfirmed).toHaveBeenCalledTimes(1);
+    expect(onRefusal).not.toHaveBeenCalled();
+  });
+});

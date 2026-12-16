@@ -1500,3 +1500,340 @@ describe('QueueScreen — counter tab bar above the Android navigation bar (owne
     expect(with48 - with0).toBeGreaterThanOrEqual(B9G_NAV);
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// 07-B B9 append — "Add guest" in the Queue header and the `GuestVisitSheet` host (spec-07b UX §B1, §B2.5, §B4;
+// UX-AC-B1, B5 (Queue half), B7 (notice), B8 (access), B20 (header); T-B4; D-29 amended, D-51; plan-07b B9).
+// Contract (tester, B9): the header reads `[center] [Add guest] [Change] [More]` ("Change" only with canChange);
+// "Add guest" = `HeaderButton` with testID `queue-add-guest`, role button, label "Add guest visit", text "Add guest",
+// ≥ 48 × 48, always enabled while the workspace shows (loading, failed, stale, offline); a press clears the notice
+// and mounts the sheet (`guest-sheet`). The sheet gets `centerId` = the Queue's prop. Leaving the result → the sheet
+// unmounts, focus goes back to "Add guest", the toast "Guest token 015 added." shows (polite), the Queue reads once at
+// once, and this phone never announces "New tea order, token 0 1 5." for its own guest (the `ownGuests` set, filled
+// from the sheet's `onCreated` at the 200 — designer ruling 15 Dec, §B2.5 — so also for polls while the result still
+// shows), while another new visit in the same read is still announced. Closing on no answer → the notice "We couldn't confirm the
+// last guest visit. Check the Tea queue for a new guest token before adding it again."; a re-opened sheet sends a
+// new key. Access codes from the sheet take the existing §2g paths. Existing cases above are unchanged: this block
+// adds one hoisted `lib/menu` double (the existing `lib/supabase` double refuses `menu_items`; no case above reads a
+// menu) and its own cases.
+// ---------------------------------------------------------------------------------------------
+const mockFetchMenu = jest.fn<Promise<unknown[]>, [string]>();
+jest.mock('../../lib/menu', () => ({ fetchMenu: (centerId: string) => mockFetchMenu(centerId) }));
+
+describe('QueueScreen — 07-B Add guest', () => {
+  const B9_MENU = [
+    { id: '66666666-0000-4000-8000-000000000001', kind: 'tea_flavor', code: 'ginger', label: 'Ginger' },
+    { id: '66666666-0000-4000-8000-000000000002', kind: 'tea_flavor', code: 'lemon', label: 'Lemon' },
+    { id: '66666666-0000-4000-8000-000000000011', kind: 'tea_temperature', code: 'hot', label: 'Hot' },
+    { id: '66666666-0000-4000-8000-000000000012', kind: 'tea_temperature', code: 'cold', label: 'Cold' },
+    { id: '66666666-0000-4000-8000-000000000021', kind: 'shake', code: 'vanilla', label: 'Vanilla' },
+    { id: '66666666-0000-4000-8000-000000000022', kind: 'shake', code: 'mango', label: 'Mango' },
+  ];
+  const G15 = row(15, { visit_kind: 'guest', member_name: null, tea_queued_at: new Date(T0 + 1000).toISOString() });
+  const V16 = row(16, { visit_kind: 'member', tea_queued_at: new Date(T0 + 1500).toISOString() });
+  const NOTICE_UNCONFIRMED =
+    "We couldn't confirm the last guest visit. Check the Tea queue for a new guest token before adding it again.";
+  const okGuest = (): Answer => ({
+    data: {
+      ok: true,
+      visitId: visitId(15),
+      centerId: CENTER,
+      tokenNo: 15,
+      serviceDay: '2026-12-10',
+      acceptedAt: new Date(T0).toISOString(),
+      tea: { orderId: teaId(15), state: 'queued', flavorId: B9_MENU[0]!.id, label: 'Ginger', temperatureLabel: 'Hot', surprise: false },
+      shake: { orderId: shakeId(15), state: 'locked', shakeId: B9_MENU[4]!.id, label: 'Vanilla' },
+    },
+    error: null,
+  });
+  const addGuest = () => screen.getByTestId('queue-add-guest');
+  const guestModal = () => ancestors(screen.getByTestId('guest-sheet')).find((n) => n.type === 'Modal') ?? null;
+  const inGuestSheet = (els: unknown[]) => els.find((e) => ancestors(e).find((n) => n.type === 'Modal') === guestModal());
+  const isDisabled = (el: unknown) =>
+    Boolean(((el as HostNode).props.accessibilityState as { disabled?: boolean } | undefined)?.disabled) ||
+    Boolean((el as HostNode).props.disabled);
+  const chooseDrinks = async () => {
+    for (const name of ['Ginger', 'Hot', 'Vanilla']) await press(screen.getByRole('radio', { name }));
+  };
+  const openSheet = async () => {
+    await press(addGuest());
+    await flush();
+    expect(screen.getByTestId('guest-sheet')).toBeOnTheScreen();
+  };
+  const closeSheetBy = async (how: 'Done' | 'Close' | 'back' | 'scrim' | 'Cancel') => {
+    if (how === 'Done') await press(screen.getByTestId('guest-done'));
+    else if (how === 'Cancel') await press(screen.getByRole('button', { name: 'Cancel' }));
+    else if (how === 'Close') await press(inGuestSheet(screen.getAllByRole('button', { name: 'Close' })));
+    else if (how === 'scrim') await press(inGuestSheet(screen.getAllByTestId('bottom-sheet-scrim')));
+    else {
+      const m = guestModal();
+      expect(m).not.toBeNull();
+      await act(async () => {
+        (m!.props.onRequestClose as () => void)();
+      });
+      await flush();
+    }
+    await flush();
+  };
+  /** Lowest common host ancestor of the given nodes. */
+  const commonAncestor = (els: unknown[]): HostNode => {
+    const chains = els.map((e) => [e as HostNode, ...ancestors(e)]);
+    const found = chains[0]!.find((n) => chains.every((c) => c.includes(n)));
+    expect(found).toBeDefined();
+    return found!;
+  };
+
+  beforeEach(() => {
+    mockFetchMenu.mockReset();
+    mockFetchMenu.mockImplementation(async () => B9_MENU.map((m) => ({ ...m })));
+  });
+
+  it('UX-AC-B1 header order, one center / two centers', async () => {
+    mockDb.rows = [V14];
+    await mount({ canChange: false });
+    const name = screen.getByRole('header', { name: 'E2E Center' });
+    const add = addGuest();
+    const more = screen.getByLabelText('More options');
+    expect(add.props.accessibilityRole).toBe('button');
+    expect(add.props.accessibilityLabel).toBe('Add guest visit');
+    expect(textOf(add)).toBe('Add guest');
+    expect(size(add, 'Height')).toBeGreaterThanOrEqual(48);
+    expect(size(add, 'Width')).toBeGreaterThanOrEqual(48);
+    let ord = orderOf(rootOf(add));
+    expect([ord(name), ord(add), ord(more)]).toEqual([...[ord(name), ord(add), ord(more)]].sort((a, b) => a - b));
+    expect(ord(name)).toBeGreaterThanOrEqual(0);
+    expect(screen.queryByTestId('guest-sheet')).toBeNull();
+    expect(mockFetchMenu).not.toHaveBeenCalled();
+
+    await screen.unmount();
+    await mount({ canChange: true });
+    const seq = [
+      screen.getByRole('header', { name: 'E2E Center' }),
+      addGuest(),
+      screen.getByLabelText('Change center'),
+      screen.getByLabelText('More options'),
+    ];
+    ord = orderOf(rootOf(seq[1]));
+    const idx = seq.map((e) => ord(e));
+    expect(idx.every((i) => i >= 0)).toBe(true);
+    expect([...idx].sort((a, b) => a - b)).toEqual(idx);
+  });
+
+  it('UX-AC-B1 enabled while loading, failed, stale, offline: each press opens the sheet for the Queue\'s center', async () => {
+    // Loading: the first read is held.
+    holdNextRead();
+    await mount();
+    expect(screen.getByText('Loading the queue…')).toBeOnTheScreen();
+    expect(isDisabled(addGuest())).toBe(false);
+    await openSheet();
+    expect(mockFetchMenu).toHaveBeenLastCalledWith(CENTER);
+    await closeSheetBy('Cancel');
+    expect(screen.queryByTestId('guest-sheet')).toBeNull();
+    await screen.unmount();
+
+    // Failed first read.
+    failNextRead();
+    await mount();
+    expect(screen.getByText("We couldn't load the queue.")).toBeOnTheScreen();
+    expect(isDisabled(addGuest())).toBe(false);
+    await openSheet();
+    await closeSheetBy('Cancel');
+    await screen.unmount();
+
+    // Stale: every read fails after a good one.
+    mockDb.rows = [V14];
+    await mount();
+    for (let i = 0; i < 20; i += 1) failNextRead();
+    await advance(6000);
+    expect(screen.getByText(/^Couldn't update\. Last updated /)).toBeOnTheScreen();
+    expect(isDisabled(addGuest())).toBe(false);
+    await openSheet();
+    await closeSheetBy('Cancel');
+    await screen.unmount();
+
+    // Offline.
+    mockDb.next = [];
+    await mount();
+    await goOffline();
+    expect(isDisabled(addGuest())).toBe(false);
+    await openSheet();
+    expect(screen.getByText('Connect to the internet to add a guest.')).toBeOnTheScreen();
+    expect(requests()).toBe(0);
+  });
+
+  it.each(['Done', 'Close', 'back', 'scrim'] as const)(
+    'UX-AC-B5 %s → sheet gone, focus to "Add guest", toast, one read, no self-announcement while another new visit is announced',
+    async (how) => {
+      mockDb.rows = [V14];
+      await mount();
+      await openSheet();
+      await chooseDrinks();
+      answerNext(okGuest());
+      await press(screen.getByTestId('guest-submit'));
+      expect(screen.getByTestId('guest-token')).toBeOnTheScreen();
+      expect(requests()).toBe(1);
+      expect(bodyOf(0)).toEqual(expect.objectContaining({ action: 'guest', centerId: CENTER }));
+
+      // The read after the close lists this phone's guest (015) and another phone's new visit (016).
+      mockDb.rows = [V14, G15, V16];
+      say.mockClear();
+      sayOpts.mockClear();
+      sendEvent.mockClear();
+      setFocus.mockClear();
+      const r = reads();
+      await closeSheetBy(how);
+      await flush();
+      expect(screen.queryByTestId('guest-sheet')).toBeNull();
+      expect(reads()).toBe(r + 1);
+      const toast = screen.getByText('Guest token 015 added.');
+      expect(inLiveRegion(toast)).toBe(true);
+      expect(announced()).toEqual(['New tea order, token 0 1 6.']);
+      await advance(500);
+      expect(focusNodes().some((n) => nodeLabel(n) === 'Add guest visit')).toBe(true);
+      expect(cardOrder('tea')).toEqual(['014', '015', '016']);
+
+      // Later polls never announce 015 either.
+      await advance(4000);
+      expect(announced().some((m) => /0 1 5/.test(m))).toBe(false);
+      expect(onAccessChanged).not.toHaveBeenCalled();
+    },
+  );
+
+  it('UX-AC-B5 poll during the result: no self-announcement before Done (suppression from the 200, §B2.5 ruling)', async () => {
+    mockDb.rows = [V14];
+    await mount();
+    await openSheet();
+    await chooseDrinks();
+    answerNext(okGuest());
+    await press(screen.getByTestId('guest-submit'));
+    expect(screen.getByTestId('guest-token')).toBeOnTheScreen();
+
+    // While the result shows, a regular poll returns this phone's guest (015) and another phone's new visit (016).
+    mockDb.rows = [V14, G15, V16];
+    say.mockClear();
+    sayOpts.mockClear();
+    const r = reads();
+    await advance(2000);
+    expect(reads()).toBeGreaterThan(r);
+    expect(screen.getByTestId('guest-token')).toBeOnTheScreen();
+    expect(announced()).toEqual(['New tea order, token 0 1 6.']);
+    expect(screen.queryByText('Guest token 015 added.')).toBeNull();
+
+    // Done: toast, one read, focus back to "Add guest"; still never "0 1 5".
+    sendEvent.mockClear();
+    setFocus.mockClear();
+    const r2 = reads();
+    await closeSheetBy('Done');
+    await flush();
+    expect(screen.queryByTestId('guest-sheet')).toBeNull();
+    expect(reads()).toBe(r2 + 1);
+    expect(inLiveRegion(screen.getByText('Guest token 015 added.'))).toBe(true);
+    await advance(500);
+    expect(focusNodes().some((n) => nodeLabel(n) === 'Add guest visit')).toBe(true);
+    await advance(4000);
+    expect(announced()).toEqual(['New tea order, token 0 1 6.']);
+    expect(announced().some((m) => /0 1 5/.test(m))).toBe(false);
+  });
+
+  it('UX-AC-B7 Queue notice after an unconfirmed close; a re-opened sheet clears it and sends a new key', async () => {
+    mockDb.rows = [V14];
+    await mount();
+    await openSheet();
+    await chooseDrinks();
+    answerNext(network());
+    await press(screen.getByTestId('guest-submit'));
+    expect(screen.getByText("We couldn't confirm the guest visit. Try again to check.")).toBeOnTheScreen();
+    sendEvent.mockClear();
+    setFocus.mockClear();
+    await closeSheetBy('Cancel');
+    expect(screen.queryByTestId('guest-sheet')).toBeNull();
+    const notice = screen.getByText(NOTICE_UNCONFIRMED);
+    expect(inLiveRegion(notice)).toBe(true);
+    expect(requests()).toBe(1);
+    await advance(500);
+    expect(focusNodes().some((n) => nodeLabel(n) === 'Add guest visit')).toBe(true);
+    expect(focusNodes().some((n) => nodeText(n).includes(NOTICE_UNCONFIRMED))).toBe(false);
+
+    await openSheet();
+    expect(screen.queryByText(NOTICE_UNCONFIRMED)).toBeNull();
+    await chooseDrinks();
+    answerNext(okGuest());
+    await press(screen.getByTestId('guest-submit'));
+    expect(requests()).toBe(2);
+    expect((bodyOf(1) as Record<string, unknown>).idempotencyKey).not.toBe((bodyOf(0) as Record<string, unknown>).idempotencyKey);
+  });
+
+  it('UX-AC-B8 forbidden / center_inactive from the sheet → the §2g access screens, no "Add guest" there (UX-AC-B1)', async () => {
+    mockDb.rows = [V14];
+    await mount();
+    await openSheet();
+    await chooseDrinks();
+    answerNext(refusal(403, 'forbidden'));
+    await press(screen.getByTestId('guest-submit'));
+    await flush();
+    expect(screen.queryByTestId('guest-sheet')).toBeNull();
+    expect(screen.getByText('You no longer have access to the queue at E2E Center')).toBeOnTheScreen();
+    expect(onAccessChanged).toHaveBeenCalledTimes(1);
+    expect(onAccessChanged).toHaveBeenCalledWith('forbidden');
+    expect(screen.queryByTestId('queue-add-guest')).toBeNull();
+    expect(screen.queryByText('Add guest')).toBeNull();
+    await screen.unmount();
+
+    onAccessChanged.mockClear();
+    await mount();
+    await openSheet();
+    await chooseDrinks();
+    answerNext(refusal(409, 'center_inactive'));
+    await press(screen.getByTestId('guest-submit'));
+    await flush();
+    expect(screen.queryByTestId('guest-sheet')).toBeNull();
+    expect(screen.getByText('E2E Center is turned off')).toBeOnTheScreen();
+    expect(onAccessChanged).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('queue-add-guest')).toBeNull();
+    expect(mockAuthSignOut).not.toHaveBeenCalled();
+    expect(mockSignOutLocal).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['unauthorized', 401],
+    ['pin_change_required', 403],
+  ] as const)('UX-AC-B8 %s from the sheet → onAccessChanged(code) once, the sheet closes, nothing else shows', async (code, status) => {
+    mockDb.rows = [V14];
+    await mount();
+    await openSheet();
+    await chooseDrinks();
+    answerNext(refusal(status, code));
+    await press(screen.getByTestId('guest-submit'));
+    await flush();
+    expect(onAccessChanged).toHaveBeenCalledTimes(1);
+    expect(onAccessChanged).toHaveBeenCalledWith(code);
+    expect(screen.queryByTestId('guest-sheet')).toBeNull();
+    expect(screen.queryByText(/You no longer have access|is turned off/)).toBeNull();
+    expect(screen.queryByText("We couldn't add the guest visit. Try again.")).toBeNull();
+    expect(mockAuthSignOut).not.toHaveBeenCalled();
+    expect(mockSignOutLocal).not.toHaveBeenCalled();
+  });
+
+  it('UX-AC-B20 header flexWrap, no numberOfLines on the three header labels', async () => {
+    mockDb.rows = [V14];
+    await mount({ canChange: true });
+    const add = addGuest();
+    const change = screen.getByLabelText('Change center');
+    const more = screen.getByLabelText('More options');
+    const row = commonAncestor([screen.getByRole('header', { name: 'E2E Center' }), add, change, more]);
+    expect(flat(row).flexWrap).toBe('wrap');
+    for (const btn of [add, change, more]) {
+      const texts = within(btn).getAllByText(/.+/);
+      expect(texts.length).toBeGreaterThanOrEqual(1);
+      for (const t of texts) expect(t.props.numberOfLines).toBeUndefined();
+      expect(size(btn, 'Height')).toBeGreaterThanOrEqual(48);
+      expect(size(btn, 'Width')).toBeGreaterThanOrEqual(48);
+    }
+  });
+
+  it('T-B4 FIFO: the guest with the latest tea_queued_at is last on the Tea tab', async () => {
+    mockDb.rows = [G15, V14, V12];
+    await mount();
+    expect(cardOrder('tea')).toEqual(['014', '012', '015']);
+  });
+});

@@ -930,3 +930,17 @@ Carried out of 07-A: (1) T17 q3a plan on hosted reports "Index Cond none; Rows R
 #### orchestrator · A13 + A14 close-out · 2026-12-14
 - A13 done: owner merge OK 13 Dec 15:10 (#117, f85873d); post-merge dev proof by the nightly per owner 13 Dec 17:23 (49165095300 RESULT PASS) after fix PR #119 (merged under owner pre-approval). A14: roadmap close-out PR (owner OK 14 Dec 12:08): 07-A shipped; 07 keeps both locks for 07-B; stale t6-confirm note updated.
 - Next: 07-B — spec addendum (guest visit; spec D-65, A-6, A-7 decided in principle) → plan 07-B → build. Owner: arrange the paper guest count (metric 3).
+
+#### designer · spec 07-B UX · 2026-12-15
+- **Read:** the 07-B inputs listed in the draft's own handoff (intent gate, spec 07-B items, mobile queue/cancel/order/ledger code, domain copy, web audit copy, `tv_board`, `console_audit_events`).
+- **Produced:** `spec-07b-ux.draft.md`: UX §B0–§B13, UX-AC-B1..B21 (they supersede UX-AC-23..28), data needs §B11, Q-B1..Q-B5. No spec-07b.md, code or test edit; no commit.
+- **State:** draft ready for the orchestrator to merge beside the architect's 07-B addendum.
+- **Assumptions:** [Certain] TV unchanged; `CancelSheet` needs a `visit_kind` branch, otherwise it offers an empty-name refund to a guest. [Likely] the token cap surfaces as a 5xx (Q-B1). [Uncertain] header fit at 320 dp / 200 % font (release checklist).
+- **Next:** architect confirms §B11; owner answers Q-B1..Q-B5; orchestrator merges.
+
+#### architect · spec 07-B · 2026-12-15
+- **Read:** as listed in `spec-07b.md` → Handoff (07-B inputs, migrations 04–07-A, `queue-action`, domain, mobile/web libs, every pgTAP/Deno/Vitest/jest-expo/script test with exact-set or catalog pins).
+- **Produced:** `spec-07b.md` (Status: draft): AC-B1..B13, M4 `…_guest_visits` + M5 `…_guest_functions` SQL and downs, lock orders + deadlock argument, T18 + reconciliation part 1 (member) / part 7 (guest), API `guest`, "Existing tests that change" (14 rows), kept pins, plan-choice pins, D-65 final + amendments, B-1..B-7 (B-5 closed). No code, test, architecture.md or roadmap edit; no commit.
+- **State:** ready for the orchestrator to merge `spec-07b-ux.draft.md` and take B-1..B-7 and UX Q-B1..Q-B5 to the owner.
+- **Assumptions:** [Certain] `close_stale_visits` skips guests today and `queue_refund_visit` would 500 on one (both fixed in M5); [Likely] CHECKs evaluate by name, `02_app_role` re-runs the new downs cleanly; [Uncertain] shard rebalance for T18.
+- **Next:** spec gate → tester (07-B Test strategy, characterization first) → planner (07-B plan).

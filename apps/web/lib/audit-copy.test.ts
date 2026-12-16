@@ -613,3 +613,164 @@ describe('maskReasonPhones (spec API "Reason masking", A-R4)', () => {
     expect(maskReasonPhones(null)).toBe(DASH);
   });
 });
+
+// 07-B B8 (UX §B8.1; UX-AC-B17 vt half; FR-B6 web; #10 additive: the A1 fixture and the `toHaveLength(23)` case above
+// stay untouched). Guest rows carry `visit_kind: 'guest'` from `console_audit_events` (M5) and `subject_name` null.
+// `after` shapes are the ones M5 writes: `visit.guest_created` after = exactly {kind, token_no, service_day, tea_code,
+// temperature_code, shake_code, surprise} (spec-07b AC-B1); guest cancel/day close/advance write the 05 shapes.
+// Typecheck-safe red (06 W1 rule, plan B8): the copy functions are called through a local wider type with the optional
+// `visit_kind`, so before the builder's pass this fails as an assertion ("Other change" / "—" / no "guest"), never in
+// `typecheck`.
+type VisitKind = 'member' | 'guest' | null;
+type GuestCopyModule = {
+  auditActionLabel(action: string, after: unknown): string;
+  auditCategoryLabel(category: string): string;
+  auditSummary(row: Pick<AuditRow, 'action' | 'before' | 'after' | 'token_no'> & { visit_kind?: VisitKind }): string;
+  auditWho(row: Pick<AuditRow, 'actor_role' | 'actor_name' | 'action'>): { name: string; role: string };
+  auditAbout(row: Pick<AuditRow, 'object_type' | 'subject_name' | 'token_no' | 'center_name'> & { visit_kind?: VisitKind }): string;
+  maskReasonPhones(reason: string | null): string;
+};
+async function loadGuest(): Promise<GuestCopyModule> {
+  return (await load()) as unknown as GuestCopyModule;
+}
+
+describe('07-B guest rows (UX §B8.1)', () => {
+  const GUEST_CODES = { tea_code: 'ginger', temperature_code: 'warm', shake_code: 'vanilla' };
+  const CREATED_AFTER = { kind: 'guest', token_no: 15, service_day: '2026-12-15', ...GUEST_CODES, surprise: false };
+  const ABOUT_BASE = { subject_name: null, center_name: 'E2E Tmp Center' };
+  const GUEST_ABOUT_015 = `Guest ${DOT} token 015`;
+
+  it('visit.guest_created has its label, About and Details', async () => {
+    const { auditActionLabel, auditCategoryLabel, auditSummary, auditWho, auditAbout, maskReasonPhones } = await loadGuest();
+    // Action
+    expect(auditActionLabel('visit.guest_created', CREATED_AFTER)).toBe('Guest visit added');
+    expect(auditActionLabel('visit.guest_created', null)).toBe('Guest visit added');
+    // Category: the view's existing `visit.` prefix rule
+    expect(sqlCategory('visit.guest_created')).toBe('visit');
+    expect(auditCategoryLabel(sqlCategory('visit.guest_created'))).toBe('Queue and visits');
+    // Who: actor name + the role line from actor_role (staff or center admin)
+    expect(auditWho({ actor_role: 'staff', actor_name: 'E2E Pool Staff', action: 'visit.guest_created' })).toEqual({
+      name: 'E2E Pool Staff',
+      role: 'Staff',
+    });
+    expect(auditWho({ actor_role: 'center_admin', actor_name: 'E2E Center Admin', action: 'visit.guest_created' })).toEqual({
+      name: 'E2E Center Admin',
+      role: 'Center admin',
+    });
+    // About
+    expect(auditAbout({ ...ABOUT_BASE, object_type: 'visit', token_no: 15, visit_kind: 'guest' })).toBe(GUEST_ABOUT_015);
+    expect(auditAbout({ ...ABOUT_BASE, object_type: 'visit', token_no: 1234, visit_kind: 'guest' })).toBe(`Guest ${DOT} token 1234`);
+    // Reason: none is asked
+    expect(maskReasonPhones(null)).toBe(DASH);
+    // Details
+    expect(auditSummary({ action: 'visit.guest_created', before: null, after: CREATED_AFTER, token_no: 15, visit_kind: 'guest' })).toBe(
+      `Token 015 ${DOT} guest ${DOT} no credit used`,
+    );
+    // fuzzed: extra keys never reach the output
+    const fuzzedLabel = auditActionLabel('visit.guest_created', fuzz(CREATED_AFTER));
+    const fuzzedDetails = auditSummary({
+      action: 'visit.guest_created', before: fuzz(null), after: fuzz(CREATED_AFTER), token_no: 15, visit_kind: 'guest',
+    });
+    expect(fuzzedLabel).toBe('Guest visit added');
+    expect(fuzzedDetails).toBe(`Token 015 ${DOT} guest ${DOT} no credit used`);
+    assertClean(fuzzedLabel, 'visit.guest_created label');
+    assertClean(fuzzedDetails, 'visit.guest_created details');
+  });
+
+  it('guest order.advanced About', async () => {
+    const { auditActionLabel, auditSummary, auditAbout } = await loadGuest();
+    expect(auditAbout({ ...ABOUT_BASE, object_type: 'order', token_no: 15, visit_kind: 'guest' })).toBe(GUEST_ABOUT_015);
+    // Action and Details as 07-A (no guest part on order rows)
+    const preparing = { state: 'preparing', kind: 'tea', visit_id: UUID_A, token_no: 15, shake_unlocked: false, visit_completed: false };
+    expect(auditActionLabel('order.advanced', preparing)).toBe('Started preparing');
+    expect(auditSummary({ action: 'order.advanced', before: { state: 'queued' }, after: preparing, token_no: 15, visit_kind: 'guest' })).toBe(
+      `Tea ${DOT} token 015 ${DOT} In queue ${ARROW} Preparing`,
+    );
+    const done = { state: 'completed', kind: 'tea', visit_id: UUID_A, token_no: 15, shake_unlocked: true, visit_completed: false };
+    expect(auditActionLabel('order.advanced', done)).toBe('Tea done');
+    const guestDone = auditSummary({ action: 'order.advanced', before: { state: 'served' }, after: done, token_no: 15, visit_kind: 'guest' });
+    const memberDone = auditSummary({ action: 'order.advanced', before: { state: 'served' }, after: done, token_no: 15, visit_kind: 'member' });
+    expect(guestDone).toBe(memberDone);
+    expect(guestDone.startsWith(`Tea ${DOT} token 015 ${DOT} `), guestDone).toBe(true);
+    expect(guestDone.endsWith(` ${DOT} shake unlocked`), guestDone).toBe(true);
+  });
+
+  it('guest visit.cancelled About and Details', async () => {
+    const { auditActionLabel, auditSummary, auditAbout } = await loadGuest();
+    const after = {
+      status: 'cancelled', end_reason: 'staff_cancelled', tea_state: 'cancelled', shake_state: 'cancelled', token_no: 15,
+      service_day: '2026-12-15', refund_entry_id: null,
+    };
+    const before = { status: 'active', tea_state: 'queued', shake_state: 'locked' };
+    expect(auditActionLabel('visit.cancelled', after)).toBe('Visit cancelled');
+    expect(auditAbout({ ...ABOUT_BASE, object_type: 'visit', token_no: 15, visit_kind: 'guest' })).toBe(GUEST_ABOUT_015);
+    const details = auditSummary({ action: 'visit.cancelled', before, after, token_no: 15, visit_kind: 'guest' });
+    expect(details).toBe(`Token 015 ${DOT} guest`);
+    // never "no refund": there was no choice to refund
+    expect(details).not.toMatch(/refund/i);
+  });
+
+  it('guest visit.day_closed Details', async () => {
+    const { auditActionLabel, auditSummary, auditAbout, auditWho } = await loadGuest();
+    const after = {
+      status: 'cancelled', end_reason: 'day_closed', tea_state: 'cancelled', shake_state: 'cancelled', token_no: 15,
+      service_day: '2026-12-14', source: 'job',
+    };
+    const before = { status: 'active', tea_state: 'queued', shake_state: 'locked' };
+    expect(auditActionLabel('visit.day_closed', after)).toBe('Visit ended at day close');
+    expect(auditWho({ actor_role: 'system', actor_name: null, action: 'visit.day_closed' })).toEqual({ name: 'System', role: 'Automatic' });
+    expect(auditAbout({ ...ABOUT_BASE, object_type: 'visit', token_no: 15, visit_kind: 'guest' })).toBe(GUEST_ABOUT_015);
+    const details = auditSummary({ action: 'visit.day_closed', before, after, token_no: 15, visit_kind: 'guest' });
+    expect(details).toBe(`Token 015 ${DOT} guest ${DOT} not served`);
+    expect(details).not.toMatch(/refund/i);
+  });
+
+  it('guest rows never print tea_code/shake_code/temperature_code', async () => {
+    const { auditActionLabel, auditSummary, auditAbout } = await loadGuest();
+    const rows: Array<{ action: string; object_type: string; before: Record<string, unknown> | null; after: Record<string, unknown> }> = [
+      { action: 'visit.guest_created', object_type: 'visit', before: null, after: CREATED_AFTER },
+      {
+        action: 'visit.guest_created', object_type: 'visit', before: null,
+        after: { ...CREATED_AFTER, tea_code: null, surprise: true },
+      },
+      {
+        action: 'order.advanced', object_type: 'order', before: { state: 'queued' },
+        after: { state: 'preparing', kind: 'tea', visit_id: UUID_A, token_no: 15, shake_unlocked: false, visit_completed: false, ...GUEST_CODES },
+      },
+      {
+        action: 'visit.cancelled', object_type: 'visit', before: { status: 'active' },
+        after: { status: 'cancelled', end_reason: 'staff_cancelled', token_no: 15, refund_entry_id: null, ...GUEST_CODES },
+      },
+      {
+        action: 'visit.day_closed', object_type: 'visit', before: { status: 'active' },
+        after: { status: 'cancelled', end_reason: 'day_closed', token_no: 15, source: 'job', ...GUEST_CODES },
+      },
+    ];
+    for (const r of rows) {
+      const out = [
+        auditActionLabel(r.action, r.after),
+        auditAbout({ ...ABOUT_BASE, object_type: r.object_type, token_no: 15, visit_kind: 'guest' }),
+        auditSummary({ action: r.action, before: r.before, after: r.after, token_no: 15, visit_kind: 'guest' }),
+      ].join(' | ');
+      for (const banned of ['ginger', 'warm', 'vanilla', 'tea_code', 'shake_code', 'temperature_code', 'surprise', 'Surprise']) {
+        expect(out.includes(banned), `${r.action}: output contains ${banned} (${out})`).toBe(false);
+      }
+      expect(out, r.action).toContain(GUEST_ABOUT_015);
+    }
+  });
+
+  it('member rows with visit_kind member or null keep the 07-A About and Details', async () => {
+    const { auditSummary, auditAbout } = await loadGuest();
+    for (const visit_kind of ['member', null] as const) {
+      expect(auditAbout({ ...ABOUT_BASE, object_type: 'visit', subject_name: NAME_AT_CENTER, token_no: 12, visit_kind })).toBe(
+        `${NAME_AT_CENTER} ${DOT} token 012`,
+      );
+      expect(auditAbout({ ...ABOUT_BASE, object_type: 'visit', subject_name: null, token_no: 12, visit_kind })).toBe(DASH);
+      for (const s of SHAPES.filter((x) => x.action.startsWith('visit.') || x.action.startsWith('order.'))) {
+        expect(auditSummary({ action: s.action, before: s.before, after: s.after, token_no: s.token_no, visit_kind }), `${s.label} (${String(visit_kind)})`).toBe(
+          s.details,
+        );
+      }
+    }
+  });
+});

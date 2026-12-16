@@ -2,8 +2,10 @@
 export const GRANT_MAX = 100;
 /** Largest opening balance; mirrored exactly by the M1 `credit_ledger_shape` check. */
 export const OPENING_BALANCE_MAX = 200;
+/** Largest credit adjustment either sign (D-63); mirrored by the 07 `credit_ledger_shape` check and `admin_adjust_credits`. */
+export const ADJUSTMENT_MAX = 100;
 
-/** `public.ledger_entry_type`, in enum order. debit/refund are reserved for 04/05. */
+/** `public.ledger_entry_type`, in enum order. debit/refund are reserved for 04/05; adjustment is 07 (D-63). */
 export const LEDGER_ENTRY_TYPES = [
   'grant',
   'grant_void',
@@ -11,8 +13,17 @@ export const LEDGER_ENTRY_TYPES = [
   'opening_balance_void',
   'debit',
   'refund',
+  'adjustment',
 ] as const;
 export type LedgerEntryType = (typeof LEDGER_ENTRY_TYPES)[number];
+
+/** Integer with 1 ≤ |n| ≤ ADJUSTMENT_MAX; a visit-linked adjustment is exactly +1 (D-63). */
+export function isValidAdjustment(n: unknown, withVisit: boolean): boolean {
+  if (typeof n !== 'number' || !Number.isInteger(n)) return false;
+  if (withVisit) return n === 1;
+  const abs = Math.abs(n);
+  return abs >= 1 && abs <= ADJUSTMENT_MAX;
+}
 
 export type QuantityKind = 'grant' | 'opening_balance';
 
