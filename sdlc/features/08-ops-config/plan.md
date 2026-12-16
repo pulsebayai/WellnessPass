@@ -169,3 +169,8 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - Spec note: spec-08a.md §2 l.372 names a single console-nav describe; per P-A11 it is now two — "console nav: Queue (08-A A10…)" and "console nav: Settings (08-A A13…)". The spec text needs the architect's touch (not a tester path).
 - Assumptions: [Certain] both files equal `origin/main`; [Certain] no other test pins Queue/Settings as links (planner grep); [Likely] the new run's web e2e `networkidle` waits settle again with no link to a missing route
 - Next: orchestrator pushes (no CI run in flight on the branch) → full green run → verifier for W1a (red 49741907186 minus the 10 moved cases); testIDs: none
+
+#### verifier · W1a (A2, A3, A4, A6) · 2026-12-16 (recorded by orchestrator)
+- Red run 49741907186 (3486154) unit: ops-format 21, service-day 23, platform-settings 26 (missing module), centers-active 18 (17 not-a-function, 1 assertion diff; 3 pins green); the 10 console-nav reds belong to moved A5. Green run **49745592164** (5b06288): all 11 jobs. 49742248572's networkidle cause gone (nav.ts and console-nav.test.ts = main). Diff scope ⊆ plan; role separation per commit OK; no test weakened; API §6–§9 rulings 1–8 spot-checked.
+- State: **PASS**. Orchestrator: A2, A3, A4, A6 ticked; A5 stays MOVED (P-A11).
+- Next: tester lands W1b (A7–A8) tests (drafted bcfbdc5 + 505da13) with the A10 UX/API rulings (589213a design, 976ebcc arch) in the same push; red run recorded from the unit job.
