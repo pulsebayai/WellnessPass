@@ -625,3 +625,7 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - Produced: f61b2a5 (`test:`): `lib/console-actions-menu.test.ts` (249 cases: F-4 shape checks, exact bodies at the argument's `centerId`, refusals passed through, redirect, no logging) and `lib/console-admin-menu-codes.test.ts` (21). Ruling R-B7A (5f7f77e) pushed alongside: menu actions return `MenuActionResult`; `ActionFailure` unchanged.
 - Red run **49846952518** (d84a3a0), `unit`: apps/web 2 files / 251 failed, 1394 passed. console-actions-menu 249 (each on its guard "08-B <name> not built"); console-admin-menu-codes 2 (`last_active_item` and `menu_full` mapped to `error`); 19 code pins green.
 - Next: builder B7 (drafted 08f992c).
+
+#### verifier · 08-B B7 · 2026-12-16 (recorded by orchestrator)
+- Red run 49846952518 (d84a3a0) `unit`: console-actions-menu 249 (guards "not built"), console-admin-menu-codes 2 (`last_active_item`/`menu_full` → `error`; 19 pins green). Green run **49847361171** (5c794be): all 11 jobs. Build = actions.ts + supabase-server.ts; R-B7A in place (`ActionFailure` unchanged, 7 dialogs and errorCopy.ts untouched). Check order, F-4 shapes, D-30 explicit centerId, exact bodies, returns, no logging, redirect kept, `menu.*` in ConsoleAction, code pass-through only for menu actions. **PASS**. Orchestrator: B7 ticked.
+- Next: W2 = B8 + B9 (tests d87fae3 + 18d0f07 → red → build 362bdf9 + 5903ef5).
