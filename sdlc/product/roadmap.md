@@ -1,5 +1,5 @@
 # Roadmap: Wellness Pass
-Updated: 2026-12-16 · Architecture lock: none (07 released it) · Schema lock: 08 (lent to 08-B on owner request 16 Dec, for its audited menu function migration)
+Updated: 2026-12-16 · Architecture lock: 08 (08-B, for D-66; owner 16 Dec) · Schema lock: 08 (lent to 08-B on owner request 16 Dec, for its audited menu function migration)
 
 | # | Feature slug | One-line intent | Product metric | Depends on | Touches (entities / screens / shared code) | Arch change? | Batch | Release | Status |
 |---|---|---|---|---|---|---|---|---|---|
