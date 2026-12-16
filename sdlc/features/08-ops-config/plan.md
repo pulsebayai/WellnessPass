@@ -186,3 +186,8 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - Red run **49747755598** (ea031bb), `unit`: apps/web 2 files failed, 31 passed; domain 14 passed. 140 failing cases, matching local: `lib/queue-monitor-query.test.ts` 33/33 and `lib/queue-monitor-logic.test.ts` 107/107, every case on `Cannot find package '@/lib/queue-monitor-query'` / `'@/lib/queue-monitor-logic'` from its own `load()` (the log shows the first occurrence per case; source-scan case also via `load()`).
 - testIDs: none.
 - Next: builder W1b code (pre-drafted d3cfa33) → full green run → verifier.
+
+#### verifier · W1b (A7, A8) · 2026-12-16 (recorded by orchestrator)
+- Red run 49747755598 (ea031bb) unit: query 33/33, logic 107/107 on missing module only. Green run **49747967185** (103f7eb): all 11 jobs. Diff scope ⊆ plan; build commit source-only, test commits test-only; tests unchanged red→HEAD; rulings 9–16 spot-checked. Untested builder choices (onOnline reads once while hidden; onChange at read start) do not conflict with §1b; architect may tighten the first later (non-blocking).
+- State: **PASS**. Orchestrator: A7, A8 ticked.
+- Next: tester lands A9 tests (drafted 8a6d3b5 + deb8b3d); red run from `unit`.
