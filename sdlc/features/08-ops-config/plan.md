@@ -99,3 +99,10 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - State: done (red confirmed for the expected reason)
 - Assumptions: [Certain] red reason is the missing helper only (all other 26 web files pass); [Likely] the two extra refusal cases (SUPABASE_URL unset, https loopback) and the second accept case (127.0.0.1 + WP_BASE_URL=http://localhost:3000) follow directly from the spec §1 rule; [Likely] the accepted-call case is within §1 (exact psql argv is in plan A1 session B)
 - Next: tester session B (a different session, L-5) — write `apps/web/e2e/test-utils/local-sql.ts`; then full green run; verifier per *script/CI* checklist. testIDs: none.
+
+#### architect · W1a API rulings · 2026-12-16
+- Read: spec-08a.md API §3/§4/§6/§7/§8, ux-08a.md §0.6, tester W1a draft `lib/ops-format.test.ts` (wp-08-w1a 82e49c7), `apps/mobile/src/lib/queue.ts:43`, `apps/web/lib/supabase-server.ts`, `apps/web/lib/centers-query.ts`
+- Produced: spec-08a.md API §9 (8 rulings): `formatHourBucket` 0 → "12–1 am", 11 → "11 am – 12 pm", 12 → "12–1 pm"; `formatWaitStat` round to the second once, then truncate (1 h 12 min 40 s → "1 h 12 min"); `formatPercent` `Math.round(part*100/whole)` (29/200 → "15%"); `settingsError` first invalid field in order staff, tv, linger; `centerHour` accepts PostgREST microsecond + offset text; `loadPlatformSettings` exactly `select(3 cols).maybeSingle()`, no abortSignal; `parseShowInactive` strict; `loadCentersList` keeps the existing sort
+- State: done
+- Assumptions: [Certain] the 05 settings read has no per-call signal (limit = mobile global `timedFetch`, D-53); [Certain] no web console server read sets a time limit; [Certain] percent formula equals the integer half-up form for whole ≤ 5,000 (checked); [Likely] the tester's existing W1a cases already match rulings 2 and 3
+- Next: tester — align W1a tests to API §9, push after A1 is ticked
