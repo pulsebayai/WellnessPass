@@ -359,3 +359,10 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - State: A13 code complete locally; box not ticked (needs the green run + verifier).
 - Assumptions: [Likely] after `settings_changed` the alert gets focus after `Modal` returns focus to "Review changes" (passive effect after the layout cleanup; vt green in jsdom, e2e unproven); [Likely] after a save focus returns to "Review changes" via `Modal` (opener = the button clicked); [Uncertain] axe on the page/dialog (muted help text uses the existing `text-muted` token).
 - Next: orchestrator pushes → full green run (unit + web e2e) → verifier A13.
+
+#### verifier · A13 · 2026-12-16 (recorded by orchestrator)
+- Red run 49783216888 (efee163): unit 107 (actions 58 guard, form 38 / page 4 missing modules, nav 7 Settings `soon`), web e2e 9 (7 guard, CA redirect, N nav) — reasons as recorded. Green run **49785891040** (c0b46be): all 11 jobs, web e2e 387 passed / 1 skipped, 0 retries.
+- Scope ⊆ A13 files; `ConsoleAction` append only; existing-test edit only O-4 #1 part 2 (l.11/14/24/33 = spec §9 #1 final text). API §3 order and rulings 31–35 implemented; write only via `console-admin` `platform.settings` (audited, D-59), D-48 keys, no service key, no logging; copy exact; ARIA per UX (sr-only "from … to …" accepted). Nav: Settings PA-only after Queue, Credits the only `soon`, all hrefs resolve.
+- Non-blocking: the form's local linger range 0–600 (server module is server-only) — small drift risk, guarded by the action's `settingsError` and the DB CHECK; candidate tidy-up to a client-safe bounds module. Copy deck still says "Fix {n} field(s)" (designer, ruling 34).
+- State: **PASS**. Orchestrator: A13 ticked (incl. P-A11 Settings half; A5 content now fully landed).
+- Next: A14 (dev measurement — needs owner: DEV_DB_URL is CI-only), A15 waits for 07 B16 on main; reviewer (A17) started early on the current branch, read-only.
