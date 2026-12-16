@@ -75,3 +75,10 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - State: done (owner plan gate still pending; nothing marked approved)
 - Assumptions: [Certain] no step crosses the schema or architecture lock; [Certain] `origin/main...HEAD` after A15 is the correct Hard-limits base; [Likely] volume centers may lack menu/staff rows for A14, created inside the rolled-back transaction; [Likely] no existing e2e follows the new nav links
 - Next: tester — check step reds; owner — plan gate; orchestrator — A0 today (merge main, BASE_08A, restricted-paths diff)
+
+#### orchestrator · plan gate + A0 · 2026-12-16
+- Read: plan-08a.md (942eaa2), spec-08a.md (approved c9d98fc)
+- Produced: plan-08a.md Status approved (owner default, standing instruction 16 Dec 11:47 + "start build today after spec"); A0 ticked.
+- A0 result: origin/main = c55bbf7 (#121 07-B) is already an ancestor of the branch, so the merge was a no-op; **BASE_08A = c55bbf7e513f37364233ff6e9933fdcecdd37277**. Restricted-paths diff (origin/main...HEAD over packages, apps/mobile, supabase, .github, lockfile, package.json files, tsconfig*, eslint.config.mjs, playwright.config.ts, sdlc/product) = 0 files. Docs-only so far.
+- State: done
+- Next: tester — A1 (`e2e/test-utils/local-sql.ts` + `lib/local-sql-guard.test.ts`, two tester sessions per L-5); in parallel a tester drafts W1a (A2–A6) tests in a separate worktree, pushed only after A1 is ticked (N-6).
