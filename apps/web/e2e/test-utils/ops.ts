@@ -271,8 +271,25 @@ export async function settleLive(page: Page, mock: MonitorMock): Promise<void> {
   await expect
     .poll(async () => (await liveProbe(page)).inflight - mock.heldCount, { message: 'page finished its in-flight queue reads', timeout: 10_000 })
     .toBeLessThanOrEqual(0);
-  // one more turn for React to render the answer
-  await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => r())));
+  // One more turn for React to render the answer. Not requestAnimationFrame: page.clock fakes rAF as a clock timer
+  // (playwright-core 1.65.1 coreBundle, fake `requestAnimationFrame` → clock.addTimer "AnimationFrame"), so it never fires
+  // while the clock is paused (run 49758962729). MessageChannel is not faked and is what React's scheduler uses; two
+  // round trips let a scheduled render run. Assertions after this still auto-retry; no page time passes here.
+  await page.evaluate(
+    () =>
+      new Promise<void>((r) => {
+        let n = 0;
+        const ch = new MessageChannel();
+        ch.port1.onmessage = () => {
+          n += 1;
+          if (n >= 2) {
+            ch.port1.close();
+            r();
+          } else ch.port2.postMessage(0);
+        };
+        ch.port2.postMessage(0);
+      }),
+  );
 }
 
 /** Runs the paused page clock forward by `ms` in chunks of ≤ `chunk`, letting each read finish before the next. */
