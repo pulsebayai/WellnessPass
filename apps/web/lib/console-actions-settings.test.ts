@@ -206,7 +206,6 @@ describe('savePlatformSettings: changed meanwhile (row A16, AC-A16, owner defaul
     ['staff 4000 (another admin saved)', { staffPollIntervalMs: 4000, tvPollIntervalMs: 2000, tvServedLingerS: 60 }],
     ['tv 5000', { staffPollIntervalMs: 2000, tvPollIntervalMs: 5000, tvServedLingerS: 60 }],
     ['linger 0', { staffPollIntervalMs: 2000, tvPollIntervalMs: 2000, tvServedLingerS: 0 }],
-    ['stored already equals next (the other admin saved the same values)', { ...NEXT }],
   ] as const) {
     it(`stored ≠ expected (${label}) → {ok:false, code:'settings_changed', current: stored}; console-admin not called`, async () => {
       vi.mocked(loadPlatformSettings).mockResolvedValue({ ...stored });
@@ -234,6 +233,49 @@ describe('savePlatformSettings: changed meanwhile (row A16, AC-A16, owner defaul
     expect(reads[0]!).toBeLessThan(calls[0]!);
     expect(calls[0]!).toBeLessThan(reads[1]!);
     expect(reads[1]!).toBeLessThan(calls[1]!);
+  });
+});
+
+// spec-08a.md §9 37 (reviewer I-1; owner OK 16 Dec): when the stored row already equals `next` (a retry of our own
+// save whose answer was lost, or another admin who saved the same values), the action forwards the call unchanged with
+// the caller's key, so console-admin replays the stored answer or answers noop. It never mints a key or rewrites the body.
+// The former A16 row "stored already equals next" pinned the old refusal and moved here (contract change by ruling).
+describe('savePlatformSettings: stored already equals next (§9 37, I-1)', () => {
+  it('(a) stored = next ≠ expected → forwarded with the same key, stored answer replayed → {ok:true, noop:false, saved}', async () => {
+    vi.mocked(loadPlatformSettings).mockResolvedValue({ ...NEXT });
+    vi.mocked(consoleAdmin).mockResolvedValue({ ok: true, noop: false, ...NEXT } as never);
+    const r = await save(input());
+    expect(forwarded()).toEqual({ idempotencyKey: KEY, ...NEXT });
+    expect(r).toEqual({ ok: true, noop: false, saved: NEXT });
+    expect(loadPlatformSettings).toHaveBeenCalledTimes(1);
+    const read = vi.mocked(loadPlatformSettings).mock.invocationCallOrder[0]!;
+    const sent = vi.mocked(consoleAdmin).mock.invocationCallOrder[0]!;
+    expect(read).toBeLessThan(sent);
+  });
+
+  it('(b) stored = next ≠ expected, console-admin noop:true → passed through {ok:true, noop:true, saved}', async () => {
+    vi.mocked(loadPlatformSettings).mockResolvedValue({ ...NEXT });
+    vi.mocked(consoleAdmin).mockResolvedValue({ ok: true, noop: true, ...NEXT } as never);
+    const r = await save(input());
+    expect(forwarded()).toEqual({ idempotencyKey: KEY, ...NEXT });
+    expect(r).toEqual({ ok: true, noop: true, saved: NEXT });
+  });
+
+  it('(c) stored = next ≠ expected, console-admin idempotency_conflict → passed through, not settings_changed', async () => {
+    vi.mocked(loadPlatformSettings).mockResolvedValue({ ...NEXT });
+    vi.mocked(consoleAdmin).mockResolvedValue({ ok: false, code: 'idempotency_conflict' } as never);
+    const r = await save(input());
+    expect(forwarded()).toEqual({ idempotencyKey: KEY, ...NEXT });
+    expect(r).toMatchObject({ ok: false, code: 'idempotency_conflict' });
+    expect(r.code).not.toBe('settings_changed');
+    expect(redirect).not.toHaveBeenCalled();
+  });
+
+  it('(d) stored differs from both expected and next (one field) → settings_changed + current; console-admin not called', async () => {
+    const stored = { ...NEXT, tvServedLingerS: 0 };
+    vi.mocked(loadPlatformSettings).mockResolvedValue({ ...stored });
+    await expect(save(input())).resolves.toEqual({ ok: false, code: 'settings_changed', current: stored });
+    expect(consoleAdmin).not.toHaveBeenCalled();
   });
 });
 
