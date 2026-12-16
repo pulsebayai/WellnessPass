@@ -761,6 +761,48 @@ describe('GuestVisitSheet — UX-AC-B7 no answer: same key on Try again, new key
     expect(bodyOf(1).idempotencyKey).not.toBe(bodyOf(0).idempotencyKey);
   });
 
+  // B14 review N-1 (owner 16 Dec: fix now). A 2xx whose body the app cannot read (no `visitId`/`tokenNo`) is a
+  // definite answer for `useQueueAction` (key dropped), so any resend would carry a NEW key: if the server committed,
+  // a duplicate guest. In that one state the sheet offers Close only (no "Try again", no "Change drinks", no primary)
+  // and closing hands the Queue its existing unconfirmed notice (`onClose({unconfirmed:true})`).
+  it.each<[string, CloseWay, Answer]>([
+    ['body {ok:true}', 'Close', { data: { ok: true }, error: null }],
+    ['body without tokenNo', 'back', { data: { ok: true, visitId: GUEST_VISIT }, error: null }],
+  ])('UX-AC-B7 unreadable 200 (%s): no "Try again", Close only → onClose({unconfirmed:true}) via %s, no second request', async (_name, how, answer) => {
+    await openSheet();
+    await choose('Ginger', 'Hot', 'Vanilla');
+    answerNext(answer);
+    await submit();
+    await advance(300);
+    expect(requests()).toBe(1);
+
+    // The no-answer alert shows (nothing is presented as created).
+    expect(screen.getByText(NO_ANSWER)).toBeOnTheScreen();
+    expect(screen.queryByTestId('guest-token')).toBeNull();
+    expect(onCreated).not.toHaveBeenCalled();
+    expect(vibrate).not.toHaveBeenCalled();
+
+    // No control that could send again: no "Try again", no "Change drinks", no primary.
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    expect(screen.queryByText('Try again', { exact: true })).toBeNull();
+    expect(screen.queryByTestId('guest-change-drinks')).toBeNull();
+    expect(screen.queryByTestId('guest-submit')).toBeNull();
+    // Choices stay locked: nothing returns the sheet to the choose phase.
+    for (const r of screen.queryAllByRole('radio')) expect(disabledOf(r)).toBe(true);
+    await advance(10_000);
+    expect(requests()).toBe(1);
+
+    // Closing gives the Queue its unconfirmed notice; nothing was added.
+    expect(closeButton()).toBeTruthy();
+    await closeBy(how);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledWith({ unconfirmed: true });
+    expect(onCreated).not.toHaveBeenCalled();
+    expect(onAdded).not.toHaveBeenCalled();
+    expect(onAccess).not.toHaveBeenCalled();
+    expect(requests()).toBe(1);
+  });
+
   it.each<CloseWay>(['Cancel', 'Close', 'back', 'scrim'])('%s in the choose phase → onClose({unconfirmed:false}), nothing sent', async (how) => {
     await openSheet();
     await choose('Ginger');

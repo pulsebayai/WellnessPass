@@ -33,7 +33,7 @@ export async function guestCenter(personas: Personas, opts: { reusable: boolean 
   if (!opts.reusable) return await checkinCenter(personas, true);
   const admin = personas.admin;
   const found = await admin.from('centers').select('id, slug, name, is_active').eq('slug', GUEST_SLUG).maybeSingle();
-  if (found.error) throw new Error(`guest.ts: reusable center lookup failed: ${found.error.message}`);
+  if (found.error) throw new Error(`guest.ts: reusable center lookup failed: ${found.error.code ?? 'error'}`);
   let id: string;
   let name: string;
   if (found.data) {
@@ -42,7 +42,7 @@ export async function guestCenter(personas: Personas, opts: { reusable: boolean 
     if (found.data.is_active !== true) await setCenterActive(admin, id, true);
   } else {
     const ins = await admin.from('centers').insert({ slug: GUEST_SLUG, name: GUEST_NAME, is_active: true }).select('id').single();
-    if (ins.error) throw new Error(`guest.ts: reusable center insert failed: ${ins.error.message}`);
+    if (ins.error) throw new Error(`guest.ts: reusable center insert failed: ${ins.error.code ?? 'error'}`);
     id = ins.data.id as string;
     name = GUEST_NAME;
   }
@@ -60,7 +60,7 @@ export async function guestCenter(personas: Personas, opts: { reusable: boolean 
 /** T-B10: the reusable center is deactivated at the end of every run (reactivated at the next start). */
 export async function deactivateGuestCenter(admin: SupabaseClient): Promise<void> {
   const r = await admin.from('centers').update({ is_active: false }).eq('slug', GUEST_SLUG);
-  if (r.error) throw new Error(`guest.ts: reusable center deactivation failed: ${r.error.message}`);
+  if (r.error) throw new Error(`guest.ts: reusable center deactivation failed: ${r.error.code ?? 'error'}`);
 }
 
 export type GuestSelection = { tea?: MenuKey | null; surprise?: boolean; temperature?: MenuKey | null; shake?: MenuKey | null };
@@ -91,7 +91,7 @@ export type GuestWrites = { visits: number; orders: number; ledger: number; note
 export async function guestWrites(admin: SupabaseClient, centerId: string, actorId: string): Promise<GuestWrites> {
   const n = async (table: string, col: string, val: string) => {
     const { count, error } = await admin.from(table).select('*', { count: 'exact', head: true }).eq(col, val);
-    if (error) throw new Error(`guest.ts: count ${table} failed: ${error.message}`);
+    if (error) throw new Error(`guest.ts: count ${table} failed: ${error.code ?? 'error'}`);
     return count ?? -1;
   };
   return {
@@ -115,7 +115,7 @@ export const G_ACCEPTED: GuestWrites = { visits: 1, orders: 2, ledger: 0, notes:
 /** Active guest visits (no membership) at `centerId` are leftovers of a crashed run: ended (refund false), ids logged. */
 export async function guestLeftoverGuard(admin: SupabaseClient, staffId: string, centerId: string): Promise<string[]> {
   const a = await admin.from('visits').select('id').eq('center_id', centerId).eq('status', 'active').is('membership_id', null);
-  if (a.error) throw new Error(`guest.ts: leftover read failed: ${a.error.message}`);
+  if (a.error) throw new Error(`guest.ts: leftover read failed: ${a.error.code ?? 'error'}`);
   const ids = (a.data as { id: string }[]).map((x) => x.id);
   for (const id of ids) {
     await endVisit(admin, staffId, id);

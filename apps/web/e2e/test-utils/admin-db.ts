@@ -721,11 +721,11 @@ export async function adjustPoolCredits(o: {
 /** Throws unless `centerId` is an active throwaway center and `actorId` a pool account with a staff/center_admin role there. */
 async function assertGuestActor(centerId: string, actorId: string): Promise<void> {
   const c = await adminDb().from('centers').select('slug, is_active').eq('id', centerId).maybeSingle();
-  if (c.error || !c.data) throw new Error(`admin-db: guest center not found: ${c.error?.message ?? 'no row'}`);
+  if (c.error || !c.data) throw new Error(`admin-db: guest center not found: ${c.error?.code ?? 'no row'}`);
   if (!String(c.data.slug).startsWith('e2e-tmp-')) throw new Error('admin-db: guest visits only at throwaway e2e-tmp-* centers');
   if (c.data.is_active !== true) throw new Error('admin-db: guest center is not active');
   const p = await adminDb().from('profiles').select('phone_e164').eq('id', actorId).maybeSingle();
-  if (p.error || !p.data) throw new Error(`admin-db: guest actor not found: ${p.error?.message ?? 'no row'}`);
+  if (p.error || !p.data) throw new Error(`admin-db: guest actor not found: ${p.error?.code ?? 'no row'}`);
   if (!POOL_PHONE.test(String(p.data.phone_e164))) throw new Error('admin-db: guest visits only by pool staff (+91 90000 6xxxx–9xxxx)');
   const r = await adminDb()
     .from('role_assignments')
@@ -734,7 +734,7 @@ async function assertGuestActor(centerId: string, actorId: string): Promise<void
     .eq('center_id', centerId)
     .in('role', ['staff', 'center_admin'])
     .is('revoked_at', null);
-  if (r.error) throw new Error(`admin-db: read guest actor role failed: ${r.error.message}`);
+  if (r.error) throw new Error(`admin-db: read guest actor role failed: ${r.error.code ?? 'error'}`);
   if ((r.count ?? 0) !== 1) throw new Error('admin-db: guest actor holds no active staff/center_admin role at this center');
 }
 
@@ -747,7 +747,7 @@ async function guestMenu(centerId: string): Promise<{ teaFlavorId: string; tempe
     .eq('is_active', true)
     .order('sort_order', { ascending: true })
     .order('id', { ascending: true });
-  if (error) throw new Error(`admin-db: read guest menu failed: ${error.message}`);
+  if (error) throw new Error(`admin-db: read guest menu failed: ${error.code ?? 'error'}`);
   const first = (kind: string) => (data ?? []).find((r) => r.kind === kind)?.id;
   const tea = first('tea_flavor');
   const temp = first('tea_temperature');
@@ -792,7 +792,7 @@ export async function createGuestVisit(centerId: string, actorId: string): Promi
  */
 export async function endGuestVisit(o: { visitId: string; actorId: string; reason?: string }): Promise<boolean> {
   const v = await adminDb().from('visits').select('kind, status, center_id').eq('id', o.visitId).maybeSingle();
-  if (v.error || !v.data) throw new Error(`admin-db: guest visit not found: ${v.error?.message ?? 'no row'}`);
+  if (v.error || !v.data) throw new Error(`admin-db: guest visit not found: ${v.error?.code ?? 'no row'}`);
   if (v.data.kind !== 'guest') throw new Error('admin-db: endGuestVisit ends guest visits only');
   const c = await adminDb().from('centers').select('slug').eq('id', String(v.data.center_id)).single();
   if (c.error || !c.data || !String(c.data.slug).startsWith('e2e-tmp-')) throw new Error('admin-db: endGuestVisit only at throwaway centers');
