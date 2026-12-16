@@ -30,7 +30,7 @@ type Props = {
   onCreated?(r: { visitId: string; tokenNo: number }): void;
   /** Once, when the result is left. */
   onAdded(r: { visitId: string; tokenNo: number }): void;
-  /** Closed without a result; `unconfirmed` = closed while the no-answer alert showed. */
+  /** Closed without a result; `unconfirmed` = closed while the no-answer or answer-unreadable alert showed. */
   onClose(r: { unconfirmed: boolean }): void;
   onAccess(code: AccessCode): void;
 };
@@ -53,6 +53,7 @@ const LOADING = 'Loading the menu…';
 const MENU_FAILED = "We couldn't load the menu.";
 const OFFLINE_LINE = 'Connect to the internet to add a guest.';
 const NO_ANSWER = "We couldn't confirm the guest visit. Try again to check.";
+const UNREADABLE = "We couldn't read the answer. The guest may already be in the queue. Check the Tea queue before adding them again.";
 const UNAVAILABLE = "That choice isn't available now. Choose another.";
 const INVALID_ORDER = 'Choose a tea and a shake.';
 const RATE = 'Too many changes in a short time. Wait a minute and try again.';
@@ -60,7 +61,9 @@ const GENERIC = "We couldn't add the guest visit. Try again.";
 const READ_OUT = 'Read this out to the guest. Their tea joins the tea queue now; the token shows on the TV.';
 
 type MenuState = { kind: 'idle' } | { kind: 'loading' } | { kind: 'failed'; n: number } | { kind: 'ready'; items: readonly MenuItem[] };
-type Phase = 'choose' | 'sending' | 'no_answer' | 'result';
+// `unreadable` (N-1, §B4 "Answer unreadable"): a 200 without a readable visitId/tokenNo. The key is already dropped
+// (definite answer), so any resend would carry a new key: the sheet offers only the header Close.
+type Phase = 'choose' | 'sending' | 'no_answer' | 'unreadable' | 'result';
 type Result = { visitId: string; tokenNo: number; orderLine: string };
 type FocusGroup = 'tea' | 'temperature' | 'shake' | 'alert';
 
@@ -116,6 +119,8 @@ export function GuestVisitSheet({ centerId, centerName, online, onCreated, onAdd
   const menuRequested = useRef(false);
   const left = useRef(false);
   const lastRequest = useRef<QueueActionRequest | null>(null);
+  /** A definite (2xx) answer arrived for the current press: never send again from this press (N-1). */
+  const answered = useRef(false);
   const teaRef = useRef<ComponentRef<typeof View> | null>(null);
   const tempRef = useRef<ComponentRef<typeof View> | null>(null);
   const shakeRef = useRef<ComponentRef<typeof View> | null>(null);
@@ -190,11 +195,12 @@ export function GuestVisitSheet({ centerId, centerName, online, onCreated, onAdd
   const handle = (outcome: QueueActionOutcome) => {
     if (!mounted.current) return;
     if (outcome.kind === 'ok') {
+      answered.current = true;
       const r = readResult(outcome.body);
       if (!r) {
-        // A 2xx the app cannot read: show nothing as created; the Queue notice covers it on close.
-        setPhaseBoth('no_answer');
-        setAlert(NO_ANSWER);
+        // A 2xx the app cannot read: show nothing as created, offer no resend; the Queue notice covers it on close.
+        setPhaseBoth('unreadable');
+        setAlert(UNREADABLE);
         focus('alert');
         return;
       }
@@ -205,6 +211,13 @@ export function GuestVisitSheet({ centerId, centerName, online, onCreated, onAdd
       return;
     }
     if (outcome.kind === 'no_answer' || outcome.kind === 'idle') {
+      if (answered.current) {
+        // Defence in depth: nothing may be resent after a definite answer.
+        setPhaseBoth('unreadable');
+        setAlert(UNREADABLE);
+        focus('alert');
+        return;
+      }
       setPhaseBoth('no_answer');
       setAlert(NO_ANSWER);
       focus('alert');
@@ -255,6 +268,7 @@ export function GuestVisitSheet({ centerId, centerName, online, onCreated, onAdd
     // Every key is always sent (D-48 hash rule); `teaFlavorId` is null with "Surprise me".
     const request: QueueActionRequest = { action: 'guest', centerId, teaFlavorId: flavorId, surprise, temperatureId, shakeId };
     lastRequest.current = request;
+    answered.current = false;
     setPhaseBoth('sending');
     let outcome: QueueActionOutcome;
     try {
@@ -267,13 +281,14 @@ export function GuestVisitSheet({ centerId, centerName, online, onCreated, onAdd
   };
 
   const tryAgain = async () => {
-    if (phaseRef.current !== 'no_answer' || !online) return;
+    if (phaseRef.current !== 'no_answer' || !online || answered.current) return;
     setPhaseBoth('sending');
     let outcome: QueueActionOutcome;
     try {
       outcome = await actions.retry(CARD_KEY);
-      // Nothing frozen (the first press never left the device): send the same, still-locked choices.
-      if (outcome.kind === 'idle' && lastRequest.current) outcome = await actions.send(CARD_KEY, lastRequest.current);
+      // Nothing frozen (the first press never left the device): send the same, still-locked choices. Never after a
+      // definite answer (a new key could duplicate the guest, N-1); `handle` then shows the unreadable state.
+      if (outcome.kind === 'idle' && lastRequest.current && !answered.current) outcome = await actions.send(CARD_KEY, lastRequest.current);
     } catch {
       outcome = { kind: 'no_answer' };
     }
@@ -297,7 +312,7 @@ export function GuestVisitSheet({ centerId, centerName, online, onCreated, onAdd
       return;
     }
     actions.drop(CARD_KEY);
-    callbacks.current.onClose({ unconfirmed: p === 'no_answer' });
+    callbacks.current.onClose({ unconfirmed: p === 'no_answer' || p === 'unreadable' });
   };
 
   const pickTea = (id: string) => {
@@ -377,7 +392,12 @@ export function GuestVisitSheet({ centerId, centerName, online, onCreated, onAdd
               <Text style={s.summaryMuted}>{teaChoice !== null && shakeId !== null ? NEED_TEMPERATURE_SUMMARY : NEED_BOTH_SUMMARY}</Text>
             )}
           </View>
-          {phase === 'no_answer' ? (
+          {phase === 'unreadable' ? (
+            <View style={s.alert}>
+              {/* Focused once when it appears, not a live region. No footer control: only the header Close (§B4). */}
+              <ErrorLine text={alert ?? UNREADABLE} live={false} textRef={alertRef} />
+            </View>
+          ) : phase === 'no_answer' ? (
             <View style={s.alert}>
               {/* Focused when it appears, so not a live region too (§B0 6). */}
               <ErrorLine text={alert ?? NO_ANSWER} live={false} textRef={alertRef} />
@@ -439,16 +459,18 @@ export function GuestVisitSheet({ centerId, centerName, online, onCreated, onAdd
       <>
         <Text style={s.cardText}>{INTRO}</Text>
         {body}
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Cancel"
-          accessibilityState={{ disabled: busy }}
-          disabled={busy}
-          onPress={leave}
-          style={s.secondary}
-        >
-          <Text style={[s.secondaryText, busy ? s.secondaryTextBusy : null]}>Cancel</Text>
-        </Pressable>
+        {phase === 'unreadable' ? null : (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Cancel"
+            accessibilityState={{ disabled: busy }}
+            disabled={busy}
+            onPress={leave}
+            style={s.secondary}
+          >
+            <Text style={[s.secondaryText, busy ? s.secondaryTextBusy : null]}>Cancel</Text>
+          </Pressable>
+        )}
       </>
     );
   }
