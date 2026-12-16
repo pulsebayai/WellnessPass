@@ -361,7 +361,10 @@ const sameSettings = (a: PlatformSettings, b: PlatformSettings) =>
 
 /** Saves the three platform-wide values (platform admin only). Check order (API §3): admission → role → key → values
  * → fresh read → compare with `expected` (owner default D4: `settings_changed` + the stored values, nothing written)
- * → one console-admin call. SQL has no compare-and-set on settings; the compare narrows the lost-update window only. */
+ * → one console-admin call. SQL has no compare-and-set on settings; the compare narrows the lost-update window only.
+ * A stored row that already equals `next` is forwarded too (spec §9 37, I-1): after a lost answer the retry carries
+ * the same key, and console-admin replays the stored answer or answers noop, so the save never shows a false
+ * `settings_changed`. The caller's key and body are forwarded unchanged. */
 export async function savePlatformSettings(input: SaveSettingsInput): Promise<SaveSettingsResult> {
   const access = await admit();
   if (failed(access)) return access;
@@ -372,7 +375,7 @@ export async function savePlatformSettings(input: SaveSettingsInput): Promise<Sa
   if (settingsError(expected) || settingsError(next)) return { ok: false, code: 'invalid_value' };
   const current = await loadPlatformSettings();
   if (current === null) return { ok: false, code: 'error' };
-  if (!sameSettings(current, expected)) return { ok: false, code: 'settings_changed', current };
+  if (!sameSettings(current, expected) && !sameSettings(current, next)) return { ok: false, code: 'settings_changed', current };
   const saved: PlatformSettings = {
     staffPollIntervalMs: next.staffPollIntervalMs,
     tvPollIntervalMs: next.tvPollIntervalMs,

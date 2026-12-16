@@ -406,3 +406,12 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - State: red confirmed. Pushed only the `test:` commit. This entry is committed locally, not pushed.
 - Assumptions: [Certain] the 3 failures are the ruling-37 behaviour, not a setup error (the guard passed and the assertion is on the console-admin call list); [Likely] the existing "nothing logged" case and "fresh read on every call" stay green after the fix (the first now forwards with the default ok mock, and the second already had stored = expected).
 - Next: builder R1 (`actions.ts` guard line + doc comment) → full green → verifier.
+
+#### builder · 08-A R1 (I-1 settings write path, single; §9 37) · 2026-12-16
+- Read: CLAUDE.md, architecture.md (D-48, D-59), spec-08a.md §9 37, architect handoff "A17 early reviewer rulings", tester handoff "08-A R1 red" (run 49796421550).
+- Produced: `apps/web/app/console/actions.ts` only. `savePlatformSettings` guard is now `if (!sameSettings(current, expected) && !sameSettings(current, next)) return { ok: false, code: 'settings_changed', current };`; otherwise the call goes out as before with the caller's key and the unchanged body. Doc comment says why: a lost-answer retry carries the same key, and console-admin replays it or answers noop. No test path edited, no testIDs (none listed).
+- Local: web vitest 38 files / 1198 tests pass (console-actions-settings 61/61); eslint 0; web tsc 0; `next build` exits 0.
+- State: pushed with this entry; CI not awaited. No checkbox exists for R1 in plan.md, so none ticked.
+- Assumptions: [Certain] behaviour matches ruling 37 cases a–d (local green); [Likely] full CI green, since only this one line and a comment changed.
+- Deviations from plan: none.
+- Next: full green run on this commit → verifier R1 → A16 re-run.
