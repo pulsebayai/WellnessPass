@@ -4,6 +4,7 @@ import { useRouter } from 'next/navigation';
 import { primaryButtonClass } from '@/components/ui/Modal';
 import { useOnline } from '@/components/ui/OfflineBanner';
 import { useToast } from '@/components/ui/Toast';
+import { AdjustCreditsDialog } from './AdjustCreditsDialog';
 import { EditMemberNameDialog } from './EditMemberNameDialog';
 import { MemberStatusAction } from './MemberStatusAction';
 import { OpeningBalanceDialog } from './OpeningBalanceDialog';
@@ -17,15 +18,20 @@ import { RecordSubscriptionDialog } from './RecordSubscriptionDialog';
 // Reset PIN (spec UX §3, §8; O-2, owner Q1/Q4): shown only when the server says the viewer may reset this member
 // (`canResetPin`, decided in SQL), for active and paused memberships; otherwise one neutral line that names no center,
 // role or person. The reset is sent for this membership's center (D-30); SQL re-checks it.
+// Adjust credits (07-A, UX §1, §1a): directly after "Record subscription"; hidden on the viewer's own membership
+// (D-41); disabled with a visible reason while the balance is unknown (the check step needs a known "before"). The
+// dialog sends this page's center (D-30).
 
 const SELF_LINE = 'This is your own membership. Another admin must record your credits or change your status or name.';
 /** spec UX §12 `member.reset.notAllowed` (owner Q1). */
 const RESET_NOT_ALLOWED = "To reset this member's PIN, ask a platform admin.";
+/** spec UX §1a, copy deck adjust.button. */
+const ADJUST_UNAVAILABLE = 'Balance unavailable. Reload the page to adjust credits.';
 const RECORD_ID = 'member-action-record';
 const ACTION_BUTTON =
   'h-12 rounded-xl border border-line px-5 font-medium text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-green disabled:opacity-50';
 
-type Dialog = 'record' | 'opening' | 'name' | 'reset' | null;
+type Dialog = 'record' | 'adjust' | 'opening' | 'name' | 'reset' | null;
 
 export function MemberActions({
   membershipId,
@@ -108,6 +114,9 @@ export function MemberActions({
         <button id={RECORD_ID} type="button" disabled={!online} onClick={() => setOpen('record')} className={primaryButtonClass}>
           Record subscription
         </button>
+        <button type="button" disabled={!online || balance === null} onClick={() => setOpen('adjust')} className={ACTION_BUTTON}>
+          Adjust credits
+        </button>
         {!hasLiveOpeningBalance && (
           <button type="button" disabled={!online} onClick={() => setOpen('opening')} className={ACTION_BUTTON}>
             Add opening balance
@@ -138,6 +147,19 @@ export function MemberActions({
         {open === 'record' && (
           <RecordSubscriptionDialog {...common} balance={balance} paused={status === 'paused'} onDone={(text) => done(text)} />
         )}
+        {open === 'adjust' && balance !== null && (
+          <AdjustCreditsDialog
+            centerId={centerId}
+            centerName={centerName}
+            membershipId={membershipId}
+            memberName={name}
+            balance={balance}
+            paused={status === 'paused'}
+            viewer={viewer}
+            linked={null}
+            onClose={common.onClose}
+          />
+        )}
         {open === 'opening' && <OpeningBalanceDialog {...common} balance={balance} onDone={(text) => done(text, RECORD_ID)} />}
         {open === 'name' && <EditMemberNameDialog {...common} onDone={(text) => done(text)} />}
         {open === 'reset' && canResetPin && (
@@ -151,6 +173,7 @@ export function MemberActions({
           />
         )}
       </div>
+      {balance === null && <p className="mt-3 text-sm">{ADJUST_UNAVAILABLE}</p>}
       {!canResetPin && <p className="mt-3 text-sm text-muted">{RESET_NOT_ALLOWED}</p>}
     </div>
   );

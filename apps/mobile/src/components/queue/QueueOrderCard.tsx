@@ -11,6 +11,7 @@ import type { StaffQueueRow } from '../../lib/supabase';
 import { colors, radius } from '../../lib/theme';
 import type { QueueActionOutcome, QueueActions } from '../../lib/useQueueAction';
 import { TryAgain } from '../TryAgain';
+import { GUEST_SUMMARY_WORD, GUEST_TEA_HINT, GuestTag } from './GuestTag';
 
 // Staff queue order card (05 UX §0 2–6, §2c, §2e, §2g). One primary per card from `staffOrderStateLabel`; the card
 // changes only on the server's answer (no optimistic state). A confirmed answer shows the 800 ms beat ("✓ …",
@@ -401,7 +402,10 @@ export function QueueOrderCard({
   const waitingText = minutes === null ? null : minutes < 1 ? 'Waiting under 1 min' : `Waiting ${minutes} min`;
   const spokenWaiting =
     minutes === null ? null : minutes < 1 ? 'waiting under 1 minute' : `waiting ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}`;
-  const summary = `${[`Token ${digits}`, row.member_name, spokenDrinks, labels.label.toLowerCase(), spokenWaiting]
+  // 07-B (UX §B5.1): the visit kind decides, never a null name; a row without `visit_kind` (05) is a member.
+  const isGuest = row.visit_kind === 'guest';
+  const nameSlot = isGuest ? GUEST_SUMMARY_WORD : row.member_name;
+  const summary = `${[`Token ${digits}`, nameSlot, spokenDrinks, labels.label.toLowerCase(), spokenWaiting]
     .filter(Boolean)
     .join(', ')}.`;
   const infoLeaving = card.beat !== null && card.beat.label === null;
@@ -415,7 +419,7 @@ export function QueueOrderCard({
           </Text>
           <StaffPill glyph={labels.glyph} label={labels.label} waiting={kind === 'shake' && card.shown === 'locked'} stale={!online} />
         </View>
-        {row.member_name ? <Text style={s.name}>{row.member_name}</Text> : null}
+        {isGuest ? <GuestTag /> : row.member_name ? <Text style={s.name}>{row.member_name}</Text> : null}
         <Text style={s.drinks}>{drinks}</Text>
         {waitingText ? <Text style={s.muted}>{waitingText}</Text> : null}
       </View>
@@ -442,6 +446,9 @@ export function QueueOrderCard({
             disabled={card.disabled}
             onPress={card.press}
           />
+        ) : null}
+        {isGuest && kind === 'tea' && card.shown === 'served' && !endedLabel ? (
+          <Text style={s.muted}>{GUEST_TEA_HINT}</Text>
         ) : null}
         {!online && !endedLabel ? <Text style={s.reason}>{OFFLINE_REASON}</Text> : null}
         {card.line && !endedLabel ? <CardLine line={card.line} lineRef={card.lineRef} onRetry={card.retry} /> : null}

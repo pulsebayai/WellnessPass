@@ -2,6 +2,7 @@
 import { redirect } from 'next/navigation';
 import { isValidPin, isValidQuantity, normalizeOrderId, normalizePhoneIN, type ErrorCode, type StaffRole } from '@wp/domain';
 import { ConsoleUnavailableError, requireConsoleAccess, type Admitted } from '@/lib/access';
+import { isValidAdjustment } from '@/lib/adjustment';
 import { consoleAdmin, type ConsoleAction } from '@/lib/supabase-server';
 
 // Console writes (spec API → Web server actions; D-22, A-35/A-36). Each action re-checks admission first, then calls
@@ -35,9 +36,11 @@ async function admit(): Promise<Admitted | ActionFailure> {
 }
 const failed = (x: Admitted | ActionFailure): x is ActionFailure => 'ok' in x;
 
-/** console-admin call; `unauthorized` / `pin_change_required` → the access-changed route (spec UX §2, §10). */
-async function call(action: ConsoleAction, body: Record<string, unknown>) {
-  const r = await consoleAdmin(action, body);
+/** console-admin call; `unauthorized` / `pin_change_required` → the access-changed route (spec UX §2, §10).
+ * `ledger.adjust` (07) is not in the shared `ConsoleAction` list (`lib/supabase-server.ts` is outside 07-A A10's
+ * files); `consoleAdmin` forwards the action name unchanged. */
+async function call(action: ConsoleAction | 'ledger.adjust', body: Record<string, unknown>) {
+  const r = await consoleAdmin(action as ConsoleAction, body);
   if (!r.ok && (r.code === 'unauthorized' || r.code === 'pin_change_required')) redirect('/console/access-changed');
   return r;
 }
@@ -295,4 +298,45 @@ export async function voidEntry(input: VoidEntryInput): Promise<LedgerWriteResul
   if (!validReason(reason)) return { ok: false, code: 'reason_required' };
   const r = await call('ledger.void', { idempotencyKey: input.idempotencyKey, entryId: input.entryId, reason });
   return r.ok ? ledgerOk(r) : r;
+}
+
+// ---------- 07 credit adjustment (spec API `ledger.adjust`; D-30, D-41, D-63) ----------
+
+export type AdjustCreditsInput = {
+  idempotencyKey: string;
+  /** The center the member detail page was rendered for (D-30): validated as a UUID and passed unchanged; never the
+   * `wp_active_center` cookie or a fallback center. */
+  centerId: string;
+  membershipId: string;
+  /** ±1…100; exactly +1 when `visitId` is set. */
+  quantity: number;
+  reason: string;
+  /** The visit a "Give back 1 credit…" names; null for a free adjustment. Always sent, so a retry hashes the same. */
+  visitId: string | null;
+};
+
+/** Adjusts a member's balance by ±n with a reason (07-A), optionally giving back 1 credit for one visit. */
+export async function adjustCredits(input: AdjustCreditsInput): Promise<LedgerWriteResult & { visitId?: string | null }> {
+  const access = await admit();
+  if (failed(access)) return access;
+  if (!isUuid(input?.idempotencyKey) || !isUuid(input.centerId) || !isUuid(input.membershipId)) {
+    return { ok: false, code: 'invalid_request' };
+  }
+  const visitId = input.visitId;
+  if (visitId !== null && !isUuid(visitId)) return { ok: false, code: 'invalid_request' };
+  if (!isValidAdjustment(input.quantity, visitId !== null)) return { ok: false, code: 'invalid_quantity' };
+  const reason = str(input.reason).trim();
+  if (!validReason(reason)) return { ok: false, code: 'reason_required' };
+  const r = await call('ledger.adjust', {
+    idempotencyKey: input.idempotencyKey,
+    centerId: input.centerId,
+    membershipId: input.membershipId,
+    quantity: input.quantity,
+    reason,
+    visitId,
+  });
+  if (!r.ok) return r;
+  const out: LedgerWriteResult & { visitId?: string | null } = ledgerOk(r);
+  out.visitId = id(r, 'visitId') ?? null;
+  return out;
 }

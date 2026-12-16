@@ -18,6 +18,18 @@
 #   6. The five new 05 flows settle before launch like the 04 flows (android-e2e-wiring case 14 covers the 16 older
 #      ones): after `---`, `- clearState`, `- runScript: scripts/settle.js`, `- launchApp`, before the first
 #      `extendedWaitUntil`.
+# 07-B B10b (spec-07b UX §B3, UX-AC-B4, B12, B13; Test strategy §8; intent metric 5), appended, cases 1–6 untouched:
+#   7. staff-guest.yaml: exactly one marker pair; between them exactly 6 `tapOn`, in this order: queue-add-guest,
+#      "Ginger", "Hot", "Vanilla", guest-submit, guest-done — 3 by id outside the drink choices + the 3 drink tiles by
+#      text (T-B3: two fixture temperatures, nothing preselected).
+#   8. staff-guest.yaml and staff-guest-cancel.yaml: every `tapOn` from the sign-in tap (`signin-button`) to the end of
+#      the flow is followed (next command) by `extendedWaitUntil` (the 5 serve taps, the tab switch and the cancel taps
+#      included); both settle before launch (`- clearState` → `- runScript: scripts/settle.js` → `- launchApp` before
+#      the first `extendedWaitUntil`, after `---`); queue.js end_guests in onFlowStart and onFlowComplete.
+#   9. queue.js guest actions last_guest / expect_guest / end_guests: each branch exists after the localhost guard (and
+#      after the first http call's guard line), its first statement is `guestCenterId()` (E2E Center only), the guest
+#      center constant is 'e2e-center'; end_guests cancels with `p_refund: false` and never `p_refund: true`; the file
+#      has no `console.log` and no thrown message holds a response body.
 # Parsing: a "command" is a line starting with `- ` at column 0 after the `---` separator; comment lines are skipped.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -136,6 +148,88 @@ c6() {
 }
 if r="$(c6)"; then ok '05 flows: clearState → settle.js → launchApp before the first extendedWaitUntil'
 else bad '05 flows: clearState → settle.js → launchApp before the first extendedWaitUntil' "$r"; fi
+
+# 7. (07-B B10b)
+c7() {
+  local f="$M/staff-guest.yaml" got want ids texts
+  [ -f "$f" ] || { echo "staff-guest.yaml missing"; return 1; }
+  markers_ok "$f" || { echo "need exactly one # taps:start before one # taps:end"; return 1; }
+  got="$(targets "$f")"
+  want="$(printf '%s\n' 'id:queue-add-guest' 'text:Ginger' 'text:Hot' 'text:Vanilla' 'id:guest-submit' 'id:guest-done')"
+  [ "$got" = "$want" ] || { echo "got $(printf '%s\n' "$got" | grep -c .): $(printf '%s' "$got" | tr '\n' '|')"; return 1; }
+  ids="$(printf '%s\n' "$got" | grep -c '^id:')"
+  texts="$(printf '%s\n' "$got" | grep -c '^text:')"
+  [ "$ids" = 3 ] && [ "$texts" = 3 ] || { echo "outside drink choices $ids, drink choices $texts (want 3 + 3)"; return 1; }
+}
+if r="$(c7)"; then ok 'staff-guest: exactly 6 taps between the markers, 3 outside drink choices'
+else bad 'staff-guest: exactly 6 taps between the markers, 3 outside drink choices' "$r"; fi
+
+# 8. (07-B B10b)
+# Commands from the signin-button tap to the end of the flow: "<line no>\t<command>".
+after_signin() {
+  awk '
+    /^---[[:space:]]*$/ { body = 1; next }
+    body && /^- tapOn:.*id: *"signin-button"/ { on = 1 }
+    on && /^- / { printf "%d\t%s\n", NR, $0 }
+  ' "$1"
+}
+c8() {
+  local f file sep cs rs la ew why="" r
+  for f in staff-guest staff-guest-cancel; do
+    file="$M/$f.yaml"
+    [ -f "$file" ] || { why="$why [$f.yaml missing]"; continue; }
+    [ -n "$(after_signin "$file")" ] || { why="$why [$f: no signin-button tap]"; continue; }
+    r="$(after_signin "$file" | awk -F'\t' '
+      prev_tap && $2 !~ /^- extendedWaitUntil:/ { print "line " prevln " tapOn not followed by extendedWaitUntil"; bad = 1 }
+      { prev_tap = ($2 ~ /^- tapOn:/); prevln = $1 }
+      END { if (prev_tap) { print "line " prevln " last tapOn has no wait"; bad = 1 } exit bad }
+    ')" || why="$why [$f: $r]"
+    sep="$(grep -n '^---[[:space:]]*$' "$file" | head -1 | cut -d: -f1)"
+    [ -n "$sep" ] || { why="$why [$f: no ---]"; continue; }
+    cs="$(ln_after "$file" "$sep" '^- clearState[[:space:]]*$')"
+    rs="$(ln_after "$file" "$sep" '^- runScript:[[:space:]]*scripts/settle\.js')"
+    la="$(ln_after "$file" "$sep" '^- launchApp')"
+    ew="$(ln_after "$file" "$sep" '^- extendedWaitUntil')"
+    { [ -n "$cs" ] && [ -n "$rs" ] && [ -n "$la" ] && [ -n "$ew" ] && [ "$cs" -lt "$rs" ] && [ "$rs" -lt "$la" ] && [ "$la" -lt "$ew" ]; } \
+      || why="$why [$f: clearState=${cs:-none} settle=${rs:-none} launchApp=${la:-none} extendedWaitUntil=${ew:-none}]"
+    for hook in onFlowStart onFlowComplete; do
+      awk -v h="$hook" '
+        $0 ~ "^" h ":" { on = 1; next }
+        on && /^[^[:space:]]/ { exit }
+        on && /runScript:.*scripts\/queue\.js.*ACTION: *end_guests.*CENTER: *e2e-center/ { found = 1 }
+        END { exit !found }
+      ' "$file" || why="$why [$f: no queue.js end_guests in $hook]"
+    done
+  done
+  [ -z "$why" ] || { echo "$why"; return 1; }
+}
+if r="$(c8)"; then ok 'staff-guest: wait after every tap, settle order'
+else bad 'staff-guest: wait after every tap, settle order' "$r"; fi
+
+# 9. (07-B B10b)
+c9() {
+  local f="$M/scripts/queue.js" why="" guard first a start stmt blk
+  [ -f "$f" ] || { echo "missing"; return 1; }
+  guard="$(grep -n 'test(SUPABASE_URL)' "$f" | head -1 | cut -d: -f1)"
+  first="$(grep -nE 'http\.(get|post|request)\(' "$f" | head -1 | cut -d: -f1)"
+  [ -n "$guard" ] && [ -n "$first" ] && [ "$guard" -lt "$first" ] || why="$why [guard not before the first http call]"
+  grep -Eq "^var GUEST_CENTER = 'e2e-center';" "$f" || why="$why [GUEST_CENTER is not 'e2e-center']"
+  for a in last_guest expect_guest end_guests; do
+    start="$(grep -nE "^\} else if \(ACTION === '$a'\) \{" "$f" | head -1 | cut -d: -f1)"
+    [ -n "$start" ] || { why="$why [$a: no branch]"; continue; }
+    [ -n "$guard" ] && [ "$guard" -lt "$start" ] || why="$why [$a: before the localhost guard]"
+    stmt="$(awk -v s="$start" 'NR > s && $0 !~ /^[[:space:]]*(\/\/.*)?$/ { print; exit }' "$f")"
+    printf '%s' "$stmt" | grep -q 'guestCenterId()' || why="$why [$a: first statement is not guestCenterId()]"
+  done
+  blk="$(awk "/^\} else if \(ACTION === 'end_guests'\) \{/{on=1;next} on && /^\} else/{exit} on" "$f")"
+  printf '%s\n' "$blk" | grep -q 'p_refund: false' || why="$why [end_guests: no p_refund: false]"
+  printf '%s\n' "$blk" | grep -q 'p_refund: true' && why="$why [end_guests: p_refund: true]"
+  grep -Eq '^[^/]*console\.log' "$f" && why="$why [console.log]"
+  grep -E 'throw new Error\(' "$f" | grep -Eq '\.body\b' && why="$why [a thrown message holds a response body]"
+  [ -z "$why" ] || { echo "$why"; return 1; }
+}
+if r="$(c9)"; then ok 'queue.js guest actions: guard first, print nothing'
+else bad 'queue.js guest actions: guard first, print nothing' "$r"; fi
 
 if [ "$fail" -ne 0 ]; then echo "maestro-taps: FAILURES"; exit 1; fi
 echo "maestro-taps: all ok"

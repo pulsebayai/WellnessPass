@@ -11,6 +11,8 @@ import {
   isValidQuantity,
   normalizeOrderId,
 } from './credits';
+import * as creditsModule from './credits';
+import * as domain from './index';
 
 describe('limits', () => {
   it('GRANT_MAX = 100, OPENING_BALANCE_MAX = 200', () => {
@@ -125,8 +127,9 @@ describe('balanceOf empty and mixed signs', () => {
   });
 });
 
-describe('LEDGER_ENTRY_TYPES = 6 enum values', () => {
-  it('equals public.ledger_entry_type exactly, in enum order', () => {
+// 07-B B8, ruled #7 (owner 15 Dec 14:56; spec-07b §9, B-2 (a), D-63 amended): 7 values, 'adjustment' last (enum order).
+describe('LEDGER_ENTRY_TYPES = 7 enum values', () => {
+  it('LEDGER_ENTRY_TYPES = 7, adjustment last (equals public.ledger_entry_type exactly, in enum order)', () => {
     expect([...LEDGER_ENTRY_TYPES]).toEqual([
       'grant',
       'grant_void',
@@ -134,6 +137,48 @@ describe('LEDGER_ENTRY_TYPES = 6 enum values', () => {
       'opening_balance_void',
       'debit',
       'refund',
+      'adjustment',
     ]);
+  });
+});
+
+// 07-B B8 (B-2 (a), D-63 amended, FR-B5): ADJUSTMENT_MAX and isValidAdjustment move verbatim from
+// apps/web/lib/adjustment.ts into credits.ts (so sync-domain.sh copies them to the Deno side) and are exported by
+// @wp/domain. Typecheck-safe red (06 W1 rule, plan B8): the new exports are read through the namespace objects with a
+// cast, so before the builder's pass this fails as an assertion in `unit`, never in `typecheck`. The table is the 07-A
+// one (apps/web/lib/adjustment.test.ts, UX-AC-2/3 vt half), typed here again.
+type AdjustmentRules = { ADJUSTMENT_MAX: unknown; isValidAdjustment: unknown };
+function adjustmentRules(from: object): { ADJUSTMENT_MAX: number; isValidAdjustment: (n: unknown, withVisit: boolean) => boolean } {
+  const m = from as AdjustmentRules;
+  expect(typeof m.isValidAdjustment, 'isValidAdjustment is exported').toBe('function');
+  return m as { ADJUSTMENT_MAX: number; isValidAdjustment: (n: unknown, withVisit: boolean) => boolean };
+}
+
+describe('07-B adjustment rules in @wp/domain (B-2 (a))', () => {
+  it('ADJUSTMENT_MAX is 100 and isValidAdjustment matches the 07-A table (from @wp/domain)', () => {
+    const fromCredits = adjustmentRules(creditsModule);
+    const fromDomain = adjustmentRules(domain);
+    expect(fromCredits.ADJUSTMENT_MAX).toBe(100);
+    expect(fromDomain.ADJUSTMENT_MAX).toBe(100);
+    expect(fromDomain.isValidAdjustment).toBe(fromCredits.isValidAdjustment);
+    const { isValidAdjustment } = fromDomain;
+
+    // free adjustment: integers 1…100 either sign are valid
+    for (const n of [1, 2, 50, 99, 100, -1, -2, -50, -100]) {
+      expect(isValidAdjustment(n, false), String(n)).toBe(true);
+    }
+    // free adjustment: 0, beyond ±100, fractions and non-numbers are refused
+    const bad: unknown[] = [
+      0, -0, 101, -101, 1000, 2.5, -2.5, 0.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY,
+      '101', '2.5', '0', '−1', '5', '', null, undefined, true, {}, [],
+    ];
+    for (const n of bad) {
+      expect(isValidAdjustment(n, false), `${typeof n} ${String(n)}`).toBe(false);
+    }
+    // linked to a visit: exactly +1 only
+    expect(isValidAdjustment(1, true)).toBe(true);
+    for (const n of [2, 100, -1, 0, 1.5, '1', null]) {
+      expect(isValidAdjustment(n, true), `${typeof n} ${String(n)}`).toBe(false);
+    }
   });
 });

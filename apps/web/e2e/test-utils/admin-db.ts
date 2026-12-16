@@ -678,3 +678,140 @@ export async function recordPoolGrants(o: {
   await Promise.all(Array.from({ length: width }, worker));
   return written;
 }
+
+// ---------- 07 A9: credit adjustment on a pool membership (set-up for the audit page) ----------
+
+/**
+ * Credit adjustment (±1…100, optional visit link = +1) on a pool membership through the real SQL function
+ * admin_adjust_credits (console-admin `ledger.adjust`, D-63), acting as `actorId` (a center admin there or a platform
+ * admin), explicit `centerId` (D-30). Same guard as the wallet writes: member-pool memberships at throwaway centers
+ * only. The reason should carry the run marker `E2E adjust <runId>` (spec Test strategy §10). Returns the entry id.
+ */
+export async function adjustPoolCredits(o: {
+  membershipId: string;
+  quantity: number;
+  reason: string;
+  actorId: string;
+  visitId?: string | null;
+}): Promise<string> {
+  const centerId = await assertPoolMembership(o.membershipId);
+  const visitId = o.visitId ?? null;
+  const res = await walletCall(
+    'admin_adjust_credits',
+    o.actorId,
+    { centerId, membershipId: o.membershipId, quantity: o.quantity, reason: o.reason, visitId },
+    {
+      p_center_id: centerId,
+      p_membership_id: o.membershipId,
+      p_quantity: o.quantity,
+      p_reason: o.reason,
+      p_visit_id: visitId,
+    },
+  );
+  return String(res.entryId);
+}
+
+// ---------- 07-B B8b: guest visits at throwaway centers (UX-AC-B17, UX-AC-B18; spec Test strategy §10, T-B7) ----------
+// Service role only (local stack or hosted dev; callers skip without a key). A guest visit is written through the real
+// definer `queue_create_guest_visit` (the SQL behind `queue-action` `guest`, D-65) acting as a pool staff account at a
+// throwaway `e2e-tmp-*` center, and ended through the real `queue_cancel_visit` (`refund:false`). Never at E2E Center,
+// `e2e-queue-n`, `e2e-adjust-n` or `e2e-guest-n`; no member, no wallet. Every guest a test creates must be ended in that
+// test (`finally` → endGuestVisit). Errors name the step and a code only: never a request body, key or token.
+
+/** Throws unless `centerId` is an active throwaway center and `actorId` a pool account with a staff/center_admin role there. */
+async function assertGuestActor(centerId: string, actorId: string): Promise<void> {
+  const c = await adminDb().from('centers').select('slug, is_active').eq('id', centerId).maybeSingle();
+  if (c.error || !c.data) throw new Error(`admin-db: guest center not found: ${c.error?.code ?? 'no row'}`);
+  if (!String(c.data.slug).startsWith('e2e-tmp-')) throw new Error('admin-db: guest visits only at throwaway e2e-tmp-* centers');
+  if (c.data.is_active !== true) throw new Error('admin-db: guest center is not active');
+  const p = await adminDb().from('profiles').select('phone_e164').eq('id', actorId).maybeSingle();
+  if (p.error || !p.data) throw new Error(`admin-db: guest actor not found: ${p.error?.code ?? 'no row'}`);
+  if (!POOL_PHONE.test(String(p.data.phone_e164))) throw new Error('admin-db: guest visits only by pool staff (+91 90000 6xxxx–9xxxx)');
+  const r = await adminDb()
+    .from('role_assignments')
+    .select('id', { count: 'exact', head: true })
+    .eq('user_id', actorId)
+    .eq('center_id', centerId)
+    .in('role', ['staff', 'center_admin'])
+    .is('revoked_at', null);
+  if (r.error) throw new Error(`admin-db: read guest actor role failed: ${r.error.code ?? 'error'}`);
+  if ((r.count ?? 0) !== 1) throw new Error('admin-db: guest actor holds no active staff/center_admin role at this center');
+}
+
+/** First active menu item of each kind at the center (the throwaway center's test menu), by sort order. */
+async function guestMenu(centerId: string): Promise<{ teaFlavorId: string; temperatureId: string; shakeId: string }> {
+  const { data, error } = await adminDb()
+    .from('menu_items')
+    .select('id, kind')
+    .eq('center_id', centerId)
+    .eq('is_active', true)
+    .order('sort_order', { ascending: true })
+    .order('id', { ascending: true });
+  if (error) throw new Error(`admin-db: read guest menu failed: ${error.code ?? 'error'}`);
+  const first = (kind: string) => (data ?? []).find((r) => r.kind === kind)?.id;
+  const tea = first('tea_flavor');
+  const temp = first('tea_temperature');
+  const shake = first('shake');
+  if (!tea || !temp || !shake) throw new Error('admin-db: the guest center has no active tea flavor, temperature and shake');
+  return { teaFlavorId: String(tea), temperatureId: String(temp), shakeId: String(shake) };
+}
+
+/**
+ * One guest visit (tea `queued`, shake `locked`) at throwaway center `centerId`, created by pool staff `actorId` through
+ * `queue_create_guest_visit` with a fresh idempotency key and the center's test menu (no surprise). Throws unless ok.
+ */
+export async function createGuestVisit(centerId: string, actorId: string): Promise<{ visitId: string; tokenNo: number }> {
+  await assertGuestActor(centerId, actorId);
+  const menu = await guestMenu(centerId);
+  const requestId = randomUUID();
+  const hash = createHash('sha256')
+    .update(JSON.stringify({ action: 'guest', idempotencyKey: requestId, centerId, surprise: false, ...menu }))
+    .digest('hex');
+  const { data, error } = await adminDb().rpc('queue_create_guest_visit', {
+    p_actor: actorId,
+    p_request_id: requestId,
+    p_request_hash: hash,
+    p_center_id: centerId,
+    p_tea_flavor_id: menu.teaFlavorId,
+    p_surprise: false,
+    p_temperature_id: menu.temperatureId,
+    p_shake_id: menu.shakeId,
+  });
+  if (error) throw new Error(`admin-db: queue_create_guest_visit failed: ${error.code ?? 'error'}`);
+  const res = data as { ok?: boolean; code?: string; visitId?: string; tokenNo?: number } | null;
+  if (!res?.ok || typeof res.visitId !== 'string' || typeof res.tokenNo !== 'number') {
+    throw new Error(`admin-db: queue_create_guest_visit returned ${res?.code ?? 'no body'}`);
+  }
+  return { visitId: res.visitId, tokenNo: res.tokenNo };
+}
+
+/**
+ * Ends a guest visit if it is still active: `queue_cancel_visit` as `actorId` with `refund:false` and `reason`
+ * (default "Guest left", UX-AC-B17). Returns true when this call cancelled it, false when it had already ended.
+ * Refuses member visits and visits outside throwaway centers. Safe to call again in `finally`.
+ */
+export async function endGuestVisit(o: { visitId: string; actorId: string; reason?: string }): Promise<boolean> {
+  const v = await adminDb().from('visits').select('kind, status, center_id').eq('id', o.visitId).maybeSingle();
+  if (v.error || !v.data) throw new Error(`admin-db: guest visit not found: ${v.error?.code ?? 'no row'}`);
+  if (v.data.kind !== 'guest') throw new Error('admin-db: endGuestVisit ends guest visits only');
+  const c = await adminDb().from('centers').select('slug').eq('id', String(v.data.center_id)).single();
+  if (c.error || !c.data || !String(c.data.slug).startsWith('e2e-tmp-')) throw new Error('admin-db: endGuestVisit only at throwaway centers');
+  if (v.data.status !== 'active') return false;
+  const reason = o.reason ?? 'Guest left';
+  const requestId = randomUUID();
+  const hash = createHash('sha256')
+    .update(JSON.stringify({ action: 'cancel', idempotencyKey: requestId, visitId: o.visitId, reason, refund: false }))
+    .digest('hex');
+  const { data, error } = await adminDb().rpc('queue_cancel_visit', {
+    p_actor: o.actorId,
+    p_request_id: requestId,
+    p_request_hash: hash,
+    p_visit_id: o.visitId,
+    p_reason: reason,
+    p_refund: false,
+  });
+  if (error) throw new Error(`admin-db: queue_cancel_visit (guest) failed: ${error.code ?? 'error'}`);
+  const res = data as { ok?: boolean; code?: string; noop?: boolean } | null;
+  if (!res?.ok) throw new Error(`admin-db: queue_cancel_visit (guest) returned ${res?.code ?? 'no body'}`);
+  return res.noop !== true;
+}

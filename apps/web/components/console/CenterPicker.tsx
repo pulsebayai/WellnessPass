@@ -1,15 +1,31 @@
 'use client';
 import { useState, useTransition } from 'react';
-import { useRouter } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import type { ConsoleCenter } from '@wp/domain';
 import { switchCenter } from '@/app/login/actions';
 
 /**
  * "Active center" select, rendered only when the viewer has more than one eligible center (AC-25, UX-AC-4).
  * Disabled while the server confirms the change (and offline); the page re-renders from the server afterwards.
+ * On `/console/audit` the switch also drops the paging cursor (`before`/`after`) and keeps the other params, so the new
+ * center opens on its first page (UX-AC-21, plan D-4); every other page refreshes its same URL.
  */
+
+const AUDIT_PATH = '/console/audit';
+
+/** The audit URL without its paging cursor, or null when there was none to drop. */
+function auditUrlWithoutCursor(): string | null {
+  const params = new URLSearchParams(window.location.search);
+  if (!params.has('before') && !params.has('after')) return null;
+  params.delete('before');
+  params.delete('after');
+  const search = params.toString();
+  return search ? `${AUDIT_PATH}?${search}` : AUDIT_PATH;
+}
+
 export function CenterPicker({ centers, activeId, disabled }: { centers: ConsoleCenter[]; activeId: string; disabled: boolean }) {
   const router = useRouter();
+  const pathname = usePathname();
   const [value, setValue] = useState(activeId);
   const [pending, startTransition] = useTransition();
 
@@ -18,6 +34,8 @@ export function CenterPicker({ centers, activeId, disabled }: { centers: Console
     startTransition(async () => {
       const r = await switchCenter(id);
       if (!r.ok) setValue(activeId);
+      const url = r.ok && pathname === AUDIT_PATH ? auditUrlWithoutCursor() : null;
+      if (url !== null) router.replace(url);
       router.refresh();
     });
   };

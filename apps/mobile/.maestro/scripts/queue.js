@@ -29,7 +29,21 @@
 //                                         (", <n> waiting for tea" or "").
 //   end           PHONE, CENTER         → clean-up: the pool member's active visits at CENTER are cancelled without
 //                                         refund (reason "Maestro clean-up"); none → nothing. Never fails on "none".
-/* global http, output, SUPABASE_URL, SERVICE_ROLE_KEY, FIXTURE_PIN, ACTION, AS, PHONE, CENTER, TOKEN, STATUS, TEA, SHAKE, REFUNDED */
+// 07-B B10b (spec-07b Test strategy §8, UX-AC-B4/B12/B13; D-65). Guest visits have no account, so these three actions
+// read and end visits through the service role only, on the ephemeral stack (guard above), at E2E Center only
+// (`e2e-center`; any other CENTER is refused), with the fixture staff …0002 as the clean-up actor. They never touch a
+// member, a membership or a wallet, and print nothing.
+//   last_guest    CENTER                → exactly ONE active guest visit at CENTER today (the flow's own: every guest
+//                                         flow runs end_guests first), else fails. Sets output.gToken ("015"),
+//                                         output.gTokenSpoken ("0 1 5"), output.gVisitId.
+//   expect_guest  CENTER, TOKEN, STATUS [, END_REASON, TEA, SHAKE] → exactly one guest visit at CENTER today with that
+//                                         token; its status (and end_reason / tea state / shake state when given) must
+//                                         equal the inputs, and it must have NO credit_ledger row (D-65).
+//   end_guests    CENTER                → clean-up: every still-active guest visit at CENTER is cancelled through
+//                                         queue_cancel_visit, refund false (a guest is never refundable, D-55 amended),
+//                                         reason "Maestro clean-up", actor = the fixture staff; none → nothing. Sets
+//                                         output.endedGuests.
+/* global http, output, SUPABASE_URL, SERVICE_ROLE_KEY, FIXTURE_PIN, ACTION, AS, PHONE, CENTER, TOKEN, STATUS, TEA, SHAKE, REFUNDED, END_REASON */
 if (typeof SUPABASE_URL === 'undefined' || typeof SERVICE_ROLE_KEY === 'undefined' || !SUPABASE_URL || !SERVICE_ROLE_KEY) {
   throw new Error('queue.js needs maestro -e SUPABASE_URL=... -e SERVICE_ROLE_KEY=... (android-e2e.yml)');
 }
@@ -47,6 +61,9 @@ var IST_OFFSET_MS = 330 * 60 * 1000;
 var ORDER_CODES = { tea_flavor: 'ginger', tea_temperature: 'hot', shake: 'vanilla' };
 var VISIT_STATUSES = ['active', 'completed', 'cancelled'];
 var ORDER_STATES = ['locked', 'queued', 'preparing', 'served', 'completed', 'cancelled'];
+var END_REASONS = ['served', 'staff_cancelled', 'day_closed'];
+// 07-B: guest visits are made and ended only at E2E Center (spec-07b §B9 fixtures; docs/test-data.md).
+var GUEST_CENTER = 'e2e-center';
 
 var service = {
   apikey: SERVICE_ROLE_KEY,
@@ -123,6 +140,17 @@ function poolMembership(userId, cid) {
   var m = one('center_memberships?select=id,phone_e164&user_id=eq.' + userId + '&center_id=eq.' + cid, 'pool membership');
   if (!POOL_PHONE.test(String(m.phone_e164))) throw new Error('queue.js: queue writes accept member-pool memberships only');
   return m.id;
+}
+/** 07-B guest actions: CENTER must be E2E Center (never e2e-center-b, never a pool or hosted center). */
+function guestCenterId() {
+  if (typeof CENTER === 'undefined' || CENTER !== GUEST_CENTER) throw new Error('queue.js: guest actions run at e2e-center only');
+  return one('centers?select=id&slug=eq.' + GUEST_CENTER, 'center').id;
+}
+function tokenText(tokenNo) {
+  if (!(tokenNo >= 1 && tokenNo <= 9999)) throw new Error('queue.js: token out of range ' + tokenNo);
+  var t = String(tokenNo);
+  while (t.length < 3) t = '0' + t;
+  return t;
 }
 function istToday() {
   return new Date(Date.now() + IST_OFFSET_MS).toISOString().slice(0, 10);
@@ -293,7 +321,69 @@ if (ACTION === 'checkin') {
     }
   }
   output.ended = String(open.length);
+} else if (ACTION === 'last_guest') {
+  var lgcid = guestCenterId();
+  var lg = rows('visits?select=id,token_no&kind=eq.guest&status=eq.active&center_id=eq.' + lgcid +
+    '&service_day=eq.' + istToday(), 'active guest visits today');
+  if (lg.length !== 1) throw new Error('queue.js: expected 1 active guest visit at the center today, got ' + lg.length);
+  output.gToken = tokenText(lg[0].token_no);
+  output.gTokenSpoken = output.gToken.split('').join(' ');
+  output.gVisitId = lg[0].id;
+} else if (ACTION === 'expect_guest') {
+  var egcid = guestCenterId();
+  var gTokenNo = parseInt(String(TOKEN), 10);
+  if (!(gTokenNo >= 1 && gTokenNo <= 9999)) throw new Error('queue.js: TOKEN must be 1–9999');
+  if (VISIT_STATUSES.indexOf(String(STATUS)) < 0) throw new Error('queue.js: STATUS must be active, completed or cancelled');
+  var gv = one('visits?select=id,kind,status,end_reason&kind=eq.guest&center_id=eq.' + egcid + '&token_no=eq.' + gTokenNo +
+    '&service_day=eq.' + istToday(), 'guest visit for the token');
+  var gProblems = [];
+  if (gv.kind !== 'guest') gProblems.push('kind ' + String(gv.kind));
+  if (gv.status !== STATUS) gProblems.push('status ' + String(gv.status) + ' (want ' + STATUS + ')');
+  if (typeof END_REASON !== 'undefined' && END_REASON) {
+    if (END_REASONS.indexOf(String(END_REASON)) < 0) throw new Error('queue.js: bad END_REASON');
+    if (gv.end_reason !== END_REASON) gProblems.push('end_reason ' + String(gv.end_reason) + ' (want ' + END_REASON + ')');
+  }
+  var gOrders = rows('orders?select=kind,state&visit_id=eq.' + gv.id, 'guest orders');
+  var gState = {};
+  for (var go = 0; go < gOrders.length; go++) gState[gOrders[go].kind] = gOrders[go].state;
+  if (gOrders.length !== 2 || !gState.tea || !gState.shake) gProblems.push('orders ' + gOrders.length + ' (want 1 tea + 1 shake)');
+  if (typeof TEA !== 'undefined' && TEA) {
+    if (ORDER_STATES.indexOf(String(TEA)) < 0) throw new Error('queue.js: bad TEA');
+    if (gState.tea !== TEA) gProblems.push('tea ' + String(gState.tea) + ' (want ' + TEA + ')');
+  }
+  if (typeof SHAKE !== 'undefined' && SHAKE) {
+    if (ORDER_STATES.indexOf(String(SHAKE)) < 0) throw new Error('queue.js: bad SHAKE');
+    if (gState.shake !== SHAKE) gProblems.push('shake ' + String(gState.shake) + ' (want ' + SHAKE + ')');
+  }
+  // D-65: a guest visit never has a ledger row.
+  var gLedger = rows('credit_ledger?select=id&visit_id=eq.' + gv.id, 'guest ledger rows');
+  if (gLedger.length !== 0) gProblems.push('ledger rows ' + gLedger.length + ' (want 0)');
+  if (gProblems.length) throw new Error('queue.js: guest visit ' + gTokenNo + ': ' + gProblems.join(', '));
+  output.gVisitId = gv.id;
+} else if (ACTION === 'end_guests') {
+  var xgcid = guestCenterId();
+  var gOpen = rows('visits?select=id&kind=eq.guest&status=eq.active&center_id=eq.' + xgcid, 'active guest visits');
+  if (gOpen.length) {
+    var gActor = one('profiles?select=id&phone_e164=eq.' + encodeURIComponent(STAFF[GUEST_CENTER]), 'fixture staff').id;
+    for (var gx = 0; gx < gOpen.length; gx++) {
+      var gRes = parse(must(http.post(rest + 'rpc/queue_cancel_visit', {
+        headers: service,
+        body: JSON.stringify({
+          p_actor: gActor,
+          p_request_id: uuid(),
+          p_request_hash: hex(64),
+          p_visit_id: gOpen[gx].id,
+          p_reason: 'Maestro clean-up',
+          p_refund: false,
+        }),
+      }), [200], 'queue_cancel_visit (guest)'), 'queue_cancel_visit (guest)');
+      if (!gRes || gRes.ok !== true) {
+        throw new Error('queue.js: guest clean-up cancel refused' + (gRes && typeof gRes.code === 'string' ? ' ' + gRes.code : ''));
+      }
+    }
+  }
+  output.endedGuests = String(gOpen.length);
 } else {
-  throw new Error('queue.js: ACTION must be checkin, tea_done, expect_visit, counts or end');
+  throw new Error('queue.js: ACTION must be checkin, tea_done, expect_visit, counts, end, last_guest, expect_guest or end_guests');
 }
 output.queue = ACTION + ' ok';

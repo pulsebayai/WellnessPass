@@ -17,6 +17,9 @@
 #     5. T6: 20 × console-admin `ledger.grant` (1 credit, member 1999, order `VOL-T6-<runId>-<n>`) → p95 ≤ 1.5 s,
 #        with the function pinned to the DB region (D-43 amended 5 Dec): every call sends `x-region: ap-south-1` and
 #        T6 fails (exit 1, a `T6 … region …` line) unless every reply's `x-sb-edge-region` header is ap-south-1.
+#        maint t6-confirm (D-62 amended, 12 Dec): T6 is confirm-on-breach like the DB gates (5j): on a p95 breach one
+#        fresh batch of 20 (new keys, orders `VOL-T6-<runId>-r<n>`, region checked on every call); fails only if both
+#        p95s breach; a failed call fails at once and is never re-measured; never more than 40 calls.
 #     5a. 04 A15 (AC-21, #29, I-3) T7: 30 × member_check_in as owner (psql step `T7`) for volume members 0002–0031
 #        (+91 90000 20001…20030; never 0001, which T8 uses) at vol-a, each in one round trip
 #        `begin; <t0 = clock_timestamp()>; select public.member_check_in(…); set constraints all immediate;
@@ -26,7 +29,8 @@
 #        (the existing sign-in) with `x-region: ap-south-1`; each reply must be 200 ok:true or 409
 #        active_visit_exists from region ap-south-1; p95 ≤ 1.5 s.
 #     5c. AC-2 reconciliation (psql step `reconcile`, read-only transaction, all of dev, after T8): per center
-#        count(debit) = count(visits), every visit exactly one −1 debit at its membership; 0 mismatches.
+#        count(debit) = count(visits), every visit exactly one −1 debit at its membership; 0 mismatches. From 07-B
+#        (O-10): member visits only, plus "no debit names a guest visit" (B6's PART1_MEMBER_SQL, all of dev).
 #     5d. 05 A19 (#8, AC-25) T10: psql step `T10`, ONE transaction as owner ending in its only rollback: member_check_in
 #        at vol-a for volume members 0032–0181, 50 teas → preparing and 25 other teas → completed via
 #        queue_advance_order (probe admin), a `t10|<active>|<preparing>|<completed>` line (must be t10|150|50|25), then
@@ -42,8 +46,9 @@
 #        visit/order states, stale active visits (20-min grace after center-local midnight).
 #     5j. maint nightly-green (owner decision 6, 11 Dec): the DB gates T1–T5, T7, T10 and T11 log their distribution
 #        (`distribution`) and are re-measured once on a breach (`confirm_on_breach`); a gate fails only if both p95s
-#        breach. No limit raised, no median gate; the HTTP gates T6, T8, T12, T14 are unchanged. Distribution and
-#        confirm lines go to stdout and $TIMING_RESULTS_DIR/timing-samples.txt; timing.txt keeps one line per gate.
+#        breach. No limit raised, no median gate; the HTTP gate T6 joins them (maint t6-confirm, see 5); the HTTP gates
+#        T8, T12, T14 are unchanged. Distribution and confirm lines go to stdout and
+#        $TIMING_RESULTS_DIR/timing-samples.txt; timing.txt keeps one line per gate.
 #     5k. 06 step 6 (AC-15) T15, after reconcile05: 20 × POST rpc/tv_board?select=token_no,kind,state, the TV's exact
 #        board request (headers apikey (anon key), Content-Type, Accept only; no Authorization, no sign-in), body
 #        {"p_center_slug":"vol-a"} → every reply 200 + a JSON array; p95 ≤ 1 s, median reported. HTTP gate: single-shot.
@@ -51,6 +56,19 @@
 #        queue at vol-a (members 0032–0181), a `t16|<active>` line (must be t16|150), then 3 warm-ups + 30 × (set local
 #        role anon; EXPLAIN ANALYZE tv_board('vol-a'); reset role), no session claims; p95 ≤ 50 ms through db_gate
 #        (confirm-on-breach, as T10; a re-measure rebuilds the queue in a fresh transaction).
+#     5m. 07 A12 (AC-15; spec NFR T17, plan A-R6) T17, after T16: psql step `T17count` (read-only, audit rows at vol-a;
+#        < 1000 → one vacuous FAIL line, nothing else measured), `T17cursor` (read-only, row min(25000, floor(n/2)) of
+#        q1's order `occurred_at desc, id desc`, data-derived), `T17rows` (read-only, probe admin claims, `set local role
+#        authenticated`: rows of q1, q2, q3a, q3b; q1 0 rows or q3a + q3b 0 rows → vacuous FAIL), then `T17q1`, `T17q2`,
+#        `T17q3a`, `T17q3b` each through db_gate (confirm-on-breach): 3 warm-ups + 30 × (read-only transaction, probe
+#        admin claims, `set local role authenticated`, EXPLAIN ANALYZE of console_audit_events at vol-a, keyset order,
+#        limit 51); p95 ≤ 50 ms per query. q3a/q3b also report their plan's occurred_at Index Cond (not gated).
+#     5n. reconciliation part 6: psql step `reconcile07` (read-only, all of dev, after reconcile05): spec 6a–6d, one gate
+#        per part; a missing or garbled part fails.
+#     5o. 07-B B12 (AC-B11): reconciliation part 7: psql step `reconcile_guest` (read-only, all of dev, after
+#        reconcile07; B6's PART7_SQL): 7a guest visits with a ledger row, 7b without one tea + one shake (null user,
+#        the visit's center), 7c without exactly one matching visit.guest_created row, plus orphaned rows; one gate
+#        per sub-part; a missing or garbled line fails. Parts 3 and 6d count member visits only (B-4 (a)).
 #     6. Result lines in $TIMING_RESULTS_DIR/timing.txt (default <repo>/test-results/timing.txt). Any breach → exit 1.
 # Env (--full): DEV_DB_URL, SUPABASE_URL, SUPABASE_ANON_KEY, FIXTURE_PIN. No service key is used.
 # Never prints DEV_DB_URL (it holds the DB password), a PIN, a token, a phone or a name. psql output is never echoed
@@ -97,6 +115,14 @@ TV_READ_HTTP_P95_LIMIT_MS=1000
 TV_READ_HTTP_RUNS=20
 TV_DB_P95_LIMIT_MS=50
 T16_VISITS=150
+# 07 A12 (AC-15; spec NFR Performance T17, plan A-R6): T17 console_audit_events DB as the probe admin, 4 queries (q1 first
+# page, q2 rare category + 30 days, q3a/q3b the two reads of a deep older page), 3 warm-ups + DB_RUNS EXPLAIN each,
+# p95 ≤ 50 ms each; the q3 cursor is row min(T17_CURSOR_MAX_ROW, floor(n/2)) of q1's order, n = audit rows at vol-a,
+# and n < T17_MIN_AUDIT_ROWS is a vacuous gate (FAIL).
+AUDIT_DB_P95_LIMIT_MS=50
+T17_QUERIES='q1 q2 q3a q3b'
+T17_CURSOR_MAX_ROW=25000
+T17_MIN_AUDIT_ROWS=1000
 
 # ---------------------------------------------------------------------------------------------------------------
 # Maths (shared by --self-test and --full, so a change here is caught by the self-test)
@@ -285,6 +311,8 @@ self_test() {
 
   nightly_green_self_test
   tv_board_self_test
+  audit_read_self_test
+  reconcile_guest_self_test
 
   if [ "$fail" = 0 ]; then echo "volume-timing self-test: all cases pass"; else echo "volume-timing self-test: FAILURES"; fi
   return "$fail"
@@ -297,7 +325,8 @@ self_test() {
 #       `<gate> samples: min <a> / median <b> / p95 <c> / max <d> ms, <k> of <n> over limit`
 #     numbers as p95/median print them; k = samples strictly above the limit (a sample equal to the limit is not over,
 #     as `within`); exit 1 and no line when there are no samples.
-#   confirm_on_breach <gate> <limit_ms> <measure_fn>   (DB gates T1–T5, T7, T10, T11 in --full; HTTP gates unchanged)
+#   confirm_on_breach <gate> <limit_ms> <measure_fn>   (DB gates T1–T5, T7, T10, T11, T16 and, from maint t6-confirm,
+#     the HTTP gate T6 in --full; the other HTTP gates are single-shot)
 #     calls `<measure_fn> 1`; its last non-empty stdout line is the p95, earlier stdout lines are re-printed unchanged.
 #     - p95₁ ≤ limit → `<gate> confirm-on-breach: p95 <p1> ms (limit <L> ms) PASS`, exit 0, no re-measure.
 #     - p95₁ > limit → `::warning::<gate> p95 <p1> ms over limit <L> ms; re-measured once: p95 <p2> ms` after calling
@@ -554,6 +583,16 @@ SQL
   tv_board_http_time || fails=$((fails + 1))
   tv_board_db_time || fails=$((fails + 1))
 
+  # 5m–5n. 07 A12 (AC-15): T17 console_audit_events DB (4 queries, confirm-on-breach each), then reconciliation part 6
+  # (read-only, all of dev). One gate per failing T17 query (or vacuous check) and per failing part.
+  audit_read_time
+  fails=$((fails + T17_FAILS))
+  reconcile07
+  fails=$((fails + R07_FAILS))
+  # 5o. 07-B B12 (AC-B11): reconciliation part 7 (guest visits; read-only, all of dev). One gate per failing sub-part.
+  reconcile_guest
+  fails=$((fails + RG_FAILS))
+
   if [ "$fails" -eq 0 ]; then
     say "RESULT: PASS"
     exit 0
@@ -704,38 +743,68 @@ http_time() {
   say "$t http p95 $(p95 < "$TMP/$t.http") ms over $HTTP_RUNS calls (reported, not gated)${codes:+; non-200:$codes}"
 }
 
-# grant_time <membership id> <run id>: 20 × ledger.grant (1 credit) as the probe admin, pinned to $PINNED_REGION
-# (`x-region`, D-43 amended); every reply's x-sb-edge-region must be $PINNED_REGION, then p95 ≤ 1.5 s.
+# grant_time <membership id> <run id>: the T6 gate (maint t6-confirm, D-62 amended): grant_measure through
+# confirm_on_breach, like db_gate. Distribution, ::warning:: and confirm-on-breach lines go to stdout and $SAMPLES_OUT;
+# timing.txt keeps exactly one T6 line:
+#   `T6 console-admin ledger.grant: p95 <p> ms over 20 calls (limit 1500 ms; region ap-south-1 on all) PASS`, or after a
+#   breach `… p95 <p1> ms, re-measured <p2> ms over 20 calls each (limit 1500 ms; region ap-south-1 on all) PASS|FAIL`,
+#   or a failed call's line (grant_measure's $TMP/T6.fail). A failed call is never re-measured; ≤ 2 batches (40 calls).
 grant_time() {
-  local mid="$1" run_id="$2" n res status key p region
-  : > "$TMP/T6.samples"
+  G_MID="$1" G_RUN_ID="$2"
+  local res rc last tail="(limit $GRANT_P95_LIMIT_MS ms; region $PINNED_REGION on all)"
+  local once='confirm-on-breach: p95 ([0-9.]+) ms \(limit' twice='confirm-on-breach: p95 ([0-9.]+) ms, re-measured ([0-9.]+) ms \(limit'
+  rm -f "$TMP/T6.fail"
+  res="$(confirm_on_breach T6 "$GRANT_P95_LIMIT_MS" grant_measure)"; rc=$?
+  printf '%s\n' "$res" | tee -a "$SAMPLES_OUT"
+  last="$(cob_last "$res")"
+  if [ "$rc" -eq 0 ] && [[ "$last" =~ $once ]]; then
+    say "T6 console-admin ledger.grant: p95 ${BASH_REMATCH[1]} ms over $GRANT_RUNS calls $tail PASS"
+    return 0
+  fi
+  if [[ "$last" =~ $twice ]]; then
+    if [ "$rc" -eq 0 ]; then
+      say "T6 console-admin ledger.grant: p95 ${BASH_REMATCH[1]} ms, re-measured ${BASH_REMATCH[2]} ms over $GRANT_RUNS calls each $tail PASS"
+      return 0
+    fi
+    say "T6 console-admin ledger.grant: p95 ${BASH_REMATCH[1]} ms, re-measured ${BASH_REMATCH[2]} ms over $GRANT_RUNS calls each $tail FAIL"
+    return 1
+  fi
+  if [ -s "$TMP/T6.fail" ]; then say "$(head -n 1 "$TMP/T6.fail")"; else say "T6 console-admin ledger.grant: FAIL (no measurement)"; fi
+  return 1
+}
+
+# grant_measure <attempt>: one batch of 20 × ledger.grant (1 credit, membership $G_MID) as the probe admin, pinned to
+# $PINNED_REGION (`x-region`, D-43 amended); a fresh idempotency key per call; order IDs `VOL-T6-<runId>-<n>` (attempt 1)
+# or `VOL-T6-<runId>-r<n>` (attempt 2), n = 1…20. Every reply must be 200 + ok:true with x-sb-edge-region =
+# $PINNED_REGION, else measure_fail (call numbers within the batch; `re-measure call <n>` in attempt 2) and exit 1.
+# Runs in a subshell (confirm_on_breach), so it never calls `say`. Prints the distribution, then the p95 last.
+grant_measure() {
+  local attempt="$1" n res status key region sfx='' what='call'
+  local samples="$TMP/T6.samples.$attempt"
+  if [ "$attempt" != 1 ]; then sfx='r'; what='re-measure call'; fi
+  : > "$samples"
   for n in $(seq 1 "$GRANT_RUNS"); do
     key="$(cat /proc/sys/kernel/random/uuid 2>/dev/null || node -e 'console.log(crypto.randomUUID())')"
-    printf '{"action":"ledger.grant","idempotencyKey":"%s","membershipId":"%s","credits":1,"orderId":"VOL-T6-%s-%s"}' \
-      "$key" "$mid" "$run_id" "$n" > "$TMP/grant.json"
+    printf '{"action":"ledger.grant","idempotencyKey":"%s","membershipId":"%s","credits":1,"orderId":"VOL-T6-%s-%s%s"}' \
+      "$key" "$G_MID" "$G_RUN_ID" "$sfx" "$n" > "$TMP/grant.json"
     rm -f "$TMP/grant.hdr"
     res="$(curl -sS -o "$TMP/grant.resp" -D "$TMP/grant.hdr" -w '%{http_code} %{time_total}' -X POST "$API/functions/v1/console-admin" \
       -H 'content-type: application/json' -H 'x-region: ap-south-1' -H "apikey: $SUPABASE_ANON_KEY" -H @"$TMP/admin.auth" \
       --data-binary @"$TMP/grant.json" 2>/dev/null)"
     status="${res%% *}"
     if [ "$status" != 200 ] || ! grep -qE '"ok"[[:space:]]*:[[:space:]]*true' "$TMP/grant.resp"; then
-      say "T6 console-admin ledger.grant: FAIL (call $n: HTTP ${status:-none} $(body_code "$TMP/grant.resp"))"
+      measure_fail T6 "T6 console-admin ledger.grant: FAIL ($what $n: HTTP ${status:-none} $(body_code "$TMP/grant.resp"))"
       return 1
     fi
     region="$(edge_region "$TMP/grant.hdr")"
     if ! region_ok "$region"; then
-      say "T6 console-admin ledger.grant: FAIL (call $n: region $region, want $PINNED_REGION; x-sb-edge-region not pinned)"
+      measure_fail T6 "T6 console-admin ledger.grant: FAIL ($what $n: region $region, want $PINNED_REGION; x-sb-edge-region not pinned)"
       return 1
     fi
-    awk -v s="${res##* }" 'BEGIN { printf "%.1f\n", s * 1000 }' >> "$TMP/T6.samples"
+    awk -v s="${res##* }" 'BEGIN { printf "%.1f\n", s * 1000 }' >> "$samples"
   done
-  p="$(p95 < "$TMP/T6.samples")"
-  if within "$p" "$GRANT_P95_LIMIT_MS"; then
-    say "T6 console-admin ledger.grant: p95 $p ms over $GRANT_RUNS calls (limit $GRANT_P95_LIMIT_MS ms; region $PINNED_REGION on all) PASS"
-    return 0
-  fi
-  say "T6 console-admin ledger.grant: p95 $p ms over $GRANT_RUNS calls (limit $GRANT_P95_LIMIT_MS ms; region $PINNED_REGION on all) FAIL"
-  return 1
+  distribution T6 "$GRANT_P95_LIMIT_MS" < "$samples"
+  p95 < "$samples"
 }
 
 # 04 A15. SQL of one vol-a active menu item id of kind $1 (lowest code), '' when none.
@@ -832,30 +901,40 @@ checkin_http_time() {
   return 1
 }
 
-# reconcile: AC-2 over every center of the target (read-only transaction): per center count(debit) = count(visits),
-# every visit exactly one −1 debit at its own membership and center, no debit without its visit. Prints only counts.
+# reconcile: AC-2 over every center of the target (read-only transaction), member visits only (07-B, O-10 = ruled #11):
+# every member visit exactly one −1 debit at its own membership and center, no debit without its member visit, per
+# center count(debit) = count(member visits), and no debit names a guest visit. Prints only counts
+# `<m>|<member visits>|<debits>`. The SQL is B6's canonical PART1_MEMBER_SQL (supabase/tests/functions/
+# admin-sql-concurrency.test.ts) verbatim, minus the lines carrying its one-center predicate (N-5: all of dev here).
 reconcile() {
   local m v d
   cat > "$TMP/reconcile.sql" <<'SQL'
 start transaction read only;
 with d as (
-  select e.id, e.visit_id, e.membership_id, e.center_id, e.quantity from public.credit_ledger e where e.entry_type = 'debit'
-), per_visit as (
-  select v.id,
-         (select count(*) from d where d.visit_id = v.id) as debits,
-         (select count(*) from d where d.visit_id = v.id and d.membership_id = v.membership_id
-                                   and d.center_id = v.center_id and d.quantity = -1) as good
+  select e.id, e.visit_id, e.membership_id, e.center_id, e.quantity
+    from public.credit_ledger e
+   where e.entry_type = 'debit'
+), mv as (
+  select v.id, v.membership_id, v.center_id
     from public.visits v
+   where v.kind = 'member'
+), per_visit as (
+  select mv.id,
+         (select count(*) from d where d.visit_id = mv.id) as debits,
+         (select count(*) from d where d.visit_id = mv.id and d.membership_id = mv.membership_id
+                                   and d.center_id = mv.center_id and d.quantity = -1) as good
+    from mv
 ), per_center as (
   select coalesce(a.center_id, b.center_id) as center_id, coalesce(a.n, 0) as visits, coalesce(b.n, 0) as debits
-    from (select v.center_id, count(*) as n from public.visits v group by v.center_id) a
+    from (select mv.center_id, count(*) as n from mv group by mv.center_id) a
     full join (select d.center_id, count(*) as n from d group by d.center_id) b on b.center_id = a.center_id
 )
-select (select count(*) from per_visit where debits <> 1 or good <> 1)
-     + (select count(*) from d where d.visit_id is null or not exists (select 1 from public.visits v where v.id = d.visit_id))
-     + (select count(*) from per_center where visits <> debits),
-       (select count(*) from public.visits),
-       (select count(*) from d);
+select ((select count(*) from per_visit where debits <> 1 or good <> 1)
+      + (select count(*) from d where d.visit_id is null or not exists (select 1 from mv where mv.id = d.visit_id))
+      + (select count(*) from per_center where visits <> debits)
+      + (select count(*) from d join public.visits g on g.id = d.visit_id where g.kind = 'guest'))::int as m,
+       (select count(*) from mv)::int as visits,
+       (select count(*) from d)::int as debits;
 rollback;
 SQL
   run_psql reconcile "$TMP/reconcile.sql"
@@ -1171,12 +1250,12 @@ select 'r2|' || count(*) filter (where not coalesce(
                              and a.after ->> 'refund_entry_id' = r.id::text)), false))
        || '|' || count(*)
   from r;
--- Part 3: per center, count(refund) ≤ count(cancelled visits).
+-- Part 3: per center, count(refund) ≤ count(cancelled member visits) (07-B B-4 (a): guests are never refunded).
 select 'r3|' || count(*) filter (where coalesce(f.n, 0) > coalesce(cv.n, 0)) || '|' || count(*)
   from public.centers c
   left join (select e.center_id, count(*) as n from public.credit_ledger e where e.entry_type = 'refund' group by e.center_id) f
          on f.center_id = c.id
-  left join (select v.center_id, count(*) as n from public.visits v where v.status = 'cancelled' group by v.center_id) cv
+  left join (select v.center_id, count(*) as n from public.visits v where v.status = 'cancelled' and v.kind = 'member' group by v.center_id) cv
          on cv.center_id = c.id;
 -- Part 4 (AC-13): every visit has exactly one tea and one shake order, and its status and their states form one of
 -- the consistent shapes (the visit_state_check rule).
@@ -1362,6 +1441,441 @@ SQL
   fi
   distribution T16 "$TV_DB_P95_LIMIT_MS" < "$TMP/T16.samples"
   p95 < "$TMP/T16.samples"
+}
+
+# ---------------------------------------------------------------------------------------------------------------
+# 07 A12 (AC-15; spec NFR Performance T17 + Reconciliation part 6, Test strategy §7; plan A12, A-R6; D-62 + T17)
+
+# t17_cursor_row <n>: the q3 cursor depth (A-R6, data-derived): row min(T17_CURSOR_MAX_ROW, floor(n / 2)) of q1's
+# order. Exit 1 when n is not a whole number.
+t17_cursor_row() {
+  local n="$1" k
+  [[ "$n" =~ ^[0-9]+$ ]] || return 1
+  k=$((10#$n / 2))
+  [ "$k" -gt "$T17_CURSOR_MAX_ROW" ] && k="$T17_CURSOR_MAX_ROW"
+  echo "$k"
+}
+
+# t17_where <q>: the predicate of query <q> on public.console_audit_events (psql variables vol_a, t17_ts, t17_id).
+t17_where() {
+  case "$1" in
+    q1) echo "center_id = :'vol_a'" ;;
+    q2) echo "center_id = :'vol_a' and category = 'role' and occurred_at >= now() - interval '30 days'" ;;
+    q3a) echo "center_id = :'vol_a' and occurred_at = :'t17_ts' and id < :'t17_id'" ;;
+    q3b) echo "center_id = :'vol_a' and occurred_at < :'t17_ts'" ;;
+    *) return 1 ;;
+  esac
+}
+
+# t17_label <q> <rows> <cursor row>: the db_gate label of query <q> (timing.txt: `T17 <q> <label>: db p95 …`).
+t17_label() {
+  case "$1" in
+    q1) echo "console_audit_events first page (probe admin, vol-a, $2 rows)" ;;
+    q2) echo "console_audit_events category role, 30 days (probe admin, vol-a, $2 rows)" ;;
+    q3a) echo "console_audit_events deep page ties at row $3 (probe admin, vol-a, $2 rows)" ;;
+    q3b) echo "console_audit_events deep page older than row $3 (probe admin, vol-a, $2 rows)" ;;
+  esac
+}
+
+# t17_plan_report <q> <EXPLAIN output file>: `Index Cond <cond>` (+ `; Rows Removed by Filter <n>` for q3a). <cond> = the
+# first "Index Cond" in the file whose text holds occurred_at, as is (`none` if absent); <n> = the first "Rows Removed
+# by Filter" after it (anywhere when there is no such cond), 0 if absent. Reported, never gated.
+t17_plan_report() {
+  local q="$1" file="$2" ln cond=none removed
+  ln="$(grep -n '"Index Cond":' "$file" 2>/dev/null | grep -m 1 'occurred_at' | cut -d: -f1)"
+  if [[ "$ln" =~ ^[0-9]+$ ]]; then
+    cond="$(sed -n "${ln}p" "$file" | sed -E 's/^[^"]*"Index Cond":[[:space:]]*"(.*)",?[[:space:]]*$/\1/' | tr -d '[:cntrl:]')"
+    [ -n "$cond" ] || cond=none
+  else
+    ln=1
+  fi
+  removed="$(tail -n +"$ln" "$file" 2>/dev/null | grep -m 1 -oE '"Rows Removed by Filter":[[:space:]]*[0-9]+' | grep -oE '[0-9]+$')"
+  if [ "$q" = q3a ]; then echo "Index Cond $cond; Rows Removed by Filter ${removed:-0}"; else echo "Index Cond $cond"; fi
+}
+
+# audit_read_time: T17 (sets T17_FAILS = gates failed). Read-only throughout; uses vol_a from full() and the probe
+# admin's sign-in. Steps: T17count → T17cursor → T17rows → T17q1, T17q2, T17q3a, T17q3b (each through db_gate).
+audit_read_time() {
+  local line n k q r claims
+  local tsre='^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?[+-][0-9]{2}(:[0-9]{2})?$'
+  local idre='^[0-9]+$'  # audit_events.id is a bigint (07 T17 fix)
+  local -A rows=()
+  T17_FAILS=0
+  T17_CUR_TS='' T17_CUR_ID=''
+
+  # Vacuity first (A-R6): the number of audit rows at vol-a, as owner, read-only.
+  cat > "$TMP/T17count.sql" <<'SQL'
+start transaction read only;
+select 't17n|' || count(*) from public.audit_events a where a.center_id = :'vol_a';
+rollback;
+SQL
+  run_psql T17count "$TMP/T17count.sql" -v "vol_a=$vol_a"
+  line="$(grep -m 1 -E '^t17n\|[0-9]+$' "$TMP/T17count.out")"
+  if [ -z "$line" ]; then
+    say "T17 console_audit_events: no usable audit row count at vol-a, want ≥ $T17_MIN_AUDIT_ROWS (vacuous) FAIL"
+    T17_FAILS=1
+    return 0
+  fi
+  n="$((10#${line#t17n|}))"
+  if [ "$n" -lt "$T17_MIN_AUDIT_ROWS" ]; then
+    say "T17 console_audit_events: $n audit rows at vol-a, want ≥ $T17_MIN_AUDIT_ROWS (vacuous) FAIL"
+    T17_FAILS=1
+    return 0
+  fi
+
+  # The q3 cursor: row k of q1's order (vol-a, occurred_at desc, id desc), read-only, in UTC with full microseconds.
+  k="$(t17_cursor_row "$n")"
+  cat > "$TMP/T17cursor.sql" <<'SQL'
+start transaction read only;
+set local timezone = 'UTC';
+select 't17cursor|' || a.occurred_at::text || '|' || a.id::text
+  from public.audit_events a
+ where a.center_id = :'vol_a'
+ order by a.occurred_at desc, a.id desc
+ offset (:t17_row - 1) limit 1;
+rollback;
+SQL
+  run_psql T17cursor "$TMP/T17cursor.sql" -v "vol_a=$vol_a" -v "t17_row=$k"
+  line="$(grep -m 1 -E '^t17cursor\|' "$TMP/T17cursor.out")"
+  IFS='|' read -r _ T17_CUR_TS T17_CUR_ID <<< "$line"
+  if [[ "${T17_CUR_TS:-}" =~ $tsre && "${T17_CUR_ID:-}" =~ $idre ]]; then
+    say "T17 cursor (reported): $n audit rows at vol-a; q3 cursor = row $k of q1's order"
+  else
+    say "T17 q3 cursor: no usable cursor at row $k of q1's order (q3a, q3b not measured) FAIL"
+    T17_FAILS=$((T17_FAILS + 1))
+    T17_CUR_TS='' T17_CUR_ID=''
+  fi
+
+  # Rows each query returns, as the probe admin (not vacuous: q1 ≥ 1 row, q3a + q3b ≥ 1 row).
+  claims="$(cat "$TMP/admin.claims")"
+  case "$claims" in *'$wpclaims$'*) say "T17 console_audit_events: probe admin claims cannot be quoted FAIL"; T17_FAILS=$((T17_FAILS + 1)); return 0 ;; esac
+  {
+    echo 'start transaction read only;'
+    printf 'select set_config(%s, $wpclaims$%s$wpclaims$, true) \\g /dev/null\n' "'request.jwt.claims'" "$claims"
+    echo 'set local role authenticated;'
+    for q in $T17_QUERIES; do
+      case "$q" in q3*) [ -n "$T17_CUR_TS" ] || continue ;; esac
+      printf "select 't17|%s|' || count(*) from (select 1 from public.console_audit_events where %s order by occurred_at desc, id desc limit 51) x;\n" \
+        "$q" "$(t17_where "$q")"
+    done
+    echo 'rollback;'
+  } > "$TMP/T17rows.sql"
+  if [ -n "$T17_CUR_TS" ]; then
+    run_psql T17rows "$TMP/T17rows.sql" -v "vol_a=$vol_a" -v "t17_ts=$T17_CUR_TS" -v "t17_id=$T17_CUR_ID"
+  else
+    run_psql T17rows "$TMP/T17rows.sql" -v "vol_a=$vol_a"
+  fi
+  for q in $T17_QUERIES; do
+    line="$(grep -m 1 -E "^t17\\|$q\\|" "$TMP/T17rows.out")"
+    r="${line#t17|$q|}"
+    if [[ "$r" =~ ^[0-9]+$ ]]; then rows[$q]="$((10#$r))"; else rows[$q]=''; fi
+  done
+
+  # q1: never vacuous.
+  if [ -z "${rows[q1]}" ] || [ "${rows[q1]}" -eq 0 ]; then
+    say "T17 q1 $(t17_label q1 0): vacuous (want ≥ 1 row) FAIL"
+    T17_FAILS=$((T17_FAILS + 1))
+  else
+    audit_read_gate q1 "${rows[q1]}" "$k" || T17_FAILS=$((T17_FAILS + 1))
+  fi
+  # q2: 0 rows is normal (rare category).
+  if [ -z "${rows[q2]}" ]; then
+    say "T17 q2 console_audit_events category role, 30 days (probe admin, vol-a): no usable row count FAIL"
+    T17_FAILS=$((T17_FAILS + 1))
+  else
+    audit_read_gate q2 "${rows[q2]}" "$k" || T17_FAILS=$((T17_FAILS + 1))
+  fi
+  [ -n "$T17_CUR_TS" ] || return 0
+  # q3a + q3b: together at least one row (on dev every vol-a row shares one occurred_at, so q3b alone may be 0).
+  for q in q3a q3b; do
+    if [ -z "${rows[$q]}" ]; then
+      say "T17 $q console_audit_events deep page at row $k (probe admin, vol-a): no usable row count FAIL"
+      T17_FAILS=$((T17_FAILS + 1))
+    elif [ "$q" = q3a ] && [ -n "${rows[q3b]}" ] && [ "$((rows[q3a] + rows[q3b]))" -eq 0 ]; then
+      say "T17 q3a $(t17_label q3a 0 "$k"): vacuous (q3a + q3b together 0 rows; want ≥ 1 row) FAIL"
+      T17_FAILS=$((T17_FAILS + 1))
+    else
+      audit_read_gate "$q" "${rows[$q]}" "$k" || T17_FAILS=$((T17_FAILS + 1))
+      say "T17 $q plan (reported, not gated): $(t17_plan_report "$q" "$TMP/T17$q.out")"
+    fi
+  done
+  return 0
+}
+
+# audit_read_gate <q> <rows> <cursor row>: one T17 query through db_gate (gate `T17 <q>`, confirm-on-breach).
+audit_read_gate() {
+  T17_Q="$1" T17_LABEL="$(t17_label "$1" "$2" "$3")"
+  db_gate "T17 $1" "$T17_LABEL" "$AUDIT_DB_P95_LIMIT_MS" audit_read_measure
+}
+
+# audit_read_measure: one measurement of $T17_Q (psql step T17<q>): 3 warm-ups + 30 × (read-only transaction, probe
+# admin claims, `set local role authenticated`, EXPLAIN ANALYZE, rollback). Prints the distribution, then the p95.
+audit_read_measure() {
+  local q="$T17_Q" step="T17$T17_Q" gate="T17 $T17_Q" claims i k
+  claims="$(cat "$TMP/admin.claims")"
+  case "$claims" in *'$wpclaims$'*) measure_fail "$gate" "$gate $T17_LABEL: claims cannot be quoted FAIL"; return 1 ;; esac
+  {
+    for i in $(seq 1 $((WARMUPS + DB_RUNS))); do
+      echo 'begin transaction read only;'
+      printf 'select set_config(%s, $wpclaims$%s$wpclaims$, true) \\g /dev/null\n' "'request.jwt.claims'" "$claims"
+      echo 'set local role authenticated;'
+      printf 'explain (analyze, format json) select * from public.console_audit_events where %s order by occurred_at desc, id desc limit 51;\n' \
+        "$(t17_where "$q")"
+      echo 'rollback;'
+    done
+  } > "$TMP/$step.sql"
+  case "$q" in
+    q3a) run_psql "$step" "$TMP/$step.sql" -v "vol_a=$vol_a" -v "t17_ts=$T17_CUR_TS" -v "t17_id=$T17_CUR_ID" ;;
+    q3b) run_psql "$step" "$TMP/$step.sql" -v "vol_a=$vol_a" -v "t17_ts=$T17_CUR_TS" ;;
+    *) run_psql "$step" "$TMP/$step.sql" -v "vol_a=$vol_a" ;;
+  esac
+  if ! grep -oE '"Execution Time":[[:space:]]*[0-9.]+' "$TMP/$step.out" | awk '{ print $NF }' \
+      | drop_warmups "$DB_RUNS" > "$TMP/$step.samples"; then
+    k="$(grep -oE '"Execution Time":[[:space:]]*[0-9.]+' "$TMP/$step.out" | wc -l | tr -cd '0-9')"
+    measure_fail "$gate" "$gate $T17_LABEL: expected $((WARMUPS + DB_RUNS)) EXPLAIN results, got ${k:-0} FAIL"
+    return 1
+  fi
+  distribution "$gate" "$AUDIT_DB_P95_LIMIT_MS" < "$TMP/$step.samples"
+  p95 < "$TMP/$step.samples"
+}
+
+# r07_line <part> <psql line>: the timing.txt line of reconciliation part <part> (6a–6d) from its `r<part>|<m>|<t>`
+# line; exit 0 when it passes (m = 0), 1 when m > 0 or the line is missing or garbled (`… no usable result FAIL`).
+r07_line() {
+  local part="$1" line="$2" what m t
+  case "$part" in
+    6a) what="reconciliation-6a (adjustments: range, notes, audit; all of dev, read-only)" ;;
+    6b) what="reconciliation-6b (visit-linked adjustments; all of dev, read-only)" ;;
+    6c) what="reconciliation-6c (≤ 1 refund or adjustment per visit; all of dev, read-only)" ;;
+    6d) what="reconciliation-6d (refunds + visit-linked adjustments per center ≤ visits; all of dev, read-only)" ;;
+    *) return 1 ;;
+  esac
+  if ! [[ "$line" =~ ^r$part\|([0-9]+)\|([0-9]+)$ ]]; then
+    echo "$what: no usable result FAIL"
+    return 1
+  fi
+  m="$((10#${BASH_REMATCH[1]}))"; t="$((10#${BASH_REMATCH[2]}))"
+  local v=PASS rc=0
+  [ "$m" -eq 0 ] || { v=FAIL; rc=1; }
+  case "$part" in
+    6a) echo "$what: $m mismatches over $t adjustments $v" ;;
+    6b) echo "$what: $m mismatches over $t visit-linked adjustments $v" ;;
+    6c) echo "$what: $m visits over the limit of $t $v" ;;
+    6d) echo "$what: $m centers over the limit of $t $v" ;;
+  esac
+  return "$rc"
+}
+
+# reconcile07: reconciliation part 6 over every center of the target (read-only transaction), the spec NFR 6a–6d
+# text (= PART56_SQL part 6 in supabase/tests/functions/admin-sql-concurrency.test.ts, without its center filter;
+# 6d per center). Prints only counts. Sets R07_FAILS to the number of failing parts.
+reconcile07() {
+  local part line
+  R07_FAILS=0
+  cat > "$TMP/reconcile07.sql" <<'SQL'
+start transaction read only;
+-- 6a: every adjustment is in ±1…100 and not 0, with a notes row (reason, actor_role center_admin or platform_admin,
+-- actor_id other than the member) and a credit.adjusted audit row naming the entry.
+-- 6b: every visit-linked adjustment is +1 on a completed or cancelled visit of the same membership with its −1 debit.
+with adj as (
+    select e.id, e.user_id, e.membership_id, e.quantity, e.visit_id
+      from public.credit_ledger e where e.entry_type = 'adjustment')
+select 'r6a|' || (select count(*) from adj e
+      where e.quantity not between -100 and 100 or e.quantity = 0
+         or not exists (select 1 from public.credit_ledger_notes n
+                         where n.entry_id = e.id and n.reason is not null
+                           and n.actor_role in ('center_admin', 'platform_admin') and n.actor_id <> e.user_id)
+         or not exists (select 1 from public.audit_events a
+                         where a.object_type = 'ledger_entry' and a.object_id = e.id and a.action = 'credit.adjusted'))
+       || '|' || (select count(*) from adj)
+union all
+select 'r6b|' || (select count(*) from adj e
+      where e.visit_id is not null
+        and (e.quantity <> 1 or not exists (
+              select 1 from public.visits v
+               where v.id = e.visit_id and v.membership_id = e.membership_id and v.status in ('completed', 'cancelled')
+                 and exists (select 1 from public.credit_ledger d
+                              where d.entry_type = 'debit' and d.quantity = -1 and d.visit_id = v.id
+                                and d.membership_id = e.membership_id))))
+       || '|' || (select count(*) from adj where visit_id is not null);
+-- 6c: per visit, count(refund) + count(adjustment) ≤ 1 (visits over the limit | visits with exactly one).
+select 'r6c|' || count(*) filter (where x.n > 1) || '|' || count(*) filter (where x.n = 1)
+  from (select e.visit_id, count(*) as n from public.credit_ledger e
+         where e.visit_id is not null and e.entry_type in ('refund', 'adjustment')
+         group by e.visit_id) x;
+-- 6d: per center, count(refund) + count(visit-linked adjustment) ≤ count(member visits) (centers over | centers;
+-- 07-B B-4 (a): guest visits take no credit-back, so they no longer loosen the limit).
+select 'r6d|' || count(*) filter (where coalesce(cb.n, 0) > coalesce(vv.n, 0)) || '|' || count(*)
+  from public.centers c
+  left join (select e.center_id, count(*) as n from public.credit_ledger e
+              where e.entry_type = 'refund' or (e.entry_type = 'adjustment' and e.visit_id is not null)
+              group by e.center_id) cb on cb.center_id = c.id
+  left join (select v.center_id, count(*) as n from public.visits v where v.kind = 'member' group by v.center_id) vv on vv.center_id = c.id;
+rollback;
+SQL
+  run_psql reconcile07 "$TMP/reconcile07.sql"
+  for part in 6a 6b 6c 6d; do
+    line="$(grep -m 1 -E "^r$part\\|" "$TMP/reconcile07.out")"
+    say "$(r07_line "$part" "$line")" || true
+    r07_line "$part" "$line" >/dev/null || R07_FAILS=$((R07_FAILS + 1))
+  done
+}
+
+# rg_line <part> <psql line>: the timing.txt line of reconciliation part <part> (7a–7c) from its `r<part>|<m>|<n>` line;
+# exit 0 when it passes (m = 0), 1 when m > 0 or the line is missing or garbled (`… no usable result FAIL`).
+rg_line() {
+  local part="$1" line="$2" what m n
+  case "$part" in
+    7a) what="reconciliation-7a (guest visits: no ledger row; all of dev, read-only)" ;;
+    7b) what="reconciliation-7b (one tea + one shake, null user, the visit's center)" ;;
+    7c) what="reconciliation-7c (one visit.guest_created row per guest visit, token matches; none orphaned)" ;;
+    *) return 1 ;;
+  esac
+  if ! [[ "$line" =~ ^r$part\|([0-9]+)\|([0-9]+)$ ]]; then
+    echo "$what: no usable result FAIL"
+    return 1
+  fi
+  m="$((10#${BASH_REMATCH[1]}))"; n="$((10#${BASH_REMATCH[2]}))"
+  if [ "$m" -eq 0 ]; then
+    echo "$what: 0 mismatches over $n guest visits PASS"
+    return 0
+  fi
+  echo "$what: $m mismatches over $n guest visits FAIL"
+  return 1
+}
+
+# reconcile_guest: reconciliation part 7 (07-B, AC-B11; spec-07b NFR Reconciliation, Test strategy §7) over every
+# center of the target (read-only transaction, after reconcile07). The inner text is B6's canonical PART7_SQL
+# (supabase/tests/functions/admin-sql-concurrency.test.ts) verbatim, minus the lines carrying its one-center
+# predicate (N-5: all of dev here); the outer select only turns its one row (r7a, r7b, r7c, guests) into the lines
+# `r7a|<m>|<guest visits>`, `r7b|…`, `r7c|…`. Prints only counts. Step name `reconcile_guest`, never `reconcile07b`
+# (that would match VOLUME_SHARD_RE in scripts/tests/run.sh). Sets RG_FAILS to the number of failing sub-parts.
+reconcile_guest() {
+  local part line
+  RG_FAILS=0
+  cat > "$TMP/reconcile_guest.sql" <<'SQL'
+start transaction read only;
+with p as (
+with g as (
+  select v.id, v.center_id, v.token_no
+    from public.visits v
+   where v.kind = 'guest'
+), gc as (
+  select a.object_type, a.object_id, a.after ->> 'token_no' as token_no
+    from public.audit_events a
+   where a.action = 'visit.guest_created'
+)
+select (select count(*) from g
+         where exists (select 1 from public.credit_ledger e where e.visit_id = g.id))::int as r7a,
+       (select count(*) from g
+         where (select count(*) from public.orders o where o.visit_id = g.id and o.kind = 'tea') <> 1
+            or (select count(*) from public.orders o where o.visit_id = g.id and o.kind = 'shake') <> 1
+            or exists (select 1 from public.orders o
+                        where o.visit_id = g.id and (o.user_id is not null or o.center_id <> g.center_id)))::int as r7b,
+       ((select count(*) from g
+          where (select count(*) from gc where gc.object_type = 'visit' and gc.object_id = g.id) <> 1
+             or (select count(*) from gc where gc.object_type = 'visit' and gc.object_id = g.id
+                                           and gc.token_no = g.token_no::text) <> 1)
+      + (select count(*) from gc
+          where gc.object_type <> 'visit'
+             or not exists (select 1 from public.visits v where v.id = gc.object_id and v.kind = 'guest')))::int as r7c,
+       (select count(*) from g)::int as guests
+)
+select x.line
+  from p
+  cross join lateral (values (1, 'r7a|' || p.r7a || '|' || p.guests),
+                             (2, 'r7b|' || p.r7b || '|' || p.guests),
+                             (3, 'r7c|' || p.r7c || '|' || p.guests)) as x(n, line)
+ order by x.n;
+rollback;
+SQL
+  run_psql reconcile_guest "$TMP/reconcile_guest.sql"
+  for part in 7a 7b 7c; do
+    line="$(grep -m 1 -E "^r$part\\|" "$TMP/reconcile_guest.out")"
+    say "$(rg_line "$part" "$line")" || true
+    rg_line "$part" "$line" >/dev/null || RG_FAILS=$((RG_FAILS + 1))
+  done
+}
+
+# 07-B B12 self-test (called from self_test; dynamic scope: uses its `eq`, sets its `fail`). Pins the part 7 line
+# parsing (7a–7c). No connection.
+reconcile_guest_self_test() {
+  local got rc f
+  echo "# self-test verdict (07-B, AC-B11): reconcile_guest 7a–7c parsed, 0 → PASS, nonzero → FAIL, missing or garbled → no usable result FAIL; part 1 member visits only; parts 3 and 6d over member visits (B-4)"
+  got="$(rg_line 7a 'r7a|0|2')"; rc=$?
+  eq 'reconcile_guest 7a clean → PASS' "rc=0 reconciliation-7a (guest visits: no ledger row; all of dev, read-only): 0 mismatches over 2 guest visits PASS" "rc=$rc $got"
+  got="$(rg_line 7b 'r7b|2|5')"; rc=$?
+  eq 'reconcile_guest 7b 2 mismatches → FAIL' "rc=1 reconciliation-7b (one tea + one shake, null user, the visit's center): 2 mismatches over 5 guest visits FAIL" "rc=$rc $got"
+  got="$(rg_line 7c 'r7c|1|0')"; rc=$?
+  eq 'reconcile_guest 7c 1 orphaned row → FAIL' "rc=1 reconciliation-7c (one visit.guest_created row per guest visit, token matches; none orphaned): 1 mismatches over 0 guest visits FAIL" "rc=$rc $got"
+  got="$(rg_line 7a 'r7a|007|02')"; rc=$?
+  eq 'reconcile_guest 7a leading zeros read as decimal' "rc=1 reconciliation-7a (guest visits: no ledger row; all of dev, read-only): 7 mismatches over 2 guest visits FAIL" "rc=$rc $got"
+  for f in '7a:' '7b:r7b|x|y' '7c:r7c|-1|2' '7a:r7a|0' '7b:r7b|0|2|3' '7c:r7b|0|2'; do
+    got="$(rg_line "${f%%:*}" "${f#*:}")"; rc=$?
+    eq "reconcile_guest part ${f%%:*} line '${f#*:}' → no usable result FAIL" 'rc=1 yes' "rc=$rc $(grep -q ': no usable result FAIL$' <<<"$got" && echo yes || echo no)"
+  done
+}
+
+# 07 A12 self-test (called from self_test; dynamic scope: uses its `eq`, sets its `fail`). Pins the T17 constants, the
+# per-query verdicts, the data-derived cursor row, confirm-on-breach for a T17 query, the plan report and the part-6
+# line parsing. No connection.
+audit_read_self_test() {
+  local q got rc calls td f
+  echo "# self-test verdict (07 A12, AC-15): T17 q1, q2, q3a, q3b p95 50.0 ms pass / 50.1 fail, 3 + 30 EXPLAIN each, confirm-on-breach; reconcile07 6a–6d parsed, missing or garbled → FAIL"
+  eq 'T17 limit 50 ms, queries q1 q2 q3a q3b, 3 + 30 EXPLAIN each (AC-15)' '50 q1 q2 q3a q3b 3 30' \
+    "${AUDIT_DB_P95_LIMIT_MS:-unset} ${T17_QUERIES:-unset} $WARMUPS $DB_RUNS"
+  for q in ${T17_QUERIES:-}; do
+    got="$(verdict 50.0 "$AUDIT_DB_P95_LIMIT_MS")"; eq "T17 $q p95 50.0 ms → PASS" PASS "$got"
+    got="$(verdict 50.1 "$AUDIT_DB_P95_LIMIT_MS")"; eq "T17 $q p95 50.1 ms → FAIL" FAIL "$got"
+  done
+  eq 'T17 vacuous below 1000 audit rows at vol-a; cursor cap row 25000 (A-R6)' '1000 25000' "${T17_MIN_AUDIT_ROWS:-unset} ${T17_CURSOR_MAX_ROW:-unset}"
+  for f in 32000:16000 60000:25000 50001:25000 50000:25000 49999:24999 1000:500 1:0; do
+    eq "T17 cursor row for n = ${f%%:*} is min(25000, floor(n/2)) = ${f##*:}" "${f##*:}" "$(t17_cursor_row "${f%%:*}")"
+  done
+  if t17_cursor_row x >/dev/null; then eq 'T17 cursor row of a non-number fails' 'exit 1' 'exit 0'; else eq 'T17 cursor row of a non-number fails' x x; fi
+
+  td="$(mktemp -d)" || { eq 'T17 self-test temp dir' ok 'mktemp failed'; return; }
+  t17_fake_measure() {
+    echo "$1" >> "$td/calls"
+    echo "T17 q3a samples: fake"
+    sed -n "${1}p" "$td/values"
+  }
+  t17_cob() {
+    printf '%s\n' $1 > "$td/values"; : > "$td/calls"
+    got="$(confirm_on_breach 'T17 q3a' "$AUDIT_DB_P95_LIMIT_MS" t17_fake_measure 2>/dev/null)"; rc=$?
+    calls="$(paste -sd, "$td/calls")"
+  }
+  t17_cob '50.0'
+  eq 'T17 confirm: p95 50.0 = limit → PASS, measured once' 'rc=0 calls=1' "rc=$rc calls=$calls"
+  t17_cob '50.1 12.5'
+  eq 'T17 confirm: 50.1 then 12.5 → PASS (excused), measured twice' 'rc=0 calls=1,2' "rc=$rc calls=$calls"
+  eq 'T17 confirm: excused PASS line' 'T17 q3a confirm-on-breach: p95 50.1 ms, re-measured 12.5 ms (limit 50 ms) PASS' "$(tail -n 1 <<<"$got")"
+  t17_cob '50.1 50.1'
+  eq 'T17 confirm: both 50.1 → FAIL, measured twice' 'rc=1 calls=1,2' "rc=$rc calls=$calls"
+  t17_cob 'fail 12'
+  eq 'T17 confirm: a failed first measurement is never re-measured' 'rc=1 calls=1' "rc=$rc calls=$calls"
+
+  printf '%s\n' '  "Index Cond": "(id = a.center_id)",' '  "Index Cond": "((center_id = x) AND (occurred_at = y) AND (id < z))",' \
+    '  "Rows Removed by Filter": 7,' '  "Execution Time": 1.000' > "$td/plan"
+  eq 'T17 q3a plan: first occurred_at Index Cond, Rows Removed by Filter after it' \
+    'Index Cond ((center_id = x) AND (occurred_at = y) AND (id < z)); Rows Removed by Filter 7' "$(t17_plan_report q3a "$td/plan")"
+  eq 'T17 q3b plan: Index Cond only' 'Index Cond ((center_id = x) AND (occurred_at = y) AND (id < z))' "$(t17_plan_report q3b "$td/plan")"
+  printf '%s\n' '  "Index Cond": "(center_id = x)",' '  "Filter": "(occurred_at < y)",' '  "Execution Time": 1.000' > "$td/plan"
+  eq 'T17 q3a plan without an occurred_at Index Cond → none, 0 removed' 'Index Cond none; Rows Removed by Filter 0' "$(t17_plan_report q3a "$td/plan")"
+  rm -rf "$td"
+
+  got="$(r07_line 6a 'r6a|0|3')"; rc=$?
+  eq 'reconcile07 6a clean → PASS' 'rc=0 reconciliation-6a (adjustments: range, notes, audit; all of dev, read-only): 0 mismatches over 3 adjustments PASS' "rc=$rc $got"
+  got="$(r07_line 6b 'r6b|1|1')"; rc=$?
+  eq 'reconcile07 6b 1 mismatch → FAIL' 'rc=1 reconciliation-6b (visit-linked adjustments; all of dev, read-only): 1 mismatches over 1 visit-linked adjustments FAIL' "rc=$rc $got"
+  got="$(r07_line 6c 'r6c|1|4')"; rc=$?
+  eq 'reconcile07 6c 1 visit over → FAIL' 'rc=1 reconciliation-6c (≤ 1 refund or adjustment per visit; all of dev, read-only): 1 visits over the limit of 4 FAIL' "rc=$rc $got"
+  got="$(r07_line 6d 'r6d|0|2')"; rc=$?
+  eq 'reconcile07 6d clean → PASS' 'rc=0 reconciliation-6d (refunds + visit-linked adjustments per center ≤ visits; all of dev, read-only): 0 centers over the limit of 2 PASS' "rc=$rc $got"
+  for f in '6b:' '6c:r6c|x|y' '6d:r6d|-1|2' '6a:r6a|0' '6b:r6b|0|1|2' '6a:r6b|0|1'; do
+    got="$(r07_line "${f%%:*}" "${f#*:}")"; rc=$?
+    eq "reconcile07 part ${f%%:*} line '${f#*:}' → no usable result FAIL" 'rc=1 yes' "rc=$rc $(grep -q ': no usable result FAIL$' <<<"$got" && echo yes || echo no)"
+  done
 }
 
 case "${1:-}" in

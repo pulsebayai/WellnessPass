@@ -1,12 +1,16 @@
-// queue-action (05 FR-2, D-22): staff advance / cancel / refund and the member's "Done with tea". verify_jwt is off
+// queue-action (05 FR-2, D-22): staff advance / cancel / refund, the member's "Done with tea" and (07-B, D-65) the
+// staff guest visit. verify_jwt is off
 // (A-35): the function verifies the caller itself (Bearer shape check, then GoTrue getUser), so the actor is always a
 // live Auth user and every 401 is ours. Each action calls exactly one service-role SQL function, which does authZ,
 // the compare-and-set, the ledger write (refund), one audit row and idempotency in one transaction.
 // POST bodies (spec API, validateQueueRequest): {action:'advance', idempotencyKey, orderId, expectedState} ·
 // {action:'tea_done', idempotencyKey, visitId} · {action:'cancel', idempotencyKey, visitId, reason, refund} ·
-// {action:'refund', idempotencyKey, visitId, reason}. No CORS headers: only the native app calls it.
+// {action:'refund', idempotencyKey, visitId, reason} · {action:'guest', idempotencyKey, centerId, teaFlavorId,
+// surprise, temperatureId, shakeId} (centerId is input, never authZ: SQL decides forbidden / center_inactive, A-6).
+// No CORS headers: only the native app calls it.
 // Never log request bodies, reasons, phones or names (D-32, AC-22): log lines carry fixed text, codes and statuses only.
 import { createClient } from 'npm:@supabase/supabase-js@2.119.2';
+import { validateOrderSelection } from '../_shared/checkin.ts';
 import { json } from '../_shared/http.ts';
 import { validateQueueRequest, type QueueRequest } from '../_shared/queue.ts';
 
@@ -20,11 +24,13 @@ const url = Deno.env.get('SUPABASE_URL')!;
 const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
 const admin = createClient(url, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } });
 
-// Spec API → Error codes (05 additions + reused codes). Anything else from SQL is a bug → 500.
+// Spec API → Error codes (05 additions, 07-B guest codes + reused codes). Anything else from SQL is a bug → 500.
 const STATUS: Record<string, number> = {
   invalid_request: 400,
   invalid_transition: 400,
   reason_required: 400,
+  shake_required: 400,
+  invalid_order: 400,
   unauthorized: 401,
   forbidden: 403,
   pin_change_required: 403,
@@ -34,6 +40,7 @@ const STATUS: Record<string, number> = {
   visit_not_active: 409,
   not_refundable: 409,
   already_refunded: 409,
+  menu_item_unavailable: 409,
   center_inactive: 409,
   idempotency_conflict: 409,
   rate_limited: 429,
@@ -146,6 +153,15 @@ function callAction(actor: string, q: QueueRequest, hash: string): Promise<RpcRe
         p_visit_id: q.visitId,
         p_reason: q.reason,
       }) as unknown as Promise<RpcResult>;
+    case 'guest':
+      return admin.rpc('queue_create_guest_visit', {
+        ...common,
+        p_center_id: q.centerId,
+        p_tea_flavor_id: q.teaFlavorId,
+        p_surprise: q.surprise,
+        p_temperature_id: q.temperatureId,
+        p_shake_id: q.shakeId,
+      }) as unknown as Promise<RpcResult>;
   }
 }
 
@@ -178,6 +194,11 @@ Deno.serve(async (req) => {
   // idempotency row is written and a forbidden caller with a bad reason still gets 400.
   const v = validateQueueRequest(body);
   if (!v.ok) return fail(v.code);
+  // 07-B guest: the 04 order selection rules (shake_required / invalid_order, 400) before any SQL call.
+  if (v.value.action === 'guest') {
+    const sel = validateOrderSelection(v.value);
+    if (sel !== null) return fail(sel);
+  }
 
   return sqlResponse(await callAction(actor, v.value, await requestHash(v.value)));
 });

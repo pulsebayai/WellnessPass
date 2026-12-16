@@ -47,3 +47,15 @@ describe('shakesLeftText 0/1/12', () => {
     expect(shakesLeftText(n)).toBe(s);
   });
 });
+
+// 07-B B8 (B-2 (a), D-63 amended; UX-AC-B16 vt half): `adjustment` labels live in @wp/domain — console "Adjustment",
+// Android "Correction". 'adjustment' is passed `as never` so this file typechecks before the builder adds the type
+// (plan B8: typecheck-safe red; before the pass both rows read "Other entry").
+describe('ledgerEntryLabel adjustment (07-B)', () => {
+  it.each([
+    ['adjustment', 'android', 'Correction'],
+    ['adjustment', 'console', 'Adjustment'],
+  ] as const)('%s on %s → %s', (type, audience, label) => {
+    expect(ledgerEntryLabel(type as never, audience)).toBe(label);
+  });
+});

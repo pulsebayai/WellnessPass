@@ -2,7 +2,7 @@
 // Contract (tester, M1): `LedgerList({ rows, hasMore, onShowMore })` renders the given rows in order (newest first,
 // as read), each row one accessible element; "Show more" (≥ 48 dp) only when `hasMore`.
 // Row a11y label: "<Android label>[, order <order_ref>], <d MMMM yyyy in Asia/Kolkata>, <n> credits added|removed".
-import { fireEvent, render, screen } from '@testing-library/react-native';
+import { fireEvent, render, screen, within } from '@testing-library/react-native';
 import { StyleSheet } from 'react-native';
 import { LedgerList } from './LedgerList';
 
@@ -166,5 +166,82 @@ describe('LedgerList', () => {
       return tag !== undefined && tag !== Symbol.for('react.test.json') ? undefined : v;
     });
     expect(safeTree).not.toMatch(/Reason|reason|actor/);
+  });
+
+  // 07-B B8, ruled #8 part 1 (owner 15 Dec 14:56; spec-07b §9 #8, UX-AC-B16; plan P-B14): replaces the 07-A
+  // characterization "adjustment row on 1.1.0 code → Other entry, signed, no token". The label comes from @wp/domain
+  // ledgerCopy.ts ("Correction" on Android, B-2 (a)), so this case is true from B8 on. It asserts nothing about a token
+  // line (neither presence nor absence): that half of UX-AC-B16 is B10a's appended case.
+  it('LedgerList — UX-AC-B16 Correction label: both rows read Correction, signed change, unlinked row label, no reason/actor', async () => {
+    const LINKED = entry({
+      id: 'eeeeeeee-0000-4000-8000-000000000010',
+      entry_type: 'adjustment' as unknown as Row['entry_type'],
+      quantity: 1,
+      visit_token_no: 12,
+    });
+    const UNLINKED = entry({
+      id: 'eeeeeeee-0000-4000-8000-000000000011',
+      entry_type: 'adjustment' as unknown as Row['entry_type'],
+      quantity: -2,
+      visit_token_no: null,
+    });
+    await render(<LedgerList rows={[LINKED, UNLINKED]} hasMore={false} onShowMore={jest.fn()} />);
+    expect(screen.getAllByText('Correction')).toHaveLength(2);
+    expect(screen.queryByText('Other entry')).toBeNull();
+    expect(screen.getByText('+1')).toBeOnTheScreen();
+    expect(screen.getByText('\u22122')).toBeOnTheScreen();
+    expect(screen.queryByText('-2')).toBeNull();
+    const rows = screen.getAllByLabelText(/, 3 December 2026, \d+ credits? (added|removed)$/);
+    const labels = rows.map((r) => r.props.accessibilityLabel as string);
+    expect(labels).toHaveLength(2);
+    expect(labels).toContain('Correction, 3 December 2026, 2 credits removed');
+    const linked = labels.filter((l) => l !== 'Correction, 3 December 2026, 2 credits removed');
+    expect(linked).toHaveLength(1);
+    expect(linked[0]).toMatch(/^Correction, /);
+    for (const r of rows) expect(r.props.accessible).toBe(true);
+    // Cycle-safe serialisation (owner decision 6): React elements held in props are skipped.
+    const safeTree = JSON.stringify(screen.toJSON(), (_key, v: unknown) => {
+      const tag = v && typeof v === 'object' ? (v as { $$typeof?: unknown }).$$typeof : undefined;
+      return tag !== undefined && tag !== Symbol.for('react.test.json') ? undefined : v;
+    });
+    expect(safeTree).not.toMatch(/Reason|reason|actor|adjustment/);
+  });
+
+  // 07-B B10a, ruled #8 part 2 (owner 15 Dec 14:56; spec-07b §9 #8, UX §B7, UX-AC-B16 token-line half; plan P-B14):
+  // appended; the B8 label case above stays unedited. Same two rows as B8's case: a linked `adjustment` +1 shows the
+  // secondary line "Token 012" and reads the token digit by digit, as `debit`/`refund` do; the unlinked −2 has no token
+  // line. No reason, no actor (D-36).
+  it('LedgerList — UX-AC-B16 Correction token line when linked', async () => {
+    const LINKED = entry({
+      id: 'eeeeeeee-0000-4000-8000-000000000010',
+      entry_type: 'adjustment' as unknown as Row['entry_type'],
+      quantity: 1,
+      visit_token_no: 12,
+    });
+    const UNLINKED = entry({
+      id: 'eeeeeeee-0000-4000-8000-000000000011',
+      entry_type: 'adjustment' as unknown as Row['entry_type'],
+      quantity: -2,
+      visit_token_no: null,
+    });
+    await render(<LedgerList rows={[LINKED, UNLINKED]} hasMore={false} onShowMore={jest.fn()} />);
+    const linked = screen.getByLabelText('Correction, token 0 1 2, 3 December 2026, 1 credit added');
+    const unlinked = screen.getByLabelText('Correction, 3 December 2026, 2 credits removed');
+    expect(linked.props.accessible).toBe(true);
+    expect(unlinked.props.accessible).toBe(true);
+    // "Token 012" once, on the linked row only.
+    expect(screen.getAllByText('Token 012')).toHaveLength(1);
+    expect(screen.getAllByText(/^Token /)).toHaveLength(1);
+    expect(within(linked).getByText('Token 012')).toBeOnTheScreen();
+    expect(within(unlinked).queryByText(/^Token /)).toBeNull();
+    expect(within(linked).getByText('Correction')).toBeOnTheScreen();
+    expect(within(linked).getByText('+1')).toBeOnTheScreen();
+    expect(within(unlinked).getByText('\u22122')).toBeOnTheScreen();
+    // Cycle-safe serialisation (owner decision 6): React elements held in props are skipped.
+    const safeTree = JSON.stringify(screen.toJSON(), (_key, v: unknown) => {
+      const tag = v && typeof v === 'object' ? (v as { $$typeof?: unknown }).$$typeof : undefined;
+      return tag !== undefined && tag !== Symbol.for('react.test.json') ? undefined : v;
+    });
+    expect(safeTree).not.toMatch(/Reason|reason|actor|adjustment/);
   });
 });

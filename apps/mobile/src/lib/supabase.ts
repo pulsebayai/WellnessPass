@@ -138,6 +138,8 @@ export type StaffQueueRow = {
   end_reason?: VisitEndReason | null;
   accepted_at?: string;
   ended_at?: string | null;
+  /** 07-B (D-65): `guest` for a walk-in guest visit (no member, no credit). Optional (05 P-18 rule). */
+  visit_kind?: 'member' | 'guest';
 };
 
 /** The `platform_settings` values a staff client may read (05, D-59; column grant on these three only). */
