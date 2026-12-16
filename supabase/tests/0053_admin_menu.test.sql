@@ -115,7 +115,7 @@ begin
 end $$;
 -- language, volatility and SECURITY DEFINER flag of one function, or 'missing'
 create function pg_temp.cat53(p_sig text) returns text language sql stable as $$
-  select coalesce((select format('lang=%s volatility=%s definer=%s', l.lanname, p.provolatile, p.prosecdef)
+  select coalesce((select format('lang=%s volatility=%s definer=%s', l.lanname, p.provolatile, p.prosecdef::text)
                      from pg_proc p join pg_language l on l.oid = p.prolang
                     where p.oid = to_regprocedure(p_sig)), 'missing') $$;
 

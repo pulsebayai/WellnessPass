@@ -527,3 +527,15 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - 344055f (`arch:`): architecture.md only (+ handoff). spec-08b items 1–8 (D-66), spec-08a items 1–4 and 6, 07 stale lines; amended D-rows only gain clauses; 08-A facts match code on main; 08 architecture lock on main (#124). **PASS.**
 - Owner-facing notes: D-59 "per-center override later (08)" → "later" (08 does not build it; scope moved to unscheduled); the per-environment change rule removed by the spec item was restored in 84802fe ("Claude on dev only, owner on staging/prod"); `settings_changed` is enforced in the web action, not SQL (accepted Risk 6 window).
 - Orchestrator: B1 ticked.
+
+#### tester · 08-B B2 red recorded + 0053 cat53 fix · 2026-12-16
+- Read: CLAUDE.md, architecture.md (Test paths), plan-08b.md B2, `supabase/tests/0053_admin_menu.test.sql`, `0055_grants_08b.test.sql`, builder scratch handoff (edfe2bb, not on this branch) via orchestrator summary.
+- Red run **49816386106** (commit 0e7c2bc), job `db`:
+  - `0053_admin_menu` 45/45 failed: `does not exist` / `missing` (helper functions absent; migration not written).
+  - `0055_grants_08b` 2/4 failed: tests 1–2 `overloads=0 … missing` (functions absent); tests 3–4 green on arrival as pins (anon/public definer sets unchanged).
+  - All 51 other pgTAP files ok; no syntax or setup error.
+- Produced: `0053_admin_menu.test.sql` `pg_temp.cat53` renders `p.prosecdef::text` (as 0055 does). Before this, tests #22 and #45 (`definer=false` for `private.menu_label(text)` and `private.menu_center_check(uuid, text, uuid)`) could never pass, because `format('%s', false)` renders `f`; found by the builder's scratch run. Expectations unchanged (`definer=false`), same strictness; the red run's failures for #22/#45 were `missing` (functions absent), so the recorded reason stands.
+- State: done for B2 tests; awaiting builder B2 green.
+- Assumptions: [Certain] `bool::text` renders `false`/`true`; [Certain] no other cat53 expectation depends on the old `f` rendering (only #22 and #45 use it, both `definer=false`).
+- Testability IDs: none for B2 (pgTAP only).
+- Next: orchestrator pushes; builder B2 re-runs on this commit.
