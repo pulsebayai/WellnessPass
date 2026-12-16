@@ -179,11 +179,12 @@ describe('Queue monitor page /console/queue (A10)', () => {
     });
   }
 
-  it('loader null → card "We couldn\'t load the queue." (role="alert") + "Try again" → /console/queue; no QueueMonitor, no table, no "Refresh now" (UX-AC-A11)', async () => {
+  it('loader null → card "We couldn\'t load the queue." (role="alert") + "Try again" → /console/queue; no QueueMonitor, no tabs, no table, no "Refresh now" (UX-AC-A11, UX §12 3)', async () => {
     vi.mocked(loadQueueMonitor).mockResolvedValueOnce(null as never);
-    const [Page, QueueMonitor] = [await monitorPage(), await component(MONITOR_COMPONENT, 'QueueMonitor')];
+    const [Page, QueueMonitor, QueueTabs] = [await monitorPage(), await component(MONITOR_COMPONENT, 'QueueMonitor'), await component(TABS_COMPONENT, 'QueueTabs')];
     const tree = await Page(params());
     expect(findAll(tree, QueueMonitor), 'no client monitor on a failed first read').toHaveLength(0);
+    expect(findAll(tree, QueueTabs), 'designer §12 3: tabs only on a successful first read').toHaveLength(0);
     const html = renderToStaticMarkup(tree);
     const text = textOf(html);
     expect(text).toContain("We couldn't load the queue.");

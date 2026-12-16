@@ -207,6 +207,79 @@ test.describe('08 queue monitor states (N): center admin', () => {
     expect(mock.seen.length).toBe(3);
   });
 
+  // ux-08a.md §12 1 (designer, 16 Dec): a press during an automatic read adopts it as a manual one: no second request,
+  // "Refreshing…" with aria-disabled="true" (never native `disabled`, so focus stays), the §1f announcement when it lands;
+  // further presses while busy are ignored. (A press during a manual read: native `disabled`, covered above.)
+  async function heldAutomaticRead(page: Page, mock: MonitorMock): Promise<void> {
+    await nextLiveRead(page, mock);
+    const t0 = await lastAnswer(page);
+    mock.push(LIVE_HOLD);
+    await advanceTo(page, mock, t0 + 30_000, 'the automatic read');
+    expect(mock.seen.length, 'the automatic read is in flight (held)').toBe(2);
+    expect(mock.heldCount).toBe(1);
+    await expect(refreshButton(page), 'automatic read: label unchanged').toHaveText(QCOPY.refreshNow);
+    expect(await refreshButton(page).evaluate((b) => (b as HTMLButtonElement).disabled), 'automatic read: never native disabled').toBe(false);
+    await expect(refreshButton(page), 'automatic read: not aria-disabled').not.toHaveAttribute('aria-disabled', 'true');
+  }
+  async function expectAdoptedBusy(page: Page): Promise<void> {
+    await expect(refreshButton(page)).toHaveText(QCOPY.refreshing);
+    await expect(refreshButton(page)).toHaveAttribute('aria-disabled', 'true');
+    expect(await refreshButton(page).evaluate((b) => (b as HTMLButtonElement).disabled), 'adopted read: aria-disabled, never native disabled').toBe(false);
+    await expect(refreshButton(page), 'focus stays on the button').toBeFocused();
+  }
+
+  test('UX §12 1: "Refresh now" pressed during a held automatic read adopts it: exactly 1 request, "Refreshing…" + aria-disabled, focus kept, the manual announcement on landing', async ({ page }) => {
+    const mock = new MonitorMock({ replies: [snapshot(exampleBoard(NOW()))] });
+    await openMocked(page, mock);
+    await heldAutomaticRead(page, mock);
+    await refreshButton(page).focus();
+    await page.keyboard.press('Enter');
+    await expectAdoptedBusy(page);
+    expect(mock.seen.length, 'no second request').toBe(2);
+    const board = exampleBoard(NOW());
+    await mock.release(snapshot({ ...board, tea: board.tea!.slice(0, 2) }));
+    await settleLive(page, mock);
+    await expect(announcer(page)).toHaveText(QCOPY.announce.manual(2, 1));
+    await expect(refreshButton(page)).toHaveText(QCOPY.refreshNow);
+    await expect(refreshButton(page)).not.toHaveAttribute('aria-disabled', 'true');
+    await expect(refreshButton(page), 'focus still on the button after landing').toBeFocused();
+    expect(mock.seen.length, 'still exactly 1 request for the adopted read').toBe(2);
+  });
+
+  test('UX §12 1: further presses while the adopted read is busy are ignored (no request, still "Refreshing…")', async ({ page }) => {
+    const mock = new MonitorMock({ replies: [snapshot(exampleBoard(NOW()))] });
+    await openMocked(page, mock);
+    await heldAutomaticRead(page, mock);
+    await refreshButton(page).click();
+    await expectAdoptedBusy(page);
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Space');
+    await refreshButton(page).click({ force: true });
+    await settleLive(page, mock);
+    expect(mock.seen.length, 'presses while busy send nothing').toBe(2);
+    await expectAdoptedBusy(page);
+    await mock.release(snapshot(exampleBoard(NOW())));
+    await settleLive(page, mock);
+    await expect(announcer(page)).toHaveText(QCOPY.announce.manual(3, 1));
+    expect(mock.seen.length).toBe(2);
+  });
+
+  test('UX §12 1: a failed adopted read announces the §1f failure copy and shows the failure line; focus kept', async ({ page }) => {
+    const mock = new MonitorMock({ replies: [snapshot(exampleBoard(NOW()))], fallback: snapshot(exampleBoard(NOW())) });
+    await openMocked(page, mock);
+    await heldAutomaticRead(page, mock);
+    await refreshButton(page).focus();
+    await page.keyboard.press('Enter');
+    await expectAdoptedBusy(page);
+    await mock.release(liveError(503));
+    await settleLive(page, mock);
+    await expect(announcer(page)).toHaveText(QCOPY.announce.failed);
+    await expect(refreshLine(page)).toHaveText(REFRESH_FAILED_LINE);
+    await expect(refreshButton(page)).toHaveText(QCOPY.refreshNow);
+    await expect(refreshButton(page)).toBeFocused();
+    expect(mock.seen.length).toBe(2);
+  });
+
   test('UX-AC-A8: hidden tab → no refresh request; visible again → exactly one read at once, then the 30 s cadence', async ({ page }) => {
     const mock = new MonitorMock({ replies: [snapshot(exampleBoard(NOW()))], fallback: snapshot(exampleBoard(NOW())) });
     await openMocked(page, mock, { hidden: true });
