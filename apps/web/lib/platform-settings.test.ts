@@ -86,6 +86,32 @@ describe('platform-settings: settingsError (row A15)', () => {
   }
 });
 
+describe('platform-settings: settingsError with several invalid fields (API §9 #4: first in order staff, tv, linger)', () => {
+  it('all three invalid → staffPollIntervalMs', async () => {
+    const { settingsError } = await load();
+    expect(settingsError({ staffPollIntervalMs: 999, tvPollIntervalMs: 30001, tvServedLingerS: 601 })).toEqual({
+      field: 'staffPollIntervalMs',
+      code: 'invalid_value',
+    });
+  });
+
+  it('tv and linger invalid → tvPollIntervalMs', async () => {
+    const { settingsError } = await load();
+    expect(settingsError({ ...VALID, tvPollIntervalMs: Number.NaN, tvServedLingerS: -1 })).toEqual({
+      field: 'tvPollIntervalMs',
+      code: 'invalid_value',
+    });
+  });
+
+  it('staff and linger invalid (tv valid) → staffPollIntervalMs', async () => {
+    const { settingsError } = await load();
+    expect(settingsError({ ...VALID, staffPollIntervalMs: 1500.5, tvServedLingerS: 0.5 })).toEqual({
+      field: 'staffPollIntervalMs',
+      code: 'invalid_value',
+    });
+  });
+});
+
 // ---- loadPlatformSettings: a fake client recording every builder call -------------------------------------------
 type Call = { method: string; args: unknown[] };
 type Reply = { data: unknown; error: { message: string } | null };

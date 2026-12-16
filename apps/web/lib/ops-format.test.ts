@@ -104,6 +104,30 @@ describe('ops-format: formatWaitStat (nearest second; spec §1 boundaries)', () 
   });
 });
 
+describe('ops-format: formatWaitStat hour range (API §9 #2: round once to whole seconds, then floor minutes)', () => {
+  it('1 h 12 min 40 s (4,360,000 ms) → "1 h 12 min" (remaining seconds dropped, never rounded into minutes)', async () => {
+    expect((await load()).formatWaitStat(4_360_000)).toBe('1 h 12 min');
+  });
+
+  it('1 h 12 min 59 s → "1 h 12 min"; 1 h 12 min 59.499 s → "1 h 12 min"', async () => {
+    const { formatWaitStat } = await load();
+    expect(formatWaitStat(4_379_000)).toBe('1 h 12 min');
+    expect(formatWaitStat(4_379_499)).toBe('1 h 12 min');
+  });
+
+  it('1 h 12 min 59.6 s (4,379,600 ms) → rounds to 4,380 s first → "1 h 13 min"', async () => {
+    const { formatWaitStat } = await load();
+    expect(formatWaitStat(4_379_600)).toBe('1 h 13 min');
+    expect(formatWaitStat(4_379_500)).toBe('1 h 13 min');
+  });
+
+  it('minute range never rounds minutes: 4 min 59.4 s → "4 min 59 s", 4 min 59.5 s → "5 min"', async () => {
+    const { formatWaitStat } = await load();
+    expect(formatWaitStat(299_400)).toBe('4 min 59 s');
+    expect(formatWaitStat(299_500)).toBe('5 min');
+  });
+});
+
 describe('ops-format: formatPercent (whole percent, half up, "<1%", "—")', () => {
   it('whole 0 → "—"', async () => {
     const { formatPercent } = await load();
@@ -145,5 +169,9 @@ describe('ops-format: formatHourBucket (12-hour, center-local, API §7 examples)
     expect(formatHourBucket(10)).toBe('10–11 am');
     expect(formatHourBucket(13)).toBe('1–2 pm');
     expect(formatHourBucket(22)).toBe('10–11 pm');
+  });
+
+  it('hour 0 → "12–1 am" (API §9 #1: both am, 0 shown as 12)', async () => {
+    expect((await load()).formatHourBucket(0)).toBe('12–1 am');
   });
 });

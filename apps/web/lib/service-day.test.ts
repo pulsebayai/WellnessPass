@@ -84,6 +84,10 @@ describe('service-day: centerHour (row A11, hourCycle h23)', () => {
   it('accepts the Postgres timestamptz text form with microseconds and +00:00', async () => {
     const { centerHour } = await load();
     expect(centerHour('Asia/Kolkata', '2026-12-16T02:30:15.123999+00:00')).toBe(8);
+    // API §9 #5: the sub-millisecond fraction never changes the hour; 0–6 fraction digits, +HH:MM or Z.
+    expect(centerHour('Asia/Kolkata', '2026-12-16T18:29:59.999999+00:00')).toBe(23);
+    expect(centerHour('Asia/Kolkata', '2026-12-16T18:30:00+00:00')).toBe(0);
+    expect(centerHour('Asia/Kolkata', '2026-12-16T09:20:00.123456+00:00')).toBe(14);
   });
 
   it('Pacific/Kiritimati (UTC+14): 10:00Z → 0 next day', async () => {
