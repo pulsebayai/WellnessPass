@@ -9,7 +9,7 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 import { storageFor } from './helpers';
-import { createGuestVisit, deactivateThrowawayCenters, endGuestVisit, hasServiceKey } from './test-utils/admin-db';
+import { adminDb, createGuestVisit, deactivateThrowawayCenters, endGuestVisit, hasServiceKey } from './test-utils/admin-db';
 import { checkinCenter } from './test-utils/checkin';
 import { isLocalStack } from './test-utils/local-sql';
 import { contrastRatio } from './test-utils/tv';
@@ -255,5 +255,59 @@ test.describe('08 ops a11y (L): Daily counts at throwaway centers', () => {
     await guardCounts(page);
     await expect(page.getByTestId('counts-empty')).toHaveText(CCOPY.emptyToday(c.name));
     await expectNoSeriousAxeViolations(page, 'counts empty');
+  });
+});
+
+// =====================================================================================================================
+// A13 — Settings page and its confirm dialog (UX-AC-A26; Test strategy §3a A14/A21/A26 "Settings axe … L only", T-A6
+// owner default). LOCAL ONLY even though it writes nothing: the dialog is opened with a changed value and closed with
+// Cancel; the shared platform_settings row is read before and after (service role) and must be unchanged. Viewer:
+// fixture platform admin …0004. First assertion after the skip: the page guard "08 settings page not built".
+// =====================================================================================================================
+test.describe('08 ops a11y (L): Settings', () => {
+  test.use({ storageState: storageFor('pa') });
+
+  const SETTINGS_PATH = '/console/settings';
+  const readSettingsRow = async () => {
+    const { data, error } = await adminDb().from('platform_settings').select('staff_poll_interval_ms, tv_poll_interval_ms, tv_served_linger_s').single();
+    if (error || !data) throw new Error(`ops-a11y: read platform_settings failed: ${error?.message ?? 'no row'}`);
+    return data;
+  };
+
+  test('UX-AC-A26: page and open dialog → 0 serious/critical; labels + visible unit "seconds"; dialog focus starts on the title, TAB "Save settings" → "Cancel", trapped; Esc closes and focus returns to "Review changes"; Cancel writes nothing', async ({ page }) => {
+    test.skip(!isLocalStack(), 'local stack only (settings e2e never runs on hosted dev; T-A6 owner default)');
+    test.skip(!hasServiceKey(), 'needs a service key (local stack)');
+    const before = await readSettingsRow();
+    await page.goto(SETTINGS_PATH);
+    await expect(page.getByRole('heading', { level: 1, name: 'Settings', exact: true }), '08 settings page not built').toBeVisible();
+    for (const label of ['Staff refresh', 'TV refresh', 'TV keeps served orders']) {
+      await expect(main(page).getByLabel(label, { exact: true }), `${label}: a labelled field`).toBeVisible();
+    }
+    await expect(main(page).getByText('seconds', { exact: true })).toHaveCount(3);
+    await expectNoSeriousAxeViolations(page, 'settings page');
+
+    const review = main(page).getByRole('button', { name: 'Review changes', exact: true });
+    await main(page).getByLabel('Staff refresh', { exact: true }).fill(before.staff_poll_interval_ms === 3000 ? '4' : '3');
+    await review.focus();
+    await page.keyboard.press('Enter');
+    const d = page.getByRole('dialog', { name: 'Save settings?' });
+    await expect(d).toBeVisible();
+    await expect(d.getByText('Save settings?', { exact: true }), 'initial focus on the title').toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(d.getByRole('button', { name: 'Save settings', exact: true })).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(d.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
+    await page.keyboard.press('Tab');
+    expect(await d.evaluate((el) => el.contains(document.activeElement)), 'focus stays trapped in the dialog').toBe(true);
+    await expectNoSeriousAxeViolations(page, 'settings dialog open');
+    await page.keyboard.press('Escape');
+    await expect(d).toHaveCount(0);
+    await expect(review, 'focus returns to "Review changes"').toBeFocused();
+
+    await review.click();
+    await expect(d).toBeVisible();
+    await d.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(d).toHaveCount(0);
+    expect(await readSettingsRow(), 'Cancel and Esc write nothing').toEqual(before);
   });
 });

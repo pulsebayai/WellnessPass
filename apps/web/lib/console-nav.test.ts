@@ -8,10 +8,10 @@ import { NAV_ITEMS, navFor, type ResolvedNavItem } from '@/components/console/na
 const byLabel = (items: ResolvedNavItem[], label: string) => items.find((i) => i.label === label);
 
 describe('console nav (characterization, 02 behaviour)', () => {
-  it('char: CA with center → Staff link, Credits/Settings "soon", no Centers', () => {
+  it('char: CA with center → Staff link, Credits "soon", no Centers', () => {
     const nav = navFor('center_admin', true);
     expect(byLabel(nav, 'Staff')).toEqual({ kind: 'link', label: 'Staff', href: '/console/staff' });
-    for (const label of ['Credits', 'Settings']) {
+    for (const label of ['Credits']) {
       expect(byLabel(nav, label)).toEqual({ kind: 'disabled', label, hint: 'soon' });
     }
     expect(byLabel(nav, 'Centers')).toBeUndefined();
@@ -21,7 +21,7 @@ describe('console nav (characterization, 02 behaviour)', () => {
     const nav = navFor('center_admin', false);
     expect(byLabel(nav, 'Staff')).toEqual({ kind: 'disabled', label: 'Staff', hint: 'Create a center first' });
     expect(byLabel(nav, 'Centers')).toBeUndefined();
-    for (const label of ['Credits', 'Settings']) {
+    for (const label of ['Credits']) {
       expect(byLabel(nav, label)).toEqual({ kind: 'disabled', label, hint: 'soon' });
     }
   });
@@ -30,7 +30,7 @@ describe('console nav (characterization, 02 behaviour)', () => {
     const nav = navFor('platform_admin', true);
     expect(byLabel(nav, 'Centers')).toEqual({ kind: 'link', label: 'Centers', href: '/console/centers' });
     expect(byLabel(nav, 'Staff')).toEqual({ kind: 'link', label: 'Staff', href: '/console/staff' });
-    for (const label of ['Credits', 'Settings']) {
+    for (const label of ['Credits']) {
       expect(byLabel(nav, label)).toEqual({ kind: 'disabled', label, hint: 'soon' });
     }
   });
@@ -117,5 +117,52 @@ describe('console nav: Queue (08-A A10, AC-A20, UX-AC-A1)', () => {
         );
       });
     }
+  }
+});
+
+// 08-A A13 (Settings nav half of the moved A5, P-A11; spec API §5 end state, FR-8, AC-A20, UX §5, UX-AC-A1): one link
+// "Settings" → /console/settings for platform admins only, directly after "Queue", with no needsCenter (the values are
+// platform-wide); "Credits" is the only `soon` entry, last. Full label lists per role (the end state of API §5).
+// Red at the test commit: Settings is still a `soon` entry (→ disabled, hint "soon", shown to both roles).
+describe('console nav: Settings (08-A A13, AC-A20, UX-AC-A1)', () => {
+  const CA_LABELS = ['Staff', 'Members', 'Audit log', 'Queue', 'Credits'];
+  const PA_LABELS = ['Centers', 'Staff', 'Members', 'Audit log', 'Queue', 'Settings', 'Credits'];
+
+  it('config entry: link, platform admin only, no needsCenter', () => {
+    expect(NAV_ITEMS.find((i) => i.label === 'Settings')).toEqual({
+      kind: 'link',
+      label: 'Settings',
+      href: '/console/settings',
+      roles: ['platform_admin'],
+    });
+    expect(NAV_ITEMS.filter((i) => i.label === 'Settings'), 'exactly one Settings entry (the soon row is gone)').toHaveLength(1);
+  });
+
+  it('NAV_ITEMS labels exactly Centers, Staff, Members, Audit log, Queue, Settings, Credits', () => {
+    expect(NAV_ITEMS.map((i) => i.label)).toEqual(PA_LABELS);
+  });
+
+  it('Credits is the only "soon" entry, and it is last', () => {
+    expect(NAV_ITEMS.filter((i) => i.kind === 'soon').map((i) => i.label)).toEqual(['Credits']);
+    expect(NAV_ITEMS[NAV_ITEMS.length - 1]).toEqual({ kind: 'soon', label: 'Credits' });
+  });
+
+  for (const hasCenter of [true, false]) {
+    it(`center_admin ${hasCenter ? 'with' : 'without'} center → labels exactly ${CA_LABELS.join(', ')} (no Settings, not even disabled)`, () => {
+      const nav = navFor('center_admin', hasCenter);
+      expect(nav.map((i) => i.label)).toEqual(CA_LABELS);
+      expect(byLabel(nav, 'Settings')).toBeUndefined();
+      expect(nav.filter((i) => i.kind === 'disabled' && i.hint === 'soon').map((i) => i.label)).toEqual(['Credits']);
+    });
+
+    it(`platform_admin ${hasCenter ? 'with' : 'without'} center → labels exactly ${PA_LABELS.join(', ')}; Settings a link to /console/settings directly after Queue`, () => {
+      const nav = navFor('platform_admin', hasCenter);
+      const labels = nav.map((i) => i.label);
+      expect(labels).toEqual(PA_LABELS);
+      expect(byLabel(nav, 'Settings')).toEqual({ kind: 'link', label: 'Settings', href: '/console/settings' });
+      expect(labels.indexOf('Settings')).toBe(labels.indexOf('Queue') + 1);
+      expect(nav.filter((i) => i.kind === 'disabled' && i.hint === 'soon').map((i) => i.label)).toEqual(['Credits']);
+      expect(nav[nav.length - 1]).toEqual({ kind: 'disabled', label: 'Credits', hint: 'soon' });
+    });
   }
 });

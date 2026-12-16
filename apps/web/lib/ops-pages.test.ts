@@ -894,3 +894,83 @@ describe('CentersSection (A12): result line copy, singulars, no live region (UX 
     });
   }
 });
+
+// =====================================================================================================================
+// A13 — Settings page /console/settings (spec API §3 "Page", AC-A14 note, AC-A17; UX §3a, §3d; Test strategy §3 row A17).
+// Page contract (plan A13): `requireConsoleAccess()`; center admin → `redirect('/console')` (the centers-page rule, no
+// settings read); `loadPlatformSettings()` null → "! We couldn't load the settings." (role="alert") + "Try again" →
+// /console/settings, no form; else `<SettingsForm initial={settings} />` (props exactly `{initial}`), with eyebrow
+// "Network", h1 "Settings", the 10-minute intro and the Audit log link line. No active center needed.
+// `loadPlatformSettings` is mocked per case (vi.mock is hoisted). Copy typed from ux-08a.md §3/§7.
+// Red at the test commit: `app/console/settings/page.tsx` and `components/console/SettingsForm.tsx` do not exist
+// ("Cannot find module" from load()).
+// =====================================================================================================================
+vi.mock('@/lib/platform-settings', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  loadPlatformSettings: vi.fn(async () => null),
+}));
+
+const SETTINGS_PAGE: string = '@/app/console/settings/page';
+const SETTINGS_FORM: string = '@/components/console/SettingsForm';
+async function settingsPage(): Promise<PageFn> {
+  return ((await import(/* @vite-ignore */ SETTINGS_PAGE)) as { default: PageFn }).default;
+}
+async function settingsLoader() {
+  return vi.mocked((await import('@/lib/platform-settings')).loadPlatformSettings);
+}
+const STORED = { staffPollIntervalMs: 2000, tvPollIntervalMs: 5000, tvServedLingerS: 60 };
+
+describe('Settings page /console/settings (A13)', () => {
+  it('center admin → redirect("/console") (AC-A17, UX-AC-A23); no settings read', async () => {
+    accessState.role = 'center_admin';
+    const load = await settingsLoader();
+    const Page = await settingsPage();
+    await expect(Page(params())).rejects.toThrow('NEXT_REDIRECT /console');
+    const { redirect } = await import('next/navigation');
+    expect(vi.mocked(redirect).mock.calls).toEqual([['/console']]);
+    expect(load).not.toHaveBeenCalled();
+    expect(fromCalls, 'no read at all').toEqual([]);
+  });
+
+  for (const [label, activeCenter, centers] of [
+    ['with an active center', A, [A]],
+    ['with no active center (values are platform-wide)', null, []],
+  ] as const) {
+    it(`platform admin ${label} → SettingsForm with props exactly {initial: the stored values}; eyebrow, h1, intro, Audit log link`, async () => {
+      accessState.role = 'platform_admin';
+      accessState.activeCenter = activeCenter;
+      accessState.centers = [...centers];
+      const load = await settingsLoader();
+      load.mockResolvedValueOnce({ ...STORED });
+      const [Page, SettingsForm] = [await settingsPage(), await component(SETTINGS_FORM, 'SettingsForm')];
+      const tree = await Page(params());
+      expect(load).toHaveBeenCalledTimes(1);
+      const forms = findAll(tree, SettingsForm);
+      expect(forms, 'exactly one SettingsForm').toHaveLength(1);
+      expect(forms[0]!.props, 'props exactly {initial}').toEqual({ initial: STORED });
+      const html = await renderTree(tree);
+      const text = textOf(html);
+      expect(text).toContain('Network');
+      expect(html).toMatch(/<h1[^>]*>\s*Settings\s*<\/h1>/);
+      expect(text, 'AC-A14 note (UX §3a intro)').toContain('These apply to every center. Staff phones and TV boards pick up a change within 10 minutes.');
+      expect(text).toContain('Past changes are listed in the Audit log.');
+      expect(html, 'the Audit log link: Platform scope, "Centers and settings" category').toMatch(/<a[^>]*href="\/console\/audit\?scope=platform&amp;category=center"/);
+      expect(text, 'no error card').not.toContain("We couldn't load the settings.");
+    });
+  }
+
+  it('settings read null → "! We couldn\'t load the settings." (role="alert") + "Try again" → /console/settings; no SettingsForm, no input (UX §3d)', async () => {
+    accessState.role = 'platform_admin';
+    const load = await settingsLoader();
+    load.mockResolvedValueOnce(null);
+    const [Page, SettingsForm] = [await settingsPage(), await component(SETTINGS_FORM, 'SettingsForm')];
+    const tree = await Page(params());
+    expect(findAll(tree, SettingsForm), 'no form on a failed read').toHaveLength(0);
+    const html = await renderTree(tree);
+    expect(textOf(html)).toContain("We couldn't load the settings.");
+    expect(html, 'the card is an alert').toMatch(/role="alert"[^>]*>[\s\S]*We couldn(&#x27;|')t load the settings\./);
+    expect(tryAgainHref(html)).toBe('/console/settings');
+    expect(html, 'no input').not.toContain('<input');
+    expect(textOf(html)).not.toContain('Review changes');
+  });
+});
