@@ -165,6 +165,7 @@ const NEED_TEMP_SUMMARY = 'Choose a tea temperature to see the order.';
 const PAYS = 'Guest pays in cash at the counter.';
 const READ_OUT = 'Read this out to the guest. Their tea joins the tea queue now; the token shows on the TV.';
 const NO_ANSWER = "We couldn't confirm the guest visit. Try again to check.";
+const UNREADABLE = "We couldn't read the answer. The guest may already be in the queue. Check the Tea queue before adding them again.";
 const OFFLINE_LINE = 'Connect to the internet to add a guest.';
 const UNAVAILABLE = "That choice isn't available now. Choose another.";
 const RATE = 'Too many changes in a short time. Wait a minute and try again.';
@@ -761,39 +762,57 @@ describe('GuestVisitSheet — UX-AC-B7 no answer: same key on Try again, new key
     expect(bodyOf(1).idempotencyKey).not.toBe(bodyOf(0).idempotencyKey);
   });
 
-  // B14 review N-1 (owner 16 Dec: fix now). A 2xx whose body the app cannot read (no `visitId`/`tokenNo`) is a
-  // definite answer for `useQueueAction` (key dropped), so any resend would carry a NEW key: if the server committed,
-  // a duplicate guest. In that one state the sheet offers Close only (no "Try again", no "Change drinks", no primary)
-  // and closing hands the Queue its existing unconfirmed notice (`onClose({unconfirmed:true})`).
+  // B14 review N-1 (owner 16 Dec: fix now; designer §B4 row "Answer unreadable", commit 7172d19). A 2xx whose body
+  // the app cannot read (no `visitId`/`tokenNo`) is a definite answer for `useQueueAction` (key dropped), so any resend
+  // would carry a NEW key: if the server committed, a duplicate guest. In that one state the sheet shows its own alert
+  // (focused once, not a live region), no footer button at all (no "Try again", "Change drinks", "Add guest visit",
+  // "Cancel"), the choices stay locked, and the header "Close", hardware back or the scrim give
+  // `onClose({unconfirmed:true})` (the Queue's existing notice).
   it.each<[string, CloseWay, Answer]>([
     ['body {ok:true}', 'Close', { data: { ok: true }, error: null }],
     ['body without tokenNo', 'back', { data: { ok: true, visitId: GUEST_VISIT }, error: null }],
-  ])('UX-AC-B7 unreadable 200 (%s): no "Try again", Close only → onClose({unconfirmed:true}) via %s, no second request', async (_name, how, answer) => {
+    ['body without visitId', 'scrim', { data: { ok: true, tokenNo: 15 }, error: null }],
+  ])('UX-AC-B7 unreadable 200 (%s): answer-unreadable alert, no footer button, header Close only → onClose({unconfirmed:true}) via %s, no second request', async (_name, how, answer) => {
     await openSheet();
     await choose('Ginger', 'Hot', 'Vanilla');
+    await advance(300);
+    sendEvent.mockClear();
+    setFocus.mockClear();
     answerNext(answer);
     await submit();
     await advance(300);
     expect(requests()).toBe(1);
 
-    // The no-answer alert shows (nothing is presented as created).
-    expect(screen.getByText(NO_ANSWER)).toBeOnTheScreen();
+    // Its own alert: in the sheet, not a live region, focused exactly once; the no-answer line is not shown.
+    expectAlertLine(UNREADABLE);
+    expect(focusNodes().filter((n) => nodeText(n).includes(UNREADABLE) || nodeLabel(n).includes(UNREADABLE))).toHaveLength(1);
+    expect(screen.queryByText(NO_ANSWER)).toBeNull();
+    expect(screen.getByRole('header', { name: 'Add a guest' })).toBeOnTheScreen();
     expect(screen.queryByTestId('guest-token')).toBeNull();
     expect(onCreated).not.toHaveBeenCalled();
     expect(vibrate).not.toHaveBeenCalled();
+    expect(announced()).toEqual([]);
 
-    // No control that could send again: no "Try again", no "Change drinks", no primary.
+    // No footer button at all: no "Try again", "Change drinks", "Add guest visit" or "Cancel".
     expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
     expect(screen.queryByText('Try again', { exact: true })).toBeNull();
     expect(screen.queryByTestId('guest-change-drinks')).toBeNull();
+    expect(screen.queryByText('Change drinks')).toBeNull();
     expect(screen.queryByTestId('guest-submit')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Add guest visit' })).toBeNull();
+    expect(screen.queryByText('Add guest visit')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull();
+    expect(screen.queryByText('Cancel')).toBeNull();
+    // The only button in the sheet is the header "Close" (one, never a second footer "Close").
+    const m = sheetModal();
+    const sheetButtons = screen.queryAllByRole('button').filter((b) => modalOf(b) === m);
+    expect(sheetButtons.map((b) => nodeLabel(b))).toEqual(['Close']);
     // Choices stay locked: nothing returns the sheet to the choose phase.
     for (const r of screen.queryAllByRole('radio')) expect(disabledOf(r)).toBe(true);
     await advance(10_000);
     expect(requests()).toBe(1);
 
     // Closing gives the Queue its unconfirmed notice; nothing was added.
-    expect(closeButton()).toBeTruthy();
     await closeBy(how);
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(onClose).toHaveBeenCalledWith({ unconfirmed: true });
