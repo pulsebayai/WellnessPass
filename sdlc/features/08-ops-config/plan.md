@@ -197,3 +197,9 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - Red run **49750219228** (3983e54), `unit`: apps/web 1 file failed, 33 passed; domain 14 passed. `lib/daily-counts.test.ts` 103 failed (all on `Cannot find package '@/lib/daily-counts-query'` from `load()`; log shows the first occurrence per case), 1 passing by design (fixture self-check, never loads the module).
 - testIDs: none.
 - Next: builder A9 (pre-drafted baa5ff8) → full green run → verifier.
+
+#### verifier · A9 · 2026-12-16 (recorded by orchestrator)
+- Red run 49750219228 (3983e54) unit: daily-counts.test.ts 103 failed on `Cannot find package '@/lib/daily-counts-query'` only, 1 fixture self-check green by design. Green run **49750432715** (6b70723): all 11 jobs. Diff scope ⊆ plan; roles per commit OK; test unchanged red→HEAD; API §2 and rulings 17–22 spot-checked (nearest rank, queued_at hour buckets, distinct credit-back visits, guest by kind, exact embed, paging bounds, no abortSignal, rejection → null, no tz fallback, serviceDay = D).
+- State: **PASS**. Orchestrator: A9 ticked.
+- Owner decision 16 Dec (chat): the tester may add `adoptedInFlight: false` to the A8 `baseState()` helper in `queue-monitor-logic.test.ts` (one line, stricter, needed by §9 27 in A10).
+- Next: A10 lands (tests + rulings, then build) when its local build is green.
