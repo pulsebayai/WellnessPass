@@ -1,8 +1,8 @@
-# 08-B UX flows & screens: Drinks menu (designer draft, 16 Dec 2026; to be merged into spec-08b.md by the orchestrator)
+# 08-B UX flows & screens: Drinks menu (designer draft, 16 Dec 2026; merged into spec-08b.md, names reconciled to the spec by the architect, owner 16 Dec; owner decisions on §9 are in spec-08b.md "Decisions (owner 16 Dec)")
 
 Binding inputs: intent.md O-5 (approved 16 Dec: center admins (own center) and platform admins add, rename, reorder, deactivate/reactivate all three `menu_item_kind`s; audited; never delete; labels 1–40 chars), architecture.md (D-22, D-25, D-30, D-41, D-46 "order labels snapshotted; history stable when 08 edits menus", D-48, D-51, D-56, D-64; "text + icon, never colour alone"), `sdlc/product/references/ui-reference.md`, `ux-08a.md` (§0 conventions, §3 Settings form/dialog/`settings_changed`, §10 copy rules, §13/§14 rulings), and the code read at this worktree: `ConsoleShell.tsx` (the "Menu" button on narrow widths, l.39–47), `nav.ts`, `lib/console-nav.test.ts` (08-A A13 pins the full label lists, l.128–129), `Modal.tsx` (`nextKey`, button classes), `SettingsForm.tsx`, `AdjustCreditsDialog.tsx`, `StatusBadge.tsx`, `stale-notice.ts`, `audit-copy.ts`, `AuditFilters.tsx` (fixed category list), `console_audit_events` category expression (M 20261215000002 l.502–503), `menu_items` (M 20261206000001 l.15–29: `code` slug 1–40 unique per center+kind, `label` 1–40 trimmed, no control chars, no `+91…` phone, `sort_order` 0–999, `is_active`; only label/sort_order/is_active may change, l.87–94), `member_check_in` menu checks (M 20261206000002 l.156–173: every chosen item must be active; "Surprise me" picks a random active flavor; otherwise `menu_item_unavailable`), mobile `lib/menu.ts` (reads active items ordered by `kind, sort_order`), `OrderScreen.tsx` / `GuestVisitSheet.tsx` (a kind with 0 active items means the order cannot be placed; a 1-item kind is preselected). The prototype v0.3 has no menu admin screen [Likely: OPS-02 is a "Should" with no prototype screen; not re-opened this session].
 
-The architect's action names, request/response shapes and error codes win over every name here marked **(proposed)**. Example data: "E2E Center" (fixture), the placeholder menu (Ginger, Lemon, Peach · Hot, Cold · Vanilla, Chocolate, Strawberry; `scripts/menu-default.ts`).
+The architect's action names, request/response shapes and error codes won over every name the draft marked "(proposed)"; those names are now the spec's (spec-08b DB12). Example data: "E2E Center" (fixture), the placeholder menu (Ginger, Lemon, Peach · Hot, Cold · Vanilla, Chocolate, Strawberry; `scripts/menu-default.ts`).
 
 ---
 
@@ -13,7 +13,7 @@ The architect's action names, request/response shapes and error codes win over e
 3. **Explicit center (D-30).** The page is rendered for the active center; every write names that center id (UUID-checked, never the cookie at send time); SQL decides `forbidden` / `center_inactive`. The h1 intro names the center.
 4. **One write in flight per page.** While any menu write is out, every other write control on the page is `aria-disabled="true"` (never native `disabled` on the control that has focus, so focus is not lost; 08-A §12 1 pattern) and does nothing when pressed. Dialog primary buttons show "Saving…".
 5. **Idempotency (D-48 as 07 amended).** One key per send attempt; the same key only after no answer (network error, timeout, 5xx); a new key after any definite answer or once a value changed (`nextKey`).
-6. **Concurrency = refuse with current values** (as 08-A `settings_changed`). Every write carries what this page last saw of the item (proposed: its `label`, `is_active` and the kind's current order or the item's `sort_order`/`updated_at`; architect chooses). If the stored item differs, nothing is written and the answer is **`menu_changed`** (proposed) with the current list of that kind; the page shows the current list and an alert (§3c). A missing item id at this center is handled the same way.
+6. **Concurrency = refuse with current values** (as 08-A `settings_changed`). Every write carries what this page last saw of the item (spec-08b API §1: rename `expectedLabel`; reorder `expectedItemIds`; deactivate/reactivate the requested state itself). If the stored item differs, nothing is written and the answer is **`state_changed`**; the page re-reads, shows the current list and an alert (§3c). A missing item id at this center is handled the same way.
 7. **Status = text + icon.** Inactive rows carry "○ Inactive"; errors start with "!" (`aria-hidden`); the "not orderable" notice starts with "!".
 8. **No personal data.** Menu names are not personal data, but they are free text: the DB already refuses a `+91…` phone and control characters; the audit Details pass names through the existing phone mask (`maskReasonPhones`) as defence in depth (§6).
 9. **Focus and announcements** follow 02/03/07/08-A: h1 `tabIndex=-1`; dialogs trap focus, Esc closes (not while busy), focus returns to the trigger unless stated; toasts `role="status"` and never the only place an error appears; errors `role="alert"`; one visually hidden polite announcer per page for move results (§2d).
@@ -24,7 +24,7 @@ The architect's action names, request/response shapes and error codes win over e
 
 | Option | Verdict |
 |---|---|
-| **(a) Nav item "Drinks menu" → `/console/menu` (proposed route), both console roles, `needsCenter` "Create a center first", placed after "Settings" and before "Credits · soon"** | **Recommended (UX-B1).** Menu set-up is its own job (done at center launch and when flavors change), for both roles; a center admin has no Centers page and no Settings page, so it cannot live under either. Placing it after "Settings" keeps every 08-A ordering assertion true ("Queue directly after Audit log", "Settings directly after Queue", "Credits last"). |
+| **(a) Nav item "Drinks menu" → `/console/menu`, both console roles, `needsCenter` "Create a center first", placed after "Settings" and before "Credits · soon"** | **Recommended (UX-B1).** Menu set-up is its own job (done at center launch and when flavors change), for both roles; a center admin has no Centers page and no Settings page, so it cannot live under either. Placing it after "Settings" keeps every 08-A ordering assertion true ("Queue directly after Audit log", "Settings directly after Queue", "Credits last"). |
 | (b) Tab on the Queue page ("Live queue · Daily counts · Drinks menu") | Rejected: the Queue tabs are read-only views of today's work; configuration under them is hard to find and mixes rhythms (a polling page next to a form). |
 | (c) Section of the center detail page `/console/centers/<slug>` | Rejected: platform admins only; center admins (the main users) never reach it. |
 | (d) Tab under Settings | Rejected: Settings is platform-admin only and platform-wide. |
@@ -34,7 +34,7 @@ The architect's action names, request/response shapes and error codes win over e
 | # | Label | Href | Roles | `needsCenter` |
 |---|---|---|---|---|
 | 1–6 | Centers, Staff, Members, Audit log, Queue, Settings | unchanged | unchanged | unchanged |
-| 7 | **Drinks menu** | `/console/menu` (proposed) | platform admin, center admin | **"Create a center first"** |
+| 7 | **Drinks menu** | `/console/menu` | platform admin, center admin | **"Create a center first"** |
 | 8 | Credits · soon | — | — | — |
 
 Center admin sees: Staff, Members, Audit log, Queue, Drinks menu, Credits · soon. Platform admin: Centers, Staff, Members, Audit log, Queue, Settings, Drinks menu, Credits · soon. `aria-current="page"` on "Drinks menu" for `/console/menu` (existing prefix rule).
@@ -49,9 +49,9 @@ Other entries: direct URL; a link line on the Live queue page is **not** added (
 |---|---|
 | Purpose | Let the admin set what members and staff can order at the center: add, rename, reorder, deactivate and reactivate tea flavors, tea temperatures and shakes, every change audited, nothing deleted (OPS-02 flavors, O-5). |
 | Who | `center_admin` (their active center) and `platform_admin` (the active center; any active center via the header picker). Staff and members never reach the console (02 admission): staff use the menu only through the Android order and guest screens. |
-| Reads | `menu_items` of the rendered center, all kinds, active and inactive, under RLS (`menu_items_select`, 05: staff/center_admin of the center and all platform admins). Ordered by kind, then `sort_order`, then `label` (tie-break, proposed). |
-| Writes | One `console-admin` action per change (D-22; proposed `menu.add`, `menu.rename`, `menu.move`, `menu.set_active`), each with `centerId`, an idempotency key and the expected values (§0 6); exactly one audit row per change, none for a noop. |
-| Refresh | No polling. One read per page load; after every definite answer (success, `menu_changed`, `not_found`) the page re-reads (`router.refresh()`) and the list shows server state, never an optimistic order. |
+| Reads | `menu_items` of the rendered center, all kinds, active and inactive, under RLS (`menu_items_select`, 05: staff/center_admin of the center and all platform admins). Ordered by kind, then `sort_order`, then `id` (tie-break). |
+| Writes | One `console-admin` action per change (D-22; `menu.add`, `menu.rename`, `menu.reorder`, `menu.deactivate` / `menu.reactivate`), each with `centerId`, an idempotency key and the expected values (§0 6); exactly one audit row per change, none for a `no_change`. |
+| Refresh | No polling. One read per page load; after every definite answer (success, `state_changed`, `not_found`) the page re-reads (`router.refresh()`) and the list shows server state, never an optimistic order. |
 
 ### 2a. Layout (top to bottom = TAB / reading order)
 1. h1 **"Drinks menu"** (`tabIndex=-1`).
@@ -64,10 +64,10 @@ Other entries: direct URL; a link line on the Live queue page is **not** added (
      - Tea temperatures: **"Members choose one temperature for their tea. With one active temperature it is chosen for them."**
      - Shakes: **"Members choose one shake. With one active shake it is chosen for them."**
    - Button **"Add tea flavor"** / **"Add tea temperature"** / **"Add shake"** (secondary, ≥ 48 px high), right of the h2 at ≥ 768 px, under the help line below that.
-   - Section alert slot (§3c `menu_changed`, `center_inactive`, row-level failures), `role="alert"`, `tabIndex=-1`.
+   - Section alert slot (§3c `state_changed`, `center_inactive`, row-level failures), `role="alert"`, `tabIndex=-1`.
    - **Active list**: `<ol aria-label="Active tea flavors, in the order members see them">` (per kind). Each `<li>` = one row (§2b). Empty: dashed card (§2c).
    - **Inactive list** (only when the kind has inactive items): h3 **"Inactive tea flavors"** / **"Inactive tea temperatures"** / **"Inactive shakes"** + muted line **"Not offered to members or staff. Reactivate to offer again."** + `<ul>` of rows (§2b), sorted by name (A→Z). Always expanded (lists are short; a disclosure would hide state).
-6. Footer line (14): **"Every change is recorded in the Audit log."** → `/console/audit?category=center` (category per §6 recommendation UX-B4).
+6. Footer line (14): **"Every change is recorded in the Audit log."** → `/console/audit?category=menu` (category "Menu", spec-08b DB8).
 
 ### 2b. Rows
 **Active row** (one line at ≥ 768 px; label on line 1 and actions on line 2 below 768 px):
@@ -79,7 +79,7 @@ Other entries: direct URL; a link line on the Live queue page is **not** added (
 | **Move up** | 48 × 48 icon button "↑" (glyph `aria-hidden`), accessible name **"Move {name} up"**. On the first row: rendered, `aria-disabled="true"`, `line` fill, name **"Move {name} up, already first"**, does nothing |
 | **Move down** | "↓", **"Move {name} down"**; last row: `aria-disabled="true"`, **"Move {name} down, already last"** |
 | **Rename** | text button **"Rename"**, accessible name **"Rename {name}"**, ≥ 48 px high |
-| **Deactivate** | text button **"Deactivate"**, accessible name **"Deactivate {name}"**. On the only active item of the kind: `aria-disabled="true"`, does nothing, and the reason shows under the row (muted 14): **"At least one {tea flavor} must stay active. Add or reactivate another first."** (proposed server guard `last_active_item`, §3c) |
+| **Deactivate** | text button **"Deactivate"**, accessible name **"Deactivate {name}"**. On the only active item of the kind: `aria-disabled="true"`, does nothing, and the reason shows under the row (muted 14): **"At least one {tea flavor} must stay active. Add or reactivate another first."** (server guard `last_active_item`, §3c) |
 
 TAB order inside a row: Move up → Move down → Rename → Deactivate. `aria-disabled` controls stay focusable so focus never jumps and screen-reader users hear why.
 
@@ -104,15 +104,15 @@ Active rows show no badge: the section structure ("Active … in the order membe
 | Center switched in another tab | writes still name the center this page was rendered for (D-30), which the h1 intro names, so a change never lands on a center the admin is not looking at. After the write the refresh renders the cookie's center (existing console behaviour); the header and intro show which |
 | Offline | shell banner + §2a 4 line; every write control `aria-disabled="true"`; dialogs: primary disabled with **"Connect to the internet to save."** under it |
 | Double submit | §0 4: one write in flight; a second press anywhere does nothing; dialog primary shows "Saving…", Cancel disabled, Esc ignored |
-| Stale / another admin changed it | §3c `menu_changed` |
+| Stale / another admin changed it | §3c `state_changed` |
 | Narrow 768–1023 px | sections full width, one row per item, actions on the same line |
 | Narrow < 768 px | rows stack: name line, then the action line (↑ ↓ Rename Deactivate, wrapping); "Add …" buttons full width; no horizontal scroll at 360 px; dialogs full width minus 16 px |
 
 ### 2d. Reorder (keyboard-accessible, not drag)
-- **Move up / Move down** swap the item with its neighbour in the active list. Each press is **one write and one audit row** (proposed `menu.move` with `direction: 'up' | 'down'`; the server swaps the two `sort_order` values, or renumbers the kind, in one transaction). No drag-and-drop in R1 (UX-B2).
+- **Move up / Move down** swap the item with its neighbour in the active list. Each press is **one write and one audit row** (`menu.reorder`: the page sends the kind's new full order, built from one swap, plus the order it last read; the server renumbers the kind in one transaction). No drag-and-drop in R1 (UX-B2).
 - While the move is out: §0 4 (all write controls `aria-disabled`), the pressed button keeps focus.
 - On success: the list re-reads; **focus is put back explicitly on the same button of the moved item** (React may move DOM nodes and drop focus, so the builder calls `focus()` after the refresh lands). If that button is now `aria-disabled` (the item reached the top or bottom), focus still goes to it (it stays focusable and says "already first"/"already last"). The page announcer (polite, visually hidden) says **"{name} moved to position {n} of {total}."**
-- On `menu_changed`: no move; current list shown; alert per §3c; focus to the alert.
+- On `state_changed`: no move; current list shown; alert per §3c; focus to the alert.
 - On no answer: section alert **"! We couldn't confirm the move. Check the list and try again."**; the list re-reads (a lost answer may have moved the item; a retry from the re-read list is a new key, because the expected order changed).
 - Why not "Save order": immediate moves leave no unsaved state to lose, need no extra confirm, and menus are short (3–8 items per kind at the pilot). Cost: moving an item 5 places = 5 audit rows (acceptable; each is readable on its own).
 
@@ -125,7 +125,7 @@ Active rows show no badge: the section structure ("Active … in the order membe
 - Field **"Name"** (text, `inputClass`, `autocomplete="off"`, no `maxLength`, so pasted text is not silently cut). Help (12, muted, `aria-describedby`): **"1 to 40 characters. Members see this name in the app."**
 - Buttons (TAB order): primary **"Add"** · **"Cancel"**. Initial focus: the Name field.
 - Client checks on "Add" (trimmed value): empty → **"Enter a name."**; > 40 characters → **"Use 40 characters or fewer."**; same name as another item of the kind (case-insensitive, trimmed, active or inactive) → active: **"There is already a tea flavor called {name}."**; inactive: **"{name} is already on the list but inactive. Reactivate it instead."** Error under the field (`FieldError`), `aria-invalid`, focus stays in the field; nothing sent.
-- Code: the admin never types a code; the server derives the immutable `code` from the name and makes it unique (proposed; architect decides). The code is never shown.
+- Code: the admin never types a code; the server derives the immutable `code` from the name and makes it unique (spec-08b SQL §3). The code is never shown.
 - Success: dialog closes; list re-reads (new item last in the active list); toast **"{name} added to tea flavors."** / "…to tea temperatures." / "…to shakes."; focus returns to the "Add …" button (Modal default).
 
 ### 3b. Rename — "Rename {name}"
@@ -142,18 +142,18 @@ Active rows show no badge: the section structure ("Active … in the order membe
 - Success: toast **"{name} deactivated. Members can no longer choose it."**; the item moves to the Inactive list; focus goes to the **section h2** (the opener row left the active list; the h2 has `tabIndex=-1`).
 - A member mid-order who already picked it gets the existing `menu_item_unavailable` copy and a re-read menu (04 behaviour, unchanged).
 
-**Reactivate** (no dialog: positive, reversible, one press): row button **"Reactivate {name}"** → write; success: item appended to the **end** of the active list (proposed; avoids reviving an old position that no longer means anything), toast **"{name} reactivated. Members can choose it again."**, focus to the item's **"Move {name} up"** button in the active list (so the admin can place it at once).
+**Reactivate** (no dialog: positive, reversible, one press): row button **"Reactivate {name}"** → write; success: item appended to the **end** of the active list (avoids reviving an old position that no longer means anything), toast **"{name} reactivated. Members can choose it again."**, focus to the item's **"Move {name} up"** button in the active list (so the admin can place it at once).
 
 ### 3d. Results and failures (every write)
 | Answer | Behaviour / copy |
 |---|---|
 | ok | as per action above |
-| `noop` (stored values already equal the request; e.g. a retried add or reactivate whose first answer was lost) | dialog closes; toast **"No change: the menu already shows this."**; re-read |
-| `menu_changed` (proposed; another admin changed this kind after the page loaded, or the item no longer matches) | nothing written; dialog closes; the kind's list re-reads; section alert (`role="alert"`, `tabIndex=-1`, receives focus): **"Another admin changed the {tea flavors}. The current list is shown; check it and try again."** It stays until the next write in that section |
-| `not_found` (item id not at this center) | treated as `menu_changed` |
-| `duplicate_name` (proposed; server-side duplicate check, e.g. a race) | in the dialog, under the field: the client duplicate copy (§3a); focus to the field |
-| `invalid_label` (proposed; DB check: phone-like text, control characters, length) | under the field: **"Use 1 to 40 characters, without phone numbers."** |
-| `last_active_item` (proposed; deactivating the only active item of a kind) | dialog alert **"At least one {tea flavor} must stay active. Add or reactivate another first."**; re-read |
+| `no_change` (stored values already equal the request; e.g. a retried add or reactivate whose first answer was lost) | dialog closes; toast **"No change: the menu already shows this."**; re-read |
+| `state_changed` (another admin changed this kind after the page loaded, or the item no longer matches) | nothing written; dialog closes; the kind's list re-reads; section alert (`role="alert"`, `tabIndex=-1`, receives focus): **"Another admin changed the {tea flavors}. The current list is shown; check it and try again."** It stays until the next write in that section |
+| `not_found` (item id not at this center) | treated as `state_changed` |
+| `name_taken` (server-side duplicate check, e.g. a race) | in the dialog, under the field: the client duplicate copy (§3a); focus to the field |
+| `invalid_name` (DB check: phone-like text, control characters, length) | under the field: **"Use 1 to 40 characters, without phone numbers."** |
+| `last_active_item` (deactivating the only active item of a kind) | dialog alert **"At least one {tea flavor} must stay active. Add or reactivate another first."**; re-read |
 | `forbidden` / `center_inactive` | §2c rows (existing copy for `forbidden`) |
 | `rate_limited` / `idempotency_conflict` | existing console copy **"Too many changes in a short time. Wait a minute and try again."** / **"This form changed after it was sent. Close it and try again."** |
 | No answer / network / 5xx | dialog alert **"Something went wrong. Try again."**; pressing the primary again re-sends the same key; for moves see §2d |
@@ -181,12 +181,12 @@ No new shared UI component is proposed.
 
 ---
 
-## 6. Audit log labels (for `audit-copy.ts`; action names proposed, architect's win)
-| Action (proposed) | "Action" column | "Details" column | "About" column |
+## 6. Audit log labels (for `audit-copy.ts`; action names per spec-08b)
+| Action | "Action" column | "Details" column | "About" column |
 |---|---|---|---|
 | `menu.item_added` | **Menu item added** | **"Tea flavor · Ginger"** | **"Drinks menu"** |
 | `menu.item_renamed` | **Menu item renamed** | **"Tea flavor · Ginger → Ginger lemon"** | "Drinks menu" |
-| `menu.item_moved` | **Menu order changed** | **"Tea flavor · Ginger · position 3 → 2"** (positions 1-based among active items of the kind, from `before`/`after`) | "Drinks menu" |
+| `menu.reordered` | **Menu order changed** | **"Tea flavor · Ginger · position 3 → 2"** (positions 1-based among active items of the kind, from `before`/`after`) | "Drinks menu" |
 | `menu.item_deactivated` | **Menu item deactivated** | **"Tea flavor · Ginger · Active → Inactive"** (existing `activeChange` wording) | "Drinks menu" |
 | `menu.item_reactivated` | **Menu item reactivated** | **"Tea flavor · Ginger · Inactive → Active"** | "Drinks menu" |
 Kind words in Details: "Tea flavor", "Tea temperature", "Shake" (from the allow-listed `kind` key). Names come from allow-listed `label` keys in `before`/`after`, passed through `maskReasonPhones`; a missing key → "—" (existing rule). Who = actor name + role (existing). Rows are center rows (`center_id` = the menu's center), so a center admin sees them for their center and a platform admin under that center's scope.
@@ -235,12 +235,12 @@ Fixtures: writes only on the ephemeral stack at a fresh `e2e-tmp-*` center (or a
 - **UX-AC-B7** (snapshot, D-46) Given a visit placed with Ginger, when Ginger is renamed "Ginger lemon", then the toast "Renamed to Ginger lemon." shows, focus is on "Rename Ginger lemon", one `menu.item_renamed` row reads "Tea flavor · Ginger → Ginger lemon", the existing order still carries the label "Ginger" (staff queue / `my_visits` read), and the next menu read offers "Ginger lemon"; given the unchanged name, then "Nothing changed. Edit the name first." and no request.
 
 **Reorder**
-- **UX-AC-B8 ♿** Given Ginger, Lemon, Peach active, when keyboard focus is on "Move Lemon up" and Enter is pressed, then the order becomes Lemon, Ginger, Peach, focus is on "Move Lemon up, already first" (aria-disabled, still focused), the announcer says "Lemon moved to position 1 of 3.", one `menu.item_moved` row reads "Tea flavor · Lemon · position 2 → 1", and the member menu read returns Lemon first.
+- **UX-AC-B8 ♿** Given Ginger, Lemon, Peach active, when keyboard focus is on "Move Lemon up" and Enter is pressed, then the order becomes Lemon, Ginger, Peach, focus is on "Move Lemon up, already first" (aria-disabled, still focused), the announcer says "Lemon moved to position 1 of 3.", one `menu.reordered` row reads "Tea flavor · Lemon · position 2 → 1", and the member menu read returns Lemon first.
 - **UX-AC-B9** Given the first row, then "Move {name} up, already first" is `aria-disabled="true"` and pressing it sends nothing; the last row's move-down likewise.
 
 **Deactivate / reactivate**
 - **UX-AC-B10** When "Deactivate Lemon" → dialog "Deactivate Lemon?" (focus on its title) → "Deactivate", then Lemon moves to "Inactive tea flavors", the toast "Lemon deactivated. Members can no longer choose it." shows, focus is on the h2 "Tea flavors", one `menu.item_deactivated` row reads "Tea flavor · Lemon · Active → Inactive", and the member menu read no longer offers Lemon; when "Reactivate Lemon" is pressed, then Lemon is last in the active list, the toast "Lemon reactivated. Members can choose it again." shows, focus is on "Move Lemon up", and one `menu.item_reactivated` row exists.
-- **UX-AC-B11** Given Hot is the only active tea temperature, then "Deactivate Hot" is `aria-disabled="true"`, the line "At least one tea temperature must stay active. Add or reactivate another first." shows under the row, and pressing it sends nothing; a direct API call is refused (proposed `last_active_item`) with no audit row.
+- **UX-AC-B11** Given Hot is the only active tea temperature, then "Deactivate Hot" is `aria-disabled="true"`, the line "At least one tea temperature must stay active. Add or reactivate another first." shows under the row, and pressing it sends nothing; a direct API call is refused (`last_active_item`) with no audit row.
 
 **Concurrency, failures, offline**
 - **UX-AC-B12** Given the page loaded, and another admin renames Ginger through the API, when this page renames Ginger, then nothing is written (no second `menu.item_renamed` row), the dialog closes, the Tea flavors list shows the other admin's name, and the alert "Another admin changed the tea flavors. The current list is shown; check it and try again." shows and has focus. Same for a move after another admin's move.
@@ -267,12 +267,12 @@ Fixtures: writes only on the ephemeral stack at a fresh `e2e-tmp-*` center (or a
 - **UX-B8 Item count cap.** **No cap in the UI** (recommended for R1; the pilot menu is ~8 items). If the architect wants one for the phone layout, propose 20 active per kind with "You can have up to 20 active {kinds}. Deactivate one first."
 - **No reason field** on menu changes (recommended: menu configuration is not a credit, override or role change; the audit row records who and what).
 
-## 10. Notes for the architect (names are proposals)
-1. **Actions:** `menu.add {centerId, kind, label}`, `menu.rename {centerId, itemId, expectedLabel, label}`, `menu.move {centerId, itemId, direction, expectedOrder?}`, `menu.set_active {centerId, itemId, active, expected…}`; all `console-admin`, D-22, one audit row, idempotent, `noop` without a row. Codes the UX handles: `menu_changed` (+ current list of the kind), `not_found`, `duplicate_name`, `invalid_label`, `last_active_item`, `forbidden`, `center_inactive`, `rate_limited`, `idempotency_conflict`, `error`.
+## 10. Notes for the architect (answered in spec-08b "Answers to the UX draft"; names reconciled)
+1. **Actions:** `menu.add {centerId, kind, label}`, `menu.rename {centerId, itemId, expectedLabel, label}`, `menu.reorder {centerId, kind, expectedItemIds, itemIds}`, `menu.deactivate` / `menu.reactivate {centerId, itemId}`; all `console-admin`, D-22, one audit row, idempotent, `no_change` without a row. Codes the UX handles: `state_changed` (the page re-reads), `not_found`, `name_taken`, `invalid_name`, `last_active_item`, `forbidden`, `center_inactive`, `rate_limited`, `idempotency_conflict`, `error`.
 2. **Code generation:** the UX never asks for a `code`; derive it from the label (slug) on the server and suffix on collision (`code` is unique per center + kind among all items, inactive included, and immutable).
 3. **Order model:** positions shown are 1-based among active items; `sort_order` 0–999 has room, but repeated moves need either a swap of two values or a renumber of the kind (the UX is indifferent; audit `before/after` should carry positions or the UX derives them).
 4. **Ties:** add `label` as a tie-break in the console read; the mobile read orders by `kind, sort_order` only, so equal `sort_order` values would show in arbitrary order on phones — the write path should keep `sort_order` unique per center + kind among active items.
-5. **Audit rows:** `object_type` proposed `menu_item`, `before`/`after` allow-listed keys `kind`, `label`, `is_active`, `position`; no code needed in Details. Category per UX-B4.
+5. **Audit rows:** `object_type` `menu_item` (`menu.reordered`: `center`), `before`/`after` allow-listed keys `kind`, `label`, `is_active`, `sort_order`, and for reorder `item_ids`, `labels`, `active` (positions derived); no code needed in Details. Category "Menu" (spec-08b DB8).
 6. **`ops_upsert_menu_item`** stays for seeds (intent); the console never calls it.
 7. **No mobile change and no `packages/**` change** are needed for this UX (Android E2E cache stays warm); copy is web-local (`menu-copy.ts`).
 8. **ui-reference addition proposed** (orchestrator/owner applies): "Reorder: Move up / Move down buttons with the item name in the accessible name; first/last stay focusable with `aria-disabled` and 'already first/last'; focus re-set to the moved item's button; one polite announcement of the new position. No drag-only reordering."
