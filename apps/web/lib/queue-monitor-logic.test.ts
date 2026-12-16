@@ -1061,3 +1061,197 @@ describe('queue-monitor-logic: createMonitorPoller — stop() (unmount)', () => 
     expect(h.changes).toHaveLength(changesBefore);
   });
 });
+
+// ---- 08-A A10: adopted read (designer ux-08a.md §12 1; architect spec API §1b + §9 27, rows a–j) ----
+// `MonitorState` gains `adoptedInFlight: boolean` (initially false; invariant adoptedInFlight ⇒ manualInFlight ⇒ inFlight).
+// `refreshNow()` while online, not stopped and an automatic read is in flight adopts it: no fetch, no timer change,
+// manualInFlight + adoptedInFlight true, exactly one onChange; further presses do nothing; on landing it announces as a
+// manual read. Appended in A10; no A8 case above is edited. The local type is widened here only.
+// Red against the A8 logic: the field is missing (undefined, not false) and a press during an automatic read is ignored.
+type AdoptState = MonitorState & { adoptedInFlight: boolean };
+const st = (h: Harness) => h.poller.state() as AdoptState;
+const flags = (s: MonitorState) => {
+  const a = s as AdoptState;
+  return { inFlight: a.inFlight, manualInFlight: a.manualInFlight, adoptedInFlight: a.adoptedInFlight };
+};
+const invariantHolds = (s: MonitorState) => {
+  const a = s as AdoptState;
+  return (!a.adoptedInFlight || a.manualInFlight) && (!a.manualInFlight || a.inFlight);
+};
+
+describe('queue-monitor-logic: adopted read (§9 27)', () => {
+  /** Automatic read #0 held from +30,000; later reads answer per `rest`. */
+  async function heldAutomatic(rest: (n: number) => Outcome = () => OK_NOW()) {
+    const mod = await load();
+    const h = harness(mod, { answer: (n) => (n === 0 ? { hold: true } : rest(n)) });
+    h.poller.start();
+    await at(30_000);
+    expect(flags(h.poller.state()), 'precondition: automatic read in flight').toEqual({ inFlight: true, manualInFlight: false, adoptedInFlight: false });
+    return h;
+  }
+
+  it('(10) initial state: adoptedInFlight false (not undefined), before and after start()', async () => {
+    const mod = await load();
+    const h = harness(mod);
+    expect(st(h).adoptedInFlight).toBe(false);
+    h.poller.start();
+    await flush();
+    expect(st(h).adoptedInFlight).toBe(false);
+  });
+
+  it('(1) row c: refreshNow() during a held automatic read → no second fetch; {inFlight, manualInFlight, adoptedInFlight} all true; exactly one onChange', async () => {
+    const h = await heldAutomatic();
+    const before = h.changes.length;
+    h.poller.refreshNow();
+    await flush();
+    expect(h.calls, 'no second request').toHaveLength(1);
+    expect(flags(h.poller.state())).toEqual({ inFlight: true, manualInFlight: true, adoptedInFlight: true });
+    expect(h.changes.length - before, 'exactly one onChange').toBe(1);
+    expect(flags(h.changes.at(-1)!.state)).toEqual({ inFlight: true, manualInFlight: true, adoptedInFlight: true });
+    for (const c of h.changes) expect(invariantHolds(c.state), 'adopted ⇒ manual ⇒ inFlight at every onChange').toBe(true);
+  });
+
+  it('(2) row d: a second and third press while adopted → still 1 fetch, no state change, no further onChange', async () => {
+    const h = await heldAutomatic();
+    h.poller.refreshNow();
+    await flush();
+    const before = h.changes.length;
+    const snap = structuredClone(h.poller.state());
+    h.poller.refreshNow();
+    h.poller.refreshNow();
+    await flush();
+    expect(h.calls).toHaveLength(1);
+    expect(h.changes.length, 'no onChange').toBe(before);
+    expect(h.poller.state()).toEqual(snap);
+  });
+
+  it('(3) row f: the adopted read lands ok → manual_ok; all three flags false; next fetch 30,000 ms after the answer', async () => {
+    const h = await heldAutomatic();
+    await at(32_000);
+    h.poller.refreshNow();
+    await flush();
+    await at(35_000);
+    h.calls[0]!.settle(okAt(35_000));
+    await flush();
+    expect(h.poller.state().announcement?.kind).toBe('manual_ok');
+    expect(announcements(h)).toEqual(['manual_ok']);
+    expect(flags(h.poller.state())).toEqual({ inFlight: false, manualInFlight: false, adoptedInFlight: false });
+    expect(h.poller.state().lastOkAt).toBe(T0 + 35_000);
+    await at(64_999);
+    expect(h.calls).toHaveLength(1);
+    await at(65_000);
+    expect(h.calls.map(rel)).toEqual([30_000, 65_000]);
+  });
+
+  it('(4) row f: adopted ok after a failure → recovered (never manual_ok)', async () => {
+    const mod = await load();
+    const h = harness(mod, { answer: (n) => (n === 0 ? E503 : n === 1 ? { hold: true } : OK_NOW()) });
+    h.poller.start();
+    await at(30_000); // #0 failed
+    expect(announcements(h)).toEqual(['failed']);
+    await at(59_999);
+    await at(60_000); // #1 automatic, held
+    expect(flags(h.poller.state())).toMatchObject({ inFlight: true, manualInFlight: false });
+    h.poller.refreshNow();
+    await flush();
+    expect(flags(h.poller.state())).toEqual({ inFlight: true, manualInFlight: true, adoptedInFlight: true });
+    await at(61_000);
+    h.calls[1]!.settle(okAt(61_000));
+    await flush();
+    expect(announcements(h).at(-1)).toBe('recovered');
+    expect(announcements(h)).not.toContain('manual_ok');
+    expect(flags(h.poller.state())).toEqual({ inFlight: false, manualInFlight: false, adoptedInFlight: false });
+  });
+
+  it('(5) row g: adopted failure after a good read → failed, body kept, flags false; a second adopted failure in a row → no new failed announcement', async () => {
+    const mod = await load();
+    const holdThen = new Set([1, 2]);
+    const h = harness(mod, { answer: (n) => (holdThen.has(n) ? { hold: true } : OK_NOW()) });
+    h.poller.start();
+    await at(30_000); // #0 ok
+    const goodBody = structuredClone(h.poller.state().body);
+    await at(60_000); // #1 automatic, held
+    h.poller.refreshNow();
+    await flush();
+    await at(61_000);
+    h.calls[1]!.settle(E503);
+    await flush();
+    expect(announcements(h).filter((k) => k === 'failed')).toEqual(['failed']);
+    expect(h.poller.state().announcement?.kind).toBe('failed');
+    expect(h.poller.state().lastAttemptFailed).toBe(true);
+    expect(h.poller.state().body).toEqual(goodBody);
+    expect(flags(h.poller.state())).toEqual({ inFlight: false, manualInFlight: false, adoptedInFlight: false });
+    await at(91_000); // #2 automatic, 30 s after the failed answer, held
+    expect(h.calls.map(rel)).toEqual([30_000, 60_000, 91_000]);
+    h.poller.refreshNow();
+    await flush();
+    expect(flags(h.poller.state())).toEqual({ inFlight: true, manualInFlight: true, adoptedInFlight: true });
+    await at(92_000);
+    h.calls[2]!.settle({ network: true });
+    await flush();
+    expect(announcements(h).filter((k) => k === 'failed'), 'second failure in a row: not announced again').toEqual(['failed']);
+    expect(flags(h.poller.state())).toEqual({ inFlight: false, manualInFlight: false, adoptedInFlight: false });
+  });
+
+  it('(6) row c/g: the adopted read keeps its own 10 s deadline from the automatic start (+40,000), not from the press (+35,000) → failed', async () => {
+    const h = await heldAutomatic();
+    await at(35_000);
+    h.poller.refreshNow();
+    await flush();
+    const signal = h.calls[0]!.init.signal!;
+    await at(39_999);
+    expect(signal.aborted, 'not yet at +39,999').toBe(false);
+    expect(st(h).adoptedInFlight).toBe(true);
+    await at(40_000);
+    expect(signal.aborted, 'aborted at automatic start + 10,000').toBe(true);
+    expect(h.poller.state().lastAttemptFailed).toBe(true);
+    expect(flags(h.poller.state())).toEqual({ inFlight: false, manualInFlight: false, adoptedInFlight: false });
+    expect(h.calls).toHaveLength(1);
+    expect(announcements(h)).toEqual(['failed']);
+  });
+
+  it('(7) row b: offline while an automatic read is held, then refreshNow() → nothing: no fetch, adoptedInFlight false, no onChange', async () => {
+    const h = await heldAutomatic();
+    h.setOnline(false);
+    h.poller.onOffline();
+    await flush();
+    const before = h.changes.length;
+    h.poller.refreshNow();
+    await flush();
+    expect(h.calls).toHaveLength(1);
+    expect(st(h).adoptedInFlight).toBe(false);
+    expect(st(h).manualInFlight).toBe(false);
+    expect(h.changes.length, 'no onChange').toBe(before);
+  });
+
+  it('(8) row j: stop() while adopted → state left exactly as it was (adoptedInFlight true included); no onChange afterwards', async () => {
+    const h = await heldAutomatic();
+    h.poller.refreshNow();
+    await flush();
+    expect(st(h).adoptedInFlight).toBe(true);
+    const snap = structuredClone(h.poller.state());
+    const before = h.changes.length;
+    h.poller.stop();
+    await flush();
+    await at(200_000);
+    expect(h.poller.state()).toEqual(snap);
+    expect(h.changes.length).toBe(before);
+    expect(h.calls).toHaveLength(1);
+  });
+
+  it('(9) row a/e: a plain manual read (nothing in flight) keeps adoptedInFlight false throughout', async () => {
+    const mod = await load();
+    const h = harness(mod, { answer: (n) => (n === 0 ? { hold: true } : OK_NOW()) });
+    h.poller.start();
+    await at(5_000);
+    h.poller.refreshNow();
+    await flush();
+    expect(flags(h.poller.state())).toEqual({ inFlight: true, manualInFlight: true, adoptedInFlight: false });
+    await at(6_000);
+    h.calls[0]!.settle(okAt(6_000));
+    await flush();
+    expect(flags(h.poller.state())).toEqual({ inFlight: false, manualInFlight: false, adoptedInFlight: false });
+    for (const c of h.changes) expect((c.state as AdoptState).adoptedInFlight, 'every onChange: false').toBe(false);
+    expect(announcements(h)).toEqual(['manual_ok']);
+  });
+});
