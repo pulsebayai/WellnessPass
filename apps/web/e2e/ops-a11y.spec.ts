@@ -33,6 +33,10 @@ import {
 } from './test-utils/ops';
 
 async function expectNoSeriousAxeViolations(page: Page, what: string) {
+  // axe-core schedules its checks with setTimeout, which a paused page.clock never fires (run 49763770624: analyze()
+  // timed out in every clock-paused case). The state under test is asserted before this call; the clock is resumed only
+  // for the scan, and every mock's fallback keeps that state if a refresh happens meanwhile.
+  await page.clock.resume();
   const results = await new AxeBuilder({ page }).analyze();
   const bad = results.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical');
   expect(bad.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`), `${what}: axe serious/critical`).toEqual([]);
@@ -65,14 +69,16 @@ test.describe('08 ops a11y (N): Queue monitor', () => {
   test.use({ storageState: storageFor('ca') });
 
   test('UX-AC-A14: success state (rows incl. guest rows, context lines) → 0 serious/critical', async ({ page }) => {
-    const mock = new MonitorMock({ replies: [snapshot(board(new Date().toISOString()))] });
+    const b = board(new Date().toISOString());
+    const mock = new MonitorMock({ replies: [snapshot(b)], fallback: snapshot(b) });
     await openMocked(page, mock);
     await expect(page.getByTestId('queue-row-tea-015')).toBeVisible();
     await expectNoSeriousAxeViolations(page, 'success');
   });
 
   test('UX-AC-A14: empty state (both dashed cards) → 0 serious/critical', async ({ page }) => {
-    const mock = new MonitorMock({ replies: [snapshot({ serverNow: new Date().toISOString() })] });
+    const empty = { serverNow: new Date().toISOString() };
+    const mock = new MonitorMock({ replies: [snapshot(empty)], fallback: snapshot(empty) });
     await openMocked(page, mock);
     await expect(emptyOf(page, 'tea')).toHaveText(QCOPY.empty.tea);
     await expectNoSeriousAxeViolations(page, 'empty');
