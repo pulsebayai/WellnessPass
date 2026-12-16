@@ -665,3 +665,12 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - Assumptions: [Certain] `force: true` dispatches a real click at the element (Playwright docs: bypasses actionability checks only); [Certain] the editor's handlers ignore those clicks (guards above), so the tests still prove "press sends nothing"; [Likely] no other menu case clicks an aria-disabled control (the remaining 36 passed in 49858410231).
 - Testability IDs: none new.
 - Next: CI `web e2e` green on this commit → verifier W2.
+
+#### tester · 08-B W2 e2e fix · green run (recorded by orchestrator) · 2026-12-17
+- c259ce1 (`test:`) fixed 6 test defects from run 49858410231 (5 × plain click on `aria-disabled` controls → `pressAriaDisabled` helper asserting aria-disabled then a real forced click; B5 read the audit page before load → waits for h1 + rows). No assertion loosened; no source change.
+- Green run **49873739348** (c259ce1): all 11 jobs success, attempt 1; web e2e 437 passed, 1 skipped.
+
+#### verifier · 08-B W2 (B8, B9) · 2026-12-17 (recorded by orchestrator)
+- Checked: red 49850573038 (right reasons: missing modules, nav entry absent, e2e guard), intermediate 49858410231 diagnosis, c259ce1 not loosened, green 49873739348, builder/tester diff scope, prefixes, web UI checklist (copy exact, D-30 explicit centerId, no phones, testIDs exactly the five, ARIA per ux-08b, "Drinks menu" after Settings, L-7 hrefs, no draggable), existing tests changed only as approved. Local lint/typecheck/unit/build pass.
+- State: FAIL on one docs finding F-1 (`apps/web/lib/test-utils/menu-dom.ts` not in Files that change, no deviation line) → fixed by the deviation entry in plan-08b.md (this commit); no code or test change, no CI re-run needed. Everything else PASS → B8, B9 ticked.
+- Next: B10 full suite (head = c259ce1 code run 49873739348; main has not moved since 49abfde), then B11 reviewer.
