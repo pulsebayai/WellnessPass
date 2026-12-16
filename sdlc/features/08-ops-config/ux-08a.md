@@ -47,7 +47,7 @@ The architect's API, read shapes and names win over any name here marked "propos
 3. Intro (14, muted on cream): **"Open orders at {center} today, longest wait first. Staff move orders on their phones; nothing can be changed here."**
 4. **Refresh row** (one line at ≥ 768 px, wraps below):
    - Status text (14, muted; **not** a live region): **"Updated {10:42:15 am} · refreshes every 30 seconds"**.
-   - Button **"Refresh now"** (secondary, outline, ≥ 48 px high). Busy: **"Refreshing…"** (disabled, spinner hidden from AT).
+   - Button **"Refresh now"** (secondary, outline, ≥ 48 px high). Busy during a manual read only: **"Refreshing…"** (spinner hidden from AT; busy semantics per §12 1).
    - Announcer: a separate visually hidden `role="status"` element used only for the messages in §1f.
 5. **Stale / failure line** (only when it applies; §1d): lime banner, ink text, under the refresh row.
 6. **Counters**: two panels, **Tea counter** then **Shake counter**, side by side at ≥ 1024 px (equal width), stacked from 1023 px down. Each panel (paper card, radius 24, border line):
@@ -97,7 +97,7 @@ Lime banner (ink text, ≥ 4.5:1), "!" glyph `aria-hidden`: **"! Not updated sin
 
 ### 1e. What the refresh call sends and expects (UX needs; architect names the API)
 - Sends: the rendered center id (D-30). Gets: the server time of the read, the center name it read, today's open orders per counter (token, kind, guest flag, state, `queued_at`) and the two context counts. Or a definite refusal: center mismatch, center unavailable, unauthorized.
-- One request in flight; a manual press while an automatic read is in flight does nothing more (the button is busy).
+- One request in flight; a manual press while an automatic read is in flight sends no second request: it adopts the in-flight read as a manual one (§12 1).
 
 ### 1f. Live-region policy (no noisy announcements)
 The hidden announcer (`role="status"`, polite) speaks **only**:
@@ -382,3 +382,12 @@ Also applied as owner defaults (architect/plan items that shape UX copy): D4 set
 1. **Refresh times = client clock at the last good read (`lastOkAt`)**, option (a), consistent with stale being measured on the client; formatted in the center timezone per §0 6: status "Updated 10:42:15 am · …" / "Last updated 10:42:15 am" (h:mm:ss am/pm, no leading zero on the hour), stale banner "Not updated since 10:42 am" (h:mm am/pm). The snapshot's `serverNow` is used only for the "Waiting" column (§1b), never for these lines.
 2. **Token cell markup:** visible `<span aria-hidden="true">015</span>` + `<span class="sr-only">token 0 1 5</span>`, then for a guest the `GuestTag` (`<span aria-hidden="true">◇</span>` + text "Guest"); no `aria-label` on the `th`. Name: "token 0 1 5" (member), "token 0 1 5 Guest" (guest); the tester's regex `/^token 0 1 5[,\s]*Guest$/` is the contract.
 3. **Nameless 409 copy dropped**, option (a): "The center changed in another tab. Reload the page." is removed from §1c and the copy deck; a center-mismatch answer always names the active center, and one without a name is treated as an ordinary failed refresh ("! Couldn't refresh. Trying again in 30 seconds."). No architect change needed.
+
+## 12. A10 build rulings (designer, 16 Dec; builder A10 interpretations)
+1. **"Refresh now" busy state: accepted, with one addition (code change).**
+   - Automatic read: the button stays enabled, reads "Refresh now", no `disabled`, so a focused button never loses focus (UX-AC-A12). Accepted.
+   - Manual read: "Refreshing…" and native `disabled`, with focus put back on the button if the browser dropped it (builder's version). Accepted as is: UX-AC-A13 tests that focus stays after Enter.
+   - **Addition (required):** a press during an automatic read is not silently dropped. It adopts the in-flight read as a manual one: no second request; the label changes to "Refreshing…" with `aria-disabled="true"` (never `disabled`, so focus stays); when the read lands it announces "Updated. Tea counter {n} waiting, shake counter {m} waiting." (§1f) and focus stays on the button. A failed adopted read announces as in §1f. Reason: without this, a keyboard or screen-reader user who presses during an automatic read gets no feedback, and UX-AC-A5's announcement would depend on timing. Further presses while busy are ignored.
+   - Offline stays native `disabled` with the reason line (UX-AC-A9).
+2. **Status time before hydration: accepted.** The server render and the first client render format the snapshot's `serverNow` so the markup matches; from mount the status line shows `lastOkAt` (§11 1). This is the only use of `serverNow` outside the "Waiting" column, and only until mount. The stale banner never uses `serverNow`.
+3. **Tabs only on a successful first read: accepted.** The no-center card (§1c, already "no tabs") and the "We couldn't load the queue." card show no tabs; the console nav "Queue" item and direct URLs remain. The couldn't-load card offers only "Try again".
