@@ -54,7 +54,7 @@ The architect's API, read shapes and names win over any name here marked "propos
    - h2 **"Tea counter"** / **"Shake counter"**.
    - Count line (16, ink): **"{n} waiting · {q} in queue · {p} preparing"** where n = q + p. Zero: **"0 waiting"**.
    - Table (§1b) or the panel's empty card (§1c).
-   - Context line (14, muted), only when non-zero: Tea **"Also {k} teas served, waiting for Tea done."** (`k = 1`: "1 tea"); Shake **"Also {k} shakes waiting for their tea."** These come from the same read and show where a queue is held up, without listing the rows.
+   - Context line (14, muted), only when non-zero (owner default UX-3 (a)): Tea **"Also {k} teas served, waiting for Tea done."** (`k = 1`: "Also 1 tea served, waiting for Tea done."); Shake **"Also {k} shakes locked until their tea is done."** (`k = 1`: "Also 1 shake locked until its tea is done."). These come from the same read and show where a queue is held up, without listing the rows.
 7. Footer (12, muted): **"Times in {center timezone}. Tokens only: names and phone numbers are not shown here."**
 
 ### 1b. Counter table
@@ -118,7 +118,7 @@ Automatic reads that succeed announce nothing; changed rows announce nothing; th
 - **Quiet screen readers.** Counts tables inside an auto-refreshing page either change silently under the reader's cursor or need announcements; apart they are static.
 - **One nav entry.** The intent's nav adds only "Queue" and "Settings" (P-5), so a separate nav item would contradict it. A sub-route keeps one entry: `ConsoleShell` marks "Queue" current for `/console/queue/...` already (`pathname.startsWith(href + '/')`, `ConsoleShell.tsx` l.31), so no shell change is needed.
 - **Linkable days.** `?day=` gives each of the 7 days its own URL (shareable between admins of the same center).
-- Rejected: (a) a section under the monitor (reasons above); (c) a third nav item "Daily counts" (conflicts with P-5). Owner decision UX-1.
+- Rejected: (a) a section under the monitor (reasons above); (c) a third nav item "Daily counts" (conflicts with P-5). UX-1, owner default (16 Dec 11:47).
 
 | | |
 |---|---|
@@ -148,7 +148,7 @@ Automatic reads that succeed announce nothing; changed rows announce nothing; th
    | **Total** (`<tfoot>`) | m+g | … | … | … | … |
 
    Definitions under the table (12, muted): **"Served: the shake was served. Ended at day close: still open when the service day ended; for members the credit stays used unless someone gives it back. Still open: in a queue now (today) or not yet closed (the day-close job runs every 15 minutes)."**
-8. **Section "Guest drinks"** (h2): one sentence-sized `<dl>`: **"Teas served to guests"** {t} · **"Shakes served to guests"** {s}; note (12, muted) **"Guests use no credit. Settle cash at the counter; these counts are the check."** (served = order state served or completed).
+8. **Section "Guest drinks"** (h2): one sentence-sized `<dl>`: **"Teas served to guests"** {t} · **"Shakes served to guests"** {s}; note (12, muted) **"Guests use no credit. These are drinks served without a credit."** (served = order state served or completed).
 9. **Section "Waits and visits by hour"** (h2) — table, caption sr-only **"Waits and visits by hour, {date}"**. Columns (`scope="col"`):
 
    | Hour (`th scope="row"`) | Visits | Guests | Teas served | Tea wait, median | Tea wait, 90th percentile | Shakes served | Shake wait, median | Shake wait, 90th percentile |
@@ -157,11 +157,11 @@ Automatic reads that succeed announce nothing; changed rows announce nothing; th
    | … | | | | | | | | |
    | **Whole day** (`<tfoot>`) | | | | | | | | |
 
-   - Rows: every hour from the first to the last hour that has a visit or a served order that day, empty hours in between included (zeros, waits "—"), so gaps are visible. Today: up to the current hour.
+   - Rows: every hour from the first to the last hour that has a visit or a served order that day, empty hours in between included (zeros, waits "—"), so gaps are visible. One rule for every day, today included: the last row is the last hour with data, never the current hour.
    - Visits and Guests are bucketed by the visit's check-in / creation hour; each wait by the hour its order joined the queue (tea: check-in; shake: unlock), O-1 spans. Waits include guests (P-6).
    - A wait is counted only for an order that reached served (`served_at`); "—" when the hour has none. The served counts sit next to the waits so a p90 over 2 orders is visibly thin.
    - Line above the table (14): **"Busiest hour: {8–9 am} ({14} visits)."** (ties → the earlier hour; omitted when the day has no visits).
-   - Note under the table (12, muted): **"Wait = time from joining the queue to served. Tea joins at check-in; the shake joins when the tea is done. 90th percentile: 9 in 10 orders were served within this time."**
+   - Note under the table (12, muted): **"Wait = time from joining the queue to served. Tea joins at check-in; the shake joins when the tea is done. 90th percentile: 9 in 10 orders were served within this time. Teas served and Shakes served are counted in the hour the order joined its queue, the same hour as its wait."** (Column names stay short; the bucketing is stated in this footnote, planner check (g).)
    - Width: ≥ 1024 px fits; below that the table sits in a horizontally scrollable region (`role="region"`, `aria-label="Waits and visits by hour (scrolls sideways)"`, `tabIndex=0`, focus ring) with the Hour column sticky. Cards are not used: this is a numeric matrix that readers compare across rows.
 10. Footer (12, muted): **"Times in {timezone}. Counts only: no names or phone numbers. Adjustments not linked to a visit are in the Audit log."** ("Audit log" is a link to `/console/audit`.)
 
@@ -198,10 +198,10 @@ Automatic reads that succeed announce nothing; changed rows announce nothing; th
 3. Section h2 **"Refresh and display"**; form (`aria-labelledby` the h2):
    | Field | Label | Input | Help (12, muted, linked by `aria-describedby`) | Error |
    |---|---|---|---|---|
-   | staff | **"Staff queue refresh"** | text, `inputMode="numeric"`, width 6 ch, visible suffix **"seconds"** | **"How often staff phones check for new orders. 1 to 30 seconds. Default 2. Current: {2} s."** | **"Enter a whole number from 1 to 30."** |
-   | tv | **"TV board refresh"** | same | **"How often TV boards check for changes. 1 to 30 seconds. Default 2. Current: {2} s."** | same |
+   | staff | **"Staff refresh"** | text, `inputMode="numeric"`, width 6 ch, visible suffix **"seconds"** | **"How often staff phones check for new orders. 1 to 30 seconds. Default 2. Current: {2} s."** | **"Enter a whole number from 1 to 30."** |
+   | tv | **"TV refresh"** | same | **"How often TV boards check for changes. 1 to 30 seconds. Default 2. Current: {2} s."** | same |
    | linger | **"TV keeps served orders"** | same | **"How long a served order stays on the TV board. 0 to 600 seconds; 0 removes it as soon as it is served. Default 60. Current: {60} s."** | **"Enter a whole number from 0 to 600."** |
-   Fields are prefilled with the current values (ms ÷ 1000 for the two intervals). "Current" stays in the help so it remains visible after editing.
+   Fields are prefilled with the current values (ms ÷ 1000 for the two intervals). "Current" stays in the help so it remains visible after editing. Labels are the audit log Details labels (`audit-copy.ts` l.154–158), owner default UX-5 (b), so the form and the audit log use the same words and no existing test changes.
 4. **"Fix {n} field(s) to continue."** (`role="alert"`, only after a failed check; 03 pattern) above the button.
 5. Primary **"Review changes"**. Under it, only when nothing differs from the current values after a press: **"Nothing changed. Edit a value first."** (`role="status"`); no dialog opens.
 6. Link line (14): **"Past changes are listed in the Audit log."** → `/console/audit?scope=platform&category=center` ("Centers and settings" category, Platform scope).
@@ -210,7 +210,7 @@ Client checks on "Review changes": each value is a whole number in its range (no
 
 ### 3b. Confirm dialog (ui-reference "Dialog", `Modal`, 420 px)
 - Title **"Save settings?"**; consequence line **"These apply to every center. Phones and TVs pick up the change within 10 minutes."**
-- Summary box (mint/40, as the 07 check step), one row per **changed** value only: **"Staff queue refresh: 2 s → 3 s"**, **"TV board refresh: 2 s → 5 s"**, **"TV keeps served orders: 60 s → 0 s (not shown)"**. Sr reads "from 2 seconds to 3 seconds".
+- Summary box (mint/40, as the 07 check step), one row per **changed** value only: **"Staff refresh: 2 s → 3 s"**, **"TV refresh: 2 s → 5 s"**, **"TV keeps served orders: 60 s → 0 s (not shown)"**. Sr reads "from 2 seconds to 3 seconds".
 - Buttons (TAB order): primary **"Save settings"** · **"Cancel"**. Initial focus on the title (`tabIndex=-1`) so the summary is read first. Busy: **"Saving…"**, Cancel disabled, Esc ignored, one request in flight.
 - Idempotency (D-48, as 07 amended 13 Dec): one key per send attempt; the same key only after no answer; a new key after any definite answer or a changed value.
 
@@ -218,14 +218,15 @@ Client checks on "Review changes": each value is a whole number in its range (no
 | Case | Behaviour / copy |
 |---|---|
 | Saved | dialog closes; page re-reads (fields show the new current values in their help); toast **"Settings saved. Phones and TVs pick them up within 10 minutes."**; focus returns to "Review changes" (Modal default) |
-| `noop: true` (values already equal, e.g. another admin saved the same values) | dialog closes; toast **"No change: the settings already had these values."**; page re-reads |
+| `settings_changed` (the stored values differ from the "from" values this page loaded: another admin saved in between; owner default D4) | nothing is written; dialog closes; the three fields and their "Current" help reload with the stored values (the admin's edits are replaced); an alert above "Review changes" (`role="alert"`, `tabIndex=-1`, receives focus): **"Another admin changed these settings. The current values are shown; review and save again."**; it stays until the next "Review changes" press. Next send uses a new key |
+| `noop: true` (defensive only: with `settings_changed` a concurrent save normally refuses first; reached only if the stored values already equal the new ones) | dialog closes; toast **"No change: the settings already had these values."**; page re-reads |
 | `invalid_value` (should not happen after client checks) | alert in the dialog: **"A value is outside its allowed range. Check the numbers and try again."** + Back to form on Cancel |
 | `forbidden` (role removed while open) | existing **"You don't have permission to do this. Reload the page to see your current access."**; or the existing redirect to `/console/access-changed` |
 | `rate_limited` / `idempotency_conflict` | existing 02 copies ("Too many changes in a short time. Wait a minute and try again." / "This form changed after it was sent. Close it and try again.") |
 | No answer / network / 5xx | alert **"Something went wrong. Try again."**; pressing again re-sends the same key |
 | Offline | shell banner; "Review changes" and "Save settings" disabled with **"Connect to the internet to save."** under the button |
 
-Concurrency note [Likely acceptable]: the write sets absolute values, so two platform admins saving at once means the last save wins; both writes are audited. The dialog's "from" values are those loaded with the page.
+Concurrency note: the send carries the "from" values loaded with the page; if the stored values no longer match, the save is refused with `settings_changed` (owner default D4) instead of silently overwriting another admin's change. The architect names the request shape.
 
 ### 3d. Page states
 | State | Copy |
@@ -290,21 +291,21 @@ Final order and roles:
 | queue.tabs | Queue views / Live queue / Daily counts |
 | queue.page | Queue / Open orders at {center} today, longest wait first. Staff move orders on their phones; nothing can be changed here. / Times in {tz}. Tokens only: names and phone numbers are not shown here. |
 | queue.refresh | Updated {time} · refreshes every 30 seconds / Last updated {time} / Refresh now / Refreshing… / Connect to the internet to refresh. |
-| queue.panel | Tea counter / Shake counter / {n} waiting · {q} in queue · {p} preparing / Also {k} teas served, waiting for Tea done. / Also {k} shakes waiting for their tea. / No tea orders waiting. / No shake orders waiting. |
+| queue.panel | Tea counter / Shake counter / {n} waiting · {q} in queue · {p} preparing / Also {k} teas served, waiting for Tea done. / Also 1 tea served, waiting for Tea done. / Also {k} shakes locked until their tea is done. / Also 1 shake locked until its tea is done. / No tea orders waiting. / No shake orders waiting. |
 | queue.table | Tea counter, open orders, longest wait first / Shake counter, open orders, longest wait first / Token / State / Waiting / Guest / token {digits} / Under 1 min / {m} min / {h} h {m} min |
 | queue.states | We couldn't load the queue. / Try again / Couldn't refresh. Trying again in 30 seconds. / Not updated since {time}. These orders may have changed. / The center changed in another tab. Reload to see the queue for {center}. / The center changed in another tab. Reload the page. / This center's queue is no longer available to you. Reload the page. / Reload / No active centers yet. Create a center to see its queue. / Go to Centers |
 | queue.announce | Updated. Tea counter {n} waiting, shake counter {m} waiting. / Couldn't refresh the queue. / The queue is not up to date. / The queue is up to date again. |
 | counts.page | Daily counts / Visits, credits and waits at {center} for one service day. Service days follow {center}'s local date ({tz}). / Service day / Today / Yesterday / {Mon 14 Dec} / {Weekday d Month yyyy} / Counted at {time} / So far today · counted at {time} / Refresh |
 | counts.tiles | Visits / {m} members · {g} guests / Credits used / 1 per member visit / Credits given back / {x}% of member visits · {r} refunds · {a} adjustments / Tokens used / {n} of 9,999 / Shared by members and guests |
 | counts.outcome | Visits by outcome / Visits by outcome, {date} / All / Served / Cancelled by staff / Ended at day close / Still open / Member visits / Guest visits / Total / Served: the shake was served. Ended at day close: still open when the service day ended; for members the credit stays used unless someone gives it back. Still open: in a queue now (today) or not yet closed (the day-close job runs every 15 minutes). |
-| counts.guests | Guest drinks / Teas served to guests / Shakes served to guests / Guests use no credit. Settle cash at the counter; these counts are the check. |
-| counts.hours | Waits and visits by hour / Waits and visits by hour, {date} / Waits and visits by hour (scrolls sideways) / Hour / Visits / Guests / Teas served / Tea wait, median / Tea wait, 90th percentile / Shakes served / Shake wait, median / Shake wait, 90th percentile / Whole day / Busiest hour: {hour} ({n} visits). / Wait = time from joining the queue to served. Tea joins at check-in; the shake joins when the tea is done. 90th percentile: 9 in 10 orders were served within this time. / — (sr: no data) |
+| counts.guests | Guest drinks / Teas served to guests / Shakes served to guests / Guests use no credit. These are drinks served without a credit. |
+| counts.hours | Waits and visits by hour / Waits and visits by hour, {date} / Waits and visits by hour (scrolls sideways) / Hour / Visits / Guests / Teas served / Tea wait, median / Tea wait, 90th percentile / Shakes served / Shake wait, median / Shake wait, 90th percentile / Whole day / Busiest hour: {hour} ({n} visits). / Wait = time from joining the queue to served. Tea joins at check-in; the shake joins when the tea is done. 90th percentile: 9 in 10 orders were served within this time. Teas served and Shakes served are counted in the hour the order joined its queue, the same hour as its wait. / — (sr: no data) |
 | counts.states | No visits at {center} yet today. Check-ins and guest visits appear here. / No visits at {center} on {date}. / We couldn't load the counts. / Try again / No active centers yet. Create a center to see its counts. / Times in {tz}. Counts only: no names or phone numbers. Adjustments not linked to a visit are in the Audit log. |
-| settings | Network / Settings / These apply to every center. Staff phones and TV boards pick up a change within 10 minutes. / Refresh and display / Staff queue refresh / TV board refresh / TV keeps served orders / seconds / How often staff phones check for new orders. 1 to 30 seconds. Default 2. Current: {v} s. / How often TV boards check for changes. 1 to 30 seconds. Default 2. Current: {v} s. / How long a served order stays on the TV board. 0 to 600 seconds; 0 removes it as soon as it is served. Default 60. Current: {v} s. / Enter a whole number from 1 to 30. / Enter a whole number from 0 to 600. / Fix {n} field(s) to continue. / Review changes / Nothing changed. Edit a value first. / Past changes are listed in the Audit log. |
-| settings.dialog | Save settings? / These apply to every center. Phones and TVs pick up the change within 10 minutes. / {label}: {old} s → {new} s / 0 s (not shown) / Save settings / Saving… / Cancel / Settings saved. Phones and TVs pick them up within 10 minutes. / No change: the settings already had these values. / A value is outside its allowed range. Check the numbers and try again. / Connect to the internet to save. / We couldn't load the settings. |
+| settings | Network / Settings / These apply to every center. Staff phones and TV boards pick up a change within 10 minutes. / Refresh and display / Staff refresh / TV refresh / TV keeps served orders / seconds / How often staff phones check for new orders. 1 to 30 seconds. Default 2. Current: {v} s. / How often TV boards check for changes. 1 to 30 seconds. Default 2. Current: {v} s. / How long a served order stays on the TV board. 0 to 600 seconds; 0 removes it as soon as it is served. Default 60. Current: {v} s. / Enter a whole number from 1 to 30. / Enter a whole number from 0 to 600. / Fix {n} field(s) to continue. / Review changes / Nothing changed. Edit a value first. / Past changes are listed in the Audit log. |
+| settings.dialog | Save settings? / These apply to every center. Phones and TVs pick up the change within 10 minutes. / {label}: {old} s → {new} s / 0 s (not shown) / Save settings / Saving… / Cancel / Settings saved. Phones and TVs pick them up within 10 minutes. / No change: the settings already had these values. / Another admin changed these settings. The current values are shown; review and save again. / A value is outside its allowed range. Check the numbers and try again. / Connect to the internet to save. / We couldn't load the settings. |
 | centers | Show inactive centers / Hide inactive centers / Showing {n} active centers. / Showing 1 active center. / Showing all {n} centers, active first. / No active centers. Create a center, or show inactive centers to reactivate one. |
 
-Settings labels deliberately differ from the audit Details labels ("Staff refresh", "TV refresh", "TV keeps served orders", `audit-copy.ts` l.154–158); see owner decision UX-5.
+Settings labels are the audit Details labels ("Staff refresh", "TV refresh", "TV keeps served orders", `audit-copy.ts` l.154–158), owner default UX-5 (b); `audit-copy.ts` is not changed.
 
 ---
 
@@ -316,7 +317,7 @@ Settings labels deliberately differ from the audit Details labels ("Staff refres
 
 **Queue monitor**
 - **UX-AC-A3** Given open orders at E2E Center (tea `015` guest queued first, tea `012` member queued second, tea `013` preparing, shake `010` queued), when a center admin opens Queue, then the Tea counter table lists `015`, `012`, `013` in that order with states "○ In queue", "○ In queue", "◐ Preparing", `015` shows "◇ Guest" and no other row does, the count line reads "3 waiting · 2 in queue · 1 preparing", the Shake counter lists `010`, and no member name, phone, drink label or UUID appears in the page text, accessible names or RSC payload (07 UX-AC-15 regex set).
-- **UX-AC-A4** Given a tea `served` and a shake `locked` today, then neither appears in a table, and the lines "Also 1 tea served, waiting for Tea done." and "Also 1 shake waiting for their tea." show.
+- **UX-AC-A4** Given a tea `served` and a shake `locked` today, then neither appears in a table, and the lines "Also 1 tea served, waiting for Tea done." and "Also 1 shake locked until its tea is done." show.
 - **UX-AC-A5** (metric 4) Given the monitor open and visible, when staff advance `012` to Preparing, then within 31 s the row shows "◐ Preparing" without a page reload; when "Refresh now" is pressed, then the change shows after one read and the announcer says "Updated. Tea counter {n} waiting, shake counter {m} waiting."
 - **UX-AC-A6** Given a center admin of E2E Center, then no token of E2E Center B appears; given a platform admin who switches the header center to E2E Center B, then the page shows B's orders and the intro names B.
 - **UX-AC-A7** Given the refresh fails (double), then the last rows stay, "! Couldn't refresh. Trying again in 30 seconds." shows; given 60 s without a good read, then "! Not updated since {time}. These orders may have changed." shows and the status text reads "Last updated {time}"; when a read succeeds, then both lines disappear and the announcer says "The queue is up to date again."
@@ -340,8 +341,8 @@ Settings labels deliberately differ from the audit Details labels ("Staff refres
 
 **Settings**
 - **UX-AC-A23** Given a center admin opening `/console/settings`, then they land on `/console`; given a platform admin, then three fields show the current values (2, 2, 60) with "Current: 2 s." / "Current: 60 s." in their help.
-- **UX-AC-A24** Given values "0", "31" and "2.5", when "Review changes" is pressed, then nothing is sent, "Fix 3 fields to continue." shows, each field shows its range error, focus is on "Staff queue refresh", and each invalid field has `aria-invalid="true"` with the error in `aria-describedby`; given unchanged values, then "Nothing changed. Edit a value first." shows and no dialog opens.
-- **UX-AC-A25** (metric 6, ephemeral only) Given staff 3, when "Review changes" → the dialog lists only "Staff queue refresh: 2 s → 3 s" → "Save settings", then exactly one request is sent (double click included), the toast "Settings saved. Phones and TVs pick them up within 10 minutes." shows, the help reads "Current: 3 s.", and exactly one `platform.settings_changed` audit row exists; when the same values are saved again via the API (form shows "Nothing changed"), then no new audit row. Teardown restores 2000/2000/60.
+- **UX-AC-A24** Given values "0", "31" and "2.5", when "Review changes" is pressed, then nothing is sent, "Fix 3 fields to continue." shows, each field shows its range error, focus is on "Staff refresh", and each invalid field has `aria-invalid="true"` with the error in `aria-describedby`; given unchanged values, then "Nothing changed. Edit a value first." shows and no dialog opens.
+- **UX-AC-A25** (metric 6, ephemeral only) Given staff 3, when "Review changes" → the dialog lists only "Staff refresh: 2 s → 3 s" → "Save settings", then exactly one request is sent (double click included), the toast "Settings saved. Phones and TVs pick them up within 10 minutes." shows, the help reads "Current: 3 s.", and exactly one `platform.settings_changed` audit row exists; when the same values are saved again via the API (form shows "Nothing changed"), then no new audit row. Teardown restores 2000/2000/60.
 - **UX-AC-A26 ♿** Given the dialog with keyboard only, then focus starts on the title "Save settings?", TAB reaches "Save settings" → "Cancel", Esc closes (not while "Saving…"), focus stays trapped and returns to "Review changes" on close; every field has a visible label and the visible unit "seconds"; inputs are ≥ 48 px high; axe 0 serious/critical on the page and with the dialog open.
 - **UX-AC-A27** Given offline, then "Review changes" is disabled with "Connect to the internet to save." under it; given a send with no answer, when "Save settings" is pressed again, then the same idempotency key is sent; after a definite answer, a new key.
 
@@ -350,21 +351,29 @@ Settings labels deliberately differ from the audit Details labels ("Staff refres
 - **UX-AC-A29** Given a center just deactivated on its detail page, then the default list no longer lists it and "Show inactive centers" lists it with "○ Inactive"; its detail page still opens by slug.
 - **UX-AC-A30** Given no active centers, then the default view (and the `/console` landing) shows "No active centers. Create a center, or show inactive centers to reactivate one." with the toggle link; the hosted default render lists only active centers (intent metric 7).
 
+**Added 16 Dec (owner defaults, planner check)**
+- **UX-AC-A31** (ephemeral only) Given a platform admin with Settings open showing 2/2/60, and the stored staff value changed to 4 s through the API after the page loaded, when they set staff to 3 and press "Review changes" → "Save settings", then nothing is written (no new `platform.settings_changed` audit row, stored staff stays 4 s), the dialog closes, the alert "Another admin changed these settings. The current values are shown; review and save again." shows and has focus, the staff field shows 4 with "Current: 4 s." in its help, and no "Settings saved" toast appears. Teardown restores 2000/2000/60.
+- **UX-AC-A32** Given a past day whose visits fall in 7–8 am and 10–11 am only, then the hourly table has exactly the rows 7–8 am, 8–9 am, 9–10 am, 10–11 am (the middle two with zeros and "—" waits) plus "Whole day"; given today with the last visit at 9:20 am and the current time 11:40 am, then the last hour row is 9–10 am (no rows up to the current hour); the footnote "Teas served and Shakes served are counted in the hour the order joined its queue, the same hour as its wait." shows under the table.
+- **UX-AC-A33** Given the "Guest drinks" section, then its note reads exactly "Guests use no credit. These are drinks served without a credit."
+
 ---
 
-## 9. Owner decisions (numbered; recommendation first)
-- **UX-1 Where the daily counts live.** (a) own sub-page `/console/queue/counts` behind a "Daily counts" tab under the one "Queue" nav item; (b) a section below the live monitor on `/console/queue`; (c) a third nav item "Daily counts". **Recommend (a)** (§2a: refresh rhythm, read cost, quiet screen readers, P-5 nav unchanged).
-- **UX-2 Seconds precision in Settings.** (a) whole seconds only (1–30, 0–600); a stored value that is not a whole second (only possible through a past raw call) is shown exactly in "Current" and replaced on the next save, visible as old → new in the dialog; (b) allow one decimal (e.g. 1.5 s). **Recommend (a)**: simpler to type and to read; sub-second tuning is not an R1 need.
-- **UX-3 Context lines on the monitor** ("Also k teas served, waiting for Tea done." / "Also k shakes waiting for their tea."). (a) show them (same read, explains a held-up shake queue); (b) leave them out (strictly the intent's "open orders"). **Recommend (a)**; cut first if 08-A slips.
-- **UX-4 Credit-backs split.** (a) "Credits given back" tile with "{r} refunds · {a} adjustments" and the % of member visits; (b) one number only. **Recommend (a)**: same read, shows whether staff refunds or admin adjustments dominate.
-- **UX-5 Setting names.** (a) form labels "Staff queue refresh", "TV board refresh", "TV keeps served orders", and change the audit Details labels to match in the same 08-A step (`audit-copy.ts`, a web-only change plus its unit test, which is an existing-test change not listed in O-4); (b) form uses the audit labels "Staff refresh" / "TV refresh" / "TV keeps served orders" so no existing test changes. **Recommend (b)** if any doubt about O-4 scope (O-4 approved exactly three test changes); the form copy then reads "Staff refresh" and "TV refresh" with the same help text. This draft writes (a) labels in §3a; the orchestrator swaps them if the owner picks (b).
+## 9. Owner decisions (resolved)
+All five are **owner default (16 Dec 11:47)**: the owner's standing instruction "proceed with your recommendation as default" applies the recommendation below. Plan decision numbers in brackets.
+- **UX-1 Where the daily counts live** [D1]. **(a) own sub-page `/console/queue/counts`** behind a "Daily counts" tab under the one "Queue" nav item. Rejected: (b) a section below the live monitor; (c) a third nav item. Reasons §2a. Owner default (16 Dec 11:47).
+- **UX-2 Seconds precision in Settings** [D7]. **(a) whole seconds only** (1–30, 0–600); a stored value that is not a whole second (only possible through a past raw call) is shown exactly in "Current" and replaced on the next save, visible as old → new in the dialog. Rejected: (b) one decimal. Owner default (16 Dec 11:47).
+- **UX-3 Context lines on the monitor** [D8]. **(a) show them**: "Also {k} teas served, waiting for Tea done." and "Also {k} shakes locked until their tea is done." (singular forms in §7). Rejected: (b) leave them out. Cut first if 08-A slips. Owner default (16 Dec 11:47).
+- **UX-4 Credit-backs split** [D9]. **(a) "Credits given back" tile with "{r} refunds · {a} adjustments" and the % of member visits.** Rejected: (b) one number only. Owner default (16 Dec 11:47).
+- **UX-5 Setting names** [D6]. **(b) the form uses the audit log labels "Staff refresh", "TV refresh", "TV keeps served orders"** (`audit-copy.ts` l.154–158, unchanged), so no existing test changes beyond O-4. Applied in §3a, §3b, §7 and UX-AC-A24/A25. Rejected: (a) new labels plus an `audit-copy.ts` change. Owner default (16 Dec 11:47).
+
+Also applied as owner defaults (architect/plan items that shape UX copy): D4 settings refuse with `settings_changed` (§3c, UX-AC-A31); D5 nearest-rank percentile (§10 4).
 
 ## 10. Conflicts and notes for the intent / architect
 1. **No conflict with P-5** if UX-1 (a): the counts page is a sub-route of "Queue". UX-1 (c) would conflict.
 2. **Monitor rows exclude served teas and locked shakes** (they are not counter work). The intent says "open tea and shake orders per counter"; this draft defines open = `queued` + `preparing` (the TV board's open set) and reports the other two as context counts (UX-3). Architect to confirm the read carries the states.
 3. **Refresh call needs a mismatch answer** (§1c "center changed elsewhere", "no longer available"): the server function must compare the named center with the viewer's current active center and eligibility and say which, not silently read the cookie's center (D-30). Architect names it.
-4. **Hour buckets** (visit creation hour for Visits/Guests; order `queued_at` hour for waits) and the **percentile method** (nearest-rank vs interpolated) must match the SQL check in metric 2; the architect fixes the method, the UX only formats it.
+4. **Hour buckets** (visit creation hour for Visits/Guests; order `queued_at` hour for waits) and the **percentile method** must match the SQL check in metric 2; method = nearest-rank (owner default D5, 16 Dec 11:47); the UX only formats it (whole seconds, §0 6).
 5. **Pluralisation** (`1 refund`, `1 adjustment`, `1 tea`, `1 shake`, `1 active center`, `1 member`, `1 guest`) is required everywhere a count meets a noun.
 6. **The RSC payload carries a center id for the monitor** (the client must name its center when polling, D-30). 07's AuditFilters kept center ids out of client props (spec ec54e2d #4); the architect decides whether the id may travel to the client or the refresh is a server action bound on the server. A UUID of a center is not personal data, but the 07 rule exists, so it is flagged.
-7. **Settings stale "from" values:** last write wins; acceptable for the pilot (both writes audited) [Likely].
+7. **Settings stale "from" values:** resolved by D4: the save is refused with `settings_changed` when the stored values differ from those the page loaded (§3c); the architect defines how the "from" values travel.
 8. **ui-reference additions proposed** (orchestrator/owner applies): (i) auto-refresh status pattern (status text not live; announcer only for manual refresh, failure, stale, recovery; stale = lime "! Not updated since {time}…"); (ii) web Guest tag "◇ Guest" outline chip; (iii) view tabs as links with `aria-current`, not a tablist; (iv) numeric tables scroll sideways in a labelled focusable region instead of turning into cards.
