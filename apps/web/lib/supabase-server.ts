@@ -134,7 +134,9 @@ export type ConsoleAction =
   | 'member.resume'
   | 'ledger.grant'
   | 'ledger.opening_balance'
-  | 'ledger.void';
+  | 'ledger.void'
+  // 08-A (spec API §3, P-8; D-59)
+  | 'platform.settings';
 
 /** Failure extras (03, API → Error codes): `membershipId` (already_member), `orderId` (order_id_taken), `balance`
  * (would_go_negative). */

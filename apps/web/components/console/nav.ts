@@ -36,8 +36,8 @@ export const NAV_ITEMS: readonly NavItem[] = [
     roles: ['platform_admin', 'center_admin'],
     needsCenter: 'Create a center first',
   },
+  { kind: 'link', label: 'Settings', href: '/console/settings', roles: ['platform_admin'] },
   { kind: 'soon', label: 'Credits' },
-  { kind: 'soon', label: 'Settings' },
 ];
 
 export type ResolvedNavItem =
