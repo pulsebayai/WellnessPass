@@ -759,7 +759,10 @@ describe('DailyCountsView (A11): tiles, outcome table, guest drinks, hourly tabl
 
   it('footer: "Times in Asia/Kolkata. Counts only: no names or phone numbers. Adjustments not linked to a visit are in the Audit log." ("Audit log" → /console/audit)', async () => {
     const html = await renderComponent(await component(VIEW_COMPONENT, 'DailyCountsView'), props(golden()));
-    expect(textOf(html)).toContain('Times in Asia/Kolkata. Counts only: no names or phone numbers. Adjustments not linked to a visit are in the Audit log.');
+    // textOf turns every tag into a space, so "…Audit log</a>." would read "…Audit log ." Drop a closing </a> only when the
+    // punctuation follows it directly in the markup (no whitespace, which would render), then compare the copy exactly.
+    const footerText = textOf(html.replace(/<\/a>(?:<!-- -->)?([.,])/g, '$1'));
+    expect(footerText).toContain('Times in Asia/Kolkata. Counts only: no names or phone numbers. Adjustments not linked to a visit are in the Audit log.');
     expect(html).toMatch(/<a[^>]*href="\/console\/audit"[^>]*>\s*Audit log\s*<\/a>/);
     expect(html.match(UUID_G), 'no UUID in the counts markup').toBeNull();
   });
