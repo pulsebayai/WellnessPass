@@ -174,22 +174,30 @@ describe('queue-monitor-query: reads (API §1, Risk 1)', () => {
     expect(callsOf(requests[1]!, 'eq')).toContainEqual(['service_day', '2026-12-17']);
   });
 
-  it('every read (centers and each visits page) carries abortSignal(AbortSignal.timeout(8_000))', async () => {
+  it('one shared deadline per call (ruling 15): AbortSignal.timeout called exactly once, with 8_000, and that same signal on every request (centers + each visits page)', async () => {
     const { loadQueueMonitor } = await load();
     use([ok({ timezone: 'Asia/Kolkata' }), ok(visits(1, 1000)), ok(visits(1001, 5))]);
     await loadQueueMonitor(CENTER);
     expect(requests).toHaveLength(3);
-    const madeBy8s = timeoutSpy.mock.calls
-      .map((args, i) => ({ ms: args[0], signal: timeoutSpy.mock.results[i]!.value as AbortSignal }))
-      .filter((t) => t.ms === 8_000)
-      .map((t) => t.signal);
+    expect(timeoutSpy).toHaveBeenCalledTimes(1);
+    expect(timeoutSpy).toHaveBeenCalledWith(8_000);
+    const deadline = timeoutSpy.mock.results[0]!.value as AbortSignal;
+    expect(deadline).toBeInstanceOf(AbortSignal);
     for (const req of requests) {
       const sig = callsOf(req, 'abortSignal');
       expect(sig).toHaveLength(1);
-      expect(sig[0]![0]).toBeInstanceOf(AbortSignal);
-      expect(madeBy8s).toContain(sig[0]![0]);
+      expect(sig[0]![0]).toBe(deadline);
     }
-    expect(timeoutSpy.mock.calls.every((args) => args[0] === 8_000)).toBe(true);
+  });
+
+  it('a second call creates its own deadline (one AbortSignal.timeout per call)', async () => {
+    const { loadQueueMonitor } = await load();
+    use([ok({ timezone: 'Asia/Kolkata' }), ok([])]);
+    await loadQueueMonitor(CENTER);
+    use([ok({ timezone: 'Asia/Kolkata' }), ok([])]);
+    await loadQueueMonitor(CENTER);
+    expect(timeoutSpy).toHaveBeenCalledTimes(2);
+    expect(timeoutSpy.mock.calls).toEqual([[8_000], [8_000]]);
   });
 
   it('AC-A2 least data: the visits select names no id, user_id or membership_id (and no name/phone/label column)', async () => {
@@ -364,6 +372,23 @@ describe('queue-monitor-query: aggregation (AC-A1, AC-A2)', () => {
     const snap = await loadQueueMonitor(CENTER);
     expect(snap!.shake.map((r) => r.tokenNo)).toEqual([4, 7, 9]);
     expect(snap!.tea).toEqual([]);
+  });
+
+  it('ruling 10: sort is code-unit string order of queuedAt, so microseconds count (…:00.12 < …:00.123001 < …:00.123999; Date.parse would tie the last two)', async () => {
+    const { loadQueueMonitor } = await load();
+    const mk = (t: number, queuedAt: string): VisitRow => ({
+      token_no: t,
+      kind: 'member',
+      orders: [
+        { kind: 'tea', state: 'completed', queued_at: q('04:00:00.000000') },
+        { kind: 'shake', state: 'queued', queued_at: queuedAt },
+      ],
+    });
+    // token 3 has the earlier µs but the higher token: a Date.parse tie would put token 2 first
+    use([ok({ timezone: 'Asia/Kolkata' }), ok([mk(2, q('04:20:00.123999')), mk(3, q('04:20:00.123001')), mk(4, q('04:20:00.12'))])]);
+    const snap = await loadQueueMonitor(CENTER);
+    expect(snap!.shake.map((r) => r.tokenNo)).toEqual([4, 3, 2]); // .12 (= .120000, trimmed by Postgres) < .123001 < .123999
+    expect(snap!.shake.map((r) => r.queuedAt)).toEqual([q('04:20:00.12'), q('04:20:00.123001'), q('04:20:00.123999')]);
   });
 
   it('guest orders are never dropped: a day of guests only gives tea and shake rows with visitKind guest', async () => {

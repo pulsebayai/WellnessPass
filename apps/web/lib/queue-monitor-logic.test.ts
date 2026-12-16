@@ -318,24 +318,24 @@ describe('queue-monitor-logic: nextDelayMs', () => {
 });
 
 describe('queue-monitor-logic: waitingMs (AC-A1, fixed per snapshot, no client clock)', () => {
-  it('serverNow − queuedAt in ms (µs timestamps truncate like Date.parse); 4 min → 240000', async () => {
+  it('serverNow − queuedAt in ms (PostgREST +00:00 text, µs truncate like Date.parse); 4 min → 240000', async () => {
     const { waitingMs } = await load();
     expect(waitingMs({ queuedAt: '2026-12-16T04:56:00.000000+00:00' }, '2026-12-16T05:00:00.000Z')).toBe(240_000);
     expect(waitingMs({ queuedAt: '2026-12-16T04:56:00.123456+00:00' }, '2026-12-16T05:00:00.000Z')).toBe(239_877);
-    expect(waitingMs({ queuedAt: '2026-12-16T10:26:00+05:30' }, '2026-12-16T05:00:00.000Z')).toBe(240_000);
+    expect(waitingMs({ queuedAt: '2026-12-16T04:56:00+00:00' }, '2026-12-16T05:00:00.000Z')).toBe(240_000);
   });
 
   it('clamped at 0 when queuedAt is after serverNow', async () => {
     const { waitingMs } = await load();
-    expect(waitingMs({ queuedAt: '2026-12-16T05:00:05.000Z' }, '2026-12-16T05:00:00.000Z')).toBe(0);
-    expect(waitingMs({ queuedAt: '2026-12-16T05:00:00.000Z' }, '2026-12-16T05:00:00.000Z')).toBe(0);
+    expect(waitingMs({ queuedAt: '2026-12-16T05:00:05+00:00' }, '2026-12-16T05:00:00.000Z')).toBe(0);
+    expect(waitingMs({ queuedAt: '2026-12-16T05:00:00+00:00' }, '2026-12-16T05:00:00.000Z')).toBe(0);
   });
 
   it('independent of the client clock: same answer at T0 and one hour later', async () => {
     const { waitingMs } = await load();
-    const a = waitingMs({ queuedAt: '2026-12-16T04:56:00.000Z' }, '2026-12-16T05:00:00.000Z');
+    const a = waitingMs({ queuedAt: '2026-12-16T04:56:00+00:00' }, '2026-12-16T05:00:00.000Z');
     vi.setSystemTime(T0 + 3_600_000);
-    const b = waitingMs({ queuedAt: '2026-12-16T04:56:00.000Z' }, '2026-12-16T05:00:00.000Z');
+    const b = waitingMs({ queuedAt: '2026-12-16T04:56:00+00:00' }, '2026-12-16T05:00:00.000Z');
     expect(a).toBe(240_000);
     expect(b).toBe(240_000);
   });
@@ -361,19 +361,47 @@ describe('queue-monitor-logic: liveRequest (API §1a client call)', () => {
 });
 
 describe('queue-monitor-logic: parseLiveBody (AC-A6)', () => {
-  it('a valid body is returned with every API §1 field unchanged (no extra field beyond ok)', async () => {
+  it('a valid body → a new object with exactly the LiveBody keys (ruling 11): equal to the body without ok, ok stripped', async () => {
     const { parseLiveBody } = await load();
-    const parsed = parseLiveBody(wire(INITIAL), CENTER);
-    expect(parsed).not.toBeNull();
-    expect(parsed).toMatchObject(INITIAL);
-    for (const k of Object.keys(parsed!)) expect([...Object.keys(INITIAL), 'ok']).toContain(k);
+    const json = wire(INITIAL);
+    const parsed = parseLiveBody(json, CENTER);
+    expect(parsed).toEqual(INITIAL);
+    expect(parsed).not.toHaveProperty('ok');
+    expect(parsed).not.toBe(json);
+  });
+
+  it('unknown keys are dropped at every level (top level, row, open, context) (ruling 11)', async () => {
+    const { parseLiveBody } = await load();
+    const json = structuredClone(wire(INITIAL)) as unknown as Record<string, unknown>;
+    json.debug = 'x';
+    json.visitIds = ['20000000-0000-4000-8000-000000000001'];
+    (json.tea as Record<string, unknown>[])[0]!.visitId = '20000000-0000-4000-8000-000000000001';
+    (json.shake as Record<string, unknown>[])[0]!.memberName = 'should not pass';
+    (json.open as Record<string, unknown>).total = 3;
+    (json.open as { tea: Record<string, unknown> }).tea.served = 0;
+    (json.context as Record<string, unknown>).extra = 1;
+    const parsed = parseLiveBody(json, CENTER);
+    expect(parsed).toEqual(INITIAL);
+    expect(parsed).not.toHaveProperty('debug');
+    expect(parsed).not.toHaveProperty('visitIds');
+    expect(parsed!.tea[0]).not.toHaveProperty('visitId');
+    expect(parsed!.shake[0]).not.toHaveProperty('memberName');
+    expect(Object.keys(parsed!.open).sort()).toEqual(['shake', 'tea']);
+    expect(Object.keys(parsed!.open.tea).sort()).toEqual(['preparing', 'queued']);
+    expect(Object.keys(parsed!.context).sort()).toEqual(['shakeLocked', 'teaServed']);
+  });
+
+  it('tokenNo 1 and 9999 are valid (D-46 range)', async () => {
+    const { parseLiveBody } = await load();
+    const b = body(iso(T0), [row(1, 'tea', 'queued', '2026-12-16T04:56:00+00:00'), row(9999, 'tea', 'preparing', '2026-12-16T04:57:00+00:00')]);
+    expect(parseLiveBody(wire(b), CENTER)).toEqual(b);
   });
 
   it('empty lists and zero counts are valid', async () => {
     const { parseLiveBody } = await load();
     const empty = body(iso(T0));
     empty.context = { teaServed: 0, shakeLocked: 0 };
-    expect(parseLiveBody(wire(empty), CENTER)).toMatchObject(empty);
+    expect(parseLiveBody(wire(empty), CENTER)).toEqual(empty);
   });
 
   const mutate = (f: (b: Record<string, unknown>) => void): unknown => {
@@ -414,6 +442,21 @@ describe('queue-monitor-logic: parseLiveBody (AC-A6)', () => {
     ['row queuedAt null', mutate((b) => (tea0(b).queuedAt = null))],
     ['row queuedAt missing', mutate((b) => delete tea0(b).queuedAt)],
     ['a row that is not an object', mutate((b) => ((b.tea as unknown[])[0] = 'row'))],
+    ['row tokenNo 0', mutate((b) => (tea0(b).tokenNo = 0))],
+    ['row tokenNo 10000', mutate((b) => (tea0(b).tokenNo = 10000))],
+    ['row tokenNo -1', mutate((b) => (tea0(b).tokenNo = -1))],
+    // rows swapped between lists: open counts still agree whether counted per list or per row kind, so only the list check fires
+    [
+      'a row in the wrong list (a shake row in tea, a tea row in shake)',
+      wire({
+        ...body(iso(T0)),
+        tea: [row(5, 'shake', 'queued', '2026-12-16T04:58:00+00:00')],
+        shake: [row(6, 'tea', 'queued', '2026-12-16T04:59:00+00:00')],
+        open: { tea: { queued: 1, preparing: 0 }, shake: { queued: 1, preparing: 0 } },
+      }),
+    ],
+    ['open.tea.queued one more than the queued tea rows', mutate((b) => ((b.open as { tea: { queued: number } }).tea.queued += 1))],
+    ['open.shake.preparing 1 with no preparing shake row', mutate((b) => ((b.open as { shake: { preparing: number } }).shake.preparing = 1))],
   ];
   for (const [name, json] of cases) {
     it(`null for ${name}`, async () => {
@@ -455,7 +498,7 @@ describe('queue-monitor-logic: classifyLiveResponse (AC-A5, AC-A6)', () => {
     const { classifyLiveResponse } = await load();
     const out = classifyLiveResponse({ type: 'basic', status: 200, json: wire(INITIAL) }, CENTER);
     expect(out.kind).toBe('ok');
-    expect((out as { body: LiveBody }).body).toMatchObject(INITIAL);
+    expect(out).toEqual({ kind: 'ok', body: INITIAL });
   });
 
   const failed: [string, { type: string; status: number; json: unknown } | 'timeout' | 'network'][] = [
@@ -713,6 +756,35 @@ describe('queue-monitor-logic: createMonitorPoller — offline (FR-4, AC-A4, UX-
   });
 });
 
+describe('queue-monitor-logic: createMonitorPoller — offline at creation (ruling 14)', () => {
+  it('created with isOnline() false: online false, start() schedules no read (0 fetches past 30 s), refreshNow ignored, stale onChange at 60 s; onOnline() → 1 fetch at once, then 30 s cadence', async () => {
+    const mod = await load();
+    const h = harness(mod, { online: false });
+    expect(h.poller.state().online).toBe(false);
+    h.poller.start();
+    await at(30_000);
+    h.poller.refreshNow();
+    await at(59_999);
+    expect(h.calls).toHaveLength(0);
+    expect(h.poller.state().online).toBe(false);
+    expect(h.changes.filter((c) => rel(c) > 0)).toHaveLength(0);
+    await at(60_000);
+    expect(h.changes.map(rel)).toContain(60_000);
+    expect(mod.monitorStatus(h.poller.state(), Date.now())).toBe('stale');
+    expect(h.calls).toHaveLength(0);
+    await at(75_000);
+    h.setOnline(true);
+    h.poller.onOnline();
+    await flush();
+    expect(h.calls.map(rel)).toEqual([75_000]);
+    expect(h.poller.state().online).toBe(true);
+    await at(104_999);
+    expect(h.calls).toHaveLength(1);
+    await at(105_000);
+    expect(h.calls.map(rel)).toEqual([75_000, 105_000]);
+  });
+});
+
 describe('queue-monitor-logic: createMonitorPoller — stale wake-up (AC-A4)', () => {
   it('with no read at all (hidden from the start), onChange fires at exactly lastOkAt + 60,000 and the status is stale; nothing stale at 59,999', async () => {
     const mod = await load();
@@ -760,7 +832,7 @@ describe('queue-monitor-logic: createMonitorPoller — answers (AC-A4)', () => {
     const s = h.poller.state();
     expect(s.lastAttemptFailed).toBe(false);
     expect(s.lastOkAt).toBe(T0 + 60_000);
-    expect(s.body).toMatchObject(body(iso(T0 + 60_000), only, []));
+    expect(s.body).toEqual(body(iso(T0 + 60_000), only, []));
     expect(s.body.tea).toEqual(only);
     expect(s.body.shake).toEqual([]);
   });
