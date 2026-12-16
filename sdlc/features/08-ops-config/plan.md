@@ -328,3 +328,9 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - Assumptions: [Certain] the failure was the loading-state race (code path read; test now green on the same code); [Likely] no other spec reads a count right after a client navigation out of `/console`.
 - Testability IDs: none new.
 - Next: verifier W2b (red runs per earlier tester handoff; green run 49775947334).
+
+#### verifier · W2b (A11, A12) · 2026-12-16 (recorded by orchestrator)
+- Red run 49770168255 (e92dc61): unit 56 (50 A11 missing modules + 6 A12 guard), web e2e 13 (10 on `08 counts page not built`, 3 centers-active). Failed attempt 49772525042: real layout bug at 800 px (fixed 9354398, `relative` on scroll wrappers) + test race on `loading.tsx` (fixed 53d4fe8, waits only, nothing weakened). Green run **49775947334** (53d4fe8): all 11 jobs, web e2e 378 passed / 1 skipped / 0 flaky.
+- Scope ⊆ plan + deviation `FocusHeadingOnChange.tsx` (19-line client helper, justified and minimal: async server component and hook-free `DayPicker` cannot move focus). Existing-test edits only the owner-approved `centers-query.test.ts:250` widening and O-4 #3. Copy, ruling 28 links, picker placement (UX §13 1), testIDs exactly the list, ARIA per UX, no `role="status"`, no `.from('centers')`, shell label untouched. P-A12 closed: `/console/queue/counts` resolves, no unresolved href, `prefetch={false}` kept.
+- State: **PASS**. Orchestrator: A11, A12 ticked. Deviation `FocusHeadingOnChange.tsx` accepted (verifier); the planner records it with the UX §13 1 picker-on-error change and the A12 row for `ops-pages.test.ts` at the next plan touch.
+- Next: tester lands A13 tests (drafted f096975) + rulings §9 31–35 (741d6fb); builder A13 (pre-drafted 26f738f).
