@@ -258,3 +258,9 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - State: done, committed locally (not pushed).
 - Assumptions: [Likely] focus stays on "Refresh now" after a manual read (refocus fallback if Chromium blurs the disabled button); [Likely] hydration completes before `nextLiveRead`'s stepped 35 s in CI; [Certain] no A10 spec waits for `networkidle`.
 - Next: orchestrator pushes → full green run (CI `unit` + `web e2e`) → verifier (P-A12 four conditions, testIDs ⊆ list, ARIA only per UX §1/§12).
+
+#### verifier · A10 · 2026-12-16 (recorded by orchestrator)
+- Red run 49756954540 (ba7e667): unit 47 (route 25, ops-pages 6, console-nav 5, logic 11) and web e2e 35 (all on guard `08 queue page not built`), reasons as recorded. Intermediate failures 49758962729 (26 × faked rAF in `settleLive`) and 49763770624 (4 × axe under paused clock) were tester-helper faults, fixed in 1451fc5 + 65ae314 without weakening any assertion or timing. Green run **49766372857** (65ae314): all 11 jobs, web e2e 365 passed / 1 skipped (pre-existing 07 skip).
+- Scope ⊆ A10 files; existing-test edits only the allowed three (owner-approved `baseState` field + type line; O-4 #1 part 1 l.11/14/24/33; 2 `@smoke` appends). Copy, D-30, payload (only the center UUID), testIDs exactly the list, ARIA per UX, Settings still `soon`. P-A12 four conditions hold. §9 27 implemented as ruled.
+- State: **PASS**. Orchestrator: A10 ticked (incl. P-A11 Queue half).
+- Next: tester lands W2b (A11–A12) tests + rulings (§9 28–30, ux §13); then builder W2b.
