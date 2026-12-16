@@ -126,3 +126,14 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - State: **PASS** — 8/8 `local-sql guard:` cases red on `Cannot find package '@/e2e/test-utils/local-sql'`; green run all 11 jobs; code files only the two A1 test paths; sessions A (ad3ee36) ≠ B (2a8361f), both `test:`; guard before spawn, literal DB URL, anchored regex, no output, no shell, no secret. Infra note: 49738543691 web e2e failed at `playwright install --with-deps` (apt 403 packages.microsoft.com), superseded, not product.
 - Orchestrator: A1 ticked. Process note: docs-only pushes during a step's CI run cancel it (concurrency group); from now on spec/plan rulings are committed locally and pushed together with the next code push.
 - Next: tester lands W1a (A2–A6) tests (82e49c7 + 39ef146) and records the red run.
+
+#### tester · W1a (A2–A6) red · 2026-12-16 (red recorded by orchestrator from the tester's local report)
+- Produced: 81c88fe + 3486154 (`test:`; tests drafted in `08-w1a-draft`, cherry-picked unchanged).
+- Red run **49741907186** (3486154), `unit`: apps/web 5 files failed, 26 passed; domain 14 passed. 98 failing cases, matching the local count:
+  - `lib/ops-format.test.ts` 21 — `Cannot find package '@/lib/ops-format'`
+  - `lib/service-day.test.ts` 23 — `Cannot find package '@/lib/service-day'`
+  - `lib/platform-settings.test.ts` 26 — `Cannot find package '@/lib/platform-settings'`
+  - `lib/console-nav.test.ts` 10 — assertion diff: Queue and Settings still `soon` (O-4 #1 edit, l.11/14/24/33 only)
+  - `lib/centers-active.test.ts` 18 — 17 × `loadCentersList`/`parseShowInactive` is not a function, 1 × no `eq('is_active', true)`; 3 pins green on arrival
+- testIDs: none.
+- Next: builder W1a code (432f54e, pre-drafted) → full green run → verifier.
