@@ -309,6 +309,41 @@ describe('MenuEditor: last active item (UX §2b, UX-AC-B11, AC-B4 vt)', () => {
     for (const name of ['Ginger', 'Lemon', 'Peach']) expect(ariaDisabled(btn(MCOPY.deactivate(name))), `${name}: enabled`).toBe(false);
     expect(bodyText()).not.toContain(MCOPY.lastActive('tea_flavor'));
   });
+
+  // N-2 (reviewer · 08-B B11; ux-08b §2b: aria-disabled controls stay focusable "so … screen-reader users hear why";
+  // the §2a 5 pattern: the disabled control's aria-describedby points at its reason line). Red before the N-2 fix: the
+  // reason line is not referenced by "Deactivate Hot" (no aria-describedby).
+  /** Elements the button's aria-describedby names (ids that resolve). */
+  const describers = (b: Element) =>
+    (b.getAttribute('aria-describedby') ?? '')
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((id) => document.getElementById(id))
+      .filter((el): el is HTMLElement => el !== null);
+
+  it('"Deactivate Hot" (only active temperature) → aria-describedby names the element holding the full reason sentence', async () => {
+    await h.render({ rows: placeholder({ inactive: ['Cold'] }) });
+    const b = btn(MCOPY.deactivate('Hot'));
+    const reason = MCOPY.lastActive('tea_temperature');
+    const els = describers(b);
+    expect(els.map((el) => norm(el.textContent)), `aria-describedby of "Deactivate Hot" → "${reason}"`).toContain(reason);
+    const line = els.find((el) => norm(el.textContent) === reason)!;
+    expect(rowOf('Hot').contains(line), 'the reason line sits under the Hot row').toBe(true);
+    expect(described(b)).toContain(reason);
+  });
+
+  it('not the only active item → Deactivate has no aria-describedby to a reason line', async () => {
+    await h.render({ rows: placeholder({ inactive: ['Cold'] }) });
+    for (const name of ['Ginger', 'Lemon', 'Peach', 'Vanilla', 'Chocolate', 'Strawberry']) {
+      const b = btn(MCOPY.deactivate(name));
+      expect(ariaDisabled(b), `${name}: enabled`).toBe(false);
+      expect(b.getAttribute('aria-describedby'), `${name}: no aria-describedby`).toBeNull();
+    }
+    await h.rerender(placeholder());
+    for (const name of ['Hot', 'Cold']) {
+      expect(btn(MCOPY.deactivate(name)).getAttribute('aria-describedby'), `${name}: two active temperatures, no aria-describedby`).toBeNull();
+    }
+  });
 });
 
 describe('MenuEditor: kind full at 50 items, inactive included (UX §2a 5, UX-AC-B20, AC-B8 vt)', () => {

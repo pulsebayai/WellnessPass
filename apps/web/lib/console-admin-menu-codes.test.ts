@@ -84,6 +84,33 @@ describe('consoleAdmin keeps the menu answers already in ERROR_CODES (pins)', ()
   }
 });
 
+// 08-B reviewer N-1 (plan.md "reviewer · 08-B B11"; spec-08b AC-B6 and API §2: `name_taken` 409 `{itemId}` of the
+// clashing item; ux-08b §3d: the dialog shows the §3a duplicate copy for that item, active or inactive). The failure
+// must carry the clashing item's id to the dialog; an id that is not a UUID is dropped (never shown, never trusted).
+// Red before the N-1 fix: `consoleAdmin` copies only currentRole / membershipId / orderId / balance, so `itemId` is lost.
+describe('name_taken keeps the clashing itemId (N-1; spec API §2, AC-B6)', () => {
+  const CLASH = '70000000-0000-4000-8000-0000000000b6';
+  for (const action of ['menu.add', 'menu.rename'] as const) {
+    it(`${action}: name_taken with a UUID itemId → {ok:false, code:'name_taken', itemId}`, async () => {
+      answer(409, { ok: false, code: 'name_taken', itemId: CLASH });
+      const r = await call(action, { idempotencyKey: KEY, centerId: CENTER, itemId: ITEM, label: 'E2E Mango' });
+      expect(r).toEqual({ ok: false, code: 'name_taken', itemId: CLASH });
+    });
+  }
+  for (const bad of ['not-a-uuid', '', `${CLASH} `, `${CLASH}0`, 7, null, { id: CLASH }, [CLASH]] as const) {
+    it(`a non-UUID itemId ${JSON.stringify(bad)} is dropped → {ok:false, code:'name_taken'}`, async () => {
+      answer(409, { ok: false, code: 'name_taken', itemId: bad });
+      const r = await call('menu.add', { idempotencyKey: KEY, centerId: CENTER, kind: 'tea_flavor', label: 'E2E Mango' });
+      expect(r).toEqual({ ok: false, code: 'name_taken' });
+    });
+  }
+  it('name_taken without itemId → {ok:false, code:"name_taken"} (no itemId key)', async () => {
+    answer(409, { ok: false, code: 'name_taken' });
+    const r = await call('menu.add', { idempotencyKey: KEY, centerId: CENTER, kind: 'tea_flavor', label: 'E2E Mango' });
+    expect(r).toEqual({ ok: false, code: 'name_taken' });
+  });
+});
+
 describe('every other unknown code still becomes error', () => {
   for (const code of ['e2e_unknown_code', 'menu_ful', 'last_active_items', 'MENU_FULL', 'Last_active_item', ' menu_full']) {
     it(`${JSON.stringify(code)} → error`, async () => {

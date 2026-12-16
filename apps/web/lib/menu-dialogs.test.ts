@@ -321,6 +321,30 @@ describe('Add dialog: send and results (UX §3a, §3d, UX-AC-B5 vt half, B20)', 
     expect(document.activeElement).toBe(nameInput());
   });
 
+  // N-1 (reviewer · 08-B B11; ux-08b §3d `name_taken` → the §3a duplicate copy for the clashing item; spec AC-B6
+  // `{itemId}` of the clashing item). The page read Peach (inactive) / Ginger (active); another admin then renamed it to
+  // "Mango", so the client check passes and the server answers name_taken naming that item. Pins at the dialog level
+  // (the action is mocked here, so these pass once `itemId` is in the mocked reply); the red half of N-1 is
+  // `console-admin-menu-codes.test.ts` and `menu-name-taken-chain.test.ts` (the id never reached the dialog).
+  for (const [who, inactive, want] of [
+    ['Peach (inactive on the page)', ['Peach'], MCOPY.dupInactive('Mango')],
+    ['Ginger (active on the page)', [], MCOPY.dupActive('tea_flavor', 'Mango')],
+  ] as const) {
+    it(`server name_taken {itemId} of ${who}, renamed "Mango" elsewhere → "${want}" under the field, focus on the field; dialog stays`, async () => {
+      const rows = placeholder({ inactive: [...inactive] });
+      const clash = rows.find((r) => r.kind === 'tea_flavor' && r.label === who.split(' ')[0])!;
+      replies(add(), { ok: false, code: 'name_taken', itemId: clash.id });
+      await h.render({ rows });
+      await openAdd();
+      await type('Mango');
+      await press(dialogBtn(MCOPY.addBtn));
+      expect(add(), 'the client check let it through').toHaveBeenCalledTimes(1);
+      expect(dialog()).not.toBeNull();
+      expect(fieldError()).toContain(want);
+      expect(document.activeElement).toBe(nameInput());
+    });
+  }
+
   it('server invalid_name → "Use 1 to 40 characters, without phone numbers." under the field', async () => {
     replies(add(), { ok: false, code: 'invalid_name' });
     await h.render({ rows: placeholder() });

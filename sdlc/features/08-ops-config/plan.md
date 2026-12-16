@@ -681,3 +681,22 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - Nits: **N-1** `name_taken.itemId` never copied in `supabase-server.ts:197–201`, so `MenuItemDialog.tsx:179` clash branch is dead (server race always shows the generic sentence, no re-read). **N-2** last-active Deactivate (`MenuEditor.tsx:351–365`) not linked to its reason line by `aria-describedby` (UX §2b). **N-3** migration l.49 comment "takes no row lock" ignores the tooling-only >999 renumber. **N-4** e853931 (`arch:`) also edited ux-08b.md.
 - Orchestrator decision (owner standing default): take N-1 and N-2 now through one fast-lane loop (tester → builder → verifier; merge cannot happen before the 02:47 IST nightly anyway); N-3 → D-66 note at close-out (no in-place migration edit); N-4 noted here.
 - Next: tester — N-1/N-2 failing tests.
+
+#### tester · 08-B N-1/N-2 · 2026-12-17
+- Read: CLAUDE.md, architecture.md, ux-08b §2a 5, §2b, §3a, §3d, spec-08b AC-B6 + API §2 (`name_taken` 409 `{itemId}`), reviewer · 08-B B11; `supabase-server.ts`, `actions.ts`, `MenuItemDialog.tsx`, `MenuEditor.tsx`.
+- Produced (`test:`, test paths only, no existing assertion changed):
+  - `apps/web/lib/console-admin-menu-codes.test.ts` + describe "name_taken keeps the clashing itemId (N-1)": UUID `itemId` kept on `menu.add`/`menu.rename`; non-UUID (`'not-a-uuid'`, `''`, padded, too long, number, null, object, array) dropped; absent → no key.
+  - `apps/web/lib/menu-name-taken-chain.test.ts` (new): real `addMenuItem`/`renameMenuItem` over the real `consoleAdmin` (admission, cookie session and `fetch` stubbed) → `{ok:false, code:'name_taken', itemId}`; non-UUID dropped (pin).
+  - `apps/web/lib/menu-dialogs.test.ts` + 2 pins: server `name_taken {itemId}` of a page-known item renamed "Mango" elsewhere → Peach inactive: "Mango is already on the list but inactive. Reactivate it instead."; Ginger active: "There is already a tea flavor called Mango."; focus on the field, dialog stays. Green on arrival (actions are mocked there; the red half is the two files above).
+  - `apps/web/lib/menu-editor.test.ts` + 2 (N-2): "Deactivate Hot" (only active) → `aria-describedby` names the element whose text is exactly "At least one tea temperature must stay active. Add or reactivate another first.", inside the Hot row; not-only rows → no `aria-describedby` (pin, green on arrival).
+- Red (local, web vitest 49 files: 5 failed / 1766 passed; exactly the new cases):
+  - console-admin-menu-codes › menu.add: name_taken with a UUID itemId — got `{ok:false, code:'name_taken'}`, `itemId` not copied by `consoleAdmin`.
+  - console-admin-menu-codes › menu.rename: name_taken with a UUID itemId — same reason.
+  - menu-name-taken-chain › addMenuItem: … itemId — same reason, through the action.
+  - menu-name-taken-chain › renameMenuItem: … itemId — same reason, through the action.
+  - menu-editor › "Deactivate Hot" (only active temperature) → aria-describedby … — `aria-describedby` absent (expected [] to include the reason).
+- CI red run: see orchestrator report (this entry is committed with the tests, L-8). Local: lint 0, typecheck 0, `scripts/tests/run.sh fast` 149/0.
+- Not written (needs designer): ux-08b §3d defines no re-read for `name_taken` (the reviewer's N-1 note "no re-read" and the task's "page re-reads"), and no copy for a server `name_taken` whose `itemId` the page has not read (its active/inactive state is unknown; the dialog falls back to the active sentence). Tests pin only what §3d + §3a define. **Blocked - needs designer** for those two points only.
+- Assumptions: [Certain] §3d `name_taken` = §3a duplicate copy for the clashing item, inactive sentence when that item is inactive; [Likely] dropping a non-UUID `itemId` matches the reviewer/orchestrator intent (spec names a UUID); [Likely] `toBeNull()` on non-only Deactivate is right (UX gives those buttons no description).
+- Testability IDs: none.
+- Next: builder — N-1 copy a UUID `itemId` onto the failure in `consoleAdmin`; N-2 link the last-active reason line by `aria-describedby`; designer answer on the two open points.
