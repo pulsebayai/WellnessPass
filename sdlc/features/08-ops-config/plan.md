@@ -302,3 +302,11 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - State: blockers 1 and 2 cleared; no builder change needed.
 - Assumptions: [Certain] item 2 is an owner-approved edit of an existing test (16 Dec), not a weakening of the `.from('centers')` guard; [Likely] React emits no comment between `</a>` and a literal "." child (vt green confirms for the current markup).
 - Next: orchestrator pushes → W2b green run → verifier (check the red run per the earlier tester entry plus this commit).
+
+#### tester · W2b (A11–A12) red · 2026-12-16 (recorded by orchestrator from the tester's local reports)
+- Produced (cherry-picked unchanged): e58f5f9, 85cc6a2, e92dc61 (`test:`; e92dc61 also widens `centers-query.test.ts:250` to `loadCenters(?:List)?`, owner OK 16 Dec) + rulings d988c61 (§9 28–30), 9bc0237 (ux §13). O-4 #3 (`centers.spec.ts:267` → `?show=inactive`) is in e58f5f9.
+- Red run **49770168255** (e92dc61):
+  - `unit`: apps/web 1 file failed, 35 passed. `lib/ops-pages.test.ts` 56: 50 A11 cases on `Cannot find package` (`@/app/console/queue/counts/page`, `@/components/console/DailyCountsView`, `@/components/console/DayPicker`), 6 A12 cases on the guard `08 centers result line not built`.
+  - `web e2e`: 13 failed, 365 passed, 1 skipped. `daily-counts.spec.ts` 7 + `ops-a11y.spec.ts` 3 on the guard `08 counts page not built`; `centers-active.spec.ts` 3 (toggle link missing; inactive still in the default list; AC-A19 empty card missing). Pins green (`centers.spec.ts:267`, A10 smoke).
+- testIDs for the builder: `counts-tile-visits|credits-used|credit-backs|tokens`, `counts-tile-credit-backs-sub`, `counts-guest-tea|shake`, `counts-busiest`, `counts-empty`, `data-ms` on wait cells, `centers-result-line`.
+- Next: builder W2b (pre-drafted 1bea408) → full green → verifier; planner records the UX §13 1 picker-on-error change, the A12 row for `ops-pages.test.ts` and the builder's `FocusHeadingOnChange.tsx` deviation.
