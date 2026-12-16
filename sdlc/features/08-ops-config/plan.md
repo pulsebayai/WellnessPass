@@ -37,3 +37,6 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - State: done (draft).
 - Assumptions: [Likely] counts as a sub-page under Queue (UX-1); [Likely] guest tag contrast from tokens; percentile method + hour buckets answered by the architect (nearest rank; visits by `accepted_at` hour, waits by `queued_at` hour).
 - Next: tester — Test strategy for spec-08a; planner — AC check vs intent; then owner spec gate (A-1..A-6, UX-1..UX-5).
+
+#### orchestrator · owner standing instruction · 2026-12-16 11:47 IST
+- Owner (in meetings for a few hours): "Please proceed with your recommendation as default." Applied to every 08 gate decision until the owner returns; each decision taken this way is logged as **"owner default (16 Dec 11:47)"** with the recommended option, and the owner may reverse any of them. Not covered: merges to main and anything irreversible (explicit per-PR OK still required, CLAUDE.md).
