@@ -68,3 +68,10 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - State: done (draft; awaiting architect + tester check, then owner plan gate)
 - Assumptions: [Certain] no `packages/**`/mobile/supabase/.github change needed; [Likely] `local-sql.ts` is test-only and local-only but kept single with two tester sessions (CLAUDE.md DB-URL rule, L-5); [Likely] P-A3/P-A5 helper names (`loadCentersList`, `parseShowInactive`, `loadCenterTimezone`) are acceptable additions to the spec API; [Uncertain] 07 B15/B16 dates (17 Dec) drive Day 1 and the merge
 - Next: architect — check P-A3..P-A6 against the spec API and the lock table; tester — check step reds and the per-step split of `ops-pages.test.ts` / `ops-a11y.spec.ts`; owner — plan gate (R-1..R-3); A0 after 07 B15
+
+#### architect · plan 08-A review · 2026-12-16
+- Read: CLAUDE.md, architecture.md (locks, D-30, D-43, D-56/57/59/62, grants, Test paths), roadmap.md, plan-08a.md at 936be76, spec-08a.md (approved), ux-08a.md §4/§6, code facts (centers-query.ts, CentersTable/pages, supabase-server.ts `ConsoleAction`, access.ts, `@wp/domain` `OrderState`, `Modal.nextKey`), origin/main c55bbf7, `volume-timing.test.sh` claims method
+- Produced: plan-08a.md "Architect review" (verdict: approve with changes) + step fixes (R-1 Day 1 = 16 Dec and A0 without B15 gate, R-2/R-3 owner defaults recorded, A0 rewrite, A16 diff base fix, A14 guard/claims, A12 retry/toggle hrefs, A6 `inactiveExist` semantics, A9 `OrderState`); spec-08a.md API §8 (P-A3..P-A6 accepted, one-line notes)
+- State: done (owner plan gate still pending; nothing marked approved)
+- Assumptions: [Certain] no step crosses the schema or architecture lock; [Certain] `origin/main...HEAD` after A15 is the correct Hard-limits base; [Likely] volume centers may lack menu/staff rows for A14, created inside the rolled-back transaction; [Likely] no existing e2e follows the new nav links
+- Next: tester — check step reds; owner — plan gate; orchestrator — A0 today (merge main, BASE_08A, restricted-paths diff)

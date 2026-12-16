@@ -292,6 +292,13 @@ export function formatHourBucket(hour: number): string;         // '7–8 am', '
 ```
 Tokens use `formatToken` from `@wp/domain` (import only). Screen-reader variants (e.g. "token 0 1 5", "no data") are the component's job, from UX §0.6/§7.
 
+### 8. Plan-review additions (architect, 16 Dec, from plan-08a.md P-A3..P-A6)
+- `web/lib/centers-query.ts`: `loadCentersList(showInactive: boolean): Promise<{ rows: CenterRow[]; inactiveExist: boolean } | null>` — wraps `loadCenters({ activeOnly: !showInactive })` and sends the §4 probe only when the active list is empty; `inactiveExist` picks the empty-card copy only (P-A3).
+- `web/lib/centers-query.ts`: `parseShowInactive(raw: unknown): boolean` — `raw === 'inactive'`, anything else false; used by `/console` and `/console/centers` (P-A3).
+- `web/lib/daily-counts-query.ts`: exported `VisitRow` / `CreditBackRow` = the §2.1 select strings as types; order `state` is `OrderState` from `@wp/domain` (type-only import) (P-A4).
+- `web/lib/daily-counts-query.ts`: `loadCenterTimezone(centerId: string): Promise<string | null>` — the §2.1 centers read through `validTimezone`; used by `loadDailyCounts` and the counts page to compute T; the double PK read per render is accepted (P-A5).
+- `web/components/console/QueueTabs.tsx`, `QueueCounterTable.tsx`, `GuestTag.tsx`, `DayPicker.tsx` — the UX §6 components as their own files; `DailyCountsView.tsx` holds UX §6's "DailyCounts sections"; the confirm dialog lives in `SettingsForm.tsx` (P-A6).
+
 ## Existing code affected
 | File | Change | Tests touching it today |
 |---|---|---|
