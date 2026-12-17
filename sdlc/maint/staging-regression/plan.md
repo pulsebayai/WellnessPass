@@ -40,3 +40,10 @@ First staging regression run 50051645023 (main 8fea939) failed 3 checks, none in
 
 #### orchestrator · R2 red recorded · 2026-12-17
 - Red run **50060105854** (c41e0e4, ci dispatched on the branch before the PR existed), `unit` job 154328473412: only `regression-wiring.test.sh` case 37 fails — 7 checks (A notice-only: exit 0 / "matches migrations" / no "SCHEMA DRIFT" / notice reported to evidence; C notice + ALTER DEFAULT PRIVILEGES: exit 0 / matches / no SCHEMA DRIFT), because the filter counts the CLI ▲/●/│ lines as object drift. Cases 1–36 pass. Next: builder, regression.yml drift filter only.
+
+### 2026-12-17 · builder · R2
+- **Read:** CLAUDE.md, architecture.md, this plan (tester R2 handoff, red run 50060105854), regression.yml step "(a) Migration drift", regression-wiring.test.sh case 37.
+- **Produced:** `.github/workflows/regression.yml` drift step only: after the existing ALTER DEFAULT PRIVILEGES split, lines whose first non-space character is a Supabase CLI decoration (`▲ ● │ ◇ ◆ └ ┌`, regex alternation so it works in any locale) are written to new evidence file `test-results/schema-diff-notices.txt` and excluded from the drift decision; every remaining non-blank, non-`--` line is still `SCHEMA DRIFT` (exit 1, `schema-diff-objects.sql` printed) as before. The filtered text is held in a variable (no pipe into `grep -q`, so no SIGPIPE/pipefail false negative). ADP handling, other steps and files unchanged.
+- **State:** local `bash scripts/tests/regression-wiring.test.sh` all cases pass (1–37; also under `LC_ALL=C`); `pnpm lint` and `pnpm typecheck` clean. CI result: see the PR.
+- **Assumptions:** [Likely] the set beyond the fixture's ▲ ● │ (◇ ◆ └ ┌, the CLI's other clack decorations) matches the orchestrator's contract; none can start SQL. [Certain] no test path edited.
+- **Next:** verifier (script/CI checklist) on the PR's green `ci` run.
