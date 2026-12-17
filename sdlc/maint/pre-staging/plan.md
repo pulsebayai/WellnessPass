@@ -85,9 +85,9 @@ None is batched: #64 is a CI/config change, the guard is a script that receives 
 - [x] **S3 verifier.** The red run failed for the stated reasons. Full green. Diff ⊆ §3 row C. Guard runs before any network use. No existing case is edited. The `SAFE_REFS` line is byte-identical. Hook untouched.
 
 **Item B: #64 scan-hook pin**
-- [ ] **S4 tester (red).** Edit `eas-scan-hook.test.sh` checks 1–2 to the §2.2 contract, **only after owner approval Q2** (record it in the handoff as "owner-approved test change", with its date). Header comment updated. Checks 3–4 are untouched. Push, confirm red in `unit` (check 1: dev/staging/production lack "0"; check 2: deploy.yml lacks both occurrences). Commit `test:`.
-- [ ] **S5 builder.** §2.2 edits to `eas.json` and `deploy.yml` (two lines; nothing else in either file). Run locally: `bash scripts/tests/eas-scan-hook.test.sh`, `bash scripts/tests/eas-build-sentry.test.sh` and `bash scripts/tests/mobile-native-unchanged.test.sh`. Stop and log `Blocked - needs architect` if the Expo fingerprint changes. Then a full green `ci`. Commit `build:`.
-- [ ] **S5v verifier.** Script/CI checklist: no secret in logs, `eas-build-sentry` and `mobile-native-unchanged` green, the diff is the two deploy.yml lines and three eas.json lines only, `e2e` profile byte-identical.
+- [x] **S4 tester (red).** Edit `eas-scan-hook.test.sh` checks 1–2 to the §2.2 contract, **only after owner approval Q2** (record it in the handoff as "owner-approved test change", with its date). Header comment updated. Checks 3–4 are untouched. Push, confirm red in `unit` (check 1: dev/staging/production lack "0"; check 2: deploy.yml lacks both occurrences). Commit `test:`.
+- [x] **S5 builder.** §2.2 edits to `eas.json` and `deploy.yml` (two lines; nothing else in either file). Run locally: `bash scripts/tests/eas-scan-hook.test.sh`, `bash scripts/tests/eas-build-sentry.test.sh` and `bash scripts/tests/mobile-native-unchanged.test.sh`. Stop and log `Blocked - needs architect` if the Expo fingerprint changes. Then a full green `ci`. Commit `build:`.
+- [x] **S5v verifier.** Script/CI checklist: no secret in logs, `eas-build-sentry` and `mobile-native-unchanged` green, the diff is the two deploy.yml lines and three eas.json lines only, `e2e` profile byte-identical.
 
 **Item A: #69 not-found screen**
 - [ ] **S6a tester (red).** New `apps/mobile/src/not-found.test.tsx` (jest-expo + RNTL; mocks `expo-router` like `queue-routes.test.tsx`):
@@ -301,3 +301,9 @@ EAS: the staging profile uses EAS environment `preview` and channel `staging`. T
 
 #### orchestrator · S5 green · 2026-12-17
 - Builder S5 718de14 (drafted 7eeff5e): eas.json 3 profiles + deploy.yml 2 lines. Green run **49963890811**, all jobs. Next: verifier S5v; tester S6a red pushed in parallel (6988c21 + its await fix 2553316, one red push).
+
+#### verifier · S5v · 2026-12-17 (recorded by orchestrator)
+- PASS: red 49963446633 right reasons; fede096 only checks 1–2 + header (3–4 byte-identical), stricter not looser; green 49963890811; 718de14 = 3 eas.json + 2 deploy.yml lines; e2e profile byte-identical; fingerprint unchanged; no secret in logs. S4–S5v ticked.
+
+#### tester · S6a red recorded by orchestrator · 2026-12-17
+- Red run **49976297611** (8c361cf), `unit`: `src/not-found.test.tsx` fails "Cannot find module './components/NotFoundScreen'"; 45 other mobile suites pass. Next: builder S6b; `mobile-e2e` label added now so the Android set runs on the final commit (S6d).
