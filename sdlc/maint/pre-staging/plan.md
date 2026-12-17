@@ -227,3 +227,6 @@ EAS: the staging profile uses EAS environment `preview` and channel `staging`. T
 - `pnpm lint` green. testIDs: none.
 - Assumptions: [Certain] seed-fixtures.ts checks FIXTURE_PIN (exit 2) right after the guard and before any network. [Likely] Node resolves symlinked imports to their real path, so only the copied callers see the edited guard (proved by the sanity run).
 - Next: orchestrator pushes, records the `unit` red run id → builder S2.
+
+#### orchestrator · S1 red recorded · 2026-12-17
+- Red run **49959562266** (0c57749), `unit` failure: `assert-dev-ref.test.sh` S1 cases fail for the stated reasons ((i) 7 `--fixtures` targets want 0 got 3; (ii) setup: no `STAGING_REFS` line; (iii) extra args want 3 got 0; (iv) static: no `STAGING_REFS` line below `SAFE_REFS`). The scripts runner stops at the first failing file, so the 4 node guard cases were not reached in CI; the tester confirmed them red locally. Next: builder S2 (drafted in parallel).
