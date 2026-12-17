@@ -190,3 +190,11 @@ EAS: the staging profile uses EAS environment `preview` and channel `staging`. T
 - State: draft. Waiting for S0 (owner Q1–Q5, architect ruling and amendments).
 - Assumptions: [Certain] `seed-fixtures.ts` is the only guard caller in deploy/regression. [Certain] `eas-scan-hook.test.sh` checks 1–2 fail on any extra occurrence, so #64 needs an owner-approved test change. [Certain] bootstrap refuses once the fixture platform admin exists. [Likely] Expo Router generates `_sitemap` unless provided. [Likely] eas.json does not feed the Expo fingerprint. [Uncertain] eas.json `env` vs EAS server env precedence (made moot by P-3). [Uncertain] the exact hosted Auth settings dev uses beyond those asserted in `auth-settings.test.ts` (owner mirrors dev). The workspace has no node_modules in this worktree, so no library source was checked.
 - Next: orchestrator → owner (Q1–Q5) and architect (S0). Then tester S1.
+
+
+## Owner decisions (chat, 17 Dec 2026 ~08:00 IST)
+- Plan **approved** with defaults: not-found copy from issue #69 (Q4); 08 lends the architecture lock to this PR for the D-31/D-50/D-51 amendments (Q5).
+- **Q1 (a):** on staging the owner signs in as the seeded fixture platform admin; `bootstrap-platform-admin.ts` is for prod only; D-31 amended accordingly.
+- **Q2:** the stricter edit to `eas-scan-hook.test.sh` checks 1–2 (only the value "0", only in the named places) is **approved**.
+- **Q3:** staging gets a **separate Vercel project**.
+- Owner creates the staging Supabase project (ap-south-1), Vercel project and GitHub `staging` environment in parallel; the ref arrives for step S7.
