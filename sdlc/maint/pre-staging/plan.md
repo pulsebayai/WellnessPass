@@ -310,3 +310,6 @@ EAS: the staging profile uses EAS environment `preview` and channel `staging`. T
 
 #### builder · S7 (code half) · 2026-12-17
 - Read: plan.md, scripts/assert-dev-ref.sh. Produced: `STAGING_REFS="kecrjqoafhwtnucyjzdq"` (owner chat 17 Dec 10:03 IST), one line, no test edit. State: assert-dev-ref.test.sh + assert-dev-db-url.test.sh pass; node guard tests (seed/bootstrap/seed-center-menu) 15/15 after `pnpm install --frozen-lockfile`; `--fixtures <ref>` → 0, bare `<ref>` → 3. Assumptions: [Certain] ref is a staging project, not prod (owner). Next: push after the in-flight run; owner-side S7 setup.
+
+#### architect · S7 (docs half) · 2026-12-17
+- Read: plan.md, architecture.md. Produced: staging ref `kecrjqoafhwtnucyjzdq` (owner chat 17 Dec 10:03 IST) replaces the 4 staging-ref placeholders in architecture.md (Status line, Backend line, Environments staging row, D-31 `STAGING_REFS` note); "free-tier account" kept; prod tbd untouched. State: local commit, not pushed. Assumptions: [Certain] ref is staging (owner). Next: orchestrator pushes after the in-flight run.
