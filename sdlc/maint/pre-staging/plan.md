@@ -307,3 +307,6 @@ EAS: the staging profile uses EAS environment `preview` and channel `staging`. T
 
 #### tester · S6a red recorded by orchestrator · 2026-12-17
 - Red run **49976297611** (8c361cf), `unit`: `src/not-found.test.tsx` fails "Cannot find module './components/NotFoundScreen'"; 45 other mobile suites pass. Next: builder S6b; `mobile-e2e` label added now so the Android set runs on the final commit (S6d).
+
+#### builder · S7 (code half) · 2026-12-17
+- Read: plan.md, scripts/assert-dev-ref.sh. Produced: `STAGING_REFS="kecrjqoafhwtnucyjzdq"` (owner chat 17 Dec 10:03 IST), one line, no test edit. State: assert-dev-ref.test.sh + assert-dev-db-url.test.sh pass; node guard tests (seed/bootstrap/seed-center-menu) 15/15 after `pnpm install --frozen-lockfile`; `--fixtures <ref>` → 0, bare `<ref>` → 3. Assumptions: [Certain] ref is a staging project, not prod (owner). Next: push after the in-flight run; owner-side S7 setup.

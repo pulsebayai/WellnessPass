@@ -11,7 +11,7 @@ set -euo pipefail
 export LC_ALL=C
 # Hard-coded on purpose: never derived from the target or the environment (review S5).
 SAFE_REFS="ywubiirafqprhipoihak"
-STAGING_REFS=""
+STAGING_REFS="kecrjqoafhwtnucyjzdq"
 refuse() { echo "refusing to seed: $1 is not an approved non-production project" >&2; exit 3; }
 allowed="$SAFE_REFS"
 if [ "${1:-}" = "--fixtures" ]; then
