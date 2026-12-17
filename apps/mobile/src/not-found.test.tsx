@@ -136,7 +136,7 @@ describe('pre-staging S6a — NotFoundScreen (#69, D-51)', () => {
   it('(b) pressing "Back to home" calls router.replace("/") exactly once; never push, navigate or back', async () => {
     const view = await render(<NotFoundScreen />);
     expect(nav.replace).not.toHaveBeenCalled();
-    fireEvent.press(screen.getByTestId('not-found-home'));
+    await fireEvent.press(screen.getByTestId('not-found-home'));
     expect(nav.replace).toHaveBeenCalledTimes(1);
     expect(nav.replace).toHaveBeenCalledWith('/');
     expect(nav.push).not.toHaveBeenCalled();
@@ -151,7 +151,7 @@ describe('pre-staging S6a — NotFoundScreen (#69, D-51)', () => {
     const view = await render(<NotFoundScreen />);
     expectNoReadsOrSideEffects();
     expectNoLinkTextOrDevScreen();
-    fireEvent.press(screen.getByTestId('not-found-home'));
+    await fireEvent.press(screen.getByTestId('not-found-home'));
     expectNoReadsOrSideEffects();
     await view.unmount();
   });
@@ -163,7 +163,7 @@ describe('pre-staging S6a — routes +not-found and _sitemap render the same scr
     expectFixedScreen();
     expectNoLinkTextOrDevScreen();
     expectNoReadsOrSideEffects();
-    fireEvent.press(screen.getByTestId('not-found-home'));
+    await fireEvent.press(screen.getByTestId('not-found-home'));
     expect(nav.replace).toHaveBeenCalledTimes(1);
     expect(nav.replace).toHaveBeenCalledWith('/');
     await view.unmount();
@@ -174,7 +174,7 @@ describe('pre-staging S6a — routes +not-found and _sitemap render the same scr
     expectFixedScreen();
     expectNoLinkTextOrDevScreen();
     expectNoReadsOrSideEffects();
-    fireEvent.press(screen.getByTestId('not-found-home'));
+    await fireEvent.press(screen.getByTestId('not-found-home'));
     expect(nav.replace).toHaveBeenCalledTimes(1);
     expect(nav.replace).toHaveBeenCalledWith('/');
     await view.unmount();
