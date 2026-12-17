@@ -211,3 +211,19 @@ EAS: the staging profile uses EAS environment `preview` and channel `staging`. T
 - **AR-3 Placeholder naming.** The staging ref is inserted at step **S7** (§4); §2.4 and S0 say "S6". architecture.md therefore reads `tbd (pre-staging S7)`; at S7 the architect replaces it in the Environments table, Backend line and the allow-list paragraph.
 - **AR-4 D-31 (Q1 (a)) recorded:** bootstrap on prod only; staging access via the seeded fixture platform admin (`+91 90000 00004`, `FIXTURE_PIN`); fixtures only on staging, so no real phone goes there. No code change follows from it.
 
+#### tester · S1 red (local) · 2026-12-17
+- Read: CLAUDE.md, architecture.md (Test paths, D-31, Environments), this plan incl. Owner decisions; `scripts/assert-dev-ref.sh`, `seed-fixtures.ts`, `bootstrap-platform-admin.ts`, `seed-center-menu.ts` (guard calls), `scripts/tests/assert-dev-ref.test.sh`, `assert-dev-db-url.test.sh` (SAFE_REFS sed), `seed-guard.test.ts`, `bootstrap-guard.test.ts`, `seed-center-menu-guard.test.ts`, `run.sh`.
+- Produced (test paths only; existing cases unedited, only appended): `scripts/tests/assert-dev-ref.test.sh` (S1 (i)–(iv)), `seed-guard.test.ts` (3 cases), `bootstrap-guard.test.ts` (1), `seed-center-menu-guard.test.ts` (1), new helper `scripts/tests/__fixtures__/staging-mirror.ts`.
+- Temp-copy mechanism (plan "tester's call"): shell = `cp` of the script to a mktemp dir + `sed` of its `STAGING_REFS="…"` line to the fake ref `stagingfaketestref01`; node = `makeStagingMirror()`: mktemp mirror with real copies of `assert-dev-ref.sh` (STAGING_REFS replaced) and the three callers, every other `scripts/` entry plus `packages`, `node_modules`, `package.json` symlinked, so each caller finds the edited guard next to itself. Mirror sanity checked by hand on the current tree (dev URL through the mirrored `seed-fixtures.ts` → exit 2; prod-like through mirrored bootstrap/menu → exit 3). (v) not restated: `assert-dev-db-url.test.sh` "SAFE_REFS-only ref refused" already covers it.
+- Interpretation recorded: "any other flag" includes a 2-arg call whose first arg is not `--fixtures` (`<dev> <dev>` → 3).
+- Red, local `bash scripts/tests/run.sh fast` (CI run id: none yet; orchestrator pushes and records it). Failing, one line each:
+  - `assert-dev-ref.test.sh` S1 (i): 7 allowed targets with `--fixtures` → want 0 got 3 (the script reads `--fixtures` as the target).
+  - S1 (ii): `FAIL (setup)`: no `STAGING_REFS="…"` line in assert-dev-ref.sh to set.
+  - S1 (iii): `<dev> extra extra` and `<dev> <dev>` → want 3 got 0 (extra args ignored today). Other (iii) cases already pass (fail closed).
+  - S1 (iv): no `STAGING_REFS` line; not directly below `SAFE_REFS`.
+  - `seed-guard` "S1: a STAGING_REFS ref passes the seed-fixtures guard…" and "S1: in the same mirror, prod-like and look-alike…": throw `want exactly one STAGING_REFS="…" line, found 0`.
+  - `bootstrap-guard` and `seed-center-menu-guard` "S1: a STAGING_REFS ref without --confirm-env is refused…": same throw (these are regression pins; they pass once the line exists and the callers stay flagless).
+  - Passing already (pins): existing cases, "without the mirror … fake staging ref refused", (i) refused targets with `--fixtures`.
+- `pnpm lint` green. testIDs: none.
+- Assumptions: [Certain] seed-fixtures.ts checks FIXTURE_PIN (exit 2) right after the guard and before any network. [Likely] Node resolves symlinked imports to their real path, so only the copied callers see the edited guard (proved by the sanity run).
+- Next: orchestrator pushes, records the `unit` red run id → builder S2.
