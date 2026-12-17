@@ -24,7 +24,7 @@ const url = process.env.SUPABASE_URL ?? '';
 const key = process.env.SUPABASE_SERVICE_ROLE_KEY ?? '';
 const pin = process.env.FIXTURE_PIN ?? '';
 
-const guard = spawnSync('bash', [path.join(here, 'assert-dev-ref.sh'), url], { encoding: 'utf8' });
+const guard = spawnSync('bash', [path.join(here, 'assert-dev-ref.sh'), '--fixtures', url], { encoding: 'utf8' });
 if (guard.status !== 0) {
   process.stderr.write(guard.stderr || `refusing to seed ${url}\n`);
   process.exit(3);
