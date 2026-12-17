@@ -963,5 +963,120 @@ else
     bash -c '[ -n "$2" ] && grep -Eq "$1" <<<"$2" && grep -Eq "^ +(- )?if: always\(\)" <<<"$2"' _ "$JUNIT08B_RE" "$junit8b_step"
 fi
 
+
+# regression.yml (maint staging-regression R2; plan sdlc/maint/staging-regression/plan.md, owner decision (2), 17 Dec
+# 2026). First staging run 50051645023: `supabase db diff --remote` (CLI 3.4.0) wrote only a pg-delta notice (the
+# ▲/●/│ decoration lines below, then blank lines) to stdout and no SQL; the filter counted it as SCHEMA DRIFT.
+# 37. drift step (a), behaviour: the step's run text from the `supabase db diff --remote` line to the end of the step is
+#     executed with `bash -e` (as Actions runs it) in a scratch dir (`scripts/` symlinked to the repo's), with a stub
+#     `supabase` on PATH whose `db diff` prints a fixture on stdout (nothing on stderr, exit 0). Contract:
+#     A. notice only (exact text of run 50051645023) → exit 0, "live public+private schema matches migrations" in
+#        test-results/drift.txt, no "SCHEMA DRIFT" there; the notice is reported to the evidence: its text
+#        ("pg-delta does not manage these PostgreSQL object kinds: parameter ACL") is in some file under test-results/
+#        other than the CLI's raw output (schema-diff.sql, schema-diff.log) and the drift input schema-diff-objects.sql.
+#     B. notice + one SQL line (`CREATE TABLE public.x ();`, or a GRANT line) → non-zero exit, "SCHEMA DRIFT" in
+#        drift.txt and the SQL line printed.
+#     C. `ALTER DEFAULT PRIVILEGES` lines (alone, and with the notice) → exit 0, matches-migrations, and the lines are
+#        still reported in test-results/default-privileges.sql.
+#     D. unchanged behaviour: empty output and `--` comment lines only → matches-migrations; a bare SQL line → drift.
+# Never reads or prints a secret value (the stub is the only `supabase`; no network).
+echo "# 37. maint staging-regression R2: drift filter ignores Supabase CLI notice lines, any SQL still drifts"
+DIFF_RE='supabase[[:space:]]+db[[:space:]]+diff[[:space:]]+--remote'
+diff_step="$(steps_matching "$DIFF_RE")"
+if [ "$(count_steps "$DIFF_RE")" != 1 ] || [ -z "$diff_step" ]; then
+  bad 'regression-wiring: expected exactly one step running supabase db diff --remote'
+else
+  # The run text from the diff line to the end of the step: lines at least as indented as the diff line (blank lines
+  # kept), dedented by that indentation.
+  DRIFT_SCRIPT="$(awk -v re="$DIFF_RE" '
+    !on && $0 ~ re { match($0, /^ */); ind = RLENGTH; on = 1 }
+    on {
+      if ($0 ~ /^[[:space:]]*$/) { print ""; next }
+      match($0, /^ */); if (RLENGTH < ind) exit
+      print substr($0, ind + 1)
+    }' <<<"$diff_step")"
+  ROOT37="$(cd "$(dirname "$0")/../.." && pwd)"
+  NOTICE_KEY='pg-delta does not manage these PostgreSQL object kinds: parameter ACL'
+  # Exact stdout of `supabase db diff --remote --schema public,private` in run 50051645023 (job 154299318742).
+  NOTICE_TEXT="$(printf '%s\n' \
+    '│' \
+    '▲  pg-delta does not manage these PostgreSQL object kinds: parameter ACL. Changes to these objects are omitted from the generated database diff.' \
+    '│' \
+    '●  Request pg-delta support:' \
+    "│    supabase issue feature --problem 'pg-delta does not manage these PostgreSQL object kinds: parameter ACL' --proposed-solution 'Add pg-delta support for these PostgreSQL object kinds.'")"
+  NOTICE_TEXT="${NOTICE_TEXT}"$'\n\n\n\n\n\n\n\n\n\n\n\n'
+  ADP_TEXT='ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT ALL ON TABLES TO "anon";
+ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT ALL ON SEQUENCES TO "authenticated";
+'
+  # Runs the extracted step text on fixture $1 (file). Sets D37_DIR (scratch dir), D37_RC, D37_OUT (stdout+stderr).
+  run_drift() {
+    D37_DIR="$(mktemp -d)"
+    mkdir -p "$D37_DIR/bin" "$D37_DIR/test-results"
+    ln -s "$ROOT37/scripts" "$D37_DIR/scripts"
+    cp "$1" "$D37_DIR/fixture.out"
+    cat > "$D37_DIR/bin/supabase" <<'STUB'
+#!/usr/bin/env bash
+if [ "${1:-}" = db ] && [ "${2:-}" = diff ]; then cat "$D37_FIXTURE"; exit 0; fi
+echo "supabase stub: unexpected call: $*" >&2; exit 97
+STUB
+    chmod +x "$D37_DIR/bin/supabase"
+    printf '%s\n' "$DRIFT_SCRIPT" > "$D37_DIR/step.sh"
+    D37_OUT="$(cd "$D37_DIR" && D37_FIXTURE="$D37_DIR/fixture.out" TARGET=staging PATH="$D37_DIR/bin:$PATH" \
+      timeout 60 bash -e step.sh 2>&1)"
+    D37_RC=$?
+  }
+  fx() { local f; f="$(mktemp)"; printf '%s' "$1" > "$f"; echo "$f"; }
+  no_drift() { # label
+    check "$1: exit 0" test "$D37_RC" = 0
+    check "$1: drift.txt says live public+private schema matches migrations" \
+      grep -Fq 'live public+private schema matches migrations' "$D37_DIR/test-results/drift.txt"
+    check "$1: drift.txt has no SCHEMA DRIFT" bash -c '! grep -Fq "SCHEMA DRIFT" "$1" 2>/dev/null' _ "$D37_DIR/test-results/drift.txt"
+  }
+  drift() { # label, sql line
+    check "$1: non-zero exit" test "$D37_RC" != 0
+    check "$1: drift.txt says SCHEMA DRIFT" grep -Fq 'SCHEMA DRIFT' "$D37_DIR/test-results/drift.txt"
+    check "$1: the SQL line is printed" grep -Fq -- "$2" <<<"$D37_OUT"
+    check "$1: drift.txt does not say the schema matches" \
+      bash -c '! grep -Fq "live public+private schema matches migrations" "$1"' _ "$D37_DIR/test-results/drift.txt"
+  }
+  d37_clean() { rm -rf "$D37_DIR"; }
+
+  f="$(fx "$NOTICE_TEXT")"; run_drift "$f"; rm -f "$f"
+  no_drift 'A notice only (run 50051645023)'
+  check 'A notice only: the notice is reported to the evidence (a test-results/ file other than schema-diff.sql/.log/-objects.sql)' \
+    bash -c 'cd "$1/test-results" && grep -rlF -- "$2" . | grep -Evx "\./(schema-diff\.sql|schema-diff\.log|schema-diff-objects\.sql)" | grep -q .' \
+    _ "$D37_DIR" "$NOTICE_KEY"
+  d37_clean
+
+  SQL1='CREATE TABLE public.x ();'
+  f="$(fx "${NOTICE_TEXT}${SQL1}"$'\n')"; run_drift "$f"; rm -f "$f"
+  drift 'B notice + CREATE TABLE' "$SQL1"; d37_clean
+
+  SQL2='GRANT ALL ON TABLE "public"."visits" TO "anon";'
+  f="$(fx "${SQL2}"$'\n'"${NOTICE_TEXT}")"; run_drift "$f"; rm -f "$f"
+  drift 'B GRANT + notice' "$SQL2"; d37_clean
+
+  f="$(fx "$ADP_TEXT")"; run_drift "$f"; rm -f "$f"
+  no_drift 'C ALTER DEFAULT PRIVILEGES only'
+  check 'C ALTER DEFAULT PRIVILEGES only: reported in test-results/default-privileges.sql' \
+    grep -Fq 'ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT ALL ON TABLES TO "anon";' "$D37_DIR/test-results/default-privileges.sql"
+  d37_clean
+
+  f="$(fx "${NOTICE_TEXT}${ADP_TEXT}")"; run_drift "$f"; rm -f "$f"
+  no_drift 'C notice + ALTER DEFAULT PRIVILEGES'
+  check 'C notice + ALTER DEFAULT PRIVILEGES: still reported in test-results/default-privileges.sql' \
+    grep -Fq 'ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT ALL ON SEQUENCES TO "authenticated";' "$D37_DIR/test-results/default-privileges.sql"
+  d37_clean
+
+  f="$(fx '')"; run_drift "$f"; rm -f "$f"
+  no_drift 'D empty diff'; d37_clean
+
+  f="$(fx $'-- a comment\n\n  -- indented comment\n')"; run_drift "$f"; rm -f "$f"
+  no_drift 'D comment lines only'; d37_clean
+
+  f="$(fx "${SQL1}"$'\n')"; run_drift "$f"; rm -f "$f"
+  drift 'D bare CREATE TABLE' "$SQL1"; d37_clean
+fi
+
 if [ "$fail" = 0 ]; then echo "regression-wiring: all cases pass"; else echo "regression-wiring: FAILURES"; fi
 exit "$fail"

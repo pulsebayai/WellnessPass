@@ -839,6 +839,17 @@ test.describe('07 audit page: center admin …0003 at E2E Center, read-only', ()
     await guard(page);
     test.skip(LOCAL, 'hosted only: the local run covers paging with writes (UX-AC-19 L)');
     await expect(main(page).getByText(COPY.introCenter('E2E Center'), { exact: true })).toBeVisible();
+    // maint staging-regression R1 (owner-approved test change, 17 Dec 2026): paging needs ≥ 51 audit entries at E2E
+    // Center. A fresh hosted environment (first staging run 50051645023: 4 rows) has fewer; dev has months of history.
+    // Wait for the first page (an entry or the empty state), then skip only when the first page is not full (< 50) or
+    // is full with no "Older entries →" (exactly 50). With ≥ 51 entries every assertion below runs unchanged.
+    await expect(entries(page).first().or(emptyText(page))).toBeVisible();
+    const firstPageCount = await entries(page).count();
+    const hasOlder = (await link(page, COPY.older).count()) > 0;
+    test.skip(
+      firstPageCount < 50 || !hasOlder,
+      'hosted: E2E Center has fewer than 51 audit entries (fresh environment, e.g. new staging); paging is covered by UX-AC-19 (L)',
+    );
     await expect(entries(page)).toHaveCount(50);
     await expect(link(page, COPY.newer)).toHaveCount(0);
     const page1 = (await tableEntries(page)).map((e) => JSON.stringify(e));
