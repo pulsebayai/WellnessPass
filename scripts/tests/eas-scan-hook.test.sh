@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
 # 04 B3a (AC-28, UX-AC-27; I-8; D-50): the scanned-URL test route `e2e-scan` exists only in E2E-variant bundles.
-#   1. eas.json: only `build.e2e` sets EXPO_PUBLIC_WP_SCAN_HOOK, to "1"; e2e = {"extends":"base","env":{…}} exactly
+#   1. eas.json: `build.e2e` sets EXPO_PUBLIC_WP_SCAN_HOOK to "1" and `build.dev`, `build.staging`, `build.production`
+#      each set it to "0" (in `env`); no other occurrence (not `base`); e2e = {"extends":"base","env":{…}} exactly
 #      (no channel, N-2); no profile extends e2e (it would inherit the variable).
-#   2. Workflows: no workflow except android-e2e.yml sets the variable, and there exactly once, in the env of the
-#      step "Build release APK (E2E variant)" next to WP_E2E (Deviation D-1). Scanned: .github/**, scripts/ci/**
-#      (deploy.yml eas update/build included), the two package.json files and tracked .env files (Expo CLI loads
-#      .env into the bundle env). No workflow builds with `--profile e2e`.
+#   2. Workflows: android-e2e.yml sets the variable exactly once, to 1, in the env of the step "Build release APK
+#      (E2E variant)" next to WP_E2E (Deviation D-1). deploy.yml names it exactly twice, both value 0: the env of the
+#      step "Mobile JS update (EAS Update)" and the `for kv in …` env:create list of the step "Installable APK (EAS
+#      Build)" (#64). No other file names it. Scanned: .github/**, scripts/ci/**, the two package.json files and
+#      tracked .env files (Expo CLI loads .env into the bundle env). No workflow builds with `--profile e2e`.
+#   maint pre-staging S4 (#64): checks 1–2 tightened from "only e2e / only android-e2e.yml" to the contract above;
+#   owner-approved test change, 17 Dec 2026 (plan Q2). Checks 3–4 unchanged.
 #   3. No `*.test.*` file under apps/mobile/src/app/ (Expo Router would make it a route; the blockList names only
 #      app/e2e-scan.tsx).
 #   4. Bundle exclusion, ONE case so "absent" alone can never pass: an Android `expo export` (minified, no Hermes
@@ -26,32 +30,40 @@ bad() { echo "FAIL $1"; fail=1; }
 eas_out="$(node -e '
   const fs = require("fs");
   const j = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+  const V = process.argv[2];
   const hits = [];
   (function walk(v, p) {
     if (v && typeof v === "object") for (const k of Object.keys(v)) {
-      if (k === process.argv[2]) hits.push(p.concat(k).join(".") + "=" + JSON.stringify(v[k]));
+      if (k === V) hits.push(p.concat(k).join(".") + "=" + JSON.stringify(v[k]));
       walk(v[k], p.concat(k));
     }
   })(j, []);
+  const want = [
+    "build.dev.env." + V + "=\"0\"",
+    "build.e2e.env." + V + "=\"1\"",
+    "build.production.env." + V + "=\"0\"",
+    "build.staging.env." + V + "=\"0\"",
+  ];
   const errs = [];
-  if (hits.length !== 1 || hits[0] !== "build.e2e.env." + process.argv[2] + "=\"1\"")
-    errs.push("variable set at: " + (hits.join(", ") || "nowhere"));
+  if (JSON.stringify(hits.slice().sort()) !== JSON.stringify(want))
+    errs.push("variable set at: " + (hits.join(", ") || "nowhere") + " (want " + want.join(", ") + ")");
   const e2e = (j.build || {}).e2e;
-  const want = { extends: "base", env: { [process.argv[2]]: "1" } };
-  if (JSON.stringify(e2e) !== JSON.stringify(want)) errs.push("build.e2e = " + JSON.stringify(e2e));
+  const wantE2e = { extends: "base", env: { [V]: "1" } };
+  if (JSON.stringify(e2e) !== JSON.stringify(wantE2e)) errs.push("build.e2e = " + JSON.stringify(e2e));
   for (const [name, prof] of Object.entries(j.build || {}))
     if (prof && prof.extends === "e2e") errs.push("profile " + name + " extends e2e");
   process.stdout.write(errs.join("; "));
 ' "$MOBILE/eas.json" "$VAR" 2>&1)"
 if [ -z "$eas_out" ]; then
-  ok "eas.json: only build.e2e sets $VAR=1; e2e = extends base + env, no channel; nothing extends e2e"
+  ok "eas.json: build.e2e sets $VAR=\"1\"; dev, staging, production set \"0\"; nowhere else; e2e = extends base + env; nothing extends e2e"
 else
-  bad "eas.json: only build.e2e sets $VAR=1 ($eas_out)"
+  bad "eas.json: build.e2e sets $VAR=\"1\"; dev, staging, production set \"0\"; nowhere else ($eas_out)"
 fi
 
 # ---- 2. workflows and other build-env sources ----------------------------------------------------------------
 WF_DIR="$ROOT/.github"
 E2E_WF="$WF_DIR/workflows/android-e2e.yml"
+DEPLOY_WF="$WF_DIR/workflows/deploy.yml"
 # Non-comment lines naming the variable, in every file that can set a build env.
 mapfile -t scan_files < <(
   { find "$WF_DIR" "$ROOT/scripts/ci" -type f 2>/dev/null
@@ -59,28 +71,58 @@ mapfile -t scan_files < <(
     git -C "$ROOT" ls-files -- '.env*' '**/.env*' | sed "s|^|$ROOT/|"
   } | sort -u)
 hits="$(for f in "${scan_files[@]}"; do [ -f "$f" ] && grep -nH -- "$VAR" "$f" | grep -Ev '^[^:]+:[0-9]+:[[:space:]]*#'; done)"
-nhits="$(printf '%s' "$hits" | grep -c . || true)"
-# The env block of the E2E-variant build step: lines after `        env:` up to the next key at ≤ 8 spaces.
+count_in() { printf '%s' "$hits" | grep -c "^$1:" || true; }
+n_e2e="$(count_in "$E2E_WF")"
+n_deploy="$(count_in "$DEPLOY_WF")"
+others="$(printf '%s' "$hits" | grep -v -e "^$E2E_WF:" -e "^$DEPLOY_WF:" | grep . || true)"
+# step_block <file> <step-name regex> <env|body>: the env block (lines after `        env:` up to the next key at
+# ≤ 8 spaces) or the whole body of the one step whose `      - name:` line matches.
+step_block() {
+  PAT="$2" MODE="$3" awk '
+    BEGIN { pat = ENVIRON["PAT"]; mode = ENVIRON["MODE"] }
+    /^      - / { inb = ($0 ~ pat); inenv = 0; next }
+    inb && /^ {0,5}[^ ]/ { inb = 0 }
+    inb && mode == "body" { print; next }
+    inb && /^        env:[[:space:]]*$/ { inenv = 1; next }
+    inb && inenv && /^ {0,8}[^ ]/ { inenv = 0 }
+    inb && inenv { print }
+  ' "$1" 2>/dev/null
+}
+# android-e2e.yml: once, = 1, in the E2E-variant build step env, next to WP_E2E (unchanged contract).
 STEP_RE='^      - name:[[:space:]]*Build release APK \(E2E variant\)[[:space:]]*$'
-step_env="$(PAT="$STEP_RE" awk '
-  BEGIN { pat = ENVIRON["PAT"] }
-  /^      - / { inb = ($0 ~ pat); inenv = 0; next }
-  inb && /^ {0,5}[^ ]/ { inb = 0 }
-  inb && /^        env:[[:space:]]*$/ { inenv = 1; next }
-  inb && inenv && /^ {0,8}[^ ]/ { inenv = 0 }
-  inb && inenv { print }
-' "$E2E_WF" 2>/dev/null)"
+step_env="$(step_block "$E2E_WF" "$STEP_RE" env)"
 nsteps="$(grep -Ec "$STEP_RE" "$E2E_WF" 2>/dev/null || true)"
 var_line_ok=0
 printf '%s\n' "$step_env" | grep -Eq "^          $VAR: ('1'|\"1\"|1)[[:space:]]*$" && var_line_ok=1
 wp_e2e_ok=0
 printf '%s\n' "$step_env" | grep -Eq "^          WP_E2E: ('1'|\"1\"|1)[[:space:]]*$" && wp_e2e_ok=1
-if [ "$nsteps" = 1 ] && [ "$nhits" = 1 ] && [ "$var_line_ok" = 1 ] && [ "$wp_e2e_ok" = 1 ] \
-   && printf '%s' "$hits" | grep -q "^$E2E_WF:"; then
-  ok "workflows: $VAR set only in android-e2e.yml \"Build release APK (E2E variant)\" env, next to WP_E2E"
+# deploy.yml: EAS Update step env = 0; EAS Build step `for kv in …` list holds "VAR=0".
+UPD_RE='^      - name:[[:space:]]*Mobile JS update \(EAS Update\)[[:space:]]*$'
+BLD_RE='^      - name:[[:space:]]*Installable APK \(EAS Build\)[[:space:]]*$'
+n_upd_steps="$(grep -Ec "$UPD_RE" "$DEPLOY_WF" 2>/dev/null || true)"
+n_bld_steps="$(grep -Ec "$BLD_RE" "$DEPLOY_WF" 2>/dev/null || true)"
+upd_ok="$(step_block "$DEPLOY_WF" "$UPD_RE" env | grep -Ec "^          $VAR: ('0'|\"0\"|0)[[:space:]]*$" || true)"
+bld_ok="$(step_block "$DEPLOY_WF" "$BLD_RE" body | grep -Ec "^[[:space:]]*for kv in .*\"$VAR=0\"" || true)"
+bld_any="$(step_block "$DEPLOY_WF" "$BLD_RE" body | grep -c -- "$VAR" || true)"
+# Every deploy.yml occurrence carries the value 0 (no "1", no other value, no variable expansion).
+deploy_bad_value="$(printf '%s' "$hits" | grep "^$DEPLOY_WF:" | grep -Ev "$VAR(: ('0'|\"0\"|0)[[:space:]]*$|=0\")" || true)"
+if [ "$nsteps" = 1 ] && [ "$n_e2e" = 1 ] && [ "$var_line_ok" = 1 ] && [ "$wp_e2e_ok" = 1 ]; then
+  ok "workflows: android-e2e.yml sets $VAR once, to 1, in \"Build release APK (E2E variant)\" env, next to WP_E2E"
 else
-  bad "workflows: $VAR set only in android-e2e.yml \"Build release APK (E2E variant)\" env, next to WP_E2E (steps=$nsteps, occurrences=$nhits, in step env=$var_line_ok, WP_E2E=$wp_e2e_ok)"
-  [ -n "$hits" ] && printf '%s\n' "$hits" | sed "s|^$ROOT/|     |"
+  bad "workflows: android-e2e.yml sets $VAR once, to 1, in \"Build release APK (E2E variant)\" env, next to WP_E2E (steps=$nsteps, occurrences=$n_e2e, in step env=$var_line_ok, WP_E2E=$wp_e2e_ok)"
+fi
+if [ "$n_upd_steps" = 1 ] && [ "$n_bld_steps" = 1 ] && [ "$n_deploy" = 2 ] && [ "$upd_ok" = 1 ] && [ "$bld_ok" = 1 ] \
+   && [ "$bld_any" = 1 ] && [ -z "$deploy_bad_value" ]; then
+  ok "workflows: deploy.yml pins $VAR=0 exactly twice: EAS Update step env and EAS Build for-kv env:create list"
+else
+  bad "workflows: deploy.yml pins $VAR=0 exactly twice: EAS Update step env and EAS Build for-kv env:create list (occurrences=$n_deploy, update step env=$upd_ok, build for-kv=$bld_ok, build step mentions=$bld_any, steps upd/bld=$n_upd_steps/$n_bld_steps${deploy_bad_value:+, other value})"
+  printf '%s\n' "$hits" | grep "^$DEPLOY_WF:" | sed "s|^$ROOT/|     |"
+fi
+if [ -z "$others" ]; then
+  ok "workflows: no other file names $VAR"
+else
+  bad "workflows: no other file names $VAR"
+  printf '%s\n' "$others" | sed "s|^$ROOT/|     |"
 fi
 if grep -rEn -- "--profile[= ]+[\"']?e2e([\"' ]|$)|PROFILE=[\"']?e2e" "$WF_DIR" "$ROOT/scripts/ci" >/dev/null 2>&1; then
   bad "workflows: no eas build with --profile e2e"
