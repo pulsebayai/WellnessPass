@@ -284,3 +284,6 @@ EAS: the staging profile uses EAS environment `preview` and channel `staging`. T
 
 #### tester · S4 red recorded by orchestrator · 2026-12-17
 - Red run **49963446633** (fede096), `unit`: `eas-scan-hook.test.sh` check 1 (eas.json: dev/staging/production lack "0") and check 2 (deploy.yml occurrences=0). Owner-approved test change (Q2, 17 Dec). Next: builder S5.
+
+#### orchestrator · S5 green · 2026-12-17
+- Builder S5 718de14 (drafted 7eeff5e): eas.json 3 profiles + deploy.yml 2 lines. Green run **49963890811**, all jobs. Next: verifier S5v; tester S6a red pushed in parallel (6988c21 + its await fix 2553316, one red push).
