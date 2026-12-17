@@ -191,6 +191,12 @@ EAS: the staging profile uses EAS environment `preview` and channel `staging`. T
 - Assumptions: [Certain] `seed-fixtures.ts` is the only guard caller in deploy/regression. [Certain] `eas-scan-hook.test.sh` checks 1–2 fail on any extra occurrence, so #64 needs an owner-approved test change. [Certain] bootstrap refuses once the fixture platform admin exists. [Likely] Expo Router generates `_sitemap` unless provided. [Likely] eas.json does not feed the Expo fingerprint. [Uncertain] eas.json `env` vs EAS server env precedence (made moot by P-3). [Uncertain] the exact hosted Auth settings dev uses beyond those asserted in `auth-settings.test.ts` (owner mirrors dev). The workspace has no node_modules in this worktree, so no library source was checked.
 - Next: orchestrator → owner (Q1–Q5) and architect (S0). Then tester S1.
 
+#### architect · S0 · 2026-12-17
+- Read: CLAUDE.md, this plan incl. owner decisions, architecture.md (D-31, D-50, D-51, Stack, Environments), `scripts/assert-dev-ref.sh`, its callers (`seed-fixtures.ts`, `bootstrap-platform-admin.ts`, `seed-center-menu.ts`, `seed-volume.ts`, `dev-growth-report.sh`), `deploy.yml` EAS Update/Build steps, `apps/mobile/eas.json`.
+- Produced: "Architect rulings (S0)" below; architecture.md amendments (header, Stack D-50/D-51 phrases, Backend staging ref, Environments table staging row, D-31 paragraph + allow-list paragraph, D-31/D-50/D-51 log amendments) under the lock lent by 08 (owner 17 Dec, Q5). Commit `arch:` local, not pushed.
+- State: S0 architecture part done; box left for the orchestrator/verifier. No design call left to the builder for items B and C.
+- Assumptions: [Certain] every guard caller passes the target as `$1`, so a leading flag leaves them unchanged. [Likely] eas.json `env` wins over EAS server env (layer 3 then redundant but harmless). [Uncertain] the EAS environment an `e2e`-profile cloud build loads (no `environment` field); see AR-2. [Certain] the staging-ref step is S7 in §4 (§2.4 and S0 text say S6).
+- Next: tester S1 (item C).
 
 ## Owner decisions (chat, 17 Dec 2026 ~08:00 IST)
 - Plan **approved** with defaults: not-found copy from issue #69 (Q4); 08 lends the architecture lock to this PR for the D-31/D-50/D-51 amendments (Q5).
@@ -198,3 +204,10 @@ EAS: the staging profile uses EAS environment `preview` and channel `staging`. T
 - **Q2:** the stricter edit to `eas-scan-hook.test.sh` checks 1–2 (only the value "0", only in the named places) is **approved**.
 - **Q3:** staging gets a **separate Vercel project**.
 - Owner creates the staging Supabase project (ap-south-1), Vercel project and GitHub `staging` environment in parallel; the ref arrives for step S7.
+
+## Architect rulings (S0, 17 Dec 2026)
+- **AR-1 §2.3 guard form: flag form (P-1) confirmed.** One parser keeps the anchored regexes in one place; a separate script would copy them (drift risk) or extend the list from an env var (breaks "never derived from the target", review S5). Binding details for S2: the flag is recognised only as the literal first argument `--fixtures` and parsed before any target handling; `STAGING_REFS` is hard-coded on the line directly below the unchanged `SAFE_REFS` line, never read from env or derived; without the flag only local + `SAFE_REFS` pass; any other `--*` first argument, a missing target or more than 2 args → exit 3 (a `SUPABASE_URL` of `--fixtures` alone is therefore refused); header comment states that only `seed-fixtures.ts` may pass the flag. No other caller changes.
+- **AR-2 §2.2 layer 3 accepted.** `"EXPO_PUBLIC_WP_SCAN_HOOK=0"` goes into the existing `for kv` list as a literal value (no expression), plaintext visibility like its neighbours. Reason: eas.json-vs-server precedence is unproven here; layer 3 makes the cloud build value `0` either way, at no cost. Known side effect, accepted: it writes `0` into the shared EAS environments (`preview` for staging, `development`, `production`); if server env ever beat eas.json, an `e2e`-profile *cloud* build loading `preview` would lose the route (fail-safe, test-only; CI Maestro builds locally with its own env and is unaffected). Rejected: a step that reads back EAS env (prints values to the log, P-3). Layers 1 and 2 as specified; `e2e` profile byte-identical.
+- **AR-3 Placeholder naming.** The staging ref is inserted at step **S7** (§4); §2.4 and S0 say "S6". architecture.md therefore reads `tbd (pre-staging S7)`; at S7 the architect replaces it in the Environments table, Backend line and the allow-list paragraph.
+- **AR-4 D-31 (Q1 (a)) recorded:** bootstrap on prod only; staging access via the seeded fixture platform admin (`+91 90000 00004`, `FIXTURE_PIN`); fixtures only on staging, so no real phone goes there. No code change follows from it.
+
