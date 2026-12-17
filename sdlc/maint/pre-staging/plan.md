@@ -313,3 +313,6 @@ EAS: the staging profile uses EAS environment `preview` and channel `staging`. T
 
 #### architect · S7 (docs half) · 2026-12-17
 - Read: plan.md, architecture.md. Produced: staging ref `kecrjqoafhwtnucyjzdq` (owner chat 17 Dec 10:03 IST) replaces the 4 staging-ref placeholders in architecture.md (Status line, Backend line, Environments staging row, D-31 `STAGING_REFS` note); "free-tier account" kept; prod tbd untouched. State: local commit, not pushed. Assumptions: [Certain] ref is staging (owner). Next: orchestrator pushes after the in-flight run.
+
+#### orchestrator · S6b/S7 shared green run (deviation) · 2026-12-17
+- S6b 4097cd6: run 49976490528 had `unit` (not-found suite now green), lint, typecheck, build, db green when S7 was pushed; the rest was cancelled by the S7 push. **Deviation (orchestrator, owner urgency "staging today"):** S6b and S7 share the full green run on the S7 head instead of one each. S7 adds no test and changes one line (`STAGING_REFS`) plus architecture.md; the verifier checks both steps on that run. Android (`mobile-e2e` label) runs once on the final head.
