@@ -115,6 +115,7 @@ jobs:
           EXPO_PUBLIC_SUPABASE_URL: ${{ vars.SUPABASE_URL }}
           EXPO_PUBLIC_SUPABASE_ANON_KEY: ${{ vars.SUPABASE_ANON_KEY }}
           EXPO_PUBLIC_SENTRY_DSN: ${{ vars.SENTRY_DSN_MOBILE }}
+          EXPO_PUBLIC_WP_SCAN_HOOK: '0'
         run: |
           CH=$([ "$TARGET" = prod ] && echo production || echo "$TARGET")
           EXPO_PUBLIC_WP_ENV=$TARGET npx --yes eas-cli@27.11.0 update --channel "$CH" --message "${{ github.sha }}" --non-interactive
@@ -128,7 +129,7 @@ jobs:
         run: |
           PROFILE=$([ "$TARGET" = prod ] && echo production || echo "$TARGET")
           ENVNAME=$([ "$TARGET" = prod ] && echo production || ([ "$TARGET" = staging ] && echo preview || echo development))
-          for kv in "EXPO_PUBLIC_SUPABASE_URL=${{ vars.SUPABASE_URL }}" "EXPO_PUBLIC_SUPABASE_ANON_KEY=${{ vars.SUPABASE_ANON_KEY }}" "EXPO_PUBLIC_SENTRY_DSN=${{ vars.SENTRY_DSN_MOBILE }}" "SENTRY_ORG=${{ vars.SENTRY_ORG }}" "SENTRY_PROJECT=wp-mobile" "SENTRY_ALLOW_FAILURE=true"; do
+          for kv in "EXPO_PUBLIC_SUPABASE_URL=${{ vars.SUPABASE_URL }}" "EXPO_PUBLIC_SUPABASE_ANON_KEY=${{ vars.SUPABASE_ANON_KEY }}" "EXPO_PUBLIC_SENTRY_DSN=${{ vars.SENTRY_DSN_MOBILE }}" "SENTRY_ORG=${{ vars.SENTRY_ORG }}" "SENTRY_PROJECT=wp-mobile" "SENTRY_ALLOW_FAILURE=true" "EXPO_PUBLIC_WP_SCAN_HOOK=0"; do
             npx --yes eas-cli@27.11.0 env:create --environment "$ENVNAME" --name "${kv%%=*}" --value "${kv#*=}" --visibility plaintext --force --non-interactive
           done
           npx --yes eas-cli@27.11.0 env:create --environment "$ENVNAME" --name SENTRY_AUTH_TOKEN --value "$SENTRY_AUTH_TOKEN" --visibility secret --force --non-interactive

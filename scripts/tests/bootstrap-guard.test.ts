@@ -122,3 +122,31 @@ test('never prints a PIN on refusal', () => {
     assertNoPin(r, c.label);
   }
 });
+
+// ---- maint pre-staging S1 (plan §2.3, D-31): a STAGING_REFS ref is honoured only with --fixtures (seed-fixtures.ts);
+// the bootstrap calls the guard without the flag, so a staging target still needs --confirm-env=<ref>.
+// Mechanism: __fixtures__/staging-mirror.ts (temp mirror of scripts/ whose assert-dev-ref.sh lists FAKE_STAGING_REF).
+import { FAKE_STAGING_REF, makeStagingMirror } from './__fixtures__/staging-mirror.ts';
+
+test('S1: a STAGING_REFS ref without --confirm-env is refused (exit 3) before any network call', () => {
+  const m = makeStagingMirror();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wp-bootstrap-guard-'));
+  const marker = path.join(dir, 'network.log');
+  try {
+    const r = spawnSync('node', ['--import', noNetwork, path.join(m.scripts, 'bootstrap-platform-admin.ts'), '--phone', PHONE, '--name', NAME], {
+      encoding: 'utf8',
+      timeout: 15_000,
+      env: { ...process.env, SUPABASE_URL: `https://${FAKE_STAGING_REF}.supabase.co`, SUPABASE_SERVICE_ROLE_KEY: 'x', NO_NETWORK_MARKER: marker },
+    });
+    assert.equal(r.error, undefined, `spawn failed or timed out: ${r.error?.message}`);
+    assert.doesNotMatch(r.stderr, /ERR_MODULE_NOT_FOUND|Cannot find module/, `mirror broken (stderr: ${r.stderr})`);
+    assert.equal(r.status, 3, `want 3, got ${r.status} (stderr: ${r.stderr})`);
+    assert.match(r.stderr, /--confirm-env/);
+    assert.match(r.stderr, new RegExp(FAKE_STAGING_REF));
+    assert.equal(fs.existsSync(marker) ? fs.readFileSync(marker, 'utf8') : '', '', 'made a network call');
+    assertNoPin({ status: r.status, stdout: r.stdout, stderr: r.stderr, network: '' }, 'staging ref');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    m.cleanup();
+  }
+});
