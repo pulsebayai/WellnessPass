@@ -11,20 +11,20 @@
       "extends": "base",
       "channel": "dev",
       "environment": "development",
-      "env": { "EXPO_PUBLIC_WP_ENV": "dev" }
+      "env": { "EXPO_PUBLIC_WP_ENV": "dev", "EXPO_PUBLIC_WP_SCAN_HOOK": "0" }
     },
     "staging": {
       "extends": "base",
       "channel": "staging",
       "environment": "preview",
-      "env": { "EXPO_PUBLIC_WP_ENV": "staging" }
+      "env": { "EXPO_PUBLIC_WP_ENV": "staging", "EXPO_PUBLIC_WP_SCAN_HOOK": "0" }
     },
     "production": {
       "extends": "base",
       "channel": "production",
       "environment": "production",
       "autoIncrement": true,
-      "env": { "EXPO_PUBLIC_WP_ENV": "prod" }
+      "env": { "EXPO_PUBLIC_WP_ENV": "prod", "EXPO_PUBLIC_WP_SCAN_HOOK": "0" }
     },
     "e2e": {
       "extends": "base",

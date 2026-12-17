@@ -262,6 +262,13 @@ EAS: the staging profile uses EAS environment `preview` and channel `staging`. T
 - Assumptions: [Certain] other callers pass the target as the only arg, so behaviour for them is unchanged.
 - Next: verifier S3 on a full green run.
 
+#### builder · S5 · 2026-12-17
+- Read: this plan (§2.2, AR-2, S4 handoff), `apps/mobile/eas.json`, `deploy.yml` EAS Update/Build steps.
+- Produced: eas.json `dev`/`staging`/`production` env gain `"EXPO_PUBLIC_WP_SCAN_HOOK": "0"` (e2e byte-identical); deploy.yml EAS Update step env `EXPO_PUBLIC_WP_SCAN_HOOK: '0'`; EAS Build `for kv` list gains `"EXPO_PUBLIC_WP_SCAN_HOOK=0"`. Nothing else in either file. Commit `build:` local, not pushed.
+- State: local green: `eas-scan-hook.test.sh` (4 checks), `eas-build-sentry.test.sh`, `mobile-native-unchanged.test.sh` (fingerprint unchanged, f52c692a…). CI green run pending.
+- Assumptions: [Certain] eas.json does not feed the Expo fingerprint (R1 did not materialise).
+- Next: verifier S5v on a full green run.
+
 ## Architect rulings (S0, 17 Dec 2026)
 - **AR-1 §2.3 guard form: flag form (P-1) confirmed.** One parser keeps the anchored regexes in one place; a separate script would copy them (drift risk) or extend the list from an env var (breaks "never derived from the target", review S5). Binding details for S2: the flag is recognised only as the literal first argument `--fixtures` and parsed before any target handling; `STAGING_REFS` is hard-coded on the line directly below the unchanged `SAFE_REFS` line, never read from env or derived; without the flag only local + `SAFE_REFS` pass; any other `--*` first argument, a missing target or more than 2 args → exit 3 (a `SUPABASE_URL` of `--fixtures` alone is therefore refused); header comment states that only `seed-fixtures.ts` may pass the flag. No other caller changes.
 - **AR-2 §2.2 layer 3 accepted.** `"EXPO_PUBLIC_WP_SCAN_HOOK=0"` goes into the existing `for kv` list as a literal value (no expression), plaintext visibility like its neighbours. Reason: eas.json-vs-server precedence is unproven here; layer 3 makes the cloud build value `0` either way, at no cost. Known side effect, accepted: it writes `0` into the shared EAS environments (`preview` for staging, `development`, `production`); if server env ever beat eas.json, an `e2e`-profile *cloud* build loading `preview` would lose the route (fail-safe, test-only; CI Maestro builds locally with its own env and is unaffected). Rejected: a step that reads back EAS env (prints values to the log, P-3). Layers 1 and 2 as specified; `e2e` profile byte-identical.
