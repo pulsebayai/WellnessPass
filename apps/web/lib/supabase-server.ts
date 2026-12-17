@@ -3,6 +3,7 @@ import { createClient } from '@supabase/supabase-js';
 import { cookies, headers } from 'next/headers';
 import { ERROR_CODES, type ErrorCode, type StaffRole } from '@wp/domain';
 import { isDeadSession } from './auth-errors';
+import { MENU_LOCAL_CODES, type MenuLocalCode } from './menu';
 import { sessionCookieOptions } from './cookies';
 
 export const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL!;
@@ -136,22 +137,33 @@ export type ConsoleAction =
   | 'ledger.opening_balance'
   | 'ledger.void'
   // 08-A (spec API §3, P-8; D-59)
-  | 'platform.settings';
+  | 'platform.settings'
+  // 08-B (spec-08b API §1, §5; D-66)
+  | 'menu.add'
+  | 'menu.rename'
+  | 'menu.deactivate'
+  | 'menu.reactivate'
+  | 'menu.reorder';
 
 /** Failure extras (03, API → Error codes): `membershipId` (already_member), `orderId` (order_id_taken), `balance`
- * (would_go_negative). */
+ * (would_go_negative). 08-B: `code` may also be a web-local menu code (`MENU_LOCAL_CODES`, Q-1 (a)); `itemId` is the
+ * clashing item of `name_taken` (spec-08b API §2), kept only when it is a UUID. */
 export type ConsoleAdminFailure = {
   ok: false;
-  code: ErrorCode;
+  code: ErrorCode | MenuLocalCode;
   currentRole?: StaffRole;
   membershipId?: string;
   orderId?: string;
   balance?: number;
+  itemId?: string;
 };
 
 export type ConsoleAdminResult = ({ ok: true } & Record<string, unknown>) | ConsoleAdminFailure;
 
 const isErrorCode = (v: unknown): v is ErrorCode => typeof v === 'string' && (ERROR_CODES as readonly string[]).includes(v);
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const isMenuLocalCode = (v: unknown): v is MenuLocalCode =>
+  typeof v === 'string' && (MENU_LOCAL_CODES as readonly string[]).includes(v);
 
 /**
  * Calls console-admin with the signed-in user's access token from the cookie session (never the service key; the
@@ -179,13 +191,14 @@ export async function consoleAdmin(action: ConsoleAction, body: Record<string, u
     });
     const out = (await res.json().catch(() => null)) as Record<string, unknown> | null;
     if (out?.ok === true) return out as { ok: true } & Record<string, unknown>;
-    const code = isErrorCode(out?.code) ? out.code : 'error';
+    const code = isErrorCode(out?.code) || isMenuLocalCode(out?.code) ? out.code : 'error';
     const failure: ConsoleAdminFailure = { ok: false, code };
     const role = out?.currentRole;
     if (role === 'staff' || role === 'center_admin') failure.currentRole = role;
     if (typeof out?.membershipId === 'string') failure.membershipId = out.membershipId;
     if (typeof out?.orderId === 'string') failure.orderId = out.orderId;
     if (typeof out?.balance === 'number') failure.balance = out.balance;
+    if (typeof out?.itemId === 'string' && UUID_RE.test(out.itemId)) failure.itemId = out.itemId;
     return failure;
   } catch {
     return { ok: false, code: 'error' };

@@ -59,6 +59,10 @@ const STATUS: Record<string, number> = {
   invalid_visit: 400,
   not_refundable: 409,
   already_refunded: 409,
+  // 08-B B5 (spec API §1–§2, D-66).
+  state_changed: 409,
+  last_active_item: 409,
+  menu_full: 409,
   rate_limited: 429,
   error: 500,
 };
@@ -108,6 +112,24 @@ const isUuid = (v: unknown): v is string => typeof v === 'string' && UUID_RE.tes
 const isInt4 = (v: unknown): v is number =>
   typeof v === 'number' && Number.isInteger(v) && v >= -2147483648 && v <= 2147483647;
 
+// 08-B (spec API §1): local copy of `@wp/domain` MENU_ITEM_KINDS and the public.menu_item_kind enum, so an unknown
+// string never reaches the enum cast (400, never 500).
+const MENU_KINDS: readonly string[] = ['tea_flavor', 'tea_temperature', 'shake'];
+const MENU_IDS_MAX = 50;
+const isMenuKind = (v: unknown): v is string => typeof v === 'string' && MENU_KINDS.includes(v);
+
+/** An array of 1–50 UUID strings, unique case-insensitively (menu.reorder itemIds / expectedItemIds). */
+function isMenuIdList(v: unknown): v is string[] {
+  if (!Array.isArray(v) || v.length < 1 || v.length > MENU_IDS_MAX || !v.every(isUuid)) return false;
+  return new Set(v.map((id: string) => id.toLowerCase())).size === v.length;
+}
+
+/** menu.deactivate / menu.reactivate (spec API §1): one SQL function, p_active fixed by the action. */
+function setMenuItemActive(p: Params, active: boolean): Plan {
+  if (!isUuid(p.centerId) || !isUuid(p.itemId)) return { code: 'invalid_request' };
+  return { fn: 'admin_set_menu_item_active', args: { p_center_id: p.centerId, p_item_id: p.itemId, p_active: active } };
+}
+
 /** member.pause / member.resume (spec API): one SQL function, status fixed by the action. */
 function setStatus(p: Params, status: 'paused' | 'active'): Plan {
   const reason = optString(p.reason);
@@ -116,7 +138,7 @@ function setStatus(p: Params, status: 'paused' | 'active'): Plan {
 }
 
 // 02 step 20: center actions. Step 21: account.create_or_attach, role.remove, account.reset_pin. 03 A8: member.*, ledger.*.
-// 05 A7: platform.settings. 07 A3: ledger.adjust.
+// 05 A7: platform.settings. 07 A3: ledger.adjust. 08-B B5: menu.*.
 const ACTIONS: Record<string, (p: Params) => Plan> = {
   'center.create': (p) => {
     const name = optString(p.name);
@@ -245,6 +267,32 @@ const ACTIONS: Record<string, (p: Params) => Plan> = {
         p_reason: reason,
         p_visit_id: visitId,
       },
+    };
+  },
+  // 08-B step B5 (spec API §1–§2, D-66, D-30 explicit centerId). Shape checks only; label rules (invalid_name), authZ
+  // and every state code are decided by SQL. Labels are never logged (D-32).
+  'menu.add': (p) => {
+    if (!isUuid(p.centerId) || !isMenuKind(p.kind) || typeof p.label !== 'string') return { code: 'invalid_request' };
+    return { fn: 'admin_add_menu_item', args: { p_center_id: p.centerId, p_kind: p.kind, p_label: p.label } };
+  },
+  'menu.rename': (p) => {
+    if (!isUuid(p.centerId) || !isUuid(p.itemId) || typeof p.expectedLabel !== 'string' || typeof p.label !== 'string') {
+      return { code: 'invalid_request' };
+    }
+    return {
+      fn: 'admin_rename_menu_item',
+      args: { p_center_id: p.centerId, p_item_id: p.itemId, p_expected_label: p.expectedLabel, p_label: p.label },
+    };
+  },
+  'menu.deactivate': (p) => setMenuItemActive(p, false),
+  'menu.reactivate': (p) => setMenuItemActive(p, true),
+  'menu.reorder': (p) => {
+    if (!isUuid(p.centerId) || !isMenuKind(p.kind) || !isMenuIdList(p.expectedItemIds) || !isMenuIdList(p.itemIds)) {
+      return { code: 'invalid_request' };
+    }
+    return {
+      fn: 'admin_reorder_menu_items',
+      args: { p_center_id: p.centerId, p_kind: p.kind, p_expected_ids: p.expectedItemIds, p_item_ids: p.itemIds },
     };
   },
 };

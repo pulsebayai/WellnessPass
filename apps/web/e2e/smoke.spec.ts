@@ -403,3 +403,36 @@ test('@smoke signed-out /console/queue, /console/queue/counts, /console/settings
     await expect(page, path).toHaveURL(/\/login(\?|$)/);
   }
 });
+
+// 08-B W2 (spec-08b Test strategy §7; architecture.md Release policy 3, prod smoke from 08-B): anon RPC on the four
+// service-role-only menu writers is refused and executes nothing. Read-only and prod-safe: no sign-in, no service key;
+// anon holds no EXECUTE (M 1701 revokes it), and the arguments are nil-style dummy UUIDs, so even a granted call would
+// be refused before any write. Refused = 401/403/404 with a PostgREST error body (42501 permission denied, or PGRST202
+// if the schema cache hides a function anon cannot execute), never a 2xx and never rows. Green on arrival (pins, B3 is
+// built): recorded in the W2 red run as pins, not as red tests.
+const NIL = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const MENU_RPCS: ReadonlyArray<[string, Record<string, unknown>]> = [
+  ['admin_add_menu_item', { p_actor: NIL(0), p_request_id: NIL(1), p_request_hash: '0'.repeat(64), p_center_id: NIL(2), p_kind: 'tea_flavor', p_label: 'Smoke' }],
+  ['admin_rename_menu_item', { p_actor: NIL(0), p_request_id: NIL(1), p_request_hash: '0'.repeat(64), p_center_id: NIL(2), p_item_id: NIL(3), p_expected_label: 'Smoke', p_label: 'Smoke 2' }],
+  ['admin_set_menu_item_active', { p_actor: NIL(0), p_request_id: NIL(1), p_request_hash: '0'.repeat(64), p_center_id: NIL(2), p_item_id: NIL(3), p_active: false }],
+  ['admin_reorder_menu_items', { p_actor: NIL(0), p_request_id: NIL(1), p_request_hash: '0'.repeat(64), p_center_id: NIL(2), p_kind: 'tea_flavor', p_expected_ids: [NIL(3)], p_item_ids: [NIL(3)] }],
+];
+for (const [fn, args] of MENU_RPCS) {
+  test(`@smoke anon rpc/${fn} is refused, nothing executed`, async ({ request }) => {
+    const url = process.env.SUPABASE_URL;
+    const key = process.env.SUPABASE_ANON_KEY;
+    test.skip(!url || !key, 'SUPABASE_URL / SUPABASE_ANON_KEY not provided');
+    const res = await request.post(`${url}/rest/v1/rpc/${fn}`, { headers: { apikey: key!, 'content-type': 'application/json' }, data: args });
+    const parsed = parseJson(await res.text());
+    expect([401, 403, 404], `${fn}: refused (401/403/404, got ${res.status()})`).toContain(res.status());
+    expect(Array.isArray(parsed), `${fn}: no rows returned`).toBe(false);
+    expect((parsed as { ok?: unknown } | null)?.ok, `${fn}: no function body returned`).toBeUndefined();
+    expect(['42501', 'PGRST202'], `${fn}: permission denied`).toContain((parsed as { code?: string } | null)?.code);
+  });
+}
+
+// 08-B W2 (spec-08b Test strategy §7): signed-out /console/menu → /login (proxy). Pin, green on arrival.
+test('@smoke signed-out /console/menu redirects to /login', async ({ page }) => {
+  await page.goto('/console/menu');
+  await expect(page).toHaveURL(/\/login(\?|$)/);
+});

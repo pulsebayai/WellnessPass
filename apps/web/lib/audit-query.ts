@@ -7,7 +7,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { AuditRow } from '@/lib/audit-copy';
 
-export type AuditCategory = 'credit' | 'member' | 'role' | 'visit' | 'center';
+export type AuditCategory = 'credit' | 'member' | 'role' | 'visit' | 'center' | 'menu';
 
 export type AuditViewer = {
   role: 'platform_admin' | 'center_admin';
@@ -25,7 +25,7 @@ export type AuditQuery = {
 
 type PageLink = { ts: string; id: string } | null;
 
-const CATEGORIES: readonly AuditCategory[] = ['credit', 'member', 'role', 'visit', 'center'];
+const CATEGORIES: readonly AuditCategory[] = ['credit', 'member', 'role', 'visit', 'center', 'menu'];
 const PAGE_SIZE = 50;
 const READ_LIMIT = 51;
 const PLATFORM_TIMEZONE = 'Asia/Kolkata';

@@ -61,7 +61,9 @@ insert into pg_temp.t46_actions (action, category) values
   ('order.advanced', 'visit'), ('platform.settings_changed', 'center'),
   ('role.assigned', 'role'), ('role.removed', 'role'),
   ('visit.cancelled', 'visit'), ('visit.checked_in', 'visit'), ('visit.day_closed', 'visit'),
-  ('visit.guest_created', 'visit');
+  ('visit.guest_created', 'visit'),
+  -- 08-B spec §9 #4 (R-B3A): the five menu.* actions (M 1701), category menu by the view's ELSE branch
+  ('menu.item_added', 'menu'), ('menu.item_deactivated', 'menu'), ('menu.item_reactivated', 'menu'), ('menu.item_renamed', 'menu'), ('menu.reordered', 'menu');
 grant select on pg_temp.t46_actions to public;
 
 insert into public.audit_events (actor_id, actor_role, action, object_type, object_id, center_id, reason)
@@ -105,8 +107,8 @@ select is(
                  (select count(*) from pg_temp.t46_full where occurred_at = timestamptz '2026-11-01 10:00:00+00'),
                  (select count(*) from pg_temp.t46_full
                    where occurred_at = timestamptz '2026-11-01 10:00:00+00' - interval '1 day'))),
-  'seed=ok labelled=26 k=24 p=120 p_ties_t0=50 p_ties_t0m1d=40',
-  'seed guard: seed07 ok (26 labelled rows), 24 action rows at K, 120 paging rows at P with two tie groups (50, 40)');
+  'seed=ok labelled=26 k=29 p=120 p_ties_t0=50 p_ties_t0m1d=40',
+  'seed guard: seed07 ok (26 labelled rows), 29 action rows at K, 120 paging rows at P with two tie groups (50, 40)');
 
 -- view shape (1) ---------------------------------------------------------------------------------------------------
 select columns_are('public', 'console_audit_events',
@@ -141,7 +143,7 @@ select is(pg_temp.r46('PA', format(
     $q$ select string_agg(action || '=' || category, ',' order by action collate "C")
           from public.console_audit_events where center_id = %L $q$, pg_temp.fx('K'))),
   (select string_agg(action || '=' || category, ',' order by action collate "C") from pg_temp.t46_actions),
-  'AC-13 category per action: credit.* → credit, member.* → member, role.* and account.* → role, visit.* and order.* → visit, center.* and platform.* → center');
+  'AC-13 category per action: credit.* → credit, member.* → member, role.* and account.* → role, visit.* and order.* → visit, center.* and platform.* → center, menu.* → menu (08-B)');
 select is(
   array(select distinct m[1] from pg_proc p
           join pg_namespace n on n.oid = p.pronamespace
