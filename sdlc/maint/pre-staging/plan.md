@@ -268,3 +268,6 @@ EAS: the staging profile uses EAS environment `preview` and channel `staging`. T
 - **AR-3 Placeholder naming.** The staging ref is inserted at step **S7** (§4); §2.4 and S0 say "S6". architecture.md therefore reads `tbd (pre-staging S7)`; at S7 the architect replaces it in the Environments table, Backend line and the allow-list paragraph.
 - **AR-4 D-31 (Q1 (a)) recorded:** bootstrap on prod only; staging access via the seeded fixture platform admin (`+91 90000 00004`, `FIXTURE_PIN`); fixtures only on staging, so no real phone goes there. No code change follows from it.
 
+
+#### orchestrator · S2 green · 2026-12-17
+- Builder S2 7821b27 (drafted as 2df5a1f): `assert-dev-ref.sh` + `seed-fixtures.ts` one line. Green run **49961699125**, attempt 1, all jobs. Next: verifier S3; tester S4 red pushed in parallel.
