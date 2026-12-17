@@ -68,10 +68,10 @@ No migration and no new dependency. No change to `app.json`, `ci.yml`, `regressi
 ## 4. Steps
 None is batched: #64 is a CI/config change, the guard is a script that receives service keys (D-44), and #69 is batched with neither. Loop per item: tester red → builder → verifier on a full green run. Suggested order: **C (guard) → B (#64) → A (#69)**, because the guard blocks the deploy. To save wall clock, the next item's tester may write tests locally while the previous builder works. It pushes only after the previous green run.
 
-- [ ] **S0 architect + owner gate.** The owner OKs the lock loan (08 → maint/pre-staging, architecture.md only) and answers Q1–Q4. The architect rules on §2.3 (flag form vs a separate script) and §2.2 layer 3. The architect writes the §2.4 amendments with the staging ref as `tbd (S6)`. Commit `arch:`. Proof: diff touches only architecture.md.
+- [x] **S0 architect + owner gate.** The owner OKs the lock loan (08 → maint/pre-staging, architecture.md only) and answers Q1–Q4. The architect rules on §2.3 (flag form vs a separate script) and §2.2 layer 3. The architect writes the §2.4 amendments with the staging ref as `tbd (S6)`. Commit `arch:`. Proof: diff touches only architecture.md.
 
 **Item C: staging fixture allow-list**
-- [ ] **S1 tester (red).** Append to `assert-dev-ref.test.sh`; existing cases are not edited.
+- [x] **S1 tester (red).** Append to `assert-dev-ref.test.sh`; existing cases are not edited.
   - (i) Every existing allowed and refused target gets the same exit code with `--fixtures` as without. Local and dev → 0. Look-alikes, prod, empty → 3.
   - (ii) A temp-copy block (as `assert-dev-db-url.test.sh` l.119ff) seds a fake 20-char ref into `STAGING_REFS` of a temp copy. That ref → exit 0 with `--fixtures` (URL, URL with `/`, bare ref). It → exit 3 without the flag. Its look-alikes (`.supabase.co.evil.com`, userinfo, `http://`) → 3 even with `--fixtures`.
   - (iii) `--fixtures` with no target → 3. `--bogus <dev>` → 3. Three args → 3.
@@ -81,8 +81,8 @@ None is batched: #64 is a CI/config change, the guard is a script that receives 
   - `bootstrap-guard.test.ts` and `seed-center-menu-guard.test.ts` (one case each): with the temp copy, the fake staging ref and no `--confirm-env` → exit 3.
   - The temp-copy mechanism is the tester's call; record it.
   - Push, confirm red in `unit`, record the run id and reasons. Commit `test:`.
-- [ ] **S2 builder.** §2.3 in `assert-dev-ref.sh` (flag parse first, header comment updated, `STAGING_REFS=""`) and the one line in `seed-fixtures.ts`. Run `pnpm lint`, `pnpm typecheck` and `bash scripts/tests/run.sh fast` locally. Get a full green `ci`. Commit `build:`.
-- [ ] **S3 verifier.** The red run failed for the stated reasons. Full green. Diff ⊆ §3 row C. Guard runs before any network use. No existing case is edited. The `SAFE_REFS` line is byte-identical. Hook untouched.
+- [x] **S2 builder.** §2.3 in `assert-dev-ref.sh` (flag parse first, header comment updated, `STAGING_REFS=""`) and the one line in `seed-fixtures.ts`. Run `pnpm lint`, `pnpm typecheck` and `bash scripts/tests/run.sh fast` locally. Get a full green `ci`. Commit `build:`.
+- [x] **S3 verifier.** The red run failed for the stated reasons. Full green. Diff ⊆ §3 row C. Guard runs before any network use. No existing case is edited. The `SAFE_REFS` line is byte-identical. Hook untouched.
 
 **Item B: #64 scan-hook pin**
 - [ ] **S4 tester (red).** Edit `eas-scan-hook.test.sh` checks 1–2 to the §2.2 contract, **only after owner approval Q2** (record it in the handoff as "owner-approved test change", with its date). Header comment updated. Checks 3–4 are untouched. Push, confirm red in `unit` (check 1: dev/staging/production lack "0"; check 2: deploy.yml lacks both occurrences). Commit `test:`.
@@ -271,3 +271,9 @@ EAS: the staging profile uses EAS environment `preview` and channel `staging`. T
 
 #### orchestrator · S2 green · 2026-12-17
 - Builder S2 7821b27 (drafted as 2df5a1f): `assert-dev-ref.sh` + `seed-fixtures.ts` one line. Green run **49961699125**, attempt 1, all jobs. Next: verifier S3; tester S4 red pushed in parallel.
+
+#### verifier · S3 · 2026-12-17 (recorded by orchestrator)
+- PASS: red 49959562266 right reasons (correction: the node guard cases did run in that CI run, 4 fail `found 0`; the earlier orchestrator note was wrong); node cases red at 0c57749 / green at 7821b27 locally; green 49961699125; diff ⊆ §3 row C; `SAFE_REFS` byte-identical, `STAGING_REFS=""` directly below; flag parsing and edge cases exit 3 as ruled (AR-1); only `seed-fixtures.ts` passes `--fixtures`, guard before any network use; hook untouched; test diff additions only; no secret in logs. S0–S3 ticked (S0 architect commit 2a22daa, docs only).
+
+#### tester · S4 red recorded by orchestrator · 2026-12-17
+- Red run **49963446633** (fede096), `unit`: `eas-scan-hook.test.sh` check 1 (eas.json: dev/staging/production lack "0") and check 2 (deploy.yml occurrences=0). Owner-approved test change (Q2, 17 Dec). Next: builder S5.
