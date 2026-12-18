@@ -18,9 +18,9 @@ First staging regression run 50051645023 (main 8fea939) failed 3 checks, none in
 - this plan (handoffs)
 
 ## Steps (each single; CI change never batched)
-- [ ] R1 tester: audit-log UX-AC-19 skip guard (count rows first; `test.skip(count < 51, 'hosted: E2E Center has <51 audit entries (fresh environment)')`), no other assertion changed. Proof: green PR CI (local case unaffected).
-- [ ] R2 tester: regression-wiring cases for the drift filter (red: current filter treats notice lines as drift). Builder: regression.yml filter only. Verifier: script/CI checklist.
-- [ ] R3 merge (owner OK), then staging regression re-run (after owner turns Vercel protection on).
+- [x] R1 tester: audit-log UX-AC-19 skip guard (count rows first; `test.skip(count < 51, 'hosted: E2E Center has <51 audit entries (fresh environment)')`), no other assertion changed. Proof: green PR CI (local case unaffected).
+- [x] R2 tester: regression-wiring cases for the drift filter (red: current filter treats notice lines as drift). Builder: regression.yml filter only. Verifier: script/CI checklist.
+- [x] R3 merge (owner OK), then staging regression re-run (after owner turns Vercel protection on).
 
 ## Session log
 
@@ -47,3 +47,11 @@ First staging regression run 50051645023 (main 8fea939) failed 3 checks, none in
 - **State:** local `bash scripts/tests/regression-wiring.test.sh` all cases pass (1–37; also under `LC_ALL=C`); `pnpm lint` and `pnpm typecheck` clean. CI result: see the PR.
 - **Assumptions:** [Likely] the set beyond the fixture's ▲ ● │ (◇ ◆ └ ┌, the CLI's other clack decorations) matches the orchestrator's contract; none can start SQL. [Certain] no test path edited.
 - **Next:** verifier (script/CI checklist) on the PR's green `ci` run.
+
+### 2026-12-18 · planner · close-out
+- **Read:** this plan, roadmap.md, orchestrator brief.
+- **Produced:** R1–R3 ticked. Merged #127 (main 0ed747c, owner OK 17 Dec) after the owner turned on Vercel Deployment Protection on the staging project; web re-deploy 50124974277; staging regression **50125748631** green (214 passed / 0 failed / 224 skipped; skips = service-key and dev-only cases, incl. UX-AC-19 N with its fresh-environment reason).
+- **State:** done. Evidence summarised in `sdlc/releases/R1.md`.
+- **Assumptions:** [Likely] counts and run ids as relayed by the orchestrator; the verifier PASS for R2 was recorded in chat.
+- **Next:** none in this item.
+
