@@ -16,7 +16,7 @@ Status: approved (owner chat 18 Dec 2026 21:12–21:27 IST) · Base: main
 ## Steps
 - [ ] Q1 tester: update the pinned constants' tests (red), handoff.
 - [x] Q2 builder: qr.ts constants. Mobile change is JS-only (EAS Update), `mobile-native-unchanged` must stay green.
-- [ ] Q3 architect: D-47 amended (final domain, owner 18 Dec; QR_HOSTS keeps dev for test posters).
+- [x] Q3 architect: D-47 amended (final domain, owner 18 Dec; QR_HOSTS keeps dev for test posters).
 - [ ] Q4 verifier, then owner OK to merge.
 
 ## Session log
@@ -48,3 +48,11 @@ Status: approved (owner chat 18 Dec 2026 21:12–21:27 IST) · Base: main
 - **State:** Q2 done pending the PR #131 ci green run on this commit.
 - **Assumptions:** [Certain] mobile change is JS-only (EAS Update), native fingerprint unchanged. [Likely] the deployed apps accept prod-domain QRs only after the next web deploy/EAS Update carrying this commit.
 - **Next:** architect Q3 (D-47 amendment), then verifier Q4.
+
+### 2026-12-18 — architect (Q3)
+- **Read:** CLAUDE.md, architecture.md (D-47, D-62, Environments & deploy), roadmap.md (locks: none), this plan incl. tester Q1 and builder Q2 handoffs.
+- **Produced:** `sdlc/product/architecture.md` only (no lock held; owner OK 18 Dec 21:12–21:27 IST): header Updated 2026-12-18; Backend line prod ref `dlixurwqnqzbzonsxxhj` (publishable/secret keys, D-67); Environments table prod row (Supabase `dlixurwqnqzbzonsxxhj` (Pulsebay Ai Pro org); Web "Vercel prod project, production domain `wellness-pass-india.vercel.app` (public; owner 18 Dec)"); `center-qr.ts` sentence: `QR_BASE_URL_FINAL` set since 18 Dec, posters final; D-47 amended (final domain, `QR_BASE_URL`, `QR_BASE_URL_FINAL` = true, `QR_HOSTS` prod + dev, later own domain added to `QR_HOSTS` keeping this one) and "Open: final domain" replaced; new D-67 (prod on new API keys, proven on staging runs 50306398293/50314921472, dev keeps legacy keys; R1 prod gate = 1 green nightly after the staging gate, owner 18 Dec 18:37, risk accepted); one-clause pointer to D-67 in the Nightly policy "Green for the R1 gate" so the 5-night text does not contradict it.
+- **State:** Q3 done. Docs-only commit (CI "what changed" skip).
+- **Assumptions:** [Certain] values match `packages/domain/src/qr.ts` after Q2. [Likely] staging also stays on the new keys (D-67 names dev only as legacy, per owner brief). [Uncertain] roadmap.md still says "5-night streak (gates prod)" and lists the key move under Later; roadmap is main-only, so its update belongs to the R1 close-out on main.
+- **Flag for roadmap.md (main, owner OK):** R1 status line "5-night streak (gates prod)" → 1 green nightly after the staging gate (D-67); drop Later item "move to Supabase publishable/secret API keys before prod" (done for prod, D-67).
+- **Next:** verifier Q4, then owner OK to merge.
