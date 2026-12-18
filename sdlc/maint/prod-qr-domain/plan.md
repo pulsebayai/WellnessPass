@@ -15,7 +15,7 @@ Status: approved (owner chat 18 Dec 2026 21:12–21:27 IST) · Base: main
 
 ## Steps
 - [ ] Q1 tester: update the pinned constants' tests (red), handoff.
-- [ ] Q2 builder: qr.ts constants. Mobile change is JS-only (EAS Update), `mobile-native-unchanged` must stay green.
+- [x] Q2 builder: qr.ts constants. Mobile change is JS-only (EAS Update), `mobile-native-unchanged` must stay green.
 - [ ] Q3 architect: D-47 amended (final domain, owner 18 Dec; QR_HOSTS keeps dev for test posters).
 - [ ] Q4 verifier, then owner OK to merge.
 
@@ -39,3 +39,12 @@ Status: approved (owner chat 18 Dec 2026 21:12–21:27 IST) · Base: main
 - **State:** Q1 tests written, red in CI.
 - **Assumptions:** [Certain] Q2 changes only the three constants; `scripts/center-qr.ts` already drops `-DRAFT` and the DRAFT line when FINAL is true, so no script change is needed. [Likely] `QR_HOSTS` order is free (test compares sorted). [Certain] no testIDs needed.
 - **Next:** builder Q2 (qr.ts constants: `QR_BASE_URL = 'https://wellness-pass-india.vercel.app'`, `QR_BASE_URL_FINAL = true`, `QR_HOSTS = ['wellness-pass-india.vercel.app', 'wellnesspass-dev.vercel.app']`).
+
+### 2026-12-18 — builder (Q2)
+- **Read:** CLAUDE.md, architecture.md (D-47), this plan, tester Q1 handoff (red run 50332806073), `packages/domain/src/qr.ts`.
+- **Produced:** `packages/domain/src/qr.ts` only: `QR_BASE_URL = 'https://wellness-pass-india.vercel.app'`, `QR_BASE_URL_FINAL = true`, `QR_HOSTS = ['wellness-pass-india.vercel.app', 'wellnesspass-dev.vercel.app']`; doc comments say the final domain was set by the owner on 18 Dec (D-47) and the dev host is kept for dev/staging test posters. `centerQrUrl`/`parseCenterQr` unchanged. No test path touched; no testIDs.
+- **Local green:** `pnpm --filter @wp/domain test` 2384 passed / 1 skipped (incl. the 6 Q1 red cases); `bash scripts/tests/run.sh fast` 154/154 (incl. `center-qr.test.ts` 7/7 and `mobile-native-unchanged` ok, fingerprint unchanged); mobile checkin + ScannerScreen + e2e-scan 30/30; `pnpm lint` 0; `pnpm typecheck` 0.
+- **Deviations from plan:** none.
+- **State:** Q2 done pending the PR #131 ci green run on this commit.
+- **Assumptions:** [Certain] mobile change is JS-only (EAS Update), native fingerprint unchanged. [Likely] the deployed apps accept prod-domain QRs only after the next web deploy/EAS Update carrying this commit.
+- **Next:** architect Q3 (D-47 amendment), then verifier Q4.
