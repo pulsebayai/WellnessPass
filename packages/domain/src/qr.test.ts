@@ -4,16 +4,24 @@
 import { describe, expect, it } from 'vitest';
 import { QR_BASE_URL, QR_BASE_URL_FINAL, QR_HOSTS, centerQrUrl, parseCenterQr } from './qr';
 
-const HOST = 'wellnesspass-dev.vercel.app';
+// Owner decision 18 Dec (maint prod-qr-domain, D-47 final): the prod Vercel domain is the QR base and posters are final;
+// the dev host stays accepted so dev/staging DRAFT posters already printed keep scanning.
+const PROD_HOST = 'wellness-pass-india.vercel.app';
+const DEV_HOST = 'wellnesspass-dev.vercel.app';
+const HOSTS = [PROD_HOST, DEV_HOST] as const;
 
-describe('QR_BASE_URL (placeholder until the owner fixes the domain, O-6)', () => {
-  it('QR_BASE_URL_FINAL === false', () => {
-    expect(QR_BASE_URL_FINAL).toBe(false);
+describe('QR_BASE_URL (final domain, owner 18 Dec, D-47)', () => {
+  it('QR_BASE_URL_FINAL === true', () => {
+    expect(QR_BASE_URL_FINAL).toBe(true);
   });
 
-  it('QR_BASE_URL is the dev placeholder and its host is accepted', () => {
-    expect(QR_BASE_URL).toBe(`https://${HOST}`);
-    expect(QR_HOSTS).toContain(HOST);
+  it('QR_BASE_URL is the prod domain and its host is accepted', () => {
+    expect(QR_BASE_URL).toBe(`https://${PROD_HOST}`);
+    expect(QR_HOSTS).toContain(PROD_HOST);
+  });
+
+  it('QR_HOSTS is exactly the prod host and the dev host', () => {
+    expect([...QR_HOSTS].sort()).toEqual([...HOSTS].sort());
   });
 
   it('QR_HOSTS are bare lowercase host names (no scheme, port, path)', () => {
@@ -22,7 +30,7 @@ describe('QR_BASE_URL (placeholder until the owner fixes the domain, O-6)', () =
   });
 
   it('centerQrUrl(slug) = <QR_BASE_URL>/c/<slug>', () => {
-    expect(centerQrUrl('e2e-center')).toBe(`https://${HOST}/c/e2e-center`);
+    expect(centerQrUrl('e2e-center')).toBe(`https://${PROD_HOST}/c/e2e-center`);
   });
 });
 
@@ -36,9 +44,13 @@ describe('round-trip valid slugs', () => {
   it('every host in QR_HOSTS is accepted', () => {
     for (const h of QR_HOSTS) expect(parseCenterQr(`https://${h}/c/e2e-center`)).toBe('e2e-center');
   });
+
+  it.each(HOSTS)('https://%s/c/<slug> → slug (prod and dev hosts)', (h) => {
+    expect(parseCenterQr(`https://${h}/c/e2e-center`)).toBe('e2e-center');
+  });
 });
 
-describe('one trailing / ok', () => {
+describe.each(HOSTS)('one trailing / ok (%s)', (HOST) => {
   it('https://<host>/c/<slug>/ → slug', () => {
     expect(parseCenterQr(`https://${HOST}/c/e2e-center/`)).toBe('e2e-center');
   });
@@ -47,7 +59,7 @@ describe('one trailing / ok', () => {
   });
 });
 
-describe('other host/scheme/path/query/fragment/userinfo/port/uppercase/trailing junk → null', () => {
+describe.each(HOSTS)('other host/scheme/path/query/fragment/userinfo/port/uppercase/trailing junk → null (%s)', (HOST) => {
   it.each([
     ['other host', 'https://example.test/c/e2e-center'],
     ['subdomain of an accepted host', `https://evil.${HOST}/c/e2e-center`],
@@ -87,6 +99,23 @@ describe('other host/scheme/path/query/fragment/userinfo/port/uppercase/trailing
     ['two URLs', `https://${HOST}/c/e2e-center https://example.test/c/x`],
     ['plain text', 'e2e-center'],
     ['empty string', ''],
+  ])('%s → null', (_name, text) => {
+    expect(parseCenterQr(text)).toBeNull();
+  });
+});
+
+describe('look-alikes of the prod and dev hosts → null', () => {
+  it.each([
+    ['prod host as a prefix (.evil.com)', `https://${PROD_HOST}.evil.com/c/e2e-center`],
+    ['dev host as a prefix (.evil.com)', `https://${DEV_HOST}.evil.com/c/e2e-center`],
+    ['prod host without hyphens', 'https://wellnesspassindia.vercel.app/c/e2e-center'],
+    ['prod host missing one hyphen', 'https://wellnesspass-india.vercel.app/c/e2e-center'],
+    ['prod host, other TLD', 'https://wellness-pass-india.vercel.com/c/e2e-center'],
+    ['prod host, other suffix', 'https://wellness-pass-india.vercel.app.test/c/e2e-center'],
+    ['unused Vercel alias (not in QR_HOSTS)', 'https://wellnesspass-nine.vercel.app/c/e2e-center'],
+    ['old placeholder name', 'https://wellnesspass.vercel.app/c/e2e-center'],
+    ['prod host with trailing dot', `https://${PROD_HOST}./c/e2e-center`],
+    ['subdomain of the prod host', `https://evil.${PROD_HOST}/c/e2e-center`],
   ])('%s → null', (_name, text) => {
     expect(parseCenterQr(text)).toBeNull();
   });

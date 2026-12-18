@@ -1,13 +1,16 @@
 import { isValidCenterSlug } from './slug';
 
-/** Base URL encoded in center QR codes. Placeholder until the owner fixes the final web domain (O-6). */
-export const QR_BASE_URL = 'https://wellnesspass-dev.vercel.app';
+/** Base URL encoded in center QR codes: the prod web domain, final domain set by the owner on 18 Dec 2026 (D-47). */
+export const QR_BASE_URL = 'https://wellness-pass-india.vercel.app';
 
-/** false → posters are named and marked DRAFT (center-qr.ts); set true on main only with the final domain. */
-export const QR_BASE_URL_FINAL = false;
+/** true → posters are final (no DRAFT name or line in center-qr.ts); the final domain was set by the owner on 18 Dec 2026 (D-47). */
+export const QR_BASE_URL_FINAL = true;
 
-/** Hosts whose `https://<host>/c/<slug>` links are accepted as Wellness Pass center codes. */
-export const QR_HOSTS: readonly string[] = ['wellnesspass-dev.vercel.app'];
+/**
+ * Hosts whose `https://<host>/c/<slug>` links are accepted as Wellness Pass center codes: the prod domain
+ * (owner 18 Dec 2026, D-47) and the dev host, kept so dev/staging test posters keep scanning.
+ */
+export const QR_HOSTS: readonly string[] = ['wellness-pass-india.vercel.app', 'wellnesspass-dev.vercel.app'];
 
 /** The exact link a center's QR encodes. */
 export function centerQrUrl(slug: string): string {
