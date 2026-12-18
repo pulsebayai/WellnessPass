@@ -30,6 +30,7 @@ import {
   placeholderWith,
   region,
   watchActions,
+  type Kind,
 } from './test-utils/menu';
 import { colours, contrastRatio } from './test-utils/tv';
 
@@ -44,8 +45,15 @@ async function expectNoSeriousAxeViolations(page: Page, what: string) {
   expect(bad.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`), `${what}: axe serious/critical`).toEqual([]);
 }
 
-/** The TAB stops of E2E Center's placeholder menu, per UX-AC-B16 (Add → each active row's 4 → next section → footer). */
-function expectedStops(): string[] {
+/**
+ * The TAB stops of E2E Center's menu, per UX-AC-B16 (ux-08b §2a 5, §2b): per section "Add {kind}" → each active row's
+ * Move up → Move down → Rename → Deactivate → each inactive row's Rename → Reactivate → next section; then the footer.
+ * Active rows are the fixture's placeholder menu (pinned, as before). Inactive rows are read from the page's own
+ * inactive list (`menu-inactive-{kind}`, page order = A→Z per §2a 5, pinned by lib/menu-editor.test.ts), because items
+ * are never deleted (D-66) and a hosted environment may hold items an admin deactivated (staging 50314921472).
+ * With no inactive items the list is exactly the placeholder-only list (owner 18 Dec, option B).
+ */
+function expectedStops(inactive: Record<Kind, string[]>): string[] {
   const stops: string[] = [];
   for (const kind of KINDS) {
     stops.push(MCOPY.add(kind));
@@ -55,8 +63,27 @@ function expectedStops(): string[] {
       stops.push(i === labels.length - 1 ? MCOPY.moveDownLast(n) : MCOPY.moveDown(n));
       stops.push(MCOPY.rename(n), MCOPY.deactivate(n));
     });
+    for (const n of inactive[kind]) stops.push(MCOPY.rename(n), MCOPY.reactivate(n));
   }
   return stops;
+}
+
+/**
+ * The names of each kind's inactive rows, in page order, from `menu-inactive-{kind}` (absent → none). A row's name is
+ * its first text span (label, then the "○ Inactive" badge, ux-08b §2b); the TAB walk then proves that the row's
+ * "Rename {name}" and "Reactivate {name}" buttons carry that same name.
+ */
+async function inactiveOnPage(page: Page): Promise<Record<Kind, string[]>> {
+  const out = { tea_flavor: [], tea_temperature: [], shake: [] } as Record<Kind, string[]>;
+  for (const kind of KINDS) {
+    const ul = page.getByTestId(`menu-inactive-${kind}`);
+    if ((await ul.count()) === 0) continue;
+    out[kind] = await ul.evaluate((el) =>
+      Array.from(el.querySelectorAll(':scope > li')).map((li) => (li.querySelector('span > span')?.textContent ?? '').trim()),
+    );
+    expect(out[kind].every((n) => n.length > 0), `${kind}: every inactive row has a name`).toBe(true);
+  }
+  return out;
 }
 
 /** Green focus ring (box-shadow ring or outline) on the focused element, reached by keyboard. */
@@ -83,7 +110,7 @@ test.describe('08-B menu a11y (N): center admin, E2E Center', () => {
 
   test('UX-AC-B16: TAB order per section (Add → Move up → Move down → Rename → Deactivate …) then the Audit log link; focus ring on every stop', async ({ page }) => {
     await openMenu(page);
-    const stops = expectedStops();
+    const stops = expectedStops(await inactiveOnPage(page));
     await pageBtn(page, stops[0]!).focus();
     // reach the first stop by keyboard too, so :focus-visible applies
     await page.keyboard.press('Shift+Tab');
