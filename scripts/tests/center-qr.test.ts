@@ -3,6 +3,8 @@
 // ECC M, 4-module quiet zone) and <slug>[-DRAFT].html (one A5 poster with that PNG as a data URL), encoding exactly
 // centerQrUrl(slug) = `${QR_BASE_URL}/c/<slug>`. While QR_BASE_URL_FINAL is false both names end in -DRAFT and the
 // poster says "DRAFT – do not print". Invalid slug → exit 2, nothing written. No network, no keys.
+// Owner 18 Dec (maint prod-qr-domain, D-47 final): QR_BASE_URL = https://wellness-pass-india.vercel.app and
+// QR_BASE_URL_FINAL = true, so the expected outputs are <slug>.png/.html with no DRAFT line.
 // Every run uses a fresh temp --out dir and the no-network.mjs preload (records every fetch / socket connect in a
 // marker file). H-6: refusal cases assert the exact exit code and that the script exists, so a missing script never
 // satisfies them; "no network" is asserted on the valid run that wrote both files.
@@ -35,9 +37,11 @@ function domainConst(name: string): string {
 }
 const QR_BASE_URL = JSON.parse(domainConst('QR_BASE_URL').replace(/^'(.*)'$/, '"$1"')) as string;
 const QR_BASE_URL_FINAL = domainConst('QR_BASE_URL_FINAL') === 'true';
+// Owner decision 18 Dec (maint prod-qr-domain, D-47 final): the QR encodes the prod domain and posters are final.
+const EXPECTED_QR_BASE_URL = 'https://wellness-pass-india.vercel.app';
 /** Mirror of `centerQrUrl(slug)` in packages/domain/src/qr.ts (the expected payload). */
-const centerQrUrl = (slug: string) => `${QR_BASE_URL}/c/${slug}`;
-const SUFFIX = QR_BASE_URL_FINAL ? '' : '-DRAFT';
+const centerQrUrl = (slug: string) => `${EXPECTED_QR_BASE_URL}/c/${slug}`;
+const SUFFIX = '';
 const DRAFT_LINE = 'DRAFT – do not print';
 
 type Run = { status: number | null; stdout: string; stderr: string; network: string; out: string; files: string[] };
@@ -138,10 +142,11 @@ function visibleText(text: string): string {
 
 // ---------- cases (names as in plan step A13) ----------
 
-test('writes exactly <slug>-DRAFT.png + .html, no svg', () => {
+test('writes exactly <slug>.png + .html (final, no -DRAFT), no svg', () => {
   assertValidRun();
-  assert.equal(QR_BASE_URL_FINAL, false, 'QR_BASE_URL_FINAL is false in 04 (O-6): outputs must be DRAFT');
-  assert.deepEqual(valid.files, [`${SLUG}${SUFFIX}.html`, `${SLUG}${SUFFIX}.png`], 'exactly two files, DRAFT names');
+  assert.equal(QR_BASE_URL_FINAL, true, 'QR_BASE_URL_FINAL is true (owner 18 Dec, D-47 final): outputs are final');
+  assert.equal(QR_BASE_URL, EXPECTED_QR_BASE_URL, 'QR_BASE_URL is the prod domain (owner 18 Dec)');
+  assert.deepEqual(valid.files, [`${SLUG}.html`, `${SLUG}.png`], 'exactly two files, final names (no -DRAFT)');
   assert.ok(!valid.files.some((f) => /\.(svg|pdf)$/i.test(f)), 'no SVG or PDF output (R-4)');
   assert.ok(png.length > 0 && html.length > 0, 'both files are non-empty');
 });
@@ -185,7 +190,7 @@ test('HTML data-URL bytes = PNG bytes', async () => {
   assert.equal(qr?.data, centerQrUrl(SLUG), 'embedded QR decodes to centerQrUrl(slug)');
 });
 
-test('HTML text: center name, 3-step instruction, "Center code: e2e-center", DRAFT line', () => {
+test('HTML text: center name, 3-step instruction, "Center code: e2e-center", no DRAFT line', () => {
   assertValidRun();
   const text = visibleText(html);
   assert.ok(text.includes(NAME), `center name "${NAME}" in the poster text`);
@@ -198,7 +203,8 @@ test('HTML text: center name, 3-step instruction, "Center code: e2e-center", DRA
   }
   assert.ok(text.includes('Tea is free. Each shake uses 1 credit.'), 'credit line (UX §10)');
   assert.ok(text.includes(`Center code: ${SLUG}`), '"Center code: e2e-center" footer');
-  assert.ok(text.includes(DRAFT_LINE), `"${DRAFT_LINE}" while QR_BASE_URL_FINAL is false (O-6)`);
+  assert.ok(!text.includes(DRAFT_LINE), `no "${DRAFT_LINE}" once QR_BASE_URL_FINAL is true (owner 18 Dec)`);
+  assert.doesNotMatch(html, /DRAFT/, 'no DRAFT anywhere in the final poster');
   assert.match(html, /size\s*:\s*A5(\s+portrait)?/i, 'printable A5 page (@page size: A5)');
 });
 

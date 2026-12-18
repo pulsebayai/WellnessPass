@@ -20,3 +20,21 @@ Status: approved (owner chat 18 Dec 2026 21:12–21:27 IST) · Base: main
 - [ ] Q4 verifier, then owner OK to merge.
 
 ## Session log
+
+### 2026-12-18 — tester (Q1)
+- **Read:** CLAUDE.md, architecture.md (D-47, Test paths), this plan; `packages/domain/src/qr.ts`, `scripts/center-qr.ts`; every test path that names `QR_BASE_URL`, `QR_HOSTS`, `QR_BASE_URL_FINAL`, `wellnesspass-dev.vercel.app` or `DRAFT`.
+- **Produced (owner-approved test change, 18 Dec):**
+  - `packages/domain/src/qr.test.ts` L7–11: `HOST` → `PROD_HOST = 'wellness-pass-india.vercel.app'`, `DEV_HOST = 'wellnesspass-dev.vercel.app'`, `HOSTS = [PROD_HOST, DEV_HOST]`.
+  - L13–15: describe renamed "final domain, owner 18 Dec, D-47"; `QR_BASE_URL_FINAL === false` → `=== true`.
+  - L18–20: `QR_BASE_URL` = `https://${PROD_HOST}`, `QR_HOSTS` contains `PROD_HOST`.
+  - L23–25 (new): `QR_HOSTS` is exactly {prod host, dev host} (sorted compare).
+  - L33: `centerQrUrl('e2e-center')` = `https://wellness-pass-india.vercel.app/c/e2e-center`.
+  - L50–52 (new): `it.each(HOSTS)` both hosts accepted.
+  - L62 and the rejection describe (~L71): `describe` → `describe.each(HOSTS)`, so the trailing-slash cases and all 38 existing rejection cases (other host, subdomain, host-as-prefix, trailing dot, http, ports, query, fragment, userinfo, extra path, slug rules…) now run for the prod host as well as the dev host; no case removed or loosened.
+  - L106–122 (new): look-alikes → null: `wellness-pass-india.vercel.app.evil.com`, `wellnesspass-dev.vercel.app.evil.com`, `wellnesspassindia.vercel.app`, `wellnesspass-india.vercel.app`, `wellness-pass-india.vercel.com`, `wellness-pass-india.vercel.app.test`, `wellnesspass-nine.vercel.app` (unused alias), `wellnesspass.vercel.app`, prod host with trailing dot, `evil.` subdomain of prod host.
+  - `scripts/tests/center-qr.test.ts` L6–7: header note of the owner decision. L40–41: `EXPECTED_QR_BASE_URL = 'https://wellness-pass-india.vercel.app'`. L43: expected payload built from `EXPECTED_QR_BASE_URL` (was the value read from qr.ts). L44: `SUFFIX = ''` (was `-DRAFT` while not final). L145–149: test renamed "writes exactly <slug>.png + .html (final, no -DRAFT), no svg"; asserts `QR_BASE_URL_FINAL === true` (was false), `QR_BASE_URL === EXPECTED_QR_BASE_URL` (new), files `[e2e-center.html, e2e-center.png]`. L193: test renamed "… no DRAFT line". L206–207: poster text must **not** include "DRAFT – do not print" (was must include) and the HTML has no `DRAFT` anywhere.
+  - Left unchanged (dev host used only as a sample valid QR, still in `QR_HOSTS`): `apps/mobile/src/lib/checkin.test.ts` (SCAN_A/B), `apps/mobile/src/e2e-scan.test.tsx` (CENTER_QR), `ScannerScreen.test.tsx` (uses `centerQrUrl`/`QR_BASE_URL` dynamically), Maestro flows' `e2e-scan?url=…wellnesspass-dev…`, `apps/web/lib/local-sql-guard.test.ts` (`WP_BASE_URL` env sample, does not pin the QR host), `packages/domain/src/checkin.test.ts` (export-name list only).
+- **Local red (constants not yet changed):** `@wp/domain` 6 failed / 2378 passed: `QR_BASE_URL_FINAL === true` (false), `QR_BASE_URL is the prod domain…` (got dev URL), `QR_HOSTS is exactly…` (got dev only), `centerQrUrl(slug)` (dev URL), `https://wellness-pass-india.vercel.app/c/<slug> → slug` (null), `one trailing / ok (wellness-pass-india.vercel.app)` (null). `center-qr.test.ts` 5 failed / 2 passed: test 1 `QR_BASE_URL_FINAL is true… false !== true`; tests 2–5 fail because `e2e-center.png/.html` do not exist (script still writes `-DRAFT` names: empty PNG → pngjs "read requests waiting on finished stream", 0 data URLs, no poster text, "PNG written"). Mobile suites (checkin, ScannerScreen, e2e-scan) 30/30 pass; lint 0; typecheck 0.
+- **State:** Q1 tests written, red. CI red run: see PR (recorded by the caller/verifier from the `unit` job).
+- **Assumptions:** [Certain] Q2 changes only the three constants; `scripts/center-qr.ts` already drops `-DRAFT` and the DRAFT line when FINAL is true, so no script change is needed. [Likely] `QR_HOSTS` order is free (test compares sorted). [Certain] no testIDs needed.
+- **Next:** builder Q2 (qr.ts constants: `QR_BASE_URL = 'https://wellness-pass-india.vercel.app'`, `QR_BASE_URL_FINAL = true`, `QR_HOSTS = ['wellness-pass-india.vercel.app', 'wellnesspass-dev.vercel.app']`).
