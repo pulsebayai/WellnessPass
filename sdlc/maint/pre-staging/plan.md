@@ -90,7 +90,7 @@ None is batched: #64 is a CI/config change, the guard is a script that receives 
 - [x] **S5v verifier.** Script/CI checklist: no secret in logs, `eas-build-sentry` and `mobile-native-unchanged` green, the diff is the two deploy.yml lines and three eas.json lines only, `e2e` profile byte-identical.
 
 **Item A: #69 not-found screen**
-- [ ] **S6a tester (red).** New `apps/mobile/src/not-found.test.tsx` (jest-expo + RNTL; mocks `expo-router` like `queue-routes.test.tsx`):
+- [x] **S6a tester (red).** New `apps/mobile/src/not-found.test.tsx` (jest-expo + RNTL; mocks `expo-router` like `queue-routes.test.tsx`):
   - (a) `NotFoundScreen` renders the exact title and `Back to home`. testIDs `not-found-screen` and `not-found-home` are present.
   - (b) Pressing the button calls `router.replace('/')` once. No `push`, `navigate` or `back`.
   - (c) No param, pathname or segment hook is called (spies on the mocked hooks), even when they would return `{ url: 'EVIL-LINK-TEXT' }`. No supabase `from`/`rpc`/`invoke`.
@@ -99,13 +99,13 @@ None is batched: #64 is a CI/config change, the guard is a script that receives 
     - `initialUrl '/does-not-exist?u=EVIL-LINK-TEXT'` and `'/_sitemap'` both show the title.
     - `EVIL-LINK-TEXT`, `Sitemap` and `Unmatched` appear nowhere in the rendered output.
   - Push, confirm red in `unit` (modules missing). Commit `test:`. The testID list goes in the handoff.
-- [ ] **S6b builder.** §2.1 (three new files and the testIDs listed). Locally: lint, typecheck, `pnpm --filter @wp/mobile test`, `bash scripts/tests/eas-scan-hook.test.sh` (check 4 index-route non-vacuity still holds) and `bash scripts/tests/mobile-native-unchanged.test.sh`. Full green `ci`. Commit `build:`.
-- [ ] **S6c verifier.** Mobile checklist: `mobile-native-unchanged` green, no native dependency, no app.json change, testIDs ⊆ tester list, no accessibility props added, no param read.
-- [ ] **S6d Maestro.** No new flow in this PR (Decision P-4). Put the `mobile-e2e` label on the PR so the full existing Android set runs once on the last commit (cold E2E APK build: eas.json and src changed the APK fingerprint), because the owner will not wait for a nightly.
+- [x] **S6b builder.** §2.1 (three new files and the testIDs listed). Locally: lint, typecheck, `pnpm --filter @wp/mobile test`, `bash scripts/tests/eas-scan-hook.test.sh` (check 4 index-route non-vacuity still holds) and `bash scripts/tests/mobile-native-unchanged.test.sh`. Full green `ci`. Commit `build:`.
+- [x] **S6c verifier.** Mobile checklist: `mobile-native-unchanged` green, no native dependency, no app.json change, testIDs ⊆ tester list, no accessibility props added, no param read.
+- [x] **S6d Maestro.** No new flow in this PR (Decision P-4). Put the `mobile-e2e` label on the PR so the full existing Android set runs once on the last commit (cold E2E APK build: eas.json and src changed the APK fingerprint), because the owner will not wait for a nightly.
 
 **Staging ref and merge**
-- [ ] **S7 ref insert (when the owner gives the staging ref).** Builder (dispatched by the orchestrator): one line, `STAGING_REFS="<ref>"`. Architect: the Environments table and the D-31 line `tbd (S6)` → the ref. S1(iv) stays green, with no test edit. Full green `ci`. Verifier: the ref equals the one in the owner's message, 20 chars, ≠ dev.
-- [ ] **S8 merge + deploy (owner OK for the merge; orchestrator tells the owner before each dispatch).**
+- [x] **S7 ref insert (when the owner gives the staging ref).** Builder (dispatched by the orchestrator): one line, `STAGING_REFS="<ref>"`. Architect: the Environments table and the D-31 line `tbd (S6)` → the ref. S1(iv) stays green, with no test edit. Full green `ci`. Verifier: the ref equals the one in the owner's message, 20 chars, ≠ dev.
+- [x] **S8 merge + deploy (owner OK for the merge; orchestrator tells the owner before each dispatch).**
   1. Owner merges after a full green run of the last commit plus the green `mobile-e2e` run.
   2. `deploy.yml` on main, target dev, runs automatically.
   3. `gh workflow run deploy.yml --ref main -f target=staging -f mobile=true` (APK 1.1.0 + staging channel).
@@ -316,3 +316,11 @@ EAS: the staging profile uses EAS environment `preview` and channel `staging`. T
 
 #### orchestrator · S6b/S7 shared green run (deviation) · 2026-12-17
 - S6b 4097cd6: run 49976490528 had `unit` (not-found suite now green), lint, typecheck, build, db green when S7 was pushed; the rest was cancelled by the S7 push. **Deviation (orchestrator, owner urgency "staging today"):** S6b and S7 share the full green run on the S7 head instead of one each. S7 adds no test and changes one line (`STAGING_REFS`) plus architecture.md; the verifier checks both steps on that run. Android (`mobile-e2e` label) runs once on the final head.
+
+#### planner · close-out · 2026-12-18
+- **Read:** this plan, roadmap.md, staging-regression plan, orchestrator brief; `gh run list --workflow android-e2e.yml` for the label run.
+- **Produced:** S6a–S6d, S7, S8 ticked. S6a red 49976297611; S6b/S7 shared green run on the S7 head (deviation above); S6d `mobile-e2e` label run **49977849624** green; S8: merged #126 (main 8fea939, owner OK), dev deploy on merge, staging deploy **50050698257** (APK, EAS build b6490dd4-a4b7-4f15-bea9-057dceb4dcaf), staging regression first run 50051645023 red for 3 non-product reasons → maint staging-regression (#127), green re-run 50125748631. S8.5 (on-device #64/#69 check on the staging APK) moved to the owner's manual checklist in `sdlc/releases/R1.md`, still unchecked.
+- **State:** done; architecture lock loan returned to 08 and released with 08's close-out.
+- **Assumptions:** [Likely] S6c verifier PASS was given on the shared green run (recorded by the orchestrator in chat, not in this log). [Likely] run ids as relayed.
+- **Next:** owner manual checklist on staging.
+

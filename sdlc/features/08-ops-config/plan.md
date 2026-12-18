@@ -723,3 +723,10 @@ Spec: ./spec.md · Status: not started (intent draft only)
 - Only finding F-1: `menu-name-taken-chain.test.ts` not in Files that change → Deviations entry (this commit). PASS otherwise → B10, B11 ticked. This commit is docs-only; its own full PR run must be green on attempt 1 and diff 54eb575..head sdlc/ only before B12.
 - Proof of done (49885306675): AC-B1..B18 PASS (db 0053/0054/0055, fn console-admin-menu 23/23, menu-concurrency 6/6, vt menu/menu-editor/menu-dialogs/console-actions-menu/menu-query/menu-page/audit-menu, pw menu.spec 25, menu-a11y 15, menu-effects 2); NFR-1, NFR-6 PASS; down 08b_down 18/18; UX-AC-B1..B20 PASS; smoke 26 passed. Pending B13: NFR-7 `E2E APK: cache hit`, hosted N cases.
 - Next: B12 merge checkpoint — owner OK, after the 02:47 IST nightly shows no `DEV AHEAD OF MAIN`, outside 02:15–03:45 IST, no regression.yml in flight.
+
+#### planner · 08 close-out (B12–B14) · 2026-12-18
+- Read: CLAUDE.md, roadmap.md, releases/README.md, plan-08b.md, this plan, maint pre-staging and staging-regression plans.
+- Produced (`plan:`, branch `roadmap/08-closeout-r1-staging`, draft PR to main): plan-08b B12–B14 ticked with run ids and the EAS dev-update deploy-note correction (details in plan-08b "Session log (close-out)"); roadmap row 08 shipped, both locks released, batch notes, Later items, R1 → staging; new `sdlc/releases/R1.md`; pre-staging S6a–S8 and staging-regression R1–R3 ticked.
+- State: 08 done on dev; R1 on staging. Not merged.
+- Assumptions: [Likely] run ids/results as relayed by the orchestrator; [Certain] merge SHAs from `git log --first-parent origin/main`.
+- Next: owner reviews and merges the docs PR; owner runs the R1 manual checklist on staging.
