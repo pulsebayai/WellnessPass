@@ -1,0 +1,51 @@
+name: keepalive
+# Free-plan pause prevention for the dev and staging Supabase projects (sdlc/maint/keepalive/plan.md, owner 20 Dec 2026).
+# One read-only anon call per target every 3 days: POST rpc/tv_settings, the TV's own read (D-60), no personal data.
+# Public anon key only (environment variable, not a secret); the key and the response headers are never printed.
+on:
+  schedule:
+    # Off the hour (GitHub delays top-of-hour schedules); */3 keeps every gap <= 3 days, well inside the 7-day pause window.
+    - cron: '23 4 */3 * *'
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: keepalive
+  cancel-in-progress: false
+jobs:
+  ping:
+    name: keepalive (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [dev, staging]
+    environment: ${{ matrix.target }}
+    env:
+      TARGET: ${{ matrix.target }}
+      SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+      SUPABASE_ANON_KEY: ${{ vars.SUPABASE_ANON_KEY }}
+    steps:
+      - name: Read tv_settings as anon
+        run: |
+          body_file="$RUNNER_TEMP/keepalive-body"
+          if ! status="$(curl -sS -X POST --fail-with-body --max-time 20 --retry 2 -o "$body_file" -w '%{http_code}' -H "apikey: $SUPABASE_ANON_KEY" -H 'Content-Type: application/json' --data '{}' "$SUPABASE_URL/rest/v1/rpc/tv_settings")"; then
+            echo "keepalive $TARGET: request failed (HTTP ${status:-none})"
+            exit 1
+          fi
+          body=""
+          if [ -f "$body_file" ]; then body="$(<"$body_file")"; fi
+          if [ "$status" != 200 ]; then
+            echo "keepalive $TARGET: unexpected HTTP $status"
+            exit 1
+          fi
+          if ! [[ "$body" =~ ^[0-9]{1,5}$ ]]; then
+            echo "keepalive $TARGET: HTTP $status, body is not an integer"
+            exit 1
+          fi
+          interval=$((10#$body))
+          if [ "$interval" -lt 1000 ] || [ "$interval" -gt 30000 ]; then
+            echo "keepalive $TARGET: HTTP $status, interval $interval outside 1000-30000"
+            exit 1
+          fi
+          echo "keepalive $TARGET: HTTP $status, tv_poll_interval_ms $interval"
