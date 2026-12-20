@@ -30,3 +30,8 @@ Supabase pauses Free Plan projects with too little user database activity over 7
 - **State:** red locally for the expected reason only: `FAIL keepalive workflow exists — …/.github/workflows/keepalive.yml not found`; the rest of `bash scripts/tests/run.sh fast` passes (node:test 154/154). CI red run: see the next entry.
 - **Assumptions:** [Certain] the builder may use a matrix or one job per target; both are accepted. [Likely] parser conventions the builder must follow (as in the other workflows): jobs at 2 spaces, steps as `      - ` (6 spaces), `run: |` block or one-line `run:`, `env:` in block form, `${{ }}` in the curl step only `vars.SUPABASE_URL`, `vars.SUPABASE_ANON_KEY`, `matrix.*`, `env.*`. [Likely] "no actions" is pinned as no `uses:` at all (plan: no checkout, curl only). [Uncertain] staging and prod moved to publishable keys (D-67); the test pins the plan's `vars.SUPABASE_ANON_KEY` name — the owner should confirm that variable still holds a key accepted by staging (regression.yml reads the same variable).
 - **Next:** builder K2 writes `.github/workflows/keepalive.yml` (no testIDs needed).
+
+### 2026-12-20 — Tester (K1, red confirmed)
+- **CI red run:** 50608542406 (PR #135 draft, commit 48c1bee), job `unit` (156159450656) failure.
+- **Failing test:** `scripts/tests/keepalive-wiring.test.sh` case 1 `keepalive workflow exists` — reason: `.github/workflows/keepalive.yml not found` (expected; the workflow is K2). Only failure in the job: domain 2384 passed, web 1771, mobile 592, node:test scripts 154/154, every other `*.test.sh` ok.
+- **Next:** builder K2.
