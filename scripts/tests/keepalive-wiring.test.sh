@@ -257,7 +257,8 @@ export T_URL T_KEY
 
 # One run of the curl step: status, body, curl rc -> sets RUN_RC, RUN_OUT (stdout+stderr+summary files), RUN_CALLS.
 run_case() {
-  local job="$1" target="$2" status="$3" body="$4" crc="${5:-0}" pre="$TMP/$job-$target" script envs line name val
+  local job="$1" target="$2" status="$3" body="$4" crc="${5:-0}" script envs line name val
+  local pre="$TMP/$job-$target" # separate local: in one `local`, $job would expand before it is assigned (set -u)
   rm -rf "$pre"; mkdir -p "$pre"
   export T_TARGET="$target"
   if ! script="$(subst "$(step_run <<<"${CURL_STEP[$job]}")" "$target")"; then RUN_RC=99; RUN_OUT="unsupported expression in run script"; RUN_CALLS=0; return; fi
