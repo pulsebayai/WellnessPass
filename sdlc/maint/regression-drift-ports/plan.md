@@ -25,3 +25,6 @@ confirm-on-breach).
 
 ## Session log
 - 21 Dec 11:3x IST: R1 written; local run: cases 1-37 pass, case 38 fails (5 checks, step missing).
+- R1 red in CI: run 50739809954, job `unit` 156572231270: `regression-wiring.test.sh` FAILED on case 38 only
+  (5 checks, reason: no sysctl step in the suite job); no other scripts test failed.
+- R2 (builder): step "Keep ephemeral ports below 54000 (#24)" after `actions/checkout@v4` in job `suite`.
