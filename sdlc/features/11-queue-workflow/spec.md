@@ -1,5 +1,5 @@
 # Spec: Queue workflow — Ready, Collect!!, Post-serve queue, token pick-up
-Status: **draft** (architect, 21 Dec 2026; technical sections only) · Intent: `intent.md` (approved, owner 21 Dec 18:45 IST) · Release: R1.1 · Locks: none held. Schema lock order 09 → 10 → 12 → **11**; architecture lock 09 → 12 → **11**. Until 11 holds both locks this file is docs only: no migration file, no architecture.md edit (the changes are listed under "Proposed architecture changes").
+Status: **approved (owner, 21 Dec 2026 18:59 IST, all recommendations: decisions 1–12 (a), designer Q1–Q8 (a): Post-serve = third bottom tab; existing-test changes E-1..E-17 approved as intended; tester §9 C-1..C-8 to architect/designer rulings; C-9 hosted cleanup PENDING owner OK)** · Intent: `intent.md` (approved, owner 21 Dec 18:45 IST) · Release: R1.1 · Locks: none held. Schema lock order 09 → 10 → 12 → **11**; architecture lock 09 → 12 → **11**. Until 11 holds both locks this file is docs only: no migration file, no architecture.md edit (the changes are listed under "Proposed architecture changes").
 Facts re-read on `feat/11-queue-workflow` at bbe3ca4 (= main 950c1da + intent). Line references are to that tree; 10 (shake ice) and 12 (platform admins) merge first and may move them. Every place that must be re-based on 10's or 12's text is marked **[rebase]**.
 
 ## User stories & acceptance criteria
@@ -308,7 +308,185 @@ New: `queue_start_order`, `queue_take_over_order` (service_role); `private.queue
 (designer: see ux.md)
 
 ## Test strategy
-(tester, after merge)
+Tester, 21 Dec 2026 (draft for the spec gate; written before any test file exists). The rules for every 11 test:
+- Data per `docs/test-data.md`: fixtures `+91 90000 0xxxx` are read only; every check-in uses a pool member (`+91 90000 6xxxx–9xxxx`, never deleted). Second and third staff are pool staff ("E2E Tmp … Staff n", same range). Writes go to throwaway centres `e2e-tmp-<runId>-<n>`; hosted reusable centres only where 05 already uses one (`e2e-queue-n`). No real names or phones.
+- Smoke tests stay read-only. Nothing in this list writes to prod; every write case is local or hosted dev only.
+- DB, functions and e2e run in CI (D-08). Vitest and jest-expo run locally before each push.
+- File numbers `00NN` are the first free pgTAP numbers after 09/10/12 **[rebase]**. They are shown here as 0056–0059.
+- Milestone: A = 11-A, B = 11-B. "Smoke" = prod-smoke-safe (read-only, anon or token-less, nothing executed).
+
+### 1. AC → test map
+| AC | Type → file | Ms | Smoke |
+|---|---|---|---|
+| AC-1 edges + takeover same-state update; 23514 otherwise | pgTAP `0033_queue_states` (edge table over 7 states × both kinds; existing-test row E-1) + new `0056_order_owner.test.sql` (same-state with/without owner change, owner→null, null→owner on a non-start edge) | A | no |
+| AC-2 `ready_at` by trigger, supplied value overwritten, never changes | pgTAP 0056 (D-58 pattern copied from 0033 l.288–342) | A | no |
+| AC-3 owner shape, set only at start/takeover, `owner_since` by trigger, kept as history | pgTAP 0056 (`orders_owner_shape` every state; `owner required`; `owner changes only at start or takeover`; history after served/cancelled) | A | no |
+| AC-4 one open per owner (index, 23505; `open_token_exists` body) | pgTAP 0056 (index definition and partial predicate; second open order 23505, also across centres and kinds) + 0057 (function body) + Deno `queue-workflow.test.ts` (409 body over HTTP) | A | no |
+| AC-5 `visit_state_check` with `ready` | pgTAP 0033 (extended consistency matrix: E-1) | A | no |
+| AC-6 start = FIFO-first, owner, one audit row, response shape | pgTAP new `0057_queue_start_takeover.test.sql` + Deno `queue-workflow.test.ts` | A | no |
+| AC-7 `not_next` (stored); other kind, other centre and an earlier service day do not block; guests share the queue | pgTAP 0057 (earlier service day: timezone trick on a throwaway centre, as 05 AC-14) + Deno (stored replay) | A | no |
+| AC-8 open token → `open_token_exists` | pgTAP 0057 + Deno | A | no |
+| AC-9 two staff start one token at once | Deno local race (§2 R-1) | A | no |
+| AC-10 one person, two phones, tea and shake at once | Deno local race (§2 R-2) | A | no |
+| AC-11 start noop for the owner; `state_changed` for another person | pgTAP 0057 + Deno | A | no |
+| AC-12 owner-only Ready/Served; served shake completes the visit; served tea leaves the shake locked; `not_owner` stored | pgTAP 0057 + `0035_queue_functions` (E-4) + Deno | A | no |
+| AC-13 staff Tea done by anyone (even with an open token); shake `served` → `invalid_transition` not stored | pgTAP 0035/0057 + Deno | A | no |
+| AC-14 `step queued` → 400 before SQL; direct SQL → `invalid_transition` | Vitest `packages/domain/src/queue.test.ts` (validation) + Deno (no idempotency row, no SQL call) + pgTAP 0057 | A | no |
+| AC-15 member `tea_done` from `ready` → `state_changed {ready}`; from `served` unchanged | pgTAP 0057 + Deno `queue-action.test.ts` (AC-8 case extended) | A | no |
+| AC-16 takeover success, audit shape, every refusal, stored or not | pgTAP 0057 + Deno `queue-workflow.test.ts` | A | no |
+| AC-17 takeover ∥ owner's Ready | Deno local race (§2 R-3) | A | no |
+| AC-18 cancel/refund/day close cover `ready` and free the owner; ready shake refundable; served stays non-cancellable; guest unchanged | pgTAP `0036_visit_end` (E-5) + 0057 (owner freed: the same person can start again) + `0049_guest_functions` (guest ready → cancelled) | A | no |
+| AC-19 `staff_queue` 24(+10) + 12 columns, null rules, `is_mine`, names, isolation | pgTAP `0038_reads_05` (E-6) + new `0059_isolation_11.test.sql` (centre B staff, member, platform admin without a centre role, dead session, pending PIN → 0 rows; owner name null when the owner's role is revoked or at another centre) + Deno `queue-visibility.test.ts` (36 names over PostgREST) | A | partly: anon REST `staff_queue` → 401/42501 is already a smoke row (unchanged) |
+| AC-20 `queue_staff_names()` scope | pgTAP 0059 (active role only; revoked → absent; another centre → absent; member/dead session/pending PIN → 0 rows; result type exactly `(user_id uuid, display_name text)`) | A | no |
+| AC-21 `tv_board` open rows only, ready first, linger has no effect, ≤ 200, unknown slug → 0 | pgTAP `0038` part 3 + `0040_tv_anon_06` (E-7) + 0057 (linger set to 600 and to 0 → same rows) | A | `@smoke` unknown slug → `[]` (existing, unchanged) |
+| AC-22 `queue-action` action set, `advance` → 400 before SQL, new 409 codes | Deno `queue-workflow.test.ts` + `queue-action.test.ts` (E-4) + Vitest domain | A | `@smoke` token-less POST → 401 (existing, unchanged) |
+| AC-23 idempotency replay / conflict / unstored refusals for start, step, takeover | Deno `queue-workflow.test.ts` (same key ×5 concurrently → identical bodies, one audit row) | A | no |
+| AC-24 M2 backfill; refuse cases; triggers enabled after | migration test `supabase/tests/migrations/11_down.test.sh` (§3) | A | no |
+| AC-25 M2.down guard; fresh-stack restore; M1.down no-op | `11_down.test.sh` (§3) | A | no |
+| AC-26 grants | new pgTAP `0058_grants_11.test.sql` + exact-set lines E-8 | A | no |
+| AC-27 reconciliation part 8, part 3 with `ready` | `scripts/tests/volume-timing.test.sh` (static wiring) + Deno local proof of the SQL (§4) | A | no (dev only) |
+| AC-28 T10/T11/T12/T14/T16 | nightly; `volume-timing.test.sh` + `seed-volume-guard.test.ts` pin the new fixtures and bodies (§4) | A | no (dev only) |
+| AC-29 anon `rpc/queue_start_order`, `rpc/queue_take_over_order` refused, nothing executed | Playwright `apps/web/e2e/smoke.spec.ts` `@smoke` (07-B T-B9 pattern; refused 401/403/404, 42501 or PGRST202) | A | **yes** |
+| AC-30 TV `ready` label; Served row disappears | Vitest `tv-labels.test.ts`, `tv-board-logic.test.ts`; Playwright `tv-board.spec.ts` (mocked rows); timing p95 = staging stopwatch (06 method, manual) | A compat (label) / B (ready-first per column, overflow) | `@smoke` `/tv/<slug>` read-only (existing) |
+| AC-31 Android staff | jest-expo `QueueScreen`, `QueueOrderCard`, new `QueueFilter`, `TakeOverSheet`, `PostServeCard`, `ElsewhereLine` tests; `useQueueAction.test.ts` (sends `start`/`step`/`takeover`, never `advance`); Maestro (§5) | A compat / B | no |
+| AC-32 member Ready label; Done with tea only when served | jest-expo `VisitStatusScreen.test.tsx`, `visits.test.ts`; Vitest `orderLabels.test.ts`; Maestro `member-done-tea.yaml` | A compat / B | no |
+| AC-33 console accepts `ready`; waits split; linger field gone | Vitest `queue-monitor-logic`, `queue-monitor-query`, `queue-live-route`, `daily-counts`, `ops-pages`, `settings-form`, `platform-settings`, `console-actions-settings`; Playwright `queue-monitor*.spec.ts`, `daily-counts.spec.ts`, `console-settings.spec.ts` | A compat (parse) / B | no |
+| AC-34 no native change; one cold E2E APK | CI `mobile-native-unchanged` (existing) + the android-e2e job log line `E2E APK: built` once, then `cache hit` | A, B | no |
+
+| UX-AC | Type → file | Ms |
+|---|---|---|
+| UX-AC-1, -2 | jest-expo `QueueScreen.test.tsx` (doubles) + Maestro `staff-fifo.yaml` (new) | B |
+| UX-AC-3 arming (fake timers; a press inside 800 ms sends nothing) | jest-expo `QueueScreen.test.tsx` | B |
+| UX-AC-4 6 staff state taps, member Done with tea | Maestro `member-done-tea.yaml` (E-16) + `scripts/tests/maestro-taps.test.sh` (static count) | B |
+| UX-AC-5 7 staff state taps, staff Tea done from Post-serve | Maestro `staff-queue.yaml` (E-16) + `maestro-taps.test.sh` | B |
+| UX-AC-6 elsewhere line, Go to Shake | jest-expo + Maestro `staff-queue.yaml` (holds the shake while it looks at Tea) | B |
+| UX-AC-7, -8 colleague card, takeover sheet, 2 taps | jest-expo `TakeOverSheet.test.tsx`, `QueueScreen.test.tsx` + Maestro `staff-takeover.yaml` (new; colleague by script, §5) | B |
+| UX-AC-9 takeover disabled; refusal copy | jest-expo | B |
+| UX-AC-10 taken-over notice (sticky until the next tap); stale Mark served → line | jest-expo (two reads) + Maestro `staff-takeover.yaml` (script takes over the UI user's token) | B |
+| UX-AC-11 two phones start together → "Already started by {name}." | jest-expo (double answers `state_changed`, re-read names the owner) + Maestro `staff-fifo.yaml` (script starts first; true simultaneity is carried by Deno R-1) | B |
+| UX-AC-12 FIFO refusal copy + re-read | jest-expo | B |
+| UX-AC-13 Post-serve tab, guest hint, empty copy, Tea done while holding a token | jest-expo `PostServeCard.test.tsx`, `QueueScreen.test.tsx` + Maestro `staff-queue.yaml`, `staff-guest.yaml` | B |
+| UX-AC-14 cancel from every card; ready consequence; colleague's notice | jest-expo `CancelSheet.test.tsx` (additive), `QueueScreen.test.tsx` + Maestro `staff-cancel-refund.yaml` | B |
+| UX-AC-15 member labels | jest-expo `VisitStatusScreen.test.tsx` + Vitest `orderLabels.test.ts` | B (labels A compat) |
+| UX-AC-16, -17 TV | Vitest `tv-board-logic.test.ts`, `tv-labels.test.ts` + Playwright `tv-board.spec.ts` (mocked) | B |
+| UX-AC-18 console | Playwright `queue-monitor-states.spec.ts` (mocked live route), `daily-counts.spec.ts` (real ready order at a throwaway centre) | B |
+| UX-AC-19 offline | jest-expo `QueueScreen.test.tsx` + Maestro `offline.yaml` (unchanged flow, still green) | B |
+| UX-AC-20 ♿ order, radiogroup, "Ready, collect" | jest-expo (walk `props.children` of the rendered element; `includeHiddenElements: true` for glyphs) + manual TalkBack on staging | B |
+| UX-AC-21 ♿ sizes, contrast | jest-expo (style props) + `apps/mobile/src/lib/theme-contrast.test.ts` (new pairs, additive) | B |
+| UX-AC-22 ♿ focus vs announce; sheet focus trap and back | jest-expo (AccessibilityInfo mocks; `jest.clearAllMocks()` in `beforeEach`) + manual TalkBack | B |
+| UX-AC-23 ♿ 320 dp / 200 % font | jest-expo (no `numberOfLines` on the new texts; wraps) + manual on a real phone (release checklist) | B |
+| UX-AC-24 D-51 params | jest-expo `QueueScreen.test.tsx` (params ignored; nothing sent) | B |
+
+Every route test mocks `./lib/useOnline` and `@react-native-community/netinfo`. Every RNTL `unmount()` and `act(async …)` is awaited. Trees are serialised with a cycle-safe replacer.
+
+### 2. Races (Deno, local stack only, `supabase/tests/functions/queue-workflow-concurrency.test.ts`, new)
+This file reuses the A10/A16 harness from `admin-sql-concurrency.test.ts`: two direct Postgres sessions, forced interleavings proven by `pg_locks`/`wait_event`, a throwaway centre per scenario, and reconciliation at the end. Each forced case runs 5 times. The "at once" cases run 20 times.
+- **R-1 Two staff start the same FIFO-first token.** (a) At once: exactly one 200 and one stored 409 `state_changed {currentState:'preparing'}`, one owner, one `order.advanced` row, 2 idempotency rows. (b) Forced: T1 = start uncommitted (holds the visit/orders lock) and T2 blocks, then T1 commits → T2 `state_changed`.
+- **R-2 One person starts tea and shake at once from two sessions** (two visits; tea of V1, shake of V2, both FIFO-first). Exactly one ok and one `open_token_exists` naming the winner. Forced: T1 = start uncommitted, so T2's open-order read sees nothing and T2 waits on the `orders_one_open_per_owner` entry. After T1 commits, T2 gets 23505 → stored `open_token_exists` (tokenNo/kind/orderId/centerId may be null, as the spec allows). Never two open orders.
+- **R-2b Across two centres.** The same person is staff at A and B and starts at A and B at once. Same result. Proves P-2.
+- **R-3 Takeover ∥ the owner's Ready**, forced both ways. (i) T1 = takeover uncommitted, the owner's `step preparing` blocks, then gets `not_owner`, and the order stays `preparing` owned by the taker. (ii) T1 = Ready uncommitted, takeover blocks, then succeeds on `ready` (owner was O, audit before `{owner_id:O, state:'ready'}`). Each iteration checks that the order has exactly one owner afterwards.
+- **R-4 Two staff take over the same token at once.** One ok, one `owner_changed`.
+- **R-5 Start ∥ a check-in commit (Risk 3).** T1 = an uncommitted `member_check_in` at the centre, so its tea `queued_at` = t0. Meanwhile a tea completion unlocks a shake with a later `queued_at` (committed). Then start of that shake (or a tea checked in after t0) → succeeds **without waiting** on T1 (`lock_timeout` 2 s, no `wait_event` on T1). After T1 commits within 2 s, reconciliation 8c = 0. A variant holds T1 for 3 s → 8c reports exactly 1, which proves the 8c tolerance and that the check is not vacuous.
+- **R-6 Start ∥ staff cancel of the same visit**, forced both ways. Either `visit_not_active` or the order is cancelled and the owner freed (the same staff can start the next token at once).
+- **R-7 Start ∥ centre deactivate** (05 A16 pattern) → stored `center_inactive`, 0 writes.
+- **R-8 Lock order smoke.** start, step, takeover, tea_done, cancel, a check-in, a guest create and `admin_set_center_active(false)` at one centre at once, 20 iterations → no 40P01.
+- **R-9 Same key ×5** for start and for takeover → five identical bodies, one transition, one audit row.
+
+### 3. Migration tests (`supabase/tests/migrations/11_down.test.sh`, new; `db` job; local only)
+Uses the 07-B/08-B pattern: `psql -1 -f`, `migration repair`, and catalog fingerprints before and after.
+1. **Fresh stack.** Fingerprint F11 (functions, `staff_queue`, `tv_board`, constraints, index, columns). M2.down → catalog equals the 10/12 fingerprint **[rebase]**: the 05/07-B/10 bodies verbatim, no `ready_at`/`owner_id`/`owner_since`, no `orders_one_open_per_owner`. M1.down → `select 1`, and the enum still holds `ready`. A direct update to `ready` is then refused by the restored `orders_shape`.
+2. **Backfill.** At the post-down catalog: 2 preparing orders started by two different staff through the 05 `queue_advance_order` (real `order.advanced` rows) → re-up M2. Each order gets `owner_id` = the actor of its latest start row and `owner_since` = `preparing_at`. Every trigger on `orders` is enabled (`pg_trigger.tgenabled = 'O'`). Catalog = F11.
+3. **Refuse, no audit row.** A preparing order whose start row is missing (the order is moved as owner with `orders_before_update` disabled, inside the test only) → re-up fails 55000 with the exact message `M2 refused: a preparing order has no start audit row (drain the queue first)`. Nothing changes: the columns are absent and `migration list` is unchanged.
+4. **Refuse, one person holds two.** One staff started two preparing orders (05 allowed it) → 55000 `M2 refused: a person holds more than one preparing order (drain the queue first)`. Nothing changes.
+5. **Guard.** After an 11 write (start, or a row with `ready_at`), M2.down → 55000 `M2 down refused: 11 data exists (one-way; fix forward)`, and no row changes (counts and an `orders` checksum match).
+6. **Old down tests.** `05_down`, `06_down`, `07_down`, `07b_down` and `08b_down` reset to their own version (their headers say "compared at the last 05 version, so later features' migrations do not break it"). Expected: no edit. If the first red run shows they need 11's downs first, the edit is additive (run `11_down` first) and goes to the owner as E-9.
+7. `scripts/tests/regression-wiring.test.sh` gains one additive check: the `db` job runs `11_down.test.sh` and re-disables `wp-*` cron after it (05 A21b).
+
+### 4. Nightly (dev volume; `scripts/tests/volume-timing.test.sh` and `seed-volume-guard.test.ts` pin the script text; the gates themselves run only in the nightly)
+- **T10/T16 fixture.** `t10|150|30|20|25`: 30 teas `preparing` and 20 `ready`, each with its own synthetic `owner_id` (`gen_random_uuid()`), plus 25 teas `completed` (shakes queued). All of it is written by direct owner-role updates inside the timed, rolled-back transaction. T16 prints `t16|150`, and its 150-visit build contains ≥ 1 `ready` row. Static checks: the line text, `rollback`, no `commit`, and no write outside the transaction.
+- **T11** → `queue_start_order(<FIFO-first queued order at vol-a today>)` by the probe admin. 30 × `begin … set constraints all immediate … rollback`, members 0182–0211. Every call `ok`. Confirm-on-breach unchanged.
+- **T12** body `{action:'step', …, expectedState:'preparing'}` with a random `orderId` → 404 `not_found`. The static check also refuses `'advance'` anywhere in the T12 body. T14: the select list = the 36 names of `STAFF_QUEUE_COLUMNS` (read from the domain file, not copied). T15: unchanged.
+- **Reconciliation.** Part 3 accepts `ready` (the same states as AC-5). New `reconcile11` step, after part 7, runs 8a–8e with one gate line each, dev only, after `assert-dev-db-url.sh`. Static checks: read-only (no `insert|update|delete|alter|create` outside `pg_temp`), one gate line per sub-part, and the 2 s tolerance literal in 8c.
+- **Functional proof of the part 8 SQL** (Deno local, in `queue-workflow-concurrency.test.ts`). The 8a–8e text is copied verbatim (PART56_SQL pattern) and scoped to one throwaway centre. On good data it returns 0 for every sub-part. It returns exactly 1 for each seeded violation:
+  - 8c: R-5's 3 s hold, plus an owner-role insert of a fake start row, rolled back.
+  - 8d: a served order with `ready_at` null, owner-role with triggers disabled, rolled back.
+  - 8e: an `order.taken_over` row with the same `before`/`after` owner.
+  - 8a/8b cannot be violated while the index or CHECK holds. They are proven by pgTAP 0056 (the index and CHECK exist) plus 0 on good data.
+- The **prod smoke** list gains the AC-29 rows only. Reconciliation and timing never run on staging or prod data writes.
+
+### 5. Maestro (ephemeral CI stack only; `mobile-e2e` label + nightly)
+**One emulator = one UI user.** The emulator signs in one staff member (fixture `…00002` E2E Staff). Every "colleague" acts through `scripts/queue.js` over HTTP on localhost as a pool staff member ("E2E Tmp Maestro Staff n", created by `checkin.js create_pool`, staff role at E2E Center by service role). New `queue.js` actions: `staff_create`, `start_as`, `step_as`, `takeover_as`, `drain`. Each new action sits after the localhost guard, with no `console.log` and no response body in thrown messages (maestro-taps cases 5 and 9 extended, additive).
+- Signing out and back in on one emulator would work, but it costs ≈ 40 s per switch and never shows two live screens. It is not used.
+- True simultaneity (R-1…R-4) is carried by the Deno and pgTAP layers. The UI copy for each refusal is carried by jest-expo doubles.
+- **The UX fixture names do not exist at one centre:** fixture "E2E Staff B" (`…00005`) is at E2E Center B. See contradiction C-1.
+
+FIFO and one-open hygiene: every staff flow runs `queue.js drain` in `onFlowStart` and `onFlowComplete`. `drain` cancels, with `refund:false`, every active visit of today at E2E Center (pool members and guests only) and every open order owned by `…00002` or a pool staff member. Without it, a queued order left by an earlier flow makes the flow's own token not FIFO-first. After every Start, flows wait for `enabled: true` on the next primary (arming delay, §0 5) before tapping it.
+
+| Flow | Change | What it proves |
+|---|---|---|
+| `staff-queue.yaml` (E-16) | 9 taps: tea Start/Ready/Served, Post-serve tab, Tea done, Shake tab, shake Start/Ready/Served; `evalScript` "taps per visit: 7 staff + 2 switch" | UX-AC-5, UX-AC-6 |
+| `member-done-tea.yaml` (E-16) | 7 taps: tea ×3, (member `tea_done` by script), Shake tab, shake ×3; "6 staff + 1 switch"; member Ready label read through `queue.js expect_visit` (`TEA: ready`) | UX-AC-4, AC-32 |
+| `staff-counter-switch.yaml`, `staff-cancel-refund.yaml`, `staff-guest.yaml`, `staff-guest-cancel.yaml` (E-16) | Mark served → Mark ready + Mark served; `waiting-card-*` → `postserve-card-*`; guest Tea done on Post-serve; cancel taps unchanged (5) | regression + UX-AC-13/-14 |
+| `staff-fifo.yaml` (new) | 3 pool check-ins; only the first card has Start; the script starts the first one as Staff n → it leaves My queue; the UI starts the second; the third shows "Finish token … first" | UX-AC-1/-2/-11 (sequential form) |
+| `staff-takeover.yaml` (new) | the script's staff starts a token; UI → All → colleague card "With E2E Tmp Maestro Staff n" → Take over → confirm (2 taps) → Mark served; reverse: the UI starts a token, the script takes it over, and the UI shows the sticky notice | UX-AC-7/-8/-10 |
+| `checkin.yaml`, `checkin-recovery.yaml` | no edit (member "In queue" unchanged) | — |
+
+`maestro-taps.test.sh` cases 1–3 are E-17 (counts 6→9, 5→7, cancel 5 unchanged). New cases 10–11 pin `staff-fifo` and `staff-takeover` (every tap followed by `extendedWaitUntil`; takeover = exactly 2 taps between its markers).
+
+### 6. Existing tests to change (final list; merges spec T-1..T-16 and ux.md §11; the owner rules once; none is weakened)
+Kinds: **V** = value-swap (fixture walk or literal changes, assertion strength unchanged). **B** = behaviour change ruled by an owner decision. **+** = additive (new lines; exact sets grow by exactly the new names).
+
+| # | File (lines as of b7e53f6) | Change | Kind | Ms |
+|---|---|---|---|---|
+| E-1 | `supabase/tests/0033_queue_states.test.sql`: `t33_allowed`/`t33_path`, the edge loop l.186–198 (states array of 6 → 7; 60 cases → 2 × paths × 7), consistency matrix, `st33` path walks | `ready` edges; `queued→preparing` in the base path sets `owner_id`; plan count recomputed | B (AC-1/AC-5) | A |
+| E-2 | `0024_visits_orders.test.sql` l.399–447 (`orders_shape` states, constraint set, direct `preparing` update) | `ready` in shape; +`orders_ready_time`, +`orders_owner_shape`, +index `orders_one_open_per_owner`; the l.443 `preparing` update adds `owner_id` | + / V | A |
+| E-3 | `0034_refund_backstop.test.sql` l.124, `0043_adjustment_backstop.test.sql` l.117 (`st` walks through `preparing→served`) | walk `preparing→ready→served`, owner set at start | V | A |
+| E-4 | `0035_queue_functions.test.sql` (`queue_advance_order(…,'queued')` cases; l.612–613 direct walk); `supabase/tests/functions/queue-action.test.ts` l.209–369, 440–534, 562–651, 815–855 (`advanceBody`, `{action:'advance'}` transport/shape cases, AC-5 race l.829 "one noop:false + one noop:true"); `functions/test-utils/queue.ts` l.72–73, 242–249 (`advanceBody`, setup walk); `functions/admin-sql-concurrency.test.ts` A16 l.1534–2255 (advance edges and races) | `queued→preparing` → `start`; `preparing→served` → `ready→served`; `{action:'advance'}` shape/transport cases → `step`/`start` bodies (the same refusal under test); the l.829 race: the loser now gets 409 `state_changed` (AC-9, P-5/decision 2); setup walks start in FIFO order with one staff per open order | B (D-2) + V | A |
+| E-5 | `0036_visit_end.test.sql` l.138–143, 531–536; `0049_guest_functions.test.sql` (advance walks + AC-B5 l.980–994 "served shake … within the linger"); `0050_characterization_07b.test.sql`; `0032_characterization_05.test.sql`; `0042_characterization_07.test.sql`; `0044_admin_adjust_credits.test.sql`, `0045_credit_back_07.test.sql`, `0030_isolation_05.test.sql` (advance setup calls); audit action literal sets | walks via start/ready/served; `order.taken_over` added to the audit action set; 0049 AC-B5: no served row on the board | V / B (O-1 (a)) / + | A |
+| E-6 | `0038_reads_05.test.sql` (staff_queue exactly 24 columns; l.470–479, 669–672 direct walks; part 3 tv_board served-linger rows l.37, 397+); `functions/queue-visibility.test.ts` (column list) | 36 columns (+10's **[rebase]**); walks via `ready`; tv_board: no served row | + / V / B (O-1) | A |
+| E-7 | `0040_tv_anon_06.test.sql`, `0039_platform_settings.test.sql` (linger effect cases only; the column, grant and `platform.settings` body stay) | linger has no effect on `tv_board` | B (O-1 (a), D-9 (a)) | A |
+| E-8 | private EXECUTE exact set: `0009_grants_02` l.99, `0028_grants_04` l.174, `0037_grants_05` l.216, **`0055_grants_08b` l.75** (missing from spec T-8); definer lists/signatures in 0037 | + `queue_staff_names`; + `queue_start_order`, `queue_take_over_order` (service_role only); anon set stays `{tv_board, tv_settings}`; trigger functions stay exactly 6 (0037 l.130) | + | A |
+| E-9 | `supabase/tests/migrations/05_down`, `06_down`, `07_down`, `07b_down`, `08b_down` | expected none (version-pinned); additive only if the red run says so | + (conditional) | A |
+| E-10 | `scripts/tests/volume-timing.test.sh` (T10/T16 `t10|150|50|25`, T11 target, T12 body, reconcile05 part 3, new reconcile11), `scripts/tests/seed-volume-guard.test.ts` (advance usages), `scripts/tests/regression-wiring.test.sh` (+ `11_down` step; + hosted Deno file `queue-workflow.test.ts`) | §4 | B (D-8 (a)) / + | A |
+| E-11 | `packages/domain/src/queue.test.ts` (`STAFF_NEXT_STATE`, `QUEUE_ACTIONS`, `STAFF_QUEUE_COLUMNS`, request validation incl. `advance`), `checkin.test.ts` (`ORDER_STATES`), `orderLabels.test.ts` (tea `served` → "Enjoy your tea", + ready rows, staff pill "In queue" → "New", "Served, drinking" glyph "●" → "✓"), `errorCopy.test.ts` (+ new codes) | new values | B / + | A (lists, codes) · B (labels) |
+| E-12 | `apps/web/lib/tv-labels.test.ts`, `tv-board-logic.test.ts` (served labels, tea-only served sort, overflow copy), `e2e/tv-board.spec.ts` (l.465 "UX-AC-11 served linger row" → ready row), `e2e/tv-real.spec.ts`, `e2e/tv-visibility.spec.ts` | `ready` label; no served rows; ready first in both columns; overflow "+r more ready · +w more waiting" | B | A (label) · B |
+| E-13 | `apps/web/lib/queue-monitor-logic.test.ts`, `queue-monitor-query.test.ts`, `queue-live-route.test.ts`, `ops-pages.test.ts`, `daily-counts.test.ts`, `e2e/queue-monitor.spec.ts`, `e2e/queue-monitor-states.spec.ts` l.157 ("3 waiting · 2 in queue · 1 preparing"), `e2e/ops-a11y.spec.ts`, `e2e/daily-counts.spec.ts`, `e2e/test-utils/ops.ts` l.427–439 (`advance` helper) | `ready` parsed/counted; count line "{n} open · {q} new · {p} preparing · {r} ready"; announcement "open"; "Made and collected"; the helper uses start/step with one throwaway staff per open order | B / V | A (parse) · B (copy) |
+| E-14 | `apps/web/lib/audit-copy.test.ts` (+ actions fixture), `e2e/audit-log.spec.ts` | + `order.taken_over`, ready copy | + | A |
+| E-15 | `settings-form.test.ts`, `platform-settings.test.ts`, `console-actions-settings.test.ts`, `ops-pages.test.ts` (settings part, l.918), `e2e/console-settings.spec.ts` | linger field hidden; the action still sends the stored value | B (D-9 (a)) | B |
+| E-16 | jest-expo: `QueueOrderCard.test.tsx`, `QueueScreen.test.tsx`, `CounterTabBar.test.tsx` (2 → 3 tabs, "orders" → "tokens"), `WaitingForTeaCard.test.tsx` (→ `PostServeCard`; guest cases move with it; the file is retired only after its cases exist one-for-one in `PostServeCard.test.tsx`, so this is a rename rather than a deletion), `CancelSheet.test.tsx` (+ ready consequence), `src/lib/queue.test.ts`, `useQueueAction.test.ts`, `useStaffQueue.test.ts`, `VisitStatusScreen.test.tsx`, `visits.test.ts`, `ActiveVisitRow.test.tsx` l.53 (regex gains "Ready, Collect!!"; still asserts no label); Maestro `staff-queue`, `staff-counter-switch`, `staff-cancel-refund`, `staff-guest`, `staff-guest-cancel`, `member-done-tea` | §5; states, actions, lists | B / V | A compat · B |
+| E-17 | `scripts/tests/maestro-taps.test.sh` cases 1–3 | 6 → 9, 5 → 7 taps; tap targets per §5 | B (decision 6: 3 taps per drink) | B |
+
+**Stay green by design (no edit):** trigger-function count 6 (0037 l.130); anon definer set (0009 l.83, 0055 l.83); no sequence (0013); `staff_unserved_visits` columns; `close_stale_visits` `prosrc`; `credit_ledger` triggers; `queue_cancel_visit`/`queue_refund_visit` signatures; `errorCopy-unchanged.test.ts`; `zz-functions-log.test.ts` (it covers the new codes automatically); `checkin.yaml`/`checkin-recovery.yaml`; prod smoke rows 05–08.
+
+### 7. testIDs the builder adds (tester's list; each on the element whose own text a `{id, text}` selector matches)
+| ID | Element | Screen |
+|---|---|---|
+| `queue-filter-mine`, `queue-filter-all` | segment (radio) Pressable whose label is the segment text | Queue |
+| `queue-tab-postserve` | third tab (as `queue-tab-tea`/`-shake`) | Queue |
+| `queue-takeover-<kind>-<token>` | "Take over" button on a colleague's card | Queue (All) |
+| `takeover-confirm`, `takeover-keep` | sheet primary / secondary buttons | Take over sheet |
+| `takeover-title` | sheet title Text | Take over sheet |
+| `postserve-card-<token>`, `postserve-action-<token>` | card container / "Tea done" button | Post-serve |
+| `queue-owner-<kind>-<token>` | Text "You started this" / "With {name}" / "You took this over" | Queue cards |
+| `queue-card-line-<kind>-<token>` | the refusal/info line Text | Queue cards |
+| `queue-notice` | notice-slot Text (taken over / no longer in the queue) | Queue |
+| `queue-goto-mine` | "Go to Shake/Tea" button | Queue (elsewhere line) |
+| `queue-header-clock` | eyebrow Text with date and time | Queue header |
+Existing IDs kept: `queue-action-<kind>-<token>`, `queue-card-<kind>-<token>`, `queue-tab-tea`, `queue-tab-shake`, `queue-add-guest`. `waiting-card-<token>` goes with `WaitingForTeaCard`.
+
+### 8. Not testable automatically / manual (release checklist, staging, real phone/TV)
+AC-30 timing p95 on the real TV and the TV reload after deploy; intent metric 1 stopwatch; O-3 tripwire (median Ready→Served > 60 s at peak); UX-AC-20/-22/-23 TalkBack and 320 dp/200 % on a real phone; "Ready, Collect!!" fits one line at viewing distance; vibration on Ready (member; jest checks the call only). Old-client fail-closed (P-5) is covered by Deno (`advance` → 400) and needs no device.
+
+### 9. Contradictions and gaps for the spec gate (spec ↔ ux)
+- **C-1 Fixture names.** ux UX-AC-7/-8/-10 use "E2E Staff A/B" at one centre, but fixture "E2E Staff B" (`…00005`) is at E2E Center B. Proposal: jest-expo uses any double names; Maestro uses `…00002` plus a pool staff member "E2E Tmp Maestro Staff n". The ux copy examples are unaffected.
+- **C-2 "Being made" order by `preparing_at`** (ux §2d). `staff_queue` exposes no `*_preparing_at`, and `owner_since` resets on takeover. Either append `tea_preparing_at`/`shake_preparing_at` (38 columns) or let ux order by `owner_since`. Architect/designer to choose before the tests pin the order.
+- **C-3 11-A compat copy is undefined.** AC-30–33 say "[A compat]", but the exact strings that the 11-A tests pin are not fixed: the card pill for `queued` ("In queue" or "New"), the `ready` pill and button labels, the monitor count line before the B copy, and the TV label. Proposal: 11-A uses the final ux strings for anything new ("Mark ready", "Mark served", "Ready", "Ready, Collect!!", "● Ready") and keeps every existing string until B. Otherwise E-11/E-13/E-16 get edited twice.
+- **C-4 "Finish your token at {center} first."** (ux §2i) needs a centre name. `open_token_exists` returns `centerId` only, and the app can name only centres where the user still holds a role (Risk 4: a revoked or inactive centre has no name). Fallback copy needed, e.g. "Finish your open token first."
+- **C-5 Tea done path.** ux §2f says "`tea_done` / advance served→completed as today". Spec AC-13 says staff use `step` with `served` (`tea_done` is member-only). Tests follow the spec; ux text to align.
+- **C-6 Overflow "+w more waiting"** (ux §5): does a hidden `preparing` row count as "waiting"? Tests need a rule. Proposal: w = queued + preparing.
+- **C-7 `not_owner` vs a cancelled token.** ux §2i maps "Mark ready/served refused" to "was taken over by {name}". A cancelled visit returns `visit_not_active`, not `not_owner`, so it is consistent. No action, listed so the copy is not cross-wired.
+- **C-8 Spec T-8 omits `0055_grants_08b` l.75**, and T-5/T-15 omit `0034`, `0043`, `0044`, `0045`, `0030`, `CounterTabBar`, `CancelSheet`, `ActiveVisitRow`, `ops-pages`, `e2e/test-utils/ops.ts`, `maestro-taps.test.sh` and `regression-wiring.test.sh`. All are added above (E-3, E-5, E-8, E-10, E-13, E-16, E-17).
+- **C-9 Hosted test hygiene, new risk.** On hosted dev the reusable `e2e-queue-n` and the pool staff persist across nightly runs. A crashed run leaves a queued order (`not_next` for every later run) or an open owned order (`open_token_exists` for that pool staff at every centre, cleared only by the next day close). Each hosted 11 Deno file therefore starts with a service-role `drain` (cancel, `refund:false`, of active visits at that centre and of any visit holding an open order of its pool staff). This needs an owner OK, because it cancels leftover test visits on dev.
 
 ## Proposed architecture changes (applied only when 11 holds the architecture lock, after the spec gate)
 - **Core entities → Order:** "state + per-state timestamps `preparing_at`, `ready_at` (11), `served_at`, `completed_at`, `cancelled_at`, D-58; owner `owner_id`/`owner_since` while preparing or ready (11, D-68)".
