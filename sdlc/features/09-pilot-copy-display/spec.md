@@ -1,5 +1,5 @@
 # Spec: Pilot copy and display fixes (combo wording, visit-card clock, TV header)
-Intent: ./intent.md (approved, owner 21 Dec 2026 18:45 IST; O-1 (b), O-2 (a), O-3 (a), O-4 (a), O-5 (a), O-6, O-7 binding) · Status: **approved (owner, 21 Dec 2026 18:54 IST, all recommendations: D-1 poster line owned by 13, D-2..D-8 (a), designer Q-1..Q-4 (a), approved existing-test edit list; tv-real.spec.ts edits (tester §3) PENDING owner OK)** — was draft (architect technical sections, 21 Dec 2026) · Release: R1.1
+Intent: ./intent.md (approved, owner 21 Dec 2026 18:45 IST; O-1 (b), O-2 (a), O-3 (a), O-4 (a), O-5 (a), O-6, O-7 binding) · Status: **approved (owner, 21 Dec 2026 18:54 IST, all recommendations: D-1 poster line owned by 13, D-2..D-8 (a), designer Q-1..Q-4 (a), approved existing-test edit list; tv-real.spec.ts edits (tester §3) approved by owner 21 Dec 18:59)** — was draft (architect technical sections, 21 Dec 2026) · Release: R1.1
 Roles: architect wrote every section except "UX flows & screens" (designer, `ux.md`) and "Test strategy" (tester). Exact strings on screens are the designer's; this spec fixes sources, contracts, data, grants and the test-edit list.
 
 ## Summary of the design
