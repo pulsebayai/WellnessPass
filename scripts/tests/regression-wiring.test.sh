@@ -1078,5 +1078,31 @@ STUB
   drift 'D bare CREATE TABLE' "$SQL1"; d37_clean
 fi
 
+
+# regression.yml (maint regression-drift-ports, owner 21 Dec 2026). Nightly 50701136712: drift step (a) could not
+# start the `db diff --remote` shadow database: "failed to bind host port 0.0.0.0:54320/tcp: address already in use"
+# after ~75 min of hosted test traffic on the runner. Same class as CI #24: ci.yml and android-e2e.yml keep outbound
+# (ephemeral) ports below the stack ports 54320-54329; the hosted `suite` job did not.
+# 38. job `suite`: exactly one step runs `sudo sysctl -qw net.ipv4.ip_local_port_range="32768 54000"`; it comes before
+#     the first `pnpm install` step (so before any test traffic) and before the `supabase db diff --remote` step; it
+#     has no `if:` (runs for every target) and swallows no failure.
+echo "# 38. maint regression-drift-ports: suite job keeps ephemeral ports below 54000 before any test traffic"
+SYSCTL_RE='sudo[[:space:]]+sysctl[[:space:]]+-qw[[:space:]]+net\.ipv4\.ip_local_port_range="32768 54000"'
+suite_text="$(job_of "$WF" suite)"
+mapfile -d $'\036' -t suite_steps < <(all_steps <<<"$suite_text")
+n38=0; sys_i=-1; inst_i=-1; diff_i=-1
+for i in "${!suite_steps[@]}"; do
+  if grep -Eq "$SYSCTL_RE" <<<"${suite_steps[$i]}"; then n38=$((n38 + 1)); sys_i=$i; fi
+  if [ "$inst_i" -lt 0 ] && grep -Eq 'pnpm[[:space:]]+install' <<<"${suite_steps[$i]}"; then inst_i=$i; fi
+  if [ "$diff_i" -lt 0 ] && grep -Eq 'supabase[[:space:]]+db[[:space:]]+diff[[:space:]]+--remote' <<<"${suite_steps[$i]}"; then diff_i=$i; fi
+done
+check 'regression.yml suite job: exactly one step sets ip_local_port_range "32768 54000"' test "$n38" = 1
+check 'that step comes before the first pnpm install step' bash -c '[ "$1" -ge 0 ] && [ "$2" -ge 0 ] && [ "$1" -lt "$2" ]' _ "$sys_i" "$inst_i"
+check 'that step comes before the supabase db diff --remote step' bash -c '[ "$1" -ge 0 ] && [ "$2" -ge 0 ] && [ "$1" -lt "$2" ]' _ "$sys_i" "$diff_i"
+sys_step=""; [ "$sys_i" -ge 0 ] && sys_step="${suite_steps[$sys_i]}"
+check 'that step has no if: (runs for every target)' bash -c '[ -n "$1" ] && ! grep -Eq "^ +(- )?if:" <<<"$1"' _ "$sys_step"
+check 'that step has no || true, || :, || exit 0, set +e or continue-on-error: true' \
+  bash -c '[ -n "$2" ] && ! grep -Eq "$1" <<<"$2"' _ "$LOOSE_RE" "$sys_step"
+
 if [ "$fail" = 0 ]; then echo "regression-wiring: all cases pass"; else echo "regression-wiring: FAILURES"; fi
 exit "$fail"

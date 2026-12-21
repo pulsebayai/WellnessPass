@@ -37,6 +37,10 @@ jobs:
       VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
     steps:
       - uses: actions/checkout@v4
+      # #24 (maint regression-drift-ports, nightly 50701136712): keep ephemeral (outbound) ports below 54320-54329,
+      # so no socket opened by the hosted tests can hold 54320 when step (a)'s `db diff` starts its shadow database.
+      - name: Keep ephemeral ports below 54000 (#24)
+        run: sudo sysctl -qw net.ipv4.ip_local_port_range="32768 54000"
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: pnpm }
