@@ -1,5 +1,5 @@
 # Intent: QR poster from the console
-Author: Sid Krishnaraj (drafted by planner) · Status: draft · Date: 2026-12-21 · Facts read on `feat/13-qr-poster` at 950c1da (= main)
+Author: Sid Krishnaraj (drafted by planner) · Status: **approved (owner, 21 Dec 2026 18:45 IST: all recommendations — nav "Check-in poster" + button on the platform admin centre page; server route, shared pure builder; PNG + A5 print page; hidden for inactive centres; no audit row; credit line follows 09 combo wording; the `center-qr.test.ts` credit-line edit and nav test edits approved)** · Date: 2026-12-21 · Facts read on `feat/13-qr-poster` at 950c1da (= main)
 Roadmap item: 13-qr-poster · Release: R1.1 (batch R1.1-A, in parallel with 09) · Metric: Adoption ("Pilot visits recorded digitally ≥ 80 %", O-1 of 08). A center can only check members in once its QR is on the wall [Certain: product.md metrics table; R1.1 row 13 on `roadmap/r1-1-plan` 973ff3c, not yet on main].
 
 ## Owner decisions so far
