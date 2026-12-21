@@ -1,5 +1,5 @@
 # Spec 13: QR poster from the console
-Intent: ./intent.md (approved, owner 21 Dec 2026 18:45 IST: all recommendations O-1 (a) … O-7) · Status: **draft** · Date: 2026-12-21
+Intent: ./intent.md (approved, owner 21 Dec 2026 18:45 IST: all recommendations O-1 (a) … O-7) · Status: **approved (owner, 21 Dec 2026 18:54 IST, all recommendations; architect rulings Q-T1..Q-T5 applied 21 Dec)** — the Q-T3 test edit (`apps/web/e2e/menu.spec.ts`) is **pending owner OK** · Date: 2026-12-21
 Drafted by sdlc-architect (technical sections). UX: designer (see ux.md, separate pass). Test strategy: tester, after the spec merges.
 Branch: `feat/13-qr-poster` from main 950c1da. Release R1.1, batch R1.1-A (09 ∥ 13).
 Locks: **none.** No migration (schema lock not needed; 09 holds it). No architecture.md edit in this branch: the architecture lock goes to 09 in R1.1-A, so the D-47 amendment below is listed under "flag for architecture.md" and is applied by whoever next holds the lock (or on main with the owner's OK) after this spec is approved.
@@ -22,9 +22,9 @@ US-3 (owner): the console poster and the script poster are the same thing, so th
 - **AC-6 Center admin, own center.** Given a center admin signed in with active center X, when they open the "Check-in poster" page, then they see X's name and can get X's PNG (download, file name `<slug>.png`) and print page (new tab); both answer 200.
 - **AC-7 Center admin, other center.** Given a center admin of X only, when they request the PNG or print page with `center=<id of Y>` (an existing active center they do not administer), then the answer is 403 with the same body as for a random UUID and as for an inactive center; no poster bytes.
 - **AC-8 Platform admin, any active center.** Given a platform admin, when they open an active center's detail page, then a poster control is shown, and the PNG and print page for that center answer 200 whatever the active-center cookie says.
-- **AC-9 Inactive center.** Given an inactive center, then its detail page shows no poster control, and both routes answer 403 (same body as AC-7) for every role.
-- **AC-10 Not signed in / not admitted.** Given no session, when either route is requested, then the proxy redirects to `/login` (no poster bytes). Given a signed-in user who is not admitted to the console (member or staff only), then 401 and no poster bytes.
-- **AC-11 Bad request.** Given `center` missing, empty, repeated-invalid or not a UUID, then 400, no DB read beyond admission, no poster bytes.
+- **AC-9 Inactive center.** Given an inactive center, then its detail page shows no poster control, and both routes answer 403 (same body as AC-7) for every **admitted** admin: a platform admin, or a center admin who still holds another active center. A center admin whose only center is inactive is not admitted to the console (`my_role_assignments` drops inactive centers), so they get 401 (row 2) on the routes and the console's existing no-center/admission handling elsewhere (Q-T4).
+- **AC-10 Not signed in / not admitted.** Given no session, when either route is requested, then the proxy redirects to `/login` (no poster bytes). Given a signed-in user who is not admitted to the console (member or staff only), then 401 and no poster bytes. A dead session with its cookie still present is redirected by the proxy to `/login?notice=access_changed` (existing behaviour); no route answers "no session" itself (Q-T2).
+- **AC-11 Bad request.** Given `center` missing, empty, repeated-invalid or not a UUID, then 400 before admission (row 1: no DB or Auth read), no poster bytes.
 - **AC-12 Name is text, not markup.** Given a center whose name contains `<`, `>`, `&`, `"` or `'`, when the print page is fetched, then the name appears escaped in `<title>`, `h1` and the `alt` text, and the page contains no `<script>` and no unescaped tag from the name. The print response's CSP forbids scripts (`default-src 'none'`).
 - **AC-13 Script unchanged otherwise.** Given the script, then its arguments, exit codes (0 written · 2 bad arguments, nothing written), file names (`<slug>.png`, `<slug>.html`), no-network rule and refusal cases are unchanged (the existing `center-qr.test.ts` cases pass with only l.204 edited).
 - **AC-14 Nav.** Given a center admin or a platform admin, then the console nav has exactly one link "Check-in poster" → `/console/poster`, directly after "Drinks menu" and before "Credits · soon"; without an active center it is disabled with "Create a center first".
@@ -91,15 +91,23 @@ Both: `export const runtime = 'nodejs'`; `GET` only (Next answers 405 for others
 
 | Row | Condition | Status | Body |
 |---|---|---|---|
-| 1 | `center` param missing or not a UUID (case-insensitive, same regex as queue/live l.13); first value only | 400 | fixed text (decision 4) |
-| 2 | `getConsoleAccess()` = null (signed in, not admitted) | 401 | fixed text |
-| 3 | access error (A-30) | 503 | fixed text |
-| 4 | `access.centers` has no entry with that id (other center, unknown id, inactive center) | 403 | fixed text, identical for all three |
-| 5 | PNG generation throws | 503 | fixed text |
+| 1 | `center` param missing or not a UUID (case-insensitive, same regex as queue/live l.13); first value only | 400 | refusal R-400 (below) |
+| 2 | `getConsoleAccess()` = null (signed in, not admitted) | 401 | refusal R-401 |
+| 3 | access error (A-30) | 503 | refusal R-503 |
+| 4 | `access.centers` has no entry with that id (other center, unknown id, inactive center) | 403 | refusal R-403, byte-identical for all three |
+| 5 | PNG generation throws | 503 | refusal R-503 |
 | 6 | PNG route | 200 | PNG bytes; `Content-Type: image/png`; `Content-Disposition: attachment; filename="<fileBase>.png"` |
 | 6 | print route | 200 | `centerPosterHtml(...)`; `Content-Type: text/html; charset=utf-8`; no Content-Disposition |
 
-Every answer: `Cache-Control: no-store`. Refusal bodies are `text/plain; charset=utf-8` fixed sentences (copy from ux.md), never JSON, never the center name or slug. Signed-out requests never reach the handler (proxy redirect). The slug in `filename=` is safe without quoting rules beyond `"…"`: `isValidCenterSlug` admits `[a-z0-9-]` only [Certain: domain `slug.ts`].
+Every answer: `Cache-Control: no-store`. Signed-out requests never reach the handler (proxy redirect, AC-10).
+
+**Refusal bodies (architect ruling Q-T1/Q-T2, 21 Dec; amends decision 4).** Never JSON, never a center name, slug or id, fixed per status (no request data echoed). Only the 403 bodies must be identical across their cases (other / unknown / inactive); 400, 401 and 503 have their own fixed sentence.
+- **Print route:** `Content-Type: text/html; charset=utf-8`, a minimal static page built from constants in `web/lib/center-poster.ts`: `<!doctype html>`, `<html lang="en">`, `<meta charset="utf-8">`, `<title>Poster not available · Wellness Pass</title>`, one `h1`, one line of text, one link `<a href="/console">Open the console</a>`; inline `<style>` allowed, no script, no image, no console chrome. It is served on the same path, so it carries the strict print-path CSP (API §4). Copy (ux.md §2e):
+  - R-403: h1 "This poster isn't available." · line "Go back to the console, reload the Check-in poster page and try again."
+  - R-400: h1 "This poster link isn't valid." · line "Go back to the console and open the poster from the Check-in poster page."
+  - R-401: h1 "This account can't open posters." · line "Sign in with a center admin account."
+  - R-503: h1 "We couldn't make the poster." · line "Try again in a minute."
+- **PNG route:** `Content-Type: text/plain; charset=utf-8`, the h1 sentence of the same code only (e.g. R-403 "This poster isn't available."). A download link cannot show our copy (ux.md §2e accepted limitation). The slug in `filename=` is safe without quoting rules beyond `"…"`: `isValidCenterSlug` admits `[a-z0-9-]` only [Certain: domain `slug.ts`].
 
 ### 4. Print-page CSP — `web/next.config.ts` (changed)
 Add a second `headers()` entry **after** the global one: `source: '/console/poster/print'`, header `Content-Security-Policy` = the strict policy in NFR Security. Next applies the last matching entry for a duplicated key, so this path gets the strict CSP and every other path keeps today's [Likely: Next docs, "headers" — later entries override earlier ones for the same key; the tester asserts the served header, so a wrong assumption fails CI, not production]. No other config change, except the build fallback in R-2.
@@ -130,10 +138,11 @@ Add a second `headers()` entry **after** the global one: `source: '/console/post
 | `apps/web/types/qrcode.d.ts` | new (API §6) | builder |
 | `apps/web/package.json`, `pnpm-lock.yaml` | `qrcode` 1.5.4 | builder |
 | `scripts/tests/center-qr.test.ts` **l.204 only** | `'Tea is free. Each shake uses 1 credit.'` → `'Tea + Shake Combo - 1 Credit'` (owner-approved O-7; the message `'credit line (UX §10)'` may name 13) | tester |
-| `apps/web/lib/console-nav.test.ts` **l.128, l.129, l.199, l.200** (full label lists gain "Check-in poster" after "Drinks menu") and **l.189–192** (the "directly before Credits" assertion becomes "Drinks menu directly before Check-in poster"; the Credits-is-last assertions l.145–147, l.165, l.209 stay as they are) | owner-approved O-7 | tester |
+| `apps/web/lib/console-nav.test.ts` **l.128, l.129, l.200, l.201** (full label lists gain "Check-in poster" after "Drinks menu"), **l.189** (title: "directly before Check-in poster") and **l.192** (the "directly before Credits" assertion becomes "Check-in poster directly after Drinks menu"); l.190–191 and the Credits-is-last assertions (l.145–147, l.165, l.211) stay as they are (line numbers per Test strategy §6) | owner-approved O-7 | tester |
+| **Existing tests to edit — needs owner approval (Q-T3, pending):** `apps/web/e2e/menu.spec.ts` **l.86** (CA nav links in order) and **l.156–164** (PA nav links in order): add `'Check-in poster'` after `'Drinks menu'` in both lists, nothing else. These 08-B tests list every nav link, so they fail once the entry exists | pending owner OK | tester |
 | New tests (tester's choice of files): domain unit for `qrPoster.ts`; Playwright e2e for routes/pages/nav (AC-1…AC-15); `@smoke` row (decision 7) | — | tester |
 
-Not changed: `packages/domain/src/qr.ts` (`centerQrUrl`, `QR_BASE_URL`, `QR_BASE_URL_FINAL`, `QR_HOSTS`, `parseCenterQr`), `/c/<slug>`, `scripts/sync-domain.sh`, `web/proxy.ts`, `web/lib/access.ts`, `web/app/console/queue/live/route.ts`, any migration, Edge Function or mobile file. No other test line is edited.
+Not changed: `packages/domain/src/qr.ts` (`centerQrUrl`, `QR_BASE_URL`, `QR_BASE_URL_FINAL`, `QR_HOSTS`, `parseCenterQr`), `/c/<slug>`, `scripts/sync-domain.sh`, `web/proxy.ts`, `web/lib/access.ts`, `web/app/console/queue/live/route.ts`, any migration, Edge Function or mobile file. No test line is edited other than the three files above (`menu.spec.ts` only after the owner's OK).
 
 ## Backward compatibility
 - **Printed posters keep scanning:** the encoded link is unchanged (D-47). Only the printed credit line changes. Prod has no printed poster yet (no Pondicherry until R1.1) [Certain: roadmap R1.1]; the staging test-center poster may be reprinted at the R1.1 checklist (optional, its QR is unchanged).
@@ -152,7 +161,7 @@ No new D-entry: no new rule, only D-47's output gaining a second producer.
 ## Answers the tester will need
 - Fixtures: `e2e-center` / "E2E Center" and `e2e-center-b` / "E2E Center B" exist [Certain: `scripts/seed-fixtures.ts` l.41–42]; fixture center admin `+91 90000 00003` holds `e2e-center` only (l.48), so `e2e-center-b` is AC-7's "other active center". An inactive center for AC-9 must be an `e2e-tmp-*` center the test creates and deactivates (never deactivate a fixture center).
 - AC-2/AC-3 byte equality: run the script in the Playwright test on the same runner as `next start` (PR/ephemeral job); on hosted runs assert decode + HTML-minus-data-URL equality only (decision 6).
-- AC-12 hostile name: create an `e2e-tmp-*` center with a name containing `<b>&"'` through the console (platform admin), then fetch its print page.
+- AC-12 hostile name: insert an `e2e-tmp-*` center with a name containing `<b>&"'` with the service role in the test (local stack only), then fetch its print page. No console-path case: the create dialog's name rules are not part of 13, and any stored name must be safe (ruling Q-T5).
 - The print route's `Content-Security-Policy` header is asserted as served (API §4).
 - No test edits other than the lines listed in "Existing code affected".
 
@@ -245,6 +254,23 @@ Everything else is selected by role, name or text.
 - **Q-T4 AC-9 "403 for every role".** A center admin whose only center is inactive is not admitted (`access.ts`), so they get 401 (row 2), not 403. Tests pin 403 for the fixture CA and PA, 401 for that case; suggest rewording AC-9.
 - **Q-T5** AC-12 says create the hostile center "through the console"; the test inserts it with the service role (the console create dialog's name rules are not part of 13, and a name it refuses still has to be safe). Say if a console-path case is wanted.
 - **Not automatable:** AC-16, UX-AC-17 (print + real phone scan, manual); UX-AC-6 is approximated (popup closed, focus kept); UX-AC-15 text zoom is emulated by root font size; UX-AC-11 and the no-center axe of UX-AC-16 are unit-only (e2e would deactivate fixture centers).
+
+## Decisions (owner 21 Dec 2026 18:54 IST: all recommendations)
+1. Builder in `@wp/domain` `qrPoster.ts`, pure; each caller calls `qrcode` itself (a).
+2. 13 owns `POSTER_CREDIT_LINE` with 09's text verbatim; no merge-order dependency (a).
+3. Nav "Check-in poster" directly after "Drinks menu", before "Credits · soon" (a).
+4. Refusals are fixed copy, never JSON (a). **Amended by architect ruling Q-T1 (21 Dec):** print route = minimal static HTML page, PNG route = `text/plain` (API §3).
+5. Minimal local `apps/web/types/qrcode.d.ts` (a).
+6. PNG byte equality in PR CI only; hosted runs compare the decoded link and the HTML outside the data URL (a).
+7. Prod smoke row: both routes without a session → redirect to `/login` (a).
+8. Pre-approved build fallback: `serverExternalPackages: ['qrcode']` only, if `pnpm build` fails on `qrcode`.
+
+## Architect rulings on the Test strategy open items (21 Dec)
+- **Q-T1 Refusal shape:** print route refusals = minimal static HTML page (title, h1, one line, "Open the console" link, strict print-path CSP); PNG route refusals = `text/plain`. Exact bodies in API §3; ux.md §2e and UX-AC-13/UX-AC-16 hold; axe runs on the R-403 page.
+- **Q-T2 No session / same answer:** signed-out and dead-session requests are redirected by the proxy (AC-10); the "no session" case is removed from ux.md §2e and UX-AC-13. Identical bodies are required only across the 403 cases; 400, 401 and 503 have their own fixed sentences (no oracle: they depend only on the id's format, the viewer's admission and server health, not on whether a center exists).
+- **Q-T3 `menu.spec.ts`:** listed under "Existing code affected" as needing owner approval (pending); the coordinator asks the owner.
+- **Q-T4 AC-9:** reworded: 403 for admitted admins only; a center admin with no active center is not admitted (401 on the routes).
+- **Q-T5 Hostile name:** service-role insert in the test, local stack only; no console-path case.
 
 ## Risks & areas of concern (ranked)
 1. **R-1 PNG bytes differ by runtime.** `pngjs` deflates with Node's `zlib`; a different Node/zlib build on Vercel may give different bytes for the same image [Likely-possible]. The decoded QR, pixels and HTML are unaffected. Control: byte equality pinned in CI (same runner); hosted checks compare decode + HTML minus data URL (decision 6). If the owner wants hosted byte equality, the routes would have to stop using zlib (not proposed).

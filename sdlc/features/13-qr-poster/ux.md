@@ -98,12 +98,12 @@ No polling, no refresh button: the code cannot change while the page is open.
 | **Platform admin, no center chosen** | Cookie missing or names a center that is no longer eligible | `resolveActiveCenter` falls back to the first active center (existing behaviour, and the header's existing stale-center notice when `staleCenter`). The intro and caption **always name the center** so the admin sees which poster this is; to change it they use the header center picker. No extra state on this page. |
 | **Inactive center** | Never the active center (`activeCenter` lists active centers only). If the center is deactivated **while the page is open** | Actions and preview hit the route, which refuses (§2e). On the next load the center is gone from the picker and the page shows the next active center or "No active centers yet". On the center detail page an inactive center has **no** poster section (§3). |
 | **No permission** | Staff or member, signed-out user | Never reach `/console/poster` (02 admission → sign-in / access-changed, unchanged). A center admin who edits the action URL to another center's id gets the refusal (§2e), identical to an unknown id. A center admin opening `/console/centers/<slug>` is redirected to `/console` (unchanged). |
-| **Session ended** | Session revoked while the page is open | The page itself is not re-read; the actions get the refusal (§2e); the next console navigation shows the existing "Your access changed. Please sign in again." flow. |
+| **Session ended** | Session revoked while the page is open | The page itself is not re-read; the print tab opens the existing sign-in page with "Your access changed. Please sign in again." (proxy redirect), and the PNG download or preview fails (§2e PNG line). |
 | **Offline** | `navigator.onLine` false (client check, as 08-B) | Offline line (§2a 6); both actions `aria-disabled="true"`, `line` fill with ink text, stay focusable, do nothing when pressed, `aria-describedby` also points at the offline line. Back online: enabled again, no reload needed. |
 | **Error (admission)** | Console admission read fails | The console layout's existing "couldn't load" page (A-30), unchanged. |
 
 ### 2e. Refusals from the poster routes (print and PNG)
-Same answer for: another center, inactive center, unknown or malformed center id, no or ended session (no existence oracle; intent metric 3).
+Same answer for: another center, inactive center, unknown center id (no existence oracle; intent metric 3). A malformed id, a signed-in account that is not a console admin and a server error each get their own fixed sentence (spec API §3, R-400/R-401/R-503, same page shape). Signed-out or ended sessions never reach the routes: the console's sign-in redirect applies (architect rulings Q-T1/Q-T2, 21 Dec).
 - **Print route** (opened in the new tab): a minimal plain page, no console chrome, no center name or slug: h1 **"This poster isn't available."** and one line **"Go back to the console, reload the Check-in poster page and try again."** with a link **"Open the console"** → `/console`. Tab title **"Poster not available · Wellness Pass"**.
 - **PNG route** (download): no file is saved; the browser shows its own failed-download message (a `download` link cannot show our copy). The console page's preview uses the same route, so a refusal there also shows "! We couldn't load the code preview." Accepted limitation (see Q4).
 
@@ -156,6 +156,9 @@ Placement: `/console/centers/<slug>`, after the details list, before "Center adm
 | C-26 | Refusal page h1 | This poster isn't available. |
 | C-27 | Refusal page line | Go back to the console, reload the Check-in poster page and try again. |
 | C-28 | Refusal page link | Open the console |
+| C-28a | Refusal 400 h1 · line (architect ruling Q-T2) | This poster link isn't valid. · Go back to the console and open the poster from the Check-in poster page. |
+| C-28b | Refusal 401 h1 · line (architect ruling Q-T2) | This account can't open posters. · Sign in with a center admin account. |
+| C-28c | Refusal 503 h1 · line (architect ruling Q-T2) | We couldn't make the poster. · Try again in a minute. |
 | C-29 | Detail page h2 | Check-in poster |
 | C-30 | Detail page line | Members scan this code with the Wellness Pass app to check in at {center}. |
 | C-31 | Detail page PNG action | Download QR poster |
@@ -202,7 +205,7 @@ Placement: `/console/centers/<slug>`, after the details list, before "Center adm
 
 **UX-AC-12 (inactive center hidden).** Given a platform admin on the detail page of an inactive center, when the page renders, then there is no "Check-in poster" heading, no "Download QR poster" and no "Open print page" control; given an active center, then the section is present with "Download QR poster" and "Open print page (opens in a new tab)", and their URLs name that page's center id, not the active-center cookie.
 
-**UX-AC-13 (refusal page, no oracle).** Given a center admin signed in at "E2E Center", when they open the print route with another center's id, an inactive center's id, an unknown id, or with no session, then each time the tab shows the title "Poster not available · Wellness Pass", the h1 "This poster isn't available." and the link "Open the console", and the page contains no center name and no slug; the PNG route returns no image for the same four cases.
+**UX-AC-13 (refusal page, no oracle).** Given a center admin signed in at "E2E Center", when they open the print route with another center's id, an inactive center's id or an unknown id, then each time the tab shows the title "Poster not available · Wellness Pass", the h1 "This poster isn't available." and the link "Open the console", and the page contains no center name and no slug; the PNG route returns no image for the same three cases. (Signed-out requests are redirected to sign-in, spec AC-10.)
 
 **UX-AC-14 (targets and contrast).** Given the poster page and the detail section at 1024 px and at 360 px wide, when the actions are measured, then each action is at least 48 CSS px high and at least 48 px wide; the primary action's text (paper on green) and the secondary action's text (green on paper) are ≥ 4.5:1; hint and caption text (muted on paper/cream) is ≥ 4.5:1.
 
