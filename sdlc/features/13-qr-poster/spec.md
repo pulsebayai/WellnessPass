@@ -157,7 +157,94 @@ No new D-entry: no new rule, only D-47's output gaining a second producer.
 - No test edits other than the lines listed in "Existing code affected".
 
 ## Test strategy
-(tester, after merge)
+Tester, 21 Dec 2026 (Stage 2: strategy only; files are written at the plan's test step, red confirmed in CI per D-44). Facts read at 4866d44.
+Data: fixture centers `e2e-center` / "E2E Center" (fixture center admin `+91 90000 00003`, own) and `e2e-center-b` / "E2E Center B" (other active center); fixture platform admin `+91 90000 00004`. Inactive and hostile-name centers are `e2e-tmp-<runId>-*` centers the test creates (service role) and leaves to `deactivateThrowawayCenters`/global-teardown. **No fixture center is ever deactivated.** No member, phone, balance or wallet is read or written; no ledger or audit row is written. Not-admitted (401) users are throwaway `+91 90000 5xxxx` accounts (deletable range, never a membership).
+"Local" = PR CI ephemeral stack (`isLocalStack()`); "hosted" = nightly `regression (dev)` and the staging regression. Only `@smoke` rows are prod-safe; nothing else here ever runs against prod.
+
+### 1. Files
+| # | File (new unless stated) | Runner / CI job | Purpose |
+|---|---|---|---|
+| T1 | `packages/domain/src/qrPoster.test.ts` | Vitest / `unit` | builder contract: constants, file base, escaping, template, credit line, imports |
+| T2 | `scripts/tests/center-qr-poster.test.ts` | node:test (`run.sh fast`) / `unit` | script after the refactor: AC-4 negatives, FR-1 (script holds no template/options/escape copy) |
+| T3 | `apps/web/lib/poster-routes.test.ts` | Vitest / `unit` | both route handlers, API §3 table row by row (harness of `queue-live-route.test.ts`: `getConsoleAccess` mocked, `supabaseServer`/`consoleAdmin` throw if called) |
+| T4 | `apps/web/lib/poster-pages.test.ts` | Vitest / `unit` | `/console/poster` page states and the center-detail poster section (harness of `menu-page.test.ts`: page called as an async function, tree walked through `props.children`) |
+| T5 | `apps/web/e2e/poster.spec.ts` | Playwright / `web e2e` (+ nightly hosted) | routes and pages on a real stack |
+| T6 | `apps/web/e2e/poster-a11y.spec.ts` | Playwright + axe / `web e2e` (+ nightly hosted) | UX-AC-1…16 |
+| T7 | `apps/web/e2e/test-utils/poster.ts` | helper | ux.md §4 copy typed (never imported from source), jsqr/pngjs decode + geometry/ECC check (copied from `center-qr.test.ts`), `runScript(slug, name)` (spawns `node scripts/center-qr.ts --out <tmp>`; no network, no keys), `stripDataUrl`, PNG chunk scan |
+| T8 | `apps/web/e2e/smoke.spec.ts` (**append only**) | Playwright `@smoke` | prod smoke rows (§5) |
+| T9 | `apps/web/lib/console-nav.test.ts` (**append** one describe + the edits in §6) | Vitest / `unit` | AC-14 |
+
+### 2. AC / UX-AC → tests
+| AC | Type → file | What is asserted | Local | Hosted (nightly) | Prod smoke |
+|---|---|---|---|---|---|
+| AC-1 | Playwright T5; Vitest T3 | console PNG (CA, own center) jsQR-decodes to exactly `https://wellness-pass-india.vercel.app/c/e2e-center` (literal, not computed from source); 1024×1024; ECC M from the format bits; 4-module white quiet zone (geometry check as `center-qr.test.ts` l.162–180); no `tIME`/text chunk with a date, phone or name | ✓ | ✓ | — |
+| AC-2 | Playwright T5 | **byte equality** `Buffer.equals(consolePng, scriptPng)` for `e2e-center` / "E2E Center" — local only (decision 6, R-1). Hosted branch instead: decoded RGBA pixels identical and same payload (annotated "byte check PR CI only") | ✓ bytes | ✓ pixels | — |
+| AC-3 | Playwright T5 | local: print body `===` script `e2e-center.html` (string, byte for byte). Hosted: equal after replacing every `data:image/png;base64,…` payload with a placeholder on both sides. All runs: exactly one data URL, its bytes `equals` the PNG route's bytes from the same server, and it decodes to AC-1's link | ✓ | ✓ | — |
+| AC-4 | T1, T2, T5 | visible text contains `Tea + Shake Combo - 1 Credit` (ASCII hyphen-minus, code points checked); no `/free/i`, no `Each shake uses 1 credit` — for the builder output, the script's `.html` and the console print page; `POSTER_CREDIT_LINE` literal pinned | ✓ | ✓ | — |
+| AC-5 | T1, T5 | brand `WELLNESS PASS`; one `h1` = name; the three steps in order; `Center code: <slug>`; `@page { size: A5 portrait`; exactly one `data:image/png;base64` image; no `DRAFT`; no `<script`; no `90000`/`+91`, fixture person names, balance words or dates (rules of `center-qr.test.ts` l.211–238 applied to console outputs); `lang="en"`; title `<name> – Wellness Pass check-in` | ✓ | ✓ | — |
+| AC-6 | T5, T4 | CA on `/console/poster` sees "E2E Center"; "Download PNG" href = `/console/poster/png?center=<e2e-center id>` with `download`; download event `suggestedFilename() === 'e2e-center.png'`, page URL unchanged; "Open print page…" `target=_blank`, `rel~=noopener`, popup URL `/console/poster/print?center=<id>` answers 200 | ✓ | ✓ | — |
+| AC-7 | T3 (matrix), T5 | CA: `e2e-center-b` id, random v4 UUID, inactive `e2e-tmp` id → each 403 on both routes; the three bodies byte-identical per route; no PNG signature, no `WELLNESS PASS`, no name or slug of either center in body or headers | ✓ (inactive: local) | ✓ (b + random) | — |
+| AC-8 | T5, T4 | PA with `wp_active_center` = `e2e-center-b`: PNG/print for `e2e-center` → 200, decode = `e2e-center` link (cookie never chooses the center); detail page `/console/centers/e2e-center` shows the section and both hrefs carry `e2e-center`'s id, not the cookie's | ✓ | ✓ | — |
+| AC-9 | T5 (local), T4 | `e2e-tmp` center created then deactivated: PA detail page has no "Check-in poster" h2, no "Download QR poster", no "Open print page" (UX-AC-12); both routes 403 for PA and for the fixture CA (same body as AC-7) | ✓ | skip (no tmp centers on hosted dev, D-62 dev growth) | — |
+| AC-10 | T5, T8 | signed out (empty storage state, `maxRedirects: 0`): both routes and `/console/poster` → 3xx, `Location` path `/login`, body without PNG signature / `WELLNESS PASS`; signed-in throwaway `5xxxx` user holding only `staff` at an `e2e-tmp` center → 401, no poster bytes (local, one paced sign-in via `pinLoginBudget`) | ✓ | redirect only | ✓ redirect |
+| AC-11 | T3, T5 | 400 for: no `center`; `center=`; `center=abc`; `center=<uuid-minus-1-char>`; `center=abc&center=<valid id>` (first value only). Uppercase form of a valid id → 200 (case-insensitive). T3: `getConsoleAccess` not called on a 400 (row 1 precedes admission) | ✓ | ✓ | — |
+| AC-12 | T1, T5 (local) | T1: `escapePosterHtml` maps `& < > " '` → `&amp; &lt; &gt; &quot; &#39;` (`&` first, no double escape); `centerPosterHtml` with name `E2E Tmp <b>&"' x` puts the escaped form in `<title>`, `h1`, `alt`, raw `<b>` nowhere. T5: center `E2E Tmp <runId> <b>&"' x` inserted by service role (`e2e-tmp-*`, tracked for teardown; ≤ 80 chars, passes the DB CHECK) → print body has the escaped form 3×, no raw `<b>`; in the browser `h1.textContent` = raw name, `b` element count 0, `script` count 0, no dialog; local: body `===` script output for the same name. `Content-Security-Policy` of the print 200 **equals exactly** `default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'` (one header value), and `/console/poster` (page) and `/console/poster/png` still carry the global CSP (so the path entry did not leak) | ✓ | CSP + escaping by T1 only | — |
+| AC-13 | existing `scripts/tests/center-qr.test.ts` (l.204 edited only), T2 | all existing cases unchanged and green; T2 adds: script output credit line negatives (AC-4), `scripts/center-qr.ts` source has no `<!doctype`, no `escapeHtml`, no `errorCorrectionLevel` literal and imports `qrPoster` (FR-1, no copy) | ✓ | — | — |
+| AC-14 | T9, T5 | §6 edits + new describe: exactly one entry `{kind:'link', label:'Check-in poster', href:'/console/poster', roles:['platform_admin','center_admin'], needsCenter:'Create a center first'}`; in `NAV_ITEMS` directly after "Drinks menu" and directly before "Credits"; both roles with center → link, without → disabled "Create a center first". T5: on `/console/poster` the link has `aria-current="page"` | ✓ | ✓ | — |
+| AC-15 | T3, T5 | every answer (200 and 400/401/403/503) `Cache-Control: no-store`; T3: no `consoleAdmin`/`supabaseServer` call, no idempotency key; T5 local: `memberWriteCounts()` (memberships, ledger, audit) identical before and after a run of 200s and refusals on both routes | ✓ | headers | — |
+| AC-16 | manual (R1.1 checklist) | print on A5 from desktop Chrome, scan with staging APK → Confirm center | — | — | — |
+
+API §3 route matrix in T3 (both routes, each row): 1 → 400 · 2 (`getConsoleAccess` null) → 401 · 3 (access error) → 503 · 4 (id ∉ `access.centers`: other, unknown, inactive) → 403, identical bodies · 5 (`qrcode` `toBuffer` mocked to reject) → 503 · 6 → 200 with exact `Content-Type`/`Content-Disposition: attachment; filename="e2e-center.png"` (PNG) or `text/html; charset=utf-8` and no `Content-Disposition` (print). Refusals: `text/plain; charset=utf-8` (see open item Q-T1), never JSON, never a center name/slug. Module exports `runtime === 'nodejs'` and `GET` only. PA case: `access.activeCenter` = B, request A ∈ centers → 200 for A.
+
+UX-ACs (T6 unless stated; CA storage, `e2e-center`):
+| UX-AC | How |
+|---|---|
+| 1 | focus h1 → Tab → "Open print page (opens in a new tab)" → Tab → "Download PNG"; 2 px green ring (`focusRingOfActive` pattern of `console-a11y.spec.ts`); Enter opens popup / starts download |
+| 2 | `getByRole('link', {name, exact})` + `toHaveAccessibleDescription` with the two exact hints; nav `aria-current` |
+| 3 | img alt exactly `Check-in code for E2E Center` on page and print page; every `img` has `alt` |
+| 4 | one h1 "Check-in poster", `tabindex="-1"`, first heading; `<title>` "Check-in poster · Wellness Pass" |
+| 5 | accessible name contains "opens in a new tab" from visible text; `target="_blank"`, `rel` contains `noopener` |
+| 6 | open print page by Enter, close the popup, `toBeFocused()` still on the link (approximation of a real tab switch) |
+| 7 | = AC-6 download + jsQR decode of the saved file |
+| 8 | = AC-3 + `lang="en"`, title, one h1, no `script` (T5) |
+| 9 | `page.route('**/console/poster/png*', abort)`: `role="alert"` with "We couldn't load the code preview.", leading "!" `aria-hidden`, "Try again" Tab-reachable, both actions still enabled |
+| 10 | `context.setOffline(true)`: offline line once under the intro, both actions `aria-disabled="true"`, still focusable, pressing sends no request (no download/popup within 1 s); back online → enabled without reload |
+| 11 | T4 only (unit render with `activeCenter: null`): h1, the dashed-card copy, "Go to Centers" → `/console/centers`, no img/actions/"How to print". Not in e2e: it needs every active center deactivated, which would deactivate fixture centers |
+| 12 | = AC-9 (inactive, local) + AC-8 (active, hrefs name the page's center id) |
+| 13 | print refusal for other / inactive / unknown id: same body, no name, no slug; PNG route: no image. Shape depends on Q-T1; the "no session" case follows AC-10 (redirect), see Q-T2 |
+| 14 | `boundingBox` ≥ 48 × 48 for each action at 1024 and 360 px (page and detail section); contrast via axe `color-contrast` |
+| 15 | viewport 320 px + root `font-size: 200%` (emulated text zoom, as earlier features): `scrollWidth ≤ clientWidth`, order preview → Open print page → Download PNG → How to print → note by `boundingBox().y`, no `text-overflow` truncation |
+| 16 | axe (`@axe-core/playwright`, WCAG 2.1 A/AA tags) **0 violations of any impact** on: poster page success, preview-error, offline, the PA detail page with the section, and the print refusal page (if HTML, Q-T1). No-center state: unit only (UX-AC-11) |
+| 17 | manual (R1.1 checklist, with AC-16) |
+
+### 3. Red expectations (recorded in the tester handoff with the CI run id)
+T1 `Cannot find module './qrPoster'`; T2 credit line still "Tea is free…" and the template still in the script; T3/T4 `Cannot find module` for the route/page modules; T5/T6 404 on `/console/poster*`, nav link missing; T9 new describe fails (no entry) and the edited full-list lines fail (no "Check-in poster"); `center-qr.test.ts` l.204 fails (old line). The §5 smoke rows are **pins, green on arrival** (the proxy already redirects every signed-out `/console/*`), recorded as pins, not as red tests (08-A precedent).
+
+### 4. Nightly regression
+T5 and T6 join `regression (dev)` automatically (every non-smoke spec runs hosted): read-only cases with the fixture CA/PA (AC-1, AC-2 pixel branch, AC-3 placeholder branch, AC-4–8, AC-10 redirect, AC-11, AC-14, AC-15 headers, UX-AC-1–10, 13–16). Local-only (skipped hosted, with reason): tmp-center cases (AC-9, AC-12 e2e half, inactive part of AC-7), the 401 throwaway sign-in, `memberWriteCounts`, byte equality. No new timing gate (p95 ≤ 1 s not gated, NFR). No DB, functions or Maestro test (no migration, no Edge Function, no mobile change).
+
+### 5. Prod smoke (architecture flag 4)
+Appended to `smoke.spec.ts`, `@smoke`, no sign-in, read-only, safe for prod: `GET /console/poster`, `/console/poster/png?center=00000000-0000-4000-8000-000000000000`, `/console/poster/print?center=<same>` with `maxRedirects: 0` → 302/303/307/308 with `Location` path `/login`; body has no `\x89PNG` signature, no `WELLNESS PASS`, no `Check-in code for`. No real center id is used on prod.
+
+### 6. Existing test lines edited (exact; nothing else changes)
+1. `scripts/tests/center-qr.test.ts` **l.204**: `'Tea is free. Each shake uses 1 credit.'` → `'Tea + Shake Combo - 1 Credit'`, message `'credit line (UX §10; 13 P-1)'` (owner-approved O-7).
+2. `apps/web/lib/console-nav.test.ts` (owner-approved O-7): **l.128, l.129** add `'Check-in poster'` after `'Drinks menu'`; **l.200, l.201** (the spec says l.199–200; l.199 is the `for` line) the same; **l.189** title → `"Drinks menu" directly after "Settings" and directly before "Check-in poster"`; **l.192** → `expect(labels.indexOf('Check-in poster'), 'before Check-in poster').toBe(labels.indexOf('Drinks menu') + 1)`. l.190, l.191 unchanged. Unchanged and still true: l.145–147, l.165, l.211 (Credits last), l.208–210, l.216 (uses `want`), l.141 (its title lists labels but the assertion uses `PA_LABELS`).
+3. **Not approved yet — needs the owner (Q-T3):** `apps/web/e2e/menu.spec.ts` **l.86** (CA nav links in order) and **l.156–164** (PA nav links in order) assert the full list of nav *links*; "Check-in poster" is a link, so both 08-B tests fail once the entry exists. Proposed: add `'Check-in poster'` after `'Drinks menu'` in both lists, nothing else.
+Checked and unaffected: `audit-log.spec.ts` l.364–367 (relative position), `console-settings.spec.ts` l.148–153 (one "soon" item), `console-shell.spec.ts` (per-label checks), `console-a11y.spec.ts` (focuses triggers directly; detail-page axe now also scans the new section, as intended), `domain-sync.test.sh` (qrPoster not synced), `tv.spec.ts`/`smoke.spec.ts` CSP checks (other paths).
+
+### 7. Testability IDs for the builder
+| ID | Element | Screen |
+|---|---|---|
+| `poster-preview` | the 240 × 240 preview box (container of the `img` or of the error card) | `/console/poster` (size before load, no layout shift, scope of the error card) |
+Everything else is selected by role, name or text.
+
+### 8. Open items (tester → architect/designer/owner)
+- **Q-T1 Refusal body shape (contradiction).** API §3: refusals are `text/plain` fixed sentences. ux.md §2e / UX-AC-13 / UX-AC-16: the print refusal is a page with `<title>` "Poster not available · Wellness Pass", h1 and a link "Open the console" (and axe runs on it). Plain text cannot have a title, h1 or link. Proposal: print route refusals = minimal static HTML (strict CSP, no name/slug), PNG route refusals = `text/plain`. Tests wait for the ruling.
+- **Q-T2 "No session" in UX-AC-13 and §2e** is unreachable: the proxy redirects signed-out `/console/*` to `/login` (AC-10). Tests follow AC-10; UX-AC-13's "no session" clause should be dropped. Likewise §2e "same answer" for malformed id / ended session vs spec statuses 400/401/403: the tests pin identical bodies only within 403 (AC-7); ruling needed if 400/401 bodies must equal 403's.
+- **Q-T3** `menu.spec.ts` l.86 and l.156–164 must change (§6 item 3); the spec's "No other test line is edited" is wrong without that approval.
+- **Q-T4 AC-9 "403 for every role".** A center admin whose only center is inactive is not admitted (`access.ts`), so they get 401 (row 2), not 403. Tests pin 403 for the fixture CA and PA, 401 for that case; suggest rewording AC-9.
+- **Q-T5** AC-12 says create the hostile center "through the console"; the test inserts it with the service role (the console create dialog's name rules are not part of 13, and a name it refuses still has to be safe). Say if a console-path case is wanted.
+- **Not automatable:** AC-16, UX-AC-17 (print + real phone scan, manual); UX-AC-6 is approximated (popup closed, focus kept); UX-AC-15 text zoom is emulated by root font size; UX-AC-11 and the no-center axe of UX-AC-16 are unit-only (e2e would deactivate fixture centers).
 
 ## Risks & areas of concern (ranked)
 1. **R-1 PNG bytes differ by runtime.** `pngjs` deflates with Node's `zlib`; a different Node/zlib build on Vercel may give different bytes for the same image [Likely-possible]. The decoded QR, pixels and HTML are unaffected. Control: byte equality pinned in CI (same runner); hosted checks compare decode + HTML minus data URL (decision 6). If the owner wants hosted byte equality, the routes would have to stop using zlib (not proposed).
