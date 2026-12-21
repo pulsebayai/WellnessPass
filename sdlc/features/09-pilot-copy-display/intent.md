@@ -1,5 +1,5 @@
 # Intent: Pilot copy and display fixes (combo wording, visit-card clock, TV header)
-Author: Sid Krishnaraj (drafted by planner) · Status: draft · Date: 2026-12-21
+Author: Sid Krishnaraj (drafted by planner) · Status: **approved (owner, 21 Dec 2026 18:45 IST, "i approve with above": all recommendations — O-1 (b) combo wording incl. every "shake credit" and the console line; O-2 (a) member Tea and Shake cards on the visit screen, staff cards in 11; O-3 (a) `h:mm:ss am/pm` IST live clock from the phone clock; O-4 (a) anon `tv_center(slug)`, slug→name lookup risk accepted; O-5 (a) tab title "Queue · Wellness Pass"; O-6 header layout as recommended, real-TV re-check; O-7 owner text exactly "Tea + Shake Combo - 1 Credit")** · Date: 2026-12-21
 Roadmap item: 09-pilot-copy-display · Release: R1.1 (must ship before the Pondicherry go-live; prod stays without Pondicherry and real members until then) · Moves product metric: none directly. It supports "Pilot visits recorded digitally ≥ 80 %" (adoption: the owner and the pilot center must trust what the app and the TV say). The feature's own checks are under Success metrics. The roadmap row is a proposal for the orchestrator (O-8).
 
 ## Owner decisions so far (21 Dec 2026, after the R1 demo; 18:24 IST)
