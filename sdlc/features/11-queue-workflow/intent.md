@@ -1,5 +1,5 @@
 # Intent: Queue workflow — Ready, Collect!!, Post-serve queue, token pick-up
-Author: Sid Krishnaraj (drafted by planner) · Status: draft · Date: 2026-12-21
+Author: Sid Krishnaraj (drafted by planner) · Status: **approved (owner, 21 Dec 2026 18:45 IST: O-1 (a) Ready stays on the TV until staff tap Served, Served leaves the TV at once, no linger, no Ready timeout; O-2 (a), O-3 (a), O-4 (a), O-7 (a) as recommended; O-5 (a) colleague name in "All"; O-6 (a) Done with tea from served only; O-8 (a); planner decisions P-1..P-5 accepted. Owner clarification: the Post-serve queue holds teas staff marked Served whose member has not tapped Done with tea (e.g. cannot); staff use it to mark Tea done; it is never part of the normal preparation queue)** · Date: 2026-12-21
 Roadmap item: 11-queue-workflow · Release: R1.1 · Moves product metric: Staff taps per order state change ≤ 2; peak wait vs baseline (−25 %)
 Source: owner demo feedback items 4, 5, 6 (R1 demo to Sankar and the first pilot, 21 Dec 2026). Facts below re-read on `feat/11-queue-workflow` at main 950c1da.
 
