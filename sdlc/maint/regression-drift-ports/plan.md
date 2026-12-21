@@ -14,13 +14,13 @@ Not caused by this: the 19 and 20 Dec nightly failures (single-shot HTTP gates T
 confirm-on-breach).
 
 ## Steps
-- [ ] R1 (tester): case 38 in `scripts/tests/regression-wiring.test.sh`: suite job has exactly one
+- [x] R1 (tester): case 38 in `scripts/tests/regression-wiring.test.sh`: suite job has exactly one
       `sudo sysctl -qw net.ipv4.ip_local_port_range="32768 54000"` step, before the first `pnpm install` and before
       the drift step, no `if:`, no swallowed failure. Red locally: only case 38 fails.
-- [ ] R2 (builder): add that step to regression.yml right after `actions/checkout@v4`.
-- [ ] R3: full green CI on the last commit; merge with owner OK (not while a regression run is in flight; avoid
+- [x] R2 (builder): add that step to regression.yml right after `actions/checkout@v4`.
+- [x] R3: full green CI on the last commit; merge with owner OK (not while a regression run is in flight; avoid
       02:15-03:45 and 14:10-15:30 IST).
-- [ ] R4: post-merge proof: a `regression.yml` dispatch on main (dev) or the next nightly shows step (a) green
+- [x] R4: post-merge proof: a `regression.yml` dispatch on main (dev) or the next nightly shows step (a) green
       with `db diff` run (schema-diff.sql in the evidence).
 
 ## Session log
@@ -28,3 +28,9 @@ confirm-on-breach).
 - R1 red in CI: run 50739809954, job `unit` 156572231270: `regression-wiring.test.sh` FAILED on case 38 only
   (5 checks, reason: no sysctl step in the suite job); no other scripts test failed.
 - R2 (builder): step "Keep ephemeral ports below 54000 (#24)" after `actions/checkout@v4` in job `suite`.
+- R2/R3: full green CI on af8504e, run 50740325301 (11 jobs). Same author wrote R1 and R2 in one session (no separate
+  verifier pass; noted to the owner).
+- R3: merged #136 with owner OK, 21 Dec 12:04 IST, main 9a253d1 (merge commit); dev deploy 50744098100 green.
+- R4: dev dispatch 50744625378 on main 9a253d1: both jobs green; step "Keep ephemeral ports below 54000 (#24)" ran
+  first; step (a) ran `db diff --remote` with no bind error: "migration history in sync", "live public+private schema
+  matches migrations". Posted `not counted` (21 Dec UTC already counted by nightly 50701136712). Closed.
