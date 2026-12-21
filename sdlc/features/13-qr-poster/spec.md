@@ -1,5 +1,5 @@
 # Spec 13: QR poster from the console
-Intent: ./intent.md (approved, owner 21 Dec 2026 18:45 IST: all recommendations O-1 (a) … O-7) · Status: **approved (owner, 21 Dec 2026 18:54 IST, all recommendations; architect rulings Q-T1..Q-T5 applied 21 Dec)** — the Q-T3 test edit (`apps/web/e2e/menu.spec.ts`) is **pending owner OK** · Date: 2026-12-21
+Intent: ./intent.md (approved, owner 21 Dec 2026 18:45 IST: all recommendations O-1 (a) … O-7) · Status: **approved (owner, 21 Dec 2026 18:54 IST, all recommendations; architect rulings Q-T1..Q-T5 applied 21 Dec)** — the Q-T3 test edit (`apps/web/e2e/menu.spec.ts`) is **approved by owner 21 Dec 18:59** · Date: 2026-12-21
 Drafted by sdlc-architect (technical sections). UX: designer (see ux.md, separate pass). Test strategy: tester, after the spec merges.
 Branch: `feat/13-qr-poster` from main 950c1da. Release R1.1, batch R1.1-A (09 ∥ 13).
 Locks: **none.** No migration (schema lock not needed; 09 holds it). No architecture.md edit in this branch: the architecture lock goes to 09 in R1.1-A, so the D-47 amendment below is listed under "flag for architecture.md" and is applied by whoever next holds the lock (or on main with the owner's OK) after this spec is approved.
@@ -139,7 +139,7 @@ Add a second `headers()` entry **after** the global one: `source: '/console/post
 | `apps/web/package.json`, `pnpm-lock.yaml` | `qrcode` 1.5.4 | builder |
 | `scripts/tests/center-qr.test.ts` **l.204 only** | `'Tea is free. Each shake uses 1 credit.'` → `'Tea + Shake Combo - 1 Credit'` (owner-approved O-7; the message `'credit line (UX §10)'` may name 13) | tester |
 | `apps/web/lib/console-nav.test.ts` **l.128, l.129, l.200, l.201** (full label lists gain "Check-in poster" after "Drinks menu"), **l.189** (title: "directly before Check-in poster") and **l.192** (the "directly before Credits" assertion becomes "Check-in poster directly after Drinks menu"); l.190–191 and the Credits-is-last assertions (l.145–147, l.165, l.211) stay as they are (line numbers per Test strategy §6) | owner-approved O-7 | tester |
-| **Existing tests to edit — needs owner approval (Q-T3, pending):** `apps/web/e2e/menu.spec.ts` **l.86** (CA nav links in order) and **l.156–164** (PA nav links in order): add `'Check-in poster'` after `'Drinks menu'` in both lists, nothing else. These 08-B tests list every nav link, so they fail once the entry exists | pending owner OK | tester |
+| **Existing tests to edit — owner-approved 21 Dec 18:59 (Q-T3):** `apps/web/e2e/menu.spec.ts` **l.86** (CA nav links in order) and **l.156–164** (PA nav links in order): add `'Check-in poster'` after `'Drinks menu'` in both lists, nothing else. These 08-B tests list every nav link, so they fail once the entry exists | pending owner OK | tester |
 | New tests (tester's choice of files): domain unit for `qrPoster.ts`; Playwright e2e for routes/pages/nav (AC-1…AC-15); `@smoke` row (decision 7) | — | tester |
 
 Not changed: `packages/domain/src/qr.ts` (`centerQrUrl`, `QR_BASE_URL`, `QR_BASE_URL_FINAL`, `QR_HOSTS`, `parseCenterQr`), `/c/<slug>`, `scripts/sync-domain.sh`, `web/proxy.ts`, `web/lib/access.ts`, `web/app/console/queue/live/route.ts`, any migration, Edge Function or mobile file. No test line is edited other than the three files above (`menu.spec.ts` only after the owner's OK).
@@ -268,7 +268,7 @@ Everything else is selected by role, name or text.
 ## Architect rulings on the Test strategy open items (21 Dec)
 - **Q-T1 Refusal shape:** print route refusals = minimal static HTML page (title, h1, one line, "Open the console" link, strict print-path CSP); PNG route refusals = `text/plain`. Exact bodies in API §3; ux.md §2e and UX-AC-13/UX-AC-16 hold; axe runs on the R-403 page.
 - **Q-T2 No session / same answer:** signed-out and dead-session requests are redirected by the proxy (AC-10); the "no session" case is removed from ux.md §2e and UX-AC-13. Identical bodies are required only across the 403 cases; 400, 401 and 503 have their own fixed sentences (no oracle: they depend only on the id's format, the viewer's admission and server health, not on whether a center exists).
-- **Q-T3 `menu.spec.ts`:** listed under "Existing code affected" as needing owner approval (pending); the coordinator asks the owner.
+- **Q-T3 `menu.spec.ts`:** listed under "Existing code affected" approved by the owner 21 Dec 18:59.
 - **Q-T4 AC-9:** reworded: 403 for admitted admins only; a center admin with no active center is not admitted (401 on the routes).
 - **Q-T5 Hostile name:** service-role insert in the test, local stack only; no console-path case.
 
