@@ -203,14 +203,14 @@ No new D-number is proposed: the name read is a D-60 amendment and the wording i
 5. **Header crowding on the TV (medium).** Names up to 80 characters plus date and time in a 7vh header at 1280×720; ellipsis truncation (designer) and a real-TV re-check (release row). Row height and 6 rows per column unchanged.
 6. **Fixed IST on mobile (low).** `my_visits` exposes no center timezone; every R1/R1.1 center is `Asia/Kolkata`. A future non-IST center would show IST times (same limitation as `LedgerList.tsx` and the TV). Owner decision D-7.
 7. **Merge conflict with 11 (low).** Same files (`tv-labels.ts`, its test, VisitStatusScreen staff/member areas are separate). Order 09 → 11.
-8. **Copy drift outside the app (low).** The printed poster says "Tea is free" (`scripts/center-qr.ts:91`) and feature 12 reuses that output; if D-1 is (b), printed posters contradict the app.
+8. **Copy drift outside the app (low).** The printed poster says "Tea is free" (`scripts/center-qr.ts:91`) and feature 13 reuses that output; if D-1 is (b), printed posters contradict the app.
 9. **Deploy order (low).** Covered by AC-14 (fail soft).
 
 ## Out of scope
-Queue workflow, Ready/Collect labels, Served leaving the TV, post-serve queue, pick-up (11) · shake ice option (10) · second platform admin, console QR poster (12) · staff card clock (O-2 (a); 11) · "shakes left" unit wording unless D-2 (b) · center name on `/c/<slug>` · per-center TV settings · server time for the mobile clock · any ledger, pricing, debit or order-state change · `tv_board` change.
+Queue workflow, Ready/Collect labels, Served leaving the TV, post-serve queue, pick-up (11) · shake ice option (10) · second platform admin, console QR poster (13) · staff card clock (O-2 (a); 11) · "shakes left" unit wording unless D-2 (b) · center name on `/c/<slug>` · per-center TV settings · server time for the mobile clock · any ledger, pricing, debit or order-state change · `tv_board` change.
 
 ## Owner decisions needed (spec gate)
-- **D-1 Poster copy.** `scripts/center-qr.ts:91` prints "Tea is free. Each shake uses 1 credit." on the A5 poster (missed by the intent). (a) **Recommended:** change it in 09 to the combo line (one test line, `center-qr.test.ts:204`), so posters printed for Pondicherry and feature 12's console poster agree with the app. (b) Leave it to 12.
+- **D-1 Poster copy.** `scripts/center-qr.ts:91` prints "Tea is free. Each shake uses 1 credit." on the A5 poster (missed by the intent). (a) **Recommended:** change it in 09 to the combo line (one test line, `center-qr.test.ts:204`), so posters printed for Pondicherry and feature 13's console poster agree with the app. (b) Leave it to 12.
 - **D-2 "Shakes left" unit.** Wallet hero "SHAKES LEFT AT …", "n shakes left", Order "Shakes left after: n", CheckInBlocked: about 150 pinned lines in ~25 test files. (a) **Recommended:** keep in 09 (it counts combos 1:1 and does not call tea free); log a follow-up if the pilot finds it confusing. (b) Change to "credits left" in 09 (+ ≈ 1 day, large pinned-edit list).
 - **D-3 Card accessibility label.** (a) **Recommended:** keep each card's existing accessible label unchanged and show the check-in time and clock in the same card frame as a separate element (no Maestro/jest label edits, no per-second label change). (b) Add the time to the label (edits listed under "Only if D-3 (b)").
 - **D-4 Down test.** (a) **Recommended:** `09_down.test.sh` + one CI step (as 06–08B). (b) None.
