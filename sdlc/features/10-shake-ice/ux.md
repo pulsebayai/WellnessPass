@@ -153,7 +153,7 @@ Centre fixtures: **Ice-2** = test centre with 2 active ice items `With ice`, `Wi
 **Order screen**
 - UX-AC-1 Given Ice-2, when the Order screen opens, then a group headed `Shake ice` with tiles `With ice` and `Without ice` (menu order) appears directly under the Shake group, nothing selected.
 - UX-AC-2 Given Ice-1, when Order opens, then the `Shake ice` group shows `Without ice` selected.
-- UX-AC-3 Given No-ice, when Order opens, then no `Shake ice` text is on the screen and, after choosing tea, temperature and shake, the summary shake line is exactly `Vanilla` and the order sends no ice value (or null, per spec).
+- UX-AC-3 Given No-ice, when Order opens, then no `Shake ice` text is on the screen and, after choosing tea, temperature and shake, the summary shake line is exactly `Vanilla` and the order sends `iceId: null` (spec AC-21).
 - UX-AC-4 Given Ice-2 with tea, temperature and shake chosen but no ice, then the summary shows `Choose ice for your shake to see the total.` and no price line.
 - UX-AC-5 Given UX-AC-4, when the member taps Place order, then `Choose ice for your shake.` appears under the ice group with a "!" prefix, no request is sent, and TalkBack focus lands on the `Shake ice` radiogroup.
 - UX-AC-6 Given Ice-2 with nothing chosen, when Place order is tapped, then focus goes to the tea group (visual order), and each missing group shows its error.
