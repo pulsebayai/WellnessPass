@@ -733,9 +733,11 @@ function ltest(name: string, fn: () => Promise<void>): void {
 }
 
 async function shakeOrderIce(visitId: string) {
-  const { data, error } = await admin.from('orders').select('kind, ice_id, ice_code, ice_label').eq('visit_id', visitId).order('kind');
+  const { data, error } = await admin.from('orders').select('kind, ice_id, ice_code, ice_label').eq('visit_id', visitId);
   if (error) throw new Error(`orders ice read: ${error.message}`);
-  return data as { kind: string; ice_id: string | null; ice_code: string | null; ice_label: string | null }[];
+  // Sorted by kind name here ('shake' < 'tea'): SQL `order by kind` follows the enum order (tea, shake).
+  return (data as { kind: string; ice_id: string | null; ice_code: string | null; ice_label: string | null }[])
+    .sort((x, y) => x.kind.localeCompare(y.kind));
 }
 
 async function auditAfterKeys(requestId: string): Promise<string[]> {
