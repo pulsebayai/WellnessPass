@@ -162,6 +162,7 @@ test.describe('08-B menu (N): platform admin (read-only)', () => {
       'Settings',
       'Drinks menu',
       'Check-in poster',
+      'Platform admins',
     ]);
     await expect(nav(page).getByRole('link', { name: MCOPY.nav, exact: true })).toHaveAttribute('aria-current', 'page');
     await expect(main(page).getByText(MCOPY.intro('E2E Center B'), { exact: true })).toBeVisible();

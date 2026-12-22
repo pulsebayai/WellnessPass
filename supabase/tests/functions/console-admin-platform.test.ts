@@ -203,12 +203,23 @@ async function activeCount(): Promise<number> {
   return (await personas.activePlatformAdminIds()).length;
 }
 
-/** Test tooling (R-1, service role): revokes the active platform_admin row of each user (restores the active set). */
+/**
+ * Test tooling (R-1, service role): revokes the active platform_admin row of each user (restores the active set).
+ * `revoked_at` = greatest(row `created_at`, runner now): the runner clock (ms) can trail a just-created row's
+ * `created_at` (µs, DB clock), which `role_assignments_revoked_after` refuses; the row's own value keeps it valid.
+ */
 async function revokePlatformRows(userIds: readonly string[]): Promise<void> {
   if (userIds.length === 0) return;
-  const r = await admin.from('role_assignments').update({ revoked_at: new Date().toISOString() })
+  const rows = await admin.from('role_assignments').select('id, created_at')
     .in('user_id', [...userIds]).eq('role', 'platform_admin').is('revoked_at', null);
-  if (r.error) throw new Error(`revoke platform rows: ${r.error.message}`);
+  if (rows.error) throw new Error(`revoke platform rows (read): ${rows.error.message}`);
+  for (const row of rows.data as { id: string; created_at: string }[]) {
+    const now = new Date();
+    const revokedAt = Date.parse(row.created_at) >= now.getTime() ? row.created_at : now.toISOString();
+    const r = await admin.from('role_assignments').update({ revoked_at: revokedAt })
+      .eq('id', row.id).is('revoked_at', null);
+    if (r.error) throw new Error(`revoke platform rows: ${r.error.message}`);
+  }
 }
 
 /** Serialised row/body must hold no temporary PIN, phone (national digits), display name or bcrypt hash. */
