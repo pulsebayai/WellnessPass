@@ -201,7 +201,7 @@ test('HTML text: center name, 3-step instruction, "Center code: e2e-center", no 
     assert.ok(at >= 0, `instruction step ${i + 1} "${s}" in order (text: ${text})`);
     from = at + s.length;
   }
-  assert.ok(text.includes('Tea is free. Each shake uses 1 credit.'), 'credit line (UX §10)');
+  assert.ok(text.includes('Tea + Shake Combo - 1 Credit'), 'credit line (UX §10; 13 P-1)');
   assert.ok(text.includes(`Center code: ${SLUG}`), '"Center code: e2e-center" footer');
   assert.ok(!text.includes(DRAFT_LINE), `no "${DRAFT_LINE}" once QR_BASE_URL_FINAL is true (owner 18 Dec)`);
   assert.doesNotMatch(html, /DRAFT/, 'no DRAFT anywhere in the final poster');
