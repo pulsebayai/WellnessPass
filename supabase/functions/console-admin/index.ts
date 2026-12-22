@@ -4,6 +4,7 @@
 // POST {action, idempotencyKey (uuid), ...params}. No CORS headers: only the web server calls it.
 // Never log request bodies, PINs, phones or names. The temporary PIN (tempPin) is excluded from the request hash,
 // bcrypt-hashed (BCRYPT_COST) before it reaches SQL and never returned, logged or stored in clear (AC-33).
+// 12 S3: platform_admin.add / .remove / .reset_pin (platform admin only, no centerId; SQL decides authZ).
 import { createClient } from 'npm:@supabase/supabase-js@2.119.2';
 import bcrypt from 'npm:bcryptjs@3.0.3';
 import { compensateCreated } from '../_shared/compensate.ts';
@@ -12,6 +13,7 @@ import { json } from '../_shared/http.ts';
 import { PRIVACY_NOTICE_VERSION } from '../_shared/members.ts';
 import { normalizePhoneIN } from '../_shared/phone.ts';
 import { BCRYPT_COST, isValidPin } from '../_shared/pin.ts';
+import { isValidReason } from '../_shared/queue.ts';
 import { isValidCenterSlug } from '../_shared/slug.ts';
 
 // Spec NFR: 120 calls per minute per actor (key console-admin:<actor_id>), fixed 60 s window in hit_rate_limit.
@@ -63,6 +65,11 @@ const STATUS: Record<string, number> = {
   state_changed: 409,
   last_active_item: 409,
   menu_full: 409,
+  // 12 S3 (spec API §1).
+  already_platform_admin: 409,
+  platform_admin_cap: 409,
+  last_platform_admin: 409,
+  cannot_reset_self: 403,
   rate_limited: 429,
   error: 500,
 };
@@ -138,7 +145,7 @@ function setStatus(p: Params, status: 'paused' | 'active'): Plan {
 }
 
 // 02 step 20: center actions. Step 21: account.create_or_attach, role.remove, account.reset_pin. 03 A8: member.*, ledger.*.
-// 05 A7: platform.settings. 07 A3: ledger.adjust. 08-B B5: menu.*.
+// 05 A7: platform.settings. 07 A3: ledger.adjust. 08-B B5: menu.*. 12 S3: platform_admin.*.
 const ACTIONS: Record<string, (p: Params) => Plan> = {
   'center.create': (p) => {
     const name = optString(p.name);
@@ -294,6 +301,39 @@ const ACTIONS: Record<string, (p: Params) => Plan> = {
       fn: 'admin_reorder_menu_items',
       args: { p_center_id: p.centerId, p_kind: p.kind, p_expected_ids: p.expectedItemIds, p_item_ids: p.itemIds },
     };
+  },
+  // 12 step S3 (spec API §1, architect review I-3). No centerId is read: no center is involved (D-30); objects are
+  // addressed by id and SQL derives everything. The add reason is checked here, before replay, pre-check and GoTrue
+  // (not stored); remove/reset reason rules are SQL's.
+  'platform_admin.add': (p) => {
+    const displayName = optString(p.displayName);
+    const phone = optString(p.phone);
+    const tempPin = optString(p.tempPin);
+    const reason = optString(p.reason);
+    if (displayName === BAD || phone === BAD || tempPin === BAD || reason === BAD) return { code: 'invalid_request' };
+    if (!isValidReason(reason)) return { code: 'reason_required' };
+    return {
+      attach: {
+        phone,
+        tempPin,
+        checkFn: 'admin_check_platform_admin_add',
+        checkArgs: {},
+        mutateFn: 'admin_add_platform_admin',
+        mutateArgs: { p_display_name: displayName, p_reason: reason },
+      },
+    };
+  },
+  'platform_admin.remove': (p) => {
+    const reason = optString(p.reason);
+    if (!isUuid(p.assignmentId) || reason === BAD) return { code: 'invalid_request' };
+    return { fn: 'admin_remove_platform_admin', args: { p_assignment_id: p.assignmentId, p_reason: reason } };
+  },
+  'platform_admin.reset_pin': (p) => {
+    const reason = optString(p.reason);
+    const tempPin = optString(p.tempPin);
+    if (!isUuid(p.userId) || reason === BAD || tempPin === BAD) return { code: 'invalid_request' };
+    if (tempPin === null || !isValidPin(tempPin)) return { code: 'weak_pin' };
+    return { fn: 'admin_reset_platform_admin_pin', args: { p_user_id: p.userId, p_reason: reason }, tempPin };
   },
 };
 
