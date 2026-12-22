@@ -10,14 +10,14 @@
 //     text or the trimmed "Other" text (shared `ReasonPicker`).
 //   - Cancel mode layout, tree (= TalkBack) order: title (header) "Cancel token 012?" → line "{name} · {tea} · {temp}
 //     · {shake}" → consequence → radiogroup "Reason" (4 chips) → Refund checkbox (`accessibilityRole="checkbox"`,
-//     unchecked by default, ≥ 56 dp, text "Refund 1 shake credit to {name}" + "Adds 1 credit back at {center}.") →
+//     unchecked by default, ≥ 56 dp, text "Refund 1 credit to {name}" + "Adds 1 credit back at {center}.") →
 //     primary (button named exactly "Cancel visit" / "Cancel visit and refund 1 credit", ≥ 56 dp, fill
 //     `colors.dangerSoft`) → "Keep visit" (≥ 48 dp). The BottomSheet "Close" sits in the sheet header (B3); its place
 //     in the order is NOT asserted here (UX-AC-25 lists it last; recorded for the designer / B9 TalkBack check).
 //   - Refund hidden (no checkbox) with a muted line when `is_own` ("You can't refund your own visit. Ask another staff
 //     member.") or `refunded` ("This visit's credit was already refunded."); then `refund:false` is sent.
 //   - Refund mode (designer B7): title "Refund token 012?", line "{name} · {Today|Yesterday|Mon 7 Dec} · {Cancelled|
-//     Ended, not served}", consequence "Adds 1 shake credit back at {center}.", chips, primary "Refund 1 credit",
+//     Ended, not served}", consequence "Adds 1 credit back at {center}.", chips, primary "Refund 1 credit",
 //     secondary "Keep as is", busy "Refunding…"; no checkbox.
 //   - Busy: primary "Cancelling…" / "Refunding…"; chips, checkbox, Keep and Close disabled (`accessibilityState`);
 //     a second press sends nothing. No answer (network / 5xx / timeout): error line "We couldn't confirm this change.
@@ -385,7 +385,7 @@ describe('CancelSheet — cancel mode layout (UX §4; UX-AC-11, UX-AC-23, UX-AC-
     for (const r of radios) expect(r.props.accessibilityState?.checked).toBe(false);
     const box = screen.getByRole('checkbox');
     expect(box.props.accessibilityState?.checked).toBe(false);
-    expect(textOf(box)).toContain('Refund 1 shake credit to E2E Member');
+    expect(textOf(box)).toContain('Refund 1 credit to E2E Member');
     expect(textOf(box)).toContain('Adds 1 credit back at E2E Center.');
     expect(minH(box)).toBeGreaterThanOrEqual(56);
     const primary = screen.getByRole('button', { name: 'Cancel visit' });
@@ -451,7 +451,7 @@ describe('CancelSheet — cancel mode layout (UX §4; UX-AC-11, UX-AC-23, UX-AC-
   it('own / refunded → no checkbox + line; the cancel is sent with refund:false', async () => {
     const own = await openSheet({ ...R12, is_own: true });
     expect(screen.queryByRole('checkbox')).toBeNull();
-    expect(screen.queryByText(/Refund 1 shake credit/)).toBeNull();
+    expect(screen.queryByText(/Refund 1 credit to/)).toBeNull();
     expect(screen.getByText(OWN)).toBeOnTheScreen();
     answerNext(okCancel(12, false));
     await press(radio('Member left'));
@@ -625,7 +625,7 @@ describe('CancelSheet — refund-only mode (UX §5 Action; designer B7)', () => 
     const view = await openSheet(ENDED, 'refund');
     const title = screen.getByRole('header', { name: 'Refund token 012?' });
     const line = screen.getByText('E2E Member · Yesterday · Cancelled');
-    const consequence = screen.getByText('Adds 1 shake credit back at E2E Center.');
+    const consequence = screen.getByText('Adds 1 credit back at E2E Center.');
     const group = screen.getByRole('radiogroup');
     expect(screen.getAllByRole('radio').map((r) => String(r.props.accessibilityLabel ?? textOf(r)))).toEqual(CHIPS);
     expect(screen.queryByRole('checkbox')).toBeNull();

@@ -48,7 +48,7 @@ onFlowComplete:
 # UX-AC-5: E2E Center B's link while E2E Center is selected → Confirm B, the "different center" line, B's balance only.
 - openLink: "wellnesspass://e2e-scan?url=https%3A%2F%2Fwellnesspass-dev.vercel.app%2Fc%2Fe2e-center-b"
 - extendedWaitUntil:
-    visible: "Tea is free. Your shake uses 1 credit from E2E Center B."
+    visible: { id: "confirm-price-line", text: "Tea \\+ Shake Combo - 1 Credit" }
     timeout: 20000
 - assertVisible: "CHECK IN AT"
 - assertVisible: "E2E Center B"
@@ -68,7 +68,7 @@ onFlowComplete:
 - runScript: { file: scripts/checkin.js, env: { ACTION: assert_no_active, PHONE: "${output.mPhone}" } }
 - openLink: "wellnesspass://e2e-scan?url=https%3A%2F%2Fwellnesspass-dev.vercel.app%2Fc%2Fe2e-center"
 - extendedWaitUntil:
-    visible: "Tea is free. Your shake uses 1 credit from E2E Center."
+    visible: { id: "confirm-price-line", text: "Tea \\+ Shake Combo - 1 Credit" }
     timeout: 20000
 - assertVisible: "CHECK IN AT"
 - assertVisible: "3 shakes left at E2E Center"
@@ -103,17 +103,18 @@ onFlowComplete:
 - scrollUntilVisible: { element: "Vanilla", direction: DOWN, centerElement: true, timeout: 10000 }
 - tapOn: "Vanilla"
 - assertVisible: { text: "Vanilla", checked: true }
-- scrollUntilVisible: { element: "Ginger · Hot — free", direction: DOWN, timeout: 10000 }
-- scrollUntilVisible: { element: "Vanilla — 1 shake credit", direction: DOWN, timeout: 10000 }
-- scrollUntilVisible: { element: "1 shake credit will be used at E2E Center.", direction: DOWN, timeout: 10000 }
+- scrollUntilVisible: { element: { id: "order-summary-tea", text: "Ginger · Hot" }, direction: DOWN, timeout: 10000 }
+- scrollUntilVisible: { element: { id: "order-summary-shake", text: "Vanilla" }, direction: DOWN, timeout: 10000 }
+- scrollUntilVisible: { element: { id: "order-price-line", text: "Tea \\+ Shake Combo - 1 Credit" }, direction: DOWN, timeout: 10000 }
+- scrollUntilVisible: { element: "1 credit will be used at E2E Center.", direction: DOWN, timeout: 10000 }
 - scrollUntilVisible: { element: "Shakes left after: 2", direction: DOWN, timeout: 10000 }
 - assertNotVisible: "Choose a tea flavor."
 - assertNotVisible: "Choose a shake."
 - scrollUntilVisible: { element: "Surprise me, we pick a tea flavor for you", direction: UP, centerElement: true, timeout: 10000 }
 - tapOn: "Surprise me, we pick a tea flavor for you"
 - assertVisible: { text: "Surprise me, we pick a tea flavor for you", checked: true }
-- scrollUntilVisible: { element: "Surprise me · Hot — free", direction: DOWN, timeout: 10000 }
-- scrollUntilVisible: { element: "Vanilla — 1 shake credit", direction: DOWN, timeout: 10000 }
+- scrollUntilVisible: { element: { id: "order-summary-tea", text: "Surprise me · Hot" }, direction: DOWN, timeout: 10000 }
+- scrollUntilVisible: { element: { id: "order-summary-shake", text: "Vanilla" }, direction: DOWN, timeout: 10000 }
 
 # UX-AC-8: place the order → status screen with the server's token.
 - runScript: { file: scripts/checkin.js, env: { ACTION: assert_no_active, PHONE: "${output.mPhone}" } }
@@ -137,7 +138,7 @@ onFlowComplete:
 # Surprise me: the flavor the server chose (R-6 Q7).
 - assertVisible: "(Surprise me: (Ginger|Lemon|Peach) · Hot|Tea, surprise me: (Ginger|Lemon|Peach), hot, in queue\\..*)"
 - assertVisible: "Shake, Vanilla, waiting for tea\\..*"
-- scrollUntilVisible: { element: "1 shake credit used at E2E Center\\.", direction: DOWN, timeout: 10000 }
+- scrollUntilVisible: { element: "1 credit used at E2E Center\\.", direction: DOWN, timeout: 10000 }
 - scrollUntilVisible: { element: "Updated \\d{1,2}:\\d{2} (am|pm)", direction: DOWN, timeout: 10000 }
 - assertVisible: "Updated \\d{1,2}:\\d{2} (am|pm)"
 - assertNotVisible: "Choose your tea and shake"

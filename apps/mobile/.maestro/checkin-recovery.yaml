@@ -61,7 +61,7 @@ onFlowComplete:
 - assertNotVisible: "Continue"
 - setAirplaneMode: disabled
 - extendedWaitUntil:
-    visible: "Tea is free. Your shake uses 1 credit from E2E Center."
+    visible: { id: "confirm-price-line", text: "Tea \\+ Shake Combo - 1 Credit" }
     timeout: 30000
 - assertVisible: "3 shakes left at E2E Center"
 - assertNotVisible: "You're offline. Connect to the internet to check in at this center."
@@ -83,8 +83,8 @@ onFlowComplete:
 - assertVisible:
     text: "Place order"
     enabled: false
-- scrollUntilVisible: { element: "Vanilla — 1 shake credit", direction: UP, timeout: 10000 }
-- scrollUntilVisible: { element: "Ginger · Hot — free", direction: UP, timeout: 10000 }
+- scrollUntilVisible: { element: { id: "order-summary-shake", text: "Vanilla" }, direction: UP, timeout: 10000 }
+- scrollUntilVisible: { element: { id: "order-summary-tea", text: "Ginger · Hot" }, direction: UP, timeout: 10000 }
 - runScript: { file: scripts/checkin.js, env: { ACTION: expect_visits, PHONE: "${output.mPhone}", CENTER: e2e-center, COUNT: "0" } }
 # Scroll back to the reason (directly under Place order) so the wait below watches it on screen.
 - scrollUntilVisible: { element: "Connect to the internet to place your order.", direction: DOWN, timeout: 10000 }

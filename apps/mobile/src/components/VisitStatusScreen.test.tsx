@@ -14,7 +14,7 @@
 //     each one accessible element whose label starts "Tea, " / "Shake, " and includes the state label (lower case
 //     allowed); each card shows `OrderStatePill` (orderStateLabel text + glyph, glyph hidden from TalkBack), the item
 //     line ("Ginger · Hot"; Surprise: "Surprise me: Mint · Warm"; shake: "Vanilla") and the §0 helper line;
-//     "1 shake credit used at <center>."; "Updated <h:mm am|pm>" after each successful read. Loading (first read
+//     "1 credit used at <center>."; "Updated <h:mm am|pm>" after each successful read. Loading (first read
 //     pending): "Loading your order…".
 //   - Pill colours (§0, R-8): ink text on mint (`● ◐ ○ ✓`, "Ask at the counter") or ink on line ("Waiting for tea").
 //   - A state change between reads → the pill updates and ONE polite announcement per changed order
@@ -115,7 +115,7 @@ const visit = (over: Partial<MyVisit> = {}): MyVisit => ({ ...VISIT_A, ...over }
 // §8 / §12 copy (exact).
 const TOKEN_LABEL = 'Your token is 0 1 2 at E2E Center';
 const EYEBROW = 'YOUR VISIT AT E2E CENTER';
-const USED = '1 shake credit used at E2E Center.';
+const USED = '1 credit used at E2E Center.';
 const LOADING = 'Loading your order…';
 const BACK_HOME = 'Back to home';
 const REFRESH_LABEL = 'Refresh order status';
@@ -1394,7 +1394,7 @@ describe('useVisitStatus — inactive (B10b, N-2)', () => {
 //   - Reads (#10, C-1): first read `fetchActiveVisit(centerId)`; every later read `fetchVisitById(visit_id)` in any
 //     status; polling stops once the visit is not active (completed, cancelled) or the shake is served.
 //   - "Done with tea": shown only when `tea_state = 'served'` and `status = 'active'`; under the cards, above
-//     "1 shake credit used at {center}."; visible "Done with tea", sub-line "Tap when you've finished your tea. Your
+//     "1 credit used at {center}."; visible "Done with tea", sub-line "Tap when you've finished your tea. Your
 //     shake then joins the shake queue."; accessibilityRole button, label "Done with tea, your shake then joins the
 //     shake queue"; minHeight ≥ 52. A press → `invokeQueueAction({ action: 'tea_done', idempotencyKey, visitId })`
 //     (lib/queue; exactly those keys). While in flight: "Saving…", disabled, a second press sends nothing.
@@ -1407,7 +1407,7 @@ describe('useVisitStatus — inactive (B10b, N-2)', () => {
 //   - Completed (next read `status: 'completed'`): "Enjoy your shake!" (h1), "Your visit at E2E Center is complete.";
 //     the only announcement is "Shake: served. Visit complete."; never "This visit has ended…".
 //   - Cancelled: h1 "Your visit was cancelled", "Token 012 at E2E Center was cancelled at the counter.", then
-//     refunded → "1 shake credit was returned to your balance at E2E Center." / not → "Ask at the counter if you
+//     refunded → "1 credit was returned to your balance at E2E Center." / not → "Ask at the counter if you
 //     have a question about your credit."; the only announcement is "Your visit was cancelled."; token block mint;
 //     no reason (nor `end_reason`) ever rendered.
 //   - Pill `cancelled` (tea and shake): "Cancelled" + "✕" (hidden), ink text on `line` fill (P-12; not danger, not
@@ -1439,7 +1439,7 @@ const B6_OFFLINE = 'Connect to the internet to tell the counter.';
 const B6_COMPLETE_SAY = 'Shake: served. Visit complete.';
 const B6_CANCELLED_H1 = 'Your visit was cancelled';
 const B6_CANCELLED_BODY = 'Token 012 at E2E Center was cancelled at the counter.';
-const B6_REFUNDED = '1 shake credit was returned to your balance at E2E Center.';
+const B6_REFUNDED = '1 credit was returned to your balance at E2E Center.';
 const B6_NOT_REFUNDED = 'Ask at the counter if you have a question about your credit.';
 const B6_CANCELLED_SAY = 'Your visit was cancelled.';
 const B6_REASON = 'E2E Tmp member left reason';
@@ -1512,7 +1512,7 @@ describe('VisitStatusScreen — Done with tea, ended states, vibration (05 B6, #
     delete routerDouble.setParams;
   });
 
-  it('Done with tea only at tea served and visit active (hidden otherwise); ≥ 52 dp; a11y label exact; sub-line; placed above "1 shake credit used"', async () => {
+  it('Done with tea only at tea served and visit active (hidden otherwise); ≥ 52 dp; a11y label exact; sub-line; placed above "1 credit used"', async () => {
     // Not served: no button, no sub-line.
     for (const v of [b6({ tea_state: 'queued' }), b6({ tea_state: 'preparing' }), B6_SHAKE_QUEUED, b6({ tea_state: 'completed', shake_state: 'preparing' })]) {
       mockFetch.mockResolvedValue(v);
@@ -1533,7 +1533,7 @@ describe('VisitStatusScreen — Done with tea, ended states, vibration (05 B6, #
     expect(b9MinHeight(button!)).toBeGreaterThanOrEqual(52);
     expect(b6Disabled(button!)).toBe(false);
     expect(mockInvoke).not.toHaveBeenCalled();
-    // Under the cards, above "1 shake credit used at E2E Center.".
+    // Under the cards, above "1 credit used at E2E Center.".
     const tree = b6Tree();
     expect(tree.indexOf('Shake, ')).toBeGreaterThanOrEqual(0);
     expect(tree.indexOf('Shake, ')).toBeLessThan(tree.indexOf(B6_SUB));

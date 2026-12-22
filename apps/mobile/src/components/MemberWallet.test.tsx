@@ -679,3 +679,26 @@ describe('MemberWallet — earlier-day active visit (05 B6)', () => {
     expect(screen.getByRole('button', { name: B8_CHECKIN })).toBeOnTheScreen();
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// 09 S6 (ux.md §1 C1, UX-AC-1, UX-AC-3; spec AC-15): the hero's small line is the owner's combo copy, exactly
+// "Tea + Shake Combo - 1 Credit" (U+002B, U+002D, single spaces), on its own Text `wallet-price-line`; the hero
+// stays one accessible element whose label is unchanged ("{n} shakes left at {center}"). Additions only.
+// ---------------------------------------------------------------------------------------------
+describe('MemberWallet — 09 combo price line', () => {
+  it('hero shows "Tea + Shake Combo - 1 Credit" (wallet-price-line), hero label unchanged, no "free"', async () => {
+    await render(<MemberWallet {...props()} />);
+    const hero = await screen.findByLabelText('10 shakes left at E2E Center');
+    expect(hero.props.accessible).toBe(true);
+    expect(hero.props.accessibilityLabel).toBe('10 shakes left at E2E Center');
+    expect(heroes()).toHaveLength(1);
+    const line = screen.getByTestId('wallet-price-line', { includeHiddenElements: true });
+    expect(line).toHaveTextContent('Tea + Shake Combo - 1 Credit', { exact: true });
+    // Inside the hero (same place as before).
+    expect(within(hero).getByTestId('wallet-price-line', { includeHiddenElements: true })).toBe(line);
+    // Old copy gone.
+    const text = renderedText();
+    expect(text).not.toMatch(/\bfree\b/i);
+    expect(text).not.toMatch(/shake credit|uses 1 credit/i);
+  });
+});
