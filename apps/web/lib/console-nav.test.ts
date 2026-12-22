@@ -126,7 +126,7 @@ describe('console nav: Queue (08-A A10, AC-A20, UX-AC-A1)', () => {
 // Red at the test commit: Settings is still a `soon` entry (→ disabled, hint "soon", shown to both roles).
 describe('console nav: Settings (08-A A13, AC-A20, UX-AC-A1)', () => {
   const CA_LABELS = ['Staff', 'Members', 'Audit log', 'Queue', 'Drinks menu', 'Check-in poster', 'Credits'];
-  const PA_LABELS = ['Centers', 'Staff', 'Members', 'Audit log', 'Queue', 'Settings', 'Drinks menu', 'Check-in poster', 'Credits'];
+  const PA_LABELS = ['Centers', 'Staff', 'Members', 'Audit log', 'Queue', 'Settings', 'Drinks menu', 'Check-in poster', 'Platform admins', 'Credits'];
 
   it('config entry: link, platform admin only, no needsCenter', () => {
     expect(NAV_ITEMS.find((i) => i.label === 'Settings')).toEqual({
@@ -198,7 +198,7 @@ describe('console nav: Drinks menu (08-B, DB1)', () => {
 
   for (const [role, want] of [
     ['center_admin', ['Staff', 'Members', 'Audit log', 'Queue', 'Drinks menu', 'Check-in poster', 'Credits']],
-    ['platform_admin', ['Centers', 'Staff', 'Members', 'Audit log', 'Queue', 'Settings', 'Drinks menu', 'Check-in poster', 'Credits']],
+    ['platform_admin', ['Centers', 'Staff', 'Members', 'Audit log', 'Queue', 'Settings', 'Drinks menu', 'Check-in poster', 'Platform admins', 'Credits']],
   ] as const) {
     it(`${role} with center → labels exactly ${want.join(', ')}; "Drinks menu" a link to /console/menu before Credits`, () => {
       const nav = navFor(role, true);
@@ -241,7 +241,8 @@ describe('console nav: Check-in poster (13)', () => {
   it('NAV_ITEMS: "Check-in poster" directly after "Drinks menu" and directly before "Credits" (still last)', () => {
     const labels = NAV_ITEMS.map((i) => i.label);
     expect(labels.indexOf('Check-in poster'), 'after Drinks menu').toBe(labels.indexOf('Drinks menu') + 1);
-    expect(labels.indexOf('Credits'), 'before Credits').toBe(labels.indexOf('Check-in poster') + 1);
+    expect(labels.indexOf('Platform admins'), 'before Platform admins (12)').toBe(labels.indexOf('Check-in poster') + 1);
+    expect(labels.indexOf('Credits'), 'Credits directly after Platform admins (12)').toBe(labels.indexOf('Platform admins') + 1);
     expect(labels[labels.length - 1]).toBe('Credits');
   });
 
@@ -251,12 +252,66 @@ describe('console nav: Check-in poster (13)', () => {
       const labels = nav.map((i) => i.label);
       expect(byLabel(nav, 'Check-in poster')).toEqual({ kind: 'link', label: 'Check-in poster', href: '/console/poster' });
       expect(labels.indexOf('Check-in poster')).toBe(labels.indexOf('Drinks menu') + 1);
-      expect(labels.indexOf('Credits')).toBe(labels.indexOf('Check-in poster') + 1);
+      expect(labels.indexOf(role === 'platform_admin' ? 'Platform admins' : 'Credits')).toBe(labels.indexOf('Check-in poster') + 1);
     });
 
     it(`${role} without center → "Check-in poster" disabled with hint "Create a center first" (UX-AC-11)`, () => {
       const nav = navFor(role, false);
       expect(byLabel(nav, 'Check-in poster')).toEqual({ kind: 'disabled', label: 'Check-in poster', hint: 'Create a center first' });
+    });
+  }
+});
+
+// 12 S5 (spec 12 Test strategy §6, ux.md §1a, decision 7 (a), UX-AC-1): one link "Platform admins" →
+// /console/platform-admins for platform admins only, no `needsCenter` (enabled with no active center), directly after
+// "Check-in poster" and directly before "Credits · soon"; absent for center admins. The four lines edited above
+// (l.129, l.201, l.244, l.254; approved edits 1–4) are the only changes to earlier describes; this describe is an
+// addition. Red at the test commit: there is no "Platform admins" entry in NAV_ITEMS.
+describe('Platform admins (12)', () => {
+  const ENTRY = {
+    kind: 'link',
+    label: 'Platform admins',
+    href: '/console/platform-admins',
+    roles: ['platform_admin'],
+  };
+
+  it('config entry: exactly one "Platform admins" link to /console/platform-admins, platform admin only, no needsCenter', () => {
+    expect(NAV_ITEMS.filter((i) => i.label === 'Platform admins'), 'exactly one Platform admins entry').toHaveLength(1);
+    expect(NAV_ITEMS.find((i) => i.label === 'Platform admins')).toEqual(ENTRY);
+    expect(
+      NAV_ITEMS.filter((i) => i.kind === 'link' && i.href === '/console/platform-admins'),
+      'one entry links to /console/platform-admins',
+    ).toHaveLength(1);
+  });
+
+  it('NAV_ITEMS: "Platform admins" directly after "Check-in poster" and directly before "Credits" (still last)', () => {
+    const labels = NAV_ITEMS.map((i) => i.label);
+    expect(labels.indexOf('Platform admins'), 'after Check-in poster').toBe(labels.indexOf('Check-in poster') + 1);
+    expect(labels.indexOf('Credits'), 'before Credits').toBe(labels.indexOf('Platform admins') + 1);
+    expect(labels[labels.length - 1]).toBe('Credits');
+  });
+
+  for (const hasCenter of [true, false]) {
+    it(`platform_admin ${hasCenter ? 'with' : 'without'} center → enabled link to /console/platform-admins between Check-in poster and Credits`, () => {
+      const nav = navFor('platform_admin', hasCenter);
+      const labels = nav.map((i) => i.label);
+      expect(byLabel(nav, 'Platform admins')).toEqual({
+        kind: 'link',
+        label: 'Platform admins',
+        href: '/console/platform-admins',
+      });
+      expect(labels.filter((l) => l === 'Platform admins')).toHaveLength(1);
+      expect(labels.indexOf('Platform admins')).toBe(labels.indexOf('Check-in poster') + 1);
+      expect(labels.indexOf('Credits')).toBe(labels.indexOf('Platform admins') + 1);
+      expect(nav[nav.length - 1]).toEqual({ kind: 'disabled', label: 'Credits', hint: 'soon' });
+    });
+
+    it(`center_admin ${hasCenter ? 'with' : 'without'} center → no "Platform admins" item (not even disabled); Credits directly after Check-in poster`, () => {
+      const nav = navFor('center_admin', hasCenter);
+      const labels = nav.map((i) => i.label);
+      expect(byLabel(nav, 'Platform admins')).toBeUndefined();
+      expect(nav.some((i) => i.kind === 'link' && i.href === '/console/platform-admins')).toBe(false);
+      expect(labels.indexOf('Credits')).toBe(labels.indexOf('Check-in poster') + 1);
     });
   }
 });
