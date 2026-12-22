@@ -1,7 +1,7 @@
 // 06 TV board, prod-safe smoke (existing-test change #5, owner O-11; plan step 5, batch W2; spec AC-3, AC-4, AC-4b,
 // UX-AC-1, 2, 21/27 (prod-safe parts), 25, 33; Test strategy §2 "tv.spec.ts").
 // Replaces the 01 placeholder test on /tv/demo (`demo` is a reserved slug and is now a 404). Every old assertion is
-// kept, on the valid unknown slug /tv/zz-smoke-06: heading "Token board", "Wellness Pass" (now exact), tv-clock
+// kept, on the valid unknown slug /tv/zz-smoke-06: heading "Queue" (09; was "Token board"), "Wellness Pass" (now exact), tv-clock
 // HH:MM (now anchored, once started), no phone in the body text (kept, plus the stricter outerHTML check), no console
 // errors.
 // Read-only and prod-safe: no sign-in, no service key, no data written; an unknown slug, so no member data exists to
@@ -54,6 +54,9 @@ test.describe('no JavaScript', () => {
     expect(html, 'no 10-digit run starting 6–9').not.toMatch(PRIVACY.phone);
     expect(html, 'no UUID').not.toMatch(PRIVACY.uuid);
     expect(/<title>([^<]*)<\/title>/.exec(html)?.[1], 'slug not in <title>').not.toContain(SLUG);
+    // 09 (UX-AC-18, AC-11, AC-13): the header's name and date elements are in the server HTML, both empty.
+    expect(html, '09: tv-center-name present and empty in the server HTML').toMatch(/<p\b[^>]*\bdata-testid="tv-center-name"[^>]*><\/p>/);
+    expect(html, '09: tv-date present and empty in the server HTML').toMatch(/<p\b[^>]*\bdata-testid="tv-date"[^>]*><\/p>/);
 
     // Same document parsed with scripting off (noscript content is markup): structure and class rules.
     await page.goto(PATH);
@@ -63,6 +66,11 @@ test.describe('no JavaScript', () => {
     await expect(b).toHaveAttribute('id', 'tv-board');
     await expect(b).toHaveAttribute('data-state', 'starting');
     await expect(page.getByTestId('tv-clock')).toHaveText(COPY.clockPlaceholder);
+    // 09 (UX-AC-18): one empty tv-center-name and one empty tv-date in the parsed server document
+    for (const id of ['tv-center-name', 'tv-date']) {
+      await expect(page.getByTestId(id), `09: one ${id}`).toHaveCount(1);
+      await expect(page.getByTestId(id), `09: ${id} empty before the client runs`).toHaveText('');
+    }
     for (const id of ['tv-column-tea', 'tv-column-shake', 'tv-panel-starting']) await expect(page.getByTestId(id), id).toHaveCount(1);
     await expect(page.getByTestId('tv-connection')).toHaveText(COPY.connecting);
     await expect(page.getByTestId('tv-fallback'), 'two tv-fallback').toHaveCount(2);
@@ -125,10 +133,13 @@ test('@smoke UX-AC-2 header, tv-clock, Tea left of Shake, live within 2 × 2000 
   await page.goto(PATH);
   await guardBoard(page);
   await expect(board(page), 'live within 2 × 2000 + 1000 ms').toHaveAttribute('data-state', 'live', { timeout: 5000 });
-  await expect(page.getByRole('heading', { name: 'Token board' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Queue' })).toBeVisible();
   await expect(page.getByRole('heading', { level: 1, name: COPY.heading, exact: true })).toBeVisible();
   await expect(page.getByText(COPY.eyebrow, { exact: true })).toBeVisible();
   await expect(page.getByTestId('tv-clock')).toHaveText(/^\d{1,2}:\d{2}$/);
+  // 09 (AC-13, UX-AC-16): IST date beside the clock once live; an unknown slug shows no center name (UX-AC-21)
+  await expect(page.getByTestId('tv-date'), '09: tv-date is Ddd D Mon').toHaveText(/^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{1,2} (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)$/);
+  await expect(page.getByTestId('tv-center-name'), '09: unknown slug → no center name').toHaveText('');
   const tea = (await page.getByRole('heading', { level: 2, name: COPY.tea, exact: true }).boundingBox())!;
   const shake = (await page.getByRole('heading', { level: 2, name: COPY.shake, exact: true }).boundingBox())!;
   expect(tea.x, 'Tea left of Shake').toBeLessThan(shake.x);
