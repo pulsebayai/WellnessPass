@@ -36,7 +36,7 @@ Fixtures used below: PA (fixture platform admin, `+91 90000 00004`), PA2 (second
 
 **Reset PIN (`admin_reset_platform_admin_pin`)**
 - **AC-13 (reset another).** Given PA2 active (locked out or not, pending or not), when PA resets PA2 with a valid temporary PIN and reason, then `auth_pins` of PA2 = new hash, `must_change_pin` true, `failed_attempts` 0, `locked_until` null; every `auth.sessions` row of PA2 is deleted (D-33/D-34: PA2's existing access tokens read nothing at once); one audit row `account.platform_admin_pin_reset` (`object_type` `account`, `object_id` PA2, `center_id` null, reason, `before` = `{must_change_pin, locked}`, `after` = `{must_change_pin:true, locked:false}`); reply `{ok:true, userId}`.
-- **AC-14 (refusals).** Own user id → 403 `cannot_reset_self` (before the claim); a target with no active `platform_admin` row (staff, member, removed platform admin, unknown id) → 404 `not_found` (stored); non-platform actor → `forbidden`/`pin_change_required`; bad reason → `reason_required`; malformed hash → `invalid_request`.
+- **AC-14 (refusals).** Own user id → 403 `cannot_reset_self` (before the claim, not stored: decided from the inputs alone, as `admin_reset_pin`'s own-PIN `forbidden` in 02; contrast AC-10's `cannot_remove_self`, which needs the target row and so is decided after the claim and stored, as `admin_remove_role`; both follow 02 A-11 — ruling C-6); a target with no active `platform_admin` row (staff, member, removed platform admin, unknown id) → 404 `not_found` (stored); non-platform actor → `forbidden`/`pin_change_required`; bad reason → `reason_required`; malformed hash → `invalid_request`.
 - **AC-15 (02 reset unchanged).** `admin_reset_pin` / `reset_pin_decision` / `can_reset_pin` still refuse a platform-admin target (`forbidden`) and own PIN; the Staff page never offers a reset for a platform admin.
 - **AC-16 (recovery beats a racing remove).** PA resets PA2's PIN while PA2 removes PA, concurrently: whichever takes class 12 first wins; if the reset commits first, PA2's remove answers `forbidden` (PA2 has a pending PIN change under the lock) and PA stays active.
 
@@ -492,7 +492,7 @@ Request hash: unchanged A-5 rule (`tempPin` and `idempotencyKey` excluded; `reas
 Each: `admit()` first; `access.role !== 'platform_admin'` → `{ok:false, code:'forbidden'}` without a call; UUID/reason (`validReason`)/`isValidPin` shortcuts as the 02 actions; `call()` with the action; `unauthorized`/`pin_change_required` → access-changed redirect (unchanged). `addPlatformAdmin` on success reads `profiles.display_name` for `userId` under the viewer's RLS (visible now: the person holds an active role) for the success heading; on a read failure it returns the typed name. The reply never carries the phone or the PIN. Failure type: `ActionFailure` widened to `code: ErrorCode | PlatformAdminLocalCode` for these three actions only (separate type, 08-B `MenuActionFailure` pattern).
 
 ### 3. Page read (`lib/platform-admins-query.ts`, server only, as the viewer)
-`loadPlatformAdmins(supabase, viewerId) → {ok:true, rows: PlatformAdminRow[]} | {ok:false}`; three reads: `role_assignments` (`id, user_id, created_at, created_by` where `role = 'platform_admin'` and `revoked_at is null`, order `created_at, id`); `profiles` (`id, display_name, phone_e164`) for the user ids ∪ non-null `created_by`; `auth_pins` (`user_id, must_change_pin`) for the user ids. Row: `{assignmentId, userId, name, maskedPhone (maskPhoneIN on the server), mustChangePin, since (created_at), addedBy: {kind:'initial'} (created_by null) | {kind:'name', name} | {kind:'former'} (name not readable), isSelf}`. Any read error → `{ok:false}` (designer's "couldn't load" card). No full phone leaves the server.
+`loadPlatformAdmins(supabase, viewerId) → {ok:true, rows: PlatformAdminRow[]} | {ok:false}`; three reads: `role_assignments` (`id, user_id, created_at, created_by` where `role = 'platform_admin'` and `revoked_at is null`, order `created_at, id`); `profiles` (`id, display_name, phone_e164`) for the user ids ∪ non-null `created_by`; `auth_pins` (`user_id, must_change_pin`) for the user ids. Row: `{assignmentId, userId, name, maskedPhone (maskPhoneIN on the server), mustChangePin, since (created_at), addedBy: {kind:'initial'} (created_by null) | {kind:'name', name} | {kind:'former'} (name not readable), isSelf}`. Any read error, **or 0 assignment rows** → `{ok:false}` (designer's "couldn't load" card; an admitted platform admin always reads at least their own row, so 0 rows means the read or the access changed mid-request; ruling C-4). Row order: `created_at`, then `id`, oldest first (ruling C-3; matches "Since"). No full phone leaves the server.
 
 ### 4. `apps/web/lib/platform-admins.ts` (pure)
 `PLATFORM_ADMINS_MAX = 3`; `PLATFORM_ADMIN_LOCAL_CODES = ['already_platform_admin','platform_admin_cap','last_platform_admin','cannot_reset_self'] as const`; `type PlatformAdminLocalCode`; `platformAdminErrorCopy(code, ctx)` returning the designer's strings (ux.md §3d/§4) and delegating every other code to `@wp/domain` `errorCopy` unchanged.
@@ -519,13 +519,20 @@ Not changed: every 02/03 SQL function, `reset_pin_decision`, `can_reset_pin`, RL
 ### Existing tests: stay green unedited (checked)
 `0010_admin_functions.test.sql` l.651 (row 8 `invalid_role`) and l.995 (`rm907` `forbidden`); `functions/console-admin.test.ts` l.693 (`role "platform_admin"` → `invalid_role`) and l.164–170 (unknown action `center.delete`); `0007` l.122–127 and `0022` l.106–113 (reason list, errcode only); `0034`/`0043` reason guards; `03_down`/`07_down` constraint snapshots (versioned resets before 12); `0009` anon definer set; `0021` reset rules; `functions/bootstrap-platform-admin.test.ts` (no trigger, decision 2 (a)); `errorCopy.test.ts` / `errorCopy-unchanged.test.ts` (no domain change, decision 4 (a)); `audit-copy.test.ts` (additive only); `console-nav.test.ts` entries not listed below.
 
-### Existing tests that need owner-approved edits (value additions, nothing weakened)
-Nav placement after "Check-in poster" (decision 7 (a)); ux.md §1a says only the full-list constants change, but two adjacency assertions also break:
-1. `apps/web/lib/console-nav.test.ts` l.129 `PA_LABELS`: add `'Platform admins'` after `'Check-in poster'`.
-2. l.201 (platform_admin `want` list): same addition.
-3. l.244 (`NAV_ITEMS`: Credits directly after Check-in poster): becomes "Platform admins directly after Check-in poster, Credits directly after Platform admins" (l.245 "Credits last" unchanged).
-4. l.254 (role loop, `platform_admin` case of "Credits directly after Check-in poster"): same change for `platform_admin`; the `center_admin` case unchanged.
-Test-util (tester-owned, not an assertion): `supabase/tests/functions/test-utils/personas.ts` `platformAdmin()` takes `.limit(1)` of active platform admins with no order; with ≥ 2 active it is non-deterministic and throws if it picks a pending one (R-4). The tester should pick the fixture platform admin by phone (`+91 90000 00004`) when present.
+### Existing tests that need owner-approved edits (value additions, nothing weakened; pending owner OK)
+Folded from Test strategy §11 (architect rulings C-1, 22 Dec). Nav placement after "Check-in poster" (decision 7 (a)):
+1. `apps/web/lib/console-nav.test.ts` l.129 `PA_LABELS` (also drives the l.142 `NAV_ITEMS` exact list): add `'Platform admins'` after `'Check-in poster'`.
+2. same file l.201 (platform_admin `want` list): same addition.
+3. l.244 (`NAV_ITEMS`: Credits directly after Check-in poster) → Platform admins directly after Check-in poster, and Credits directly after Platform admins (l.245 "Credits last" unchanged).
+4. l.254 (role loop): for `platform_admin` the label after Check-in poster is Platform admins; `center_admin` unchanged.
+5. `apps/web/e2e/menu.spec.ts` l.156–165 (platform-admin nav links in order): append `'Platform admins'` after `'Check-in poster'`.
+New audit actions (decision 3 (a)):
+6. `supabase/tests/0042_characterization_07.test.sql` l.239 and l.246: the "current ⊆ recorded ∪ additions" list gains the four 12 action names (the prosrc scan finds them in the new definers).
+7. `supabase/tests/0046_audit_read.test.sql` l.66 (`t46_actions`): add the four actions with category `role` (the l.146 guard requires the list to equal every action written); l.110–111 seed guard `k=29` → `k=33`.
+Down test in CI (decision 6 (a)):
+8. `scripts/tests/regression-wiring.test.sh` case 12 (l.202–207 comment, l.256–260): migration-test list gains `12_down`, counts +1 on top of 10's own +1.
+Avoidable (builder rule, not an edit): `apps/web/lib/console-dialogs-redirect.test.ts` mocks `@/app/console/actions` with a fixed export list. The builder must reference `addPlatformAdmin`/`resetPlatformAdminPin` only inside the platform branch of `AddPersonDialog`/`ResetPinDialog` (lazy, not at module/render scope when the prop is absent), so that mock stays unchanged.
+Test helpers (tester-owned, not assertions): `supabase/tests/functions/test-utils/personas.ts` `platformAdmin()` + header comment and `admin-sql-concurrency.test.ts` `withPlatformAdmin()` pick the fixture platform admin deterministically (R-4).
 
 ## Backward compatibility
 - 02 behaviour is unchanged: the staff paths still refuse `platform_admin` (AC-12), the Staff page and center admins never see or touch platform admins, `admin_reset_pin` still refuses platform-admin targets.
@@ -553,7 +560,7 @@ Test-util (tester-owned, not an assertion): `supabase/tests/functions/test-utils
 - **R-4 Test helpers assume one platform admin.** `personas.platformAdmin()` (`.limit(1)`, no order) and its comment "only one active platform_admin may exist" go stale; on staging (owner's real second admin, metric 1) the regression could act as the owner's admin or throw on a pending one. Mitigation: tester selects the fixture phone; hosted tests delete their `5xxxx` admins.
 - **R-5 "Added by" edge.** `created_by` becomes null if the adder's auth user is ever deleted (FK `on delete set null`), and the row then reads "Initial setup". No R1 path deletes such users (D-38, A-34 tests only). Accepted.
 - **R-6 11 rebases on the CHECK.** If 11 changes `audit_reason_required`, it must start from 12's text (12 merges first in the schema-lock order). Flag for 11's spec.
-- **R-7 Nav test edits** (4 lines) beyond what ux.md §1a states; listed above for owner OK.
+- **R-7 Existing test edits** (8 items, listed under Existing code affected) need owner OK; all are value additions.
 - **R-8 Session revocation scope.** Remove does not sign the person out (D-20: data access ends on the next query; they may still be staff or a member). Reset signs them out everywhere (D-33/D-34), as for staff.
 
 ## Out of scope
@@ -566,9 +573,20 @@ Role hierarchy among platform admins · two-person approval · notification · c
 4. **Error codes and copy:** (a) web-local `PLATFORM_ADMIN_LOCAL_CODES` + copy in `apps/web/lib/platform-admins.ts` (08-B pattern; no `packages/domain` change, no pinned test edit, no Android APK cache rebuild) [rec] · (b) add the four codes and a `platform_admin` surface to `@wp/domain` `ERROR_CODES`/`errorCopy` as ux.md proposes (edits `errorCopy.test.ts` `API_CODES` + `APPLICABLE`, owner OK).
 5. **Pending-PIN admins count** toward the cap and never-zero: yes [rec] · no.
 6. **Down test:** (a) `12_down.test.sh` [rec] · (b) none.
-7. **Nav placement:** (a) after "Check-in poster" (designer) with the 4 test edits listed [rec] · (b) first, before "Centers" (only l.129/l.201 change, but unusual order).
+7. **Nav placement:** (a) after "Check-in poster" (designer) with the nav test edits listed (items 1–5) [rec] · (b) first, before "Centers" (only l.129/l.201 change, but unusual order).
 8. **Prod smoke rows** for the four definers and the `console-admin` action: yes [rec].
 9. **"Added by"** from `role_assignments.created_by` (no new read path; R-5 edge) [rec] · read it from the audit row instead (works for deleted adders, but needs an audit read on the page).
+10. **Existing test edits** items 1–8 under Existing code affected: approve [rec].
+11. **Q-T1 (tester):** the Playwright page-content case (shows other admins' names) runs on ephemeral and dev only, not staging (the owner's real second admin would appear in failure screenshots/traces); the CA-redirect case runs everywhere [rec] · run it on staging too.
+12. **Q-T2 (tester):** `console-admin-platform.test.ts` refusal cases stay PR-only (no CI change) [rec] · add them to the hosted nightly list (builder CI step + a regression-wiring case; writes nothing on hosted).
+
+### Architect rulings on Test strategy §12 (22 Dec)
+- **C-1** All affected test lines are under Existing code affected (items 1–5 for the nav); ux.md §1a corrected.
+- **C-2** Error codes and copy stay web-local (decision 4 (a)); ux.md §6 corrected. No `packages/domain` change, so no `errorCopy*.test.ts` edit and no Android APK cache rebuild.
+- **C-3** Rows ordered by `created_at`, then `id` (stable, matches "Since", ≤ 3 rows); ux.md §2a 6 aligned.
+- **C-4** 0 assignment rows → `{ok:false}` (API §3), matching ux.md §2c's read-error state.
+- **C-5** No second fixture platform admin is added (seed unchanged); ux.md examples and UX-AC-3/12/13/19 now say "the other admin" (a test-created `5xxxx` admin).
+- **C-6** The asymmetry is intended: `cannot_reset_self` depends only on inputs (`p_user_id = p_actor`) → before the claim, not stored; `cannot_remove_self` depends on the target row's `user_id` → after the claim, stored. Same as 02 (`admin_reset_pin` own-PIN vs `admin_remove_role`); AC-10/AC-14 say so.
 
 ## Test strategy
 Tester, 22 Dec 2026 (Stage 2, docs only; no test file exists yet). Every row below is written red before the builder's step (fast lane, D-44); migration, RLS/grants, PIN/auth and CI steps are never batched. Numbers assume 10 merges first (10 plans pgTAP 0057–0060 and `10_down`); if 10's names move, the tester renumbers before writing.
