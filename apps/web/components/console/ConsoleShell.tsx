@@ -34,7 +34,7 @@ export function ConsoleShell({ displayName, role, centers, activeCenter, staleNo
   return (
     <div className="flex min-h-screen flex-col md:flex-row">
       <nav aria-label="Console" className="border-b border-line bg-paper p-4 md:w-56 md:shrink-0 md:border-b-0 md:border-r">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-y-2">
           <p className="text-sm font-semibold uppercase tracking-widest text-green">Wellness Pass</p>
           <button
             type="button"

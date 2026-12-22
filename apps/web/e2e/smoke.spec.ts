@@ -476,3 +476,21 @@ test('@smoke anon rpc/tv_center with select= on the scalar → refused', async (
     expect(res.status(), `select=${c}: refused by the API, not a server error`).toBeLessThan(500);
   }
 });
+
+// 13 P2 (spec Test strategy §5; architecture flag 4, prod smoke from 13): signed-out requests to the check-in poster
+// page and both poster routes are redirected to /login by the proxy, with no poster bytes. Read-only and prod-safe: no
+// sign-in, no real center id (a nil-style UUID). Pins, green on arrival (the proxy already redirects every signed-out
+// /console/* request); recorded in the P2 red run as pins, not as red tests.
+const POSTER_SMOKE_ID = '00000000-0000-4000-8000-000000000000';
+for (const path of ['/console/poster', `/console/poster/png?center=${POSTER_SMOKE_ID}`, `/console/poster/print?center=${POSTER_SMOKE_ID}`]) {
+  test(`@smoke signed-out ${path.split('?')[0]} redirects to /login, no poster bytes`, async ({ request }) => {
+    const res = await request.get(path, { maxRedirects: 0 });
+    expect([302, 303, 307, 308], `${path}: redirect (got ${res.status()})`).toContain(res.status());
+    expect(new URL(res.headers()['location'] ?? '', 'http://smoke.invalid').pathname, `${path}: Location → /login`).toBe('/login');
+    const body = await res.body();
+    expect(body.subarray(0, 4).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47])), `${path}: no PNG signature`).toBe(false);
+    const text = body.toString('utf8');
+    expect(text.includes('WELLNESS PASS'), `${path}: no poster`).toBe(false);
+    expect(text.includes('Check-in code for'), `${path}: no poster image`).toBe(false);
+  });
+}
