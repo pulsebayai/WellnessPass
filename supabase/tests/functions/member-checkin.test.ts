@@ -686,6 +686,212 @@ wtest('AC-33 race: balance 1, two keys concurrent → one 200 (balance 0) and on
 });
 
 // ---------------------------------------------------------------------------------------------------------------
+// 10 step S5: shake ice in the request (10 spec AC-17 "member-checkin", API → member-checkin, Test strategy §3/§4;
+// D-68, D-48). Body gains optional `iceId`: absent | null → no ice; a UUID → p_ice_id; anything else → 400
+// invalid_request before any SQL (joins the existing ids test: after the slug check, before validateOrderSelection).
+// Centres (throwaway, this file's `center()`, so the AC-2 reconciliation below covers them): No-ice (0 shake_ice
+// items), No-ice (only an inactive shake_ice item), Ice-2 (two active + one inactive shake_ice item), items written
+// with ops_upsert_menu_item like TEST_MENU. One fresh pool member per case (D-38), own grants; no fixture wallet.
+// Rule T-2 (plan A-5): these cases create centres and orders, so they run on the local stack only (`ignore: !LOCAL`),
+// never on hosted dev. Expected RED before S5's code: the function ignores `iceId` (it never reaches SQL), so a UUID
+// at an Ice-2 centre is refused 409 menu_item_unavailable (want 200 with shake.iceId/iceLabel), ice sent to a No-ice
+// centre is accepted 200 (want 409 menu_item_unavailable), and a malformed `iceId` is accepted or refused by SQL /
+// validateOrderSelection (want 400 invalid_request). Green on arrival (guards, listed in the S5 handoff): No-ice
+// absent/null, old body at Ice-2, tea-only.
+
+type IceKey = 'withIce' | 'noIce' | 'oldIce';
+const ICE_MENU: readonly { key: IceKey; code: string; label: string; sortOrder: number; active: boolean }[] = [
+  { key: 'withIce', code: 'with-ice', label: 'With ice', sortOrder: 10, active: true },
+  { key: 'noIce', code: 'no-ice', label: 'Without ice', sortOrder: 20, active: true },
+  { key: 'oldIce', code: 'old-ice', label: 'Old ice', sortOrder: 30, active: false },
+];
+const ICE_LABEL: Record<IceKey, string> = { withIce: 'With ice', noIce: 'Without ice', oldIce: 'Old ice' };
+/** 09 audit `after` keys of visit.checked_in (AC-1 above); with ice the 10 spec adds exactly `ice_code`. */
+const AUDIT_AFTER_09 = ['balance_after', 'entry_id', 'membership_id', 'service_day', 'shake_code', 'surprise', 'tea_code', 'temperature_code', 'token_no'];
+const SHAKE_KEYS_09 = ['label', 'orderId', 'shakeId', 'state'];
+
+type IceCenter = CheckinCenter & { ice: Partial<Record<IceKey, string>> };
+
+/** Throwaway centre (this file's `center()`) plus the named shake_ice items of ICE_MENU. */
+async function iceCenter(keys: IceKey[]): Promise<IceCenter> {
+  const c = await center(true);
+  const ice: Partial<Record<IceKey, string>> = {};
+  for (const r of ICE_MENU.filter((x) => keys.includes(x.key))) {
+    const res = await admin.rpc('ops_upsert_menu_item', {
+      p_center_id: c.id, p_kind: 'shake_ice', p_code: r.code, p_label: r.label, p_sort_order: r.sortOrder, p_is_active: r.active,
+    });
+    if (res.error || typeof res.data !== 'string') throw new Error(`setup: shake_ice item ${r.key}: ${res.error?.code ?? 'no id'}`);
+    ice[r.key] = res.data;
+  }
+  return { ...c, ice };
+}
+const ICE2: IceKey[] = ['withIce', 'noIce', 'oldIce'];
+
+/** Local stack only (rule T-2): creates centres and orders. */
+function ltest(name: string, fn: () => Promise<void>): void {
+  gatewayTest({ name, ignore: !LOCAL, fn });
+}
+
+async function shakeOrderIce(visitId: string) {
+  const { data, error } = await admin.from('orders').select('kind, ice_id, ice_code, ice_label').eq('visit_id', visitId).order('kind');
+  if (error) throw new Error(`orders ice read: ${error.message}`);
+  return data as { kind: string; ice_id: string | null; ice_code: string | null; ice_label: string | null }[];
+}
+
+async function auditAfterKeys(requestId: string): Promise<string[]> {
+  const a = await admin.from('audit_events').select('after').eq('request_id', requestId).eq('action', 'visit.checked_in');
+  if (a.error) throw new Error(`audit read: ${a.error.message}`);
+  assertEquals(a.data.length, 1, 'one visit.checked_in audit row');
+  return Object.keys(a.data[0].after).sort();
+}
+
+ltest('10 AC-17 No-ice centres, 09 contract unchanged: iceId absent at a centre with 0 shake_ice items and iceId null at a centre with only an inactive one → 200; top keys, shake keys {orderId,state,shakeId,label} (no iceId/iceLabel), audit after = the 9 09 keys (no ice_code), both orders ice_id/ice_code/ice_label null; request_hash = SHA-256 of the body as sent (the iceId:null body hashes differently from the same body without it, D-48)', async () => {
+  const n0 = await iceCenter([]);
+  const n1 = await iceCenter(['oldIce']);
+  const m = await member([{ center: n0, credits: 2 }, { center: n1, credits: 2 }]);
+  for (const [label, c, body] of [
+    ['absent, 0 ice items', n0, checkinBody(n0)],
+    ['null, only an inactive ice item', n1, checkinBody(n1, {}, { iceId: null })],
+  ] as const) {
+    await assertNoActiveVisit(admin, m.id, c.id);
+    const before = await rowCounts(admin, m.id);
+    const r = await post(m, body);
+    assertEquals(r.status, 200, `${label}: ${r.text.slice(0, 300)}`);
+    assertEquals(Object.keys(r.body).sort(), OK_KEYS, `${label}: top keys`);
+    assertEquals(Object.keys(r.body.shake).sort(), SHAKE_KEYS_09, `${label}: shake keys exactly as 09`);
+    assertEquals(diffCounts(before, await rowCounts(admin, m.id)), ACCEPTED, `${label}: rows`);
+    assertEquals(await auditAfterKeys(body.idempotencyKey as string), AUDIT_AFTER_09, `${label}: audit after keys`);
+    assertEquals((await shakeOrderIce(r.body.visitId)).map((o) => [o.kind, o.ice_id, o.ice_code, o.ice_label]),
+      [['shake', null, null, null], ['tea', null, null, null]], `${label}: no ice stored`);
+    const idem = await idemRow(m.id, body.idempotencyKey as string);
+    assertEquals(idem[0]?.request_hash, await checkinRequestHash(body as Record<string, unknown>), `${label}: hash over the body as sent`);
+  }
+  const withNull = { ...checkinBody(n1), iceId: null };
+  const { iceId: _i, ...without } = withNull;
+  assert(await checkinRequestHash(withNull) !== await checkinRequestHash(without), 'self-check: iceId:null changes the hash');
+});
+
+ltest('10 AC-17 Ice-2 centre, shake with ice: iceId = active "With ice" → 200, shake = {orderId, state locked, shakeId, label, iceId, iceLabel "With ice"}; shake order stores ice_id/ice_code/ice_label, tea none; audit after = 09 keys + ice_code; request_hash over the body as sent. Replay (same key + same body) → identical 200, nothing written; same key with iceId absent, null or "Without ice" → 409 idempotency_conflict, nothing written', async () => {
+  const c = await iceCenter(ICE2);
+  const m = await member([{ center: c, credits: 2 }]);
+  await assertNoActiveVisit(admin, m.id, c.id);
+  const before = await rowCounts(admin, m.id);
+  const body = checkinBody(c, { shake: 'mango' }, { iceId: c.ice.withIce });
+  const r = await post(m, body);
+  assertEquals(r.status, 200, r.text.slice(0, 300));
+  assertEquals(diffCounts(before, await rowCounts(admin, m.id)), ACCEPTED, 'rows: 1 visit, 2 orders, 1 debit, 1 audit, 1 idempotency');
+  const orders = await ordersOf(r.body.visitId);
+  const shake = orders.find((o) => o.kind === 'shake')!;
+  assertEquals(r.body.shake, { orderId: shake.id, state: 'locked', shakeId: c.items.mango, label: 'Mango', iceId: c.ice.withIce, iceLabel: 'With ice' }, 'shake with ice keys');
+  assertEquals(Object.keys(r.body).sort(), OK_KEYS, 'top keys unchanged');
+  assertEquals((await shakeOrderIce(r.body.visitId)).map((o) => [o.kind, o.ice_id, o.ice_code, o.ice_label]),
+    [['shake', c.ice.withIce, 'with-ice', 'With ice'], ['tea', null, null, null]], 'ice snapshot on the shake order only');
+  assertEquals(await auditAfterKeys(body.idempotencyKey as string), [...AUDIT_AFTER_09, 'ice_code'].sort(), 'audit after + ice_code');
+  const a = await admin.from('audit_events').select('after').eq('request_id', body.idempotencyKey as string).single();
+  assertEquals(a.data?.after.ice_code, 'with-ice', 'audit ice_code (code, no label)');
+  const idem = await idemRow(m.id, body.idempotencyKey as string);
+  assertEquals(idem[0]?.request_hash, await checkinRequestHash(body), 'request_hash over the body as sent (iceId included)');
+  assertEquals(idem[0]?.response, r.body, 'stored response = body');
+
+  const b2 = await rowCounts(admin, m.id);
+  const replay = await post(m, { ...body });
+  assertEquals([replay.status, replay.body], [200, r.body], 'replay: identical 200 body');
+  const { iceId: _i, ...noIce } = body;
+  for (const [label, other] of [
+    ['iceId absent', noIce],
+    ['iceId null', { ...body, iceId: null }],
+    ['iceId "Without ice"', { ...body, iceId: c.ice.noIce }],
+  ] as const) {
+    assertCode(await post(m, other), 409, { ok: false, code: 'idempotency_conflict' }, `same key, ${label}`);
+  }
+  assertEquals(diffCounts(b2, await rowCounts(admin, m.id)), ZERO, 'replay and conflicts write nothing');
+  assertEquals(await balanceOf(admin, m.memberships[c.id]), 1, 'one debit only');
+});
+
+ltest('10 AC-17 Ice-2 centre, shake without ice: iceId = active "Without ice" → 200, shake.iceId = that item, iceLabel "Without ice"; shake order stores code no-ice; audit ice_code no-ice', async () => {
+  const c = await iceCenter(ICE2);
+  const m = await member([{ center: c, credits: 2 }]);
+  await assertNoActiveVisit(admin, m.id, c.id);
+  const body = checkinBody(c, {}, { iceId: c.ice.noIce });
+  const r = await post(m, body);
+  assertEquals(r.status, 200, r.text.slice(0, 300));
+  assertEquals([r.body.shake.iceId, r.body.shake.iceLabel, r.body.shake.label], [c.ice.noIce, ICE_LABEL.noIce, 'Vanilla'], 'shake without ice');
+  assertEquals((await shakeOrderIce(r.body.visitId)).map((o) => [o.kind, o.ice_id, o.ice_code, o.ice_label]),
+    [['shake', c.ice.noIce, 'no-ice', 'Without ice'], ['tea', null, null, null]], 'ice snapshot');
+  const a = await admin.from('audit_events').select('after').eq('request_id', body.idempotencyKey as string).single();
+  assertEquals(a.data?.after.ice_code, 'no-ice', 'audit ice_code');
+});
+
+ltest('10 AC-17 / Q-6 Ice-2 centre, no valid ice: iceId absent (old app body), null, the centre\'s inactive ice item, another centre\'s active ice item, the centre\'s own shake id → 409 {ok:false, code:"menu_item_unavailable"}; each stored (idempotency row only, same key replays the 409), no visit, balance unchanged', async () => {
+  const c = await iceCenter(ICE2);
+  const o = await iceCenter(['withIce']);
+  const m = await member([{ center: c, credits: 2 }]);
+  const { iceId: _i, ...oldBody } = checkinBody(c, {}, { iceId: null });
+  const cases: [string, Record<string, unknown>][] = [
+    ['iceId absent (old body)', oldBody],
+    ['iceId null', checkinBody(c, {}, { iceId: null })],
+    ['inactive ice item of the centre', checkinBody(c, {}, { iceId: c.ice.oldIce })],
+    ['another centre\'s active ice item', checkinBody(c, {}, { iceId: o.ice.withIce })],
+    ['the centre\'s shake item as iceId', checkinBody(c, {}, { iceId: c.items.mango })],
+  ];
+  for (const [label, body] of cases) {
+    const before = await rowCounts(admin, m.id);
+    assertCode(await post(m, body), 409, { ok: false, code: 'menu_item_unavailable' }, label);
+    assertEquals(diffCounts(before, await rowCounts(admin, m.id)), IDEM_ONLY, `${label}: stored refusal only`);
+    assertCode(await post(m, { ...body }), 409, { ok: false, code: 'menu_item_unavailable' }, `${label}: replay`);
+  }
+  assertEquals(await balanceOf(admin, m.memberships[c.id]), 2, 'balance unchanged');
+  assertEquals((await visitsAt(c.id)).length, 0, 'no visit');
+});
+
+ltest('10 AC-17 ice sent where the centre offers none → 409 {ok:false, code:"menu_item_unavailable"}, stored, no visit: No-ice centre (0 ice items) with another centre\'s active ice item; No-ice centre (only an inactive ice item) with that inactive item; a random UUID', async () => {
+  const n0 = await iceCenter([]);
+  const n1 = await iceCenter(['oldIce']);
+  const o = await iceCenter(['withIce']);
+  const m = await member([{ center: n0, credits: 2 }, { center: n1, credits: 2 }]);
+  const cases: [string, Record<string, unknown>][] = [
+    ['0 ice items, another centre\'s ice item', checkinBody(n0, {}, { iceId: o.ice.withIce })],
+    ['only an inactive ice item, that item', checkinBody(n1, {}, { iceId: n1.ice.oldIce })],
+    ['0 ice items, random UUID', checkinBody(n0, {}, { iceId: crypto.randomUUID() })],
+  ];
+  for (const [label, body] of cases) {
+    const before = await rowCounts(admin, m.id);
+    assertCode(await post(m, body), 409, { ok: false, code: 'menu_item_unavailable' }, label);
+    assertEquals(diffCounts(before, await rowCounts(admin, m.id)), IDEM_ONLY, `${label}: stored refusal only`);
+  }
+  assertEquals([await balanceOf(admin, m.memberships[n0.id]), await balanceOf(admin, m.memberships[n1.id])], [2, 2], 'balances unchanged');
+  assertEquals([(await visitsAt(n0.id)).length, (await visitsAt(n1.id)).length], [0, 0], 'no visit');
+});
+
+ltest('10 AC-17 malformed iceId → 400 {ok:false, code:"invalid_request"} before any SQL (no idempotency row): "x", "", 1, true, {}, [], a UUID with a suffix; at a No-ice and at an Ice-2 centre. Order of checks: bad slug + bad iceId → 404 center_not_found (slug first); bad iceId + shake null → 400 invalid_request (before validateOrderSelection); nothing written', async () => {
+  const n = await iceCenter([]);
+  const c = await iceCenter(ICE2);
+  const m = await member([{ center: n, credits: 2 }, { center: c, credits: 2 }]);
+  const before = await rowCounts(admin, m.id);
+  const bad: [string, unknown][] = [
+    ['"x"', 'x'], ['""', ''], ['1', 1], ['true', true], ['{}', {}], ['[]', []], ['UUID + suffix', `${crypto.randomUUID()}x`],
+  ];
+  for (const at of [n, c]) {
+    for (const [label, iceId] of bad) {
+      assertCode(await post(m, checkinBody(at, {}, { iceId })), 400, { ok: false, code: 'invalid_request' }, `${at === n ? 'No-ice' : 'Ice-2'}: iceId ${label}`);
+    }
+  }
+  assertCode(await post(m, { ...checkinBody(n, {}, { iceId: 'x' }), centerSlug: 'BAD_slug' }), 404, { ok: false, code: 'center_not_found' }, 'bad slug + bad iceId');
+  assertCode(await post(m, checkinBody(c, { shake: null }, { iceId: 'x' })), 400, { ok: false, code: 'invalid_request' }, 'bad iceId + shake null');
+  assertEquals(diffCounts(before, await rowCounts(admin, m.id)), ZERO, 'no row of any kind (no idempotency row: SQL never called)');
+  assertEquals([(await visitsAt(n.id)).length, (await visitsAt(c.id)).length], [0, 0], 'no visit');
+});
+
+ltest('10 AC-17 tea-only still refused at an Ice-2 centre: shake null with a valid iceId → 400 shake_required; shake and temperature null with a valid iceId → 400 shake_required; nothing written', async () => {
+  const c = await iceCenter(ICE2);
+  const m = await member([{ center: c, credits: 2 }]);
+  const before = await rowCounts(admin, m.id);
+  assertCode(await post(m, checkinBody(c, { shake: null }, { iceId: c.ice.withIce })), 400, { ok: false, code: 'shake_required' }, 'no shake, iceId');
+  assertCode(await post(m, checkinBody(c, { shake: null, temperature: null }, { iceId: c.ice.noIce })), 400, { ok: false, code: 'shake_required' }, 'no shake, no temperature, iceId');
+  assertEquals(diffCounts(before, await rowCounts(admin, m.id)), ZERO, 'nothing written');
+});
+
+// ---------------------------------------------------------------------------------------------------------------
 // AC-17 (local), fixture wallets, AC-2 reconciliation, cleanup
 
 const strip = (text: string) =>

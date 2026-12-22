@@ -455,6 +455,97 @@ Deno.test({
 });
 
 // ---------------------------------------------------------------------------------------------------------------
+// 10 step S5: AC-15 member half (10 spec AC-15, D-68). The last active shake_ice item is deactivated by a center
+// admin while a member checks in with it. Lock order unchanged: the admin write takes center FOR SHARE → class 8 →
+// the item FOR NO KEY UPDATE; the check-in takes center FOR SHARE and FOR KEY SHARE on the item (order FK), so neither
+// blocks the other and each sees the other's committed state only. Both commit orders: (a) the check-in commits while
+// the deactivation is open → 200 with ice (MVCC: item still active); after the deactivation commits ice is no longer
+// offered → the same iceId is menu_item_unavailable and iceId null is accepted without ice; (b) the check-in holds
+// (direct SQL, 10-argument member_check_in with p_ice_id) while console-admin menu.deactivate commits → 200, then the
+// check-in commits with the ice snapshot. Never a 500. Local stack only (OPTS); the guest half is S6.
+// Expected RED before S5's code: in (a) member-checkin drops iceId, so SQL sees no ice at a centre that offers it →
+// 409 menu_item_unavailable (want 200 with shake.iceId/iceLabel). (b) is green on arrival (SQL path from S3).
+
+Deno.test({
+  ...OPTS,
+  name: '§10.1 (10 AC-15 member half) last ice item deactivated ∥ check-in with it, both commit orders, never 500: (a) T1 holds admin_set_menu_item_active(With ice, false) uncommitted; member-checkin with iceId = With ice → 200 while T1 is open, not blocked, shake.iceId/iceLabel = With ice; after T1 commits the same iceId → 409 menu_item_unavailable and iceId null → 200 without ice keys; (b) With ice reactivated; T1 holds member_check_in with p_ice_id = With ice uncommitted; console-admin menu.deactivate of it → 200 while T1 is open, not blocked; T1 commits → its shake order keeps the ice snapshot',
+  fn: async () => {
+    const a = await checkinCenter(personas, true);
+    const up = await admin.rpc('ops_upsert_menu_item', {
+      p_center_id: a.id, p_kind: 'shake_ice', p_code: 'with-ice', p_label: 'With ice', p_sort_order: 10, p_is_active: true,
+    });
+    assert(!up.error && typeof up.data === 'string', `setup: shake_ice item: ${up.error?.code ?? 'no id'}`);
+    const ice = up.data as string;
+    const ca = await actor(await personas.poolMember({ role: 'center_admin', centerId: a.id }));
+    const m = await freshCheckInMember(personas, [{ center: a, credits: 5 }]);
+    const ms = await sessionFor(m.id, admin);
+    const visits: string[] = [];
+    const checkIn = (iceId: string | null) => callCheckin(ms.accessToken, checkinBody(a, {}, { iceId }));
+    const no500 = (r: Res, lbl: string) => assert(r.status < 500, `${lbl}: ${r.status} ${r.text.slice(0, 200)}`);
+    try {
+      // (a) deactivation open, check-in commits first
+      let t1 = await openT1();
+      try {
+        await t1SetActive(t1, ca.id, a.id, ice, false);
+        const r = await notBlocked(t1, 'member_check_in', () => checkIn(ice), 'check-in with ice ∥ deactivate last ice');
+        no500(r, 'check-in ∥ deactivate');
+        assertEquals(r.status, 200, `check-in ∥ deactivate: ${r.text.slice(0, 300)}`);
+        visits.push(r.body.visitId);
+        track(r.body.visitId, ca.id);
+        assertEquals([r.body.shake.iceId, r.body.shake.iceLabel], [ice, 'With ice'], 'ice kept (item active in the check-in\'s snapshot)');
+        await t1.commit();
+      } finally {
+        await t1.close();
+      }
+      await endTracked(visits[visits.length - 1]);
+      const gone = await checkIn(ice);
+      no500(gone, 'after deactivation, with ice');
+      assertEquals([gone.status, gone.body], [409, { ok: false, code: 'menu_item_unavailable' }], 'ice no longer offered: the ice id is refused');
+      const plain = await checkIn(null);
+      no500(plain, 'after deactivation, iceId null');
+      assertEquals(plain.status, 200, `iceId null once ice is not offered: ${plain.text.slice(0, 300)}`);
+      visits.push(plain.body.visitId);
+      track(plain.body.visitId, ca.id);
+      assertEquals(['iceId' in plain.body.shake, 'iceLabel' in plain.body.shake], [false, false], 'no ice keys');
+      await endTracked(plain.body.visitId);
+
+      // (b) check-in open, deactivation commits first
+      t1 = await openT1();
+      try {
+        await t1SetActive(t1, ca.id, a.id, ice, true);
+        await t1.commit();
+      } finally {
+        await t1.close();
+      }
+      t1 = await openT1();
+      let held: string | null = null;
+      try {
+        const r = await t1.run('public.member_check_in($1::uuid, $2::uuid, $3::text, $4::text, $5::uuid, false, $6::uuid, $7::uuid, null, $8::uuid)',
+          m.id, crypto.randomUUID(), await H(), a.slug, a.items.ginger, a.items.hot, a.items.vanilla, ice);
+        assertEquals(r.ok, true, `T1 check-in with ice: ${JSON.stringify(r)}`);
+        held = r.visitId as string;
+        const off = await notBlocked(t1, 'admin_set_menu_item_active', () => callAdmin(ca.s.accessToken, {
+          action: 'menu.deactivate', idempotencyKey: crypto.randomUUID(), centerId: a.id, itemId: ice,
+        }), 'menu.deactivate last ice ∥ check-in with it');
+        no500(off, 'menu.deactivate ∥ check-in');
+        assertEquals(off.status, 200, `menu.deactivate: ${off.text.slice(0, 200)}`);
+        assertEquals(off.body?.isActive, false, 'deactivated (shake_ice is exempt from last_active_item)');
+        await t1.commit();
+      } finally {
+        await t1.close();
+      }
+      assert(held, 'T1 visit id');
+      visits.push(held);
+      track(held, ca.id);
+      const o = await admin.from('orders').select('ice_id, ice_code, ice_label').eq('visit_id', held).eq('kind', 'shake').single();
+      assertEquals(o.data, { ice_id: ice, ice_code: 'with-ice', ice_label: 'With ice' }, 'committed check-in keeps the ice it read');
+    } finally {
+      for (const v of visits) await endTracked(v);
+    }
+  },
+});
+
+// ---------------------------------------------------------------------------------------------------------------
 // End state, cleanup
 
 Deno.test({
