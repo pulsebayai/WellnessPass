@@ -59,8 +59,8 @@ reset role;
 -- SECURITY DEFINER functions in public (4) -----------------------------------------------------------------
 -- 06 (existing-test change #1, owner 11 Dec decision 3; D-60): the former single "no EXECUTE for public, anon,
 -- authenticated" line is split: (a) PUBLIC and authenticated still none on every public definer; (b) the public
--- definers with anon EXECUTE are exactly {public.tv_board(text), public.tv_settings()} (sorted array equality, so a
--- third function, a missing one or an overload fails). Red before 06-M1: (b) has {}.
+-- definers with anon EXECUTE are exactly {public.tv_board(text), public.tv_center(text), public.tv_settings()} (09 swap;
+-- sorted array equality, so another function, a missing one or an overload fails). Red before 06-M1: (b) has {}.
 create function pg_temp.public_execute(p_fn oid) returns boolean language sql stable as $$
   select exists (select 1 from aclexplode(coalesce((select proacl from pg_proc where oid = p_fn),
                                                     acldefault('f', (select proowner from pg_proc where oid = p_fn)))) a
@@ -79,8 +79,8 @@ select is(
             where p.pronamespace = 'public'::regnamespace and p.prosecdef
               and not exists (select 1 from pg_depend d where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e')
               and has_function_privilege('anon', p.oid, 'EXECUTE')) f),
-  array['public.tv_board(text)', 'public.tv_settings()']::text[],
-  'public definers with anon EXECUTE = exactly {public.tv_board(text), public.tv_settings()} (06, D-60)');
+  array['public.tv_board(text)', 'public.tv_center(text)', 'public.tv_settings()']::text[],
+  'public definers with anon EXECUTE = exactly {public.tv_board(text), public.tv_center(text), public.tv_settings()} (06/09, D-60)');
 select is_empty($$
   select p.oid::regprocedure::text from pg_proc p
    where p.pronamespace = 'public'::regnamespace and p.prosecdef
