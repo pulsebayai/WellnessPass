@@ -3,7 +3,7 @@ Status: **draft** · Author: designer · Feature: 12-platform-admins (R1.1, batc
 
 Binding inputs: `intent.md` (approved 22 Dec 12:18 IST: O-1 add an existing person or a new phone with a temporary PIN; O-2 no self-removal, never zero; O-3 reset another platform admin's PIN, never own; O-4 cap 3 active; O-5 reason 3–200 chars on add/remove/reset; O-6 page `/console/platform-admins`, platform admins only; O-7 confirm dialog naming the person with masked phone, temporary PIN shown once; O-8 no notification), architecture.md (D-16, D-20, D-21, D-23, D-25, D-27, D-28, D-30, D-33, D-34, D-64; "text + icon, never colour alone"), `sdlc/product/references/ui-reference.md`, `13-qr-poster/ux.md` §1a (nav placement rule), `08-ops-config/ux-08a.md` §0 (console conventions), and the console code at this worktree: `components/console/nav.ts` (9 entries, "Check-in poster" before "Credits · soon"), `app/console/settings/page.tsx` (platform-only page: redirect to `/console`, "Network" eyebrow, `tabIndex=-1` h1, `role="alert"` error card, audit link), `components/console/StaffTable.tsx` (`MaskedPhone`, `formatAdded`, "You" tag, `StatusBadge`), `AddPersonDialog.tsx`, `PersonRowActions.tsx` (`ResetPinDialog`, Remove via `ConfirmWithReasonDialog`), `OneTimePinPanel.tsx`, `components/ui/ConfirmWithReasonDialog.tsx` (`summary` slot, `tone="danger"` focuses Cancel), `StatusBadge.tsx`, `@wp/domain` `errorCopy` (existing codes and copy), `lib/audit-copy.ts`, M 20261201000001 (`role_assignments.created_by`; bootstrap inserts without it → null).
 
-The architect's API, action names and error codes win over any name here marked **(proposed)**; the visible copy in §6 is binding unless the owner changes it. Example data: fixture platform admins **"E2E Platform Admin"** (viewer) and **"E2E Platform Admin 2"**, phones `+91 90000 0xxxx` shown masked; test-created admins from `+91 90000 5xxxx`.
+The architect's API, action names and error codes win over any name here marked **(proposed)**; the visible copy in §6 is binding unless the owner changes it. Example data: the fixture platform admin **"E2E Platform Admin"** (viewer, `+91 90000 0xxxx`) and a **test-created platform admin**, written "{other admin}" / "the other admin" below (tests create a throwaway one from `+91 90000 5xxxx`; seed-fixtures has only one platform admin; architect ruling C-5); phones shown masked.
 
 ---
 
@@ -23,7 +23,7 @@ The architect's API, action names and error codes win over any name here marked 
 ## 1. Entry points
 
 ### 1a. Nav item (platform admin only) — binding unless the owner picks Q1 (b)
-New link **"Platform admins"** → `/console/platform-admins`, roles `platform_admin` only, **no `needsCenter`** (works with no center at all, like Settings). Placed **after "Check-in poster" and before "Credits · soon"** (same rule as 13: existing order assertions stay true; only the full-list constants in `lib/console-nav.test.ts` gain a label).
+New link **"Platform admins"** → `/console/platform-admins`, roles `platform_admin` only, **no `needsCenter`** (works with no center at all, like Settings). Placed **after "Check-in poster" and before "Credits · soon"** (architect ruling C-1: this changes the full-list constants **and** the "Credits directly after Check-in poster" adjacency checks in `lib/console-nav.test.ts` l.129/201/244/254, plus the platform-admin nav order in `e2e/menu.spec.ts` l.156–165; all listed in spec "Existing code affected", pending owner OK).
 
 | # | Label | Href | Roles | `needsCenter` |
 |---|---|---|---|---|
@@ -60,7 +60,7 @@ New link **"Platform admins"** → `/console/platform-admins`, roles `platform_a
    - At the cap (n = 3): the button is **disabled** per ui-reference (line fill, ink text, `aria-disabled="true"`, stays focusable, does nothing when pressed) and the reason is shown directly under it (14, muted), referenced by `aria-describedby`: **"You can have up to 3 platform admins. Remove one to add another."**
    - Offline: disabled the same way, reason **"Connect to the internet to make changes."** (the shell's lime "No connection" banner shows too).
 5. **Single-admin note** (only when n = 1, i.e. the viewer is alone): info card (lime background, ink text, radius 24, icon "i" `aria-hidden`), not a live region: **"You're the only platform admin. Add a second one so someone can reset your PIN if you're locked out."**
-6. **Table** (paper card, radius 24, border line), caption (sr-only) **"Platform admins"**, sorted by name (as Staff). Columns:
+6. **Table** (paper card, radius 24, border line), caption (sr-only) **"Platform admins"**, sorted by when they became a platform admin, oldest first (`created_at`, then id; matches the "Since" column; architect ruling C-3). Columns:
    | Column | Content |
    |---|---|
    | **Name** | display name, plain text (no link); viewer's own row adds the existing **"You"** tag (mint, green text). |
@@ -258,7 +258,7 @@ If the architect reuses `role.assigned` / `role.removed` / `account.pin_reset`, 
 | L-1..L-4 | Audit labels | Platform admin added (new account) · Platform admin added (existing account) · Platform admin removed · Platform admin PIN reset |
 | — | Reused unchanged | `invalid_name`, `invalid_phone`, `weak_pin`, `reason_required`, `cannot_remove_self`, `already_removed`, `forbidden`, `rate_limited`, `idempotency_conflict`, `account_conflict`, generic error, "Reload", "Done", the `OneTimePinPanel` hand-over line, "Your access changed. Please sign in again." |
 
-New error copy (A-18, A-19, R-5, R-6, S-5) is **added** to `errorCopy` under a new surface (proposed `platform_admin`); existing copy for existing codes and surfaces stays byte-identical (`errorCopy-unchanged.test.ts`).
+New error copy (A-18, A-19, R-5, R-6, S-5) lives **web-local** in `apps/web/lib/platform-admins.ts` (`platformAdminErrorCopy`, spec API §4; architect ruling C-2, owner decision 4 (a)); every other code still uses `@wp/domain` `errorCopy`, unchanged. `packages/domain` is not touched.
 
 ---
 
@@ -267,7 +267,7 @@ New error copy (A-18, A-19, R-5, R-6, S-5) is **added** to `errorCopy` under a n
 - **Reused unchanged:** console shell and page pattern (Settings: eyebrow, h1, alert card, audit link, redirect for non-platform admins), `MaskedPhone`, `formatAdded`, `StatusBadge`, `OneTimePinPanel`, `ConfirmWithReasonDialog` (with `summary`), `Modal` + button classes, `FieldError`, `useOnline`, `useToast`, `nextKey`, `suggestPin`, the "You" tag style, row button classes from `PersonRowActions`.
 - **Reused with a new variant (existing files, no new shared component):** `AddPersonDialog` (`role="platform_admin"`: Reason field + confirm step, no center) and `ResetPinDialog` (`pinScope="platform_admin"`: no center, masked phone line, platform consequence). The architect may instead choose feature-local copies (§3); either way `nav.ts` gains one entry.
 - **New, feature-local:** `PlatformAdminsTable` (table ≥ 768 px, stacked cards below; own-row text; actions) and the page `app/console/platform-admins/page.tsx`, under `apps/web/components/console/` and `apps/web/app/console/`.
-- **Parallel overlap:** `nav.ts` and `lib/console-nav.test.ts` (13 also added an item; 13 merges first in R1.1-A); `AddPersonDialog`/`PersonRowActions` are not touched by 09, 10, 11 or 13 [Likely; architect to re-confirm from their plans]; `packages/domain` `errorCopy` (new codes) — touching `packages/domain` invalidates the Android E2E APK cache fingerprint once (no mobile change).
+- **Parallel overlap:** `nav.ts` and `lib/console-nav.test.ts` (13 also added an item; 13 merges first in R1.1-A); `AddPersonDialog`/`PersonRowActions` are not touched by 09, 10, 11 or 13 [Likely; architect to re-confirm from their plans]; `packages/domain` is not touched (error copy web-local, ruling C-2).
 
 ---
 
@@ -277,7 +277,7 @@ New error copy (A-18, A-19, R-5, R-6, S-5) is **added** to `errorCopy` under a n
 
 **UX-AC-2 (arrival and headings).** Given a platform admin selects "Platform admins", when the page loads, then the `<title>` is "Platform admins · Wellness Pass", there is exactly one h1 "Platform admins" with `tabIndex=-1`, and the table has the caption "Platform admins" and column headers Name, Phone, Status, Since, Added by and an sr-only "Actions".
 
-**UX-AC-3 (keyboard path).** Given the page with E2E Platform Admin (viewer) and E2E Platform Admin 2, when the viewer presses Tab from the top of the main content, then focus moves: "+ Add platform admin" → "Reset PIN for E2E Platform Admin 2" → "Remove E2E Platform Admin 2" → the Audit log link; the viewer's own row has no focusable control; every focused element shows the 2 px green focus ring; Enter or Space activates each button.
+**UX-AC-3 (keyboard path).** Given the page with E2E Platform Admin (viewer) and the other admin, when the viewer presses Tab from the top of the main content, then focus moves: "+ Add platform admin" → "Reset PIN for {other admin}" → "Remove {other admin}" → the Audit log link; the viewer's own row has no focusable control; every focused element shows the 2 px green focus ring; Enter or Space activates each button.
 
 **UX-AC-4 (masked phones, screen reader).** Given the page, when the accessibility tree is read, then every phone is exposed as "phone ending d d d d" (the `•` characters `aria-hidden`), no full number appears anywhere in the page's HTML or RSC payload, and the Remove and Reset PIN dialogs and the success panel also show only the masked phone.
 
@@ -295,9 +295,9 @@ New error copy (A-18, A-19, R-5, R-6, S-5) is **added** to `errorCopy` under a n
 
 **UX-AC-11 (busy, no double submit).** Given "Make platform admin", "Remove" or "Reset PIN" is pressed, while the request is out the button reads "Adding…" / "Removing…" / "Saving…", the fields and Cancel are disabled, Esc does nothing, and a second press sends nothing (one request per confirm, same idempotency key on a no-answer retry).
 
-**UX-AC-12 (remove dialog).** Given the viewer presses "Remove E2E Platform Admin 2", then the dialog title is "Remove E2E Platform Admin 2 as a platform admin?", the masked phone is shown, initial focus is on "Cancel", and the confirm button uses danger text on `#f7e8df` (≥ 4.5:1); when "Remove" is pressed with a reason shorter than 3 characters, nothing is sent and "Enter a reason (at least 3 characters)." is announced with focus in Reason; on success the toast "E2E Platform Admin 2 is no longer a platform admin." appears and focus moves to the h1.
+**UX-AC-12 (remove dialog).** Given the viewer presses "Remove {other admin}", then the dialog title is "Remove {other admin} as a platform admin?", the masked phone is shown, initial focus is on "Cancel", and the confirm button uses danger text on `#f7e8df` (≥ 4.5:1); when "Remove" is pressed with a reason shorter than 3 characters, nothing is sent and "Enter a reason (at least 3 characters)." is announced with focus in Reason; on success the toast "{other admin} is no longer a platform admin." appears and focus moves to the h1.
 
-**UX-AC-13 (reset PIN dialog).** Given the viewer presses "Reset PIN for E2E Platform Admin 2", then the title is "Reset PIN for E2E Platform Admin 2?", the masked phone and consequence S-2 are shown, focus starts in Reason; on success the panel "New temporary PIN for E2E Platform Admin 2" with "Any lockout is cleared." appears, and after "Done" focus returns to that row's "Reset PIN" and the row shows "! Must set PIN" (text + icon).
+**UX-AC-13 (reset PIN dialog).** Given the viewer presses "Reset PIN for {other admin}", then the title is "Reset PIN for {other admin}?", the masked phone and consequence S-2 are shown, focus starts in Reason; on success the panel "New temporary PIN for {other admin}" with "Any lockout is cleared." appears, and after "Done" focus returns to that row's "Reset PIN" and the row shows "! Must set PIN" (text + icon).
 
 **UX-AC-14 (server refusals announced).** Given the server answers `platform_admin_cap`, `already_platform_admin`, `last_platform_admin`, `not_found` or `forbidden`, when the answer arrives, then the exact copy from §6 appears in a `role="alert"` element inside the open dialog, prefixed by an `aria-hidden` "!", the dialog stays open (except `already_removed`, which closes with an info toast), and for `forbidden` and `platform_admin_cap` a "Reload" control is reachable by Tab.
 
@@ -309,7 +309,7 @@ New error copy (A-18, A-19, R-5, R-6, S-5) is **added** to `errorCopy` under a n
 
 **UX-AC-18 (offline).** Given the page is open, when the browser goes offline, then "+ Add platform admin" shows "Connect to the internet to make changes." under it with `aria-disabled="true"`, "Reset PIN" and "Remove" are disabled, and an open dialog keeps its typed values with its submit disabled; when back online, all are enabled without a reload.
 
-**UX-AC-19 (access lost).** Given E2E Platform Admin 2 has the page open and is removed by E2E Platform Admin, when Admin 2 next submits any dialog or navigates, then they land on sign-in with "Your access changed. Please sign in again." (polite, not an error), and no platform admin data is shown after that.
+**UX-AC-19 (access lost).** Given the other admin has the page open and is removed by E2E Platform Admin, when the other admin next submits any dialog or navigates, then they land on sign-in with "Your access changed. Please sign in again." (polite, not an error), and no platform admin data is shown after that.
 
 **UX-AC-20 (axe).** Given the page (2 admins; 1 admin with note; 3 admins at cap; read-error state) and each dialog state (Add step 1 with errors, Add step 2, success panel, Remove, Reset PIN), when axe runs with WCAG 2.1 A/AA rules, then it reports 0 violations.
 
