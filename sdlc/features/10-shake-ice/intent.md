@@ -1,5 +1,5 @@
 # Intent: Shake "With ice" / "Without ice"
-Author: Sid Krishnaraj (drafted by planner) · Status: **draft** · Date: 2026-12-22 · Facts read on `feat/10-shake-ice` at c49a129 (= main)
+Author: Sid Krishnaraj (drafted by planner) · Status: **approved (owner, 22 Dec 2026 12:19 IST, all recommendations Q-1..Q-8: kind `shake_ice` "Shake ice"; own `ice_*` order columns; choice shown and required only while the centre has ≥ 1 active ice item; `shake_ice` exempt from `last_active_item`; no backfill; missing `iceId` = null; listed existing-test edits approved (`checkin.test.ts` l.110, `menu-copy.test.ts` l.30/42, `menu.spec.ts` l.89, signature pins 0028/0037/0052); architecture-lock order 09 → 10 → 12 → 11)** · Date: 2026-12-22 · Facts read on `feat/10-shake-ice` at c49a129 (= main)
 Roadmap item: 10-shake-ice · Release: R1.1 (batch R1.1-B, before 12) · Source: owner demo feedback 21 Dec, item 1: "shake should have option of with ice and without ice like tea temperature". Owner decision 21 Dec 18:24: **ice is a per-centre option in the Drinks menu, like tea temperature** (roadmap R1.1 batches).
 
 ## Problem
