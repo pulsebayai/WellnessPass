@@ -3,7 +3,8 @@
 // Local stack only (ci.yml functions job); not in the hosted regression list. Service key; no pin-login calls.
 // Data: throwaway centers e2e-tmp-<runId>-<n> inserted by the service role, left deactivated, never deleted.
 // Actor (deterministic, 12 spec R-4): the fixture platform admin +91 90000 00004 when it is active and not pending a
-// PIN change, else the oldest active non-pending platform admin (role row created_at, id). Several may be active:
+// PIN change, else (this file runs on the local stack only, LOCAL; architect N-1) the oldest active non-pending
+// platform admin (role row created_at, id); withPlatformAdmin() refuses off the local stack. Several may be active:
 // the partial unique index role_assignments_one_active_platform is per user, not global. If none qualifies, a
 // throwaway one (+91 90000 5xxxx, "E2E Tmp PA <runId>") whose assignment is revoked in finally and whose user is
 // then deleted.
@@ -35,6 +36,7 @@ async function newCenter(admin: SupabaseClient): Promise<string> {
 }
 
 async function withPlatformAdmin(admin: SupabaseClient, fn: (actor: string) => Promise<void>): Promise<void> {
+  if (!LOCAL) throw new Error('withPlatformAdmin: local stack only (fixture-or-oldest fallback, architect N-1)');
   const existing = await admin.from('role_assignments').select('user_id')
     .eq('role', 'platform_admin').is('revoked_at', null)
     .order('created_at', { ascending: true }).order('id', { ascending: true });

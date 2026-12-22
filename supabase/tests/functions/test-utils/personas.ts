@@ -7,8 +7,10 @@
 // - Platform admin: the partial unique index role_assignments_one_active_platform is per user (one active
 //   platform_admin row per person), not global, so several platform admins may be active (12: up to 3).
 //   platformAdmin() picks deterministically (12 spec Test strategy, R-4): the fixture …0004 when it is active and
-//   not pending a PIN change, else the oldest active non-pending one (order created_at, id), and never changes it;
-//   only when none qualifies does it create a throwaway one. throwawayPlatformAdmin() always creates one (5xxxx
+//   not pending a PIN change, and never changes it. Only on the local/ephemeral stack (SUPABASE_URL on 127.0.0.1 or
+//   localhost) may it fall back to the oldest active non-pending one (order created_at, id) and then to a throwaway;
+//   off the local stack (hosted dev, staging) it fails with a fixed message instead, so it can never act as the
+//   owner's real second admin (12 architect review N-1). throwawayPlatformAdmin() always creates one (5xxxx
 //   user, "E2E Tmp PA <runId> <n>"); cleanup() revokes every throwaway assignment before deleting the users.
 // Fixture users and fixture roles are never modified (spec Test strategy §5).
 // 03 change #8 (D-38, owner 3 Dec; spec Test strategy §3 #8): memberships and wallet history are never deleted, so
@@ -30,6 +32,11 @@ export const POOL_LAST = '+919000099999';
 
 /** The seeded fixture platform admin (docs/test-data.md). Tests act as it but never change it. */
 export const FIXTURE_PLATFORM_ADMIN_PHONE = '+919000000004';
+
+/** True when SUPABASE_URL is the local/ephemeral stack (the only place the platformAdmin() fallbacks apply). */
+export function isLocalStack(url: string = Deno.env.get('SUPABASE_URL') ?? ''): boolean {
+  return /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/.test(url);
+}
 
 /** A random member-pool phone that no profile holds yet (service-role pre-check, ≤ 5 draws). The phone is not
  * reserved: the caller creates the account (directly or through console-admin) right after. */
@@ -133,11 +140,27 @@ export class Personas {
   }
 
   /** The platform admin tests act as (deterministic, 12 spec R-4): the fixture +919000000004 when it is active and
-   * not pending a PIN change; else the oldest active non-pending one (role row created_at, id); else a throwaway.
-   * Never changes the one it picks. */
+   * not pending a PIN change. Local stack only: else the oldest active non-pending one (role row created_at, id),
+   * else a throwaway. Off the local stack it fails instead (architect N-1). Never changes the one it picks. */
   async platformAdmin(): Promise<Persona> {
     if (this.pa) return this.pa;
     const ids = await this.activePlatformAdminIds();
+    if (!isLocalStack()) {
+      const fx = await this.admin.from('profiles').select('id, display_name, phone_e164')
+        .eq('phone_e164', FIXTURE_PLATFORM_ADMIN_PHONE).maybeSingle();
+      if (fx.error) throw new Error(`personas: fixture platform admin read failed: ${fx.error.message}`);
+      const id = fx.data?.id as string | undefined;
+      if (!id || !ids.includes(id)) {
+        throw new Error('personas: the fixture platform admin +919000000004 is not active; off the local stack no other platform admin is used');
+      }
+      const pin = await this.admin.from('auth_pins').select('must_change_pin').eq('user_id', id).maybeSingle();
+      if (pin.error) throw new Error(`personas: platform admin auth_pins read failed: ${pin.error.message}`);
+      if (pin.data?.must_change_pin === true) {
+        throw new Error('personas: the fixture platform admin +919000000004 has a pending PIN change; off the local stack no other platform admin is used');
+      }
+      this.pa = { id, phone: fx.data!.phone_e164 as string, displayName: fx.data!.display_name as string };
+      return this.pa;
+    }
     if (ids.length > 0) {
       const pins = await this.admin.from('auth_pins').select('user_id, must_change_pin').in('user_id', ids);
       if (pins.error) throw new Error(`personas: platform admin auth_pins read failed: ${pins.error.message}`);
