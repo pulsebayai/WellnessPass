@@ -411,3 +411,10 @@ Checked against architecture.md (main da660fa), the approved spec.md (Data model
 - **State:** S5 red for the stated reasons. testIDs: none. No deviation (both files on "Files that change"). Local type check passed (Deno 2 with signature-only stubs for the two JSR imports, jsr.io blocked here; stubs deleted).
 - **Assumptions:** [Certain] check order: a bad `iceId` with a bad slug → `center_not_found` and with shake null → `invalid_request` (spec: joins the existing ids test after the slug check, before `validateOrderSelection`). [Certain] same key with `iceId` absent / null / other item vs the stored body → `idempotency_conflict` (hash over the body as sent). [Likely] §10.1 (b) `menu.deactivate` of the only ice item through `console-admin` is not blocked by an open check-in (FOR NO KEY UPDATE vs FOR KEY SHARE, as 08-B §5.3).
 - **Next:** sdlc-builder S5 (`member-checkin/index.ts` only).
+
+#### builder · S5 · 2026-12-23
+- **Read:** CLAUDE.md, architecture.md (D-32, D-48, D-68), spec.md AC-17 + API → `member-checkin`, plan.md S5 + tester S5 handoff (red 51160750923).
+- **Produced:** f9f6c64 `build: 10 S5 member-checkin iceId` — `supabase/functions/member-checkin/index.ts` only: `const iceId = optUuid(p.iceId)`; `iceId === undefined` joins the existing `invalid_request` test (after the slug check, before `validateOrderSelection`, before any SQL); RPC args gain `...(iceId !== null ? { p_ice_id: iceId } : {})`. Request hash untouched (still over the body as sent, D-48). No new log line (D-32). No test path edited.
+- **State:** green run **51163648763** (head f9f6c64): all jobs success incl. `functions` (all 8 S5 cases + existing member-checkin cases pass) and `zz-functions-log` 6/6. testIDs: none. Deviations: none. Attempts: 1.
+- **Assumptions:** [Certain] a non-UUID `iceId` with shake null answers `invalid_request` from the shared test, as the tester's handoff expects.
+- **Next:** sdlc-verifier S5.
