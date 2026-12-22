@@ -571,4 +571,127 @@ Role hierarchy among platform admins · two-person approval · notification · c
 9. **"Added by"** from `role_assignments.created_by` (no new read path; R-5 edge) [rec] · read it from the audit row instead (works for deleted adders, but needs an audit read on the page).
 
 ## Test strategy
-(tester, after merge)
+Tester, 22 Dec 2026 (Stage 2, docs only; no test file exists yet). Every row below is written red before the builder's step (fast lane, D-44); migration, RLS/grants, PIN/auth and CI steps are never batched. Numbers assume 10 merges first (10 plans pgTAP 0057–0060 and `10_down`); if 10's names move, the tester renumbers before writing.
+
+### 1. Data and isolation rules (test-data hygiene, architecture.md Release policy)
+- **Never touch the fixture platform admin `+91 90000 00004`** (no remove, no reset, no PIN write, no revoke) in any Deno, Playwright or script test. Every platform admin that is removed, reset, made pending or raced is a **throwaway**: a deletable `+91 90000 5xxxx` user ("E2E Tmp PA <runId> <n>", synthetic `.invalid` email), never given a membership (so `personas.cleanup()` can delete it; `role_assignments.user_id` cascades). Setup inserts these rows with the service role (R-1 tooling, bypasses the cap on purpose); the system under test is only ever the three new functions / `console-admin` / web.
+- **Baseline and restore:** each 12 Deno/Playwright file records the set of active platform-admin user ids at start (B) and asserts in `finally`/`afterAll` that the active set equals B again (throwaways revoked or deleted). New-phone adds through `console-admin` register the returned `userId` with `personas.track()`; a refused add asserts no GoTrue user, profile or audit row exists for its phone.
+- **pgTAP:** everything in one rolled-back transaction, personas `+91 90000 012xx` (new range, in-transaction only), plus the file's own PA/PA2/PA3. The `db` stack has no seed, so pgTAP counts are exact.
+- **Hosted:** no 12 write runs on hosted dev or staging (cap 3 + the owner's real second admin on staging, R-4); hosted gets only the read-only and refusal cases marked H below, and prod gets only the smoke rows (§8). Reasons carry a run marker (`E2E pa <runId>`), never a phone or name.
+- Concurrency cases are **local stack only** (`ignore: !LOCAL`), not in `regression.yml`.
+
+### 2. Helpers (tester-owned, test paths; not assertions)
+- `supabase/tests/functions/test-utils/personas.ts` `platformAdmin()`: pick the fixture platform admin by phone `+919000000004` when it is active and not pending; else the oldest active non-pending one (`order created_at, id`); else a throwaway as today. Fix the stale header comment (the unique index `role_assignments_one_active_platform` is per user, not global). New helpers: `throwawayPlatformAdmin({pending?})` (5xxxx user + active `platform_admin` row, tracked) and `activePlatformAdminIds()`.
+- `supabase/tests/functions/admin-sql-concurrency.test.ts` `withPlatformAdmin()` (l.34–43) has the same `.limit(1)`: same deterministic pick (helper code inside a test file; no assertion changes; listed in §11 for transparency).
+- `bootstrap-platform-admin.test.ts`: unchanged. It revokes every active platform admin except …0004 and re-seeds; 12 files leave the active set = B, so its start state is unchanged. `member-checkin.test.ts` l.591 (`one active platform admin again`, local) stays green for the same reason. Deno runs files alphabetically and sequentially; the new files' names are chosen so neither runs while another file expects a fixed count.
+
+### 3. pgTAP (`supabase test db`, job `db`; not prod-safe)
+- **`supabase/tests/0061_platform_admins_12.test.sql`** (behaviour, service-role claims as `console-admin`; 0010/0044 call pattern):
+  - AC-2: owner insert of each of the four actions with null reason → 23514 `audit_reason_required`; with a reason → ok; the 11 earlier actions still refused (one line each).
+  - AC-3/AC-4: add new phone (profile, `auth_pins` hash + `must_change_pin`, one row `created_by` = actor, exactly one `account.platform_admin_created` row with the exact `to_jsonb` shape); add existing M, S and CA (profile/`auth_pins` byte-equal before/after incl. counters, typed name ignored, other roles and memberships unchanged, one `role.platform_admin_added` row).
+  - AC-5: PA2's phone and own phone → `already_platform_admin`, stored (replay returns it), nothing written.
+  - AC-6 (sequential half): 3 active incl. one **pending** → pre-check `platform_admin_cap` and add `platform_admin_cap` (stored); 2 active + 1 revoked → add succeeds (revoked rows don't count).
+  - AC-7: every input code and its stored/not-stored status (`idempotency_keys` row present or absent); reason boundaries trimmed 2/3/200/201 chars and whitespace-only; phone regex edges (`+915…`, 9 and 11 digits); name 1/2/80/81 (new phone only, stored); malformed bcrypt hash; null `p_new_user_id`.
+  - AC-8: CA, S, M → `forbidden`; pending actor → `pin_change_required` (pre-check and each function); a PA who also holds a center role acts as PA (audit `actor_role` `platform_admin`).
+  - AC-9/AC-10: remove → `revoked_at`/`revoked_by`, audit shape; then (JWT claims with a live session, 0015 pattern) `is_platform_admin()` false for the removed user, sessions/PIN/center roles unchanged. Refusals: own row `cannot_remove_self`, staff/center_admin row and unknown id `not_found`, revoked row `already_removed` (all stored); null id `invalid_request`, bad reason, non-PA actor (not stored). `last_platform_admin` is documented as unreachable (actor live ≠ target ⇒ ≥ 2 active); no test can reach it without disabling the actor check, so it is covered only by the catalog (AC-1) and copy (§6).
+  - AC-11 (sequential under one session, the deterministic half): after PA removes PA2 in a subtransaction, PA2's remove of PA → `forbidden` (actor not live), stored; active count never 0 across all cases (a final `count ≥ 1` line).
+  - AC-13/AC-14: reset (locked + pending target and a plain one): hash replaced, `must_change_pin`, `failed_attempts 0`, `locked_until` null, every `auth.sessions` row of the target deleted (rows inserted by the test), audit `before`/`after`; refusals own id `cannot_reset_self` (not stored), staff/member/removed PA/unknown → `not_found` (stored), bad hash/reason, non-PA.
+  - AC-12/AC-15 pins (green on arrival): `admin_remove_role` on a platform row → `forbidden`, `admin_check_assign`/`admin_create_or_attach` with `platform_admin` → `invalid_role`, `admin_reset_pin`/`can_reset_pin` refuse a platform-admin target.
+  - AC-17: replay same key + hash → stored reply, no second row; same key + other hash → `idempotency_conflict`, for all three functions; the three idempotency action names.
+  - D-23 / privacy: no new audit row contains the phone (any form), display name, PIN hash; `after` keys are exactly the spec's.
+  - AC-20 (RLS half): as CA (live session) `console_audit_events` shows none of the four rows; as PA they show with `center_id` null and category `role`.
+- **`supabase/tests/0062_grants_12.test.sql`** (AC-1): the five signatures exist with one overload each, `prosecdef`, `proconfig = {search_path=""}`, `provolatile` (`platform_admin_actor_live` volatile); EXECUTE = service_role only (PUBLIC/anon/authenticated none); anon definer set still exactly `{tv_board, tv_center, tv_settings}`; authenticated private EXECUTE set unchanged; the `audit_reason_required` definition lists the 15 actions; no new table/column/index/policy/view/sequence (catalog counts vs the 10 baseline by name).
+
+### 4. Deno (`pnpm test:functions`, job `functions`; local stack unless marked H)
+- **`supabase/tests/functions/console-admin-platform.test.ts`** (real sessions via `sessionFor`, pin-login budget per `ip-budget.ts`):
+  - AC-3 end to end: add new phone → 200 `{ok, userId, assignmentId, existingAccount:false}`; `pin-login` with the temporary PIN → `pin_change_required`; `pin-change` → session; console admission as platform admin (a platform-only action such as `platform.settings` read path or a `platform_admin.add` pre-check answer, no write).
+  - AC-4 existing account (pool member is **not** used: a 5xxxx staff throwaway) keeps PIN: old PIN still signs in.
+  - AC-6 GoTrue side: at cap (3 active) → 409 `platform_admin_cap` and **no GoTrue user** for the phone (Auth admin lookup); `reason_required`/`weak_pin`/`invalid_phone`/non-string params → 400 before any GoTrue call (no user created).
+  - AC-17: replay with the same key returns the stored reply and creates no second GoTrue user; `tempPin` excluded from the hash (same key, other PIN → stored reply); other reason → `idempotency_conflict`.
+  - AC-18: status map (409/409/409/403 and reused codes); remove/reset happy paths and refusals over HTTP; reset revokes the target's sessions (its old access token now gets 401 from `console-admin`, as `getuser-signed-out.test.ts`).
+  - H (hosted-safe, also local): token-less POST with `action: platform_admin.add` → 401 `unauthorized`; staff/CA fixture → 403 `forbidden` for all three actions (pre-claim, nothing stored or created). Joining `regression.yml`'s hosted list is a CI change (builder) and is **not proposed**; these H cases run on PRs only unless the owner asks (then a regression-wiring case is added).
+  - Log hygiene: `zz-functions-log.test.ts` (unchanged, runs last) covers the new actions automatically; the file uses 5xxxx phones and suggested PINs the log check already searches for.
+- **`supabase/tests/functions/platform-admin-concurrency.test.ts`** (local only; `menu-concurrency.test.ts` method: T1 on its own direct Postgres connection held open, T2 over PostgREST RPC or `console-admin`, a 50 ms `pg_blocking_pids` poller; "waits" = T2's backend seen blocked by T1's pid before T1 ends):
+  1. **Class-12 probe:** T1 holds `pg_advisory_xact_lock(12, 0)` → add, remove and reset each wait; `admin_check_platform_admin_add` and a 02 `admin_remove_role` (staff row at a throwaway center) do not.
+  2. **AC-11 cross-removal:** throwaways X, Y active. T1: X removes Y (open); T2: Y removes X → waits; T1 commits → T2 `forbidden` (stored; replay same key → same). X active, Y revoked, one `role.platform_admin_removed` row. Mirror: T1 rolls back → T2 succeeds. Then 10 free-running rounds via `console-admin` HTTP (`Promise.all`), each: exactly one 200, the other 403 `forbidden`, exactly one of the pair active.
+  3. **Three-way:** X→Y, Y→Z, Z→X concurrently: successes = 3 − remaining, remaining ≥ 1, every refusal `forbidden`.
+  4. **AC-6 cap race:** arrange exactly 2 active (local B ∈ {0, 1}; plus throwaways), T1 holds class 12; two HTTP adds of two new 5xxxx phones both pass the pre-check and create GoTrue users, both wait; release → exactly one 200, the other 409 `platform_admin_cap` (stored) and its GoTrue user compensated (no auth user/profile/audit row); active = 3 (never 4).
+  5. **AC-16 reset vs remove:** T1: X resets Y; T2: Y removes X → waits → `forbidden` (pending PIN); X active, Y pending, Y's sessions gone. Mirror: T1: Y removes X; T2: X resets Y → `forbidden`.
+  6. **Add vs removal of the adder:** T1: X removes Y; T2: Y adds a new phone (HTTP) → waits → 403 `forbidden`, GoTrue user compensated.
+  7. **Lock order, no deadlock:** T1 holds the phone lock of phone P then T2 adds P (waits on the phone lock, not class 12); concurrent add(P) + remove(other) both finish (no 40P01).
+
+### 5. Down test and CI (owner decision 6 (a))
+- **`supabase/tests/migrations/12_down.test.sh`** exactly as "Down test (owner decision 6)" (local-only guard first; reset to 10's last version, F10; up + repair; diff = the five functions + the CHECK text; one add through the function; down → F10 with the added admin still active and its audit row intact; re-up; reverted repair + reset `--version 20261223000001` → F12; final full reset checked by name). Test data: 5xxxx-style profile created by the script, no fixture.
+- **`scripts/tests/regression-wiring.test.sh`:** new cases (next numbers after 10's) for a single db-job step "Migration test 12 downs" running `bash supabase/tests/migrations/12_down.test.sh 2>&1 | tee test-results/db-migrations-12.tap; test ${PIPESTATUS[0]} -eq 0`, exactly one in the workflow, and its TAP→JUnit line; plus the case-12 edit in §11.
+
+### 6. Vitest (`pnpm test`, job `unit`)
+- `apps/web/lib/platform-admins.test.ts`: `PLATFORM_ADMINS_MAX = 3`; `PLATFORM_ADMIN_LOCAL_CODES` exact order; `platformAdminErrorCopy` exact ux §6 strings for A-18, A-19, R-5, R-6 (`{name}`), S-5; every other code delegates byte-identically to `@wp/domain` `errorCopy`; shared validation (reason trim 3–200, name 2–80, phone, `isValidPin`).
+- `apps/web/lib/platform-admins-query.test.ts` (mocked Supabase): three reads, `role='platform_admin'` + `revoked_at is null`, order; `maskedPhone` only (no `phone_e164`, no 10-digit run anywhere in the serialised result, cycle-safe replacer); `addedBy` initial/name/former; `isSelf`; any read error → `{ok:false}`.
+- `apps/web/lib/console-admin-platform-codes.test.ts`: `consoleAdmin` keeps the four codes; look-alikes (`platform_admin_caps`, `Last_platform_admin`) → `error` (08-B pattern).
+- `apps/web/lib/console-actions-platform-admins.test.ts`: each action calls `admit()` first; non-PA viewer → `forbidden` with no `consoleAdmin` call; no `centerId` in the body and `wp_active_center` never read (D-30 inverse); UUID/reason/PIN shortcuts; `unauthorized`/`pin_change_required` → access-changed redirect; `addPlatformAdmin` reply has no phone/PIN; the four local codes map to `error` for a non-`platform_admin.*` action (`call()` rule, FR-4).
+- `apps/web/lib/console-nav.test.ts`: a new describe "Platform admins (12)": entry `{kind:'link', label:'Platform admins', href:'/console/platform-admins', roles:['platform_admin']}`, no `needsCenter` (enabled with no center), directly after "Check-in poster" and directly before Credits; absent for center admins (plus the §11 edits).
+- `apps/web/lib/audit-copy.test.ts`: a new describe: labels L-1..L-4, summaries read only the allow-listed keys and stay clean under the fuzz (`assertClean`), category `role` / "Staff and accounts" for the four actions.
+
+### 7. Playwright (`pnpm test:e2e`; L = ephemeral stack only, `test.skip(!isLocalStack())` first; N = read-only, runs on hosted too)
+- `apps/web/e2e/platform-admins.spec.ts`:
+  - N (dev only, see §12 Q-T1): PA …0004 opens the page: h1, title, count line = the service-role count, own row "You" + P-16 and no buttons in the DOM, masked phones only (no full number in HTML or RSC payload), audit link `?scope=platform&category=role` resolves.
+  - N/H: CA …0003 → no nav item; `/console/platform-admins` lands on `/console`, no platform admin name or phone in HTML or RSC (UX-AC-1, AC-19).
+  - L: add new phone → confirm step → one-time panel → toast → row `! Must set PIN`, PIN gone from DOM (UX-AC-9, UX-AC-10, AC-3); add existing account (5xxxx staff throwaway) → A-15 heading with the account's own name, no PIN; remove (UX-AC-12, AC-9) and reset (UX-AC-13, AC-13) on throwaway rows; server refusals in dialog (UX-AC-14): `platform_admin_cap` (dialog opened at 2, third inserted by service role before submit), `already_platform_admin` (the viewer's own phone), `not_found` (target deleted / removed by service role before submit), `already_removed` (target revoked before submit → info toast, closes), `forbidden` (viewer's role revoked… only for a throwaway viewer signed in by the test, never …0004); cap state disabled with reason (UX-AC-6); only-you note when B = {…0004} (UX-AC-7); offline (UX-AC-18, `context.setOffline`); access lost (UX-AC-19: throwaway viewer B removed by …0004 in a second context, then B submits → access-changed sign-in copy); double submit (UX-AC-11, one request counted by route spy).
+- `apps/web/e2e/platform-admins-a11y.spec.ts` (L): axe 0 violations for each UX-AC-20 state; keyboard order UX-AC-3; focus rules UX-AC-8/9/12/13 and §3e; status text + icon UX-AC-15; target sizes UX-AC-16; 320 px / 200 % text stacked cards, no horizontal scroll, phone not broken (UX-AC-17).
+- `apps/web/e2e/audit-log.spec.ts` gets no edit; a new L case in `platform-admins.spec.ts` checks the four rows in Platform scope with labels and no phone/id/JSON (AC-20).
+
+### 8. Prod smoke (`smoke.spec.ts`, `@smoke`, read-only, prod-safe)
+- anon `rpc/admin_check_platform_admin_add`, `rpc/admin_add_platform_admin`, `rpc/admin_remove_platform_admin`, `rpc/admin_reset_platform_admin_pin` → refused (4xx: 401/403/404, 42501 or PGRST202), nothing executed (nil UUIDs, as the 08-B rows);
+- token-less POST to `console-admin` `{action:'platform_admin.add'}` → 401 `unauthorized`, no CORS header on hosted targets.
+
+### 9. Manual (release record, not automated)
+Intent metric 1 (read-only count ≥ 2 on staging after the checklist and on prod at go-live), metric 4 stopwatch (≤ 5 min), UX-AC-21 (keyboard + NVDA/VoiceOver), metric 2's DB check (every `*.platform_admin_*` row has a reason: a read-only query in `sdlc/releases/R1.1.md`).
+
+### 10. AC → test map
+| AC | Type | File | Prod-smoke-safe |
+|---|---|---|---|
+| AC-1 | pgTAP | 0062_grants_12 | smoke §8 (anon refused) |
+| AC-2 | pgTAP | 0061 | no |
+| AC-3 | pgTAP · Deno · Playwright L | 0061 · console-admin-platform · platform-admins.spec | no |
+| AC-4, AC-5 | pgTAP · Deno · Playwright L | same | no |
+| AC-6 | pgTAP · Deno (race 4) | 0061 · console-admin-platform · platform-admin-concurrency | no |
+| AC-7 | pgTAP · Deno (Edge input codes) | 0061 · console-admin-platform | no |
+| AC-8 | pgTAP · Deno H | 0061 · console-admin-platform | no (H on PR only) |
+| AC-9, AC-10 | pgTAP · Deno · Playwright L | 0061 · console-admin-platform · platform-admins.spec | no |
+| AC-11 | pgTAP (sequential) · Deno (races 2, 3) | 0061 · platform-admin-concurrency | no |
+| AC-12, AC-15 | pgTAP pins + existing 0010 l.651/l.995, console-admin.test l.693 | 0061 | no |
+| AC-13, AC-14 | pgTAP · Deno · Playwright L | 0061 · console-admin-platform · platform-admins.spec | no |
+| AC-16 | Deno (race 5) | platform-admin-concurrency | no |
+| AC-17 | pgTAP · Deno | 0061 · console-admin-platform | no |
+| AC-18 | Deno (+ zz-functions-log) · smoke | console-admin-platform · smoke.spec | 401 row only |
+| AC-19 | Vitest · Playwright N/L | console-actions-platform-admins, platform-admins-query · platform-admins.spec | no |
+| AC-20 | pgTAP · Vitest · Playwright L | 0061 · audit-copy.test · platform-admins.spec | no |
+| Down | script | 12_down.test.sh + regression-wiring | no |
+| UX-AC-1 | Vitest · Playwright N | console-nav.test · platform-admins.spec | no |
+| UX-AC-2, 4, 5, 7 | Playwright N (dev) / L | platform-admins.spec | no |
+| UX-AC-3, 8–13, 15–17, 20 | Playwright L | platform-admins-a11y.spec, platform-admins.spec | no |
+| UX-AC-6, 14, 18, 19 | Playwright L | platform-admins.spec | no |
+| UX-AC-21 | manual | R1.1 release record | — |
+
+### 11. Existing test lines that change (owner OK needed; value additions, nothing weakened)
+1. `apps/web/lib/console-nav.test.ts` l.129 `PA_LABELS`: add `'Platform admins'` after `'Check-in poster'` (this constant also drives l.142 `NAV_ITEMS` exact list).
+2. same file l.201 (platform_admin `want`): same addition.
+3. l.244: "Credits directly after Check-in poster" → "Platform admins directly after Check-in poster" (the NAV_ITEMS case); add "Credits directly after Platform admins" (l.245 "Credits last" unchanged).
+4. l.254 (role loop): for `platform_admin` the next label after Check-in poster is "Platform admins"; `center_admin` unchanged.
+5. `apps/web/e2e/menu.spec.ts` l.156–165 (PA nav links in order): append `'Platform admins'` after `'Check-in poster'` (missed by spec and ux).
+6. `supabase/tests/0042_characterization_07.test.sql` l.239 + l.246: the "current ⊆ recorded ∪ additions" exclusion list gains the four 12 actions (the prosrc scan will find them in the new definers).
+7. `supabase/tests/0046_audit_read.test.sql` l.66 (`t46_actions`): add the four actions with category `role` (the l.146 guard requires the list = every action written); l.110–111 seed guard `k=29` → `k=33` ("29 action rows at K" → 33).
+8. `scripts/tests/regression-wiring.test.sh` case 12 (l.202–207 comment, l.256–260): migration-test list gains `12_down` and the counts rise by one (after 10's own +1: 10 → 11 steps, 11 → 12 switch-offs).
+9. Helpers, not assertions (listed for transparency): `personas.ts` `platformAdmin()` + header comment; `admin-sql-concurrency.test.ts` `withPlatformAdmin()` deterministic pick.
+Conditional: `apps/web/lib/console-dialogs-redirect.test.ts` mocks `@/app/console/actions` with a fixed export list; if the `AddPersonDialog`/`ResetPinDialog` platform variants reference `addPlatformAdmin`/`resetPlatformAdminPin` at render time with the prop absent, the mock needs two additive entries (owner OK). The builder can avoid it by referencing them only in the platform branch.
+Checked and unchanged: 0007 l.122–127, 0022 l.106–113, 0034/0043 reason guards, 0009/0055/0056 anon definer sets, 0055 authenticated private set (the new helper is service_role only), 0010 l.651/l.995, console-admin.test.ts l.164–170/l.693, `audit-copy.test.ts` l.410 (fixture length 23), `errorCopy*.test.ts` (if decision 4 (a)), `seed-fixtures.test.ts` l.109, `bootstrap-platform-admin.test.ts`, `member-checkin.test.ts` l.591, `poster.spec.ts` l.444/l.513 (relative order only), `03_down`–`09_down` (versioned resets, final reset by name).
+
+### 12. Contradictions and questions (spec ↔ ux)
+- **C-1 Nav test claim:** ux §1a says only the full-list constants change; in fact l.244 and l.254 adjacency asserts also change (spec R-7 agrees), and `menu.spec.ts` l.164 is missed by both.
+- **C-2 Error codes:** ux §6 last line adds the five strings to `@wp/domain` `errorCopy` under a new surface; spec decision 4 (a) keeps them web-local. Tests follow the owner's pick; with (b) `errorCopy.test.ts` `API_CODES`/`APPLICABLE` need owner-OK edits and the Android APK cache rebuilds once.
+- **C-3 Row order:** ux §2a 6 "sorted by name"; spec API §3 orders the read by `created_at, id`. Tests need one rule (recommend name, as Staff, with `created_at, id` tie-break).
+- **C-4 Empty read:** ux §2c treats 0 rows as a failed read; spec API §3 returns `{ok:true, rows:[]}`. Recommend spec adds "0 rows → `{ok:false}`".
+- **C-5 Fixture "E2E Platform Admin 2":** ux examples and UX-AC-3/12/13/19 name a second fixture platform admin that `seed-fixtures.ts` does not have (spec: seed unchanged; PA2 exists only in pgTAP). Tests use throwaway 5xxxx admins ("E2E Tmp PA …"); the UX-ACs are read with that name substituted.
+- **C-6 Stored vs not stored:** `cannot_reset_self` is decided before the claim (not stored) while `cannot_remove_self` is after the claim (stored); tests pin the spec as written; flag only in case the asymmetry is unintended.
+- **Q-T1 (owner):** on staging the page would render the owner's real second admin's name in Playwright failure screenshots/traces. Recommend the N page-content case runs on ephemeral and dev only (`TARGET != staging`); the CA-redirect case runs everywhere.
+- **Q-T2 (owner):** keep the H refusal cases PR-only (recommended, no CI change) or add `console-admin-platform.test.ts` to the hosted list (needs a builder CI step + a regression-wiring case; writes nothing on hosted).
