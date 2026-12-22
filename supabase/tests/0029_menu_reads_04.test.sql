@@ -170,8 +170,8 @@ select is(
   array['visit_id:uuid', 'center_id:uuid', 'center_name:text', 'token_no:integer', 'service_day:date',
         'status:visit_status', 'accepted_at:timestamp with time zone', 'tea_state:order_state', 'tea_label:text',
         'temperature_label:text', 'surprise:boolean', 'shake_state:order_state', 'shake_label:text',
-        'end_reason:visit_end_reason', 'ended_at:timestamp with time zone', 'is_current_day:boolean', 'refunded:boolean'],
-  'my_visits: the 13 04 columns in spec order + end_reason, ended_at, is_current_day, refunded appended (names + types)');
+        'end_reason:visit_end_reason', 'ended_at:timestamp with time zone', 'is_current_day:boolean', 'refunded:boolean', 'ice_label:text'],
+  'my_visits: the 13 04 columns in spec order + end_reason, ended_at, is_current_day, refunded (05/07) and ice_label (10) appended (names + types)');
 
 -- (19)–(24) my_visits rows: own visits with token, status, both order states and labels
 select pg_temp."as"('M');
