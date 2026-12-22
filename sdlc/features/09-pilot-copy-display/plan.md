@@ -269,3 +269,18 @@ Checked against architecture.md (grants rule + D-60 exception, D-44 never-batche
 - **State:** S1 done by the architect; box left unticked for the verifier check.
 - **Assumptions:** [Certain] spec item 6's `select=` refusal row is left out of the prod smoke rows, following plan S1 (AC-6 `select=` is Uncertain, P-7; add it only if the red/green run proves it and the owner keeps the row). [Certain] the architecture-lock order change (owner 22 Dec 12:19) is recorded in roadmap.md on main, not here.
 - **Next:** sdlc-verifier (S1 check: diff vs spec l.188–196 and plan S1), then sdlc-tester S2.
+
+#### tester · S2 · 2026-12-22
+- **Read:** CLAUDE.md (fast lane), architecture.md (test paths, grants, D-60 amended), spec.md (Data model changes, AC-1..AC-4, Test strategy §1, §3), plan S2 + Architect review; 0009, 0040, 0050, 0055 patterns.
+- **Produced:** new `supabase/tests/0056_tv_center_09.test.sql` (plan 21: 1 fixture guard; AC-1 overload count, attributes (sql, STABLE, definer, `{search_path=""}`, text, not setof, `{p_center_slug}`), EXECUTE = `anon,service_role`, `prosrc` whitespace-normalised = spec body, `tv_*` count = 3; AC-2 anon definer set = 3; AC-3 as anon: A → name, B inactive / unknown / null / '' / `BAD_` / 200 chars → null, A deactivated → null, reactivated → name, renamed → new name, B activated → name; anon SELECT centers → 42501 (guard); authenticated → 42501; service_role → name). Throwaway centers `e2e-tvc09-a`/`-b`, no person rows, rolled back; every call via `pg_temp.q56` (errors → `{"raised": sqlstate}`), so nothing aborts. Owner-approved value swaps: `0009_grants_02.test.sql` l.62–63 (comment), l.82–83 (array + description); `0055_grants_08b.test.sql` l.8–9 (header), l.83–84 (array + description). Line numbers unchanged; nothing weakened. Commits 654c463 + 037df59 (`test:`; the second fixes my own guard line, which compared `format('%s', bool)` = `t` against `true`).
+- **Red run:** CI **50995028279** (commit 037df59), job `db`: `Files=55, Result: FAIL`; only these three files fail:
+  - `0009` test 33 "public definers with anon EXECUTE = exactly {…tv_center…}" — have `{tv_board(text),tv_settings()}` (tv_center missing).
+  - `0055` test 4 (same set, 08-B line) — have the 2-element set (tv_center missing).
+  - `0056` tests 2–7 (catalog/EXECUTE/body/`tv_*` count/AC-2) — have `0` / `missing` / `2` / 2-element set (function missing).
+  - `0056` tests 8–18 and 21 (anon and service_role calls) — have `{"raised": "42883"}` (function does not exist).
+  - `0056` test 20 (authenticated → 42501) — have 42883 (function does not exist).
+  - Green already (guards): `0056` 1 (fixtures), 19 (anon SELECT centers → 42501). No syntax error, plan-count abort or prelude failure. Earlier run 50994633152 (654c463) is superseded: same reasons plus my guard-line bug.
+- **State:** S2 tests red for the right reason; S2 box not ticked.
+- **Assumptions:** [Certain] behaviour lines need only the migration (they call by name and read `centers` as the owner). [Likely] the `tv_*` count line is safe for 10–12 (none plans a `tv_` function; 11 amends `tv_board` in place).
+- **testIDs:** none.
+- **Next:** sdlc-builder S2: migration `supabase/migrations/20261221000001_tv_center.sql` + down `supabase/migrations/down/20261221000001_tv_center.down.sql`, verbatim per spec "Data model changes"; then verifier (migration checklist) on the green run.
