@@ -9,6 +9,9 @@
 //   /console/queue/live fetches, so a test can step page.clock and wait for each read to finish (06 TvMock pattern).
 // - Table reader: rows by the spec §13 testIDs `queue-row-{kind}-{token}`; cells by the counter table's `scope` headers.
 // - Real-data fixture helpers (L): order ids, staff advances through `queue-action`, ending every visit in `finally`.
+// 11 E-13 (A9, 11-A part; spec "11-A compatibility strings" row "console monitor", ux §6): open orders are
+// queued|preparing|ready; counts {queued, preparing, ready}; count line "{n} open · {q} new · {p} preparing · {r} ready" /
+// "0 open"; states "○ New" / "◐ Preparing" / "● Ready"; announcement "Updated. Tea counter {n} open, shake counter {m} open.".
 // Test data: mocked snapshots use test-made token numbers only; real data uses throwaway centers and pool accounts
 // (docs/test-data.md); no names, phones or ids are printed.
 import { formatToken } from '@wp/domain';
@@ -53,16 +56,16 @@ export const QCOPY = {
   noCenter: 'No active centers yet. Create a center to see its queue.',
   goToCenters: 'Go to Centers',
   announce: {
-    manual: (tea: number, shake: number) => `Updated. Tea counter ${tea} waiting, shake counter ${shake} waiting.`,
+    manual: (tea: number, shake: number) => `Updated. Tea counter ${tea} open, shake counter ${shake} open.`,
     failed: "Couldn't refresh the queue.",
     stale: 'The queue is not up to date.',
     recovered: 'The queue is up to date again.',
   },
 } as const;
 
-/** Count line: "{n} waiting · {q} in queue · {p} preparing"; zero: "0 waiting" (UX §1a 6). */
-export const countLine = (queued: number, preparing: number) =>
-  queued + preparing === 0 ? '0 waiting' : `${queued + preparing} waiting · ${queued} in queue · ${preparing} preparing`;
+/** Count line (11 ux §6): "{n} open · {q} new · {p} preparing · {r} ready", n = q + p + r; zero: "0 open". */
+export const countLine = (queued: number, preparing: number, ready = 0) =>
+  queued + preparing + ready === 0 ? '0 open' : `${queued + preparing + ready} open · ${queued} new · ${preparing} preparing · ${ready} ready`;
 /** Context lines (UX §1a 6, §7; singular for 1). */
 export const teaContext = (k: number) => (k === 1 ? 'Also 1 tea served, waiting for Tea done.' : `Also ${k} teas served, waiting for Tea done.`);
 export const shakeContext = (k: number) => (k === 1 ? 'Also 1 shake locked until its tea is done.' : `Also ${k} shakes locked until their tea is done.`);
@@ -74,7 +77,7 @@ const CLOCK_S = String.raw`(?:[1-9]|1[0-2]):[0-5]\d:[0-5]\d\s[ap]m`;
 const CLOCK_M = String.raw`(?:[1-9]|1[0-2]):[0-5]\d\s[ap]m`;
 /** Whole-element text with an optional leading aria-hidden glyph (e.g. "!", "○"). */
 export const glyphText = (glyph: string, text: string) => new RegExp(`^\\s*${esc(glyph)}\\s*${esc(text)}\\s*$`);
-export const STATE_TEXT = { queued: glyphText('○', 'In queue'), preparing: glyphText('◐', 'Preparing') } as const;
+export const STATE_TEXT = { queued: glyphText('○', 'New'), preparing: glyphText('◐', 'Preparing'), ready: glyphText('●', 'Ready') } as const;
 export const STATUS_LIVE = new RegExp(`^\\s*Updated ${CLOCK_S} · refreshes every 30 seconds\\s*$`);
 export const STATUS_STALE = new RegExp(`^\\s*Last updated ${CLOCK_S}\\s*$`);
 export const REFRESH_FAILED_LINE = glyphText('!', "Couldn't refresh. Trying again in 30 seconds.");
@@ -112,7 +115,7 @@ export const rowTestId = (kind: Kind, token: number) => `queue-row-${kind}-${for
 // ---------------------------------------------------------------------------------------------------------------
 // Live bodies (API §1a row 7)
 // ---------------------------------------------------------------------------------------------------------------
-export type MRow = { tokenNo: number; visitKind: 'member' | 'guest'; kind: Kind; state: 'queued' | 'preparing'; queuedAt: string };
+export type MRow = { tokenNo: number; visitKind: 'member' | 'guest'; kind: Kind; state: 'queued' | 'preparing' | 'ready'; queuedAt: string };
 export type SnapshotSpec = {
   serverNow: string;
   tea?: MRow[];
@@ -122,14 +125,18 @@ export type SnapshotSpec = {
   timezone?: string;
   serviceDay?: string;
 };
-export const mrow = (kind: Kind, tokenNo: number, state: 'queued' | 'preparing', queuedAt: string, visitKind: 'member' | 'guest' = 'member'): MRow => ({
+export const mrow = (kind: Kind, tokenNo: number, state: MRow['state'], queuedAt: string, visitKind: 'member' | 'guest' = 'member'): MRow => ({
   tokenNo,
   visitKind,
   kind,
   state,
   queuedAt,
 });
-const opens = (rows: MRow[]) => ({ queued: rows.filter((r) => r.state === 'queued').length, preparing: rows.filter((r) => r.state === 'preparing').length });
+const opens = (rows: MRow[]) => ({
+  queued: rows.filter((r) => r.state === 'queued').length,
+  preparing: rows.filter((r) => r.state === 'preparing').length,
+  ready: rows.filter((r) => r.state === 'ready').length,
+});
 
 /** A body `parseLiveBody` accepts for `centerId` (open counts derived from the rows). */
 export function liveBody(centerId: string, s: SnapshotSpec): Record<string, unknown> {
@@ -460,7 +467,7 @@ export function serviceDayIn(tz: string, at = Date.now()): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(at));
 }
 
-/** Service-role read: row test ids of a center's open orders today (queued|preparing on active visits), per kind. */
+/** Service-role read: row test ids of a center's open orders today (queued|preparing|ready on active visits), per kind. */
 export async function openRowIds(centerId: string): Promise<Record<Kind, string[]>> {
   const c = await adminDb().from('centers').select('timezone').eq('id', centerId).single();
   if (c.error || !c.data) throw new Error(`ops: read center timezone failed: ${c.error?.code ?? 'no row'}`);
@@ -474,7 +481,7 @@ export async function openRowIds(centerId: string): Promise<Record<Kind, string[
   if (v.error) throw new Error(`ops: read visits failed: ${v.error.code ?? 'error'}`);
   const out: Record<Kind, string[]> = { tea: [], shake: [] };
   for (const row of (v.data ?? []) as { token_no: number; orders: { kind: Kind; state: string }[] }[]) {
-    for (const o of row.orders ?? []) if (o.state === 'queued' || o.state === 'preparing') out[o.kind].push(rowTestId(o.kind, row.token_no));
+    for (const o of row.orders ?? []) if (o.state === 'queued' || o.state === 'preparing' || o.state === 'ready') out[o.kind].push(rowTestId(o.kind, row.token_no));
   }
   return out;
 }

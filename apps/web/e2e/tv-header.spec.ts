@@ -470,8 +470,9 @@ const range = (from: number, n: number) => Array.from({ length: n }, (_, i) => f
 test('UX-AC-19 / UX-AC-25 80-character name at 1920×1080 and 1280×720: cut with an ellipsis, date and clock whole, sizes, contrast; 06 UX-AC-20 still passes', async ({ page }) => {
   test.setTimeout(60_000);
   expect(LONG.length, 'test precondition: 80 characters').toBe(80);
-  // 06 UX-AC-20 worst case: Tea 3 open + 6 collect rows, Shake 8 open rows.
-  const worst = [...range(1101, 3).map((t) => row(t, 'tea')), ...range(2101, 8).map((t) => row(t, 'shake', 'preparing')), ...range(1201, 6).map((t) => row(t, 'tea', 'served'))];
+  // 06 UX-AC-20 worst case: Tea 6 collect rows + 3 open, Shake 8 open rows. 11 U-4 (A9): collect rows are `ready` (no
+  // served row on the TV) and come first, as tv_board returns them (ready first).
+  const worst = [...range(1201, 6).map((t) => row(t, 'tea', 'ready')), ...range(1101, 3).map((t) => row(t, 'tea')), ...range(2101, 8).map((t) => row(t, 'shake', 'preparing'))];
   const mock = new TvMock({ boardDefault: rows(worst) });
   mock.centerDefault = rows(LONG);
   await mock.install(page);

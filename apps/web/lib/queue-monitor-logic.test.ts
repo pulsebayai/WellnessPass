@@ -5,19 +5,22 @@
 // answers, fails or holds until aborted). Fixture center ids and names only; no personal data.
 // Every behaviour line of API §1b is a case below. Stale is inclusive (T-A7): 59,999 ms not stale, 60,000 ms stale.
 // Red at the test commit: `apps/web/lib/queue-monitor-logic.ts` does not exist ("Cannot find module" from load()).
+// 11 E-13 (A9, 11-A part; spec Console "open lists accept state 'queued'|'preparing'|'ready'; counts {queued, preparing,
+// ready} per kind", AC-33 [A compat]): rows may be `ready`; `open.<kind>` has exactly queued, preparing, ready and must
+// agree with the rows; anything else (served, locked, completed, a missing or wrong ready count) still fails closed.
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // ---- local copy of the API §1b contract (never imported) ----
-type MonitorRow = { tokenNo: number; visitKind: 'member' | 'guest'; kind: 'tea' | 'shake'; state: 'queued' | 'preparing'; queuedAt: string };
+type MonitorRow = { tokenNo: number; visitKind: 'member' | 'guest'; kind: 'tea' | 'shake'; state: 'queued' | 'preparing' | 'ready'; queuedAt: string };
 type MonitorSnapshot = {
   serviceDay: string;
   serverNow: string;
   timezone: string;
   tea: MonitorRow[];
   shake: MonitorRow[];
-  open: { tea: { queued: number; preparing: number }; shake: { queued: number; preparing: number } };
+  open: { tea: { queued: number; preparing: number; ready: number }; shake: { queued: number; preparing: number; ready: number } };
   context: { teaServed: number; shakeLocked: number };
 };
 type LiveBody = MonitorSnapshot & { centerId: string; centerName: string };
@@ -84,7 +87,7 @@ const LIVE_URL = `/console/queue/live?center=${CENTER}`;
 const T0 = Date.parse('2026-12-16T05:00:00.000Z');
 const iso = (ms: number) => new Date(ms).toISOString();
 
-function row(tokenNo: number, kind: 'tea' | 'shake', state: 'queued' | 'preparing', queuedAt: string, visitKind: 'member' | 'guest' = 'member'): MonitorRow {
+function row(tokenNo: number, kind: 'tea' | 'shake', state: MonitorRow['state'], queuedAt: string, visitKind: 'member' | 'guest' = 'member'): MonitorRow {
   return { tokenNo, visitKind, kind, state, queuedAt };
 }
 function body(serverNow: string, tea: MonitorRow[] = [], shake: MonitorRow[] = []): LiveBody {
@@ -98,8 +101,8 @@ function body(serverNow: string, tea: MonitorRow[] = [], shake: MonitorRow[] = [
     tea,
     shake,
     open: {
-      tea: { queued: count(tea, 'queued'), preparing: count(tea, 'preparing') },
-      shake: { queued: count(shake, 'queued'), preparing: count(shake, 'preparing') },
+      tea: { queued: count(tea, 'queued'), preparing: count(tea, 'preparing'), ready: count(tea, 'ready') },
+      shake: { queued: count(shake, 'queued'), preparing: count(shake, 'preparing'), ready: count(shake, 'ready') },
     },
     context: { teaServed: 1, shakeLocked: 2 },
   };
@@ -391,7 +394,7 @@ describe('queue-monitor-logic: parseLiveBody (AC-A6)', () => {
     expect(parsed!.tea[0]).not.toHaveProperty('visitId');
     expect(parsed!.shake[0]).not.toHaveProperty('memberName');
     expect(Object.keys(parsed!.open).sort()).toEqual(['shake', 'tea']);
-    expect(Object.keys(parsed!.open.tea).sort()).toEqual(['preparing', 'queued']);
+    expect(Object.keys(parsed!.open.tea).sort()).toEqual(['preparing', 'queued', 'ready']);
     expect(Object.keys(parsed!.context).sort()).toEqual(['shakeLocked', 'teaServed']);
   });
 
@@ -399,6 +402,21 @@ describe('queue-monitor-logic: parseLiveBody (AC-A6)', () => {
     const { parseLiveBody } = await load();
     const b = body(iso(T0), [row(1, 'tea', 'queued', '2026-12-16T04:56:00+00:00'), row(9999, 'tea', 'preparing', '2026-12-16T04:57:00+00:00')]);
     expect(parseLiveBody(wire(b), CENTER)).toEqual(b);
+  });
+
+  it('11 AC-33: ready rows (tea and shake, member and guest) parse; open counts {queued, preparing, ready} agree with the rows', async () => {
+    const { parseLiveBody } = await load();
+    const b = body(
+      iso(T0),
+      [row(1, 'tea', 'queued', '2026-12-16T04:56:00+00:00'), row(2, 'tea', 'ready', '2026-12-16T04:57:00+00:00', 'guest'), row(3, 'tea', 'preparing', '2026-12-16T04:58:00+00:00')],
+      [row(4, 'shake', 'ready', '2026-12-16T04:59:00+00:00'), row(5, 'shake', 'ready', '2026-12-16T04:59:30+00:00')],
+    );
+    expect(b.open).toEqual({ tea: { queued: 1, preparing: 1, ready: 1 }, shake: { queued: 0, preparing: 0, ready: 2 } });
+    const parsed = parseLiveBody(wire(b), CENTER);
+    expect(parsed).toEqual(b);
+    expect(parsed!.tea.map((r) => r.state)).toEqual(['queued', 'ready', 'preparing']);
+    expect(parsed!.shake.map((r) => r.state)).toEqual(['ready', 'ready']);
+    expect(Object.keys(parsed!.open.shake).sort()).toEqual(['preparing', 'queued', 'ready']);
   });
 
   it('empty lists and zero counts are valid', async () => {
@@ -456,11 +474,16 @@ describe('queue-monitor-logic: parseLiveBody (AC-A6)', () => {
         ...body(iso(T0)),
         tea: [row(5, 'shake', 'queued', '2026-12-16T04:58:00+00:00')],
         shake: [row(6, 'tea', 'queued', '2026-12-16T04:59:00+00:00')],
-        open: { tea: { queued: 1, preparing: 0 }, shake: { queued: 1, preparing: 0 } },
+        open: { tea: { queued: 1, preparing: 0, ready: 0 }, shake: { queued: 1, preparing: 0, ready: 0 } },
       }),
     ],
     ['open.tea.queued one more than the queued tea rows', mutate((b) => ((b.open as { tea: { queued: number } }).tea.queued += 1))],
     ['open.shake.preparing 1 with no preparing shake row', mutate((b) => ((b.open as { shake: { preparing: number } }).shake.preparing = 1))],
+    // 11 E-13 (A9): the ready count is required and must agree with the rows
+    ['open.tea.ready missing', mutate((b) => delete (b.open as { tea: Record<string, unknown> }).tea.ready)],
+    ["open.tea.ready '0' (string)", mutate((b) => ((b.open as { tea: Record<string, unknown> }).tea.ready = '0'))],
+    ['open.shake.ready 1 with no ready shake row', mutate((b) => ((b.open as { shake: { ready: number } }).shake.ready = 1))],
+    ["row state 'Ready' (case differs)", mutate((b) => (tea0(b).state = 'Ready'))],
   ];
   for (const [name, json] of cases) {
     it(`null for ${name}`, async () => {

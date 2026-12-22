@@ -209,7 +209,7 @@ test.describe('08 queue monitor (L): platform admin watching a throwaway center'
       visits.push(m);
       await page.reload();
       await guardQueue(page);
-      for (const v of visits) await expect(page.getByTestId(rowTestId('tea', v.token)), `${formatToken(v.token)} in queue`).toContainText('In queue');
+      for (const v of visits) await expect(page.getByTestId(rowTestId('tea', v.token)), `${formatToken(v.token)} new (11 ux §6: "○ New")`).toContainText('New');
 
       const seen = () => page.evaluate(() => (window as unknown as { __wpSeen: Record<string, number> }).__wpSeen);
       const samples: number[] = [];

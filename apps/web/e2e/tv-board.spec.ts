@@ -8,6 +8,10 @@
 // Expected first result (RED, CI `web e2e`): every test fails at its first assertion, the named guard
 // `06 TV board not built` (today /tv/<slug> is the 01 placeholder: 200, no tv-board).
 // Copy is typed from spec UX §4 (test-utils/tv.ts COPY), never imported from the source.
+// 11 E-12 (A9, 11-A part; spec AC-21, AC-30, "11-A compatibility strings" row "TV `ready`"): tv_board returns no served
+// row and returns `ready` rows first; `ready` reads "Ready, Collect!!" for both kinds (icon `ready`, lime). Mocked collect
+// rows are therefore `ready` rows in server order (ready first); the client keeps the returned order (no client sort in
+// 11-A); the overflow keeps the 06 rule (the "+r more ready" split is 11-B).
 import { expect, test, type Page, type Route } from '@playwright/test';
 import {
   ABORT,
@@ -361,7 +365,7 @@ test('UX-AC-3b failed reads before the first good read → Reconnecting…, then
 // ------------------------------------------------------------------------------------------------------------------
 test('UX-AC-4 status text + icon per kind and state', async ({ page }) => {
   const mock = new TvMock({
-    boardDefault: rows([row(1, 'tea', 'queued'), row(2, 'tea', 'preparing'), row(4, 'shake', 'queued'), row(5, 'shake', 'preparing'), row(3, 'tea', 'served'), row(6, 'shake', 'served')]),
+    boardDefault: rows([row(3, 'tea', 'ready'), row(6, 'shake', 'ready'), row(1, 'tea', 'queued'), row(2, 'tea', 'preparing'), row(4, 'shake', 'queued'), row(5, 'shake', 'preparing')]),
   });
   await open(page, mock);
   await guardBoard(page);
@@ -369,14 +373,17 @@ test('UX-AC-4 status text + icon per kind and state', async ({ page }) => {
   await live(page);
   await expectRow(page, 'tea', 1, COPY.queued, 'queued');
   await expectRow(page, 'tea', 2, COPY.preparing, 'preparing');
-  await expectRow(page, 'tea', 3, COPY.servedTea, 'served');
+  await expectRow(page, 'tea', 3, COPY.ready, 'ready');
   await expectRow(page, 'shake', 4, COPY.queued, 'queued');
   await expectRow(page, 'shake', 5, COPY.preparing, 'preparing');
-  await expectRow(page, 'shake', 6, COPY.servedShake, 'served');
-  const teaStatus = await page.getByTestId(rowId('tea', 3)).getByTestId('tv-status').textContent();
-  expect([...(teaStatus ?? '').trim()][6]?.codePointAt(0), 'the dash in "Ready – please collect" is U+2013').toBe(0x2013);
-  expect(await page.getByTestId('tv-column-tea').textContent(), '"Served" never in the Tea column').not.toContain('Served');
-  expect(await page.getByTestId('tv-column-shake').textContent(), '"collect" never in the Shake column').not.toContain('collect');
+  await expectRow(page, 'shake', 6, COPY.ready, 'ready');
+  expect(await spokenText(page.getByTestId(rowId('tea', 3))), 'ux §5: "Token 003 Ready, Collect!!"').toBe('Token 003 Ready, Collect!!');
+  expect(await spokenText(page.getByTestId(rowId('shake', 6))), 'ux §5: "Token 006 Ready, Collect!!"').toBe('Token 006 Ready, Collect!!');
+  for (const kind of ['tea', 'shake'] as const) {
+    const text = (await page.getByTestId(`tv-column-${kind}`).textContent()) ?? '';
+    expect(text, `${kind}: no "Served" label (retired in 11)`).not.toContain('Served');
+    expect(text, `${kind}: no "please collect" label (retired in 11)`).not.toContain('please collect');
+  }
   noOtherSupabaseCall(mock);
 });
 
@@ -450,37 +457,37 @@ test('UX-AC-9 overflow +3 / +1', async ({ page }) => {
   noOtherSupabaseCall(mock);
 });
 
-test('UX-AC-10 overflow ignores served shake rows', async ({ page }) => {
-  const mock = new TvMock({ boardDefault: rows([...range(201, 6).map((t) => row(t, 'shake', t % 2 ? 'queued' : 'preparing')), row(301, 'shake', 'served'), row(302, 'shake', 'served')]) });
+test('UX-AC-10 overflow counts hidden open shake rows only (2 ready rows first, then 6 open)', async ({ page }) => {
+  const mock = new TvMock({ boardDefault: rows([row(301, 'shake', 'ready'), row(302, 'shake', 'ready'), ...range(201, 6).map((t) => row(t, 'shake', t % 2 ? 'queued' : 'preparing'))]) });
   await open(page, mock);
   await guardBoard(page);
   await routeHit(mock);
   await live(page);
-  await expectColumn(page, 'shake', ids('shake', range(201, 6)), '6 open + 2 served shake rows');
-  await expect(page.getByTestId('tv-column-shake').getByText(COPY.servedShake, { exact: true }), 'no Served row visible').toHaveCount(0);
-  expect(((await page.getByTestId('tv-overflow-shake').textContent()) ?? '').trim(), 'served rows are not "waiting"').toBe('');
+  await expectColumn(page, 'shake', ids('shake', [301, 302, ...range(201, 4)]), '2 ready + 6 open shake rows');
+  await expect(page.getByTestId('tv-column-shake').getByText(COPY.ready, { exact: true }), 'both ready rows visible').toHaveCount(2);
+  await expect(page.getByTestId('tv-overflow-shake'), 'hidden 205, 206 are "waiting"').toHaveText('+2 more waiting');
   noOtherSupabaseCall(mock);
 });
 
-test('UX-AC-11 served linger row, lime, gone after the next read', async ({ page }) => {
+test('UX-AC-11 ready row (11: was the served linger row), lime, gone after the next read', async ({ page }) => {
   const open1 = [row(11, 'tea'), row(21, 'shake'), row(22, 'shake', 'preparing')];
-  const mock = new TvMock({ boardDefault: rows([...open1, row(12, 'tea', 'served'), row(23, 'shake', 'served')]) });
+  const mock = new TvMock({ boardDefault: rows([row(12, 'tea', 'ready'), row(23, 'shake', 'ready'), ...open1]) });
   await open(page, mock, { clock: {} });
   await guardBoard(page);
   await routeHit(mock);
   await live(page);
   await pauseNow(page);
   await settle(page, mock);
-  for (const [kind, token, label] of [['tea', 12, COPY.servedTea], ['shake', 23, COPY.servedShake]] as const) {
-    await expectRow(page, kind, token, label, 'served');
+  for (const [kind, token] of [['tea', 12], ['shake', 23]] as const) {
+    await expectRow(page, kind, token, COPY.ready, 'ready');
     const r = page.getByTestId(rowId(kind, token));
-    await expect(r.getByTestId('tv-token'), `${kind} served token lime`).toHaveCSS('color', LIME);
-    await expect(r.getByTestId('tv-status'), `${kind} served status lime`).toHaveCSS('color', LIME);
+    await expect(r.getByTestId('tv-token'), `${kind} ready token lime`).toHaveCSS('color', LIME);
+    await expect(r.getByTestId('tv-status'), `${kind} ready status lime`).toHaveCSS('color', LIME);
   }
   mock.boardDefault = rows(open1);
   await nextRead(page, mock);
-  await expect(page.getByTestId(rowId('tea', 12)), 'served tea row gone after the next read').toHaveCount(0);
-  await expect(page.getByTestId(rowId('shake', 23)), 'served shake row gone after the next read').toHaveCount(0);
+  await expect(page.getByTestId(rowId('tea', 12)), 'ready tea row gone after the next read (served)').toHaveCount(0);
+  await expect(page.getByTestId(rowId('shake', 23)), 'ready shake row gone after the next read (served)').toHaveCount(0);
   await expectColumn(page, 'tea', ids('tea', [11]), 'next read');
   await expectColumn(page, 'shake', ids('shake', [21, 22]), 'next read');
   noOtherSupabaseCall(mock);
@@ -488,7 +495,7 @@ test('UX-AC-11 served linger row, lime, gone after the next read', async ({ page
 
 test('UX-AC-12 no re-sorting of open rows', async ({ page }) => {
   const mock = new TvMock({
-    boardDefault: rows([row(10, 'tea'), row(8, 'tea', 'preparing'), row(9, 'tea'), row(5, 'shake', 'queued'), row(3, 'shake', 'preparing'), row(6, 'shake', 'served')]),
+    boardDefault: rows([row(10, 'tea'), row(8, 'tea', 'preparing'), row(9, 'tea'), row(5, 'shake', 'queued'), row(3, 'shake', 'preparing'), row(6, 'shake', 'queued')]),
   });
   await open(page, mock);
   await guardBoard(page);
@@ -499,8 +506,8 @@ test('UX-AC-12 no re-sorting of open rows', async ({ page }) => {
   noOtherSupabaseCall(mock);
 });
 
-test('UX-AC-31 collect rows first in Tea', async ({ page }) => {
-  const first: WireRow[] = [row(10, 'tea', 'queued'), row(11, 'tea', 'preparing'), row(5, 'shake', 'queued'), row(4, 'tea', 'served'), row(6, 'tea', 'served'), row(3, 'shake', 'served')];
+test('UX-AC-31 collect (ready) rows first, as returned by the server', async ({ page }) => {
+  const first: WireRow[] = [row(4, 'tea', 'ready'), row(6, 'tea', 'ready'), row(3, 'shake', 'ready'), row(10, 'tea', 'queued'), row(11, 'tea', 'preparing'), row(5, 'shake', 'queued')];
   const mock = new TvMock({ boardDefault: rows(first) });
   await open(page, mock, { clock: {} });
   await guardBoard(page);
@@ -510,12 +517,12 @@ test('UX-AC-31 collect rows first in Tea', async ({ page }) => {
   await settle(page, mock);
   await expectColumn(page, 'tea', ids('tea', [4, 6, 10, 11]), 'collect rows first');
   for (const t of [4, 6]) {
-    await expectRow(page, 'tea', t, COPY.servedTea, 'served');
+    await expectRow(page, 'tea', t, COPY.ready, 'ready');
     await expect(page.getByTestId(rowId('tea', t)).getByTestId('tv-token')).toHaveCSS('color', LIME);
     await expect(page.getByTestId(rowId('tea', t)).getByTestId('tv-status')).toHaveCSS('color', LIME);
   }
-  await expectColumn(page, 'shake', ids('shake', [5, 3]), 'shake not moved');
-  await expect(page.getByTestId(rowId('shake', 3)).getByTestId('tv-status')).toHaveText(COPY.servedShake);
+  await expectColumn(page, 'shake', ids('shake', [3, 5]), 'shake in returned order (ready first)');
+  await expectRow(page, 'shake', 3, COPY.ready, 'ready');
 
   mock.boardDefault = rows(first.filter((r) => !(r.kind === 'tea' && r.token_no === 4)));
   await nextRead(page, mock);
@@ -526,13 +533,13 @@ test('UX-AC-31 collect rows first in Tea', async ({ page }) => {
 
 test('UX-AC-32 overflow with collect rows (a)–(e)', async ({ page }) => {
   const O = (kind: Kind, from: number, n: number) => range(from, n).map((t) => row(t, kind, 'queued'));
-  const C = (kind: Kind, from: number, n: number) => range(from, n).map((t) => row(t, kind, 'served'));
+  const C = (kind: Kind, from: number, n: number) => range(from, n).map((t) => row(t, kind, 'ready'));
   const cases: { name: string; body: WireRow[]; kind: Kind; shown: number[]; absent: number[]; overflow: string }[] = [
-    { name: '(a)', body: [...O('tea', 101, 8), ...C('tea', 201, 2)], kind: 'tea', shown: [201, 202, 101, 102, 103, 104], absent: [105, 106, 107, 108], overflow: '+4 more waiting' },
-    { name: '(b)', body: [...O('tea', 101, 6), ...C('tea', 201, 1)], kind: 'tea', shown: [201, 101, 102, 103, 104, 105], absent: [106], overflow: '+1 more waiting' },
-    { name: '(c)', body: [...O('tea', 101, 3), ...C('tea', 201, 7)], kind: 'tea', shown: range(201, 6), absent: [207, 101, 102, 103], overflow: '+3 more waiting' },
-    { name: '(d)', body: [...O('shake', 301, 8), ...C('shake', 401, 1)], kind: 'shake', shown: range(301, 6), absent: [401, 307, 308], overflow: '+2 more waiting' },
-    { name: '(e)', body: [...O('tea', 101, 5), ...C('tea', 201, 1)], kind: 'tea', shown: [201, 101, 102, 103, 104, 105], absent: [], overflow: '' },
+    { name: '(a)', body: [...C('tea', 201, 2), ...O('tea', 101, 8)], kind: 'tea', shown: [201, 202, 101, 102, 103, 104], absent: [105, 106, 107, 108], overflow: '+4 more waiting' },
+    { name: '(b)', body: [...C('tea', 201, 1), ...O('tea', 101, 6)], kind: 'tea', shown: [201, 101, 102, 103, 104, 105], absent: [106], overflow: '+1 more waiting' },
+    { name: '(c)', body: [...C('tea', 201, 7), ...O('tea', 101, 3)], kind: 'tea', shown: range(201, 6), absent: [207, 101, 102, 103], overflow: '+3 more waiting' },
+    { name: '(d)', body: [...C('shake', 401, 1), ...O('shake', 301, 8)], kind: 'shake', shown: [401, ...range(301, 5)], absent: [306, 307, 308], overflow: '+3 more waiting' },
+    { name: '(e)', body: [...C('tea', 201, 1), ...O('tea', 101, 5)], kind: 'tea', shown: [201, 101, 102, 103, 104, 105], absent: [], overflow: '' },
   ];
   const mock = new TvMock({ boardDefault: rows(cases[0]!.body) });
   await open(page, mock, { clock: {} });
@@ -609,7 +616,7 @@ test('UX-AC-15 back online shows exactly the new rows', async ({ page }) => {
   await advanceTo(page, mock, start + 2 * INTERVAL + 1 + 1000, 'stale');
   await expect(board(page)).toHaveAttribute('data-state', 'stale');
 
-  mock.boardDefault = rows([row(2, 'tea', 'served'), row(7, 'shake')]);
+  mock.boardDefault = rows([row(2, 'tea', 'ready'), row(7, 'shake')]);
   await step(page, mock, INTERVAL);
   await expect(page.getByTestId('tv-panel-stale'), 'within one interval: stale panel gone').toHaveCount(0);
   await expect(board(page)).toHaveAttribute('data-state', 'live');
@@ -660,7 +667,7 @@ test('UX-AC-17 connection line visible in all four states', async ({ page }) => 
 // ------------------------------------------------------------------------------------------------------------------
 // Look (UX-AC-18, 19, 20, 24, 28) and accessibility (UX-AC-22, 23)
 // ------------------------------------------------------------------------------------------------------------------
-const MIXED: WireRow[] = [row(1, 'tea', 'queued'), row(2, 'tea', 'preparing'), row(4, 'shake', 'queued'), row(5, 'shake', 'preparing'), row(3, 'tea', 'served'), row(6, 'shake', 'served')];
+const MIXED: WireRow[] = [row(3, 'tea', 'ready'), row(6, 'shake', 'ready'), row(1, 'tea', 'queued'), row(2, 'tea', 'preparing'), row(4, 'shake', 'queued'), row(5, 'shake', 'preparing')];
 
 test('UX-AC-18 contrast ≥ 7 : 1', async ({ page }) => {
   const mock = new TvMock({ board: [rows(MIXED)], boardDefault: failWith(500) });
@@ -741,9 +748,9 @@ test('UX-AC-19 token and status size at 1920×1080 and 1280×720', async ({ page
 });
 
 test('UX-AC-20 no scrollbars, 5 % safe area, worst case, two viewports', async ({ page }) => {
-  // Tea: 3 open 4-digit rows then 6 collect rows (longest label) → 6 collect rows shown, "+3 more waiting".
-  // Shake: 8 open 4-digit rows → 6 shown, "+2 more waiting".
-  const worst = [...range(1101, 3).map((t) => row(t, 'tea')), ...range(2101, 8).map((t) => row(t, 'shake', 'preparing')), ...range(1201, 6).map((t) => row(t, 'tea', 'served'))];
+  // Tea: 6 collect (ready) 4-digit rows (longest label, first as tv_board returns them) then 3 open → 6 collect rows
+  // shown, "+3 more waiting". Shake: 8 open 4-digit rows → 6 shown, "+2 more waiting".
+  const worst = [...range(1201, 6).map((t) => row(t, 'tea', 'ready')), ...range(1101, 3).map((t) => row(t, 'tea')), ...range(2101, 8).map((t) => row(t, 'shake', 'preparing'))];
   const mock = new TvMock({ boardDefault: rows(worst) });
   await mock.install(page);
   for (const [i, vp] of TV_SIZES.entries()) {
@@ -825,7 +832,7 @@ test('UX-AC-24 no motion', async ({ page }) => {
   await live(page);
   await pauseNow(page);
   await settle(page, mock);
-  mock.boardDefault = rows([row(1, 'tea', 'preparing'), row(9, 'shake'), row(2, 'tea', 'served')]);
+  mock.boardDefault = rows([row(2, 'tea', 'ready'), row(1, 'tea', 'preparing'), row(9, 'shake')]);
   await nextRead(page, mock);
   await expectColumn(page, 'tea', ids('tea', [2, 1]), 'changed read');
   expect(await page.evaluate(() => document.getAnimations().length), 'no animations').toBe(0);

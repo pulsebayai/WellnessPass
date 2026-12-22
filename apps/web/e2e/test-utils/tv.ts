@@ -35,8 +35,7 @@ export const COPY = {
   shake: 'Shake',
   queued: 'Waiting',
   preparing: 'Preparing',
-  servedTea: 'Ready – please collect',
-  servedShake: 'Served',
+  ready: 'Ready, Collect!!', // 11 (U-5, E-12): one label for both kinds; the 06 served labels are retired
   unknown: 'Ask at the counter',
   empty: 'No tokens waiting',
   connecting: 'Connecting…',
