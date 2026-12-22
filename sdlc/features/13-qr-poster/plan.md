@@ -203,3 +203,7 @@ Checked against architecture.md, spec.md (approved; rulings Q-T1..Q-T5, Test str
 - **State:** plan still draft; I-1 open (needs a ruling before P2's builder pass, not before P0/P1); I-5 needs the owner quote in this log before W.
 - **Assumptions:** [Certain] no lock is needed or crossed. [Certain] `server-only` is not declared by `@wp/web`. [Likely] Next's build resolves `server-only` without the dependency. [Likely] the later `headers()` entry wins for the same key (P3 proves it).
 - **Next:** orchestrator: route I-1 to the owner (recommend (a)), record the Q-T3 quote (I-5); sdlc-tester: annotate (L-1 sweep, red reasons, testIDs, `server-only` mock); owner: plan gate.
+
+#### orchestrator · P-M owner OK · 2026-12-22
+- Owner OK for the `apps/web/e2e/menu.spec.ts` nav-list edit (l.86, l.156–164; add 'Check-in poster' after 'Drinks menu', nothing else): owner reply 21 Dec 2026 18:59 IST, "yes ok to 1,2,3 and approve" (item 2 = this edit, asked as "13: OK adding 'Check-in poster' to the menu test's list of console menu items?").
+- Next: sdlc-tester — annotate plan steps with tests-first; then owner plan gate (incl. architect I-1).
