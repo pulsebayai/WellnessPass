@@ -107,7 +107,7 @@ describe('CHECKIN_REFRESH_MS 10000, CHECKIN_TIMEOUT_MS 15000, enum arrays exact,
     expect([...ORDER_KINDS]).toEqual(['tea', 'shake']);
     expect([...ORDER_STATES]).toEqual(['locked', 'queued', 'preparing', 'served', 'completed', 'cancelled']);
     expect([...VISIT_STATUSES]).toEqual(['active', 'completed', 'cancelled']);
-    expect([...MENU_ITEM_KINDS]).toEqual(['tea_flavor', 'tea_temperature', 'shake']);
+    expect([...MENU_ITEM_KINDS]).toEqual(['tea_flavor', 'tea_temperature', 'shake', 'shake_ice']);
   });
 
   it('INITIAL_ORDER_STATE: tea queued, shake locked (exactly)', () => {
@@ -125,5 +125,51 @@ describe('@wp/domain index exports the 04 modules', () => {
     ]) {
       expect(d[name], name).toBeDefined();
     }
+  });
+});
+
+// 10 S8 (W-CONSOLE; spec AC-20, D-68). `MENU_ITEM_KINDS` gains 'shake_ice' (pinned above, the approved l.109 edit).
+// `OrderSelection` gains an optional `iceId?: string | null` that `validateOrderSelection` ignores: ice is not a domain
+// rule (it depends on the centre's menu, checked by SQL), so every result of the AC-6 table is unchanged with any
+// `iceId`, and an `iceId` never turns a refusal into an acceptance. No new export.
+describe('10 S8: validateOrderSelection ignores iceId (AC-20)', () => {
+  const ICE = '00000000-0000-4000-8000-000000000a04';
+  const base = { teaFlavorId: TEA, surprise: false, temperatureId: TEMP, shakeId: SHAKE };
+  it.each([
+    ['iceId null', null],
+    ['iceId a UUID', ICE],
+    ['iceId absent', undefined],
+    ['iceId not a UUID (the server refuses it, the domain rule does not look)', 'x'],
+    ['iceId a number', 1],
+  ] as const)('complete selection + %s → null (accepted)', (_name, iceId) => {
+    const s = iceId === undefined ? { ...base } : { ...base, iceId };
+    expect(validateOrderSelection(sel(s))).toBeNull();
+  });
+  it.each([
+    ['no shake', { ...base, shakeId: null }, 'shake_required'],
+    ['no temperature', { ...base, temperatureId: null }, 'invalid_order'],
+    ['flavor and surprise', { ...base, surprise: true }, 'invalid_order'],
+    ['no tea choice', { ...base, teaFlavorId: null }, 'invalid_order'],
+  ] as const)('%s + an ice choice → %s (ice never fixes a refusal)', (_name, s, expected) => {
+    expect(validateOrderSelection(sel({ ...s, iceId: ICE }))).toBe(expected);
+    expect(validateOrderSelection(sel({ ...s, iceId: null }))).toBe(expected);
+  });
+  it('the checkin module exports exactly the 04 names (no new export for ice)', async () => {
+    const m = (await import('./checkin')) as Record<string, unknown>;
+    expect(Object.keys(m).sort()).toEqual(
+      [
+        'CHECKIN_REFRESH_MS',
+        'CHECKIN_TIMEOUT_MS',
+        'INITIAL_ORDER_STATE',
+        'MENU_ITEM_KINDS',
+        'ORDER_KINDS',
+        'ORDER_STATES',
+        'SCAN_TO_SUBMIT_MAX_MS',
+        'VISIT_STATUSES',
+        'formatToken',
+        'normalizeScanToSubmitMs',
+        'validateOrderSelection',
+      ].sort(),
+    );
   });
 });

@@ -331,3 +331,53 @@ describe('AuditFilters: Category option "Menu" is last (UX §6, DB8)', () => {
     expect(opts.filter((o) => o.selected).map((o) => o.value)).toEqual(['menu']);
   });
 });
+
+// 10 S8 (W-CONSOLE; spec AC-24, UX-AC-21; ux.md §5.5 / §6 I13): menu rows of the new kind `shake_ice` show the kind word
+// "Shake ice" in Details, exactly like the other kinds; Action and About are unchanged. Row shapes as M 1701 writes
+// them (M2 changes no menu function body except the last-active exemption). Red before S8: the kind word is missing
+// (`own(MENU_KIND_WORDS, 'shake_ice')` → undefined), so Details lose their first part.
+describe('10 S8: kind word "Shake ice" (I13)', () => {
+  const ICE_A = '70000000-0000-4000-8000-0000000000b1';
+  const ICE_B = '70000000-0000-4000-8000-0000000000b2';
+  const ICE_NAMES: Record<string, string> = { [ICE_A]: 'With ice', [ICE_B]: 'Without ice' };
+  const ICE_CODE = 'e2ecode-with-ice';
+
+  it('added → "Shake ice · With ice"; Action "Menu item added", About "Drinks menu"', async () => {
+    const { auditSummary, auditActionLabel, auditAbout } = await loadCopy();
+    const row = itemRow('menu.item_added', null, { kind: 'shake_ice', code: ICE_CODE, label: 'With ice', sort_order: 0, is_active: true });
+    expect(auditSummary(row)).toBe(`Shake ice${D}With ice`);
+    expect(auditActionLabel(row.action, row.after)).toBe('Menu item added');
+    expect(auditAbout(row)).toBe('Drinks menu');
+  });
+  it('renamed → "Shake ice · With ice → Lots of ice"', async () => {
+    const { auditSummary } = await loadCopy();
+    const row = itemRow('menu.item_renamed', { label: 'With ice' }, { label: 'Lots of ice', kind: 'shake_ice', code: ICE_CODE });
+    expect(auditSummary(row)).toBe(`Shake ice${D}With ice${A}Lots of ice`);
+  });
+  it('deactivated (the last active ice item, no last_active_item for ice) → "Shake ice · Without ice · Active → Inactive"', async () => {
+    const { auditSummary } = await loadCopy();
+    const row = itemRow('menu.item_deactivated', { is_active: true }, { is_active: false, kind: 'shake_ice', code: ICE_CODE, label: 'Without ice' });
+    expect(auditSummary(row)).toBe(`Shake ice${D}Without ice${D}Active${A}Inactive`);
+  });
+  it('reactivated → "Shake ice · Without ice · Inactive → Active"', async () => {
+    const { auditSummary } = await loadCopy();
+    const row = itemRow(
+      'menu.item_reactivated',
+      { is_active: false, sort_order: 1 },
+      { is_active: true, kind: 'shake_ice', code: ICE_CODE, label: 'Without ice', sort_order: 2 },
+    );
+    expect(auditSummary(row)).toBe(`Shake ice${D}Without ice${D}Inactive${A}Active`);
+  });
+  it('reorder of ice options → "Shake ice · Without ice · position 2 → 1"', async () => {
+    const { auditSummary, auditAbout } = await loadCopy();
+    const row = reorderRow('shake_ice', [[ICE_A, true], [ICE_B, true]], [[ICE_B, true], [ICE_A, true]], ICE_NAMES);
+    expect(auditSummary(row)).toBe(`Shake ice${D}Without ice${D}position 2${A}1`);
+    expect(auditAbout(row)).toBe('Drinks menu');
+  });
+  it('the ice code and ids never show', async () => {
+    const { auditSummary } = await loadCopy();
+    const row = itemRow('menu.item_added', null, { kind: 'shake_ice', code: ICE_CODE, label: 'With ice', sort_order: 0, is_active: true });
+    expect(auditSummary(row)).not.toContain(ICE_CODE);
+    expect(auditSummary(reorderRow('shake_ice', [[ICE_A, true], [ICE_B, true]], [[ICE_B, true], [ICE_A, true]], ICE_NAMES))).not.toMatch(UUID);
+  });
+});

@@ -13,7 +13,7 @@
 // "Cannot find module '@/lib/menu-copy'" from `load()` until B6's builder pass.
 import { describe, expect, it } from 'vitest';
 
-type MenuItemKind = 'tea_flavor' | 'tea_temperature' | 'shake';
+type MenuItemKind = 'tea_flavor' | 'tea_temperature' | 'shake' | 'shake_ice';
 type Role = 'center_admin' | 'platform_admin';
 type CopyModule = {
   MENU_KIND_WORDS: Record<MenuItemKind, { heading: string; singular: string; plural: string }>;
@@ -27,17 +27,18 @@ async function load(): Promise<CopyModule> {
   return (await import(/* @vite-ignore */ COPY_MODULE)) as CopyModule;
 }
 
-const KINDS: MenuItemKind[] = ['tea_flavor', 'tea_temperature', 'shake'];
+const KINDS: MenuItemKind[] = ['tea_flavor', 'tea_temperature', 'shake', 'shake_ice'];
 const WORDS: Record<MenuItemKind, { heading: string; singular: string; plural: string }> = {
   tea_flavor: { heading: 'Tea flavors', singular: 'tea flavor', plural: 'tea flavors' },
   tea_temperature: { heading: 'Tea temperatures', singular: 'tea temperature', plural: 'tea temperatures' },
   shake: { heading: 'Shakes', singular: 'shake', plural: 'shakes' },
+  shake_ice: { heading: 'Shake ice', singular: 'ice option', plural: 'ice options' }, // 10 ux §6 I15
 };
 const CENTER = 'E2E Center';
 const ctx = (kind: MenuItemKind, role: Role = 'center_admin') => ({ kind, centerName: CENTER, role });
 
 describe('kind words (§7 menu.kinds)', () => {
-  it('MENU_KIND_WORDS holds exactly the three kinds with heading / singular / plural', async () => {
+  it('MENU_KIND_WORDS holds exactly the four kinds with heading / singular / plural (10: + shake_ice, I15)', async () => {
     const { MENU_KIND_WORDS } = await load();
     expect(Object.keys(MENU_KIND_WORDS).sort()).toEqual([...KINDS].sort());
     for (const kind of KINDS) expect(MENU_KIND_WORDS[kind]).toEqual(WORDS[kind]);
