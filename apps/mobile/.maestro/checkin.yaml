@@ -138,6 +138,15 @@ onFlowComplete:
 # Surprise me: the flavor the server chose (R-6 Q7).
 - assertVisible: "(Surprise me: (Ginger|Lemon|Peach) · Hot|Tea, surprise me: (Ginger|Lemon|Peach), hot, in queue\\..*)"
 - assertVisible: "Shake, Vanilla, waiting for tea\\..*"
+# 09 S7 (AC-17): each card's time row (one accessible element, label ux N3) shows the visit's accepted_at in IST, as
+# read from the server by checkin.js accepted_ist. The ticking "Now …" clock is hidden from accessibility by design,
+# so it is not asserted here (jest only, spec Test strategy "Untestable"). Placed after the card-label checks above so
+# scrolling to the shake row cannot move the cards they assert off screen.
+- runScript: { file: scripts/checkin.js, env: { ACTION: accepted_ist, PHONE: "${output.mPhone}", CENTER: e2e-center } }
+- scrollUntilVisible: { element: { id: "visit-card-time-tea" }, direction: UP, timeout: 10000 }
+- assertVisible: { id: "visit-card-time-tea", text: "${output.checkedInSpoken}" }
+- scrollUntilVisible: { element: { id: "visit-card-time-shake" }, direction: DOWN, timeout: 10000 }
+- assertVisible: { id: "visit-card-time-shake", text: "${output.checkedInSpoken}" }
 - scrollUntilVisible: { element: "1 credit used at E2E Center\\.", direction: DOWN, timeout: 10000 }
 - scrollUntilVisible: { element: "Updated \\d{1,2}:\\d{2} (am|pm)", direction: DOWN, timeout: 10000 }
 - assertVisible: "Updated \\d{1,2}:\\d{2} (am|pm)"

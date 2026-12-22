@@ -159,6 +159,13 @@ onFlowComplete:
 - assertVisible: "(In queue|Tea, Ginger, hot, in queue\\. Wait for token ${output.tokenSpoken} at the tea counter\\.)"
 - scrollUntilVisible: { element: "Shake, Vanilla, waiting for tea\\..*", direction: DOWN, timeout: 10000 }
 - assertVisible: "(Waiting for tea|Shake, Vanilla, waiting for tea\\..*)"
+# 09 S7 (AC-17): each card's time row (label ux N3) shows the visit's accepted_at in IST (checkin.js accepted_ist);
+# the "Now …" clock is hidden from accessibility and not asserted here (jest only).
+- runScript: { file: scripts/checkin.js, env: { ACTION: accepted_ist, PHONE: "${output.mPhone}", CENTER: e2e-center } }
+- scrollUntilVisible: { element: { id: "visit-card-time-tea" }, direction: UP, timeout: 10000 }
+- assertVisible: { id: "visit-card-time-tea", text: "${output.checkedInSpoken}" }
+- scrollUntilVisible: { element: { id: "visit-card-time-shake" }, direction: DOWN, timeout: 10000 }
+- assertVisible: { id: "visit-card-time-shake", text: "${output.checkedInSpoken}" }
 
 # AC-25 / UX-AC-11: the app is killed and started again → the status screen of the same visit opens by itself
 # (spec §9), without the placed notice (taken once, §8).
