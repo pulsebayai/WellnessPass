@@ -309,3 +309,7 @@ Not recommended to cut: races R-1..R-5, the backfill fail-closed cases, reconcil
 - **State:** draft, not approved. No lock held; nothing but this file changed.
 - **Assumptions:** [Certain] 09 took pgTAP 0056 and 10 plans 0057–0060; `STAFF_QUEUE_COLUMNS` has 21 names; `WaitingForTeaCard` sends `advance`; 0046 and 0050 pin audit actions and function md5s. [Likely] 10 merges ≈ 30 Dec and 12 ≈ 5 Jan; the CLI commits M1 before M2; A5 ≈ 2 step-days. [Uncertain] holiday working days; 12's pgTAP numbers and overlap; T14 headroom with +14 columns.
 - **Next:** sdlc-architect — review plan (P-3..P-8, F-2..F-5, A3–A7 migration shape, [rebase] table, lock compliance); then sdlc-tester — annotate (L-1 sweep, red reasons per step, testIDs for B2–B4); then owner plan gate (Q-P1..Q-P5).
+
+#### orchestrator · owner decisions on planner questions · 2026-12-22
+- Owner 22 Dec 23:02 IST, "11 yes to all four": Q-P4 (b) lock order 10 → 11-A → 12 (12 builds alongside 11-B); Q-P3 (a) two PRs, 11-A then 11-B; Q-P1 (a) `0046` audit list gains `order.taken_over` and new `0050` md5 values for `queue_advance_order`, `close_visit`, `tv_board` approved as value swaps; Q-P5 release both locks at 11-A close-out. Q-P2 resolved by architect ruling in 10's plan (T-1: 10's new tests pin by name, not position/full set).
+- Next: sdlc-architect — review plan; then owner plan gate.
