@@ -351,3 +351,10 @@ Checked against architecture.md (main da660fa), the approved spec.md (Data model
 - **State:** S3 box not ticked (that is for the verifier). The migration-test steps of the `db` job (pre-10 downs, incl. `07b_down.test.sh:463`) did not run, because they skip after the pgTAP step fails. They first run on the tester's md5 commit.
 - **Assumptions:** [Certain] md5 = `065ddfe2a1fd71385f461bace890f508`. [Certain] the spec's source line ranges for `admin_set_menu_item_active` (l.272–372) and `my_visits` (l.422–434) were off by one or two lines. The text I used runs from each `create` statement to its closing `$$;` or `;`, so the content is unaffected. [Certain] the tester's pinned `forbidden` for a guest create at an inactive center matches the 07-B code: `user_center_ids` grants nothing at an inactive center, so authZ refuses first. It passed unchanged. [Likely] the downs pass on the next run; they restore the source texts verbatim.
 - **Next:** sdlc-tester commits only the 0050 l.655 literal `md5=065ddfe2a1fd71385f461bace890f508` (`test: 10 S3 0050 md5`) and confirms the full green run, including the migration-test steps. Then sdlc-verifier S3: red 51134819965, builder run 51139076900, then the green run on the tester's commit.
+
+#### tester · S3 md5 · 2026-12-23
+- **Read:** coordinator note (builder S3 4c431d5, run 51139076900 green except 0050 t44; diag md5 `065ddfe2a1fd71385f461bace890f508`), M2 file `20261222000002_shake_ice_orders.sql`.
+- **Produced:** recomputed md5 of the `member_check_in` body (text between the `$$` tags, byte-exact, no normalisation) from the M2 file = `065ddfe2a1fd71385f461bace890f508`, equal to the diag; commit 4a7533a `test: 10 S3 0050 md5` changes only `0050` l.655 (`md5=pending-10-M2` → that literal).
+- **State:** full CI run **51142793360** on 4a7533a green, every job (`db`: Files=59, Tests=5497, PASS; pre-10 down tests incl. `07b_down` "ok 29 - final full reset (all migrations): 07-B objects present", the by-name line 463 run for the first time).
+- **Assumptions:** [Certain] md5 recomputed independently, equal to the builder's diag.
+- **Next:** sdlc-verifier S3 (red 51134819965, green 51142793360).
