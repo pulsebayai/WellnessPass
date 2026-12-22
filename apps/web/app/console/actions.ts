@@ -12,9 +12,10 @@ import {
 } from '@wp/domain';
 import { ConsoleUnavailableError, requireConsoleAccess, type Admitted } from '@/lib/access';
 import { isValidAdjustment } from '@/lib/adjustment';
-import { MENU_ITEMS_MAX, normalizeMenuLabel, type MenuLocalCode } from '@/lib/menu';
+import { MENU_ITEMS_MAX, MENU_LOCAL_CODES, normalizeMenuLabel, type MenuLocalCode } from '@/lib/menu';
+import { PLATFORM_ADMIN_LOCAL_CODES, type PlatformAdminLocalCode } from '@/lib/platform-admins';
 import { loadPlatformSettings, settingsError, type PlatformSettings } from '@/lib/platform-settings';
-import { consoleAdmin, type ConsoleAction } from '@/lib/supabase-server';
+import { consoleAdmin, supabaseServer, type ConsoleAction } from '@/lib/supabase-server';
 
 // Console writes (spec API → Web server actions; D-22, A-35/A-36). Each action re-checks admission first, then calls
 // console-admin server-to-server with the user's own access token; the SQL function re-checks authZ. The idempotency
@@ -35,6 +36,9 @@ export type ActionResult<T extends object = object> = ({ ok: true } & T) | Actio
  * Kept apart from `ActionFailure` so the existing actions and their dialogs keep `ErrorCode`. */
 export type MenuActionFailure = Omit<ActionFailure, 'code'> & { code: ErrorCode | MenuLocalCode };
 export type MenuActionResult<T extends object = object> = ({ ok: true } & T) | MenuActionFailure;
+/** 12 platform admin actions only: a failure may also carry a web-local platform admin code (spec API §1, §2). */
+export type PlatformAdminActionFailure = Omit<ActionFailure, 'code'> & { code: ErrorCode | PlatformAdminLocalCode };
+export type PlatformAdminActionResult<T extends object = object> = ({ ok: true } & T) | PlatformAdminActionFailure;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const isUuid = (v: unknown): v is string => typeof v === 'string' && UUID_RE.test(v);
@@ -55,18 +59,31 @@ const failed = (x: Admitted | ActionFailure): x is ActionFailure => 'ok' in x;
  * `ledger.adjust` (07) is not in the shared `ConsoleAction` list (`lib/supabase-server.ts` is outside 07-A A10's
  * files); `consoleAdmin` forwards the action name unchanged. */
 type MenuAction = 'menu.add' | 'menu.rename' | 'menu.deactivate' | 'menu.reactivate' | 'menu.reorder';
+type PlatformAdminAction = 'platform_admin.add' | 'platform_admin.remove' | 'platform_admin.reset_pin';
 type CallOk = { ok: true } & Record<string, unknown>;
 const isMenuAction = (a: string): a is MenuAction => a.startsWith('menu.');
+const isPlatformAdminAction = (a: string): a is PlatformAdminAction => a.startsWith('platform_admin.');
+const isMenuLocalCode = (c: string) => (MENU_LOCAL_CODES as readonly string[]).includes(c);
+const isPlatformAdminLocalCode = (c: string) => (PLATFORM_ADMIN_LOCAL_CODES as readonly string[]).includes(c);
 
-// The web-local menu codes (08-B) are answers of `menu.*` only: for every other action such a code is not an answer
-// it can give, so it stays `error` as before 08-B.
-async function call(action: Exclude<ConsoleAction, MenuAction> | 'ledger.adjust', body: Record<string, unknown>): Promise<CallOk | ActionFailure>;
+// The web-local menu codes (08-B) are answers of `menu.*` only, and the web-local platform admin codes (12, FR-4) of
+// `platform_admin.*` only: for every other action such a code is not an answer it can give, so it stays `error`.
+async function call(
+  action: Exclude<ConsoleAction, MenuAction | PlatformAdminAction> | 'ledger.adjust',
+  body: Record<string, unknown>,
+): Promise<CallOk | ActionFailure>;
 async function call(action: MenuAction, body: Record<string, unknown>): Promise<CallOk | MenuActionFailure>;
-async function call(action: ConsoleAction | 'ledger.adjust', body: Record<string, unknown>): Promise<CallOk | MenuActionFailure> {
+async function call(action: PlatformAdminAction, body: Record<string, unknown>): Promise<CallOk | PlatformAdminActionFailure>;
+async function call(
+  action: ConsoleAction | 'ledger.adjust',
+  body: Record<string, unknown>,
+): Promise<CallOk | MenuActionFailure | PlatformAdminActionFailure> {
   const r = await consoleAdmin(action as ConsoleAction, body);
-  if (!r.ok && (r.code === 'unauthorized' || r.code === 'pin_change_required')) redirect('/console/access-changed');
-  if (!r.ok && !isMenuAction(action) && (r.code === 'last_active_item' || r.code === 'menu_full')) return { ok: false, code: 'error' };
-  return r;
+  if (r.ok) return r;
+  if (r.code === 'unauthorized' || r.code === 'pin_change_required') redirect('/console/access-changed');
+  if (isMenuLocalCode(r.code) && !isMenuAction(action)) return { ok: false, code: 'error' };
+  if (isPlatformAdminLocalCode(r.code) && !isPlatformAdminAction(action)) return { ok: false, code: 'error' };
+  return r as MenuActionFailure | PlatformAdminActionFailure;
 }
 
 const validReason = (reason: string) => reason.length >= 3 && reason.length <= 200;
@@ -529,5 +546,83 @@ export async function reorderMenuItems(input: ReorderMenuItemsInput): Promise<Me
     expectedItemIds: input.expectedItemIds,
     itemIds: input.itemIds,
   });
+  return r.ok ? { ok: true } : r;
+}
+
+// ---------- 12 platform admins (spec API §2; FR-4; D-22, D-27; D-30 inverse) ----------
+// Check order (plan S6): admission → role (`forbidden`, no call, no read) → shape (`invalid_request`) → reason
+// (`reason_required`) → PIN on reset (`weak_pin`) → one console-admin call `platform_admin.*`. No center is involved:
+// no `centerId` is sent and the active-center cookie is never read. The body is built from the named fields only.
+// No reply carries the phone or the PIN; nothing here logs input.
+
+export type AddPlatformAdminInput = { idempotencyKey: string; displayName: string; phone: string; tempPin: string; reason: string };
+
+/** The new admin's name as the viewer reads it under RLS (user-scoped client, never the service key); null on any
+ * failure or an empty name, so the caller falls back to the typed name. */
+async function profileDisplayName(userId: string): Promise<string | null> {
+  try {
+    const supabase = await supabaseServer();
+    const { data, error } = await supabase.from('profiles').select('display_name').eq('id', userId).maybeSingle();
+    if (error) return null;
+    const name = (data as { display_name?: unknown } | null)?.display_name;
+    return typeof name === 'string' && name.trim() !== '' ? name : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Adds a platform admin (new account with a temporary PIN, or an existing account attached). Never returns the PIN
+ * or the phone. */
+export async function addPlatformAdmin(
+  input: AddPlatformAdminInput,
+): Promise<PlatformAdminActionResult<{ existingAccount: boolean; displayName: string }>> {
+  const access = await admit();
+  if (failed(access)) return access;
+  if (access.role !== 'platform_admin') return { ok: false, code: 'forbidden' };
+  if (!isUuid(input?.idempotencyKey)) return { ok: false, code: 'invalid_request' };
+  const reason = str(input.reason).trim();
+  if (!validReason(reason)) return { ok: false, code: 'reason_required' };
+  const displayName = str(input.displayName).trim();
+  const phoneIn = str(input.phone);
+  const phone = normalizePhoneIN(phoneIn);
+  const r = await call('platform_admin.add', {
+    idempotencyKey: input.idempotencyKey,
+    displayName,
+    phone: phone.ok ? phone.e164 : phoneIn,
+    tempPin: str(input.tempPin),
+    reason,
+  });
+  if (!r.ok) return r;
+  const name = isUuid(r.userId) ? await profileDisplayName(r.userId) : null;
+  return { ok: true, existingAccount: r.existingAccount === true, displayName: name ?? displayName };
+}
+
+export type RemovePlatformAdminInput = { idempotencyKey: string; assignmentId: string; reason: string };
+
+/** Removes one platform admin role (soft revoke, audited); SQL decides self, last-admin and stale rows. */
+export async function removePlatformAdmin(input: RemovePlatformAdminInput): Promise<PlatformAdminActionResult> {
+  const access = await admit();
+  if (failed(access)) return access;
+  if (access.role !== 'platform_admin') return { ok: false, code: 'forbidden' };
+  if (!isUuid(input?.idempotencyKey) || !isUuid(input.assignmentId)) return { ok: false, code: 'invalid_request' };
+  const reason = str(input.reason).trim();
+  if (!validReason(reason)) return { ok: false, code: 'reason_required' };
+  const r = await call('platform_admin.remove', { idempotencyKey: input.idempotencyKey, assignmentId: input.assignmentId, reason });
+  return r.ok ? { ok: true } : r;
+}
+
+export type ResetPlatformAdminPinInput = { idempotencyKey: string; userId: string; tempPin: string; reason: string };
+
+/** Sets a new temporary PIN for another platform admin (suggested in the browser, D-28). Never returns the PIN. */
+export async function resetPlatformAdminPin(input: ResetPlatformAdminPinInput): Promise<PlatformAdminActionResult> {
+  const access = await admit();
+  if (failed(access)) return access;
+  if (access.role !== 'platform_admin') return { ok: false, code: 'forbidden' };
+  if (!isUuid(input?.idempotencyKey) || !isUuid(input.userId)) return { ok: false, code: 'invalid_request' };
+  const reason = str(input.reason).trim();
+  if (!validReason(reason)) return { ok: false, code: 'reason_required' };
+  const tempPin = str(input.tempPin);
+  if (!isValidPin(tempPin)) return { ok: false, code: 'weak_pin' };
+  const r = await call('platform_admin.reset_pin', { idempotencyKey: input.idempotencyKey, userId: input.userId, tempPin, reason });
   return r.ok ? { ok: true } : r;
 }
