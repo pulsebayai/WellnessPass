@@ -60,7 +60,7 @@ create function pg_temp.exec56(p_sig text) returns text language sql stable as $
          end $$;
 
 -- guard (1) ---------------------------------------------------------------------------------------------------------
-select is((select string_agg(format('%s:%s:%s', c.slug, c.name, c.is_active), ',' order by c.slug)
+select is((select string_agg(format('%s:%s:%s', c.slug, c.name, c.is_active::text), ',' order by c.slug)
              from public.centers c where c.slug in ('e2e-tvc09-a', 'e2e-tvc09-b')),
           'e2e-tvc09-a:E2E TV Center A:true,e2e-tvc09-b:E2E TV Center B:false',
           '0056 guard: fixture centers A (active) and B (inactive) exist in this transaction');
