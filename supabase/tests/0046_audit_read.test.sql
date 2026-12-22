@@ -63,7 +63,9 @@ insert into pg_temp.t46_actions (action, category) values
   ('visit.cancelled', 'visit'), ('visit.checked_in', 'visit'), ('visit.day_closed', 'visit'),
   ('visit.guest_created', 'visit'),
   -- 08-B spec §9 #4 (R-B3A): the five menu.* actions (M 1701), category menu by the view's ELSE branch
-  ('menu.item_added', 'menu'), ('menu.item_deactivated', 'menu'), ('menu.item_reactivated', 'menu'), ('menu.item_renamed', 'menu'), ('menu.reordered', 'menu');
+  ('menu.item_added', 'menu'), ('menu.item_deactivated', 'menu'), ('menu.item_reactivated', 'menu'), ('menu.item_renamed', 'menu'), ('menu.reordered', 'menu'),
+  -- 12 spec §11 #7 (owner-approved 22 Dec): the four platform-admin actions (12-M1), category role (role.* / account.*)
+  ('role.platform_admin_added', 'role'), ('account.platform_admin_created', 'role'), ('role.platform_admin_removed', 'role'), ('account.platform_admin_pin_reset', 'role');
 grant select on pg_temp.t46_actions to public;
 
 insert into public.audit_events (actor_id, actor_role, action, object_type, object_id, center_id, reason)
@@ -107,8 +109,8 @@ select is(
                  (select count(*) from pg_temp.t46_full where occurred_at = timestamptz '2026-11-01 10:00:00+00'),
                  (select count(*) from pg_temp.t46_full
                    where occurred_at = timestamptz '2026-11-01 10:00:00+00' - interval '1 day'))),
-  'seed=ok labelled=26 k=29 p=120 p_ties_t0=50 p_ties_t0m1d=40',
-  'seed guard: seed07 ok (26 labelled rows), 29 action rows at K, 120 paging rows at P with two tie groups (50, 40)');
+  'seed=ok labelled=26 k=33 p=120 p_ties_t0=50 p_ties_t0m1d=40',
+  'seed guard: seed07 ok (26 labelled rows), 33 action rows at K, 120 paging rows at P with two tie groups (50, 40)');
 
 -- view shape (1) ---------------------------------------------------------------------------------------------------
 select columns_are('public', 'console_audit_events',
