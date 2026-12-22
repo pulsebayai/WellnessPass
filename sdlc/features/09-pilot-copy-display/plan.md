@@ -297,3 +297,11 @@ Checked against architecture.md (grants rule + D-60 exception, D-44 never-batche
 - **Blocked - needs tester:** 0056 l.72–77 (render booleans as `true`/`false`, e.g. `::text` is also `true`/`false`, or expect `t`/`f`) and l.81 (`btrim(…, E' \t\r\n')` or trim after the `regexp_replace`). No fix attempt spent on the migration (it is spec-verbatim). S2 box not ticked.
 - **Assumptions:** [Certain] both failures are independent of the migration text; [Likely] all other 0056 lines and 0009/0055 green on the next run once the test is fixed (they pass on 50995554162).
 - **Next:** sdlc-tester S2 (fix 0056 l.72–77 and l.81, `test:`), then builder re-runs CI on the branch head (no source change expected), then sdlc-verifier S2.
+
+#### tester · S2 fix · 2026-12-22
+- **Read:** builder handoff eea3bbf (Blocked - needs tester: 0056 tests 3, 5), red run 50995554162, migration 5036a3b.
+- **Produced:** c36a43d, `supabase/tests/0056_tv_center_09.test.sql` only (same-step correction of my own unfinished test, owner standing rule). Test 3: `prosecdef` and `proretset` are cast `::text` (`true`/`false`), so the attribute line compares the real boolean values; before, `format('%s', bool)` gave `t`/`f` and could never match. Test 5: the `prosrc` pin is now `btrim(prosrc, E' \n\t\r')` = exact spec body text; the `regexp_replace('\s+',' ')` normalisation is gone, so the pin is **stricter** (inner whitespace must match byte for byte too) and only the newlines at each end are trimmed. Header comment and test 5 description updated to match. No want value, plan count or other line changed; nothing loosened.
+- **Green run:** CI **50996033371** (c36a43d): `db` success, then every job success (unit, lint, typecheck, build, scripts volume 1/2 + 2/2, functions, web e2e, evidence summary).
+- **State:** S2 red (50995028279) → green (50996033371); box not ticked (verifier).
+- **Assumptions:** [Certain] the earlier red reasons in 50995028279 still hold for tests 3 and 5 (both said `missing` before the migration).
+- **Next:** sdlc-verifier S2 (migration checklist: both files byte-equal to spec, red 50995028279, green 50996033371, 0009/0055 edits are value swaps only, the 0056 correction is c36a43d).
