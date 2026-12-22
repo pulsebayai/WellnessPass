@@ -216,3 +216,21 @@ Checked against architecture.md, spec.md (approved; rulings Q-T1..Q-T5, Test str
 - Produced: merge of origin/main into feat/13-qr-poster; BASE_13 = c49a1292bd82f9769566e1696ac7b4292ef93ecf; draft PR #140.
 - State: done — diff vs main only `sdlc/features/13-qr-poster/**`; roadmap line 2 shows both locks with 09; `apps/web/app/console/poster`, `apps/web/types`, `packages/domain/src/qrPoster*` absent.
 - Next: sdlc-tester — P1 tests first (red in CI).
+
+#### tester · P1 · 2026-12-22
+- **Read:** CLAUDE.md, architecture.md (Test paths), spec.md (API §1–§2, Test strategy T1/T2/§3/§6), ux.md, this plan (P1, Architect review, L-1); `scripts/center-qr.ts`, `scripts/tests/center-qr.test.ts`, `packages/domain/src/{index,qr}.ts`, domain test conventions (`errorCopy-unchanged.test.ts` node:fs trick, 08-B non-literal specifier).
+- **Produced (commit a815536 `test:`):** new `packages/domain/src/qrPoster.test.ts` (T1, 31 cases: options literal, `POSTER_CREDIT_LINE` ASCII/hyphen-minus, `centerPosterFileBase` + RangeError, `escapePosterHtml`, `centerPosterHtml` = 04 template typed in the test byte for byte with only the credit line changed, trim, hostile name escaped 3×, RangeError on empty name / bad slug, imports only `./qr`/`./slug`, re-export from `index.ts`); new `scripts/tests/center-qr-poster.test.ts` (T2, 4 cases: script poster credit line + negatives, no template/`escapeHtml`/options/credit text in the script code, dynamic import of `qrPoster.ts` + `CENTER_QR_PNG_OPTIONS` + `centerPosterHtml`); `scripts/tests/center-qr.test.ts` **l.204 only** → `'Tea + Shake Combo - 1 Credit'`, message `'credit line (UX §10; 13 P-1)'`. Local: `pnpm lint` 0, `pnpm --filter @wp/domain typecheck` 0.
+- **L-1 sweep:** `packages/domain/src/**/*.test.ts`, `scripts/tests/**`, `apps/web/lib/**`, mobile tests importing `@wp/domain`: no exact-set pin of domain exports or of `center-qr.ts` beyond those in spec §6. `domain-sync.test.sh` unaffected (qrPoster not synced).
+- **Red run: 50994583079** (head a815536), job `unit` (157433013729) failure:
+  - T1 `qrPoster.test.ts`, all 31 cases (e.g. "CENTER_QR_PNG_OPTIONS is exactly the 04 script options", "equals the 04 template byte for byte…", "is re-exported from index.ts") — `Error: Cannot find module '/src/qrPoster'` (30) / `ENOENT … packages/domain/src/qrPoster.ts` (source-import case). Domain: 1 file failed, 14 passed.
+  - **CI caveat:** `pnpm test:unit` = `pnpm -r test && bash scripts/tests/run.sh fast`; `pnpm -r` stops at the failing domain package, so the scripts suite (T2, `center-qr.test.ts`) did **not** run in this CI job (known: Later "unit job `--no-bail`"). Their red is proven locally at a815536 (`cd scripts/tests && node --test center-qr-poster.test.ts center-qr.test.ts`: 5 fail / 6 pass), reproducible by the verifier:
+    - T2 "script poster: credit line …" — poster text still "Tea is free. Each shake uses 1 credit."
+    - T2 "script poster: no "free" …" — "free" still in the poster.
+    - T2 "script holds no template, options or escaping copy" — `<!doctype` template still in the script.
+    - T2 "script uses the shared builder qrPoster.ts" — no dynamic import of `packages/domain/src/qrPoster.ts`.
+    - `center-qr.test.ts` "HTML text: center name, 3-step instruction…" — l.204 fails on the old credit line; the other 6 cases of the file (incl. T2-free ones) pass unedited.
+  - No syntax, setup or `run.sh` failure.
+- **testIDs needed:** none.
+- **State:** P1 tests red for the intended reasons; no source touched.
+- **Assumptions:** [Certain] the CI red covers T1 only, T2/l.204 red is local evidence (bail). [Likely] the builder's green run exercises all three files (domain passes → scripts suite runs). [Certain] the expected template in T1 is the 04 one (`center-qr.ts` l.63–96 at c49a129, no DRAFT line since `QR_BASE_URL_FINAL` is true).
+- **Next:** sdlc-builder — P1 (`qrPoster.ts`, `index.ts` line, `center-qr.ts`); the verifier checks the green run's `unit` log lists `center-qr-poster.test.ts` and `center-qr.test.ts` passing.
