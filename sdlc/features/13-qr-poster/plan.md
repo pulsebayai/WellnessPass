@@ -1,5 +1,5 @@
 # Plan: QR poster from the console — 13-qr-poster
-Spec: ./spec.md (approved, owner 21 Dec 2026 18:54 IST: decisions 1–8; architect rulings Q-T1..Q-T5; Test strategy T1–T9 §1–§8) · UX: ./ux.md (§0–§7, copy C-1..C-34 + C-28a–c, P-1/P-2, UX-AC-1..17) · Intent: ./intent.md (approved 21 Dec 18:45 IST, O-1..O-7) · Status: **draft** (planner, 21 Dec 2026) · Release R1.1, batch R1.1-A (09 ∥ 13).
+Spec: ./spec.md (approved, owner 21 Dec 2026 18:54 IST: decisions 1–8; architect rulings Q-T1..Q-T5; Test strategy T1–T9 §1–§8) · UX: ./ux.md (§0–§7, copy C-1..C-34 + C-28a–c, P-1/P-2, UX-AC-1..17) · Intent: ./intent.md (approved 21 Dec 18:45 IST, O-1..O-7) · Status: **approved (owner, 22 Dec 2026 12:19 IST, "approve 13 plan"; architect I-1 → recommended (a): `"server-only": "0.0.1"` added to `apps/web/package.json` in P2)** · Release R1.1, batch R1.1-A (09 ∥ 13).
 Locks: **none.** No migration (09 holds the schema lock), no architecture.md edit on this branch (09 holds the architecture lock); the spec's five architecture flags go to the orchestrator in P10 [Certain: spec l.5, l.153–159; main c49a129 = #139 "09 holds schema + architecture locks"].
 Drafted by planner · checked by architect (scope, no-lock compliance, CSP/runtime) and tester (tests first, red reasons) · owner approves at the plan gate.
 
@@ -207,3 +207,7 @@ Checked against architecture.md, spec.md (approved; rulings Q-T1..Q-T5, Test str
 #### orchestrator · P-M owner OK · 2026-12-22
 - Owner OK for the `apps/web/e2e/menu.spec.ts` nav-list edit (l.86, l.156–164; add 'Check-in poster' after 'Drinks menu', nothing else): owner reply 21 Dec 2026 18:59 IST, "yes ok to 1,2,3 and approve" (item 2 = this edit, asked as "13: OK adding 'Check-in poster' to the menu test's list of console menu items?").
 - Next: sdlc-tester — annotate plan steps with tests-first; then owner plan gate (incl. architect I-1).
+
+#### orchestrator · plan gate · 2026-12-22
+- Owner: "approve 13 plan" (22 Dec 12:19 IST). I-1 taken as the recommended (a) (owner gave no letter; recorded as default, owner may override before P2).
+- Next: P0 (orchestrator: merge main, draft PR) → P1 sdlc-tester.
