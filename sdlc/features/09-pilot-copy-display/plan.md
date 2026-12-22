@@ -321,3 +321,11 @@ Checked against architecture.md (grants rule + D-60 exception, D-44 never-batche
 - **Assumptions:** [Certain] the only red is the missing `ci.yml` wiring; [Likely] `09_down.test.sh` passes on its first wired run (anon `-q` output and 42883 match the 06_down pattern); [Uncertain] `db` job grows by ≈ 1–2 min (Risk 6, measured on the green run).
 - **testIDs:** none.
 - **Next:** sdlc-builder S3 — add to `.github/workflows/ci.yml` job `db` only, exactly as plan S3 says: after "Re-disable wp-* cron jobs after Migration test 08-B downs", `- name: Migration test 09 downs` / `run: bash supabase/tests/migrations/09_down.test.sh 2>&1 | tee test-results/db-migrations-09.tap; test ${PIPESTATUS[0]} -eq 0`; then `- name: Re-disable wp-* cron jobs after Migration test 09 downs (local stack only; 05 A21b)` with the 08-B step's `psql` line verbatim; in "TAP to JUnit" the `db-migrations-09.tap` → `junit-db-migrations-09.xml` line. Nothing else. Then sdlc-verifier S3.
+
+#### builder · S3 · 2026-12-22
+- **Read:** CLAUDE.md, architecture.md, plan S3 + Architect review, tester S3 handoff (red 50998827027), `ci.yml` `db` job.
+- **Produced:** d94667c `build: 09 S3 ci.yml 09 downs step` — `.github/workflows/ci.yml` `db` job only, 5 added lines: step "Migration test 09 downs" (tee `test-results/db-migrations-09.tap`, `PIPESTATUS` check) after the 08-B cron re-disable; step "Re-disable wp-* cron jobs after Migration test 09 downs (local stack only; 05 A21b)" with the 08-B `psql` line verbatim; TAP to JUnit line `db-migrations-09.tap` → `junit-db-migrations-09.xml`. Local `regression-wiring.test.sh`: exit 0, 290 ok, 0 not ok.
+- **Green run:** CI **50999623524** (d94667c), all 11 jobs success. `09_down` TAP: 17/17 ok, 0 not ok (step 07:30:23–07:31:00, ≈ 37 s); `db` job 07:23:46–07:31:12 (≈ 7 m 26 s) (Risk 6 measurement).
+- **State:** S3 built and green; box not ticked (verifier).
+- **Assumptions:** [Certain] diff vs the tester commit is only the three `ci.yml` additions; [Likely] the 09 step adds ≈ 40 s to the `db` job (no pre-09 baseline taken on this run).
+- **Next:** sdlc-verifier S3 (script/CI checklist: red 50998827027, green 50999623524, `git diff origin/main -- .github` = three additions, case 12 = Q-P1 only).
