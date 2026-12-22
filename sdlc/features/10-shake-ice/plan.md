@@ -297,3 +297,14 @@ Checked against architecture.md (main da660fa), the approved spec.md (Data model
 #### orchestrator · S0 · 2026-12-22
 - BASE_10 = da660fa; restricted-paths diff empty; numbers 0057–0060 and 10_down free; draft PR #142. Lock gate: roadmap line 2 still names 09 → S1–S3 `Waiting - lock` until the 09 close-out roadmap PR (after the 22→23 Dec nightly).
 - Next: sdlc-tester may draft S2/S3 tests now (push only test commits; no migration before the lock).
+
+#### tester · S2 · 2026-12-22
+- **Read:** CLAUDE.md (fast lane), architecture.md (Test paths), spec.md M1 / AC-1 / Test strategy §1, plan.md S2, T-1, A-1..A-9.
+- **Produced:** `supabase/tests/0057_shake_ice_schema.test.sql` (new, plan(3); commit 1ff6b30 `test: 10 S2 shake_ice enum (red)`): (1) `enum_range(menu_item_kind)` = `{tea_flavor,tea_temperature,shake,shake_ice}` in enum order (spec AC-1 label list); (2) USAGE on the type for authenticated and service_role (by role name, T-1); (3) migration version `20261222000001` recorded in `supabase_migrations.schema_migrations` (own file/version; dynamic SQL behind `to_regclass`, never aborts). AC-2..AC-5 rows are appended in S3.
+- **Red run:** CI 51124465872, job `db (pgTAP, ephemeral)` failed; only 0057 failed (Files=56, 2 of 3 rows):
+  - test 1 `0057: menu_item_kind labels in enum order …` — have `{tea_flavor,tea_temperature,shake}`, want `…,shake_ice` (M1 missing).
+  - test 3 `0057: M1 is its own migration version 20261222000001 …` — have `absent` (M1 file missing).
+  - test 2 (USAGE) ok before and after (guard). No prelude, plan-count or syntax failure. Other jobs green (web e2e completed; run conclusion failure from `db` only).
+- **State:** S2 tests red for the right reason; no existing test edited. L-1 sweep: no `menu_item_kind` exact-set pin in `supabase/tests/**` (the three TS kind lists `seed-center-menu.test.ts:34`, `seed-fixtures.test.ts:271`, `seed-volume-guard.test.ts:596` are on the "Not changed" list). testIDs: none.
+- **Assumptions:** [Certain] plan S2 text "none for anon/PUBLIC" not pinned: M1 changes no grant and `menu_item_kind` keeps the type's default PUBLIC USAGE (the 04 migration never revoked it; spec AC-1 says "USAGE unchanged (authenticated, service_role)"), so that row would stay red after M1 — dropped, recorded here for the verifier. [Likely] row 3 (migration version) is an addition beyond the plan's AC-1 rows (orchestrator asked "own migration file/version"); it is inside 0057, a listed file. [Likely] exact enum-label list kept per spec AC-1/plan S2 (T-1 names columns/indexes/policies/grants; 11 does not touch `menu_item_kind`).
+- **Next:** sdlc-builder S2 — after the lock lands (roadmap l.2 names 10): the two M1 files only.
