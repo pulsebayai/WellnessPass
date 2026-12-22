@@ -385,3 +385,11 @@ Checked against architecture.md (main da660fa), the approved spec.md (Data model
 - **State:** `Blocked - needs tester`: `supabase/tests/migrations/10_down.test.sh` case 7 (fingerprint/expectation shape: multi-line constraint defs, missing view lines). Builder made no fix attempt (test path). `db` job duration not recorded (no green run).
 - **Assumptions:** [Likely] migrations M1/M2 are correct (pgTAP `db` main suite and 09 downs passed in the same job); [Uncertain] whether later cases (8–22) pass once 7 is fixed.
 - **Next:** sdlc-tester fixes `10_down.test.sh` case 7 (e.g. collapse multi-line defs in the fingerprint, drop or emit the `view` lines), pushes `test:`; builder then re-runs nothing (ci.yml unchanged) — verifier reads the next full run.
+
+#### tester · S4 fix · 2026-12-23
+- **Read:** builder S4 handoff; `db` log of run 51150625078 (case 7: `diff has 32 lines, want 27`).
+- **Cause (confirmed):** the shared 05..09 fingerprint printed multi-line values (`pg_get_viewdef`, the CASE text of `orders_shape`) over several lines. Their first lines were unchanged, so the diff held only inner lines (4 `orders_shape` CASE lines, 9 view-body lines) and no `con … orders_shape` / `view public.*` header lines. Not a product fault.
+- **Produced:** `supabase/tests/migrations/10_down.test.sh` only (d70a925). The fingerprint now puts each multi-line value on one line with a lossless escape (`\`→`\\`, newline→`\n`), so every object property is exactly one line. Case 7 keeps all 27 expectations, each matched exactly once, and the exact total of 27. Three are stricter now: the `> orders_shape` line must hold the tea branch `(ice_id IS NULL) AND (ice_code IS NULL) AND (ice_label IS NULL)` and the shake all-or-nothing `((ice_id IS NULL) = (ice_code IS NULL)) AND ((ice_id IS NULL) = (ice_label IS NULL))` (spec AC-3), and each `> view` line must contain `ice_label`. Nothing was dropped or widened. Cases 12/13/15–18/20 compare whole fingerprints (`cmp`, still exact; the escape loses nothing) and 16 compares the exact 2 enum lines (single-line, unaffected).
+- **State:** green run **51153931742** (d70a925), all jobs success; `db` 10_down 22/22 ok.
+- **Assumptions:** [Certain] the escape is lossless and applies the same way to both snapshots.
+- **Next:** sdlc-verifier S4 (red 51146909246 + this green run).
