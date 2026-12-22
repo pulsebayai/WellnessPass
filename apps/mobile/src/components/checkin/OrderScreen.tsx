@@ -55,6 +55,8 @@ const NEED_SHAKE = errorCopy('shake_required', { surface: 'checkin' });
 const NEED_TEMPERATURE = 'Choose a tea temperature.';
 const NEED_BOTH_TOTAL = 'Choose a tea and a shake to see the total.';
 const NEED_TEMPERATURE_TOTAL = 'Choose a tea temperature to see the total.';
+const NEED_ICE = 'Choose ice for your shake.';
+const NEED_ICE_TOTAL = 'Choose ice for your shake to see the total.';
 
 /** §5/§6 copy for a definite refusal that keeps the member on Order. */
 function inlineCopy(code: ErrorCode): string {
@@ -99,6 +101,7 @@ export function OrderScreen({ userId, membership, memberships, menu: initialMenu
   // A 1-item group is preselected when the screen opens (not after a menu re-read: the member re-chooses).
   const [temperature, setTemperature] = useState<string | null>(() => onlyId(initialMenu, 'tea_temperature'));
   const [shake, setShake] = useState<string | null>(() => onlyId(initialMenu, 'shake'));
+  const [ice, setIce] = useState<string | null>(() => onlyId(initialMenu, 'shake_ice'));
   const [busy, setBusy] = useState(false);
   /** No answer: the §6 alert with Try again / Change order; choices locked. */
   const [noAnswer, setNoAnswer] = useState(false);
@@ -107,12 +110,16 @@ export function OrderScreen({ userId, membership, memberships, menu: initialMenu
   const [teaError, setTeaError] = useState(false);
   const [temperatureError, setTemperatureError] = useState(false);
   const [shakeError, setShakeError] = useState(false);
+  const [iceError, setIceError] = useState(false);
   const [blocked, setBlocked] = useState<Blocked | null>(null);
-  const [focusTarget, setFocusTarget] = useState<{ group: 'tea' | 'temperature' | 'shake' | 'alert'; n: number } | null>(null);
+  const [focusTarget, setFocusTarget] = useState<{ group: 'tea' | 'temperature' | 'shake' | 'ice' | 'alert'; n: number } | null>(
+    null,
+  );
 
   const teaRef = useRef<ComponentRef<typeof View> | null>(null);
   const tempRef = useRef<ComponentRef<typeof View> | null>(null);
   const shakeRef = useRef<ComponentRef<typeof View> | null>(null);
+  const iceRef = useRef<ComponentRef<typeof View> | null>(null);
   const alertRef = useRef<ComponentRef<typeof View> | null>(null);
   const h1Ref = useRef<ComponentRef<typeof Text> | null>(null);
 
@@ -126,6 +133,9 @@ export function OrderScreen({ userId, membership, memberships, menu: initialMenu
   const flavors = useMemo(() => menu.filter((m) => m.kind === 'tea_flavor'), [menu]);
   const temperatures = useMemo(() => menu.filter((m) => m.kind === 'tea_temperature'), [menu]);
   const shakes = useMemo(() => menu.filter((m) => m.kind === 'shake'), [menu]);
+  // 10 (D-68): ice is offered while the menu holds an ice item; then a choice is required.
+  const ices = useMemo(() => menu.filter((m) => m.kind === 'shake_ice'), [menu]);
+  const iceOffered = ices.length > 0;
   const menuReady = flavors.length > 0 && temperatures.length > 0 && shakes.length > 0;
 
   // Effective choices: a choice no longer on the menu drops out.
@@ -136,7 +146,9 @@ export function OrderScreen({ userId, membership, memberships, menu: initialMenu
   const teaChoice = surprise ? SURPRISE : flavorId;
   const temperatureId = pickIn(temperatures, temperature);
   const shakeId = pickIn(shakes, shake);
-  const complete = teaChoice !== null && temperatureId !== null && shakeId !== null;
+  const iceId = pickIn(ices, ice);
+  const iceMissing = iceOffered && iceId === null;
+  const complete = teaChoice !== null && temperatureId !== null && shakeId !== null && !iceMissing;
   const locked = busy || noAnswer;
 
   const center = membership.center_name;
@@ -145,7 +157,7 @@ export function OrderScreen({ userId, membership, memberships, menu: initialMenu
   useEffect(() => {
     if (!focusTarget) return;
     const t = setTimeout(() => {
-      const ref = { tea: teaRef, temperature: tempRef, shake: shakeRef, alert: alertRef }[focusTarget.group];
+      const ref = { tea: teaRef, temperature: tempRef, shake: shakeRef, ice: iceRef, alert: alertRef }[focusTarget.group];
       const node = ref.current;
       if (node) AccessibilityInfo.sendAccessibilityEvent(node, 'focus');
     }, FOCUS_DELAY_MS);
@@ -259,10 +271,12 @@ export function OrderScreen({ userId, membership, memberships, menu: initialMenu
     // Shown whenever no temperature is chosen (F4): a 1-option group is preselected only at open, never after a re-read.
     setTemperatureError(temperatureId === null);
     setShakeError(missingShake);
+    setIceError(iceMissing);
     setSubmitError(null);
     const selection = { teaFlavorId: flavorId, surprise, temperatureId, shakeId };
-    if (missingTea || missingShake || temperatureId === null || validateOrderSelection(selection) !== null) {
-      const group = missingTea ? 'tea' : temperatureId === null ? 'temperature' : 'shake';
+    if (missingTea || missingShake || temperatureId === null || iceMissing || validateOrderSelection(selection) !== null) {
+      // Visual order: tea → temperature → shake → ice.
+      const group = missingTea ? 'tea' : temperatureId === null ? 'temperature' : missingShake || !iceMissing ? 'shake' : 'ice';
       setFocusTarget((f) => ({ group, n: (f?.n ?? 0) + 1 }));
       return;
     }
@@ -272,6 +286,7 @@ export function OrderScreen({ userId, membership, memberships, menu: initialMenu
       surprise,
       temperatureId,
       shakeId,
+      iceId: iceOffered ? iceId : null,
     };
     const ms = typeof scannedAt === 'number' ? normalizeScanToSubmitMs(Date.now() - scannedAt) : null;
     if (ms !== null) payload.scanToSubmitMs = ms;
@@ -295,6 +310,9 @@ export function OrderScreen({ userId, membership, memberships, menu: initialMenu
     menuReady,
     teaChoice,
     shakeId,
+    iceOffered,
+    iceId,
+    iceMissing,
     flavorId,
     surprise,
     temperatureId,
@@ -340,6 +358,8 @@ export function OrderScreen({ userId, membership, memberships, menu: initialMenu
   const teaName = surprise ? 'Surprise me' : (flavors.find((f) => f.id === flavorId)?.label ?? '');
   const tempName = temperatures.find((t) => t.id === temperatureId)?.label ?? '';
   const shakeName = shakes.find((m) => m.id === shakeId)?.label ?? '';
+  const iceOptions: ChoiceOption[] = ices.map((m) => ({ id: m.id, label: m.label }));
+  const iceName = ices.find((m) => m.id === iceId)?.label ?? '';
 
   const pickTea = (id: string) => {
     if (locked) return;
@@ -355,6 +375,11 @@ export function OrderScreen({ userId, membership, memberships, menu: initialMenu
     if (locked) return;
     setShake(id);
     setShakeError(false);
+  };
+  const pickIce = (id: string) => {
+    if (locked) return;
+    setIce(id);
+    setIceError(false);
   };
 
   let body;
@@ -396,18 +421,38 @@ export function OrderScreen({ userId, membership, memberships, menu: initialMenu
           disabled={locked}
           error={shakeError ? NEED_SHAKE : null}
         />
+        {iceOffered ? (
+          <ChoiceGroup
+            ref={iceRef}
+            label="Shake ice"
+            options={iceOptions}
+            selectedId={iceId}
+            onSelect={pickIce}
+            disabled={locked}
+            layout="row"
+            error={iceError ? NEED_ICE : null}
+            testID="order-ice-group"
+            errorTestID="order-ice-error"
+          />
+        ) : null}
         <View style={s.card}>
           {complete ? (
             <>
               <Text style={s.summaryLine} testID="order-summary-tea">{`${teaName} · ${tempName}`}</Text>
-              <Text style={s.summaryLine} testID="order-summary-shake">{shakeName}</Text>
+              <Text style={s.summaryLine} testID="order-summary-shake">
+                {iceOffered ? `${shakeName} · ${iceName}` : shakeName}
+              </Text>
               <Text style={s.priceLine} testID="order-price-line" accessibilityLabel="Tea and shake combo, 1 credit">
                 Tea + Shake Combo - 1 Credit
               </Text>
             </>
           ) : (
             <Text style={s.summaryMuted}>
-              {teaChoice !== null && shakeId !== null ? NEED_TEMPERATURE_TOTAL : NEED_BOTH_TOTAL}
+              {teaChoice === null || shakeId === null
+                ? NEED_BOTH_TOTAL
+                : temperatureId === null
+                  ? NEED_TEMPERATURE_TOTAL
+                  : NEED_ICE_TOTAL}
             </Text>
           )}
           <View style={s.divider} />

@@ -18,11 +18,14 @@ type Props = {
   error?: string | null;
   /** `grid` = tiles (2 columns, 1 below 360 dp or above font scale 1.3); `row` = segmented row. */
   layout?: 'grid' | 'row';
+  /** testID of the radiogroup View and of the error Text (10: test handles only). */
+  testID?: string;
+  errorTestID?: string;
 };
 
 // Radio group of choice tiles (04 UX §5). The group itself is the focus target after a failed Place order.
 export const ChoiceGroup = forwardRef<ComponentRef<typeof View>, Props>(function ChoiceGroup(
-  { label, heading, options, selectedId, onSelect, disabled, error, layout = 'grid' },
+  { label, heading, options, selectedId, onSelect, disabled, error, layout = 'grid', testID, errorTestID },
   ref,
 ) {
   const { width, fontScale } = useWindowDimensions();
@@ -38,6 +41,7 @@ export const ChoiceGroup = forwardRef<ComponentRef<typeof View>, Props>(function
         accessibilityLabel={label}
         accessibilityHint={error ?? undefined}
         style={s.options}
+        testID={testID}
       >
         {options.map((o) => (
           <ChoiceTile
@@ -54,7 +58,7 @@ export const ChoiceGroup = forwardRef<ComponentRef<typeof View>, Props>(function
         ))}
       </View>
       {/* Focus-only (F1b): the group gets focus and its hint carries the error; the line is not a live region. */}
-      {error ? <ErrorLine text={error} live={false} /> : null}
+      {error ? <ErrorLine text={error} live={false} testID={errorTestID} /> : null}
     </View>
   );
 });

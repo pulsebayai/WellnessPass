@@ -353,6 +353,13 @@ type Props = {
   endedLabel?: string;
 };
 
+/** 10 (ux §3, I9/I10): the shake with its ice label when the order has one, else the shake alone (unchanged). */
+const hasIce = (row: StaffQueueRow): row is StaffQueueRow & { ice_label: string } =>
+  typeof row.ice_label === 'string' && row.ice_label !== '';
+export const shakeDrinks = (row: StaffQueueRow): string => (hasIce(row) ? `${row.shake_label} · ${row.ice_label}` : row.shake_label);
+export const spokenShakeDrinks = (row: StaffQueueRow): string =>
+  hasIce(row) ? `${row.shake_label}, ${row.ice_label.toLowerCase()}` : row.shake_label;
+
 const staysOnQueue = (kind: QueueCardKind) => (state: OrderState) => staffOrderStateLabel(kind, state)?.action != null;
 const pillLabel = (kind: QueueCardKind) => (state: OrderState) => staffOrderStateLabel(kind, state)?.label;
 const STAYS = { tea: staysOnQueue('tea'), shake: staysOnQueue('shake') } as const;
@@ -393,11 +400,11 @@ export function QueueOrderCard({
   const drinks =
     kind === 'tea'
       ? [row.tea_label, row.temperature_label, row.surprise ? 'surprise' : null].filter(Boolean).join(' · ')
-      : row.shake_label;
+      : shakeDrinks(row);
   const spokenDrinks =
     kind === 'tea'
       ? [row.tea_label, row.temperature_label.toLowerCase(), row.surprise ? 'surprise' : null].filter(Boolean).join(', ')
-      : row.shake_label;
+      : spokenShakeDrinks(row);
   const minutes = showWaiting ? waitingMinutes(kind === 'tea' ? row.tea_queued_at : row.shake_queued_at, now) : null;
   const waitingText = minutes === null ? null : minutes < 1 ? 'Waiting under 1 min' : `Waiting ${minutes} min`;
   const spokenWaiting =
