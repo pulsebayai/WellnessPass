@@ -70,7 +70,7 @@ export function isValidReason(s: unknown): boolean {
 /** The app's Not served list covers this many service days (D-55). */
 export const NOT_SERVED_WINDOW_DAYS = 7;
 
-/** P-3: the `staff_queue` columns the app selects, in order (07-B: + `visit_kind`, D-65; the view has 24). */
+/** P-3: the `staff_queue` columns the app selects, in order (07-B: + `visit_kind`, D-65; 10: + ice_label, D-68; the view has 25). */
 export const STAFF_QUEUE_COLUMNS = [
   'visit_id',
   'center_id',
@@ -93,6 +93,7 @@ export const STAFF_QUEUE_COLUMNS = [
   'shake_state_changed_at',
   'refunded',
   'visit_kind',
+  'ice_label',
 ] as const;
 export type StaffQueueColumn = (typeof STAFF_QUEUE_COLUMNS)[number];
 
@@ -110,6 +111,8 @@ export type QueueRequest =
       surprise: boolean;
       temperatureId: string | null;
       shakeId: string | null;
+      /** 10 (D-68): optional; null or absent = no ice. Checked by SQL against the centre's menu. */
+      iceId?: string | null;
     };
 
 export type QueueRequestError = 'invalid_request' | 'invalid_transition' | 'reason_required';
@@ -126,6 +129,9 @@ const KEYS: Record<QueueAction, readonly string[]> = {
   guest: ['action', 'idempotencyKey', 'centerId', 'teaFlavorId', 'surprise', 'temperatureId', 'shakeId'],
 };
 
+/** 10 (D-68): keys an action may carry in addition to its required KEYS. */
+const OPTIONAL_KEYS: Partial<Record<QueueAction, readonly string[]>> = { guest: ['iceId'] };
+
 /**
  * Checks a queue-action body. Order (P-5 / I-1): (1) invalid_request for any shape fault; (2) invalid_transition
  * for an expectedState with no staff edge for any kind (locked, completed, cancelled; the body has no kind, so
@@ -141,8 +147,10 @@ export function validateQueueRequest(
   const action = b.action;
   if (typeof action !== 'string' || !(QUEUE_ACTIONS as readonly string[]).includes(action)) return bad;
   const expected = KEYS[action as QueueAction];
-  const keys = Object.keys(b);
-  if (keys.length !== expected.length || !expected.every((k) => hasOwn(b, k))) return bad;
+  const optional = OPTIONAL_KEYS[action as QueueAction] ?? [];
+  // Every required key present, and every present key required or optional for this action.
+  if (!expected.every((k) => hasOwn(b, k))) return bad;
+  if (!Object.keys(b).every((k) => expected.includes(k) || optional.includes(k))) return bad;
   if (!isUuid(b.idempotencyKey)) return bad;
 
   if (action === 'advance') {
@@ -159,6 +167,7 @@ export function validateQueueRequest(
     if (!isUuid(b.centerId)) return bad;
     if (![b.teaFlavorId, b.temperatureId, b.shakeId].every((v) => v === null || isUuid(v))) return bad;
     if (typeof b.surprise !== 'boolean') return bad;
+    if (hasOwn(b, 'iceId') && !(b.iceId === null || isUuid(b.iceId))) return bad;
     return { ok: true, value: b as QueueRequest };
   }
 
