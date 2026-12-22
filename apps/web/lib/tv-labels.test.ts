@@ -37,9 +37,9 @@ const SERVED_TEA = `Ready ${EN_DASH} please collect`;
 
 // UX §4, key by key (spec TV_COPY type lists exactly these keys).
 const EXPECTED_COPY: Record<string, string> = {
-  title: `Token board ${MIDDOT} Wellness Pass`,
+  title: `Queue ${MIDDOT} Wellness Pass`,
   eyebrow: 'Wellness Pass',
-  heading: 'Token board',
+  heading: 'Queue',
   columnTea: 'Tea',
   columnShake: 'Shake',
   stateQueued: 'Waiting',
@@ -60,6 +60,7 @@ const EXPECTED_COPY: Record<string, string> = {
   fallbackBody: 'Please ask at the counter for your token.',
   fallbackStaff: 'Staff: open this page in a newer browser. See the TV set-up sheet.',
   clockPlaceholder: '--:--',
+  datePlaceholder: '', // 09 ux §3.4: tv-date is empty before the first client tick (spec AC-13)
 };
 
 const EXPECTED_WATCHDOG =
@@ -276,5 +277,70 @@ describe('tv-labels: CSS constants (AC-3 constants half)', () => {
     const classes = classSelectors(css);
     expect(classes.length).toBeGreaterThan(0);
     for (const c of classes) expect(c, `class selector .${c}`).toMatch(/^tv-/);
+  });
+
+  // 09 W-TV (spec AC-12/AC-13 FR-4, ux §3.2 and §3.5; UX-AC-25 CSS half): header classes for the center name, the date
+  // and their right-hand group. Additive: the test above keeps checking px-before-vh and the tv- prefix for them too.
+  it('TV_CSS header (09): tv-brand shrinks, tv-center one line with ellipsis and hidden when empty, tv-when / tv-date sizes, narrow rules', async () => {
+    const { TV_CSS } = await load();
+    const css = stripComments(TV_CSS);
+    const narrowAt = css.search(/@media\s*\(\s*max-width\s*:\s*639px\s*\)\s*,\s*\(\s*orientation\s*:\s*portrait\s*\)\s*\{/);
+    expect(narrowAt, 'narrow @media block present').toBeGreaterThan(-1);
+    const open = css.indexOf('{', narrowAt);
+    let depth = 0;
+    let close = -1;
+    for (let i = open; i < css.length; i++) {
+      if (css[i] === '{') depth++;
+      else if (css[i] === '}' && --depth === 0) {
+        close = i;
+        break;
+      }
+    }
+    expect(close, 'narrow @media block closed').toBeGreaterThan(open);
+    const top = css.slice(0, narrowAt) + css.slice(close + 1);
+    const narrow = css.slice(open + 1, close);
+    /** Declarations of every rule whose selector list holds exactly `sel` (other @media blocks excluded from `top`). */
+    const decls = (part: string, sel: string) =>
+      [...part.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+        .filter((m) => !m[1]!.trim().startsWith('@') && m[1]!.split(',').map((s) => s.trim()).includes(sel))
+        .flatMap((m) => declarations(m[2]!));
+    const values = (part: string, sel: string, prop: string) => decls(part, sel).filter((d) => d.prop === prop).map((d) => d.value.toLowerCase());
+    const has = (part: string, sel: string, prop: string, value: string | RegExp, what: string) => {
+      const v = values(part, sel, prop);
+      expect(v.some((x) => (typeof value === 'string' ? x === value : value.test(x))), `${what}: ${sel} { ${prop}: ${String(value)} } (have ${JSON.stringify(v)})`).toBe(true);
+    };
+
+    // left group may shrink so the name can be cut (ux §3.2)
+    has(top, '.tv-brand', 'min-width', /^0(px)?$/, 'top');
+    has(top, '.tv-brand', 'flex', '1 1 auto', 'top');
+    // center name: one line, ellipsis, takes no space when empty (UX-AC-19, 21)
+    has(top, '.tv-center', 'white-space', 'nowrap', 'top');
+    has(top, '.tv-center', 'overflow', 'hidden', 'top');
+    has(top, '.tv-center', 'text-overflow', 'ellipsis', 'top');
+    has(top, '.tv-center', 'min-width', /^0(px)?$/, 'top');
+    has(top, '.tv-center', 'font-size', '32px', 'top');
+    has(top, '.tv-center', 'font-size', '4.5vh', 'top');
+    has(top, '.tv-center', 'color', '#f6f6ef', 'top');
+    has(top, '.tv-center:empty', 'display', 'none', 'top');
+    // right group and date (ux §3.2): never shrinks; date same size as the clock, tabular figures
+    has(top, '.tv-when', 'display', 'flex', 'top');
+    has(top, '.tv-when', 'flex', 'none', 'top');
+    has(top, '.tv-date', 'font-size', '32px', 'top');
+    has(top, '.tv-date', 'font-size', '4.5vh', 'top');
+    has(top, '.tv-date', 'color', '#f6f6ef', 'top');
+    has(top, '.tv-date', 'font-variant-numeric', 'tabular-nums', 'top');
+    // header height unchanged (ux rule 5): 50px / 7vh
+    has(top, '.tv-header', 'height', '50px', 'top');
+    has(top, '.tv-header', 'height', '7vh', 'top');
+
+    // narrow / portrait (ux §3.5)
+    has(narrow, '.tv-header', 'flex-wrap', 'wrap', 'narrow');
+    has(narrow, '.tv-brand', 'flex-wrap', 'wrap', 'narrow');
+    has(narrow, '.tv-brand', 'width', '100%', 'narrow');
+    has(narrow, '.tv-center', 'font-size', '18px', 'narrow');
+    has(narrow, '.tv-center', 'flex-basis', '100%', 'narrow');
+    has(narrow, '.tv-when', 'font-size', '24px', 'narrow');
+    has(narrow, '.tv-when', 'width', '100%', 'narrow');
+    has(narrow, '.tv-when', 'margin-left', /^0(px)?$/, 'narrow');
   });
 });

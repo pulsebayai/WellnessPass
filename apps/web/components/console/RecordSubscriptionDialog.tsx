@@ -209,7 +209,7 @@ export function RecordSubscriptionDialog({
           className={inputClass}
         />
         <p id={`${id}-credits-help`} className="mt-1 text-xs text-muted">
-          1 credit = 1 shake. Up to 100 per subscription.
+          1 credit = 1 Tea + Shake Combo. Up to 100 per subscription.
         </p>
         <FieldError id={`${id}-credits-error`} text={errors.credits} />
 

@@ -51,7 +51,7 @@ onFlowComplete:
 - runScript: { file: scripts/checkin.js, env: { ACTION: assert_no_active, PHONE: "${output.sPhone}" } }
 - openLink: "wellnesspass://e2e-scan?url=https%3A%2F%2Fwellnesspass-dev.vercel.app%2Fc%2Fe2e-center"
 - extendedWaitUntil:
-    visible: "Tea is free. Your shake uses 1 credit from E2E Center."
+    visible: { id: "confirm-price-line", text: "Tea \\+ Shake Combo - 1 Credit" }
     timeout: 20000
 - assertVisible: "2 shakes left at E2E Center"
 - tapOn: "Continue"
@@ -64,7 +64,7 @@ onFlowComplete:
 - scrollUntilVisible: { element: "Vanilla", direction: DOWN, timeout: 10000 }
 - tapOn: "Vanilla"
 - scrollUntilVisible: { element: "Shakes left after: 1", direction: DOWN, timeout: 10000 }
-- assertVisible: "1 shake credit will be used at E2E Center."
+- assertVisible: "1 credit will be used at E2E Center."
 - scrollUntilVisible: { element: "Place order", direction: DOWN, timeout: 10000 }
 - tapOn: "Place order"
 - extendedWaitUntil:

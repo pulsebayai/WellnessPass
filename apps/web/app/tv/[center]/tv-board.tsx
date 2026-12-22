@@ -4,6 +4,7 @@ import { formatToken } from '@wp/domain';
 import {
   buildColumns,
   clockOffsetMs,
+  createCenterNameReader,
   createPoller,
   displayState,
   istTime,
@@ -11,15 +12,18 @@ import {
   type TvConnection,
   type TvDisplayState,
   type TvKind,
+  type TvPollEnv,
   type TvPollSnapshot,
   type TvRow,
 } from '@/lib/tv-board-logic';
 import { TV_COPY, TV_ROWS_PER_COLUMN, tvConnectionText, tvOverflowText, tvStateDisplay, type TvIcon } from '@/lib/tv-labels';
-import { Clock } from './clock';
+import { Clock, TvDate } from './clock';
 
 // TV token board client (06, variant R; spec API → tv-board.tsx, UX §2–§8). Polls Supabase as anon with plain fetch
 // through the W1 poller, runs one 1 s UI tick, and owns `data-state` (never `fallback`, which only the inline watchdog
 // sets). No console output, no live region, nothing focusable (UX §6). Classes are only the tv-labels.ts TV_CSS ones.
+// 09: header "Queue", center name from a separate anon reader (rpc/tv_center; never the poller, AC-10), rendered as a
+// React text child only, and the IST date beside the clock (ux §3).
 
 declare global {
   interface Window {
@@ -38,6 +42,7 @@ export function TvBoard({ slug, restUrl, apikey, serverNow }: TvBoardProps): Rea
   const viewRef = useRef<View>(INITIAL_VIEW);
   const [view, setView] = useState<View>(INITIAL_VIEW);
   const [snap, setSnap] = useState<TvPollSnapshot | null>(null);
+  const [centerName, setCenterName] = useState<string | null>(null);
 
   useEffect(() => {
     // 1. started flag (the watchdog reads it)
@@ -64,15 +69,16 @@ export function TvBoard({ slug, restUrl, apikey, serverNow }: TvBoardProps): Rea
     };
 
     // 3. poller (fetch wrapped in an arrow: an unbound window.fetch throws "Illegal invocation")
+    const env: TvPollEnv = {
+      now: () => Date.now(),
+      setTimeout: (f, ms) => window.setTimeout(f, ms),
+      clearTimeout: (h) => window.clearTimeout(h as number),
+      fetch: (u, i) => window.fetch(u, i),
+      isHidden: () => document.hidden === true,
+    };
     const poller = createPoller(
       { restUrl, apikey, slug },
-      {
-        now: () => Date.now(),
-        setTimeout: (f, ms) => window.setTimeout(f, ms),
-        clearTimeout: (h) => window.clearTimeout(h as number),
-        fetch: (u, i) => window.fetch(u, i),
-        isHidden: () => document.hidden === true,
-      },
+      env,
       (s) => {
         current = s;
         setSnap(s);
@@ -82,12 +88,16 @@ export function TvBoard({ slug, restUrl, apikey, serverNow }: TvBoardProps): Rea
     // 4. start
     poller.start();
     current = poller.snapshot();
+    // 4b. center name (09): its own reader after the poller; same env, no shared state (AC-10)
+    const nameReader = createCenterNameReader({ restUrl, apikey, slug }, env, setCenterName);
+    nameReader.start();
     // 5. visibility
     // On return, recompute the view at once (stale if the last good read is older than 2 × interval, UX S11),
     // not at the next 1 s tick; polling is unchanged (one read on return, AC-7).
     const onVisibility = (): void => {
       if (document.hidden !== true) {
         poller.onVisible();
+        nameReader.onVisible();
         tick();
       }
     };
@@ -101,6 +111,8 @@ export function TvBoard({ slug, restUrl, apikey, serverNow }: TvBoardProps): Rea
 
     return () => {
       poller.stop();
+      nameReader.stop();
+      setCenterName(null);
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('online', onOnline);
       window.clearInterval(interval);
@@ -121,8 +133,14 @@ export function TvBoard({ slug, restUrl, apikey, serverNow }: TvBoardProps): Rea
         <div className="tv-brand">
           <p className="tv-eyebrow">{TV_COPY.eyebrow}</p>
           <h1 className="tv-heading">{TV_COPY.heading}</h1>
+          <p data-testid="tv-center-name" className="tv-center">
+            {centerName}
+          </p>
         </div>
-        <Clock nowMs={view.nowMs} />
+        <div className="tv-when">
+          <TvDate nowMs={view.nowMs} />
+          <Clock nowMs={view.nowMs} />
+        </div>
       </header>
       <div className="tv-columns">
         <Column kind="tea" column={columns === null ? null : columns.tea} />

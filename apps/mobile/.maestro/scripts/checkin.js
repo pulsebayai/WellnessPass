@@ -25,6 +25,8 @@
 //   expect_visits PHONE, CENTER, COUNT  → exactly COUNT visits of this member at CENTER and exactly COUNT debits (each
 //                                         −1, one per visit); with COUNT ≥ 1 the newest must be active and sets
 //                                         output.token / output.tokenSpoken from it.
+//   accepted_ist  PHONE, CENTER         → (09 S7) reads only accepted_at of the one active visit; sets
+//                                         output.checkedInSpoken = the time-row label "Checked in {d} {Month}, {h}:{mm} am|pm" (IST).
 /* global http, json, output, SUPABASE_URL, SERVICE_ROLE_KEY, FIXTURE_PIN, ACTION, AS, PHONE, CENTER, CREDITS, COUNT */
 if (typeof SUPABASE_URL === 'undefined' || typeof SERVICE_ROLE_KEY === 'undefined' || !SUPABASE_URL || !SERVICE_ROLE_KEY) {
   throw new Error('checkin.js needs maestro -e SUPABASE_URL=... -e SERVICE_ROLE_KEY=... (android-e2e.yml)');
@@ -261,7 +263,30 @@ if (ACTION === 'create_pool') {
     if (visits[0].status !== 'active') throw new Error('checkin.js: newest visit is ' + visits[0].status + ', expected active');
     setToken(visits[0].token_no);
   }
+} else if (ACTION === 'accepted_ist') {
+  // 09 S7 (AC-17, plan N-1): reads ONLY `accepted_at` of the pool member's one active visit at CENTER and sets the
+  // visit card time-row label (ux N3), e.g. "Checked in 21 December, 10:42 am", as an independent oracle: fixed
+  // +05:30, no Intl, no device zone. Logs nothing (no key, URL, phone or timestamp); a failure names only the cause.
+  var au = poolProfile().id;
+  var ac = centerId();
+  var at = String(one('visits?select=accepted_at&status=eq.active&user_id=eq.' + au + '&center_id=eq.' + ac, 'active visit').accepted_at);
+  var ap = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(\.\d+)?(Z|[+-]\d{2}(:?\d{2})?)$/.exec(at);
+  if (!ap) throw new Error('checkin.js: accepted_at is not an ISO timestamp');
+  var offMin = 0;
+  if (ap[8] !== 'Z') {
+    var sign = ap[8].charAt(0) === '-' ? -1 : 1;
+    var digits = ap[8].slice(1).replace(':', '');
+    offMin = sign * (parseInt(digits.slice(0, 2), 10) * 60 + (digits.length > 2 ? parseInt(digits.slice(2, 4), 10) : 0));
+  }
+  var utcMs = Date.UTC(+ap[1], +ap[2] - 1, +ap[3], +ap[4], +ap[5], +ap[6]) - offMin * 60000;
+  var ist = new Date(utcMs + 330 * 60000);
+  var MONTHS_LONG = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October',
+    'November', 'December'];
+  var ih = ist.getUTCHours();
+  var im = ist.getUTCMinutes();
+  output.checkedInSpoken = 'Checked in ' + ist.getUTCDate() + ' ' + MONTHS_LONG[ist.getUTCMonth()] + ', ' +
+    (ih % 12 === 0 ? 12 : ih % 12) + ':' + (im < 10 ? '0' : '') + im + ' ' + (ih < 12 ? 'am' : 'pm');
 } else {
-  throw new Error('checkin.js: ACTION must be create_pool, attach, grant, pause, staff_role, assert_no_active, checkin or expect_visits');
+  throw new Error('checkin.js: ACTION must be create_pool, attach, grant, pause, staff_role, assert_no_active, checkin, expect_visits or accepted_ist');
 }
 output.checkin = ACTION + ' ok';

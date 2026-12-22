@@ -389,7 +389,7 @@ export function OrderScreen({ userId, membership, memberships, menu: initialMenu
         <ChoiceGroup
           ref={shakeRef}
           label="Shake"
-          heading="Shake (uses 1 credit)"
+          heading="Shake"
           options={shakeOptions}
           selectedId={shakeId}
           onSelect={pickShake}
@@ -399,8 +399,11 @@ export function OrderScreen({ userId, membership, memberships, menu: initialMenu
         <View style={s.card}>
           {complete ? (
             <>
-              <Text style={s.summaryLine}>{`${teaName} · ${tempName} — free`}</Text>
-              <Text style={s.summaryLine}>{`${shakeName} — 1 shake credit`}</Text>
+              <Text style={s.summaryLine} testID="order-summary-tea">{`${teaName} · ${tempName}`}</Text>
+              <Text style={s.summaryLine} testID="order-summary-shake">{shakeName}</Text>
+              <Text style={s.priceLine} testID="order-price-line" accessibilityLabel="Tea and shake combo, 1 credit">
+                Tea + Shake Combo - 1 Credit
+              </Text>
             </>
           ) : (
             <Text style={s.summaryMuted}>
@@ -408,7 +411,7 @@ export function OrderScreen({ userId, membership, memberships, menu: initialMenu
             </Text>
           )}
           <View style={s.divider} />
-          <Text style={s.cardText}>{`1 shake credit will be used at ${center}.`}</Text>
+          <Text style={s.cardText}>{`1 credit will be used at ${center}.`}</Text>
           <Text style={s.cardText} accessibilityLiveRegion="polite">{`Shakes left after: ${Math.max(membership.balance - 1, 0)}`}</Text>
         </View>
         {noAnswer ? (
@@ -521,6 +524,7 @@ const s = StyleSheet.create({
     padding: 24,
   },
   summaryLine: { color: colors.ink, fontSize: 16, fontWeight: '600' },
+  priceLine: { color: colors.ink, fontSize: 16, fontWeight: '700' },
   summaryMuted: { color: colors.muted, fontSize: 16 },
   divider: { height: 1, backgroundColor: colors.line },
   cardText: { color: colors.ink, fontSize: 16 },

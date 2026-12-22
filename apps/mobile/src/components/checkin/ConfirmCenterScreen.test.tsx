@@ -11,7 +11,8 @@
 //     never changes it (`select()` only after an accepted order, B6), so Back leaves the wallet where it was.
 //   - Outcomes:
 //       success → eyebrow "CHECK IN AT", center name (header), "<n> shakes left at <center>" (one element), status
-//         ("Active"), "Tea is free. Your shake uses 1 credit from <center>.", primary "Continue" →
+//         ("Active"), price line "Tea + Shake Combo - 1 Credit" (09 C2; testID `confirm-price-line`, TalkBack
+//         label "Tea and shake combo, 1 credit"), primary "Continue" →
 //         `onContinue({ membership, menu })`, secondary "Not this center? Scan again" → `onScanAgain`;
 //         if the scanned center ≠ the wallet's selected center: "This is a different center from the one you were
 //         viewing (<selected>)." and no balance of any other center;
@@ -152,7 +153,8 @@ const TRY_AGAIN = 'Try again';
 const BACK_HOME = 'Back to home';
 const DIFFERENT = (selected: string) => `This is a different center from the one you were viewing (${selected}).`;
 const LEFT = (n: number, center: string) => `${n} ${n === 1 ? 'shake' : 'shakes'} left at ${center}`;
-const TEA_FREE = (center: string) => `Tea is free. Your shake uses 1 credit from ${center}.`;
+const PRICE_LINE = 'Tea + Shake Combo - 1 Credit';
+const PRICE_LABEL = 'Tea and shake combo, 1 credit';
 const NOT_YOURS_H1 = "You're not a member at this center";
 const NOT_YOURS_BODY = 'Ask the center admin here to add you, or scan the code at your own center.';
 
@@ -245,9 +247,12 @@ describe('ConfirmCenterScreen (UX §4)', () => {
     expect(screen.getByRole('header', { name: 'E2E Center' })).toBeOnTheScreen();
     expect(oneElement(LEFT(10, 'E2E Center'))).toBe(true);
     expect(screen.getByText('Active')).toBeOnTheScreen();
-    expect(screen.getByText(TEA_FREE('E2E Center'))).toBeOnTheScreen();
+    expect(screen.getByText(PRICE_LINE)).toBeOnTheScreen();
+    expect(screen.getByTestId('confirm-price-line')).toHaveTextContent(PRICE_LINE, { exact: true });
+    expect(screen.getByTestId('confirm-price-line').props.accessibilityLabel).toBe(PRICE_LABEL);
     expect(screen.getByRole('button', { name: SCAN_AGAIN_SECONDARY })).toBeOnTheScreen();
     expect(renderedText()).not.toMatch(/different center/);
+    expect(renderedText()).not.toMatch(/\bfree\b|shake credit|uses 1 credit/i);
 
     // Continue → Order with the matched membership and the prefetched menu; no further menu read.
     await fireEvent.press(screen.getByRole('button', { name: CONTINUE }));
@@ -288,7 +293,9 @@ describe('ConfirmCenterScreen (UX §4)', () => {
     expect(await screen.findByText(DIFFERENT('E2E Center'))).toBeOnTheScreen();
     expect(oneElement(LEFT(5, 'E2E Center B'))).toBe(true);
     expect(screen.getByText('Active')).toBeOnTheScreen();
-    expect(screen.getByText(TEA_FREE('E2E Center B'))).toBeOnTheScreen();
+    expect(screen.getByText(PRICE_LINE)).toBeOnTheScreen();
+    expect(screen.getByTestId('confirm-price-line')).toHaveTextContent(PRICE_LINE, { exact: true });
+    expect(screen.getByTestId('confirm-price-line').props.accessibilityLabel).toBe(PRICE_LABEL);
     // No E2E Center balance anywhere (the wallet's center is named only in the info line).
     const text = renderedText();
     expect(text).not.toMatch(/\b10\b/);
@@ -694,7 +701,7 @@ describe('ConfirmCenterScreen — accessibility (B9)', () => {
     expect(b9TextEntries(FINDING).every(b9InScroll) && b9TextEntries(FINDING).length > 0).toBe(true);
     memberships.resolve([A, B]);
     expect(await screen.findByRole('button', { name: CONTINUE })).toBeOnTheScreen();
-    for (const text of ['E2E Center', CONTINUE, SCAN_AGAIN_SECONDARY, TEA_FREE('E2E Center')]) {
+    for (const text of ['E2E Center', CONTINUE, SCAN_AGAIN_SECONDARY, PRICE_LINE]) {
       const entry = b9TextEntries(text)[0];
       expect(entry).toBeDefined();
       expect(b9InScroll(entry!)).toBe(true);

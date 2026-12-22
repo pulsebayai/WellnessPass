@@ -305,6 +305,14 @@ test.describe('Member detail and dialogs: platform admin …0004 at a throwaway 
     const d = await openAction(page, 'Record subscription', `Record subscription for ${m.name}`);
     const order = orderId();
     const creditsField = d.getByLabel('Credits', { exact: true });
+    // 09 AC-16 / ux.md §1 C12 (additive): the credits help reads the combo line and stays the field's
+    // aria-describedby target.
+    const COMBO_HELP = '1 credit = 1 Tea + Shake Combo. Up to 100 per subscription.';
+    const helpId = ((await creditsField.getAttribute('aria-describedby')) ?? '').split(/\s+/).find((x) => x.endsWith('-credits-help'));
+    expect(helpId, 'credits field is described by its help line').toBeTruthy();
+    await expect(d.locator(`[id="${helpId}"]`)).toHaveText(COMBO_HELP);
+    await expect(creditsField).toHaveAccessibleDescription(COMBO_HELP);
+    await expect(d.getByText('1 credit = 1 shake.', { exact: false })).toHaveCount(0);
     await d.getByLabel('Order ID', { exact: true }).fill(order);
     const watch = watchMutations(page);
     try {

@@ -47,6 +47,9 @@ onFlowComplete:
     timeout: 20000
 - assertVisible: "For a walk-in without a membership\\. Collect cash first; no credit is used\\."
 - assertNotVisible: ".*uses 1 credit.*"
+# 09 vacuity guard: the guest sheet never shows the member price line.
+- assertNotVisible: ".*Combo - 1 Credit.*"
+- assertNotVisible: { id: "order-price-line" }
 - scrollUntilVisible: { element: "Ginger", direction: DOWN, centerElement: true, timeout: 10000 }
 - tapOn: "Ginger"
 - extendedWaitUntil:

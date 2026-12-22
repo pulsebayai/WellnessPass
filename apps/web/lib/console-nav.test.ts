@@ -125,8 +125,8 @@ describe('console nav: Queue (08-A A10, AC-A20, UX-AC-A1)', () => {
 // platform-wide); "Credits" is the only `soon` entry, last. Full label lists per role (the end state of API §5).
 // Red at the test commit: Settings is still a `soon` entry (→ disabled, hint "soon", shown to both roles).
 describe('console nav: Settings (08-A A13, AC-A20, UX-AC-A1)', () => {
-  const CA_LABELS = ['Staff', 'Members', 'Audit log', 'Queue', 'Drinks menu', 'Credits'];
-  const PA_LABELS = ['Centers', 'Staff', 'Members', 'Audit log', 'Queue', 'Settings', 'Drinks menu', 'Credits'];
+  const CA_LABELS = ['Staff', 'Members', 'Audit log', 'Queue', 'Drinks menu', 'Check-in poster', 'Credits'];
+  const PA_LABELS = ['Centers', 'Staff', 'Members', 'Audit log', 'Queue', 'Settings', 'Drinks menu', 'Check-in poster', 'Credits'];
 
   it('config entry: link, platform admin only, no needsCenter', () => {
     expect(NAV_ITEMS.find((i) => i.label === 'Settings')).toEqual({
@@ -186,10 +186,10 @@ describe('console nav: Drinks menu (08-B, DB1)', () => {
     expect(NAV_ITEMS.find((i) => i.label === 'Drinks menu')).toEqual(ENTRY);
   });
 
-  it('NAV_ITEMS: "Drinks menu" directly after "Settings" and directly before "Credits"', () => {
+  it('NAV_ITEMS: "Drinks menu" directly after "Settings" and directly before "Check-in poster"', () => {
     const labels = NAV_ITEMS.map((i) => i.label);
     expect(labels.indexOf('Drinks menu'), 'after Settings').toBe(labels.indexOf('Settings') + 1);
-    expect(labels.indexOf('Credits'), 'before Credits').toBe(labels.indexOf('Drinks menu') + 1);
+    expect(labels.indexOf('Check-in poster'), 'before Check-in poster').toBe(labels.indexOf('Drinks menu') + 1);
   });
 
   it('no entry is named plain "Menu" (the narrow-screen nav button keeps that name, ux-08b §0 1)', () => {
@@ -197,8 +197,8 @@ describe('console nav: Drinks menu (08-B, DB1)', () => {
   });
 
   for (const [role, want] of [
-    ['center_admin', ['Staff', 'Members', 'Audit log', 'Queue', 'Drinks menu', 'Credits']],
-    ['platform_admin', ['Centers', 'Staff', 'Members', 'Audit log', 'Queue', 'Settings', 'Drinks menu', 'Credits']],
+    ['center_admin', ['Staff', 'Members', 'Audit log', 'Queue', 'Drinks menu', 'Check-in poster', 'Credits']],
+    ['platform_admin', ['Centers', 'Staff', 'Members', 'Audit log', 'Queue', 'Settings', 'Drinks menu', 'Check-in poster', 'Credits']],
   ] as const) {
     it(`${role} with center → labels exactly ${want.join(', ')}; "Drinks menu" a link to /console/menu before Credits`, () => {
       const nav = navFor(role, true);
@@ -215,6 +215,48 @@ describe('console nav: Drinks menu (08-B, DB1)', () => {
       const nav = navFor(role, false);
       expect(nav.map((i) => i.label)).toEqual(want);
       expect(byLabel(nav, 'Drinks menu')).toEqual({ kind: 'disabled', label: 'Drinks menu', hint: 'Create a center first' });
+    });
+  }
+});
+
+// 13 W / P4 (spec 13 AC-14, API §5, decision 3; ux.md §1a, C-1/C-2): one link "Check-in poster" → /console/poster for
+// both console roles, `needsCenter` "Create a center first", directly after "Drinks menu" and directly before
+// "Credits · soon". The six full-list lines above are the only edited lines (spec Test strategy §6 item 2, O-7);
+// this describe is an addition. Red at the test commit: there is no "Check-in poster" entry in NAV_ITEMS.
+describe('console nav: Check-in poster (13)', () => {
+  const ENTRY = {
+    kind: 'link',
+    label: 'Check-in poster',
+    href: '/console/poster',
+    roles: ['platform_admin', 'center_admin'],
+    needsCenter: 'Create a center first',
+  };
+
+  it('config entry: exactly one "Check-in poster" link to /console/poster, both roles, needsCenter "Create a center first"', () => {
+    expect(NAV_ITEMS.filter((i) => i.label === 'Check-in poster'), 'exactly one Check-in poster entry').toHaveLength(1);
+    expect(NAV_ITEMS.find((i) => i.label === 'Check-in poster')).toEqual(ENTRY);
+    expect(NAV_ITEMS.filter((i) => i.kind === 'link' && i.href === '/console/poster'), 'one entry links to /console/poster').toHaveLength(1);
+  });
+
+  it('NAV_ITEMS: "Check-in poster" directly after "Drinks menu" and directly before "Credits" (still last)', () => {
+    const labels = NAV_ITEMS.map((i) => i.label);
+    expect(labels.indexOf('Check-in poster'), 'after Drinks menu').toBe(labels.indexOf('Drinks menu') + 1);
+    expect(labels.indexOf('Credits'), 'before Credits').toBe(labels.indexOf('Check-in poster') + 1);
+    expect(labels[labels.length - 1]).toBe('Credits');
+  });
+
+  for (const role of ['center_admin', 'platform_admin'] as const) {
+    it(`${role} with center → "Check-in poster" a link to /console/poster, directly after "Drinks menu", before Credits`, () => {
+      const nav = navFor(role, true);
+      const labels = nav.map((i) => i.label);
+      expect(byLabel(nav, 'Check-in poster')).toEqual({ kind: 'link', label: 'Check-in poster', href: '/console/poster' });
+      expect(labels.indexOf('Check-in poster')).toBe(labels.indexOf('Drinks menu') + 1);
+      expect(labels.indexOf('Credits')).toBe(labels.indexOf('Check-in poster') + 1);
+    });
+
+    it(`${role} without center → "Check-in poster" disabled with hint "Create a center first" (UX-AC-11)`, () => {
+      const nav = navFor(role, false);
+      expect(byLabel(nav, 'Check-in poster')).toEqual({ kind: 'disabled', label: 'Check-in poster', hint: 'Create a center first' });
     });
   }
 });
