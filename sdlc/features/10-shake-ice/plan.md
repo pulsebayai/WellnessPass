@@ -510,5 +510,13 @@ Checked against architecture.md (main da660fa), the approved spec.md (Data model
 - **Assumptions:** [Certain] the builder's `CENTERS` entry + one `ops_upsert_menu_item` loop for the two ice items turns all 4 green; existing cases stay green (slug-filtered). [Likely] ice codes are free (the spec fixes none); the tests pin labels, sort orders and code stability only (`with-ice`/`without-ice` match the other 10 tests).
 - **Next:** sdlc-builder S11 (`scripts/seed-fixtures.ts` only; guard stays first).
 
+#### builder · S11 · 2026-12-23
+- **Read:** CLAUDE.md, architecture.md (target guard `assert-dev-ref.sh --fixtures`, fixture rules, D-68), plan.md S11, tester S11 handoff (red 51194872739).
+- **Produced:** 9dcac58 `build: 10 S11 e2e-center-ice fixture`, `scripts/seed-fixtures.ts` only: `CENTERS` + `{ slug: 'e2e-center-ice', name: 'E2E Center Ice' }` (same upsert: Asia/Kolkata, active); `EXTRA_MENU['e2e-center-ice']` = `shake_ice` `with-ice` "With ice" (1), `without-ice` "Without ice" (2), written after `MENU_DEFAULT` in the same `ops_upsert_menu_item` loop. No membership, role, ledger or audit row (ice centre is in no `FIXTURES`/`WALLETS` entry). Guard call unchanged and still first; `menu-default.ts` unchanged; log lines carry slug and item count only.
+- **Green run:** **51198668881** on 9dcac58, every job success (lint, typecheck, unit, db, functions, web e2e, scripts volume 1/2 + 2/2, build, evidence summary). Attempts: 1. No test path edited.
+- **State:** S11 built, green. Local: `pnpm lint` 0, `pnpm typecheck` 0, `scripts/tests/run.sh fast` 163/163. Deviations: none. testIDs: none.
+- **Assumptions:** [Certain] fixed codes `with-ice`/`without-ice` keep ids stable across re-seeds (upsert by center, kind, code). [Likely] dev/staging pick up the centre on the next deploy/regression seed.
+- **Next:** sdlc-verifier S11 (*script/CI*: red 51194872739, green 51198668881).
+
 #### verifier · S8–S10 · 2026-12-23 (recorded by orchestrator)
 - PASS (combined loop, owner default): red 51187336144 every failure right reason (domain 1, web 27 incl. the "an ice option" case, mobile 40, web e2e 9); copy I1–I18 exact; iceId always sent; cards byte-identical without ice; exactly 6 testIDs; native unchanged; 3 recorded optional-prop deviations; green 51191703980 all jobs.
