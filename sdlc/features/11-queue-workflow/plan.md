@@ -262,6 +262,7 @@ Result is filled by the verifier (run id + pass/fail), never by the author.
 - **Q-P1 approved** (owner 22 Dec 23:02, value swaps). **Q-P2 resolved** by 10's plan T-1 (pin by name); A0 (c) verifies.
 
 ## Deviations from plan
+- A9 (owner default, standing instruction 22 Dec 23:09): `tv-header.spec.ts` l.474 mock also moves the ready rows to the front, matching the server order A4 introduced (ready rows first, 0038 t81). A value/order swap beyond U-4's wording, not a loosening.
 (none yet)
 
 ## Estimate
