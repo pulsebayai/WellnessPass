@@ -365,3 +365,10 @@ Checked against architecture.md (grants rule + D-60 exception, D-44 never-batche
 - **State:** l.150 corrected and green; W-TV not yet fully green (UX-AC-23 race); boxes not ticked.
 - **Assumptions:** [Likely] the UX-AC-23 failure is the answer-latency race above. Playwright traces can't be read from this workspace, so this comes from the log (reconnecting passed, stale did not) and the 1 s tick arithmetic.
 - **Next:** orchestrator — OK (or not) for the UX-AC-23 fix above (tester, same-step correction); then one full green run → sdlc-verifier W-TV (red 51004495664).
+
+#### tester · W-TV UX-AC-23 fix · 2026-12-22
+- **Read:** orchestrator OK (22 Dec) for the proposed UX-AC-23 timing fix (same-step correction, owner standing rule).
+- **Produced:** bbe5633, `apps/web/e2e/tv-header.spec.ts` only, 2 lines in UX-AC-23 (l.400 test): `const pausedAt = await pauseNow(page)`, and the stale checkpoint is now `Math.max(start, pausedAt) + 2 × INTERVAL + 1 + 1000` (was `start + …`). Staleness is now timed from the good read's answer (D-57 "last good read"), and that answer comes no later than `pausedAt`. Every assertion is unchanged; 06 UX-AC-14 (unedited) still proves the stale timing.
+- **Green run:** CI **51017839281** (bbe5633): all 11 jobs succeeded (unit, lint, typecheck, build, db, functions, scripts volume 1/2 + 2/2, web e2e, evidence summary).
+- **State:** W-TV red 51004495664 → green 51017839281; same-step corrections 396b21d (tv-real l.150) and bbe5633 (UX-AC-23 timing); boxes not ticked (verifier).
+- **Next:** sdlc-verifier W-TV (red 51004495664, green 51017839281, corrections 396b21d and bbe5633, testIDs `tv-center-name` and `tv-date`).
