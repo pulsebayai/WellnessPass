@@ -389,3 +389,13 @@ None open. All gates use the approved spec decisions and the standing instructio
 - **Assumptions:** [Likely] the success name is read with `supabaseServer()` (the viewer's RLS client); the test accepts `supabaseWithToken` too and keys only by table `profiles` + the userId in a filter, any builder chain. [Likely] the add phone is forwarded as E.164 when valid (02 `addPerson` pattern); an invalid phone and a weak PIN on **add** are not pinned (server answers `invalid_phone`/`weak_pin` after its own pre-check, spec API §1). [Certain] role check precedes the shape shortcuts (createCenter/savePlatformSettings pattern, plan S6 order).
 - **testIDs:** none.
 - **Next:** sdlc-builder S6 (`app/console/actions.ts`, `lib/supabase-server.ts`); then sdlc-verifier S6 (red 51173884618).
+
+#### builder · S6 · 2026-12-23
+- **Read:** CLAUDE.md, architecture.md (D-22, D-27, D-30), spec.md API §1 codes, §2, Test strategy §6; plan S6; tester S6 handoff (red 51173884618); `app/console/actions.ts` (`admit`, `call`, `MenuActionFailure`), `lib/supabase-server.ts`, `lib/platform-admins.ts`, the two new test files.
+- **Produced:** 97fc0e6 `build: 12 S6 server actions` (2 files, no test path touched).
+  - `lib/supabase-server.ts`: `ConsoleAction` + `platform_admin.add|remove|reset_pin`; `ConsoleAdminFailure.code` widened by `PlatformAdminLocalCode`; `consoleAdmin` keeps the four `PLATFORM_ADMIN_LOCAL_CODES` (exact match; look-alikes still `error`).
+  - `app/console/actions.ts`: `PlatformAdminActionFailure` / `PlatformAdminActionResult` (08-B pattern); `call()` overload for `platform_admin.*`; FR-4: menu codes → `error` outside `menu.*`, platform admin codes → `error` outside `platform_admin.*`; `addPlatformAdmin`, `removePlatformAdmin`, `resetPlatformAdminPin`: admit → role (`forbidden`, no call, no read) → UUID → reason trim 3–200 → (`isValidPin` on reset) → one call with a named-field body (no `centerId`, no cookie read); add phone forwarded as E.164 when valid; add success name read from `profiles.display_name` via `supabaseServer()` (viewer RLS) for the reply's `userId`, fallback to the typed trimmed name on error/null/blank/throw; replies `{ok, existingAccount, displayName}` / `{ok:true}` only.
+- **State:** green. Local: web vitest 56 files / 2198 passed, typecheck 0, lint 0. CI full run **51177141465** (97fc0e6): every job success (unit, lint, typecheck, build, db, functions, web e2e, scripts volume 1/2 + 2/2, evidence summary).
+- **Deviations from plan:** none.
+- **Assumptions:** [Likely] the profile read is skipped (typed name used) when the reply's `userId` is not a UUID. [Certain] no existing test edited.
+- **Next:** sdlc-verifier S6 (red 51173884618, green 51177141465).
