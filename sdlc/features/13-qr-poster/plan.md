@@ -340,3 +340,8 @@ Checked against architecture.md, spec.md (approved; rulings Q-T1..Q-T5, Test str
 - **State:** W built; 1 of 478 e2e red for a shell reason; boxes not ticked; fix attempts used: 0 on 13's code.
 - **Assumptions:** [Likely] CI's 330 vs local 331 is a font-metrics difference of the same overflow. [Certain] no 13 file causes horizontal scroll in the probe. [Likely] the shell overflow pre-exists on every console page at 320 px / 200 % (no earlier test checked it).
 - **Next:** orchestrator → planner/owner on options (a)–(c); then builder (if a) or tester (if c), and a new full run.
+
+#### orchestrator · W blocker ruling · 2026-12-22
+- Builder blocked (run 51020844549, e238148): `poster-a11y.spec.ts:224` UX-AC-15 page width 330 > 320 at 320 px / 200 % text; cause = pre-existing console shell nav header row ("WELLNESS PASS" + "Menu" button) in `apps/web/components/console/ConsoleShell.tsx`, overflowing on every console page.
+- Owner (22 Dec 15:18 IST): option **(a)** — fix inside 13: add `apps/web/components/console/ConsoleShell.tsx` to W's "Files that change" for a minimal layout fix to that header row only (wraps at narrow widths; no visual change at ≥ 360 px); builder records it under "Deviations from plan"; no test change.
+- Next: sdlc-builder W (continue, attempts 0/3 used).
