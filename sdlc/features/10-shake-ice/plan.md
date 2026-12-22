@@ -456,3 +456,12 @@ Checked against architecture.md (main da660fa), the approved spec.md (Data model
 - **State:** S7 red for the stated reason. testIDs: none. Deviations: none (file on "Files that change"). Deno not installed here, so no local `deno check`; the CI run compiled and ran the file.
 - **Assumptions:** [Certain] the first ice add's `sortOrder` is not pinned (only `+1` for the second), as the spec fixes no start value for an empty kind. [Likely] the builder's one-line `MENU_KINDS` change turns both reds green with no SQL change (S3 already accepts `shake_ice`).
 - **Next:** sdlc-builder S7 (`supabase/functions/console-admin/index.ts` only).
+
+#### builder · S7 · 2026-12-23
+- **Read:** CLAUDE.md, architecture.md (D-22, D-32, D-66, D-68), plan.md S7 + T-1/T-2, tester S7 handoff (red 51177949791), `console-admin/index.ts` l.112–119.
+- **Produced:** 77202c8 `build: 10 S7 console-admin shake_ice kind`. `supabase/functions/console-admin/index.ts` only: `MENU_KINDS` = `['tea_flavor', 'tea_temperature', 'shake', 'shake_ice']`; comment l.115 gains "10: + 'shake_ice' (D-68)." No response, log line or other code changed.
+- **Local:** `pnpm lint` 0.
+- **Green run:** 51180835250 on 77202c8, every job success (lint, typecheck, unit, db, functions, web e2e, scripts volume 1/2 and 2/2, build, evidence summary). Attempts: 1.
+- **State:** S7 built; box left for the verifier. No test path edited. Deviations: none. testIDs: none.
+- **Assumptions:** [Certain] the exact-match `includes` still refuses case/whitespace variants (tester's "other kinds still refused" case green).
+- **Next:** sdlc-verifier S7 (red 51177949791, green 51180835250).
