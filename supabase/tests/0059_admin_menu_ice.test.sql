@@ -180,8 +180,8 @@ select is(
   format('held=%s disjoint=%s',
          exists (select 1 from pg_locks l
                   where l.locktype = 'advisory' and l.pid = pg_backend_pid() and l.classid = 8 and l.objsubid = 2
-                    and l.objid = hashtext(pg_temp.ck('A')::text || ':shake_ice')::oid),
-         hashtext(pg_temp.ck('A')::text || ':shake_ice') <> hashtext(pg_temp.ck('A')::text || ':shake')),
+                    and l.objid = hashtext(pg_temp.ck('A')::text || ':shake_ice')::oid)::text,
+         (hashtext(pg_temp.ck('A')::text || ':shake_ice') <> hashtext(pg_temp.ck('A')::text || ':shake'))::text),
   'held=true disjoint=true',
   'guard 0059 AC-12: shake_ice writes take the class-8 key of (center, shake_ice), disjoint from the shake key');
 
