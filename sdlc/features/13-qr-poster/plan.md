@@ -274,3 +274,15 @@ Checked against architecture.md, spec.md (approved; rulings Q-T1..Q-T5, Test str
 
 #### verifier · P2 · 2026-12-22 (recorded by orchestrator)
 - PASS: red 51002815919 (`unit` 50 route-module-missing; `web e2e` 10 poster route cases 404); green 51005993479 all jobs (web 1821/1821, e2e 451 passed); builder 6 files exactly; deps pinned exact, lockfile only 2 importer entries; `server-only` first line; no active-centre cookie; order 400 → 401 → 503 → 403 → (503 generation failure after authZ) → 200 per spec rows 1–6; refusal bodies per Q-T1; `no-store`; Node runtime; build fallback not used.
+
+#### tester · P3 · 2026-12-22
+- **Read:** CLAUDE.md, architecture.md, spec.md (AC-12, NFR Security, API §3–§4, Test strategy AC-12 row), plan.md P3, `apps/web/next.config.ts`, `e2e/poster.spec.ts`, `e2e/smoke.spec.ts`.
+- **Produced:** `apps/web/e2e/poster.spec.ts` appended (commit 6e1f3b3 `test: 13 P3 print CSP (red)`), describe "13 P3 print-path CSP" (fixture CA …0003, N, read-only): (1) print 200 → `headersArray()` CSP values `toEqual([strict])`; (2) print R-403 other center, R-403 random id, R-400 `?center=abc` → same; (3) guard: PNG 200, PNG R-400, `/console/poster` (any status; 404 until P4) and `/console` each carry exactly one CSP, not the strict one, containing the global `default-src 'self'`, `script-src 'self' 'unsafe-inline'`, `frame-ancestors 'none'`. Strict string = plan P3 / spec NFR Security, incl. `base-uri 'none'; form-action 'none'; frame-ancestors 'none'` (the brief's shorter string is its first three directives). No existing line edited.
+- **Red run 51008872326** (on a18ef19 = 6e1f3b3 + verifier plan commit; run 51008837666 on 6e1f3b3 was cancelled by that push). `web e2e`: 2 failed / 452 passed; all other jobs green.
+  - `poster.spec.ts:386` "AC-12 CSP (N): print 200 carries exactly the strict CSP" — received the global CSP (`default-src 'self'; script-src 'self' 'unsafe-inline'; …`), expected the strict one.
+  - `poster.spec.ts:394` "AC-12 CSP (N): print refusals … carry exactly the strict CSP" — first assertion (R-403 other center) received the global CSP.
+  - Guard case `poster.spec.ts:408` green on arrival (as intended; it pins that the path entry must not leak).
+- **State:** P3 red for the stated reason (header not set); no sign-in, fixture or setup error.
+- **Assumptions:** [Likely] Next's `headers()` applies to the 404 `/console/poster` response (the guard passed today, so yes before P3; P4 replaces the 404). [Likely] the later `headers()` entry replaces the global CSP value rather than adding a second header (spec R-3; test (1)/(2) pin exactly one value).
+- **testIDs:** none.
+- **Next:** sdlc-builder — P3 (`apps/web/next.config.ts` only: the one appended `headers()` entry).
