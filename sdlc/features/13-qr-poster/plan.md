@@ -187,7 +187,7 @@ Checked against architecture.md, spec.md (approved; rulings Q-T1..Q-T5, Test str
 - N-4 P3 R-3 fallback: if Next emitted two CSP headers, browsers enforce both (the result is still at least as strict), but AC-12 pins exactly one value, so `Blocked - needs architect` remains the right path; no change.
 
 ## Deviations from plan
-(none)
+- **W: `apps/web/components/console/ConsoleShell.tsx` changed (outside "Files that change"), owner ruling (a), 22 Dec 2026 15:18 IST.** What: the nav header row ("WELLNESS PASS" + "Menu") gains `flex-wrap gap-y-2`, one class change on one line; labels, roles, aria and behaviour unchanged. Why: at 320 px / 200 % text the row was wider than the nav (page `scrollWidth` 330–331), failing UX-AC-15 (`poster-a11y.spec.ts:224`) on every console page; now "Menu" wraps under the brand only when it does not fit (local probe: 320 px / 200 % → `scrollWidth` 320; 360 px / 100 % → same row as before).
 
 ## Session log
 ### 2026-12-21 — planner (Stage 3a: plan draft)
