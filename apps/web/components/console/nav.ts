@@ -44,6 +44,13 @@ export const NAV_ITEMS: readonly NavItem[] = [
     roles: ['platform_admin', 'center_admin'],
     needsCenter: 'Create a center first',
   },
+  {
+    kind: 'link',
+    label: 'Check-in poster',
+    href: '/console/poster',
+    roles: ['platform_admin', 'center_admin'],
+    needsCenter: 'Create a center first',
+  },
   { kind: 'soon', label: 'Credits' },
 ];
 

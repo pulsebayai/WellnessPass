@@ -180,7 +180,7 @@ onFlowComplete:
 # UX-AC-12 (multi-center) + UX-AC-5: paused at A, funded at B → B's link shows Confirm for B normally; Back keeps A.
 - openLink: "wellnesspass://e2e-scan?url=https%3A%2F%2Fwellnesspass-dev.vercel.app%2Fc%2Fe2e-center-b"
 - extendedWaitUntil:
-    visible: "Tea is free. Your shake uses 1 credit from E2E Center B."
+    visible: { id: "confirm-price-line", text: "Tea \\+ Shake Combo - 1 Credit" }
     timeout: 20000
 - assertVisible: "CHECK IN AT"
 - assertVisible: "E2E Center B"

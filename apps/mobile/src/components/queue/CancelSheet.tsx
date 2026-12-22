@@ -233,7 +233,7 @@ export function CancelSheet({ mode, row, centerName, onDone, onClose, onRefused 
     : [name, serviceDayText(row.service_day), endReasonText(row.end_reason)]
         .filter(Boolean)
         .join(' · ');
-  const consequence = isCancel ? (isGuest ? GUEST_CONSEQUENCE : CONSEQUENCE) : `Adds 1 shake credit back at ${centerName}.`;
+  const consequence = isCancel ? (isGuest ? GUEST_CONSEQUENCE : CONSEQUENCE) : `Adds 1 credit back at ${centerName}.`;
   const primaryText = sending
     ? isCancel
       ? 'Cancelling…'
@@ -274,7 +274,7 @@ export function CancelSheet({ mode, row, centerName, onDone, onClose, onRefused 
             {refund ? '☑' : '☐'}
           </Text>
           <View style={s.checkText}>
-            <Text style={s.checkLabel}>{`Refund 1 shake credit to ${name}`}</Text>
+            <Text style={s.checkLabel}>{`Refund 1 credit to ${name}`}</Text>
             <Text style={s.checkSub}>{`Adds 1 credit back at ${centerName}.`}</Text>
           </View>
         </Pressable>

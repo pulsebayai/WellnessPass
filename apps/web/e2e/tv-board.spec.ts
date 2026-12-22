@@ -86,7 +86,7 @@ async function live(page: Page): Promise<void> {
 }
 
 function noOtherSupabaseCall(mock: TvMock): void {
-  expect(mock.unexpected, 'no Supabase call other than rpc/tv_board and rpc/tv_settings').toEqual([]);
+  expect(mock.unexpected, 'no Supabase call other than rpc/tv_board, rpc/tv_settings and rpc/tv_center').toEqual([]);
 }
 
 /** Steps the paused clock until the next board read has an answer (at most 5 s of page time). */

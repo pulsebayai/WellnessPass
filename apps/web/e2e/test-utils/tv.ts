@@ -1,8 +1,10 @@
 // 06 TV board Playwright helpers (spec Test strategy §6; plan step 4b). New file, tester-owned; changes no existing
-// helper. Used by tv-board.spec.ts (mocked), tv-real.spec.ts, tv-visibility.spec.ts and tv.spec.ts.
-// - TvMock: one route helper per spec file for the two Supabase calls the board makes (POST rpc/tv_board and
-//   rpc/tv_settings). It fulfils rows / an error status, aborts, or holds a request until released, records every POST
-//   it sees, and refuses (and records) any other Supabase REST/Auth/Functions call. Every fulfilled POST carries
+// helper. Used by tv-board.spec.ts (mocked), tv-real.spec.ts, tv-visibility.spec.ts and tv.spec.ts; from 09 also
+// tv-header.spec.ts.
+// - TvMock: one route helper per spec file for the Supabase calls the board makes (POST rpc/tv_board and
+//   rpc/tv_settings; from 09 also rpc/tv_center, the center-name read, whose default reply is JSON null = "no name",
+//   so every 06 mocked test renders exactly as before; 09 spec Test strategy §1 "TvMock"). It fulfils rows / an
+//   error status, aborts, or holds a request until released, records every POST it sees, and refuses (and records) any other Supabase REST/Auth/Functions call. Every fulfilled POST carries
 //   `access-control-allow-origin: *` (page origin ≠ Supabase origin, credentials omitted). The route matchers are URL
 //   predicates on the pathname, so they are host-agnostic and never depend on glob handling of `?`.
 //   CORS preflight (finding, Playwright 1.65.1 coreBundle crNetworkManager `isInterceptedOptionsPreflight`): when any
@@ -26,9 +28,9 @@ export const ROWS_PER_COLUMN = 6;
 
 // Copy typed from spec "UX flows & screens" §4 (never imported from the source).
 export const COPY = {
-  title: 'Token board · Wellness Pass',
+  title: 'Queue · Wellness Pass',
   eyebrow: 'Wellness Pass',
-  heading: 'Token board',
+  heading: 'Queue',
   tea: 'Tea',
   shake: 'Shake',
   queued: 'Waiting',
@@ -88,15 +90,20 @@ const CORS = {
 
 const isBoard = (u: URL) => u.pathname.endsWith('/rest/v1/rpc/tv_board');
 const isSettings = (u: URL) => u.pathname.endsWith('/rest/v1/rpc/tv_settings');
+const isCenter = (u: URL) => u.pathname.endsWith('/rest/v1/rpc/tv_center');
 const isSupabaseApi = (u: URL) => /\/(rest|auth|functions|realtime|storage)\/v1\//.test(u.pathname);
 
-/** Mock of the two Supabase calls (spec Test strategy §6). One instance per page. */
+/** Mock of the board's Supabase calls (06 spec Test strategy §6; 09: + rpc/tv_center). One instance per page. */
 export class TvMock {
   boardQueue: Reply[] = [];
   boardDefault: Reply = rows([]);
   settingsReply: Reply = rows(INTERVAL);
   readonly board: SeenRequest[] = [];
   readonly settings: SeenRequest[] = [];
+  /** 09: name reads answer `centerQueue` first, then `centerDefault` (JSON null = no name). */
+  centerQueue: Reply[] = [];
+  centerDefault: Reply = rows(null);
+  readonly center: SeenRequest[] = [];
   readonly unexpected: string[] = [];
   options = 0;
   private held: Route[] = [];
@@ -112,15 +119,16 @@ export class TvMock {
   }
 
   async install(page: Page): Promise<void> {
-    await page.route((u) => isSupabaseApi(u) && !isBoard(u) && !isSettings(u), async (route) => {
+    await page.route((u) => isSupabaseApi(u) && !isBoard(u) && !isSettings(u) && !isCenter(u), async (route) => {
       this.unexpected.push(`${route.request().method()} ${new URL(route.request().url()).pathname}`);
       await route.abort().catch(() => undefined);
     });
     await page.route(isBoard, (route) => this.handle(route, 'board'));
     await page.route(isSettings, (route) => this.handle(route, 'settings'));
+    await page.route(isCenter, (route) => this.handle(route, 'center'));
   }
 
-  private async handle(route: Route, which: 'board' | 'settings'): Promise<void> {
+  private async handle(route: Route, which: 'board' | 'settings' | 'center'): Promise<void> {
     const req = route.request();
     if (req.method() === 'OPTIONS') {
       this.options += 1;
@@ -132,6 +140,9 @@ export class TvMock {
     if (which === 'board') {
       this.board.push(seen);
       reply = this.boardQueue.shift() ?? this.boardDefault;
+    } else if (which === 'center') {
+      this.center.push(seen);
+      reply = this.centerQueue.shift() ?? this.centerDefault;
     } else {
       this.settings.push(seen);
       reply = this.settingsReply;
