@@ -3,10 +3,11 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { isRedirectError } from 'next/dist/client/components/redirect-error';
 import { errorCopy, isValidPin, maskPhoneIN, normalizePhoneIN, suggestPin, type ErrorCode, type ErrorCopyContext } from '@wp/domain';
-import { addMember, addPerson, type ActionResult } from '@/app/console/actions';
+import { addMember, addPerson, addPlatformAdmin, type ActionResult, type PlatformAdminActionResult } from '@/app/console/actions';
 import { FieldError, inputClass, Modal, nextKey, primaryButtonClass, secondaryButtonClass } from '@/components/ui/Modal';
 import { useOnline } from '@/components/ui/OfflineBanner';
 import { useToast } from '@/components/ui/Toast';
+import { isValidPlatformAdminName, isValidPlatformAdminReason, platformAdminErrorCopy, PLATFORM_ADMINS_MAX } from '@/lib/platform-admins';
 import { ConsentCheckbox } from './ConsentCheckbox';
 import { OneTimePinPanel } from './OneTimePinPanel';
 
@@ -64,19 +65,29 @@ export function AddPersonButton({
 type Done = { name: string; maskedPhone: string; pin: string | null; membershipId: string | null };
 type AddResult = ActionResult<{ existingAccount: boolean; membershipId?: string }>;
 
-export function AddPersonDialog({
-  role,
-  centerId,
-  centerName,
-  viewer,
-  onClose,
-}: {
+type CenterDialogProps = {
   role: Role;
   centerId: string;
   centerName: string;
   viewer: 'platform_admin' | 'center_admin';
   onClose: () => void;
-}) {
+};
+/** 12 (ux §3): network-wide variant, no center. */
+type PlatformDialogProps = { role: 'platform_admin'; onClose: () => void };
+
+/** Center roles and members as before; `role="platform_admin"` opens the 12 variant (Reason, confirm step, no center). */
+export function AddPersonDialog(props: CenterDialogProps | PlatformDialogProps) {
+  if (props.role === 'platform_admin') return <PlatformAdminAddDialog onClose={props.onClose} />;
+  return <CenterAddPersonDialog {...props} />;
+}
+
+function CenterAddPersonDialog({
+  role,
+  centerId,
+  centerName,
+  viewer,
+  onClose,
+}: CenterDialogProps) {
   const id = useId();
   const router = useRouter();
   const online = useOnline();
@@ -358,6 +369,379 @@ export function AddPersonDialog({
           </button>
         </div>
       </form>
+    </Modal>
+  );
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// 12 platform admins (ux §2a 4, §3): "+ Add platform admin" and the network-wide Add dialog (no center, Reason,
+// confirm step, one-time PIN panel). `addPlatformAdmin` is referenced only in this branch (spec "Existing code
+// affected": the center variants never touch it).
+
+const PA_CAP_REASON = `You can have up to ${PLATFORM_ADMINS_MAX} platform admins. Remove one to add another.`;
+const PA_OFFLINE_REASON = 'Connect to the internet to make changes.';
+// Narrow widths at 200 % text (ux §2b): buttons grow in height and wrap instead of overflowing.
+const PA_WRAP = '[overflow-wrap:anywhere]';
+const paPrimary = `${primaryButtonClass.replace('h-12', 'min-h-12').replace('px-5', 'px-3 sm:px-5')} ${PA_WRAP}`;
+const paSecondary = `${secondaryButtonClass.replace('h-12', 'min-h-12').replace('px-5', 'px-3 sm:px-5')} ${PA_WRAP}`;
+const PA_ADD_BASE =
+  'min-h-12 w-full rounded-xl px-3 font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-green focus-visible:ring-offset-2 sm:px-5 md:w-auto';
+const PA_ADD_ENABLED = `${PA_ADD_BASE} bg-green text-paper ${PA_WRAP}`;
+const PA_ADD_DISABLED = `${PA_ADD_BASE} cursor-not-allowed border border-line bg-line text-ink ${PA_WRAP}`;
+
+/** ux §2a 4: disabled with a visible reason (cap, offline), stays focusable (`aria-disabled`), does nothing. */
+export function AddPlatformAdminButton({ count }: { count: number }) {
+  const id = useId();
+  const online = useOnline();
+  const [open, setOpen] = useState(false);
+  const reason = count >= PLATFORM_ADMINS_MAX ? PA_CAP_REASON : !online ? PA_OFFLINE_REASON : null;
+  const reasonId = `${id}-reason`;
+  return (
+    <div className="w-full md:w-auto">
+      <button
+        type="button"
+        aria-disabled={reason ? true : undefined}
+        aria-describedby={reason ? reasonId : undefined}
+        onClick={() => {
+          if (!reason) setOpen(true);
+        }}
+        className={reason ? PA_ADD_DISABLED : PA_ADD_ENABLED}
+      >
+        + Add platform admin
+      </button>
+      {reason && (
+        <p id={reasonId} className="mt-1 text-sm text-muted">
+          {reason}
+        </p>
+      )}
+      {open && <AddPersonDialog role="platform_admin" onClose={() => setOpen(false)} />}
+    </div>
+  );
+}
+
+type PaField = 'name' | 'phone' | 'pin' | 'reason';
+const PA_FIELD_ORDER: PaField[] = ['name', 'phone', 'pin', 'reason'];
+const PA_FIELD_OF: Partial<Record<string, PaField>> = {
+  invalid_name: 'name',
+  invalid_phone: 'phone',
+  weak_pin: 'pin',
+  reason_required: 'reason',
+};
+type PaDone = { name: string; maskedPhone: string; pin: string | null };
+type PaAddResult = PlatformAdminActionResult<{ existingAccount: boolean; displayName: string }>;
+
+function PhoneLine({ masked }: { masked: string }) {
+  const last4 = masked.startsWith('+91') ? masked.slice(-4) : '';
+  return (
+    <p className="mt-2 text-sm text-muted">
+      <span aria-hidden="true" className="whitespace-nowrap">
+        {masked}
+      </span>
+      {last4 && <span className="sr-only">phone ending {last4.split('').join(' ')}</span>}
+    </p>
+  );
+}
+
+function PlatformAdminAddDialog({ onClose }: { onClose: () => void }) {
+  const id = useId();
+  const router = useRouter();
+  const online = useOnline();
+  const toast = useToast();
+  const keyState = useRef({ key: crypto.randomUUID(), sent: null as string | null });
+  const inFlight = useRef(false);
+  const refs = {
+    name: useRef<HTMLInputElement>(null),
+    phone: useRef<HTMLInputElement>(null),
+    pin: useRef<HTMLInputElement>(null),
+    reason: useRef<HTMLTextAreaElement>(null),
+  };
+  const confirmRef = useRef<HTMLHeadingElement>(null);
+  const [step, setStep] = useState<'form' | 'confirm'>('form');
+  const [name, setName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [pin, setPin] = useState(() => suggestPin());
+  const [reason, setReason] = useState('');
+  const [errors, setErrors] = useState<Partial<Record<PaField, string>>>({});
+  const [summary, setSummary] = useState<string | null>(null);
+  const [alert, setAlert] = useState<{ text: string; reload: boolean } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState<PaDone | null>(null);
+  const titleId = `${id}-title`;
+
+  const focusNext = useRef<PaField | 'confirm' | null>(null);
+
+  const showErrors = (next: Partial<Record<PaField, string>>) => {
+    setErrors(next);
+    const count = PA_FIELD_ORDER.filter((f) => next[f]).length;
+    setSummary(count > 0 ? `Fix ${count} field${count === 1 ? '' : 's'} to continue.` : null);
+    focusNext.current = PA_FIELD_ORDER.find((f) => next[f]) ?? null;
+  };
+
+  // Focus the first invalid field (or the confirm title) once it is rendered and enabled.
+  useEffect(() => {
+    if (busy || !focusNext.current) return;
+    if (focusNext.current === 'confirm') confirmRef.current?.focus();
+    else refs[focusNext.current].current?.focus();
+    focusNext.current = null;
+  }, [errors, busy, step]);
+
+  const toConfirm = (e: React.FormEvent) => {
+    e.preventDefault();
+    setAlert(null);
+    const local: Partial<Record<PaField, string>> = {};
+    if (!isValidPlatformAdminName(name)) local.name = platformAdminErrorCopy('invalid_name', {});
+    if (!normalizePhoneIN(phone).ok) local.phone = platformAdminErrorCopy('invalid_phone', {});
+    if (!isValidPin(pin)) local.pin = platformAdminErrorCopy('weak_pin', {});
+    if (!isValidPlatformAdminReason(reason)) local.reason = platformAdminErrorCopy('reason_required', {});
+    showErrors(local);
+    if (Object.keys(local).length > 0) return;
+    focusNext.current = 'confirm';
+    setStep('confirm');
+  };
+
+  const back = () => {
+    setAlert(null);
+    focusNext.current = 'name';
+    setStep('form');
+  };
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (inFlight.current || !online) return;
+    const normalized = normalizePhoneIN(phone);
+    if (!normalized.ok) return;
+    setAlert(null);
+    const values = { displayName: name.trim(), phone: normalized.e164, tempPin: pin, reason: reason.trim() };
+    inFlight.current = true;
+    setBusy(true);
+    let r: PaAddResult;
+    try {
+      r = await addPlatformAdmin({ ...values, idempotencyKey: nextKey(keyState.current, values) });
+    } catch (e) {
+      // Access lost: the action redirects to /console/access-changed; Next's redirect must propagate.
+      if (isRedirectError(e)) throw e;
+      r = { ok: false, code: 'error' };
+    }
+    inFlight.current = false;
+    setBusy(false);
+    if (r.ok) {
+      setDone({ name: r.displayName, maskedPhone: maskPhoneIN(normalized.e164), pin: r.existingAccount ? null : pin });
+      setName('');
+      setPhone('');
+      setPin('');
+      setReason('');
+      router.refresh();
+      return;
+    }
+    const field = PA_FIELD_OF[r.code];
+    if (field) {
+      setStep('form');
+      showErrors({ [field]: platformAdminErrorCopy(r.code, {}) });
+      return;
+    }
+    switch (r.code) {
+      case 'already_platform_admin':
+        router.refresh();
+        setAlert({ text: platformAdminErrorCopy(r.code, {}), reload: false });
+        return;
+      case 'platform_admin_cap':
+      case 'forbidden':
+        setAlert({ text: platformAdminErrorCopy(r.code, {}), reload: true });
+        return;
+      case 'account_conflict':
+      case 'rate_limited':
+      case 'idempotency_conflict':
+        setAlert({ text: platformAdminErrorCopy(r.code, {}), reload: false });
+        return;
+      default:
+        setAlert({ text: platformAdminErrorCopy('error', {}), reload: false });
+    }
+  };
+
+  const finish = () => {
+    if (done) toast(`${done.name} added as a platform admin.`);
+    onClose();
+  };
+
+  const describedBy = (f: PaField, help?: string) =>
+    [help ?? null, errors[f] ? `${id}-${f}-error` : null].filter(Boolean).join(' ') || undefined;
+
+  let body: React.ReactNode;
+  if (done) {
+    body = (
+      <OneTimePinPanel
+        titleId={titleId}
+        heading={done.pin ? `${done.name} is now a platform admin.` : `${done.name} is now a platform admin. They keep their current PIN.`}
+        maskedPhone={done.maskedPhone}
+        pin={done.pin}
+        note={done.pin ? 'They sign in to the console with this phone and PIN.' : 'They sign in to the console with their usual phone and PIN.'}
+        onDone={finish}
+      />
+    );
+  } else if (step === 'confirm') {
+    const normalized = normalizePhoneIN(phone);
+    body = (
+      <form onSubmit={submit} noValidate className={PA_WRAP}>
+        <h2 id={titleId} ref={confirmRef} tabIndex={-1} className="text-xl font-semibold focus:outline-none">
+          {`Make ${name.trim()} a platform admin?`}
+        </h2>
+        {normalized.ok && <PhoneLine masked={maskPhoneIN(normalized.e164)} />}
+        <p className="mt-2 text-sm">
+          They can then create and change centers, assign center admins, reset PINs and change network settings, at every
+          center. If this phone already has a Wellness Pass account, they keep their name and PIN. This is recorded in the
+          audit log.
+        </p>
+        <p className="mt-2 text-sm text-muted">{`Reason: ${reason.trim()}`}</p>
+        {alert && (
+          <div role="alert" className="mt-3">
+            <FieldError id={`${id}-alert`} text={alert.text} />
+            {alert.reload && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  router.refresh();
+                }}
+                className="mt-1 text-sm font-medium text-green underline focus:outline-none focus-visible:ring-2 focus-visible:ring-green"
+              >
+                Reload
+              </button>
+            )}
+          </div>
+        )}
+        <div className="mt-6 flex flex-wrap gap-3">
+          <button type="submit" disabled={busy || !online} className={paPrimary}>
+            {busy ? 'Adding…' : 'Make platform admin'}
+          </button>
+          <button type="button" disabled={busy} onClick={back} className={paSecondary}>
+            Back
+          </button>
+          <button type="button" disabled={busy} onClick={onClose} className={paSecondary}>
+            Cancel
+          </button>
+        </div>
+      </form>
+    );
+  } else {
+    body = (
+      <form onSubmit={toConfirm} noValidate className={PA_WRAP}>
+        <h2 id={titleId} className="text-xl font-semibold">
+          Add platform admin
+        </h2>
+        {summary && (
+          <p role="alert" className="mt-2 text-sm font-medium text-danger">
+            {summary}
+          </p>
+        )}
+        <p className="mt-2 text-sm">They will be able to manage every center. Check their phone in person before you add them.</p>
+
+        <label htmlFor={`${id}-name`} className="mt-4 block text-sm font-medium">
+          Full name
+        </label>
+        <input
+          id={`${id}-name`}
+          ref={refs.name}
+          type="text"
+          maxLength={80}
+          autoComplete="off"
+          value={name}
+          aria-invalid={errors.name ? true : undefined}
+          aria-describedby={describedBy('name', `${id}-name-help`)}
+          onChange={(e) => setName(e.target.value)}
+          className={inputClass}
+        />
+        <p id={`${id}-name-help`} className="mt-1 text-xs text-muted">
+          Used only if this phone is new to Wellness Pass. An existing account keeps its name.
+        </p>
+        <FieldError id={`${id}-name-error`} text={errors.name} />
+
+        <label htmlFor={`${id}-phone`} className="mt-4 block text-sm font-medium">
+          Phone
+        </label>
+        <div className="flex items-center gap-2">
+          <span aria-hidden="true" className="mt-1 text-base text-muted">
+            +91
+          </span>
+          <input
+            id={`${id}-phone`}
+            ref={refs.phone}
+            type="tel"
+            inputMode="numeric"
+            maxLength={14}
+            autoComplete="off"
+            value={phone}
+            aria-invalid={errors.phone ? true : undefined}
+            aria-describedby={describedBy('phone')}
+            onChange={(e) => setPhone(e.target.value)}
+            className={`${inputClass} min-w-0`}
+          />
+        </div>
+        <FieldError id={`${id}-phone-error`} text={errors.phone} />
+
+        <label htmlFor={`${id}-pin`} className="mt-4 block text-sm font-medium">
+          Temporary PIN
+        </label>
+        <div className="flex flex-wrap items-center gap-x-3">
+          <input
+            id={`${id}-pin`}
+            ref={refs.pin}
+            type="text"
+            inputMode="numeric"
+            maxLength={6}
+            autoComplete="off"
+            spellCheck={false}
+            value={pin}
+            aria-invalid={errors.pin ? true : undefined}
+            aria-describedby={describedBy('pin', `${id}-pin-help`)}
+            onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))}
+            className={`${inputClass} min-w-0 flex-1 basis-40 font-mono tracking-widest`}
+          />
+          <button
+            type="button"
+            onClick={() => setPin(suggestPin())}
+            className="mt-1 text-sm font-medium text-green underline focus:outline-none focus-visible:ring-2 focus-visible:ring-green"
+          >
+            New suggestion
+          </button>
+        </div>
+        <p id={`${id}-pin-help`} className="mt-1 text-xs text-muted">
+          Used only if this phone is new to Wellness Pass. Hand it over in person. They must change it at first sign-in. It
+          doesn&apos;t expire.
+        </p>
+        <FieldError id={`${id}-pin-error`} text={errors.pin} />
+
+        <label htmlFor={`${id}-reason`} className="mt-4 block text-sm font-medium">
+          Reason
+        </label>
+        <textarea
+          id={`${id}-reason`}
+          ref={refs.reason}
+          name="reason"
+          rows={3}
+          maxLength={200}
+          value={reason}
+          aria-invalid={errors.reason ? true : undefined}
+          aria-describedby={describedBy('reason')}
+          onChange={(e) => setReason(e.target.value)}
+          className={`${inputClass} h-auto py-2`}
+        />
+        <FieldError id={`${id}-reason-error`} text={errors.reason} />
+
+        <div className="mt-6 flex flex-wrap gap-3">
+          <button type="submit" className={paPrimary}>
+            Continue
+          </button>
+          <button type="button" onClick={onClose} className={paSecondary}>
+            Cancel
+          </button>
+        </div>
+      </form>
+    );
+  }
+
+  return (
+    <Modal labelledBy={titleId} onClose={done ? finish : onClose} busy={busy} initialFocus={refs.name}>
+      {body}
     </Modal>
   );
 }
