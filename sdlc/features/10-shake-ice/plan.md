@@ -397,3 +397,17 @@ Checked against architecture.md (main da660fa), the approved spec.md (Data model
 #### verifier · S4 · 2026-12-23 (recorded by orchestrator)
 - PASS: red 51146909246 (wiring 12/41/42 only); builder 9061008 ci.yml only; same-step fix d70a925 lossless escape, 27 expectations kept, 4 stricter; green 51153931742 all jobs, 10_down 22/22. Risk 6: db job 8m13s (19:52:17→20:00:30), within the 10-min target.
 - Next: sdlc-tester S5 (member-checkin).
+
+#### tester · S5 · 2026-12-23
+- **Read:** CLAUDE.md (fast lane), architecture.md (D-48, D-68, test paths), spec.md AC-15/AC-17, API → `member-checkin`, Test strategy §3/§4; plan.md S5, T-1/T-2, A-5/A-7; `member-checkin/index.ts` (l.131–190), M2 `member_check_in` ice block, `member-checkin.test.ts`, `menu-concurrency.test.ts`, `test-utils/checkin.ts`.
+- **Produced:** b7141cf `test: 10 S5 member-checkin ice (red)` + 3670284 (same step: the No-ice guard sorted order rows by SQL `order by kind`, which follows the enum order tea, shake; run 51158402782 failed that guard for that wrong reason, so the helper now sorts by kind name in JS). Appended only, no existing line edited, no test-utils change: `member-checkin.test.ts` 7 cases (prefix `10 AC-17`, local-only per T-2: `ltest` = `ignore: !LOCAL`, so none runs hosted; centres via this file's `center()`, covered by the file's AC-2 reconciliation; one fresh pool member per case, own grants; shake_ice items via `ops_upsert_menu_item`); `menu-concurrency.test.ts` §10.1 (AC-15 member half, local-only like the file).
+- **Red:** CI **51160750923** (head 3670284), job `functions` failed with 5 of 748 (db, unit, lint, typecheck, build green):
+  - `10 AC-17 Ice-2 centre, shake with ice` — 409 `menu_item_unavailable` (want 200 with `shake.iceId/iceLabel`): the function drops `iceId`, SQL sees none at a centre that offers ice.
+  - `10 AC-17 Ice-2 centre, shake without ice` — same reason.
+  - `10 AC-17 ice sent where the centre offers none` — 200 accepted (want 409 `menu_item_unavailable`): `iceId` never reaches SQL.
+  - `10 AC-17 malformed iceId` — `"x"` at a No-ice centre answers 200 (want 400 `invalid_request`): unknown key ignored (A-7).
+  - `§10.1 (10 AC-15 member half)` — (a) check-in with ice ∥ deactivation answers 409 `menu_item_unavailable` (want 200 with ice): same cause.
+  - Green on arrival (guards): `10 AC-17 No-ice centres, 09 contract unchanged` (absent/null → 200, 09 keys, hash over body as sent), `10 AC-17 / Q-6 Ice-2 centre, no valid ice` (old body etc. → 409 stored), `10 AC-17 tea-only still refused`; §10.1 part (b) (SQL path from S3) runs after (a) and is first proven on the green run.
+- **State:** S5 red for the stated reasons. testIDs: none. No deviation (both files on "Files that change"). Local type check passed (Deno 2 with signature-only stubs for the two JSR imports, jsr.io blocked here; stubs deleted).
+- **Assumptions:** [Certain] check order: a bad `iceId` with a bad slug → `center_not_found` and with shake null → `invalid_request` (spec: joins the existing ids test after the slug check, before `validateOrderSelection`). [Certain] same key with `iceId` absent / null / other item vs the stored body → `idempotency_conflict` (hash over the body as sent). [Likely] §10.1 (b) `menu.deactivate` of the only ice item through `console-admin` is not blocked by an open check-in (FOR NO KEY UPDATE vs FOR KEY SHARE, as 08-B §5.3).
+- **Next:** sdlc-builder S5 (`member-checkin/index.ts` only).
