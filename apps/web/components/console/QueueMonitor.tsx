@@ -46,9 +46,9 @@ function clockText(ms: number, tz: string, seconds: boolean): string {
 function announcementText(s: MonitorState): string {
   switch (s.announcement?.kind) {
     case 'manual_ok': {
-      const tea = s.body.open.tea.queued + s.body.open.tea.preparing;
-      const shake = s.body.open.shake.queued + s.body.open.shake.preparing;
-      return `Updated. Tea counter ${tea} waiting, shake counter ${shake} waiting.`;
+      const tea = s.body.open.tea.queued + s.body.open.tea.preparing + s.body.open.tea.ready;
+      const shake = s.body.open.shake.queued + s.body.open.shake.preparing + s.body.open.shake.ready;
+      return `Updated. Tea counter ${tea} open, shake counter ${shake} open.`;
     }
     case 'failed':
       return "Couldn't refresh the queue.";

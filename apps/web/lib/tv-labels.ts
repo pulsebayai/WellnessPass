@@ -8,7 +8,6 @@ import type { TvConnection, TvKind } from './tv-board-logic';
 
 export const TV_ROWS_PER_COLUMN = 6; // owner 11 Dec; 5 only if UX-AC-30 fails (with the 10vh token size in TV_CSS)
 export const TV_START_WATCHDOG_MS = 20_000;
-export const TV_SERVED_TEA_LABEL = 'Ready – please collect'; // the one A3 constant; U+2013, one space each side
 
 export const TV_COPY = {
   title: 'Queue · Wellness Pass',
@@ -18,8 +17,7 @@ export const TV_COPY = {
   columnShake: 'Shake',
   stateQueued: 'Waiting',
   statePreparing: 'Preparing',
-  stateServedTea: TV_SERVED_TEA_LABEL,
-  stateServedShake: 'Served',
+  stateReady: 'Ready, Collect!!', // 11: both kinds (owner text, verbatim)
   stateUnknown: 'Ask at the counter',
   srPrefix: 'Token ',
   empty: 'No tokens waiting',
@@ -37,17 +35,20 @@ export const TV_COPY = {
   datePlaceholder: '', // 09: tv-date is empty before the first client tick (ux §3.4, spec AC-13)
 } as const;
 
-export type TvIcon = 'queued' | 'preparing' | 'served' | 'unknown';
+export type TvIcon = 'queued' | 'preparing' | 'ready' | 'unknown';
 
-/** State → label and icon per kind (A3). Anything outside queued/preparing/served is unknown and never echoed. */
-export function tvStateDisplay(kind: TvKind, state: string): { label: string; icon: TvIcon } {
+/**
+ * State → label and icon (11: `ready` is "Ready, Collect!!" for both kinds; tv_board returns no served row). Anything
+ * outside queued/preparing/ready is unknown and never echoed. `kind` is kept in the signature for the 06 callers.
+ */
+export function tvStateDisplay(_kind: TvKind, state: string): { label: string; icon: TvIcon } {
   switch (state) {
     case 'queued':
       return { label: TV_COPY.stateQueued, icon: 'queued' };
     case 'preparing':
       return { label: TV_COPY.statePreparing, icon: 'preparing' };
-    case 'served':
-      return { label: kind === 'tea' ? TV_COPY.stateServedTea : TV_COPY.stateServedShake, icon: 'served' };
+    case 'ready':
+      return { label: TV_COPY.stateReady, icon: 'ready' };
     default:
       return { label: TV_COPY.stateUnknown, icon: 'unknown' };
   }
@@ -83,8 +84,8 @@ export function tvConnectionText(c: TvConnection, lastOkIst: string | null): str
  *   tv-header, tv-brand, tv-eyebrow, tv-heading, tv-clock
  *   tv-center (09, center name in tv-brand; hidden when empty), tv-when (09, right group: tv-date + tv-clock), tv-date (09)
  *   tv-columns          wrapper of the two column sections
- *   tv-column           section per column; tv-column-heading (h2); tv-rows (ul); tv-row (li); tv-served (served row, lime; never `tv-row-…`,
- *                       a prefix the W2 tests forbid anywhere in the served HTML)
+ *   tv-column           section per column; tv-column-heading (h2); tv-rows (ul); tv-row (li); tv-ready (ready row, lime; the 06 `tv-served`
+ *                       renamed in 11; never `tv-row-…`, a prefix the W2 tests forbid anywhere in the served HTML)
  *   tv-token, tv-icon, tv-status, tv-sr (visually hidden "Token " prefix)
  *   tv-empty, tv-overflow
  *   tv-panel            starting / stale panel; tv-panel-title, tv-panel-body
@@ -161,7 +162,7 @@ html, body { margin: 0; padding: 0; background: #173b32; color: #f6f6ef; }
   overflow: hidden;
   height: 76px; height: 10.5vh;
 }
-.tv-served { color: #c8df85; }
+.tv-ready { color: #c8df85; }
 .tv-token {
   flex: none;
   width: 2.6em;

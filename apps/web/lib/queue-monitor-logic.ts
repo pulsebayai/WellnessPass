@@ -102,7 +102,7 @@ function parseRow(v: unknown, kind: 'tea' | 'shake'): MonitorRow | null {
   if (typeof tokenNo !== 'number' || !Number.isInteger(tokenNo) || tokenNo < 1 || tokenNo > 9999) return null;
   if (visitKind !== 'member' && visitKind !== 'guest') return null;
   if (v.kind !== kind) return null; // a row in the wrong list (ruling 12a)
-  if (state !== 'queued' && state !== 'preparing') return null;
+  if (state !== 'queued' && state !== 'preparing' && state !== 'ready') return null;
   if (typeof queuedAt !== 'string') return null;
   return { tokenNo, visitKind, kind, state, queuedAt };
 }
@@ -118,16 +118,18 @@ function parseRows(v: unknown, kind: 'tea' | 'shake'): MonitorRow[] | null {
   return rows;
 }
 
-function parseOpenKind(v: unknown, rows: MonitorRow[]): { queued: number; preparing: number } | null {
-  if (!isObj(v) || !isCount(v.queued) || !isCount(v.preparing)) return null;
+function parseOpenKind(v: unknown, rows: MonitorRow[]): { queued: number; preparing: number; ready: number } | null {
+  if (!isObj(v) || !isCount(v.queued) || !isCount(v.preparing) || !isCount(v.ready)) return null;
   let queued = 0;
   let preparing = 0;
+  let ready = 0;
   for (const r of rows) {
     if (r.state === 'queued') queued += 1;
-    else preparing += 1;
+    else if (r.state === 'preparing') preparing += 1;
+    else ready += 1;
   }
-  if (v.queued !== queued || v.preparing !== preparing) return null; // counts must agree with the rows (ruling 12c)
-  return { queued, preparing };
+  if (v.queued !== queued || v.preparing !== preparing || v.ready !== ready) return null; // counts must agree with the rows (ruling 12c)
+  return { queued, preparing, ready };
 }
 
 /**
