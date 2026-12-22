@@ -404,7 +404,7 @@ test('UX-AC-23 name, date and clock stay through reconnecting and stale; unchang
   await guardHeader(page);
   await live(page);
   await expect(nameEl(page)).toHaveText(NAME);
-  await pauseNow(page);
+  const pausedAt = await pauseNow(page); // the good read was answered before this (live was seen), so lastOkAt ≤ pausedAt
   await settle(page, mock);
   const [start] = await boardStarts(page);
   const reads = mock.center.length;
@@ -414,7 +414,7 @@ test('UX-AC-23 name, date and clock stay through reconnecting and stale; unchang
   for (const [l, what] of [[nameEl(page), 'name'], [dateEl(page), 'date'], [clockEl(page), 'clock']] as const) await expect(l, `reconnecting: ${what} visible`).toBeVisible();
   await expect(nameEl(page)).toHaveText(NAME);
 
-  await advanceTo(page, mock, start! + 2 * INTERVAL + 1 + 1000, 'stale');
+  await advanceTo(page, mock, Math.max(start!, pausedAt) + 2 * INTERVAL + 1 + 1000, 'stale (2 × interval after the good answer, D-57)');
   await expect(board(page)).toHaveAttribute('data-state', 'stale');
   await expect(anyRows(page), 'stale: rows removed').toHaveCount(0);
   await expect(nameEl(page), 'stale: name kept').toHaveText(NAME);
