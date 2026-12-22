@@ -334,8 +334,8 @@ gatewayTest({
     try {
       const r = await call(x.s.accessToken, body);
       if (typeof r.body?.userId === 'string') {
-        userId = r.body.userId;
-        personas.track(userId);
+        userId = r.body.userId as string;
+        personas.track(r.body.userId as string);
       }
       assertEquals(r.status, 200, show(r));
       assertMatch(String(r.body?.userId), UUID_RE);
@@ -566,8 +566,8 @@ gatewayTest({
     try {
       const first = await call(x.s.accessToken, body);
       if (typeof first.body?.userId === 'string') {
-        userId = first.body.userId;
-        personas.track(userId);
+        userId = first.body.userId as string;
+        personas.track(first.body.userId as string);
       }
       assertEquals(first.status, 200, show(first));
       const again = await call(x.s.accessToken, body);
