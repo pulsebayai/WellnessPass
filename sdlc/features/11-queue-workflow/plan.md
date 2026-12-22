@@ -405,3 +405,10 @@ Checked against architecture.md (main da660fa, incl. 09), the approved spec (dec
 - **State:** A2 tests red for the right reason; no testIDs needed.
 - **Assumptions:** M1 applied by the CLI in its own transaction, so `ready` is usable by later files in the same `supabase test db` run [Likely; D-63 precedent]. 10's trigger answers `orders: invalid transition` for queued → ready once the label exists [Certain: 10-M2 l.97 raises that message for any non-edge].
 - **Next:** sdlc-builder A2 (M1 `20261224000001_order_ready_state.sql` verbatim from spec + down `select 1;` with the D-63 comment).
+
+#### builder · A2 · 2026-12-23
+- **Read:** CLAUDE.md, architecture.md (migrations, downs, grants), spec.md "Data model changes" M1 + "Down scripts" M1.down, plan.md A2 + AR-2/AR-3, tester A2 handoff (red 51148144843); 07-M1/10-M1 files and downs (precedent).
+- **Produced:** commit 0d0bb3b `build: 11 A2 order_state ready (M1)`: `supabase/migrations/20261224000001_order_ready_state.sql` (statement = spec text verbatim: `alter type public.order_state add value if not exists 'ready' after 'preparing';` + header comment) and `supabase/migrations/down/20261224000001_order_ready_state.down.sql` (`select 1;` + D-63 comment). No other file.
+- **State:** CI run 51148932595 on 0d0bb3b fully green (all jobs); `db`: 0063 ok, `supabase test db` Result: PASS, 02_app_role ok. No testIDs (none listed). Box left for the verifier.
+- **Assumptions:** [Certain] spec's `after 'preparing'` gives the same enum order as `before 'served'` (the test pins the full order). [Likely] the CLI commits M1 before M2 (D-63 precedent).
+- **Next:** sdlc-verifier A2.
