@@ -77,7 +77,10 @@ no_10_objects() {
         and not exists (select 1 from pg_proc where pronamespace = 'public'::regnamespace and 'p_ice_id' = any (proargnames))"
 }
 # Whole-catalog fingerprint of public + private (identical to 05/06/07/07b/08b/09_down.test.sh), one line per object
-# property, sorted (C collation). `fn` lines name public functions without the schema (regprocedure text under the
+# property, sorted (C collation). Multi-line values (pg_get_viewdef, multi-line CHECK and policy texts) are escaped
+# losslessly onto one line (\ -> \\, newline -> \n), so every object property is exactly one line and a changed
+# view or constraint shows as one `<` and one `>` line in a diff (10 S4 fix: the 05..09 query printed them over
+# several lines, so only their inner lines reached the diff). `fn` lines name public functions without the schema (regprocedure text under the
 # default search_path), hence the optional `(public\.)?` in the greps below. Grantors are left out; extension members are excluded.
 fingerprint() {
   q "with ns as (select oid, nspname from pg_namespace where nspname in ('public', 'private')),
@@ -94,7 +97,7 @@ fingerprint() {
                                                       || ':' || a.privilege_type || ':' || a.is_grantable::text as g
                                                  from aclexplode(p.proacl) a) z), 'default')
               from pg_proc p join ns on ns.oid = p.pronamespace)
-     select line from (
+     select l from (select replace(replace(line, chr(92), chr(92) || chr(92)), chr(10), chr(92) || 'n') as l from (
        select 'rel ' || ns.nspname || '.' || c.relname || ' kind=' || c.relkind::text || ' rls=' || c.relrowsecurity::text
               || ' force=' || c.relforcerowsecurity::text || ' opts=' || coalesce(array_to_string(c.reloptions, ','), '')
               || ' acl=' || acl.txt as line
@@ -141,7 +144,7 @@ fingerprint() {
                             where e.enumtypid = t.oid), '')
          from pg_type t join ns on ns.oid = t.typnamespace
         where t.typtype in ('e', 'd') and t.oid not in (select objid from ext)
-     ) f order by line collate \"C\""
+     ) f) e order by l collate \"C\""
 }
 fp_diff() { diff "$1" "$2" | grep '^[<>]' | cut -c1-240 | head -n 12 | tr '\n' ' '; }
 # Rows of the tables an ice check-in writes, one line each (md5 of the ordered row JSON); idempotency keys by count.
@@ -187,7 +190,7 @@ WANT_DIFF=(
   '^> col public\.orders\.ice_label text notnull=false '
   '^> con public\.orders orders_ice_fk type=f .*FOREIGN KEY \(ice_id, center_id\) REFERENCES (public\.)?menu_items\(id, center_id\) ON DELETE RESTRICT'
   '^< con public\.orders orders_shape type=c '
-  '^> con public\.orders orders_shape type=c .*ice_id IS NULL'
+  '^> con public\.orders orders_shape type=c .*WHEN .tea.::order_kind THEN .*\(ice_id IS NULL\) AND \(ice_code IS NULL\) AND \(ice_label IS NULL\).*WHEN .shake.::order_kind THEN .*\(\(ice_id IS NULL\) = \(ice_code IS NULL\)\) AND \(\(ice_id IS NULL\) = \(ice_label IS NULL\)\)'
   '^< fn private\.orders_before_insert\(\) '
   '^> fn private\.orders_before_insert\(\) '
   '^< fn private\.orders_before_update\(\) '
@@ -199,11 +202,11 @@ WANT_DIFF=(
   '^< fn (public\.)?admin_set_menu_item_active\('
   '^> fn (public\.)?admin_set_menu_item_active\('
   '^< view public\.staff_queue '
-  '^> view public\.staff_queue '
+  '^> view public\.staff_queue .*ice_label'
   '^< view public\.staff_unserved_visits '
-  '^> view public\.staff_unserved_visits '
+  '^> view public\.staff_unserved_visits .*ice_label'
   '^< view public\.my_visits '
-  '^> view public\.my_visits '
+  '^> view public\.my_visits .*ice_label'
   '^> col public\.staff_queue\.ice_label text '
   '^> col public\.staff_unserved_visits\.ice_label text '
   '^> col public\.my_visits\.ice_label text '
