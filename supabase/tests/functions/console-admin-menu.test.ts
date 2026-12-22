@@ -544,7 +544,7 @@ ltest('idempotency_conflict 409: same key, other body (add with another label; d
 
 // ---------------------------------------------------------------------------------------------------------------
 // 10 S7 (spec AC-19, AC-12 last item): kind `shake_ice`. LOCAL ONLY (rule T-2: these cases create throwaway centres
-// and write menus). Throwaway centres I and J (TEST_MENU, which has no shake_ice item); a pool center admin per centre.
+// and write menus). Throwaway centres I, R and J (TEST_MENU, which has no shake_ice item); a pool center admin per centre.
 // Expected RED before S7's code: console-admin's local MENU_KINDS lacks 'shake_ice', so menu.add / menu.reorder with
 // kind "shake_ice" → 400 {ok:false, code:"invalid_request"} before any SQL. Green on arrival (guards): the deactivate
 // case (no kind in the body; SQL exemption from S3) and the other-invalid-kinds case.
@@ -559,7 +559,6 @@ function iceCtx(): Promise<IceCtx> {
   })();
   return iceP;
 }
-const iceIds: string[] = [];
 
 ltest('10 AC-19 menu.add kind "shake_ice" (CA@I, throwaway centre with no ice) → 200 {ok, itemId, kind:"shake_ice", code, label, sortOrder, isActive:true}; one menu.item_added audit row; idempotency row menu.add; a second ice add → 200 with sortOrder + 1', async () => {
   const { i, ca } = await iceCtx();
@@ -571,8 +570,8 @@ ltest('10 AC-19 menu.add kind "shake_ice" (CA@I, throwaway centre with no ice) �
     let r = null as Res | null;
     assertEquals(await delta(i.id, ca.id, async () => {
       r = await menu(ca, body);
+      assertEquals(r.status, 200, `${suffix}: status (body ${r.text.slice(0, 300)})`);
     }), WROTE, `${suffix}: one row, one audit row, one idempotency row`);
-    assertEquals(r!.status, 200, `${suffix}: ${r!.text.slice(0, 300)}`);
     assertMatch(String(r!.body?.itemId), UUID_RE);
     assertEquals(typeof r!.body?.sortOrder, 'number', `${suffix}: sortOrder is a number`);
     assertEquals(r!.body, {
@@ -581,22 +580,29 @@ ltest('10 AC-19 menu.add kind "shake_ice" (CA@I, throwaway centre with no ice) �
     if (prevSort !== null) assertEquals(r!.body.sortOrder, prevSort + 1, `${suffix}: sortOrder = max + 1`);
     prevSort = r!.body.sortOrder;
     const id = r!.body.itemId as string;
-    iceIds.push(id);
     assertEquals(await rowOf(i.id, id), { id, kind: 'shake_ice', code: r!.body.code, label: lbl, sort_order: r!.body.sortOrder, is_active: true });
     await assertAccepted(r!, body, ca, i.id, 'menu.add', 'menu.item_added', ['menu_item', id], 'center_admin', `add ${suffix}`);
   }
 });
 
-ltest('10 AC-19 menu.reorder kind "shake_ice" (CA@I, the two ice items reversed) → 200 {ok, kind:"shake_ice", itemIds}; sort_order = positions; one menu.reordered audit row (center); idempotency row menu.reorder', async () => {
-  const { i, ca } = await iceCtx();
-  assertEquals(iceIds.length, 2, 'needs the two ice adds of the previous case');
+ltest('10 AC-19 menu.reorder kind "shake_ice" (CA@R, throwaway centre, two ice items by tooling, reversed) → 200 {ok, kind:"shake_ice", itemIds}; sort_order = positions; one menu.reordered audit row (center); idempotency row menu.reorder', async () => {
+  // Own throwaway centre R with two ice items written by tooling, so this case does not depend on the add case.
+  const i = await checkinCenter(personas, true);
+  const ca = await actor(await personas.poolMember({ role: 'center_admin', centerId: i.id }));
+  for (const [n, code] of ['ice-a', 'ice-b'].entries()) {
+    const up = await admin.rpc('ops_upsert_menu_item', {
+      p_center_id: i.id, p_kind: 'shake_ice', p_code: code, p_label: label(`Ice ${n}`), p_sort_order: n, p_is_active: true,
+    });
+    if (up.error || typeof up.data !== 'string') throw new Error(`setup ops_upsert_menu_item shake_ice: ${up.error?.code ?? 'no id'}`);
+  }
   const expected = idsOf(await menuRows(i.id), 'shake_ice');
-  assertEquals(expected, iceIds, 'precondition: ice read order = add order');
+  assertEquals(expected.length, 2, 'precondition: two ice items');
   const wanted = [...expected].reverse();
   const body = reorderBody(i.id, 'shake_ice', expected, wanted);
   let r = null as Res | null;
   assertEquals(await delta(i.id, ca.id, async () => {
     r = await menu(ca, body);
+    assertEquals(r.status, 200, `reorder shake_ice: status (body ${r.text.slice(0, 300)})`);
   }), WROTE, 'one change, one audit row, one idempotency row');
   assertCode(r!, 200, { ok: true, kind: 'shake_ice', itemIds: wanted }, 'reorder shake_ice');
   const after = (await menuRows(i.id)).filter((x) => x.kind === 'shake_ice');
