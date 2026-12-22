@@ -2,6 +2,7 @@ import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { AddPersonButton } from '@/components/console/AddPersonDialog';
 import { CenterStatusAction } from '@/components/console/CenterStatusAction';
+import { PosterActions } from '@/components/console/PosterActions';
 import { formatAdded, loadStaffRows, StaffTable } from '@/components/console/StaffTable';
 import type { CenterRow } from '@/components/console/CentersTable';
 import { StatusBadge } from '@/components/ui/StatusBadge';
@@ -10,7 +11,8 @@ import { supabaseServer } from '@/lib/supabase-server';
 
 // Center detail (spec UX §3c), platform admin only (AC-26). Step 22: "+ Add center admin" and Deactivate on an active
 // center; an inactive center shows only "Reactivate center" and a read-only admin table (UX-AC-21). Reset PIN and
-// Remove on admin rows (step 23) only on an active center.
+// Remove on admin rows (step 23) only on an active center. 13 P5: an active center shows a "Check-in poster" section
+// whose actions name this page's center id (D-30), never the active-center cookie; an inactive center has none.
 export default async function CenterDetailPage({ params }: { params: Promise<{ slug: string }> }) {
   const access = await requireConsoleAccess();
   if (access.role !== 'platform_admin') redirect('/console');
@@ -75,6 +77,14 @@ export default async function CenterDetailPage({ params }: { params: Promise<{ s
         <dt className="text-muted">Created</dt>
         <dd>{formatAdded(center.created_at)}</dd>
       </dl>
+
+      {center.is_active && (
+        <div className="mt-8">
+          <h2 className="text-lg font-semibold">Check-in poster</h2>
+          <p className="mb-3 mt-1 text-sm">{`Members scan this code with the Wellness Pass app to check in at ${center.name}.`}</p>
+          <PosterActions variant="detail" centerId={center.id} slug={center.slug} />
+        </div>
+      )}
 
       <div className="mb-3 mt-8 flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-lg font-semibold">Center admins</h2>
