@@ -394,7 +394,7 @@ select is(pg_temp.j12('ac3') -> 'd', '[1,1,1,1,1,1,0]'::jsonb,
 select is((select format('%s|%s', p.display_name, p.phone_e164) from public.profiles p where p.id = pg_temp.p12(41)),
           'E2E Plat12 New ' || repeat('n', 65) || '|' || pg_temp.ph12(41),
           '0061 AC-3: … profile with the typed name (80 characters accepted) and the phone');
-select is((select format('hash=%s must_change=%s failed=%s locked=%s', a.pin_hash = pg_temp.bh12('n1'), a.must_change_pin,
+select is((select format('hash=%s must_change=%s failed=%s locked=%s', (a.pin_hash = pg_temp.bh12('n1'))::text, a.must_change_pin::text,
                          a.failed_attempts, coalesce(a.locked_until::text, '-'))
              from public.auth_pins a where a.user_id = pg_temp.p12(41)),
           'hash=true must_change=true failed=0 locked=-',
@@ -496,7 +496,8 @@ select is(pg_temp.run12(pg_temp.add12(pg_temp.p12(1), 306, pg_temp.r12(), null, 
 
 -- AC-4: existing staff S and center admin CA, then removed again; AC-7: new phone N3 with a 2-character name (10) -----
 insert into pg_temp.t61s (name, s) values ('s_before', pg_temp.snap12(pg_temp.p12(6)));
-select is(pg_temp.run12(pg_temp.add12(pg_temp.p12(1), 308, pg_temp.r12(), 'E2E Plat12 Other Name', pg_temp.ph12(6), pg_temp.p12(46), pg_temp.bh12('s6'))),
+select pg_temp.save12('add_s', pg_temp.add12(pg_temp.p12(1), 308, pg_temp.r12(), 'E2E Plat12 Other Name', pg_temp.ph12(6), pg_temp.p12(46), pg_temp.bh12('s6')));
+select is(pg_temp.j12('add_s'),
           jsonb_build_object('r', jsonb_build_object('ok', true, 'userId', pg_temp.p12(6), 'assignmentId', pg_temp.paid12(pg_temp.p12(6)), 'existingAccount', true),
                              'd', '[1,1,1,1,0,0,0]'::jsonb),
           '0061 AC-4: add existing S (typed name, new user id and hash ignored) → ok, existingAccount:true');
@@ -513,7 +514,8 @@ select is(pg_temp.run12(pg_temp.rm12(pg_temp.p12(1), 403, pg_temp.paid12(pg_temp
                              'd', '[0,-1,1,1,0,0,0]'::jsonb),
           '0061 AC-9: remove S''s platform_admin row → ok (S stays staff at A)');
 insert into pg_temp.t61s (name, s) values ('ca_before', pg_temp.snap12(pg_temp.p12(5)));
-select is(pg_temp.run12(pg_temp.add12(pg_temp.p12(1), 309, pg_temp.r12(), null, pg_temp.ph12(5), null, null)),
+select pg_temp.save12('add_ca', pg_temp.add12(pg_temp.p12(1), 309, pg_temp.r12(), null, pg_temp.ph12(5), null, null));
+select is(pg_temp.j12('add_ca'),
           jsonb_build_object('r', jsonb_build_object('ok', true, 'userId', pg_temp.p12(5), 'assignmentId', pg_temp.paid12(pg_temp.p12(5)), 'existingAccount', true),
                              'd', '[1,1,1,1,0,0,0]'::jsonb),
           '0061 AC-4: add existing CA → ok, existingAccount:true');
@@ -525,7 +527,8 @@ select is(pg_temp.run12(pg_temp.rm12(pg_temp.p12(1), 404, pg_temp.paid12(pg_temp
           jsonb_build_object('r', jsonb_build_object('ok', true, 'assignmentId', pg_temp.paid12(pg_temp.p12(5)), 'userId', pg_temp.p12(5)),
                              'd', '[0,-1,1,1,0,0,0]'::jsonb),
           '0061 AC-9: remove CA''s platform_admin row → ok (CA stays center admin at A)');
-select is(pg_temp.run12(pg_temp.add12(pg_temp.p12(1), 310, pg_temp.r12(), ' Ab ', pg_temp.ph12(43), pg_temp.p12(43), pg_temp.bh12('n3'))),
+select pg_temp.save12('add_n3', pg_temp.add12(pg_temp.p12(1), 310, pg_temp.r12(), ' Ab ', pg_temp.ph12(43), pg_temp.p12(43), pg_temp.bh12('n3')));
+select is(pg_temp.j12('add_n3'),
           jsonb_build_object('r', jsonb_build_object('ok', true, 'userId', pg_temp.p12(43), 'assignmentId', pg_temp.paid12(pg_temp.p12(43)), 'existingAccount', false),
                              'd', '[1,1,1,1,1,1,0]'::jsonb),
           '0061 AC-7: add new phone N3 with name '' Ab '' (2 characters after trim) → ok');
@@ -560,7 +563,7 @@ select is(pg_temp.act12(), '01,03,04', '0061 AC-13 setup: active platform admins
 select is(pg_temp.run12(pg_temp.rs12(pg_temp.p12(1), 501, pg_temp.p12(4), pg_temp.bh12('r1'), pg_temp.r12())),
           jsonb_build_object('r', jsonb_build_object('ok', true, 'userId', pg_temp.p12(4)), 'd', '[0,0,1,1,0,0,-2]'::jsonb),
           '0061 AC-13: PA resets PA3 → {ok, userId}; one audit row, one idempotency row, PA3''s 2 sessions deleted');
-select is((select format('hash=%s must_change=%s failed=%s locked=%s', a.pin_hash = pg_temp.bh12('r1'), a.must_change_pin,
+select is((select format('hash=%s must_change=%s failed=%s locked=%s', (a.pin_hash = pg_temp.bh12('r1'))::text, a.must_change_pin::text,
                          a.failed_attempts, coalesce(a.locked_until::text, '-'))
              from public.auth_pins a where a.user_id = pg_temp.p12(4)),
           'hash=true must_change=true failed=0 locked=-',
