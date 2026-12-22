@@ -33,12 +33,17 @@ const REMOVE_CONSEQUENCE =
 const CARD_BUTTON = 'min-h-12 w-full rounded-xl border border-line px-3 text-sm font-medium text-ink [overflow-wrap:anywhere] focus:outline-none focus-visible:ring-2 focus-visible:ring-green disabled:opacity-50';
 const CARD_DANGER = 'min-h-12 w-full rounded-xl bg-[#f7e8df] px-3 text-sm font-semibold text-danger [overflow-wrap:anywhere] focus:outline-none focus-visible:ring-2 focus-visible:ring-green disabled:opacity-50';
 
+/** Masked phone, read as "phone ending 1 2 3 4". At narrow widths it may break after "+91", never inside
+ * "•••••• 1234" (ux §2b). */
 function MaskedPhoneText({ masked }: { masked: string }) {
   const last4 = masked.startsWith('+91') ? masked.slice(-4) : '';
+  const tail = last4 ? masked.slice(-11) : masked;
+  const head = last4 ? masked.slice(0, -11) : '';
   return (
     <>
-      <span aria-hidden="true" className="whitespace-nowrap">
-        {masked}
+      <span aria-hidden="true">
+        {head}
+        <span className="whitespace-nowrap">{tail}</span>
       </span>
       {last4 && <span className="sr-only">phone ending {last4.split('').join(' ')}</span>}
     </>
