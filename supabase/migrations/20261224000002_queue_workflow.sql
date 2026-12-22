@@ -1,8 +1,9 @@
 -- 11-M2: queue workflow — order owner, ready state, start/step/takeover (11 spec "Data model changes" M2 Parts 1–6;
 -- feature 11-queue-workflow, 11-A). Built over four steps (plan P-3): this file grows by insertion at the named part.
--- A3 (this text): Part 1 columns, Part 2 pre-check + backfill (fail closed, AC-24), Part 3 without orders_owner_shape
--- (lands with the cut-over at A5), Part 4 orders_before_insert only. Every body below is the named source text verbatim
--- plus only the edits the spec lists ([rebase] R-1/R-2: 10's 20261222000002_shake_ice_orders.sql).
+-- A3: Part 1 columns, Part 2 pre-check + backfill (fail closed, AC-24), Part 3 without orders_owner_shape
+-- (lands with the cut-over at A5), Part 4 orders_before_insert only. A4: Part 5 tv_board + queue_staff_names, Part 6
+-- staff_queue. Every body below is the named source text verbatim plus only the edits the spec lists ([rebase]
+-- R-1/R-2/R-4: 10's 20261222000002_shake_ice_orders.sql).
 -- No sequence (A-37: nothing to revoke), no table/policy/column-grant change, no new advisory class.
 
 -- Part 1 — columns (orders) -------------------------------------------------------------------------------------------
@@ -110,3 +111,78 @@ begin
 end;
 $$;
 revoke execute on function private.orders_before_insert() from public, anon, authenticated, service_role;
+
+-- Part 5 — functions (definer, search_path '') ------------------------------------------------------------------------
+-- A4: tv_board (new body) and private.queue_staff_names (new D-24 helper). close_visit, queue_advance_order,
+-- queue_start_order (A5) and queue_take_over_order (A6) are inserted above these when they land (spec order).
+-- public.tv_board: same signature and return columns; open orders only (queued/preparing/ready), ready rows first; no
+-- served rows, so it no longer reads platform_settings. ACL restated exactly as 06 M1 (20261211000002).
+create or replace function public.tv_board(p_center_slug text)
+returns table (token_no integer, kind public.order_kind, state public.order_state, queued_at timestamptz,
+               state_changed_at timestamptz)
+language sql stable security definer set search_path = '' as $$
+  select v.token_no, o.kind, o.state, o.queued_at, o.state_changed_at
+    from public.centers c join public.visits v on v.center_id = c.id join public.orders o on o.visit_id = v.id
+   where c.slug = p_center_slug and c.is_active
+     and v.service_day = private.service_day(c.timezone, pg_catalog.now())
+     and v.status <> 'cancelled'
+     and o.state in ('queued', 'preparing', 'ready')
+   order by (o.state <> 'ready'), o.kind, o.queued_at, v.token_no
+   limit 200
+$$;
+revoke execute on function public.tv_board(text) from public, authenticated;
+grant execute on function public.tv_board(text) to anon, service_role;
+
+-- private.queue_staff_names: D-24 helper; runs as the caller inside the security_invoker staff_queue view and answers
+-- only for active staff/centre admins of the caller's staff centres (array-form centre filter, #82; my_center_ids
+-- carries session_live and the pending-PIN gate, D-34).
+create function private.queue_staff_names()
+returns table (user_id uuid, display_name text)
+language sql stable security definer set search_path = '' rows 20 as $$
+  select p.id, p.display_name from public.profiles p
+   where p.id in (select ra.user_id from public.role_assignments ra
+                   where ra.revoked_at is null and ra.role in ('staff', 'center_admin')
+                     and ra.center_id = any (array(select private.my_center_ids('{staff,center_admin}'))))
+$$;
+revoke execute on function private.queue_staff_names() from public, anon, authenticated;
+grant execute on function private.queue_staff_names() to authenticated, service_role;
+
+-- Part 6 — view staff_queue -------------------------------------------------------------------------------------------
+-- 07-B text + 10's ice_label (20261222000002 Part 7, [rebase] R-4) verbatim, then the 14 11 columns appended and the
+-- two left joins on the staff-name helper; security_invoker and grants restated. staff_unserved_visits, my_visits,
+-- console_audit_events unchanged.
+create or replace view public.staff_queue with (security_invoker = true) as
+with n as (select * from private.queue_staff_names())
+select v.id as visit_id, v.center_id, v.service_day, v.token_no, v.status as visit_status, v.end_reason,
+       v.accepted_at, v.ended_at,
+       x.member_name as member_name,
+       coalesce(v.user_id = (select auth.uid()), false) as is_own,
+       t.id as tea_order_id, t.state as tea_state, t.item_label as tea_label, t.temperature_label, t.surprise,
+       t.queued_at as tea_queued_at, t.state_changed_at as tea_state_changed_at,
+       s.id as shake_order_id, s.state as shake_state, s.item_label as shake_label,
+       s.queued_at as shake_queued_at, s.state_changed_at as shake_state_changed_at,
+       coalesce(x.refunded, false) as refunded,
+       v.kind as visit_kind,
+       s.ice_label as ice_label,
+       t.preparing_at as tea_preparing_at, t.ready_at as tea_ready_at, t.served_at as tea_served_at,
+       case when t.state in ('preparing','ready') then t.owner_id end as tea_owner_id,
+       case when t.state in ('preparing','ready') then tn.display_name end as tea_owner_name,
+       coalesce(t.state in ('preparing','ready') and t.owner_id = (select auth.uid()), false) as tea_is_mine,
+       case when t.state in ('preparing','ready') then t.owner_since end as tea_owner_since,
+       s.preparing_at as shake_preparing_at, s.ready_at as shake_ready_at, s.served_at as shake_served_at,
+       case when s.state in ('preparing','ready') then s.owner_id end as shake_owner_id,
+       case when s.state in ('preparing','ready') then sn.display_name end as shake_owner_name,
+       coalesce(s.state in ('preparing','ready') and s.owner_id = (select auth.uid()), false) as shake_is_mine,
+       case when s.state in ('preparing','ready') then s.owner_since end as shake_owner_since
+  from public.visits v
+  join public.centers c on c.id = v.center_id
+  join public.orders t on t.visit_id = v.id and t.kind = 'tea'
+  join public.orders s on s.visit_id = v.id and s.kind = 'shake'
+  left join private.queue_visit_extras(false) x on x.visit_id = v.id
+  left join n tn on tn.user_id = t.owner_id
+  left join n sn on sn.user_id = s.owner_id
+ where v.center_id = any (array(select private.my_center_ids('{staff,center_admin}')))
+   and v.service_day = (pg_catalog.now() at time zone c.timezone)::date;
+
+revoke all on public.staff_queue from anon, authenticated, service_role;
+grant select on public.staff_queue to authenticated, service_role;
