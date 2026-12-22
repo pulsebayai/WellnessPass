@@ -141,10 +141,10 @@ end $$;
 -- shake …', '-' for null
 create function pg_temp.sq11_sql() returns text language sql immutable as $$
   select $q$ select coalesce(string_agg(x.s, '; ' order by x.s collate "C"), '<empty>') from (
-               select pg_temp.lbl(visit_id) || ': tea ' || tea_state::text || '/' || coalesce(pg_temp.lbl(tea_owner_id), '-')
+               select pg_temp.lbl(visit_id) || ': tea ' || tea_state::text || '/' || case when tea_owner_id is null then '-' else pg_temp.lbl(tea_owner_id) end
                       || '/' || coalesce(tea_owner_name, '-') || '/' || coalesce(tea_is_mine::text, '<null>') || '/'
                       || (tea_owner_since is not null)::text
-                      || ' | shake ' || shake_state::text || '/' || coalesce(pg_temp.lbl(shake_owner_id), '-')
+                      || ' | shake ' || shake_state::text || '/' || case when shake_owner_id is null then '-' else pg_temp.lbl(shake_owner_id) end
                       || '/' || coalesce(shake_owner_name, '-') || '/' || coalesce(shake_is_mine::text, '<null>') || '/'
                       || (shake_owner_since is not null)::text as s
                  from public.staff_queue) x $q$ $$;
@@ -179,7 +179,7 @@ create function pg_temp.want_a11(p_xa2_mine boolean, p_sm_mine boolean) returns 
 
 -- (1) control (owner): the shapes hold
 select is(
-  (select string_agg(pg_temp.lbl(o.id) || '=' || o.state::text || '/' || coalesce(pg_temp.lbl(o.owner_id), '-'), ';'
+  (select string_agg(pg_temp.lbl(o.id) || '=' || o.state::text || '/' || case when o.owner_id is null then '-' else pg_temp.lbl(o.owner_id) end, ';'
                      order by pg_temp.lbl(o.id) collate "C")
      from public.orders o
     where o.id in (pg_temp.fx('o5:XA2@A:now:tea'), pg_temp.fx('o5:SM@A:now:shake'), pg_temp.fx('o5:SM@A:now:tea'),
@@ -230,7 +230,7 @@ select is(
 -- (8) the owner's name disappears once the owner's role is revoked (same transaction, rolled back)
 select is(
   pg_temp.case11(pg_temp.revoke_sm11(), 'S',
-    format($q$ select coalesce(pg_temp.lbl(shake_owner_id), '-') || '/' || coalesce(shake_owner_name, '-')
+    format($q$ select case when shake_owner_id is null then '-' else pg_temp.lbl(shake_owner_id) end || '/' || coalesce(shake_owner_name, '-')
                  from public.staff_queue where visit_id = %L $q$, pg_temp.fx('v5:SM@A:now'))),
   'SM/-',
   '0066 AC-19 staff_queue as S after SM''s staff role at A is revoked: shake_owner_id still SM (open order), shake_owner_name null');
