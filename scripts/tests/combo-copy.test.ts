@@ -5,8 +5,8 @@
 //     first (`//`, `/* */` outside string literals; full-line `#` comments in YAML), so "free text" in a comment, an
 //     identifier such as `Object.freeze`, or "no free pool number" in .maestro/scripts/*.js (not scanned) never count.
 //     Patterns: /\bfree\b/i, /shake credit/i, "— free" (U+2014).
-// (2) "Token board" (the old TV heading/title, C13/C14) is absent from apps/web/app/tv/** and apps/web/lib/tv-*.ts
-//     (non-test), comments included.
+// (2) "Token board" (the old TV heading/title, C13/C14; case-sensitive, so the lower-case "TV token board" in 06 file
+//     comments is not copy) is absent from apps/web/app/tv/** and apps/web/lib/tv-*.ts (non-test), comments stripped.
 // Non-vacuity: the scanner is proven on inline samples and on a temp tree holding "Tea is free"; each real root must
 // yield files, and the files the 09 copy lives in must be among them.
 import { test } from 'node:test';
@@ -93,8 +93,9 @@ export function scanCopy(text: string, rel: string): Finding[] {
 
 export function scanTokenBoard(text: string, rel: string): Finding[] {
   const out: Finding[] = [];
-  text.split('\n').forEach((line, i) => {
-    if (/Token board/i.test(line)) out.push({ path: rel, line: i + 1, text: line.trim() });
+  const code = /\.(css)$/.test(rel) ? text : stripJsComments(text);
+  code.split('\n').forEach((line, i) => {
+    if (/Token board/.test(line)) out.push({ path: rel, line: i + 1, text: line.trim() });
   });
   return out;
 }
@@ -147,8 +148,8 @@ test('scanner: catches the old copy in strings and JSX text; ignores comments an
     [2, 3],
   );
   assert.deepEqual(
-    scanTokenBoard("title: 'Token board · Wellness Pass',\nheading: 'Queue',", 'tv-labels.ts').map((f) => f.line),
-    [1],
+    scanTokenBoard("title: 'Token board · Wellness Pass',\nheading: 'Queue', // was Token board\n<h1>Token board</h1>", 'tv-labels.ts').map((f) => f.line),
+    [1, 3],
   );
 });
 
