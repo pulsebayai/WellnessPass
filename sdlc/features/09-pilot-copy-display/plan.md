@@ -287,3 +287,13 @@ Checked against architecture.md (grants rule + D-60 exception, D-44 never-batche
 
 #### verifier · S1 · 2026-12-22 (recorded by orchestrator)
 - PASS: 59f59b1 touches only architecture.md; spec items 1–7 present (D-60 amendment verbatim, dated 2026-12-22); `select=` smoke row omitted per plan S1 / P-7 (add later in an `arch:` commit if S4 proves 4xx). Prefix `arch:`.
+
+#### builder · S2 · 2026-12-22
+- **Read:** CLAUDE.md, architecture.md (grants, D-60 amended), spec.md "Data model changes", plan S2, tester S2 handoff (red 50995028279).
+- **Produced:** `supabase/migrations/20261221000001_tv_center.sql` and `supabase/migrations/down/20261221000001_tv_center.down.sql`, extracted byte-for-byte from spec.md l.65–81 / l.87–90 (commit 5036a3b, `build:`). No other file.
+- **State:** CI 50995554162, job `db` FAIL. 0009 and 0055 now pass; 0056 passes except 2 lines, both test-side:
+  - `0056` test 3 (l.72–77): have `definer=t … retset=f`, want `definer=true … retset=false` — `format('%s', bool)` renders `t`/`f`, so no migration can satisfy the expected string (same class of bug as the tester's own guard fix in 037df59).
+  - `0056` test 5 (l.81): have ` select … c.is_active ` (leading/trailing space), want no edge spaces — `btrim(prosrc)` trims spaces only, not the `\n` around the spec body `$$\n  select …\n$$`, which `regexp_replace('\s+',' ')` then turns into edge spaces. Fixing it in the migration would mean departing from the spec text.
+- **Blocked - needs tester:** 0056 l.72–77 (render booleans as `true`/`false`, e.g. `::text` is also `true`/`false`, or expect `t`/`f`) and l.81 (`btrim(…, E' \t\r\n')` or trim after the `regexp_replace`). No fix attempt spent on the migration (it is spec-verbatim). S2 box not ticked.
+- **Assumptions:** [Certain] both failures are independent of the migration text; [Likely] all other 0056 lines and 0009/0055 green on the next run once the test is fixed (they pass on 50995554162).
+- **Next:** sdlc-tester S2 (fix 0056 l.72–77 and l.81, `test:`), then builder re-runs CI on the branch head (no source change expected), then sdlc-verifier S2.
