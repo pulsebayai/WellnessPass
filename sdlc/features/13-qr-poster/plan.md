@@ -234,3 +234,12 @@ Checked against architecture.md, spec.md (approved; rulings Q-T1..Q-T5, Test str
 - **State:** P1 tests red for the intended reasons; no source touched.
 - **Assumptions:** [Certain] the CI red covers T1 only, T2/l.204 red is local evidence (bail). [Likely] the builder's green run exercises all three files (domain passes → scripts suite runs). [Certain] the expected template in T1 is the 04 one (`center-qr.ts` l.63–96 at c49a129, no DRAFT line since `QR_BASE_URL_FINAL` is true).
 - **Next:** sdlc-builder — P1 (`qrPoster.ts`, `index.ts` line, `center-qr.ts`); the verifier checks the green run's `unit` log lists `center-qr-poster.test.ts` and `center-qr.test.ts` passing.
+
+#### builder · P1 · 2026-12-22
+- **Read:** CLAUDE.md, architecture.md, spec.md (API §1–§2, FR-1/FR-7), this plan (P1, Architect review), tester P1 handoff (red run 50994583079), `scripts/center-qr.ts`, T1/T2 tests.
+- **Produced (commit 17a92a3 `build:`):** new `packages/domain/src/qrPoster.ts` (`CENTER_QR_PNG_OPTIONS`, `POSTER_CREDIT_LINE`, `centerPosterFileBase`, `escapePosterHtml`, `centerPosterHtml`; template moved verbatim from `center-qr.ts` l.63–96 with the credit line as the only change; imports only `./qr`, `./slug`; not in `sync-domain.sh`); `packages/domain/src/index.ts` `export * from './qrPoster';`; `scripts/center-qr.ts` loads `qrPoster.ts` through the existing `registerHooks` + dynamic import, keeps its own `QRCode.toBuffer(centerQrUrl(slug), CENTER_QR_PNG_OPTIONS)`, local `escapeHtml`/options/template deleted, CLI/exit codes/file names unchanged, header comment updated. No test path touched.
+- **Local:** `pnpm --filter @wp/domain test` 15 files / 2415 pass; `node --test center-qr-poster.test.ts center-qr.test.ts` 11/11; `bash scripts/tests/run.sh fast` 158/158; `pnpm lint` 0; `pnpm typecheck` 0.
+- **Green run: 50998620068** (head 17a92a3), every job success incl. `web e2e` and evidence summary. `unit` job 157446247721 log: `src/qrPoster.test.ts (31 tests)` ✓; `center-qr-poster.test.ts` 4/4 ✔; `center-qr.test.ts` 7/7 ✔ (incl. "HTML text: center name, 3-step instruction…").
+- **State:** P1 built; box left for the verifier.
+- **Assumptions:** [Certain] no file outside P1's list changed. [Certain] the script still validates slug/name before calling the builder, so its exit-2 paths are unchanged (the builder's RangeErrors are unreachable from the CLI).
+- **Next:** sdlc-verifier — P1 (red run 50994583079 reason, green run 50998620068, template diff = credit line only).
