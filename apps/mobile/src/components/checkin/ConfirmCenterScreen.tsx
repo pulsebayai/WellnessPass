@@ -195,7 +195,9 @@ export function ConfirmCenterScreen({ slug, userId, onClose, onScanAgain, onCont
             <StatusBadge status="active" />
           </View>
         </View>
-        <Text style={s.line}>{`Tea is free. Your shake uses 1 credit from ${center}.`}</Text>
+        <Text style={s.line} testID="confirm-price-line" accessibilityLabel="Tea and shake combo, 1 credit">
+          Tea + Shake Combo - 1 Credit
+        </Text>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Continue"

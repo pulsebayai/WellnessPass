@@ -332,7 +332,7 @@ export function VisitStatusScreen({ centerId, notice, placed: placedProp, onClos
             <Text style={s.bodyText}>{`Token ${token} at ${center} was cancelled at the counter.`}</Text>
             <Text style={s.bodyText}>
               {visit.refunded === true
-                ? `1 shake credit was returned to your balance at ${center}.`
+                ? `1 credit was returned to your balance at ${center}.`
                 : 'Ask at the counter if you have a question about your credit.'}
             </Text>
           </View>
@@ -350,7 +350,7 @@ export function VisitStatusScreen({ centerId, notice, placed: placedProp, onClos
             ) : null}
           </>
         )}
-        {cancelled ? null : <Text style={s.bodyText}>{`1 shake credit used at ${center}.`}</Text>}
+        {cancelled ? null : <Text style={s.bodyText}>{`1 credit used at ${center}.`}</Text>}
         {stale ? (
           time ? <Text style={s.updated}>{`Last updated ${time}`}</Text> : null
         ) : failed ? (
