@@ -19,6 +19,10 @@
 // ended in a `finally` through the real SQL writer (test-utils endVisit, no refund). platform_settings is only read,
 // never written, so there is nothing to restore; it is checked unchanged after the loop. Fixture wallets unchanged and
 // the 05 reconciliation over this center close the file. Nothing logged here holds a phone, name, PIN or token.
+// 11 E-6 (A4; spec AC-19, R-5): STAFF_QUEUE_COLUMNS = 22 names (after 10) + the 14 appended 11 names = 36, the 14
+// last in spec order (literal below, never imported from the domain); B's PostgREST read of all 36 is accepted, and
+// on B's first read (every tea queued, every shake locked) the 11 owner/time columns are null and *_is_mine false.
+// Red before 11-M2 Part 6 + the domain sync (A4, CI functions): the list check (22 names, no 11 name).
 // Env: SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY.
 import { assert, assertEquals } from 'jsr:@std/assert@1';
 import { DEFAULT_POLL_INTERVAL_MS, STAFF_QUEUE_COLUMNS } from '../../functions/_shared/queue.ts';
@@ -39,6 +43,12 @@ const LOCAL = /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/.test(URL_) && SE
 const SAMPLES = 10;
 /** Spec AC-19a: commit → visible ≤ interval + 1 s at the 2 s default. */
 const BOUND_MS = 3000;
+/** 11 (AC-19, spec Part 6 order): the 14 staff_queue columns appended after 10's ice_label. */
+const COLUMNS_11 = [
+  'tea_preparing_at', 'tea_ready_at', 'tea_served_at', 'tea_owner_id', 'tea_owner_name', 'tea_is_mine',
+  'tea_owner_since', 'shake_preparing_at', 'shake_ready_at', 'shake_served_at', 'shake_owner_id', 'shake_owner_name',
+  'shake_is_mine', 'shake_owner_since',
+] as const;
 /** A poller that has not shown a change this long after A's answer fails the sample (never skipped). */
 const SEE_TIMEOUT_MS = 10_000;
 
@@ -203,6 +213,8 @@ ltest('AC-19a CI visibility (local): B polls staff_queue (select = STAFF_QUEUE_C
     assertEquals(steps.length, SAMPLES, 'exactly 10 advance calls');
 
     const cols = [...STAFF_QUEUE_COLUMNS];
+    // 11 E-6: the app's select list carries the 14 appended columns, last, in spec order (36 names, R-5).
+    assertEquals([cols.length, cols.slice(-14)], [36, [...COLUMNS_11]], 'STAFF_QUEUE_COLUMNS = 22 + the 14 11 columns, last');
     const url = `${URL_}/rest/v1/staff_queue?select=${cols.join(',')}&center_id=eq.${c.id}&visit_status=eq.active`;
     poller = new Poller(url, b.s.accessToken, intervalMs);
     const t0 = now();
@@ -216,6 +228,11 @@ ltest('AC-19a CI visibility (local): B polls staff_queue (select = STAFF_QUEUE_C
     for (const r of first.rows) assertEquals(Object.keys(r).sort(), [...cols].sort(), 'row keys = STAFF_QUEUE_COLUMNS');
     for (const v of visits) {
       assertEquals([first.states.get(v.teaId), first.states.get(v.shakeId)], ['queued', 'locked'], 'initial states');
+    }
+    // 11 E-6 (AC-19 null rules over PostgREST): nothing started yet → no owner, no name, not mine, no 11 times.
+    for (const r of first.rows) {
+      assertEquals(COLUMNS_11.map((k) => [k, r[k]]), COLUMNS_11.map((k) => [k, k.endsWith('_is_mine') ? false : null]),
+        'queued/locked row: 11 owner and time columns null, *_is_mine false');
     }
 
     const samples: number[] = [];

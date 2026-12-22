@@ -10,6 +10,10 @@
 // (+91 90000 6xxxx–9xxxx, never deleted, D-38) attached by the fixture platform admin …0004 with their own grant, one
 // fresh pool staff account at that center. Fixture wallets are never written.
 // Expected first result (RED, CI `web e2e`): the named guard `06 TV board not built` (placeholder page, no tv-board).
+// 11 E-12 (A4; spec AC-21, owner O-1 (a)): tv_board returns no served row, so a served order leaves the board at once
+// (no 60 s linger): the two "preparing → served" samples are the time the row is first gone (`gone|<row>`), not the
+// time a served label is shown. Red before 11-M2 Part 5 (A4): the served row lingers 60 s, so `gone|…` is not seen
+// within 15 s on the tea "preparing → served" step. (The `advance` calls move to start/step at 11-A5.)
 import { formatToken } from '@wp/domain';
 import { expect, test } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
@@ -86,10 +90,10 @@ test('AC-12 CI visibility: 10 advances, every sample printed, max ≤ 3000 ms', 
   type Step = { kind: 'tea' | 'shake'; expected: string; key: (token: number) => string; label: string };
   const steps: Step[] = [
     { kind: 'tea', expected: 'queued', key: (t) => `${rowId('tea', t)}|${COPY.preparing}`, label: 'tea queued → preparing' },
-    { kind: 'tea', expected: 'preparing', key: (t) => `${rowId('tea', t)}|${COPY.servedTea}`, label: 'tea preparing → served' },
+    { kind: 'tea', expected: 'preparing', key: (t) => `gone|${rowId('tea', t)}`, label: 'tea preparing → served (row leaves)' },
     { kind: 'tea', expected: 'served', key: (t) => `${rowId('shake', t)}|${COPY.queued}`, label: 'tea served → completed (shake joins)' },
     { kind: 'shake', expected: 'queued', key: (t) => `${rowId('shake', t)}|${COPY.preparing}`, label: 'shake queued → preparing' },
-    { kind: 'shake', expected: 'preparing', key: (t) => `${rowId('shake', t)}|${COPY.servedShake}`, label: 'shake preparing → served' },
+    { kind: 'shake', expected: 'preparing', key: (t) => `gone|${rowId('shake', t)}`, label: 'shake preparing → served (row leaves)' },
   ];
 
   const samples: number[] = [];

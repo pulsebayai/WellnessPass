@@ -72,8 +72,9 @@ select is(
          where p.pronamespace = 'private'::regnamespace and has_function_privilege('authenticated', p.oid, 'EXECUTE')
          order by 1),
   array['can_reset_pin', 'has_center_role', 'is_platform_admin', 'my_center_ids', 'my_member_center_ids',
-        'pin_change_pending', 'queue_member_name', 'queue_visit_extras', 'visible_profile_ids', 'visit_refunded'],
-  '0055: authenticated private EXECUTE set unchanged by 08-B (still the 10 D-24 names; no menu helper)');
+        'pin_change_pending', 'queue_member_name', 'queue_staff_names', 'queue_visit_extras', 'visible_profile_ids',
+        'visit_refunded'],
+  '0055: authenticated private EXECUTE set unchanged by 08-B (the 10 D-24 names; no menu helper) + 11 queue_staff_names (E-8)');
 select is(
   (select coalesce(array_agg(f.sig order by f.sig collate "C"), '{}')
      from (select format('public.%s(%s)', p.proname, oidvectortypes(p.proargtypes)) as sig from pg_proc p

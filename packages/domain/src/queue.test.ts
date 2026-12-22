@@ -153,8 +153,9 @@ describe('constants exact (timeouts, bounds, SETTINGS_REFRESH_MS, SERVED_LINGER_
 
 // 07-B B8, ruled #6 (owner 15 Dec 14:56; spec-07b §9): + 'visit_kind' (D-56 amended, D-65).
 // 10 S6 (AC-20, D-68): + 'ice_label' after visit_kind. The view has 25 columns; the app selects these 22 (0038 keeps its 20-name subset check, N-1).
+// 11 A4 (E-11, AC-19, R-5): + the 14 appended staff_queue columns after ice_label, in spec Part 6 order (36 names; the view has 39).
 describe('STAFF_QUEUE_COLUMNS exact list', () => {
-  it('STAFF_QUEUE_COLUMNS is exactly the 20 names + visit_kind + ice_label', () => {
+  it('STAFF_QUEUE_COLUMNS is exactly the 20 names + visit_kind + ice_label + the 14 11 columns (36)', () => {
     expect([...STAFF_QUEUE_COLUMNS]).toEqual([
       'visit_id',
       'center_id',
@@ -178,7 +179,22 @@ describe('STAFF_QUEUE_COLUMNS exact list', () => {
       'refunded',
       'visit_kind',
       'ice_label',
+      'tea_preparing_at',
+      'tea_ready_at',
+      'tea_served_at',
+      'tea_owner_id',
+      'tea_owner_name',
+      'tea_is_mine',
+      'tea_owner_since',
+      'shake_preparing_at',
+      'shake_ready_at',
+      'shake_served_at',
+      'shake_owner_id',
+      'shake_owner_name',
+      'shake_is_mine',
+      'shake_owner_since',
     ]);
+    expect(STAFF_QUEUE_COLUMNS).toHaveLength(36);
   });
 });
 

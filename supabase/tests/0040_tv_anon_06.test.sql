@@ -27,9 +27,15 @@
 -- tv_board`); anon tv_settings() 2000 / 3000 (have `42883 function public.tv_settings() does not exist`); the 11
 -- persona lines (want 42501, got 42883). Guards, ok before and after M1: the 3 sweep lines, its non-vacuity line, the
 -- owner guard, the 6 anon SELECT lines.
+-- 11 E-7 (A4; spec AC-21, O-1 (a), D-9 (a)): one line appended — as anon, tv_board('e2e-iso3-a') with a shake served
+--   now is the same with platform_settings.tv_served_linger_s = 600 and = 0, and holds no served row (the linger no
+--   longer reaches the board; the column, its grant and the platform.settings body stay). Built inside a rolled-back
+--   block as the owner: pending orders_state_consistent events fired, orders_before_update disabled, the constraint
+--   deferred again, SM's queued shake at A written as served (preparing/ready/served times now, no owner).
+--   Red before 11-M2 Part 5 (A4, CI db): have 'same=false served_on_board=true' (the 05 body shows the shake at 600).
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(33);
+select plan(34);
 
 \ir test-utils/isolation_prelude_05.psql
 
@@ -210,6 +216,34 @@ select pg_temp.refused40(p.persona, 'select public.tv_settings()', format('tv_se
   from pg_temp.iso_personas_05 p
  where p.persona not in ('anon', 'service_role')
  order by p.ord;
+
+-- 11 E-7 (1): the served linger has no effect on the board ----------------------------------------------------------
+create function pg_temp.linger40() returns text language plpgsql as $$
+declare v600 text; v0 text; v text;
+begin
+  begin
+    set constraints public.orders_state_consistent immediate;
+    alter table public.orders disable trigger orders_before_update;
+    set constraints public.orders_state_consistent deferred;
+    update public.orders
+       set state = 'served', preparing_at = now(), ready_at = now(), served_at = now(), state_changed_at = now()
+     where id = pg_temp.fx('o5:SM@A:now:shake');
+    update public.platform_settings set tv_served_linger_s = 600;
+    v600 := pg_temp.q40('anon', pg_temp.board40_sql('e2e-iso3-a'));
+    update public.platform_settings set tv_served_linger_s = 0;
+    v0 := pg_temp.q40('anon', pg_temp.board40_sql('e2e-iso3-a'));
+    v := format('same=%s served_on_board=%s', (v600 = v0)::text, (v600 ~ ',served,' or v0 ~ ',served,')::text);
+    raise exception 'linger40 rollback' using errcode = 'WP040';
+  exception
+    when sqlstate 'WP040' then null;
+    when others then v := 'setup failed: ' || sqlstate || ' ' || sqlerrm;
+  end;
+  perform set_config('role', 'none', true);
+  perform set_config('request.jwt.claims', '', true);
+  return v;
+end $$;
+select is(pg_temp.linger40(), 'same=true served_on_board=false',
+  '11 AC-21 (E-7): anon tv_board(''e2e-iso3-a'') with a shake served now is the same at tv_served_linger_s 600 and 0, with no served row');
 
 select * from finish();
 rollback;

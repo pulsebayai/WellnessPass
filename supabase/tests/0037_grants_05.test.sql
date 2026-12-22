@@ -213,8 +213,9 @@ select is(
          where p.pronamespace = 'private'::regnamespace and has_function_privilege('authenticated', p.oid, 'EXECUTE')
          order by 1),
   array['can_reset_pin', 'has_center_role', 'is_platform_admin', 'my_center_ids', 'my_member_center_ids',
-        'pin_change_pending', 'queue_member_name', 'queue_visit_extras', 'visible_profile_ids', 'visit_refunded'],
-  'private EXECUTE set for authenticated = the 04 set + exactly queue_member_name, visit_refunded, queue_visit_extras');
+        'pin_change_pending', 'queue_member_name', 'queue_staff_names', 'queue_visit_extras', 'visible_profile_ids',
+        'visit_refunded'],
+  'private EXECUTE set for authenticated = the 04 set + exactly queue_member_name, visit_refunded, queue_visit_extras + 11 queue_staff_names (E-8)');
 
 -- view coverage guard (1): every public view over visits, orders or menu_items has its privileges checked in a
 -- grants file (0028: ledger_history, my_visits; 0037 part 3: staff_queue, staff_unserved_visits, my_visits re-stated;

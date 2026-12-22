@@ -15,6 +15,9 @@
 --       tv_board, tv_settings. md5 literals = md5 of each function's latest `create`/`create or replace` body between
 --       the dollar quotes in supabase/migrations (prosrc is that literal); the actual values are printed by one diag
 --       line, and pgTAP prints have/want on a mismatch.
+--       11 Q-P1 (value swap, A4): row 7 tv_board = md5 of the 11-M2 Part 5 body (spec "Part 5" code block, lines
+--       `select v.token_no …` to `limit 200` verbatim between `as $$` + newline and newline + `$$`; no served rows,
+--       no platform_settings read). Rows 1 and 5 swap at A5.
 --   (3) the values of the 23 existing staff_queue / staff_unserved_visits columns for member rows, read BY NAME
 --       (to_jsonb of the row, never position), incl. is_own true/false and refunded false/true (refund and the 07-A
 --       visit-linked adjustment); timestamps compared with the base rows.
@@ -660,7 +663,7 @@ select is(pg_temp.fn50(f), want, format('char-07b: (2) md5+attributes+EXECUTE %s
     (6, 'private.day_close_visit(uuid, text)',
      'md5=c58b085181eb52c2314eed71783c2ac2 lang=plpgsql secdef=true vol=v retset=false ret=void args=uuid,text out= cfg=search_path="" exec=pub:false,anon:false,auth:false,sr:false'),
     (7, 'public.tv_board(text)',
-     'md5=78f36e5083fc488368a1dfaaf1e4e337 lang=sql secdef=true vol=s retset=true ret=record args=text out=token_no:int4,kind:order_kind,state:order_state,queued_at:timestamptz,state_changed_at:timestamptz cfg=search_path="" exec=pub:false,anon:true,auth:false,sr:true'),
+     'md5=0ebe7b81dffe0ade073c0028f16bbaa5 lang=sql secdef=true vol=s retset=true ret=record args=text out=token_no:int4,kind:order_kind,state:order_state,queued_at:timestamptz,state_changed_at:timestamptz cfg=search_path="" exec=pub:false,anon:true,auth:false,sr:true'),
     (8, 'public.tv_settings()',
      'md5=b136c91ca29d6d1b2dd4307e48e9776a lang=sql secdef=true vol=s retset=false ret=int4 args= out= cfg=search_path="" exec=pub:false,anon:true,auth:false,sr:true')
   ) as x(i, f, want)

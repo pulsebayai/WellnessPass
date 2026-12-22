@@ -977,8 +977,9 @@ select is(
   'v:k90 guard=v:g64:cancelled/cancelled,v:g65:cancelled/cancelled,v:k61:cancelled/cancelled,v:k62:cancelled/cancelled,v:k63:cancelled/cancelled,v:k90:cancelled/cancelled',
   'UX-AC-B14 0049: staff_unserved_visits lists the member twin, not the cancelled guest (as S: v:k90 only; the staff-cancelled guests at G and the day_closed guests at P are absent, each with a cancelled shake)');
 
--- AC-B5 tv_board (1): as anon, G's board holds the guests' token rows (tea queued of v:k1, v:k2, v:k3, v:k50; the
--- served shake of the completed v:k60, within the linger) beside M's active visit; the result type is the 05 one
+-- AC-B5 tv_board (1): as anon, G's board holds the guests' token rows (tea queued of v:k1, v:k2, v:k3, v:k50) beside
+-- M's active visit; the result type is the 05 one. 11 E-5 (O-1 (a), AC-21): no served row on the board, so the served
+-- shake of the completed v:k60 is absent (it was on the board within the 05 linger).
 select is(
   pg_temp.rd49('anon', $q$ select coalesce(string_agg(format('%s:%s:%s', t.token_no, t.kind, t.state), ',' order by t.token_no, t.kind), '<no row>')
                              from public.tv_board('e2e-g49-g') t $q$)
@@ -988,10 +989,9 @@ select is(
                   (pg_temp.tok49('v:k2'), 'tea', pg_temp.tok49('v:k2') || ':tea:queued'),
                   (pg_temp.tok49('v:k3'), 'tea', pg_temp.tok49('v:k3') || ':tea:queued'),
                   (pg_temp.tok49('v:k50'), 'tea', pg_temp.tok49('v:k50') || ':tea:queued'),
-                  (pg_temp.tok49('v:k60'), 'shake', pg_temp.tok49('v:k60') || ':shake:served'),
                   (pg_temp.tok49('v:k92'), 'tea', pg_temp.tok49('v:k92') || ':tea:queued')) as x(n, k, e))
   || ' result=TABLE(token_no integer, kind order_kind, state order_state, queued_at timestamp with time zone, state_changed_at timestamp with time zone)',
-  'AC-B5 0049: tv_board(A) shows the guest''s token rows; pg_get_function_result unchanged (as anon at G: the guests'' token / kind / state rows beside the member''s, no id; same result type)');
+  'AC-B5 0049: tv_board(A) shows the guest''s open token rows, no served row (11 E-5); pg_get_function_result unchanged (as anon at G: the guests'' token / kind / state rows beside the member''s, no id; same result type)');
 
 -- AC-B5 console_audit_events (4): as PA, the guest's rows of each action — visit_kind guest, token_no = the visit's
 -- token, subject_name null (L-4: rows found by object_id, never by the bigint id)
