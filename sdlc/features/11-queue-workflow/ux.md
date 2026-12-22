@@ -1,9 +1,9 @@
 # UX: 11 Queue workflow — Ready, Collect!!, Post-serve, token pick-up
 Author: designer · Status: **draft** (for the 11 spec gate; merged into spec.md "UX flows & screens" by the orchestrator) · Date: 2026-12-21
 Inputs: intent (approved 21 Dec 18:45 IST: owner decisions 1–7, O-1..O-8 (a), P-1..P-5, owner clarification on Post-serve), architecture.md (D-04, D-29, D-46, D-51, D-53, D-55, D-56, D-57, D-60, D-65), `ui-reference.md`, 05 spec UX §0–§13 (staff queue, beat, cancel sheet, connection states), 06 TV UX (as built in `apps/web/lib/tv-labels.ts`, `tv-board-logic.ts`), 07-B guest flows (`GuestTag`, guest hint), 08-A ux (console monitor, daily counts), current code (`QueueScreen.tsx`, `QueueOrderCard.tsx`, `WaitingForTeaCard.tsx`, `CounterTabBar.tsx`, `QueueMoreSheet.tsx`, `VisitStatusScreen.tsx`, `orderLabels.ts`, `queue.ts`), owner R1.1 feedback item 3 + reply 4 (check-in date/time and live clock on cards; 09 does the member card, 11 the staff card).
-Example data: fixture names only ("E2E Member", staff "E2E Staff A", "E2E Staff B"); never real names or phones.
+Example data: fixture names only ("E2E Member", staff "E2E Staff A", "E2E Staff B"); never real names or phones. "E2E Staff A/B" here mean two staff at the same centre: in jest-expo any double names; in Maestro A is the signed-in fixture staff (`…00002`) and the colleague B is a pool staff member at E2E Center ("E2E Tmp Maestro Staff n") driven through `scripts/queue.js` (spec Test strategy §5, C-1).
 
-Scope tags: **[B]** = 11-B (Android staff + member, TV, console). 11-A has no UI; it must deliver the read fields and refusal codes listed in §10 (names are the architect's).
+Scope tags: **[B]** = 11-B (Android staff + member, TV, console). 11-A has no new screens; it carries a small compatibility change set whose exact strings are fixed in spec.md → API → "11-A compatibility strings" (C-3: final wording from this file for anything new, every existing string unchanged until 11-B). It must deliver the read fields and refusal codes listed in §10.
 
 ---
 
@@ -99,7 +99,7 @@ Row 4/5 on a New card: "Checked in 10:42 am" · "Waiting 4 min".
 ### 2d. Tea and Shake tabs — **All**
 Purpose: see every open token and rescue a token whose phone is stuck.
 Sections:
-1. **"Being made · {n}"**: every Preparing and Ready token of this kind, any owner (you included), ordered by start time (`preparing_at`), oldest first.
+1. **"Being made · {n}"**: every Preparing and Ready token of this kind, any owner (you included), ordered by start time (`tea_preparing_at` / `shake_preparing_at`, unchanged by a takeover; C-2), oldest first.
 2. **"New · {n}"**: as My queue (same first-in-line rules and buttons).
 
 **Your card** in All: identical to My queue (primary Mark ready / Mark served).
@@ -128,7 +128,7 @@ Purpose: let staff end a tea that was handed over when the member cannot tap Don
 |---|---|
 | Content | Every visit with tea `served` and shake `locked` at this center today; **unowned**; no filter; strict order by `served_at`, oldest first. Not part of any preparation list. |
 | Card (`PostServeCard`, replaces `WaitingForTeaCard`) | Token · pill "✓ Served, drinking" · name or Guest tag · line "Next: {shake label}" · muted "Checked in 10:42 am · Served 6 min ago" · primary **"Tea done"** (56 dp) · guest hint (07-B, unchanged) "No app for guests: tap Tea done when they finish." · "⋯" (cancel, as 05). |
-| Action | Tea done = 1 tap (`tea_done` / advance served→completed as today); beat "✓ Tea done"; the card collapses; the shake appears at the end of the Shake tab's New list. Ownership rules do **not** apply (any staff, even one holding an open token). |
+| Action | Tea done = 1 tap (`queue-action` `step` with `expectedState` `served`, spec AC-13; `tea_done` stays the member's action, C-5); beat "✓ Tea done"; the card collapses; the shake appears at the end of the Shake tab's New list. Ownership rules do **not** apply (any staff, even one holding an open token). |
 | Member taps Done with tea first | The next read drops the card (no notice; normal). A staff tap racing it gets the 05 `state_changed` "Already done on another phone." beat. |
 | Empty | Dashed card: **"No teas waiting for Tea done. Members usually tap Done with tea themselves."** |
 | a11y summary | "Token 0 1 2, E2E Member, tea served 6 minutes ago, next vanilla, checked in 10:42 am." |
@@ -158,7 +158,7 @@ Purpose: let staff end a tea that was handed over when the member cannot tap Don
 | Start on a token another phone started first (`state_changed`, current `preparing`, owner ≠ me) | info "i": **"Already started by {name}."** | beat, card leaves New (My queue) / re-renders as theirs (All) |
 | Start while an older New token exists (FIFO, e.g. stale list) | info: **"Token {oldest} is older. Start it first."** | one read; this card loses its button |
 | Start while you hold an open token here (stale screen) | info: **"Finish token {mine} first."** | one read |
-| Start while you hold an open token at another center (P-2) | info: **"Finish your token at {center} first."** | Elsewhere line (§2c 2) until a read no longer needs it (it clears after 2 min or when the refusal no longer comes) |
+| Start while you hold an open token at another center (P-2) | info: **"Finish your token at {center} first."** ({center} = `centerName` from the refusal; when the refusal carries no token, C-4: **"Finish your open token first."**) | Elsewhere line (§2c 2) until a read no longer needs it (it clears after 2 min or when the refusal no longer comes) |
 | Mark ready / Mark served on a token taken over by someone else | info: **"Token {token} was taken over by {name}."** | beat, card leaves |
 | `state_changed` other (05) | "Already updated on another phone. Now: {pill}." / "Already done on another phone." | 05 |
 | no answer, rate limit, access, center, session | 05 copy and paths | 05 |
@@ -227,7 +227,7 @@ testIDs (proposals; the tester's list wins): `queue-filter-mine`, `queue-filter-
 
 - `TV_SERVED_TEA_LABEL` "Ready – please collect" and `stateServedShake` "Served" are retired; one label `stateReady` = "Ready, Collect!!" for both kinds.
 - **Order:** in **both** columns, Ready rows first (stable), then the rest in returned order (06 did this for tea only).
-- **Overflow line** (6 rows per column): counts every hidden row by kind of state: **"+{r} more ready · +{w} more waiting"**, each part only when > 0 (one part: "+2 more ready" / "+3 more waiting", the existing copy). So seven forgotten Ready rows still show "+n more waiting" for the Waiting tokens they hide.
+- **Overflow line** (6 rows per column, per kind): "+{r} more ready" counts hidden `ready` rows; "+{w} more waiting" counts hidden `queued` **and** `preparing` rows (C-6). Shown as **"+{r} more ready · +{w} more waiting"**, each part only when > 0 (one part: "+2 more ready" / "+3 more waiting", the existing copy). So seven forgotten Ready rows still show "+n more waiting" for the Waiting tokens they hide.
 - Screen-reader text per row stays "Token 012 Ready, Collect!!".
 - Header (center name, date/time, heading "Queue", browser tab title "Queue · …") is feature 09's change; 11 rebases onto it and changes no header copy.
 - Real-TV check (06 UX-AC-30) repeats for the new label at viewing distance: "Ready, Collect!!" at 4 vh fits one line beside a 4-digit token in a 43 vw column at 1280 × 720 [Likely: 16 characters ≈ 380 px at 29 px; to confirm on the TV].
@@ -263,7 +263,7 @@ testIDs (proposals; the tester's list wins): `queue-filter-mine`, `queue-filter-
 | queue.postserve | Next: {shake} / Served {n} min ago / Served under 1 min ago / No teas waiting for Tea done. Members usually tap Done with tea themselves. |
 | queue.empty | No new tea tokens. New check-ins appear here. / No new shake tokens. A shake joins this queue when its tea is done. / No tea tokens open right now. / No shake tokens open right now. / {n} being made by others. Choose All to see them. |
 | queue.notice | Token {token} was taken over by {name}. / Token {token} is no longer in the queue. |
-| queue.refusal | Already started by {name}. / Token {oldest} is older. Start it first. / Finish token {mine} first. / Finish your token at {center} first. / Token {token} was taken over by {name}. |
+| queue.refusal | Already started by {name}. / Token {oldest} is older. Start it first. / Finish token {mine} first. / Finish your token at {center} first. / Finish your open token first. / Token {token} was taken over by {name}. |
 | queue.announce | New tea token, {digits}. / {n} new tea tokens. / New shake token, {digits}. / {n} new shake tokens. |
 | cancel.consequence.ready | Both drinks leave the queue, including a drink that is ready. The credit stays used unless you refund it. |
 | member.states | Ready, Collect!! / Collect your tea at the tea counter. / Collect your shake at the shake counter. / Enjoy your tea / Tap Done with tea when you've finished. / a11y: Ready, collect / Tea: ready, collect. / Shake: ready, collect. |
@@ -291,7 +291,7 @@ Unchanged and reused: every 05 cancel/refund/Not served string, 07-B guest strin
 
 ---
 
-## 9. UX acceptance criteria ([B]; ♿ = accessibility; fixtures: E2E Center, staff "E2E Staff A"/"E2E Staff B", pool members `+91 90000 6xxxx–9xxxx`; doubles = jest-expo)
+## 9. UX acceptance criteria ([B]; ♿ = accessibility; fixtures: E2E Center, staff "E2E Staff A"/"E2E Staff B" = two staff at E2E Center (Maestro: `…00002` + a `queue.js` pool staff, C-1), pool members `+91 90000 6xxxx–9xxxx`; doubles = jest-expo)
 - **UX-AC-1** Given three New teas 011, 012, 013 and E2E Staff A with no open token, when the Tea tab shows in My queue, then only 011 has an enabled "Start preparing"; 012 and 013 have no primary and show "In line. Start the oldest token first."; every card shows "Checked in {time}".
 - **UX-AC-2** Given E2E Staff A taps "Start preparing" on 011, then "Starting…" shows, then "✓ Preparing" for 800 ms, then 011 shows under "Your token" with "You started this", pill "Preparing" and "Mark ready"; 012's primary reads "Finish token 011 first" (disabled) with "You can start the next token after you mark token 011 served."
 - **UX-AC-3** (arming, jest-expo fake timers) Given 011 leaves the first place by any route, then 012's "Start preparing" is disabled for 800 ms and a press in that window sends nothing; after 800 ms it is enabled (if the user has no open token).
@@ -320,8 +320,8 @@ Unchanged and reused: every 05 cancel/refund/Not served string, 07-B guest strin
 ---
 
 ## 10. What 11-A must give the UI (names are the architect's)
-- `staff_queue` per order: owner present yes/no, `is_mine`, owner display name (D-24 helper, O-5 (a)), `preparing_at`/`ready_at`/`served_at` (or state-changed-at per state) for "Preparing n min", "Ready n min", "Served n min ago", and the Being-made order.
-- Refusal codes with bodies: FIFO (+ oldest token number), "you hold an open token" (+ token, kind, center name when another center), "not the owner / taken over" (+ current owner name if the function may return it; else the screen re-reads and names from the read), takeover "already taken over" and "moved on".
+- `staff_queue` per order: owner present yes/no, `is_mine`, owner display name (D-24 helper, O-5 (a)), `*_preparing_at`/`*_ready_at`/`*_served_at` (spec AC-19; 38 columns) for "Preparing n min", "Ready n min", "Served n min ago", and the Being-made order.
+- Refusal codes with bodies: FIFO (+ oldest token number), "you hold an open token" (`open_token_exists` + token, kind, `centerName`; all null on a race → fallback copy, C-4), "not the owner / taken over" (+ current owner name if the function may return it; else the screen re-reads and names from the read), takeover "already taken over" and "moved on".
 - `tv_board` states `queued`/`preparing`/`ready` only; `my_visits` with `ready` for the member.
 - Console reads accept `ready`; daily counts get `ready_at`.
 
