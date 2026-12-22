@@ -168,7 +168,15 @@ Deno.serve(async (req) => {
   const teaFlavorId = optUuid(p.teaFlavorId);
   const temperatureId = optUuid(p.temperatureId);
   const shakeId = optUuid(p.shakeId);
-  if (teaFlavorId === undefined || temperatureId === undefined || shakeId === undefined || typeof p.surprise !== 'boolean') {
+  // 10 (D-68): optional ice choice, UUID or null/absent; SQL checks it against the centre's menu.
+  const iceId = optUuid(p.iceId);
+  if (
+    teaFlavorId === undefined ||
+    temperatureId === undefined ||
+    shakeId === undefined ||
+    iceId === undefined ||
+    typeof p.surprise !== 'boolean'
+  ) {
     return fail('invalid_request');
   }
   const selectionError = validateOrderSelection({ teaFlavorId, surprise: p.surprise, temperatureId, shakeId });
@@ -185,6 +193,8 @@ Deno.serve(async (req) => {
       p_temperature_id: temperatureId,
       p_shake_id: shakeId,
       p_scan_to_submit_ms: normalizeScanToSubmitMs(p.scanToSubmitMs),
+      // Sent only with a chosen ice item, so a No-ice centre's call is unchanged (AC-17).
+      ...(iceId !== null ? { p_ice_id: iceId } : {}),
     }),
   );
 });
