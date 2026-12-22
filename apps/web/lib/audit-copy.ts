@@ -57,6 +57,11 @@ const ACTION_LABELS: Record<string, string> = {
   'menu.reordered': 'Menu order changed',
   'menu.item_deactivated': 'Menu item deactivated',
   'menu.item_reactivated': 'Menu item reactivated',
+  // 12 (ux §5 L-1..L-4)
+  'account.platform_admin_created': 'Platform admin added (new account)',
+  'role.platform_admin_added': 'Platform admin added (existing account)',
+  'role.platform_admin_removed': 'Platform admin removed',
+  'account.platform_admin_pin_reset': 'Platform admin PIN reset',
 };
 
 const CATEGORY_LABELS: Record<string, string> = {
@@ -259,6 +264,18 @@ export function auditSummary(row: Pick<AuditRow, 'action' | 'before' | 'after' |
     case 'account.created':
       return join([own(ROLE_WORDS, after.role), after.must_change_pin === true ? 'must set own PIN' : undefined]);
     case 'account.pin_reset':
+      return join([
+        after.must_change_pin === true ? 'Temporary PIN set' : undefined,
+        after.must_change_pin === true && before.locked === true ? 'lock cleared' : undefined,
+      ]);
+    // 12 platform admin rows: read only after.existing_account, after.must_change_pin and before.locked (spec API §5).
+    case 'account.platform_admin_created':
+      return join([ROLE_WORDS.platform_admin, after.must_change_pin === true ? 'must set own PIN' : undefined]);
+    case 'role.platform_admin_added':
+      return join([ROLE_WORDS.platform_admin, after.existing_account === true ? 'existing account' : undefined]);
+    case 'role.platform_admin_removed':
+      return join([`${ROLE_WORDS.platform_admin} removed`]);
+    case 'account.platform_admin_pin_reset':
       return join([
         after.must_change_pin === true ? 'Temporary PIN set' : undefined,
         after.must_change_pin === true && before.locked === true ? 'lock cleared' : undefined,

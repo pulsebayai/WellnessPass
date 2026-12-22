@@ -51,6 +51,8 @@ export const NAV_ITEMS: readonly NavItem[] = [
     roles: ['platform_admin', 'center_admin'],
     needsCenter: 'Create a center first',
   },
+  // 12 (ux §1a, decision 7 (a)): platform admin only, no center needed.
+  { kind: 'link', label: 'Platform admins', href: '/console/platform-admins', roles: ['platform_admin'] },
   { kind: 'soon', label: 'Credits' },
 ];
 
