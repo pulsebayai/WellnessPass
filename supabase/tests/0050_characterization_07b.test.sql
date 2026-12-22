@@ -652,7 +652,7 @@ select is(pg_temp.fn50(f), want, format('char-07b: (2) md5+attributes+EXECUTE %s
     (2, 'public.member_complete_tea(uuid, uuid, text, uuid)',
      'md5=15411e402e7536d0ad5152cb540fded6 lang=plpgsql secdef=true vol=v retset=false ret=jsonb args=uuid,uuid,text,uuid out= cfg=search_path="" exec=pub:false,anon:false,auth:false,sr:true'),
     (3, 'public.member_check_in(uuid, uuid, text, text, uuid, boolean, uuid, uuid, integer, uuid)',
-     'md5=pending-10-M2 lang=plpgsql secdef=true vol=v retset=false ret=jsonb args=uuid,uuid,text,text,uuid,bool,uuid,uuid,int4,uuid out= cfg=search_path="" exec=pub:false,anon:false,auth:false,sr:true'),
+     'md5=065ddfe2a1fd71385f461bace890f508 lang=plpgsql secdef=true vol=v retset=false ret=jsonb args=uuid,uuid,text,text,uuid,bool,uuid,uuid,int4,uuid out= cfg=search_path="" exec=pub:false,anon:false,auth:false,sr:true'),
     (4, 'public.admin_adjust_credits(uuid, uuid, text, uuid, uuid, integer, text, uuid)',
      'md5=5dc4c2ed8eb5ebfc9199870457f700d6 lang=plpgsql secdef=true vol=v retset=false ret=jsonb args=uuid,uuid,text,uuid,uuid,int4,text,uuid out= cfg=search_path="" exec=pub:false,anon:false,auth:false,sr:true'),
     (5, 'private.close_visit(uuid, public.visit_end_reason)',
