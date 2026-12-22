@@ -239,7 +239,7 @@ Checked against architecture.md (grants rule + D-60 exception, D-44 never-batche
 - **Q-P3 Merge timing.** **Default:** merge as soon as S8–S9 are clean, outside the windows, with your explicit OK; 09 before 11 (and independent of 13's order, S10).
 
 ## Deviations from plan
-(none)
+- **S7 (tester, 7a333ec):** new test-path helper `apps/mobile/src/test-utils/deviceZone.ts` (not in "Files that change") replaces spec Test strategy §5's `process.env.TZ` method, which has no effect inside jest (offset stayed −330). The helper fakes a UTC−05:00 device by patching Date's local getters only; tests assert the fake took effect (offset 300, New York local fields). Verifier 22 Dec: sound and stricter than the spec's guard. Approved by the orchestrator under the tester's ownership of test method (no product code, no test weakened); architect to note the method change in spec.md §5 at S13 close-out.
 
 ## Session log
 
@@ -430,3 +430,7 @@ Checked against architecture.md (grants rule + D-60 exception, D-44 never-batche
 - **State:** local mobile jest 48/48 suites, 654 tests pass; `pnpm lint` 0, `pnpm typecheck` 0. **Full green CI run 51029876407** on f72e113 (all jobs; `mobile-native-unchanged: ok`). Android e2e not run (label only at S8, P-6). 1 attempt, no deviations from plan.
 - **Assumptions:** [Certain] the ended row also shows for a `day_closed` visit (it renders the cancelled block; `visitEnded`). [Likely] a 4 dp top padding under the divider matches ux §2.2 "4 dp above/below" closely enough given the card's existing 8 dp gap.
 - **Next:** sdlc-verifier W-CLOCK (red 51028829140, green 51029876407); tester adds the S7 Maestro lines + `accepted_ist` before S8.
+
+#### verifier · W-CLOCK (S7 jest part) · 2026-12-22 (recorded by orchestrator)
+- PASS after the Deviations entry above (only failing item was the unrecorded `deviceZone.ts`): red 51028829140 right reasons; builder f72e113 three files only; one 1000 ms interval; IST without Intl; testIDs exact; accessibility per ux; green 51029876407 all jobs, `mobile-native-unchanged` ok.
+- S7 box stays open until the tester's Maestro `test:` commit (`accepted_ist` + `checkin.yaml`/`checkin-recovery.yaml` lines) gets a short verifier pass (N-1 check, scope, card-label pins unchanged).
