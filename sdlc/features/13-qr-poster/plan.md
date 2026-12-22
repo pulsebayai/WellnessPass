@@ -25,7 +25,7 @@ Diff-scope boundary for the verifier and the overlap check with 09 (and 11 later
 | `packages/domain/src/qrPoster.ts` | new | spec API §1: `CENTER_QR_PNG_OPTIONS`, `POSTER_CREDIT_LINE`, `centerPosterFileBase`, `escapePosterHtml`, `centerPosterHtml` (template moved verbatim from `center-qr.ts` l.63–96, one line changed) | P1 |
 | `packages/domain/src/index.ts` | mod | `export * from './qrPoster';` (one line) | P1 |
 | `scripts/center-qr.ts` | mod | spec API §2: imports the builder through the existing `registerHooks` + dynamic import; deletes local `escapeHtml`, options literal and template; CLI, exit codes, file names, no-network unchanged; header comment | P1 |
-| `web/package.json` | mod | `dependencies` + `"qrcode": "1.5.4"` (exact) | P2 |
+| `web/package.json` | mod | `dependencies` + `"qrcode": "1.5.4"` and `"server-only": "0.0.1"` (both exact; server-only per architect I-1 (a), owner 22 Dec 12:19) | P2 |
 | `pnpm-lock.yaml` | mod | `@wp/web` importer entry for `qrcode` (no new resolution expected) | P2 |
 | `web/types/qrcode.d.ts` | new | minimal `declare module 'qrcode'` (default export, `toBuffer(text, options): Promise<Buffer>`) (decision 5) | P2 |
 | `web/lib/center-poster.ts` | new | `import 'server-only'`; admission + center resolution from `access.centers` + PNG generation + refusal bodies R-400/401/403/503 (spec API §3) | P2 |
@@ -94,7 +94,7 @@ Diff-scope boundary for the verifier and the overlap check with 09 (and 11 later
 
 - [ ] **P6. Full suite** (single; non-regression). On the head after W (after merging main again if it moved: merge, never rebase; if 09 merged first, resolve the `smoke.spec.ts` append conflict keeping both blocks — tester, `test:` merge-resolution commit): full PR suite green **on attempt 1** (L-3): lint, typecheck, unit, scripts volume 1/2 + 2/2, build, db, functions, web e2e, evidence summary; `mobile-native-unchanged` green. Verifier: `git diff --name-only origin/main...HEAD` ⊆ Files that change; `-- supabase apps/mobile .github sdlc/product` empty; lockfile diff = P2 lines only; existing tests changed = `center-qr.test.ts` l.204, `console-nav.test.ts` six lines, `menu.spec.ts` (P-M, with the owner OK quoted), `smoke.spec.ts` append; fills the Result column of Proof of done. No `mobile-e2e` label. — Tests first: none new. Size 0.4.
 
-- [ ] **P7. Reviewer** (read-only). Whole-diff review vs spec + ux: escaping in one place, strict CSP served, no existence oracle in 403s, D-30 (no cookie read in routes), `server-only`, no write path, refusal copy, a11y, script/console parity (FR-1). Findings → owning role through the normal loop; P6 re-runs on the new head. Size 0.3.
+- [x] **P7. Reviewer** (read-only). Whole-diff review vs spec + ux: escaping in one place, strict CSP served, no existence oracle in 403s, D-30 (no cookie read in routes), `server-only`, no write path, refusal copy, a11y, script/console parity (FR-1). Findings → owning role through the normal loop; P6 re-runs on the new head. Size 0.3.
 
 - [ ] **P8. Merge checkpoint** (single; **explicit owner OK**). Preconditions: P6 green on the final head (attempt 1), P7 clean, P-M owner OK recorded, `gh run list --workflow regression.yml --status in_progress` empty, outside ≈ 02:15–03:45 and ≈ 14:10–15:30 IST; merge-day coordinated with 09 (APK cache note). PR ready for review with the AC → test → result table. Owner OK → merge commit (no squash/rebase) → watch `deploy.yml` (web only; no `db push` change, no function, no EAS build; an EAS `dev`-channel update may publish as with 08-B, mobile code unchanged). Record merge SHA and deploy run id. Size 0.2.
 
@@ -357,3 +357,8 @@ Checked against architecture.md, spec.md (approved; rulings Q-T1..Q-T5, Test str
 #### verifier · W (P4+P5+P-M) · 2026-12-22 (recorded by orchestrator)
 - PASS: red 51016690098 right reasons; green 51026865840 (0c92006) all jobs, web e2e 478 passed incl. UX-AC-15 and axe; builder files = 5 planned + `ConsoleShell.tsx` l.37 class change only (owner (a) 22 Dec 15:18, in Deviations); testID `poster-preview` only; existing edits only on approved lines (console-nav l.128/129/189/192/200/201; menu.spec l.86, l.156–164); copy C-1..C-34 verbatim; nav order correct; poster centre per spec l.116, links name `center.id`.
 - Next: P7 sdlc-reviewer (whole diff), then P6 full suite on the final head.
+
+#### reviewer · P7 · 2026-12-22 (recorded by orchestrator)
+- No Important findings (head c808359). All focus areas pass: escaping once in `qrPoster.ts`; strict CSP on print 200 + refusals; identical 403 body (no existence oracle); D-30 (no cookie in routes); `server-only` first import; no write path; refusal copy; pins exact; no test weakened; only out-of-plan file = owner deviation (a).
+- Nits: N-1 `center-poster.ts:42` second hand-rolled `'` escape on fixed copy (builder) — **deferred** (fixed copy only, no user input); N-2 plan "Files that change" row for `web/package.json` missed `server-only` — **fixed in this commit**; N-3 offline poster links keep `href` (middle-click still opens; harmless, read-only) — **deferred**; N-4 historical commit prefixes (`0eeccc9`, `4866d44`, `b848462` mixed doc owners) — no rewrite; one owner per commit from now on.
+- Next: P6 sdlc-verifier full suite on head (code head 0c92006, green 51026865840; main unchanged at c49a129).
