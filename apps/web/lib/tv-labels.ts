@@ -11,9 +11,9 @@ export const TV_START_WATCHDOG_MS = 20_000;
 export const TV_SERVED_TEA_LABEL = 'Ready – please collect'; // the one A3 constant; U+2013, one space each side
 
 export const TV_COPY = {
-  title: 'Token board · Wellness Pass',
+  title: 'Queue · Wellness Pass',
   eyebrow: 'Wellness Pass',
-  heading: 'Token board',
+  heading: 'Queue',
   columnTea: 'Tea',
   columnShake: 'Shake',
   stateQueued: 'Waiting',
@@ -34,6 +34,7 @@ export const TV_COPY = {
   fallbackBody: 'Please ask at the counter for your token.',
   fallbackStaff: 'Staff: open this page in a newer browser. See the TV set-up sheet.',
   clockPlaceholder: '--:--',
+  datePlaceholder: '', // 09: tv-date is empty before the first client tick (ux §3.4, spec AC-13)
 } as const;
 
 export type TvIcon = 'queued' | 'preparing' | 'served' | 'unknown';
@@ -80,6 +81,7 @@ export function tvConnectionText(c: TvConnection, lastOkIst: string | null): str
  * Classes for TvBoard / page.tsx (every class used inside the board and the <noscript> block is one of these):
  *   tv-board            main root (data-testid tv-board, data-state)
  *   tv-header, tv-brand, tv-eyebrow, tv-heading, tv-clock
+ *   tv-center (09, center name in tv-brand; hidden when empty), tv-when (09, right group: tv-date + tv-clock), tv-date (09)
  *   tv-columns          wrapper of the two column sections
  *   tv-column           section per column; tv-column-heading (h2); tv-rows (ul); tv-row (li); tv-served (served row, lime; never `tv-row-…`,
  *                       a prefix the W2 tests forbid anywhere in the served HTML)
@@ -114,7 +116,7 @@ html, body { margin: 0; padding: 0; background: #173b32; color: #f6f6ef; }
   height: 50px; height: 7vh;
   margin-bottom: 11px; margin-bottom: 1.5vh;
 }
-.tv-brand { display: flex; align-items: baseline; }
+.tv-brand { display: flex; align-items: baseline; flex: 1 1 auto; min-width: 0; }
 .tv-eyebrow {
   color: #c8df85;
   font-weight: 700;
@@ -123,7 +125,24 @@ html, body { margin: 0; padding: 0; background: #173b32; color: #f6f6ef; }
   font-size: 20px; font-size: 2.8vh;
   margin-right: 24px; margin-right: 1.5vw;
 }
+.tv-eyebrow, .tv-heading { flex: none; }
 .tv-heading { color: #f6f6ef; font-weight: 700; font-size: 32px; font-size: 4.5vh; }
+.tv-center {
+  color: #f6f6ef;
+  font-weight: 400;
+  font-size: 32px; font-size: 4.5vh;
+  border-left: 3px solid #c8df85; border-left: 0.4vh solid #c8df85;
+  flex: 0 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tv-header .tv-center { margin-left: 19px; margin-left: 1.5vw; padding-left: 19px; padding-left: 1.5vw; }
+.tv-center:empty { display: none; }
+.tv-when { display: flex; align-items: baseline; flex: none; margin-left: 26px; margin-left: 2vw; }
+.tv-date { color: #f6f6ef; font-weight: 400; font-variant-numeric: tabular-nums; font-size: 32px; font-size: 4.5vh; }
+.tv-header .tv-date { margin-right: 19px; margin-right: 1.5vw; }
 .tv-clock { color: #f6f6ef; font-variant-numeric: tabular-nums; font-size: 32px; font-size: 4.5vh; }
 .tv-columns { display: flex; justify-content: space-between; }
 .tv-column { width: 550px; width: 43vw; }
@@ -211,7 +230,12 @@ html, body { margin: 0; padding: 0; background: #173b32; color: #f6f6ef; }
 [data-state="fallback"] .tv-fallback { display: block; }
 @media (max-width: 639px), (orientation: portrait) {
   .tv-board { height: auto; overflow: visible; overflow-x: hidden; padding: 16px; }
-  .tv-header { height: auto; margin-bottom: 12px; }
+  .tv-header { height: auto; margin-bottom: 12px; flex-wrap: wrap; }
+  .tv-brand { flex-wrap: wrap; width: 100%; }
+  .tv-center { font-size: 18px; flex-basis: 100%; border-left: 0; }
+  .tv-header .tv-center { margin: 4px 0 0 0; padding-left: 0; }
+  .tv-when { font-size: 24px; width: 100%; margin-left: 0; }
+  .tv-date { font-size: 24px; }
   .tv-eyebrow { font-size: 14px; }
   .tv-heading, .tv-clock { font-size: 24px; }
   .tv-columns { display: block; }

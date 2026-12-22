@@ -51,6 +51,28 @@ export function istTime(epochMs: number, withSeconds: boolean): string {
   return withSeconds ? `${pad2(h)}:${pad2(m)}:${pad2(s)}` : `${pad2(h)}:${pad2(m)}`;
 }
 
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
+
+/**
+ * IST date 'Ddd D Mon' (e.g. 'Mon 21 Dec') by arithmetic (09, spec AC-13): no Intl, no time-zone data. Day without a
+ * leading zero; English 3-letter weekday and month. Changes at 00:00 IST, the same instant `istTime` shows 00:00.
+ */
+export function istDate(epochMs: number): string {
+  const days = Math.floor((epochMs + IST_OFFSET_MS) / DAY_MS); // IST calendar days since 1970-01-01 (a Thursday)
+  const weekday = WEEKDAYS[(((days + 4) % 7) + 7) % 7]!;
+  // Proleptic Gregorian civil date from a day count (H. Hinnant, "days_from_civil" inverse).
+  const z = days + 719_468;
+  const era = Math.floor(z / 146_097);
+  const doe = z - era * 146_097;
+  const yoe = Math.floor((doe - Math.floor(doe / 1460) + Math.floor(doe / 36_524) - Math.floor(doe / 146_096)) / 365);
+  const doy = doe - (365 * yoe + Math.floor(yoe / 4) - Math.floor(yoe / 100));
+  const mp = Math.floor((5 * doy + 2) / 153);
+  const day = doy - Math.floor((153 * mp + 2) / 5) + 1;
+  const month = mp < 10 ? mp + 3 : mp - 9; // 1–12
+  return `${weekday} ${day} ${MONTHS[month - 1]!}`;
+}
+
 /** Server time minus device time; an unparsable server time gives 0 (never throws). */
 export function clockOffsetMs(serverNowIso: string, deviceNowMs: number): number {
   const server = Date.parse(serverNowIso);
@@ -137,6 +159,108 @@ export function boardRequest(cfg: TvPollConfig, signal: AbortSignal): { url: str
 /** Settings read (spec "API: settings read"). */
 export function settingsRequest(cfg: TvPollConfig, signal: AbortSignal): { url: string; init: RequestInit } {
   return rpcRequest(cfg, '/rpc/tv_settings', '{}', signal);
+}
+
+// ---- 09: center name read (spec "API / interfaces → tv-board-logic.ts additions", AC-7..AC-10, AC-14) ----
+
+export const TV_CENTER_RETRY_MS = 30_000;
+export const TV_CENTER_TIMEOUT_MS = 10_000;
+const TV_CENTER_NAME_MAX = 80;
+
+export type TvCenterReader = { start(): void; stop(): void; onVisible(): void };
+
+/** Name read (AC-7): anon, `apikey` only, body `{"p_center_slug": slug}`, no query string. */
+export function centerRequest(cfg: TvPollConfig, signal: AbortSignal): { url: string; init: RequestInit } {
+  return rpcRequest(cfg, '/rpc/tv_center', JSON.stringify({ p_center_slug: cfg.slug }), signal);
+}
+
+/** undefined = invalid body (failed read); null = no active center; string = trimmed name (1–80). (AC-9) */
+export function parseCenterName(body: unknown): string | null | undefined {
+  if (body === null) return null;
+  if (typeof body !== 'string') return undefined;
+  const name = body.trim();
+  return name.length >= 1 && name.length <= TV_CENTER_NAME_MAX ? name : undefined;
+}
+
+/**
+ * Center name reader (AC-8): one read at start; after a success (a name or null) the next read is due
+ * `SETTINGS_REFRESH_MS` after the answer, after a failure `TV_CENTER_RETRY_MS` after it; at most one read in flight,
+ * aborted after `TV_CENTER_TIMEOUT_MS` (a failure); no read while hidden (a read that falls due while hidden starts on
+ * `onVisible`); `onName` only when the shown value changes; a failed read keeps the shown value. Separate from the
+ * poller (AC-10): it shares only the injected env and never touches the poller's state or timers.
+ */
+export function createCenterNameReader(cfg: TvPollConfig, env: TvPollEnv, onName: (name: string | null) => void): TvCenterReader {
+  let started = false;
+  let stopped = false;
+  let due = false;
+  let shown: string | null = null;
+  let ctl: AbortController | null = null;
+  let abortTimer: unknown = null;
+  let nextTimer: unknown = null;
+
+  const clear = (h: unknown): null => {
+    if (h !== null) env.clearTimeout(h);
+    return null;
+  };
+
+  function schedule(ms: number): void {
+    nextTimer = clear(nextTimer);
+    nextTimer = env.setTimeout(() => {
+      nextTimer = null;
+      due = true;
+      read();
+    }, ms);
+  }
+
+  function read(): void {
+    if (stopped || !due || ctl !== null || env.isHidden()) return;
+    due = false;
+    const c = new AbortController();
+    ctl = c;
+    abortTimer = env.setTimeout(() => c.abort(), TV_CENTER_TIMEOUT_MS);
+    const { url, init } = centerRequest(cfg, c.signal);
+    void (async () => {
+      let value: string | null | undefined;
+      try {
+        const res = await env.fetch(url, init);
+        if (res.status === 200) value = parseCenterName(await res.json());
+      } catch {
+        value = undefined; // network, CORS, TLS, abort or JSON failure → failed read
+      }
+      if (ctl !== c) return; // stopped meanwhile
+      abortTimer = clear(abortTimer);
+      ctl = null;
+      if (stopped) return;
+      if (value !== undefined && !c.signal.aborted) {
+        if (value !== shown) {
+          shown = value;
+          onName(value);
+        }
+        schedule(SETTINGS_REFRESH_MS);
+      } else {
+        schedule(TV_CENTER_RETRY_MS);
+      }
+    })();
+  }
+
+  return {
+    start(): void {
+      if (started || stopped) return;
+      started = true;
+      due = true;
+      read();
+    },
+    stop(): void {
+      stopped = true;
+      ctl?.abort();
+      ctl = null;
+      abortTimer = clear(abortTimer);
+      nextTimer = clear(nextTimer);
+    },
+    onVisible(): void {
+      read();
+    },
+  };
 }
 
 /**

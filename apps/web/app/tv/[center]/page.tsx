@@ -7,6 +7,8 @@ import { TvBoard } from './tv-board';
 // Public, read-only TV token board (06, variant R; spec API → page.tsx, D-60, D-61). Rendered per request; reads no
 // database, cookie or header and puts no token data in the HTML or the RSC payload: the client component polls
 // Supabase as anon. Invalid-format or reserved slug → 404 before any board prop exists (AC-4b).
+// 09: the client also reads the center name as anon (rpc/tv_center, the third TV read beside tv_board and tv_settings,
+// D-60 amended); this server page still reads no database, so no center name is in the HTML or the RSC payload (AC-11).
 export const dynamic = 'force-dynamic';
 export const metadata: Metadata = { title: TV_COPY.title, robots: { index: false, follow: false } };
 
