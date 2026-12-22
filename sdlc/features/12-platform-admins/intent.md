@@ -1,5 +1,5 @@
 # Intent: Second platform admin
-Author: Sid Krishnaraj (drafted by planner) · Status: draft · Date: 2026-12-21
+Author: Sid Krishnaraj (drafted by planner) · Status: **approved (owner, 22 Dec 2026 12:18 IST, all recommendations: O-1 existing person or new phone with temporary PIN; O-2 no self-removal and never zero platform admins, also under concurrency; O-3 another platform admin may reset a platform admin PIN, reason, audited, never own; O-4 cap 3 active; O-5 reason 3–200 chars on add/remove/reset; O-6 new page `/console/platform-admins`, platform admins only; O-7 confirm dialog, masked phone, temporary PIN shown once; O-8 no notification; O-9 risk accepted, two-person approval Later; metric replacements accepted)** · Date: 2026-12-21
 Roadmap item: 12-platform-admins · Release: R1.1 (batch R1.1-B, after 10) · Scope: owner 19 Dec (Later "first after R1"), moved into R1.1 on 21 Dec [Certain: roadmap.md row 12, R1.1 batches note]. Roadmap metric "Credit accuracy (admin continuity)" is not measurable as written; metrics below replace it (proposal).
 
 ## Problem
