@@ -345,3 +345,11 @@ Checked against architecture.md, spec.md (approved; rulings Q-T1..Q-T5, Test str
 - Builder blocked (run 51020844549, e238148): `poster-a11y.spec.ts:224` UX-AC-15 page width 330 > 320 at 320 px / 200 % text; cause = pre-existing console shell nav header row ("WELLNESS PASS" + "Menu" button) in `apps/web/components/console/ConsoleShell.tsx`, overflowing on every console page.
 - Owner (22 Dec 15:18 IST): option **(a)** — fix inside 13: add `apps/web/components/console/ConsoleShell.tsx` to W's "Files that change" for a minimal layout fix to that header row only (wraps at narrow widths; no visual change at ≥ 360 px); builder records it under "Deviations from plan"; no test change.
 - Next: sdlc-builder W (continue, attempts 0/3 used).
+
+#### builder · W (fix 1, owner (a)) · 2026-12-22
+- **Read:** owner ruling (a) 22 Dec 15:18 IST (e356a28), `ConsoleShell.tsx`, my W handoff above.
+- **Produced (commit 0c92006 `build: 13 W console shell header wraps at narrow widths (owner (a))`):** `apps/web/components/console/ConsoleShell.tsx` l.37 nav header row `flex items-center justify-between` → `flex flex-wrap items-center justify-between gap-y-2` (only change; labels, roles, aria, behaviour unchanged); "Deviations from plan" entry added. Local probe: 320 px / 200 % → `scrollWidth` 320; 360 px / 100 % → brand and "Menu" on one row as before. Local lint 0, typecheck 0, web vitest 1840/1840, build 0. No test path touched.
+- **Green run: 51026865840** (head 0c92006): every job success incl. `web e2e (Playwright, ephemeral)` 478 passed (UX-AC-15 `poster-a11y.spec.ts:224` ✓) and evidence summary.
+- **State:** W (P4 + P5) built on a full green run; boxes left for the verifier. Fix attempts used: 1.
+- **Assumptions:** [Certain] W files = the 5 listed + `ConsoleShell.tsx` (owner (a)). [Likely] no other console test depends on the nav header row not wrapping (full suite green).
+- **Next:** sdlc-verifier — W (red 51016690098, green 51026865840; diff scope incl. the ConsoleShell deviation; testIDs ⊆ {`poster-preview`}).
