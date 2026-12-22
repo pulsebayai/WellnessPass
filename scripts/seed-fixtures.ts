@@ -2,7 +2,8 @@
 // their PIN state. Idempotent: centers are upserted by slug and users found by phone, so ids stay stable.
 // Centers, users, roles and PINs are written as service role with no audit rows (non-prod tooling).
 // 03 AC-29 (P-4): then the fixture memberships and wallets, through the real SQL functions (with their audit rows, consent).
-// 04 AC-20: then the fixture menus (scripts/menu-default.ts) at both centers through ops_upsert_menu_item.
+// 04 AC-20: then the fixture menus (scripts/menu-default.ts) at every center through ops_upsert_menu_item.
+// 10 S11 (O-6 (a)): a third center e2e-center-ice (no member, role, ledger or audit row) whose menu adds two shake_ice items.
 // Order (required): centers re-activated → menus → users, roles, PIN reset (actors live, not pending) → wallets.
 // planFixtureWallet (live entries only): nothing live → write; live = target → nothing; else exit 4 (membership id only).
 // Targets: local stack or approved non-production refs only (scripts/assert-dev-ref.sh).
@@ -40,7 +41,16 @@ type Assignment = { role: StaffRole; center: string | null }; // center = slug; 
 const CENTERS = [
   { slug: 'e2e-center', name: 'E2E Center' },
   { slug: 'e2e-center-b', name: 'E2E Center B' },
+  { slug: 'e2e-center-ice', name: 'E2E Center Ice' }, // 10 S11: ice fixture center (Maestro ice flow); menu + ice only
 ] as const;
+
+// 10 S11: extra shake_ice items per center (codes fixed, so ids stay stable across re-seeds). Other centers offer no ice.
+const EXTRA_MENU: Readonly<Record<string, ReadonlyArray<{ kind: 'shake_ice'; code: string; label: string; sortOrder: number }>>> = {
+  'e2e-center-ice': [
+    { kind: 'shake_ice', code: 'with-ice', label: 'With ice', sortOrder: 1 },
+    { kind: 'shake_ice', code: 'without-ice', label: 'Without ice', sortOrder: 2 },
+  ],
+};
 
 const FIXTURES: ReadonlyArray<{ phone: string; name: string; assignments: Assignment[] }> = [
   { phone: '+919000000001', name: 'E2E Member', assignments: [] },
@@ -68,14 +78,15 @@ for (const c of CENTERS) {
 // Upsert by (center, kind, code): ids stay stable, a drifted label/sort order is restored, items are only ever set
 // active (never deactivated). Writes no ledger, visit, order or audit row.
 for (const c of CENTERS) {
-  for (const item of MENU_DEFAULT) {
+  const items = [...MENU_DEFAULT, ...(EXTRA_MENU[c.slug] ?? [])];
+  for (const item of items) {
     const r = await admin.rpc('ops_upsert_menu_item', {
       p_center_id: centerIds.get(c.slug)!, p_kind: item.kind, p_code: item.code, p_label: item.label,
       p_sort_order: item.sortOrder, p_is_active: true,
     });
     if (r.error) throw r.error;
   }
-  process.stdout.write(`seeded menu ${c.slug} (${MENU_DEFAULT.length} items)\n`);
+  process.stdout.write(`seeded menu ${c.slug} (${items.length} items)\n`);
 }
 
 for (const f of FIXTURES) {
