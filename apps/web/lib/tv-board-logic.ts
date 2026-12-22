@@ -217,12 +217,19 @@ export function createCenterNameReader(cfg: TvPollConfig, env: TvPollEnv, onName
     due = false;
     const c = new AbortController();
     ctl = c;
-    abortTimer = env.setTimeout(() => c.abort(), TV_CENTER_TIMEOUT_MS);
     const { url, init } = centerRequest(cfg, c.signal);
+    // The fetch starts first and the 10 s limit counts from that start (a running clock may tick between the two).
+    let request: Promise<Response>;
+    try {
+      request = env.fetch(url, init);
+    } catch (e) {
+      request = Promise.reject(e instanceof Error ? e : new Error('fetch failed'));
+    }
+    abortTimer = env.setTimeout(() => c.abort(), TV_CENTER_TIMEOUT_MS);
     void (async () => {
       let value: string | null | undefined;
       try {
-        const res = await env.fetch(url, init);
+        const res = await request;
         if (res.status === 200) value = parseCenterName(await res.json());
       } catch {
         value = undefined; // network, CORS, TLS, abort or JSON failure → failed read
