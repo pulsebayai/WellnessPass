@@ -367,3 +367,115 @@ Deno.test('AC-20 fixture wallets still 10/5/3 (after the menu step; fixtures nev
     assertEquals(v.count, 0, `fixture membership ${m.id} has visits`);
   }
 });
+
+// ---- 10 S11, spec O-6 (a) / FR-6 (appended; every case above is unchanged). ----
+// A third fixture centre `e2e-center-ice` ("E2E Center Ice", Asia/Kolkata, active) for the Maestro ice flow (S12):
+// menu = MENU_DEFAULT + two `shake_ice` items "With ice" (sort 1) and "Without ice" (sort 2), all active, written through
+// ops_upsert_menu_item; no fixture membership, role, ledger or audit row there (the Maestro flow orders as a pool member).
+// The ice item codes are not fixed by the spec, so they are only required to be stable across re-seeds.
+// SLUGS above stays the two original centres (their cases are slug-filtered and unchanged).
+const ICE_SLUG = 'e2e-center-ice';
+const ICE_ITEMS: ReadonlyArray<[label: string, sortOrder: number]> = [['With ice', 1], ['Without ice', 2]];
+
+async function iceCenter() {
+  const { data, error } = await admin.from('centers').select('id, slug, name, timezone, is_active, deactivated_at').eq('slug', ICE_SLUG);
+  if (error) throw error;
+  assertEquals(data.length, 1, `center ${ICE_SLUG} not seeded (rows: ${data.length})`);
+  return data[0] as { id: string; slug: string; name: string; timezone: string; is_active: boolean; deactivated_at: string | null };
+}
+
+async function iceMenu(): Promise<MenuRowDb[]> {
+  const { data, error } = await admin.from('menu_items').select('id, kind, code, label, sort_order, is_active')
+    .eq('center_id', (await iceCenter()).id);
+  if (error) throw error;
+  return (data as MenuRowDb[]).slice().sort((a, b) => `${a.kind}|${a.code}`.localeCompare(`${b.kind}|${b.code}`));
+}
+
+/** Non-ice rows as MenuView (comparable with wantMenu(MENU_DEFAULT)); ice rows as [label, sort, active] by sort order. */
+function splitIce(rows: MenuRowDb[]) {
+  const rest = viewOf(rows.filter((r) => r.kind !== 'shake_ice'));
+  const ice = rows.filter((r) => r.kind === 'shake_ice').slice().sort((a, b) => a.sort_order - b.sort_order || a.label.localeCompare(b.label));
+  return { rest, ice: ice.map((r) => [r.label, r.sort_order, r.is_active] as const), iceRows: ice };
+}
+
+async function countWhere(table: string, column: string, value: string): Promise<number> {
+  const { count, error } = await admin.from(table).select('*', { count: 'exact', head: true }).eq(column, value);
+  if (error) throw error;
+  return count ?? -1;
+}
+
+Deno.test('10 S11 O-6 (a): e2e-center-ice exists, "E2E Center Ice", active, Asia/Kolkata; reactivated by the next seed; id stable', async () => {
+  await seed();
+  const first = await iceCenter();
+  assertEquals([first.slug, first.name, first.timezone, first.is_active, first.deactivated_at],
+    [ICE_SLUG, 'E2E Center Ice', 'Asia/Kolkata', true, null]);
+  const off = await admin.from('centers').update({ is_active: false }).eq('slug', ICE_SLUG);
+  if (off.error) throw off.error;
+  await seed();
+  const second = await iceCenter();
+  assertEquals([second.is_active, second.deactivated_at], [true, null], 'a deactivated e2e-center-ice is reactivated by the next seed');
+  assertEquals(second.id, first.id, 'same centre, not recreated');
+});
+
+Deno.test('10 S11 O-6 (a): e2e-center-ice menu = MENU_DEFAULT + shake_ice "With ice" (1), "Without ice" (2), all active, nothing else', async () => {
+  const want = wantMenu(await menuDefault());
+  await seed();
+  const rows = await iceMenu();
+  const { rest, ice, iceRows } = splitIce(rows);
+  assertEquals(rest, want, 'e2e-center-ice non-ice menu ≠ MENU_DEFAULT (kind, code, label, sortOrder, active)');
+  assertEquals(ice, ICE_ITEMS.map(([l, s]) => [l, s, true] as const), 'e2e-center-ice shake_ice items');
+  assertEquals(new Set(iceRows.map((r) => r.code)).size, 2, 'two distinct ice codes');
+  const others = new Set([...(await menuAt('e2e-center')), ...(await menuAt('e2e-center-b'))].map((r) => r.id));
+  assertEquals(rows.filter((r) => others.has(r.id)).map((r) => r.id), [], 'menu rows are per centre (no shared ids)');
+  // The original fixture centres stay No-ice (plan conventions: e2e-center / e2e-center-b read-only, no ice).
+  for (const slug of SLUGS) {
+    assertEquals((await menuAt(slug)).filter((r) => r.kind === 'shake_ice').length, 0, `${slug} has no shake_ice item`);
+  }
+});
+
+Deno.test('10 S11 O-6 (a): re-seed is idempotent at e2e-center-ice (same centre and menu ids/codes; a drifted ice label is restored)', async () => {
+  await seed();
+  const c0 = await iceCenter();
+  const m0 = await iceMenu();
+  await seed();
+  const m1 = await iceMenu();
+  assertEquals((await iceCenter()).id, c0.id, 'centre id stable');
+  assertEquals(viewOf(m1), viewOf(m0), 'menu unchanged by re-seed');
+  assertEquals(idsOf(m1), idsOf(m0), 'menu ids/codes stable (rows upserted, not recreated)');
+  const target = splitIce(m1).iceRows[0];
+  assert(target, 'no shake_ice item at e2e-center-ice to drift');
+  const drift = async (label: string) => {
+    const { error } = await admin.rpc('ops_upsert_menu_item', {
+      p_center_id: c0.id, p_kind: 'shake_ice', p_code: target.code, p_label: label, p_sort_order: target.sort_order, p_is_active: true,
+    });
+    if (error) throw error;
+  };
+  await drift('E2E Drift');
+  try {
+    await seed();
+    const row = (await iceMenu()).find((r) => r.id === target.id);
+    assertEquals(row?.label, target.label, 'the seed did not restore the drifted ice label');
+    assertEquals(idsOf(await iceMenu()), idsOf(m0), 'menu ids/codes stable after restoring the drift');
+  } finally {
+    await drift(target.label);
+  }
+});
+
+Deno.test('10 S11 O-6 (a): 0 audit, ledger, membership and role rows for e2e-center-ice; a re-seed adds none anywhere', async () => {
+  await seed();
+  const id = (await iceCenter()).id;
+  const at = async () => [
+    await countWhere('audit_events', 'center_id', id), await countWhere('audit_events', 'object_id', id),
+    await countWhere('credit_ledger', 'center_id', id), await countWhere('center_memberships', 'center_id', id),
+    await countWhere('role_assignments', 'center_id', id),
+  ];
+  assertEquals(await at(), [0, 0, 0, 0, 0],
+    '[audit_events by center_id, audit_events by object_id, credit_ledger, center_memberships, role_assignments] at e2e-center-ice');
+  const totals = async () => [
+    await auditCount(), await tableCount('credit_ledger'), await tableCount('center_memberships'), await tableCount('role_assignments'),
+  ];
+  const t0 = await totals();
+  await seed();
+  assertEquals(await totals(), t0, '[audit_events, credit_ledger, center_memberships, role_assignments] changed on re-seed');
+  assertEquals(await at(), [0, 0, 0, 0, 0], 'still nothing at e2e-center-ice after a re-seed');
+});
