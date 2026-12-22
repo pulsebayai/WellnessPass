@@ -313,4 +313,98 @@ Other shake options (sugar, size, milk), ice for tea, ice on the TV / Queue moni
 - **O-7 D-number:** record the rule as new **D-68** plus D-46/D-56/D-66 amendments. **Recommend yes.**
 
 ## Test strategy
-(tester, after merge)
+Tester, 22 Dec 2026, read on `feat/10-shake-ice` at 76ad2e8. Every test below is written and pushed red before the builder's step (fast lane, D-44); migrations, grants, the seed script and the CI step are single steps, never batched. Hygiene (docs/test-data.md): menu labels "With ice" / "Without ice" / "Lots of ice" are menu text, not person data; every centre a test creates is `e2e-tmp-*` or the new fixture centre; every member who orders comes from the pool `+91 90000 6xxxx–9xxxx`; no test writes to a fixture wallet; no existing fixture centre's menu is changed (e2e-center / e2e-center-b stay No-ice). Prod smoke stays read-only; 10 adds no smoke row (spec "Prod smoke").
+
+### 1. AC → test map
+New files are marked **new**; "+" = new cases appended to an existing file (additive, no existing line changed). Smoke-safe = may run against prod (read-only, anon/token-less); "no" = writes or needs fixtures.
+
+| AC | Type | File | What it proves | Smoke-safe |
+|---|---|---|---|---|
+| AC-1 enum | pgTAP | **new** `supabase/tests/0057_shake_ice_schema.test.sql` | `enum_range` = 4 values in order; USAGE authenticated + service_role only | no (CI) |
+| AC-1 re-apply | script | **new** `supabase/tests/migrations/10_down.test.sh` | M1 re-applied over a type holding the value = no-op | no (local only) |
+| AC-2 columns, FK | pgTAP | 0057 | `ice_id/ice_code/ice_label` appended (attnum > every 09 column), nullable, types; `orders_ice_fk (ice_id, center_id) → menu_items(id, center_id)` ON DELETE RESTRICT; orders grants/policies/index set = 09 (by name); existing rows all-null | no |
+| AC-3 shape | pgTAP | 0057 | tea with any ice column → 23514; shake with 1 or 2 of 3 → 23514 (all 6 partial combinations); shake all-null / all-set → ok; 0024 l.238–266 unedited and green | no |
+| AC-4 kind | pgTAP | 0057 | shake `ice_id` → a `shake`/`tea_temperature`/`tea_flavor` item → `23514 orders: item kind`; other centre's ice item → 23503 | no |
+| AC-5 frozen | pgTAP | 0057 | UPDATE of each ice column (owner, state unchanged) → 42501 identity message; a state transition on an ice order still works | no |
+| AC-6 No-ice | pgTAP | **new** `0058_shake_ice_functions.test.sql`; existing 0026, 0050 (1) green unedited | 9-positional and named-without call: same body keys/values and audit `after` keys as 0050 (1); shake ice columns null; non-null `p_ice_id` → stored `menu_item_unavailable`, Δ only idempotency_keys +1 (replay returns the stored answer) | no |
+| AC-7 Ice-2 | pgTAP | 0058 | active ice → 200, order stores id/code/label; body `shake` = 09 keys + `iceId`, `iceLabel`; audit `after` = 09 keys + `ice_code` (no label); null / inactive / other-centre / tea-temperature / shake / random-uuid `p_ice_id` → stored `menu_item_unavailable`, Δ visits/orders/ledger/audit = 0 | no |
+| AC-8 Ice-1 | pgTAP | 0058 | single active item: chosen → 200; null → `menu_item_unavailable` (server never picks) | no |
+| AC-9 guest | pgTAP | 0058 | AC-6..AC-8 matrix repeated for `queue_create_guest_visit` (8-positional call; `visit.guest_created` audit gains `ice_code` only with ice; guest shake row user null + ice columns) | no |
+| AC-10 order of checks | pgTAP | 0058 | member: centre inactive / paused / active visit / 0 credits + bad ice → the state code wins (no ice code); guest: inactive centre + bad ice → `center_inactive`; ice refusal stored (same key replays it) | no |
+| AC-11 snapshot | pgTAP | 0058 | after `admin_rename_menu_item`, `admin_reorder_menu_items`, `admin_set_menu_item_active(false)` on the ice item: the order's `ice_code/ice_label` unchanged; `staff_queue`, `staff_unserved_visits` (cancelled member visit) and `my_visits` show the snapshot | no |
+| AC-12 last item | pgTAP | **new** `0059_admin_menu_ice.test.sql`; 0053/0054/0055 green unedited | deactivate the only active `shake_ice` → ok, 1 `menu.item_deactivated` row; other kinds still `last_active_item`; add/rename/reorder/reactivate/`menu_full` (51st)/`name_taken` (case fold)/`state_changed` on `shake_ice`; class-8 key per kind (`shake_ice` disjoint from `shake`) | no |
+| AC-13 views | pgTAP | 0059 (+ edited 0038, 0029, 0052, see §5) | 25 / 18 columns, `ice_label text` last; `security_invoker`; grants = 09; row sets unchanged for no-ice data | no |
+| AC-14 grants | pgTAP | **new** `0060_grants_10.test.sql` (+ edited 0028, 0037, 0052) | exactly one overload each, 10/9-arg signatures, `proargnames` ending `p_ice_id`, default null (`pronargdefaults = 1`), plpgsql, definer, `search_path=""`, jsonb, EXECUTE service_role only; old signatures `to_regprocedure` null; anon definer set = `{tv_board(text), tv_center(text), tv_settings()}`; trigger fns no EXECUTE for anyone | no |
+| AC-15 concurrency | Deno | + `supabase/tests/functions/menu-concurrency.test.ts` (new cases) | two sessions: admin deactivates the last ice item ∥ check-in with it (both orders of commit) → 200 with ice or `menu_item_unavailable`, never 500; same for guest; class-4 / class-8 lock waits as 08-B | no |
+| AC-16 down | script | `10_down.test.sh` | see §2 | no |
+| AC-17 member-checkin | Deno | + `supabase/tests/functions/member-checkin.test.ts` | `iceId` absent / null → 200 at No-ice (body byte-equal to today); UUID at Ice-2 → 200 with `shake.iceId/iceLabel`; `iceId` = "x", 1, true, {}, [] → 400 `invalid_request` before SQL (no idempotency row); missing at Ice-2 → 409 `menu_item_unavailable`; same key + body with/without `iceId:null` → different hash → 409 conflict code as today | no |
+| AC-18 queue-action guest | Vitest + Deno | + `packages/domain/src/queue.test.ts`; + `supabase/tests/functions/queue-action-guest.test.ts` | 7 keys ok, 8 with `iceId` null/UUID ok, bad `iceId` → `invalid_request`; `iceId` on advance/tea_done/cancel/refund → `invalid_request`; the 07-B extra-key list still refused; HTTP 200 with ice at Ice-2, 409 without | no |
+| AC-19 console-admin | Deno + Vitest | + `supabase/tests/functions/console-admin-menu.test.ts`; + `apps/web/lib/console-actions-menu.test.ts` | `menu.add`/`menu.reorder` with `kind:"shake_ice"` → ok and audited; deactivate last ice → ok (no `last_active_item`); server action forwards `shake_ice` | no |
+| AC-20 domain | Vitest | edited `checkin.test.ts:110`, `queue.test.ts:156–181`; + cases in both | kinds, `STAFF_QUEUE_COLUMNS` (22), `validateOrderSelection` results unchanged with an extra `iceId`; export list unchanged; sync copies byte-equal (existing `sync-domain` check) | yes (pure) |
+| AC-21 mobile requests | jest-expo | + `OrderScreen.test.tsx`, + `GuestVisitSheet.test.tsx` (edited lines §5) | body always carries `iceId` (chosen id, or null at No-ice); "Try again" resends the same body | yes (unit) |
+| AC-22 mobile reads | jest-expo | + `apps/mobile/src/lib/queue.test.ts` (existing select check follows `STAFF_QUEUE_COLUMNS`), + `visits.test.ts` | select includes `ice_label`; `select=*` kept for `my_visits`; null/absent `ice_label` renders as today | yes |
+| AC-23 no native change | CI | existing `mobile-native-unchanged` job | — | yes |
+| AC-24 console | Vitest + Playwright | + `menu-editor.test.ts`, + `menu-copy.test.ts`, + `audit-menu.test.ts`; + `apps/web/e2e/menu.spec.ts` (new `(L)` cases, throwaway centre) | 4 sections, I14 help, I16/I17 empty cards (no lime, no "!"), notice ignores `shake_ice`, no last-active disabling + I18 paragraph, audit kind word "Shake ice" | no (L cases write) |
+| AC-25 unchanged | pgTAP + Playwright | 0050 (2) rows 7–8 + 0056 (tv) green unedited; queue-monitor/tv specs green; nightly reconciliation unchanged | — | tv smoke rows yes |
+
+UX-ACs (ux.md §7): UX-AC-1–10, 22, 23 → **new** cases in `apps/mobile/src/components/checkin/OrderScreen.test.tsx` (Ice-2/Ice-1/No-ice menus as doubles; focus order, I3/I4, preselect only at open, re-read add/remove, locked tiles; 320 dp / fontScale 2 layout = `ChoiceGroup` full-width + no `numberOfLines`) and the member Maestro flow (§3) for UX-AC-1, 7, 16 on a real build. UX-AC-11–13 → `GuestVisitSheet.test.tsx` (+ Deno result line from the 200). UX-AC-14, 15, 24 → `QueueOrderCard.test.tsx`, `WaitingForTeaCard.test.tsx` (byte-identical text and labels when `ice_label` null/absent). UX-AC-16, 17 → `VisitStatusScreen.test.tsx` (+ pgTAP AC-11 for the snapshot itself). UX-AC-18–21, 25 → `menu-editor.test.ts`, `menu.spec.ts` (L), `menu-a11y.spec.ts` (TAB walk incl. the ice section, see §5 item 15). UX-AC-26 → contrast inherited (`theme-contrast.test.ts` unchanged) + a no-colour/no-icon assertion on the ice text nodes. Manual on staging (release checklist): UX-AC-22 TalkBack, UX-AC-23/24 on a real phone at 320 dp / 200 %.
+
+### 2. Migration tests
+- **M1 enum in its own file:** 0057 checks the value and order; `10_down.test.sh` applies M1 and M2 with separate `psql -1 -f` (proves M1 commits before M2 uses the value) and re-applies M1 after its no-op down.
+- **M2 shape/trigger/FK/views:** 0057 (columns, CHECK, FK, insert/update triggers), 0059 (views), 0060 (grants, signatures, trigger-fn EXECUTE).
+- **`10_down.test.sh`** (O-4 (a); 08b/09 pattern; local-only guard first; TAP plan fixed): reset `--version 20261221000001` → fingerprint F09 → up M1 + M2 + `repair --status applied` → catalog diff = exactly the spec objects (3 columns, FK, CHECK text, 2 trigger fns, 2 replaced fns, `admin_set_menu_item_active` body, 3 views) → on a throwaway centre (`e2e-tmp-down10`) with two ice items, one pool member check-in with ice → **M2 down refused 55000, row counts and catalog unchanged** → fresh reset to the up state with no ice order → down M2 then M1 → catalog = F09 except the retained enum value → re-up → `repair --status reverted` + `db reset --version 20261222000002` → F10 → final full reset, checked **by name** (`proname`, column names), so 11/12 never edit it. CI step after `09_down` + the cron re-disable pattern + TAP→JUnit line (builder, single CI step).
+
+### 3. The ice rule, both writers
+One matrix, run for `member_check_in` and `queue_create_guest_visit` (0058, shared `pg_temp` driver): centre states No-ice (0 items), No-ice (only inactive ice items), Ice-1, Ice-2 × `p_ice_id` ∈ {omitted, null, active ice of the centre, inactive ice of the centre, active ice of another centre, the centre's shake item, the centre's tea temperature, a random UUID}. Expected: offered ⇒ exactly "active ice of the centre" → 200, everything else → `menu_item_unavailable`; not offered ⇒ omitted/null → 200, any non-null → `menu_item_unavailable`. Every refusal: stored (replay = same answer), Δ visits/orders/ledger/audit = 0. Then AC-10 precedence rows. Deno repeats the HTTP shape at one centre per state (member-checkin, queue-action guest), not the whole matrix.
+
+### 4. Backward compatibility
+- 9-argument (member) and 8-argument (guest) positional calls everywhere stay unedited and green: 0023, 0026, 0035:149, 0044:255, 0049:74, 0050, 0051:103, 0054:387/476, `admin-sql-concurrency.test.ts:3485`, `05_down` (pre-10 versions), T7 `volume-timing.test.sh` l.831/1066.
+- Old bodies without `iceId`: every existing Deno `member-checkin` / `queue-action-guest` case, Maestro `scripts/checkin.js` (`checkin` action) and the 07-B guest flows keep passing unedited at No-ice centres; new cases prove an old body at an Ice centre → 409 `menu_item_unavailable` (Q-6, R-1).
+- No-ice answers byte-identical: 0050 (1) body/audit pins, 0026, 0049:342/371 and the Deno key-set pins stay unedited (O-3 (a)). If the owner picks O-3 (b), ~8 more pins change and come back for approval.
+
+### 5. Existing tests that change (definitive, deduplicated; sweep of every test path for the enum values, the two signatures, `proargnames`, `md5(prosrc)`, view column lists, `STAFF_QUEUE_COLUMNS`, kind lists/`Record<Kind>`, exact request bodies and TAB walks)
+V = value swap (same assertion, new expected value); B = behaviour change (the assertion now expects the new behaviour). None is loosened.
+
+Approved at the intent gate (Q-7):
+1. `packages/domain/src/checkin.test.ts:109` (spec said 110; the `MENU_ITEM_KINDS` line is 109) + `'shake_ice'` — V.
+2. `apps/web/lib/menu-copy.test.ts:30` (KINDS) and `:42–43` (key set) — V. Needs, to typecheck, `:16` (local `MenuItemKind` type + `'shake_ice'`) and `:31–35` (`WORDS` + the I15 entry) — V (`:16` not named in the intent).
+3. `apps/web/e2e/menu.spec.ts:89` four headings — V.
+4. `supabase/tests/0028_grants_04.test.sql:181, 204` 10-arg signature — V. **Plus `:197`** (`proargnames` → `…,p_scan_to_submit_ms,p_ice_id}`) — V, **missed by intent and architect**.
+5. `supabase/tests/0037_grants_05.test.sql:393–397` — V.
+6. `supabase/tests/0052_grants_07b.test.sql:52, 54, 55` 9-arg guest signature — V.
+
+Architect's list (O-1), verified, line numbers corrected:
+7. `0037_grants_05.test.sql:403` — V.
+8. `0050_characterization_07b.test.sql:642` (diag), `:654–655` (signature, new `md5=` literal, `args=…,int4,uuid`) — V. The md5 comes from the first red run's diag line; the verifier checks it equals md5 of the M2 body.
+9. `0038_reads_05.test.sql:97` (not 98: `cols05` + `'ice_label:text'`), `:105`, `:107` ("24" → "25") — V.
+10. `0052_grants_07b.test.sql:92–93` (not 93–94): expected `last=true` → `last=false` for staff_queue / staff_unserved_visits (`console_audit_events` row stays `last=true`: needs the expected string per row, e.g. a 4th column in the `values` list), description drops "the last" — V. Prefer: keep the attnum pin and add the "ice_label is last" pin in 0059.
+11. `0029_menu_reads_04.test.sql:171–174` (not 170–173): `my_visits` array + `'ice_label:text'`, description — V.
+12. `supabase/tests/migrations/07b_down.test.sh:463` (`to_regprocedure('$GUEST_FN')` in the final full-reset check) → by name — V (the check stays "07-B objects present").
+13. `packages/domain/src/queue.test.ts:157` (name), `:179` (+ `'ice_label'` after `visit_kind`), comment `:153–154` — V.
+14. `apps/web/lib/menu-editor.test.ts:134, 137` four headings — V.
+15. `apps/web/lib/menu-page.test.ts:88` `sections` + `'Shake ice'` — V (also strengthens the "no section" checks at :188/:205).
+16. `apps/mobile/src/components/queue/GuestVisitSheet.test.tsx:175` (`BODY_KEYS` + `'iceId'`), comment `:10` — B (O-2 (a)). **Plus `:624–632`** (exact `toEqual` body gains `iceId: null`) — B, **missed by the architect**.
+
+Further lines found by the sweep (not on either list; need owner OK):
+17. `apps/mobile/src/components/checkin/OrderScreen.test.tsx:525–533` and `:563–571` — exact `toEqual` of the member-checkin body gains `iceId: null` (AC-21 "always sends") — B; plus the `SentBody` type `:273–281` (add `iceId`) (`iceId?: string | null`) and the contract comment `:26` — V.
+18. `apps/web/e2e/menu-a11y.spec.ts:111–128` (UX-AC-B16 TAB walk; `:126` expects the Audit log link next): after the Shakes section the next stop is now `Add ice option` (and the ice section's rows), not the Audit log link. Change: `expectedStops` (`:56–68`) appends the Shake ice section's stops (Add ice option + any inactive/active ice rows read from the page as for the other kinds) — B (the section exists by design). Alternative without editing: none; the walk pins the whole page.
+19. `0028:197` — listed in item 4.
+
+Not changed (checked): 0024 shape cases; 0026; 0033; 0035; 0036:476/686; 0042/0046 audit-action scans; 0048 (M4 catalog by name); 0049 (incl. :864); 0050 (1), (3), (4 ⊆); 0053–0056; `04_down` (pre-10 states), `05_down`, `06_down`, `07_down`, `08b_down`, `09_down` (versions or names); `seed-fixtures.test.ts:271`, `seed-center-menu.test.ts:34`, `seed-volume-guard.test.ts:596` (menu-default unchanged); `console-admin-menu.test.ts:36` (slug filter); `console-actions-menu.test.ts:179`, `menu-dialogs.test.ts:172`, web `test-utils` `KINDS`/`Kind` (three kinds; new cases use their own `shake_ice` constants); `audit-menu.test.ts:165–175` (existing kinds; a new case adds `shake_ice`); mobile `checkin.test.ts` (`arrayContaining`, `toEqual({...PAYLOAD})` passes through), `visits.test.ts` (`select=*`), `queue.test.ts` (compares to `STAFF_QUEUE_COLUMNS` itself); `smoke.spec.ts:363–379` (anon guest RPC still refused). **Condition:** mobile `checkin.test.ts:144/156` and `supabaseTimeout.test.ts:131–137` build `CheckInPayload` objects without `iceId`; they typecheck only if the type is `iceId?: string | null` (optional; the screen still always sets it). The spec's API section says `iceId: string | null` (required) — see Contradictions.
+
+### 6. Fixtures (O-6)
+Recommend O-6 (a) **modified**: new fixture centre `e2e-center-ice` ("E2E Center Ice") in `seed-fixtures.ts` = `MENU_DEFAULT` + two `shake_ice` items ("With ice", "Without ice") through `ops_upsert_menu_item`, **no fixture membership, no role, no ledger row**. The Maestro flow **new** `apps/mobile/.maestro/checkin-ice.yaml` creates a pool member (`create_pool`), attaches and grants at `e2e-center-ice` through the existing `scripts/checkin.js` actions (actor platform admin …0004; checkin.js's actor map gains the centre — additive test-helper change), opens `wellnesspass://checkin/e2e-center-ice`, asserts the `Shake ice` group (UX-AC-1), the I4 error, `Vanilla · With ice` in the summary (UX-AC-7) and on the visit Shake card (UX-AC-16). Reason: …0001 is read-only (D-38 rule "tests never write to fixture wallets"; checkin.js refuses non-pool phones), and a third …0001 membership would add a centre to `member-wallet.yaml` and the seed-fixtures AC-29 cases. Seed tests: + `seed-fixtures.test.ts` cases (ice centre exists, active, Asia/Kolkata, menu = MENU_DEFAULT + the 2 ice items, re-seed idempotent, 0 audit/ledger rows); the existing centre cases filter by slug and stay green. Staff cards and guest ice: jest + Deno only (no Maestro staff ice flow). Every other test that needs an Ice centre builds its own (`e2e-tmp-*` via pgTAP helpers / Deno `ops_upsert_menu_item` on a throwaway centre); no existing fixture centre's menu is touched. Seed change = a service-key script → single step.
+
+### 7. Nightly
+T7/T8 unchanged (vol-a offers no ice; 9-arg call resolves through the default). T10/T14/T15/T16/T17 unchanged. Reconciliation: **no change needed** — part 7 counts orders per guest visit, not columns, and ice integrity is held by the CHECK/FK/trigger. Optional (owner): a read-only part 8 "every shake with `ice_id` has a `shake_ice` item of its centre and `ice_code` = that item's code" would only re-test constraints; not proposed. Metric 1 stays the staging release query (spec "Release checklist rows").
+
+### 8. Testability IDs for the builder (owner rule 10 Dec)
+| ID | Element | Screen |
+|---|---|---|
+| `order-ice-group` | the `ChoiceGroup` radiogroup for Shake ice | `OrderScreen` |
+| `order-ice-error` | the `ErrorLine` Text under the ice group (I4) | `OrderScreen` |
+| `guest-ice-group` | the `ChoiceGroup` radiogroup for Shake ice | `GuestVisitSheet` |
+| `guest-ice-error` | the `ErrorLine` Text under the ice group (I7) | `GuestVisitSheet` |
+| `menu-empty-shake_ice` | the dashed empty card (existing `menu-empty-{kind}` pattern; I16/I17 text) | `/console/menu` |
+| `menu-last-ice-note` | the I18 `<p>` in the Deactivate dialog | `/console/menu` |
+Staff cards and the member Shake card: no new IDs (existing `order-summary-shake` and card IDs carry the text; ux rule 0.5).
