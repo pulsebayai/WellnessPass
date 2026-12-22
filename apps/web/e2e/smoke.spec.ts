@@ -437,6 +437,46 @@ test('@smoke signed-out /console/menu redirects to /login', async ({ page }) => 
   await expect(page).toHaveURL(/\/login(\?|$)/);
 });
 
+// 09 W-TV (spec AC-6, Test strategy §1/§5; architecture.md Release policy 3, prod smoke from 09): the TV's center-name
+// read. Read-only and prod-safe: no sign-in, no service key, an unknown slug (no data on any environment). After 09-M1
+// (S2, already on the branch) these are green on arrival: listed in the W-TV red run as pins, not as red tests.
+test('@smoke anon rpc/tv_center: 200 null for an unknown slug; an extra argument is refused', async ({ request }) => {
+  const url = process.env.SUPABASE_URL;
+  const key = process.env.SUPABASE_ANON_KEY;
+  test.skip(!url || !key, 'SUPABASE_URL / SUPABASE_ANON_KEY not provided');
+  const headers = { apikey: key!, 'content-type': 'application/json' };
+
+  // the TV's exact request (apikey only, no Authorization): unknown slug → 200 and the body is JSON null
+  const res = await request.post(`${url}/rest/v1/rpc/tv_center`, { headers, data: { p_center_slug: 'zz-smoke-09' } });
+  const body = await res.text();
+  expect(res.status(), `09 anon tv_center read path not built (got ${res.status()} ${body.slice(0, 200)})`).toBe(200);
+  expect(body.trim(), 'unknown slug: the body is JSON null').toBe('null');
+
+  // a second argument → no such function signature (PGRST202), refused by the API, never a name
+  const extra = await request.post(`${url}/rest/v1/rpc/tv_center`, { headers, data: { p_center_slug: 'zz-smoke-09', p_other: 'x' } });
+  const extraParsed = parseJson(await extra.text());
+  expect(extra.status(), 'extra argument: refused (error status)').toBeGreaterThanOrEqual(400);
+  expect(extra.status(), 'extra argument: refused by the API, not a server error').toBeLessThan(500);
+  expect(typeof extraParsed, 'extra argument: no name returned').not.toBe('string');
+  expect(extraParsed, 'extra argument: no null success body').not.toBeNull();
+});
+
+// 09 W-TV (spec AC-6 third row; plan P-7 [Uncertain]): `select=` on the scalar function. Kept as its own test so its
+// result is visible on its own: if PostgREST answers 200 here, the tester reports it and the row is dropped only with
+// the owner's OK (never edited to pass).
+test('@smoke anon rpc/tv_center with select= on the scalar → refused', async ({ request }) => {
+  const url = process.env.SUPABASE_URL;
+  const key = process.env.SUPABASE_ANON_KEY;
+  test.skip(!url || !key, 'SUPABASE_URL / SUPABASE_ANON_KEY not provided');
+  const headers = { apikey: key!, 'content-type': 'application/json' };
+  for (const c of ['name', 'slug', 'id', 'is_active']) {
+    const res = await request.post(`${url}/rest/v1/rpc/tv_center?select=${c}`, { headers, data: { p_center_slug: 'zz-smoke-09' } });
+    const text = await res.text();
+    expect(res.status(), `select=${c}: refused (error status; got ${res.status()} ${text.slice(0, 120)})`).toBeGreaterThanOrEqual(400);
+    expect(res.status(), `select=${c}: refused by the API, not a server error`).toBeLessThan(500);
+  }
+});
+
 // 13 P2 (spec Test strategy §5; architecture flag 4, prod smoke from 13): signed-out requests to the check-in poster
 // page and both poster routes are redirected to /login by the proxy, with no poster bytes. Read-only and prod-safe: no
 // sign-in, no real center id (a nil-style UUID). Pins, green on arrival (the proxy already redirects every signed-out

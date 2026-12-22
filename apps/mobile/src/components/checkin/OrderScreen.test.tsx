@@ -12,10 +12,12 @@
 //     with this route) and passes it as `scannedAt`.
 //   - Layout/copy (§5, §12 exact): eyebrow "YOUR ORDER AT <CENTER>", h1 (header) "Choose your tea and shake";
 //     radiogroups "Tea flavor" (tiles = active flavors + "Surprise me", label "Surprise me, we pick a tea flavor for
-//     you", sub-text "We pick a flavor for you"), "Tea temperature", "Shake" (heading "Shake (uses 1 credit)"); each
+//     you", sub-text "We pick a flavor for you"), "Tea temperature", "Shake" (heading "Shake", 09 C3); each
 //     tile `accessibilityRole="radio"` with `accessibilityState.checked`; nothing preselected except a 1-item group;
-//     summary "<tea> · <temp> — free" ("Surprise me · <temp> — free"), "<shake> — 1 shake credit",
-//     "1 shake credit will be used at <center>.", "Shakes left after: <balance − 1>"; incomplete → "Choose a tea and a
+//     summary (09 C4–C6) "<tea> · <temp>" ("Surprise me · <temp>"; testID `order-summary-tea`), "<shake>" (testID
+//     `order-summary-shake`), price line "Tea + Shake Combo - 1 Credit" (complete choice only; testID
+//     `order-price-line`, TalkBack label "Tea and shake combo, 1 credit"),
+//     "1 credit will be used at <center>.", "Shakes left after: <balance − 1>"; incomplete → "Choose a tea and a
 //     shake to see the total."; primary "Place order"; text "Cancel". Empty tea or shake menu → "<center> hasn't set
 //     up its drink menu yet. Please ask at the counter." and no "Place order".
 //   - Place order with a group empty → no request; "! Choose a tea flavor." / "! Choose a shake." and focus to the
@@ -196,11 +198,21 @@ const PLACING = 'Placing order…';
 const CANCEL = 'Cancel';
 const SURPRISE_LABEL = 'Surprise me, we pick a tea flavor for you';
 const SURPRISE_SUB = 'We pick a flavor for you';
-const SHAKE_HEADING = 'Shake (uses 1 credit)';
+const SHAKE_HEADING = 'Shake';
 const NEED_TEA = 'Choose a tea flavor.';
 const NEED_SHAKE = 'Choose a shake.';
 const NEED_BOTH = 'Choose a tea and a shake to see the total.';
-const WILL_USE = (center: string) => `1 shake credit will be used at ${center}.`;
+const WILL_USE = (center: string) => `1 credit will be used at ${center}.`;
+const PRICE_LINE = 'Tea + Shake Combo - 1 Credit';
+const PRICE_LABEL = 'Tea and shake combo, 1 credit';
+// 09: summary lines are matched by testID with exact text (a bare "Vanilla" would also match the shake tile).
+const summaryTea = () => screen.getByTestId('order-summary-tea');
+const summaryShake = () => screen.getByTestId('order-summary-shake');
+const expectPriceLine = () => {
+  const line = screen.getByTestId('order-price-line');
+  expect(line).toHaveTextContent(PRICE_LINE, { exact: true });
+  expect(line.props.accessibilityLabel).toBe(PRICE_LABEL);
+};
 const LEFT_AFTER = (n: number) => `Shakes left after: ${n}`;
 const NO_MENU = (center: string) => `${center} hasn't set up its drink menu yet. Please ask at the counter.`;
 const OFFLINE_REASON = 'Connect to the internet to place your order.';
@@ -381,6 +393,9 @@ describe('OrderScreen (UX §5, §6)', () => {
     expect(tempGroup()).toBeOnTheScreen();
     expect(shakeGroup()).toBeOnTheScreen();
     expect(screen.getByText(SHAKE_HEADING)).toBeOnTheScreen();
+    // 09 UX-AC-4: the visible heading is plain "Shake"; no "uses 1 credit"; price line only for a complete choice.
+    expect(renderedText()).not.toMatch(/uses 1 credit/);
+    expect(screen.queryByTestId('order-price-line', { includeHiddenElements: true })).toBeNull();
     expect(within(teaGroup()).getByRole('radio', { name: SURPRISE_LABEL })).toBeOnTheScreen();
     expect(screen.getByText(SURPRISE_SUB)).toBeOnTheScreen();
     // Nothing preselected (two options in every group).
@@ -478,8 +493,10 @@ describe('OrderScreen (UX §5, §6)', () => {
     expect(within(teaGroup()).getByRole('radio', { name: 'Mint' })).not.toBeChecked();
     // Selected tile carries the ✓ glyph (never colour alone).
     expect(screen.getAllByText('✓', { includeHiddenElements: true }).length).toBeGreaterThanOrEqual(3);
-    expect(shows('Ginger · Warm — free')).toBe(true);
-    expect(shows('Vanilla — 1 shake credit')).toBe(true);
+    expect(summaryTea()).toHaveTextContent('Ginger · Warm', { exact: true });
+    expect(summaryShake()).toHaveTextContent('Vanilla', { exact: true });
+    expectPriceLine();
+    expect(renderedText()).not.toMatch(/\bfree\b|shake credit|uses 1 credit/i);
     expect(screen.getByText(WILL_USE('E2E Center'))).toBeOnTheScreen();
     const left = screen.getByText(LEFT_AFTER(2));
     // One live line, updated politely as choices change.
@@ -493,12 +510,12 @@ describe('OrderScreen (UX §5, §6)', () => {
     expect(live).toBe(true);
     expect(shows(NEED_BOTH)).toBe(false);
 
-    // Surprise me replaces the flavor: summary "Surprise me · Warm — free"; Ginger unchecked.
+    // Surprise me replaces the flavor: summary "Surprise me · Warm"; Ginger unchecked.
     await pick(teaGroup, SURPRISE_LABEL);
     expect(within(teaGroup()).getByRole('radio', { name: SURPRISE_LABEL })).toBeChecked();
     expect(within(teaGroup()).getByRole('radio', { name: 'Ginger' })).not.toBeChecked();
-    expect(shows('Surprise me · Warm — free')).toBe(true);
-    expect(shows('Ginger · Warm — free')).toBe(false);
+    expect(summaryTea()).toHaveTextContent('Surprise me · Warm', { exact: true });
+    expect(shows('Ginger · Warm')).toBe(false);
 
     // The request carries every key explicitly: teaFlavorId null with Surprise (D-48 hash rule).
     answerLater();
@@ -527,8 +544,9 @@ describe('OrderScreen (UX §5, §6)', () => {
     for (const r of within(shakeGroup()).getAllByRole('radio')) expect(r).not.toBeChecked();
     await pick(teaGroup, 'Mint');
     await pick(shakeGroup, 'Mango');
-    expect(shows('Mint · Hot — free')).toBe(true);
-    expect(shows('Mango — 1 shake credit')).toBe(true);
+    expect(summaryTea()).toHaveTextContent('Mint · Hot', { exact: true });
+    expect(summaryShake()).toHaveTextContent('Mango', { exact: true });
+    expectPriceLine();
     expect(screen.getByText(LEFT_AFTER(0))).toBeOnTheScreen();
   });
 
@@ -1165,6 +1183,7 @@ describe('OrderScreen — designer rulings 7 Dec (B8b)', () => {
     expect(text.indexOf(B8B_NEED_TEMP)).toBeLessThan(text.indexOf(SHAKE_HEADING));
     // Summary: only the temperature is missing.
     expect(shows(B8B_NEED_TEMP_TOTAL)).toBe(true);
+    expect(screen.queryByTestId('order-price-line', { includeHiddenElements: true })).toBeNull();
     expect(shows(NEED_BOTH)).toBe(false);
     await waitFor(() => expect(focusedOnTemperature()).toBe(true));
     expect(focusedOnTea()).toBe(false);
@@ -1174,7 +1193,8 @@ describe('OrderScreen — designer rulings 7 Dec (B8b)', () => {
     await pick(tempGroup, 'Hot');
     await waitFor(() => expect(screen.queryByText(B8B_NEED_TEMP)).toBeNull());
     expect(shows(B8B_NEED_TEMP_TOTAL)).toBe(false);
-    expect(shows('Ginger · Hot — free')).toBe(true);
+    expect(summaryTea()).toHaveTextContent('Ginger · Hot', { exact: true });
+    expectPriceLine();
     expect(screen.queryAllByText('!', { includeHiddenElements: true })).toHaveLength(0);
     expect(mockInvoke).not.toHaveBeenCalled();
   });

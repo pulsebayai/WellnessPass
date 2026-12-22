@@ -467,8 +467,11 @@ describe('GuestVisitSheet — UX-AC-B2 content and TalkBack order', () => {
     expect(textOf(radio(SURPRISE_LABEL))).toContain('We pick a flavor for you');
     expect(within(temp).getAllByRole('radio').map((r) => r.props.accessibilityLabel)).toEqual(['Hot', 'Cold']);
     expect(within(shake).getAllByRole('radio').map((r) => r.props.accessibilityLabel)).toEqual(['Vanilla', 'Mango']);
-    expect(screen.getByText('Shake')).toBeOnTheScreen(); // the visible heading, not "Shake (uses 1 credit)"
+    expect(screen.getByText('Shake')).toBeOnTheScreen(); // the visible heading is plain 'Shake'
     expect(screen.queryByText(/uses 1 credit/, HIDDEN_OK)).toBeNull();
+    // 09 vacuity guard: the guest sheet never shows the member price line.
+    expect(screen.queryByText(/Tea \+ Shake Combo|1 Credit/, HIDDEN_OK)).toBeNull();
+    expect(screen.queryByTestId('order-price-line', HIDDEN_OK)).toBeNull();
     expect(screen.queryByText(/credit will be used|Shakes left/, HIDDEN_OK)).toBeNull();
     expect(primary.props.accessibilityRole).toBe('button');
     expect(textOf(primary)).toBe('Add guest visit');

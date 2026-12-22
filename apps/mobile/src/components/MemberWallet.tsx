@@ -296,7 +296,7 @@ export function MemberWallet({
                 <Text style={s.heroEyebrow}>{`SHAKES LEFT AT ${centerName.toUpperCase()}`}</Text>
                 <Text style={s.heroNumber}>{String(selected.balance)}</Text>
                 <Text style={s.heroUnit}>{selected.balance === 1 ? 'shake left' : 'shakes left'}</Text>
-                <Text style={s.heroSmall}>Tea is free. Each shake uses 1 credit.</Text>
+                <Text style={s.heroSmall} testID="wallet-price-line">Tea + Shake Combo - 1 Credit</Text>
               </View>
               {selected.balance === 0 ? (
                 <Text style={s.zero}>{`Ask ${centerName} to add credits when you buy your next plan.`}</Text>
