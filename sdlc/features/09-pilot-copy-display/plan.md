@@ -448,3 +448,25 @@ Checked against architecture.md (grants rule + D-60 exception, D-44 never-batche
 #### verifier · S7 Maestro part · 2026-12-22 (recorded by orchestrator)
 - PASS after the Deviations entry above (only failing item was the unrecorded placement): N-1 guard, read scope and logging OK; IST format matches the row's spoken label; additions only, card-label pins unchanged; no new taps; CI 51035051681 green. S7 ticked. Maestro lines first run at S8.
 - Next: S8 — merge main if moved, full suite + `mobile-e2e` label, clock-timing comparison (§7).
+
+#### tester · S8 · 2026-12-22
+- **Read:** plan S8 + Risk 2, spec Test strategy §7, `.maestro/*.yaml` flow names; baseline and PR Android job logs (per-flow `[Passed]` lines).
+- **Produced:** 73b20e8 `test: 09 merge main (13) — keep both smoke blocks` (merge commit of main cbe7338; only conflict `apps/web/e2e/smoke.spec.ts`, both appended blocks kept unchanged; `git diff origin/main -- apps/web/e2e/smoke.spec.ts` = 09's two `rpc/tv_center` @smoke tests only). Local: `pnpm lint` 0, `pnpm typecheck` 0, web vitest 52 files / 1877 pass. Label `mobile-e2e` added to PR #141.
+- **Runs (head 73b20e8, attempt 1):** ci **51047262649** success — what changed, lint, typecheck, unit, scripts volume 1/2 + 2/2, build, db, functions, web e2e, evidence summary all success. android-e2e **51047262602** success — `E2E APK: built and stored` (cold build as expected), all 23 flows (not SUBSET) Passed, `#44 summary: flows=23 failed=0 phone_input=0 crash_anr=0 relaunch=0 settle_timeout=0`.
+- **Clock-timing comparison (spec §7).** Baseline = newest full green Android run on main: nightly **50956639175** (22 Dec, main c49a129, job 157308852442, APK cache hit, 23/23).
+
+  | Flow | Baseline | S8 | Δ |
+  |---|---|---|---|
+  | checkin (visit screen) | 78 s | 90 s | +12 s (+15.4 %) |
+  | checkin-recovery (visit screen) | 72 s | 86 s | +14 s (+19.4 %) |
+  | member-done-tea (visit screen) | 51 s | 44 s | −7 s (−13.7 %) |
+  | staff-checkin-member-view (visit screen) | 48 s | 55 s | +7 s (+14.6 %) |
+  | signin-member (control) | 15 s | 17 s | +2 s (+13.3 %) |
+  | member-wallet (control) | 37 s | 42 s | +5 s (+13.5 %) |
+  | staff-queue (control) | 42 s | 44 s | +2 s (+4.8 %) |
+  | whole suite (23 flows) | 19 m 53 s | 21 m 15 s | +6.9 % |
+
+  **Not flagged:** no visit-screen flow is > 25 % or > 30 s slower. The controls are not all within ± 10 % (2 of 3 at about +13 %), and most flows ran slightly slower, so this looks like general emulator variance. checkin and checkin-recovery also gained the S7 `runScript accepted_ist` + 2 × `scrollUntilVisible`/`assertVisible` steps (new commands, not settle stalls). member-done-tea, which reaches the ticking clock, got faster. **Command gaps not measured:** the job log has per-flow lines only, and the per-command Maestro output is in the `results-android-e2e` artifact, whose blob host is blocked from this workspace (403, known limitation). So the "≥ 5 s visit-screen command" check is open: owner/verifier can read it from the artifacts of both runs if wanted.
+- **State:** S8 test part complete: full suite green on attempt 1 including android e2e (all flows); the S7 Maestro lines (time rows, `accepted_ist`) and the S6 copy edits pass on device for the first time. No testIDs requested. `mobile-native-unchanged` is part of the green unit job.
+- **Assumptions:** [Certain] baseline 50956639175 is the newest green main Android run (no later main schedule run). [Likely] the +13 % control drift is runner variance (one cold-build runner vs a cache-hit runner). [Uncertain] per-command gaps on the visit screen (artifact not readable here).
+- **Next:** sdlc-verifier S8 (diff scope / restricted paths / approved test-edit list; optionally the artifact command gaps), then S9 reviewer.
