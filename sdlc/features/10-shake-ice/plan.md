@@ -308,3 +308,10 @@ Checked against architecture.md (main da660fa), the approved spec.md (Data model
 - **State:** S2 tests red for the right reason; no existing test edited. L-1 sweep: no `menu_item_kind` exact-set pin in `supabase/tests/**` (the three TS kind lists `seed-center-menu.test.ts:34`, `seed-fixtures.test.ts:271`, `seed-volume-guard.test.ts:596` are on the "Not changed" list). testIDs: none.
 - **Assumptions:** [Certain] plan S2 text "none for anon/PUBLIC" not pinned: M1 changes no grant and `menu_item_kind` keeps the type's default PUBLIC USAGE (the 04 migration never revoked it; spec AC-1 says "USAGE unchanged (authenticated, service_role)"), so that row would stay red after M1 — dropped, recorded here for the verifier. [Likely] row 3 (migration version) is an addition beyond the plan's AC-1 rows (orchestrator asked "own migration file/version"); it is inside 0057, a listed file. [Likely] exact enum-label list kept per spec AC-1/plan S2 (T-1 names columns/indexes/policies/grants; 11 does not touch `menu_item_kind`).
 - **Next:** sdlc-builder S2 — after the lock lands (roadmap l.2 names 10): the two M1 files only.
+
+#### builder · S2 · 2026-12-22
+- **Read:** CLAUDE.md, architecture.md (migrations, down rules, test paths), spec.md M1 (l.72–79) + Down scripts (l.190), plan.md S2 + Architect review, tester S2 handoff (red 51124465872); merged main b024382 (roadmap l.2: 10 holds schema + architecture lock) as merge ef3cdbe.
+- **Produced:** commit f2ef230 `build: 10 S2 shake_ice enum (M1)`: `supabase/migrations/20261222000001_shake_ice_kind.sql` (spec text verbatim), `supabase/migrations/down/20261222000001_shake_ice_kind.down.sql` (comment + `select 1;`, 07-M1 down precedent). No other file; no test path touched; no testIDs.
+- **State:** full CI run **51127633847** green on f2ef230 (every job incl. `db (pgTAP, ephemeral)`: 0057 and `02_app_role` pass). S2 box left for the verifier.
+- **Assumptions:** [Certain] M1 byte-equal to the spec block; down text worded after 07-M1's down (spec gives only "comment + `select 1;`").
+- **Next:** sdlc-verifier S2 (red 51124465872, green 51127633847).
