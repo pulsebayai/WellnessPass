@@ -445,3 +445,14 @@ Checked against architecture.md (main da660fa), the approved spec.md (Data model
 #### verifier · S6 · 2026-12-23 (recorded by orchestrator)
 - PASS: red 51168210615 right reasons; builder 4101f98 3 files, sync byte-identical, ice_label last (T-1), guest iceId per spec, hash covers iceId; mobile-native-unchanged ok; green 51172070192 all jobs.
 - Next: sdlc-tester S7 (console-admin). 11-A A4 may now merge this branch.
+
+#### tester · S7 · 2026-12-23
+- **Read:** CLAUDE.md (fast lane), architecture.md (D-66, D-68, test paths), spec.md AC-19 (+ AC-12 last item); plan.md S7, T-1/T-2, A-5, L-8; `console-admin/index.ts` l.115–119 (`MENU_KINDS`), M2 `admin_set_menu_item_active` (shake_ice exemption), `console-admin-menu.test.ts`, `test-utils/checkin.ts`.
+- **Produced:** ae575c0 `test: 10 S7 console-admin shake_ice (red)` + 7ed571b (same step: run 51175493195 failed the two red cases only indirectly — the add's write-delta check fired before its status, and the reorder case failed on its dependency on the add case; the status is now asserted inside the call and the reorder case seeds its own centre). `console-admin-menu.test.ts`: 4 `ltest` cases (prefix `10 AC-19`, local only per T-2, none hosted) inserted before the D-32 log scan, so the scan and the cleanup still run last; throwaway centres I, R, J (`checkinCenter`, TEST_MENU) + one pool center admin each; ice items by `ops_upsert_menu_item`; labels carry the run marker. No existing line edited, no test-utils change.
+- **Red:** CI **51177949791** (head 7ed571b), job `functions` failed with exactly 2 failures, both in `console-admin-menu.test.ts` (db, unit, lint, typecheck, build green):
+  - `10 AC-19 menu.add kind "shake_ice"` — 400 `{ok:false, code:"invalid_request"}` (want 200 + one `menu.item_added` audit row): `shake_ice` not in the local `MENU_KINDS`, refused before SQL.
+  - `10 AC-19 menu.reorder kind "shake_ice"` — same 400 `invalid_request` (want 200 + one `menu.reordered` audit row): same cause.
+  - Green on arrival (guards, not red evidence): `10 AC-19 / AC-12 menu.deactivate of the only active shake_ice item` (200, no `last_active_item`: no kind in the body, SQL exemption from S3); `10 AC-19 other kinds still refused` ("Shake_ice", "SHAKE_ICE", "shake_ice ", " shake_ice", "shake-ice", "ice", "" → 400, no idempotency row).
+- **State:** S7 red for the stated reason. testIDs: none. Deviations: none (file on "Files that change"). Deno not installed here, so no local `deno check`; the CI run compiled and ran the file.
+- **Assumptions:** [Certain] the first ice add's `sortOrder` is not pinned (only `+1` for the second), as the spec fixes no start value for an empty kind. [Likely] the builder's one-line `MENU_KINDS` change turns both reds green with no SQL change (S3 already accepts `shake_ice`).
+- **Next:** sdlc-builder S7 (`supabase/functions/console-admin/index.ts` only).
