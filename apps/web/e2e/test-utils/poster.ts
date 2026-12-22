@@ -9,6 +9,8 @@
 // - stripDataUrl / dataUrls / visibleText: compare poster HTML with the data-URL payload replaced (hosted runs, R-1).
 // Test data: fixture center "E2E Center" / e2e-center (public slug) and throwaway e2e-tmp-* centers; no phone,
 // member name or key is printed.
+import AxeBuilder from '@axe-core/playwright';
+import { expect, type Locator, type Page } from '@playwright/test';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -218,4 +220,113 @@ export function runScript(slug: string, name: string): { png: Buffer; html: stri
   } finally {
     fs.rmSync(out, { recursive: true, force: true });
   }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// 13 W (P4 + P5): console page and center-detail section — copy (ux.md §4, typed), locators, focus ring
+// ---------------------------------------------------------------------------------------------------------------
+export const UCOPY = {
+  nav: 'Check-in poster',
+  navHint: 'Create a center first',
+  title: 'Check-in poster · Wellness Pass',
+  h1: 'Check-in poster',
+  intro: (c: string) => `Members scan this code with the Wellness Pass app to check in at ${c}. Print it and put it up where members arrive.`,
+  alt: (c: string) => `Check-in code for ${c}`,
+  caption: (c: string, s: string) => `Code for ${c} · Center code: ${s}`,
+  says: 'The A5 poster shows the center name, this code, three steps to check in, “Tea + Shake Combo - 1 Credit” and the center code.',
+  openPrint: 'Open print page (opens in a new tab)',
+  openPrintHint: 'A5 poster, ready to print.',
+  downloadPng: 'Download PNG',
+  downloadPngHint: (s: string) => `Image file ${s}.png (1024 × 1024 px), for sharing or your own design.`,
+  howTo: 'How to print',
+  note: (c: string) => `The code never changes for ${c}. If a poster is torn or faded, print a new one: old and new posters both work.`,
+  offline: 'Connect to the internet to download or print the poster.',
+  previewError: "We couldn't load the code preview.",
+  tryAgain: 'Try again',
+  detailH2: 'Check-in poster',
+  detailLine: (c: string) => `Members scan this code with the Wellness Pass app to check in at ${c}.`,
+  detailPng: 'Download QR poster',
+  detailPngHint: (s: string) => `Image file ${s}.png.`,
+  detailPrint: 'Open print page (opens in a new tab)',
+  detailPrintHint: 'A5 poster. Print at 100% scale on A5 paper.',
+} as const;
+
+export const posterMain = (page: Page) => page.getByRole('main');
+export const consoleNav = (page: Page) => page.getByRole('navigation', { name: 'Console' });
+export const previewBox = (page: Page) => page.getByTestId('poster-preview');
+export const actionLink = (scope: Page | Locator, name: string) => scope.getByRole('link', { name, exact: true });
+
+/**
+ * Opens /console/poster and asserts the page guard first ("13 poster page not built": h1 "Check-in poster"), so axe
+ * and layout checks never run on a 404. Red until W's code.
+ */
+export async function openPosterPage(page: Page): Promise<void> {
+  await page.goto(POSTER_PAGE);
+  await expect(page.getByRole('heading', { level: 1, name: UCOPY.h1, exact: true }), '13 poster page not built (h1 "Check-in poster")').toBeVisible();
+}
+
+/** Opens a center's detail page as the platform admin and asserts its h1 (the center name). */
+export async function openCenterDetail(page: Page, slug: string, name: string): Promise<void> {
+  await page.goto(`/console/centers/${slug}`);
+  await expect(page.getByRole('heading', { level: 1, name, exact: true })).toBeVisible();
+}
+
+/** axe, WCAG 2.1 A/AA rules (UX-AC-16): 0 violations of any impact. */
+export async function expectNoWcagViolations(page: Page, what: string): Promise<void> {
+  const results = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+  expect(
+    results.violations.map((v) => `${v.id} (${v.impact}): ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`),
+    `${what}: axe WCAG 2.1 A/AA violations (any impact)`,
+  ).toEqual([]);
+}
+
+/**
+ * Width of the 2 px green focus ring on document.activeElement (copied from console-a11y.spec.ts `focusRingOfActive`:
+ * outline in --color-green, or a Tailwind ring = box-shadow spread minus any ring-offset shadow).
+ */
+export async function focusRingOfActive(page: Page): Promise<{ who: string; width: number; detail: string }> {
+  return page.evaluate(() => {
+    const el = document.activeElement as HTMLElement | null;
+    const probe = document.createElement('span');
+    probe.style.color = 'var(--color-green)';
+    document.body.appendChild(probe);
+    const green = getComputedStyle(probe).color;
+    probe.remove();
+    if (!el) return { who: '(none)', width: 0, detail: '' };
+    const who = `${el.tagName.toLowerCase()} "${(el.getAttribute('aria-label') ?? el.textContent ?? el.id).trim().slice(0, 40)}"`;
+    const cs = getComputedStyle(el);
+    if (cs.outlineStyle !== 'none' && parseFloat(cs.outlineWidth) > 0 && cs.outlineColor === green) {
+      return { who, width: parseFloat(cs.outlineWidth), detail: `outline ${cs.outlineWidth} ${cs.outlineColor}` };
+    }
+    const parts = cs.boxShadow === 'none' ? [] : cs.boxShadow.split(/,(?![^(]*\))/).map((s) => s.trim());
+    type Sh = { color: string; nums: number[]; inset: boolean; visible: boolean };
+    const shadows: Sh[] = parts.map((p) => {
+      const color = (p.match(/^(rgba?\([^)]*\)|oklab\([^)]*\)|oklch\([^)]*\)|color\([^)]*\)|#[0-9a-f]+|[a-z]+)/i) ?? [''])[0];
+      const nums = [...p.slice(color.length).matchAll(/(-?[\d.]+)px/g)].map((m) => parseFloat(m[1]!));
+      const alpha = color.match(/rgba\([^)]*,\s*([\d.]+)\)/);
+      return { color, nums, inset: /\binset\b/.test(p), visible: !(alpha && parseFloat(alpha[1]!) === 0) && color !== 'transparent' };
+    });
+    const flat = (s: Sh) => !s.inset && s.visible && (s.nums[0] ?? 0) === 0 && (s.nums[1] ?? 0) === 0 && (s.nums[2] ?? 0) === 0;
+    const ring = shadows.filter((s) => flat(s) && s.color === green).map((s) => s.nums[3] ?? 0);
+    if (!ring.length) return { who, width: 0, detail: `box-shadow ${cs.boxShadow}; outline ${cs.outlineStyle} ${cs.outlineWidth} ${cs.outlineColor}; green ${green}` };
+    const ringSpread = Math.max(...ring);
+    const offset = Math.max(0, ...shadows.filter((s) => flat(s) && s.color !== green && (s.nums[3] ?? 0) < ringSpread).map((s) => s.nums[3] ?? 0));
+    return { who, width: ringSpread - offset, detail: `box-shadow ${cs.boxShadow}` };
+  });
+}
+
+/** Watches the page for poster route requests, popups and downloads (UX-AC-10: an offline press sends nothing). */
+export function watchPosterTraffic(page: Page): { requests: string[]; popups: number; downloads: number } {
+  const seen = { requests: [] as string[], popups: 0, downloads: 0 };
+  page.on('request', (r) => {
+    const u = new URL(r.url());
+    if (u.pathname.startsWith(`${POSTER_PAGE}/`)) seen.requests.push(u.pathname);
+  });
+  page.on('popup', () => {
+    seen.popups++;
+  });
+  page.on('download', () => {
+    seen.downloads++;
+  });
+  return seen;
 }

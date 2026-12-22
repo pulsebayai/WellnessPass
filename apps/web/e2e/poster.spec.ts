@@ -7,6 +7,7 @@
 // the 401 throwaway sign-in, memberWriteCounts, byte equality with the script (R-1, decision 6).
 // No fixture center is ever deactivated; no member, wallet, ledger or audit row is written by these cases.
 // Red at the test commit: both routes 404 (no route modules yet).
+import fs from 'node:fs';
 import { expect, test, type APIResponse, type Page } from '@playwright/test';
 import { signInPaced, storageFor } from './helpers';
 import {
@@ -41,7 +42,15 @@ import {
   stripDataUrl,
   tagTexts,
   visibleText,
+  UCOPY,
+  actionLink,
+  consoleNav,
+  openCenterDetail,
+  openPosterPage,
+  posterMain,
+  previewBox,
 } from './test-utils/poster';
+import { setActiveCenter } from './test-utils/ops';
 
 const LOCAL_ONLY = 'local stack only: throwaway centers / sign-ins / byte equality (spec Test strategy §4, R-1)';
 const NEEDS_KEY = 'needs a service key to read the fixture center ids (local stack or hosted dev)';
@@ -415,5 +424,151 @@ test.describe('13 P3 print-path CSP: center admin (fixture …0003)', () => {
     // /console/poster (the page, P4) shares the print path's prefix; whatever its status, the global CSP applies.
     expectGlobalCsp(await get(page, '/console/poster'), '/console/poster');
     expectGlobalCsp(await page.request.get('/console'), '/console');
+  });
+});
+
+// =====================================================================================================================
+// 13 W (P4 + P5) — the console page /console/poster, the nav entry and the platform admin's center-detail section
+// (spec AC-6, AC-8, AC-9 detail half, AC-14; ux.md §1a, §2a, §3; plan P4/P5). N = read-only, also hosted (fixture CA
+// …0003 / PA …0004; fixture centers read with the service key). L = local only: a throwaway e2e-tmp-* center is
+// created and deactivated (never a fixture center).
+// Every case asserts its page first (h1 "Check-in poster" on /console/poster; the center name on the detail page).
+// Red at the W test commit: /console/poster is a 404 (no h1), there is no "Check-in poster" nav link and the detail
+// page has no poster section.
+// =====================================================================================================================
+const navLinkTexts = async (page: Page) => (await consoleNav(page).getByRole('link').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim());
+
+test.describe('13 W poster page: center admin (fixture …0003)', () => {
+  test.use({ storageState: storageFor('ca') });
+
+  test('AC-6 / AC-14 (N): nav "Check-in poster" (aria-current) directly after "Drinks menu"; the page names E2E Center; both actions name its id', async ({ page }) => {
+    needKey();
+    const id = await fixtureCenterId('e2e-center');
+    await openPosterPage(page);
+    expect(await page.title()).toBe(UCOPY.title);
+    const link = consoleNav(page).getByRole('link', { name: UCOPY.nav, exact: true });
+    await expect(link).toHaveAttribute('href', '/console/poster');
+    await expect(link).toHaveAttribute('aria-current', 'page');
+    const links = await navLinkTexts(page);
+    expect(links.filter((t) => t === UCOPY.nav), 'one "Check-in poster" link').toHaveLength(1);
+    expect(links.indexOf(UCOPY.nav), 'directly after "Drinks menu"').toBe(links.indexOf('Drinks menu') + 1);
+    await expect(posterMain(page).getByText(UCOPY.intro(E2E.name), { exact: true })).toBeVisible();
+    await expect(posterMain(page).getByText(UCOPY.caption(E2E.name, E2E.slug), { exact: true })).toBeVisible();
+    await expect(actionLink(posterMain(page), UCOPY.openPrint)).toHaveAttribute('href', printUrl(id));
+    await expect(actionLink(posterMain(page), UCOPY.downloadPng)).toHaveAttribute('href', pngUrl(id));
+  });
+
+  test('AC-6 / UX-AC-7 (N): "Download PNG" saves e2e-center.png without leaving the page; the file decodes to the center link', async ({ page }) => {
+    needKey();
+    await openPosterPage(page);
+    const before = page.url();
+    const link = actionLink(posterMain(page), UCOPY.downloadPng);
+    await expect(link).toHaveAttribute('download', /.*/);
+    const [download] = await Promise.all([page.waitForEvent('download'), link.click()]);
+    expect(download.suggestedFilename()).toBe('e2e-center.png');
+    expect(page.url(), 'no navigation away from the console page').toBe(before);
+    const file = await download.path();
+    const check = await checkQrPng(fs.readFileSync(file));
+    expect(check.problems, 'QR checks').toEqual([]);
+    expect(check.payload).toBe('https://wellness-pass-india.vercel.app/c/e2e-center');
+  });
+
+  test('AC-6 (N): "Open print page" opens the print page for E2E Center in a new tab (200, the poster)', async ({ page }) => {
+    needKey();
+    const id = await fixtureCenterId('e2e-center');
+    await openPosterPage(page);
+    const link = actionLink(posterMain(page), UCOPY.openPrint);
+    await expect(link).toHaveAttribute('target', '_blank');
+    await expect(link).toHaveAttribute('rel', /(^|\s)noopener(\s|$)/);
+    const [popup] = await Promise.all([page.waitForEvent('popup'), link.click()]);
+    await popup.waitForLoadState();
+    const u = new URL(popup.url());
+    expect(`${u.pathname}${u.search}`, 'popup URL').toBe(printUrl(id));
+    expect((await page.request.get(popup.url(), { maxRedirects: 0 })).status(), 'print page 200').toBe(200);
+    expect(await popup.title()).toBe(PCOPY.posterTitle(E2E.name));
+    await expect(popup.locator('h1')).toHaveText(E2E.name);
+    await expect(popup.locator('img')).toHaveAttribute('alt', PCOPY.alt(E2E.name));
+    expect(page.url(), 'the console tab stays on the poster page').toMatch(/\/console\/poster$/);
+    await popup.close();
+  });
+
+  test('AC-6 (N): the preview box is 240 × 240 at desktop width and shows the real PNG (loaded, alt "Check-in code for E2E Center")', async ({ page }) => {
+    needKey();
+    const id = await fixtureCenterId('e2e-center');
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await openPosterPage(page);
+    const box = await previewBox(page).boundingBox();
+    expect(box, 'preview box rendered').not.toBeNull();
+    expect(Math.round(box!.width), 'preview width').toBe(240);
+    expect(Math.round(box!.height), 'preview height').toBe(240);
+    const img = previewBox(page).getByRole('img', { name: UCOPY.alt(E2E.name), exact: true });
+    await expect(img).toHaveAttribute('src', pngUrl(id));
+    await expect.poll(() => img.evaluate((el) => (el as HTMLImageElement).complete && (el as HTMLImageElement).naturalWidth), 'the PNG loaded').toBe(1024);
+  });
+});
+
+test.describe('13 W poster page + detail section: platform admin (fixture …0004)', () => {
+  test.use({ storageState: storageFor('pa') });
+
+  test('AC-14 (N): PA nav "Check-in poster" link directly after "Drinks menu"', async ({ page }) => {
+    await openPosterPage(page);
+    const links = await navLinkTexts(page);
+    expect(links.indexOf(UCOPY.nav), 'directly after "Drinks menu"').toBe(links.indexOf('Drinks menu') + 1);
+    await expect(consoleNav(page).getByRole('link', { name: UCOPY.nav, exact: true })).toHaveAttribute('aria-current', 'page');
+  });
+
+  test('AC-8 (N): active center E2E Center B → the poster page names B and both actions carry B\'s id', async ({ page, context }) => {
+    needKey();
+    const b = await fixtureCenterId('e2e-center-b');
+    await setActiveCenter(context, b);
+    await openPosterPage(page);
+    await expect(posterMain(page).getByText(UCOPY.intro(E2E_B.name), { exact: true })).toBeVisible();
+    await expect(actionLink(posterMain(page), UCOPY.openPrint)).toHaveAttribute('href', printUrl(b));
+    await expect(actionLink(posterMain(page), UCOPY.downloadPng)).toHaveAttribute('href', pngUrl(b));
+  });
+
+  test('AC-8 / UX-AC-12 (N): cookie = E2E Center B, detail page of E2E Center → poster section between the details and "Center admins"; both actions name E2E Center\'s id; routes 200; PNG decodes to e2e-center', async ({ page, context }) => {
+    needKey();
+    const a = await fixtureCenterId('e2e-center');
+    const b = await fixtureCenterId('e2e-center-b');
+    await setActiveCenter(context, b);
+    await openCenterDetail(page, E2E.slug, E2E.name);
+    const m = posterMain(page);
+    const h2 = m.getByRole('heading', { level: 2, name: UCOPY.detailH2, exact: true });
+    await expect(h2).toBeVisible();
+    const admins = m.getByRole('heading', { level: 2, name: 'Center admins', exact: true });
+    const [hy, ay, dly] = [(await h2.boundingBox())!.y, (await admins.boundingBox())!.y, (await m.locator('dl').first().boundingBox())!.y];
+    expect(dly, 'details list above the section').toBeLessThan(hy);
+    expect(hy, 'section above "Center admins"').toBeLessThan(ay);
+    await expect(m.getByText(UCOPY.detailLine(E2E.name), { exact: true })).toBeVisible();
+    const png = actionLink(m, UCOPY.detailPng);
+    const print = actionLink(m, UCOPY.detailPrint);
+    await expect(png).toHaveAttribute('href', pngUrl(a));
+    await expect(print).toHaveAttribute('href', printUrl(a));
+    await expect(print).toHaveAttribute('target', '_blank');
+    for (const l of [png, print]) expect(await l.getAttribute('href'), 'never the cookie\'s center').not.toContain(b);
+    expect(await m.getByTestId('poster-preview').count(), 'no preview on the detail page').toBe(0);
+    const pngRes = await get(page, pngUrl(a));
+    expect(pngRes.status()).toBe(200);
+    expect((await decodePng(await pngRes.body())).qr?.data).toBe(centerLink(E2E.slug));
+    const printRes = await get(page, printUrl(a));
+    expect(printRes.status()).toBe(200);
+    expect(tagTexts((await printRes.body()).toString('utf8'), 'h1')).toEqual([E2E.name]);
+  });
+
+  test('AC-9 / UX-AC-12 detail half (L): a throwaway center shows the section while active and none of it once inactive', async ({ page }) => {
+    localOnly();
+    const tmp = await createThrowawayCenter();
+    await openCenterDetail(page, tmp.slug, tmp.name);
+    const m = posterMain(page);
+    await expect(m.getByRole('heading', { level: 2, name: UCOPY.detailH2, exact: true }), 'control: active → section').toBeVisible();
+    await expect(actionLink(m, UCOPY.detailPng)).toHaveAttribute('href', pngUrl(tmp.id));
+    await setCenterActive(tmp.id, false);
+    await openCenterDetail(page, tmp.slug, tmp.name);
+    await expect(m.getByText("This center is inactive. Its staff and admins can't use it.")).toBeVisible();
+    await expect(m.getByRole('heading', { name: UCOPY.detailH2, exact: true })).toHaveCount(0);
+    await expect(m.getByRole('link', { name: UCOPY.detailPng })).toHaveCount(0);
+    await expect(m.getByRole('link', { name: /Open print page/ })).toHaveCount(0);
+    await expect(m.locator('a[href^="/console/poster"]')).toHaveCount(0);
   });
 });

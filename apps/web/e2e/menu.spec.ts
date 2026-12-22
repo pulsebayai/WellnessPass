@@ -83,7 +83,7 @@ test.describe('08-B menu (N): center admin, E2E Center (read-only)', () => {
     const link = nav(page).getByRole('link', { name: MCOPY.nav, exact: true });
     await expect(link).toHaveAttribute('href', MENU_PATH);
     await expect(link).toHaveAttribute('aria-current', 'page');
-    expect((await nav(page).getByRole('link').allInnerTexts()).map(norm), 'CA nav links in order').toEqual(['Staff', 'Members', 'Audit log', 'Queue', 'Drinks menu']);
+    expect((await nav(page).getByRole('link').allInnerTexts()).map(norm), 'CA nav links in order').toEqual(['Staff', 'Members', 'Audit log', 'Queue', 'Drinks menu', 'Check-in poster']);
 
     await expect(main(page).getByText(MCOPY.intro('E2E Center'), { exact: true })).toBeVisible();
     expect((await main(page).getByRole('heading', { level: 2 }).allInnerTexts()).map(norm)).toEqual(['Tea flavors', 'Tea temperatures', 'Shakes']);
@@ -161,6 +161,7 @@ test.describe('08-B menu (N): platform admin (read-only)', () => {
       'Queue',
       'Settings',
       'Drinks menu',
+      'Check-in poster',
     ]);
     await expect(nav(page).getByRole('link', { name: MCOPY.nav, exact: true })).toHaveAttribute('aria-current', 'page');
     await expect(main(page).getByText(MCOPY.intro('E2E Center B'), { exact: true })).toBeVisible();
