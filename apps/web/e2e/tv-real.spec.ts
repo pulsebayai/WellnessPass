@@ -174,13 +174,22 @@ test('UX-AC-8 unknown, inactive and empty-queue boards identical', async ({ page
   }
   expect(texts[1], 'inactive center = unknown slug').toBe(texts[0]);
   // 09 (UX-AC-21, amends 06 UX-AC-8): the active empty board differs from the unknown slug by its name only. The name
-  // is its own block-level element, so innerText holds it as one whole line; that line removed, the texts are equal.
+  // is its own <p> (UX-AC-16), so innerText holds it as one whole line between blank lines (a <p>'s margins give two
+  // line breaks on each side, collapsed by innerText to the larger run). Removing it: drop the name line, and at that
+  // spot only, merge the blank runs before and after it into one run of the larger length (innerText's own collapse
+  // rule, as if the element were display:none). Every other character must then equal the unknown slug's text.
   expect(texts[2]!.split(empty.name).length - 1, 'active center: its name exactly once').toBe(1);
   expect(texts[0], 'unknown slug: no center name').not.toContain(empty.name);
-  expect(
-    texts[2]!.split('\n').filter((line) => line !== empty.name).join('\n'),
-    'active center with an empty queue = unknown slug apart from the name line',
-  ).toBe(texts[0]);
+  const lines = texts[2]!.split('\n');
+  const at = lines.indexOf(empty.name);
+  expect(at, 'active center: the name is a whole line of the board text').toBeGreaterThanOrEqual(0);
+  let from = at;
+  while (from > 0 && lines[from - 1] === '') from--;
+  let to = at + 1;
+  while (to < lines.length && lines[to] === '') to++;
+  const blank = Math.max(at - from, to - (at + 1));
+  const withoutName = [...lines.slice(0, from), ...Array<string>(blank).fill(''), ...lines.slice(to)].join('\n');
+  expect(withoutName, 'active center with an empty queue = unknown slug apart from the name line').toBe(texts[0]);
 });
 
 test('UX-AC-21 no personal data in the DOM', async ({ page }) => {
