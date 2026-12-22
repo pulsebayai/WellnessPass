@@ -312,3 +312,11 @@ None open. All gates use the approved spec decisions and the standing instructio
 - **Assumptions:** [Certain] every red is "action unknown" (read from the junit failure messages). [Likely] the file goes green with the spec'd ACTIONS/STATUS and the I-3 edge checks unchanged. [Uncertain] none.
 - **testIDs:** none.
 - **Next:** sdlc-builder — S3 (`console-admin/index.ts` only: 3 ACTIONS per I-3, 4 STATUS entries); then sdlc-verifier S3 (red run 51149046137).
+
+#### builder · S3 · 2026-12-23
+- **Read:** CLAUDE.md, architecture.md (D-22, D-30, D-32), spec API §1, plan S3 + Architect review I-3, tester S3 handoff (red 51149046137), `console-admin/index.ts`, `_shared/queue.ts` `isValidReason`, 12-M1 function signatures.
+- **Produced:** af78631 `build: 12 S3 console-admin platform actions` — `supabase/functions/console-admin/index.ts` only: header line, import `isValidReason` from `../_shared/queue.ts`, 4 STATUS entries (`already_platform_admin` 409, `platform_admin_cap` 409, `last_platform_admin` 409, `cannot_reset_self` 403), 3 ACTIONS exactly per I-3 (`add`: `optString` ×4 → `invalid_request`, `!isValidReason` → `reason_required` in the handler, then `attach` with `checkFn admin_check_platform_admin_add`, `checkArgs {}`, `mutateArgs {p_display_name, p_reason}`; `remove`: `{p_assignment_id, p_reason}`; `reset_pin`: uuid/BAD → `invalid_request`, `isValidPin` → `weak_pin`, `{p_user_id, p_reason}` + `tempPin`). No `centerId` read; `createOrAttach`, `requestHash` and `_shared/*` unchanged; no new log line.
+- **State:** green run **51152049275** (all jobs success; functions 754/754, `console-admin-platform.test.ts` 14/14, `zz-functions-log` AC-33 scans pass). Deno not installed locally; type-check proven by CI. 1 attempt.
+- **Deviations from plan:** none.
+- **Assumptions:** [Certain] all four STATUS codes and the reason placement match spec/I-3.
+- **Next:** sdlc-verifier S3 (red 51149046137, green 51152049275).
