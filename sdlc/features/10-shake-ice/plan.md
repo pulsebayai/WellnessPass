@@ -275,6 +275,8 @@ Checked against architecture.md (main da660fa), the approved spec.md (Data model
 - **S8–S10 run as one loop** (orchestrator, owner default (standing instruction 22 Dec 23:09)): W-CONSOLE, W-ORDER and W-CARDS share one `test:` commit (3d35dd0), one red run (51187336144), one builder pass, one green run and one verifier pass, instead of three loops (saves two CI cycles). D-44 risk (a wrong-reason failure hidden in a big red) covered by the per-test reason list in the tester S8–S10 handoff.
 - **Expected builder files outside "Files that change" (tester heads-up, L-10: the builder records them in its push):** `apps/mobile/src/components/ChoiceGroup.tsx` and `apps/mobile/src/components/ErrorLine.tsx` (an optional `testID` prop, so `order-ice-group`/`guest-ice-group` sit on the group and `order-ice-error`/`guest-ice-error` on the error Text; no new shared component) and `apps/web/components/console/DeactivateMenuItemDialog.tsx` (the I18 `<p data-testid="menu-last-ice-note">` renders inside that dialog, not in `MenuEditor.tsx`). Any other route the builder finds is fine if the tests pass unedited.
 
+- **Duplicate-name copy for ice uses "an"** (orchestrator ruling, owner default (standing instruction 22 Dec 23:09)): ux I-copy for the 08-B duplicate-name line reads "There is already an ice option called {name}." for `shake_ice` ("a" for the other kinds, byte-identical); `MENU_KIND_WORDS` may need an article field (or `nameTakenCopy` picks it); pinned in `menu-copy.test.ts` (per-kind article + one explicit case).
+
 ## Session log
 
 #### planner · Stage 3a plan draft · 2026-12-22
@@ -483,4 +485,5 @@ Checked against architecture.md (main da660fa), the approved spec.md (Data model
 - **State:** S8–S10 red for the stated reasons. Local: domain 1 failed, web 26, mobile 40; `pnpm lint` and `pnpm typecheck` 0 (casts keep test types green before the row/kind types widen); test-pitfalls 19/19.
 - **Assumptions:** [Certain] the existing `menu-copy` loops now pin `nameTakenCopy('shake_ice', …)` = "There is already a ice option called …" (shared 08-B template + I15 words, ux §6 "unchanged strings reused"); designer may want "an" later — a copy change then edits that one expected line with owner OK. [Likely] I18 shows whenever the item is the only *active* ice item (inactive ice items do not count). [Likely] the guest result line adds ` · {iceLabel}` only from the 200's `shake.iceLabel`.
 - **Next:** sdlc-builder S8–S10 (red 51187336144; files per plan S8/S9/S10 + the deviations above).
+- **Addendum (tester, 23 Dec):** `menu-copy.test.ts` now expects "There is already an ice option called …" for `shake_ice` (per-kind article; other kinds unchanged) — the builder must produce "an ice option". Red run 51187336144 stays the red evidence (same reason: no `shake_ice` words).
 

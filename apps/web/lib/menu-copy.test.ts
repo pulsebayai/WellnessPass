@@ -80,12 +80,18 @@ describe('menuFullCopy: the full-kind sentence (§7 menu.full, UX-AC-B20, DB7)',
 });
 
 describe('nameTakenCopy: duplicate name copy (§3a; typed name, T-B11)', () => {
+  // 10 (orchestrator ruling, owner default 23 Dec): the article follows the word: "an ice option", "a" for the rest.
+  const ARTICLE: Record<MenuItemKind, string> = { tea_flavor: 'a', tea_temperature: 'a', shake: 'a', shake_ice: 'an' };
   for (const kind of KINDS) {
-    it(`${kind}, active clash → "There is already a ${WORDS[kind].singular} called {name}."`, async () => {
+    it(`${kind}, active clash → "There is already ${ARTICLE[kind]} ${WORDS[kind].singular} called {name}."`, async () => {
       const { nameTakenCopy } = await load();
-      expect(nameTakenCopy(kind, 'ginger', true)).toBe(`There is already a ${WORDS[kind].singular} called ginger.`);
+      expect(nameTakenCopy(kind, 'ginger', true)).toBe(`There is already ${ARTICLE[kind]} ${WORDS[kind].singular} called ginger.`);
     });
   }
+  it('shake_ice, active clash → exactly "There is already an ice option called With ice." (never "a ice")', async () => {
+    const { nameTakenCopy } = await load();
+    expect(nameTakenCopy('shake_ice', 'With ice', true)).toBe('There is already an ice option called With ice.');
+  });
   it('inactive clash → "{name} is already on the list but inactive. Reactivate it instead."', async () => {
     const { nameTakenCopy } = await load();
     expect(nameTakenCopy('tea_flavor', 'peach', false)).toBe('peach is already on the list but inactive. Reactivate it instead.');
