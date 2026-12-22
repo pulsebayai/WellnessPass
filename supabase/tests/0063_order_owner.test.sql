@@ -206,7 +206,7 @@ begin
 end $$;
 -- one column of public.orders: 'type|notnull=…|default=…' or 'missing'
 create function pg_temp.col63(p_name text) returns text language sql stable as $$
-  select coalesce((select format('%s|notnull=%s|default=%s', format_type(a.atttypid, a.atttypmod), a.attnotnull, a.atthasdef)
+  select coalesce((select format('%s|notnull=%s|default=%s', format_type(a.atttypid, a.atttypmod), a.attnotnull::text, a.atthasdef::text)
                      from pg_attribute a
                     where a.attrelid = 'public.orders'::regclass and a.attname = p_name and a.attnum > 0
                       and not a.attisdropped), 'missing') $$;
@@ -242,16 +242,16 @@ select is(
 select is(pg_temp.mig63('20261224000002'), 'present',
   '0063 A3: M2 is migration version 20261224000002');
 select is(
-  coalesce((select format('%s|validated=%s', c.contype, c.convalidated) from pg_constraint c
+  coalesce((select format('%s|validated=%s', c.contype, c.convalidated::text) from pg_constraint c
              where c.conrelid = 'public.orders'::regclass and c.conname = 'orders_ready_time'), 'missing'),
   'c|validated=true',
   '0063 A3: CHECK orders_ready_time exists on public.orders (validated)');
 select is(
-  coalesce((select format('unique=%s|cols=%s|partial=%s', i.indisunique,
+  coalesce((select format('unique=%s|cols=%s|partial=%s', i.indisunique::text,
                           (select string_agg(a.attname::text, ',' order by k.n)
                              from unnest(i.indkey::int2[]) with ordinality as k(attnum, n)
                              join pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.attnum),
-                          i.indpred is not null)
+                          (i.indpred is not null)::text)
               from pg_index i
              where i.indexrelid = to_regclass('public.orders_one_open_per_owner') and i.indrelid = 'public.orders'::regclass),
            'missing'),
