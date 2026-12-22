@@ -392,3 +392,16 @@ Checked against architecture.md (main da660fa, incl. 09), the approved spec (dec
 - Owner default (standing instruction 22 Dec 23:09) for the tester's unlisted pins U-1..U-9 — all value swaps or setup walks, none weakens an assertion: U-1 isolation preludes 04/05 give each open order an owner and walk through `ready` (A5 test commit); U-2/U-3 `advance` → new actions (A5); U-4/U-5 TV mock rows/labels (A9); U-6 audit `after` gains `owner_id` (A5); U-7 0046 k 33→34 (A6); U-8 0038 compares the first 25 columns of `staff_unserved_visits` (A4); U-9 `queue-action-guest.test.ts` l.640–649 (A5).
 - R-5: A4 waits until 10's S6 (`STAFF_QUEUE_COLUMNS` + `ice_label`) is on 10's branch and merged here.
 - Next: sdlc-tester A2 (M1 enum `ready`).
+
+#### tester · A2 · 2026-12-23
+- **Read:** CLAUDE.md (fast lane), architecture.md, spec M1/FR-1/AC-25, plan A2 + N-1 + T-1 + A0 handoff (U-1..U-9), 0057 (pattern for enum/USAGE/version rows), 10-M2 `orders_before_update` messages.
+- **Produced:** new `supabase/tests/0063_order_owner.test.sql` part 1, plan(4) (commit 4f5065e `test: 11 A2 order_state ready (red)`): (1) `order_state` labels in enum order = `{locked,queued,preparing,ready,served,completed,cancelled}`; (2) USAGE authenticated + service_role unchanged (guard); (3) migration version `20261224000001` present; (4) a direct owner update `queued → ready` on a guest-visit tea (rolled-back subtransaction) → `23514 orders: invalid transition` (edge trigger fires before `orders_shape`, N-1; queued → ready is no edge before or after A5, so the row stays valid across 11 and needs no later edit). Fixtures: fresh centre `e2e-o63-a` via `checkin_prelude_04.psql`, guest visit, no person data, nothing outlives the transaction. No file aborts: enum via `to_regtype`, history via guarded dynamic SQL, probe in an exception block.
+- **L-1 (order_state value list):** no existing pin on the label list in `supabase/tests/**` (incl. `migrations/*_down.test.sh`: their enum fingerprints compare states at reset versions before 11, unaffected; `04_down` l.251 checks type existence only), `scripts/tests/**`, `packages/domain`, `apps/**`. No edit to any existing test.
+- **Red run:** 51148144843, job `db (pgTAP, ephemeral)` failed, 0063 is the only failing file (Files=60, 3/4 failed):
+  - test 1 enum: have `{locked,queued,preparing,served,completed,cancelled}` (no `ready`) — expected.
+  - test 3 version: have `absent` — expected (no M1 file).
+  - test 4 direct update: have `22P02 invalid input value for enum order_state: "ready"` — expected before M1 (the plan's "green on arrival" holds only after M1; with M1 it becomes the trigger's 23514).
+  - test 2 USAGE: passes (guard).
+- **State:** A2 tests red for the right reason; no testIDs needed.
+- **Assumptions:** M1 applied by the CLI in its own transaction, so `ready` is usable by later files in the same `supabase test db` run [Likely; D-63 precedent]. 10's trigger answers `orders: invalid transition` for queued → ready once the label exists [Certain: 10-M2 l.97 raises that message for any non-edge].
+- **Next:** sdlc-builder A2 (M1 `20261224000001_order_ready_state.sql` verbatim from spec + down `select 1;` with the D-63 comment).
