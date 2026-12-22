@@ -110,7 +110,7 @@ else bad 'member-done-tea: member tea_done by script between the markers, poll w
 
 # 3.
 check_flow 'staff-cancel-refund' "$M/staff-cancel-refund.yaml" "$(printf '%s\n' \
-  'id:queue-more-tea-${output.v1Token}' 'text:Cancel visit…' 'text:Member left' 'text:Refund 1 shake credit to .+' \
+  'id:queue-more-tea-${output.v1Token}' 'text:Cancel visit…' 'text:Member left' 'text:Refund 1 credit to .+' \
   'text:Cancel visit and refund 1 credit')"
 
 # 5.

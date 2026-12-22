@@ -9,6 +9,13 @@
 // Expected first result (RED, CI `web e2e`): each test fails at its named guard (`06 TV board not built`): the page
 // tests on `tv-board` attached, UX-AC-27 on the raw body holding `data-state="starting"`. Set-up (centers, members,
 // check-ins) uses existing helpers and must pass on the red run.
+// 09 amendments (owner OK 21 Dec 18:59, 09 spec Test strategy §2; architect ruling P-12): the board also reads the
+// center name as anon (rpc/tv_center, D-60 amended). AC-13 allows that POST and checks every tv_center response body is
+// exactly the JSON string of the center name (the request body is AC-7, proven in tv-center.test.ts and
+// tv-header.spec.ts); UX-AC-8 replaces the date as well as times, waits for the first name response, and an active
+// empty board now differs from an unknown slug by its name only (UX-AC-21); UX-AC-21 (06) expects the center name
+// exactly once, as tv-center-name's text, and allows it and the date in the visible text (09 UX-AC-27). UX-AC-27 (06,
+// raw server HTML: no center name) is unchanged: it is AC-11's real-stack proof.
 import { formatToken } from '@wp/domain';
 import { expect, test, type Page, type Request } from '@playwright/test';
 import { PHONES } from './helpers';
@@ -27,6 +34,9 @@ import { COPY, PRIVACY, board, guardBoard, rowId } from './test-utils/tv';
 
 const NEEDS_KEY = 'needs a service key for throwaway centers, pool members and check-ins (local and dev only)';
 const TIME = /\d{1,2}:\d{2}(:\d{2})?/g;
+const DATE = /(Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{1,2} (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)/g; // 09 tv-date
+const isCenterRead = (r: { url(): string; request(): { method(): string } }) =>
+  new URL(r.url()).pathname.endsWith('/rest/v1/rpc/tv_center') && r.request().method() === 'POST';
 
 type Busy = { center: CheckInCenter; members: CheckInMember[]; tokens: number[] };
 let busyPromise: Promise<Busy> | null = null;
@@ -68,6 +78,7 @@ test('AC-13 privacy on the wire: rows exactly token_no, kind, state; settings on
   // recorded and fails the test on its own line.
   const boardBodies: string[] = [];
   const settingsBodies: string[] = [];
+  const centerBodies: string[] = []; // 09: response bodies of rpc/tv_center
   const boardReadErrors: string[] = [];
   const supa = (u: string) => /\/(rest|auth|functions|realtime|storage)\/v1\//.test(new URL(u).pathname);
   page.on('request', (r) => {
@@ -76,7 +87,13 @@ test('AC-13 privacy on the wire: rows exactly token_no, kind, state; settings on
   page.on('requestfinished', async (req) => {
     if (req.method() !== 'POST') return;
     const path = new URL(req.url()).pathname;
-    const list = path.endsWith('/rest/v1/rpc/tv_board') ? boardBodies : path.endsWith('/rest/v1/rpc/tv_settings') ? settingsBodies : null;
+    const list = path.endsWith('/rest/v1/rpc/tv_board')
+      ? boardBodies
+      : path.endsWith('/rest/v1/rpc/tv_settings')
+        ? settingsBodies
+        : path.endsWith('/rest/v1/rpc/tv_center')
+          ? centerBodies
+          : null;
     if (list === null) return;
     let text: string;
     try {
@@ -97,6 +114,7 @@ test('AC-13 privacy on the wire: rows exactly token_no, kind, state; settings on
   for (const t of busy.tokens) await expect(page.getByTestId(rowId('tea', t)), `token ${formatToken(t)} shown`).toHaveCount(1);
   await expect.poll(() => boardBodies.length, { message: 'at least 2 board responses', timeout: 15_000 }).toBeGreaterThanOrEqual(2);
   await expect.poll(() => settingsBodies.length, { message: 'at least 1 settings response' }).toBeGreaterThanOrEqual(1);
+  await expect.poll(() => centerBodies.length, { message: '09: at least 1 tv_center response' }).toBeGreaterThanOrEqual(1);
 
   let rowsSeen = 0;
   expect(boardReadErrors, 'no board response body unreadable while the page was open').toEqual([]);
@@ -121,8 +139,12 @@ test('AC-13 privacy on the wire: rows exactly token_no, kind, state; settings on
   }
   const others = supabaseRequests
     .map((r) => `${r.method()} ${new URL(r.url()).pathname}`)
-    .filter((s) => !/^(POST|OPTIONS) .*\/rest\/v1\/rpc\/tv_(board|settings)$/.test(s));
+    .filter((s) => !/^(POST|OPTIONS) .*\/rest\/v1\/rpc\/tv_(board|center|settings)$/.test(s));
   expect(others, 'no other Supabase URL in the page network log').toEqual([]);
+  // 09 (P-12): each name response is the PostgREST scalar reply, one JSON string = the center's name, nothing else
+  for (const [i, text] of centerBodies.entries()) {
+    expect(text.trim(), `tv_center response ${i}: exactly the JSON string of the center name`).toBe(JSON.stringify(busy.center.name));
+  }
 });
 
 test('UX-AC-8 unknown, inactive and empty-queue boards identical', async ({ page }) => {
@@ -138,16 +160,36 @@ test('UX-AC-8 unknown, inactive and empty-queue boards identical', async ({ page
 
   const texts: string[] = [];
   for (const [i, slug] of [unknown, inactive.slug, empty.slug].entries()) {
+    const nameRead = page.waitForResponse(isCenterRead, { timeout: 15_000 }); // 09: the page's first tv_center response
     const res = await page.goto(`/tv/${slug}`);
     if (i === 0) await guardBoard(page);
     expect(res?.status(), `/tv/${slug}: HTTP 200`).toBe(200);
     await waitLive(page, slug);
+    await nameRead;
     await expect(page.getByTestId('tv-empty-tea'), `${slug}: empty tea`).toHaveText(COPY.empty);
     await expect(page.getByTestId('tv-empty-shake'), `${slug}: empty shake`).toHaveText(COPY.empty);
-    texts.push((await board(page).innerText()).replace(TIME, '<time>'));
+    if (i === 2) await expect(page.getByTestId('tv-center-name'), `${slug}: active center shows its name`).toHaveText(empty.name);
+    else await expect(page.getByTestId('tv-center-name'), `${slug}: no name`).toHaveText('');
+    texts.push((await board(page).innerText()).replace(TIME, '<time>').replace(DATE, '<date>'));
   }
   expect(texts[1], 'inactive center = unknown slug').toBe(texts[0]);
-  expect(texts[2], 'active center with an empty queue = unknown slug').toBe(texts[0]);
+  // 09 (UX-AC-21, amends 06 UX-AC-8): the active empty board differs from the unknown slug by its name only. The name
+  // is its own <p> (UX-AC-16), so innerText holds it as one whole line between blank lines (a <p>'s margins give two
+  // line breaks on each side, collapsed by innerText to the larger run). Removing it: drop the name line, and at that
+  // spot only, merge the blank runs before and after it into one run of the larger length (innerText's own collapse
+  // rule, as if the element were display:none). Every other character must then equal the unknown slug's text.
+  expect(texts[2]!.split(empty.name).length - 1, 'active center: its name exactly once').toBe(1);
+  expect(texts[0], 'unknown slug: no center name').not.toContain(empty.name);
+  const lines = texts[2]!.split('\n');
+  const at = lines.indexOf(empty.name);
+  expect(at, 'active center: the name is a whole line of the board text').toBeGreaterThanOrEqual(0);
+  let from = at;
+  while (from > 0 && lines[from - 1] === '') from--;
+  let to = at + 1;
+  while (to < lines.length && lines[to] === '') to++;
+  const blank = Math.max(at - from, to - (at + 1));
+  const withoutName = [...lines.slice(0, from), ...Array<string>(blank).fill(''), ...lines.slice(to)].join('\n');
+  expect(withoutName, 'active center with an empty queue = unknown slug apart from the name line').toBe(texts[0]);
 });
 
 test('UX-AC-21 no personal data in the DOM', async ({ page }) => {
@@ -167,16 +209,30 @@ test('UX-AC-21 no personal data in the DOM', async ({ page }) => {
     expect(html.includes(m.user.name), 'no member display name').toBe(false);
     expect(html.includes(m.user.local), 'no member phone digits').toBe(false);
   }
-  expect(html.includes(busy.center.name), 'no center name').toBe(false);
+  // 09 (UX-AC-27, amends 06 UX-AC-21): the center name appears exactly once, as the text of tv-center-name.
+  await expect(page.getByTestId('tv-center-name'), 'tv-center-name shows the center name').toHaveText(busy.center.name);
+  const html09 = await page.evaluate(() => document.documentElement.outerHTML);
+  expect(html09.split(busy.center.name).length - 1, 'center name exactly once in the DOM').toBe(1);
+  const holders = await page.evaluate((name) => {
+    const out: string[] = [];
+    const w = document.createTreeWalker(document.documentElement, NodeFilter.SHOW_TEXT);
+    for (let n = w.nextNode(); n; n = w.nextNode()) {
+      if ((n.textContent ?? '').includes(name)) out.push(n.parentElement?.getAttribute('data-testid') ?? `<${n.parentElement?.tagName ?? '?'}>`);
+    }
+    return out;
+  }, busy.center.name);
+  expect(holders, 'that occurrence is the text of tv-center-name').toEqual(['tv-center-name']);
+  expect(await page.getByTestId('tv-center-name').textContent(), 'tv-center-name text is exactly the name').toBe(busy.center.name);
 
   // Visible text of tv-board: only §4 copy, tokens and times (text nodes, so CSS text-transform does not matter).
   const allowed = new Set<string>([
     COPY.eyebrow, COPY.heading, COPY.tea, COPY.shake, COPY.queued, COPY.preparing, COPY.servedTea, COPY.servedShake,
     COPY.unknown, COPY.empty, COPY.connecting, COPY.reconnectingNoTime, COPY.startingTitle, COPY.startingBody,
     COPY.staleTitle, COPY.staleBody, COPY.staleHelp, COPY.fallbackTitle, COPY.fallbackBody, COPY.fallbackStaff,
-    COPY.clockPlaceholder, 'Token',
+    COPY.clockPlaceholder, 'Token', busy.center.name,
   ]);
-  const patterns = [/^\d{3,4}$/, /^\d{2}:\d{2}(:\d{2})?$/, /^Live · updated( \d{2}:\d{2}:\d{2})?$/, /^Reconnecting… · last updated( \d{2}:\d{2}:\d{2})?$/, /^\+\d+ more waiting$/];
+  const patterns = [/^\d{3,4}$/, /^\d{2}:\d{2}(:\d{2})?$/, /^Live · updated( \d{2}:\d{2}:\d{2})?$/, /^Reconnecting… · last updated( \d{2}:\d{2}:\d{2})?$/, /^\+\d+ more waiting$/,
+    /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{1,2} (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)$/];
   const nodes = await board(page).evaluate((el) => {
     const out: string[] = [];
     const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);

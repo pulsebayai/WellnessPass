@@ -3,8 +3,10 @@ import { useCallback, useContext, useEffect, useRef, useState, type ComponentRef
 import { AccessibilityInfo, Pressable, RefreshControl, ScrollView, StyleSheet, Text, Vibration, View } from 'react-native';
 import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import { useQueueAction, type QueueActionOutcome } from '../lib/useQueueAction';
+import { istCheckInSpoken, istCheckInTime, istClockSeconds } from '../lib/istTime';
 import type { MyVisit } from '../lib/supabase';
 import { colors, radius } from '../lib/theme';
+import { useLiveClock } from '../lib/useLiveClock';
 import { useVisitStatus, visitEnded } from '../lib/useVisitStatus';
 import { ErrorLine } from './ErrorLine';
 import { OfflineBanner } from './OfflineBanner';
@@ -75,9 +77,34 @@ function teaItem(v: MyVisit, spoken: boolean): string {
   return `${surprise}${v.tea_label}${sep}${temp}`;
 }
 
-type CardProps = { visit: MyVisit; kind: 'tea' | 'shake'; stale: boolean; lastUpdated: string | null };
+type TimeRowProps = { acceptedAt: string; now: number; rowTestID: string; clockTestID: string };
 
-function OrderCard({ visit, kind, stale, lastUpdated }: CardProps) {
+/**
+ * Check-in time + live clock (09 S7, ux §2): one accessible row with the fixed spoken label (N3); the ticking clock is
+ * hidden from accessibility, so no label ever changes with the second. Not rendered if `accepted_at` does not parse.
+ */
+function TimeRow({ acceptedAt, now, rowTestID, clockTestID }: TimeRowProps) {
+  const shown = istCheckInTime(acceptedAt);
+  const spoken = istCheckInSpoken(acceptedAt);
+  if (shown === null || spoken === null) return null;
+  return (
+    <View style={s.timeRow} accessible accessibilityLabel={`Checked in ${spoken}`} testID={rowTestID}>
+      <Text style={s.timeText}>{`Checked in ${shown}`}</Text>
+      <Text
+        style={[s.timeText, s.clockText]}
+        importantForAccessibility="no-hide-descendants"
+        accessibilityElementsHidden
+        testID={clockTestID}
+      >
+        {`Now ${istClockSeconds(now)}`}
+      </Text>
+    </View>
+  );
+}
+
+type CardProps = { visit: MyVisit; kind: 'tea' | 'shake'; stale: boolean; lastUpdated: string | null; now: number };
+
+function OrderCard({ visit, kind, stale, lastUpdated, now }: CardProps) {
   const state = kind === 'tea' ? visit.tea_state : visit.shake_state;
   const shown = orderStateLabel(kind, state, formatToken(visit.token_no));
   const spoken = orderStateLabel(kind, state, spokenToken(visit.token_no));
@@ -89,13 +116,21 @@ function OrderCard({ visit, kind, stale, lastUpdated }: CardProps) {
     (spoken.helper ? ` ${spoken.helper}` : '') +
     (stale && lastUpdated ? ` Last updated ${lastUpdated}.` : '');
   return (
-    <View style={s.card} accessible accessibilityLabel={label}>
-      <View style={s.cardHead}>
-        <Text style={s.cardTitle}>{title}</Text>
-        <OrderStatePill kind={kind} state={state} stale={stale} />
+    <View style={s.card}>
+      <View style={s.cardBlock} accessible accessibilityLabel={label}>
+        <View style={s.cardHead}>
+          <Text style={s.cardTitle}>{title}</Text>
+          <OrderStatePill kind={kind} state={state} stale={stale} />
+        </View>
+        <Text style={s.item}>{item}</Text>
+        {shown.helper ? <Text style={s.helper}>{shown.helper}</Text> : null}
       </View>
-      <Text style={s.item}>{item}</Text>
-      {shown.helper ? <Text style={s.helper}>{shown.helper}</Text> : null}
+      <TimeRow
+        acceptedAt={visit.accepted_at}
+        now={now}
+        rowTestID={`visit-card-time-${kind}`}
+        clockTestID={`visit-card-clock-${kind}`}
+      />
     </View>
   );
 }
@@ -285,6 +320,10 @@ export function VisitStatusScreen({ centerId, notice, placed: placedProp, onClos
     return () => clearTimeout(t);
   }, [target]);
 
+  // One live clock per screen (09 S7, P-11): only while a visit is shown with a parsable check-in time.
+  const showTimeRow = visit !== null && visit !== undefined && istCheckInTime(visit.accepted_at) !== null;
+  const now = useLiveClock(showTimeRow);
+
   const time = updatedAt ? clock(updatedAt) : null;
   const stale = !online;
 
@@ -332,7 +371,7 @@ export function VisitStatusScreen({ centerId, notice, placed: placedProp, onClos
             <Text style={s.bodyText}>{`Token ${token} at ${center} was cancelled at the counter.`}</Text>
             <Text style={s.bodyText}>
               {visit.refunded === true
-                ? `1 shake credit was returned to your balance at ${center}.`
+                ? `1 credit was returned to your balance at ${center}.`
                 : 'Ask at the counter if you have a question about your credit.'}
             </Text>
           </View>
@@ -343,14 +382,18 @@ export function VisitStatusScreen({ centerId, notice, placed: placedProp, onClos
           </View>
         ) : (
           <>
-            <OrderCard visit={visit} kind="tea" stale={stale} lastUpdated={time} />
-            <OrderCard visit={visit} kind="shake" stale={stale} lastUpdated={time} />
+            <OrderCard visit={visit} kind="tea" stale={stale} lastUpdated={time} now={now} />
+            <OrderCard visit={visit} kind="shake" stale={stale} lastUpdated={time} now={now} />
             {visit.status === 'active' && visit.tea_state === 'served' ? (
               <DoneWithTea key={visit.visit_id} visit={visit} online={online} reread={reread} />
             ) : null}
           </>
         )}
-        {cancelled ? null : <Text style={s.bodyText}>{`1 shake credit used at ${center}.`}</Text>}
+        {ended ? (
+          // Q-1 (a), P-8: one time row under the completed / cancelled block, same shape as the card row.
+          <TimeRow acceptedAt={visit.accepted_at} now={now} rowTestID="visit-ended-time" clockTestID="visit-ended-clock" />
+        ) : null}
+        {cancelled ? null : <Text style={s.bodyText}>{`1 credit used at ${center}.`}</Text>}
         {stale ? (
           time ? <Text style={s.updated}>{`Last updated ${time}`}</Text> : null
         ) : failed ? (
@@ -429,6 +472,19 @@ const s = StyleSheet.create({
   inkText: { color: colors.ink },
   h1: { color: colors.ink, fontSize: 24, fontWeight: '700' },
   card: { backgroundColor: colors.paper, borderRadius: radius.card, borderWidth: 1, borderColor: colors.line, padding: 20, gap: 8 },
+  cardBlock: { gap: 8 },
+  timeRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    rowGap: 4,
+    columnGap: 12,
+    borderTopWidth: 1,
+    borderTopColor: colors.line,
+    paddingTop: 4,
+  },
+  timeText: { color: colors.ink, fontSize: 14 },
+  clockText: { fontWeight: '600', fontVariant: ['tabular-nums'] },
   cardHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 },
   cardTitle: { color: colors.ink, fontSize: 18, fontWeight: '600' },
   item: { color: colors.ink, fontSize: 16 },

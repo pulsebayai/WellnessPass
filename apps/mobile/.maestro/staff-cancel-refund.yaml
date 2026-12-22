@@ -53,7 +53,7 @@ onFlowComplete:
 - extendedWaitUntil:
     visible: { text: "Member left", checked: true }
     timeout: 10000
-- tapOn: "Refund 1 shake credit to .+"
+- tapOn: "Refund 1 credit to .+"
 - extendedWaitUntil:
     visible: "Cancel visit and refund 1 credit"
     timeout: 10000
@@ -79,7 +79,7 @@ onFlowComplete:
 - extendedWaitUntil:
     visible: "Cancel token ${output.v2Token}\\?"
     timeout: 10000
-- assertVisible: "Refund 1 shake credit to .+"
+- assertVisible: "Refund 1 credit to .+"
 - tapOn: "Member left"
 - extendedWaitUntil:
     visible: { text: "Member left", checked: true }

@@ -7,7 +7,7 @@
 --       (p_actor uuid, p_gate text, p_center_id uuid);
 --     * restated 08-B lines (spec Test strategy §3 row B17; 0009 l.94–100 / 0028 / 0037 and 0009 l.77–83 pin the same
 --       sets and stay unedited): the authenticated private EXECUTE set is still exactly the 10 D-24 names; anon's
---       definer set is still exactly {tv_board(text), tv_settings()}.
+--       definer set is exactly {tv_board(text), tv_center(text), tv_settings()} (09 value swap, owner-approved).
 --   part B3 (appended): AC-B17 for the four public definer functions of SQL §3–§6 (one overload each, plpgsql,
 --     SECURITY DEFINER, proconfig exactly {search_path=""}, returns jsonb, argument names exact, EXECUTE service_role
 --     only); lock text pins (R-T8: rename / set_active / reorder bodies hold 'for no key update', no body holds another
@@ -80,8 +80,8 @@ select is(
             where p.pronamespace = 'public'::regnamespace and p.prosecdef
               and not exists (select 1 from pg_depend d where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e')
               and has_function_privilege('anon', p.oid, 'EXECUTE')) f),
-  array['public.tv_board(text)', 'public.tv_settings()']::text[],
-  '0055: public definers with anon EXECUTE still exactly {public.tv_board(text), public.tv_settings()} (08-B line)');
+  array['public.tv_board(text)', 'public.tv_center(text)', 'public.tv_settings()']::text[],
+  '0055: public definers with anon EXECUTE exactly {public.tv_board(text), public.tv_center(text), public.tv_settings()} (08-B line, 09 value)');
 
 -- =====================================================================================================================
 -- part B3: the four public definer functions (AC-B17) (4) ------------------------------------------------------------
