@@ -353,3 +353,67 @@ test.describe('13 poster routes: not signed in / not admitted', () => {
     }
   });
 });
+
+// =====================================================================================================================
+// 13 P3 — print-path CSP (AC-12 CSP half, N; spec API §4, NFR Security; plan P3). Read-only, fixture CA …0003.
+// The print path (200 and every refusal) carries exactly one Content-Security-Policy value equal to the strict
+// policy; the PNG route, the console and /console/poster keep the global one (the path entry must not leak).
+// Red at the P3 test commit: the print path still carries the global CSP (string mismatch).
+// =====================================================================================================================
+const STRICT_PRINT_CSP =
+  "default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+function cspValues(res: APIResponse): string[] {
+  return res.headersArray().filter((x) => x.name.toLowerCase() === 'content-security-policy').map((x) => x.value);
+}
+
+function expectStrictCsp(res: APIResponse, what: string) {
+  expect(cspValues(res), `${what}: exactly one CSP header, equal to the strict print policy`).toEqual([STRICT_PRINT_CSP]);
+}
+
+function expectGlobalCsp(res: APIResponse, what: string) {
+  const v = cspValues(res);
+  expect(v.length, `${what}: exactly one CSP header`).toBe(1);
+  expect(v[0], `${what}: not the strict print policy`).not.toBe(STRICT_PRINT_CSP);
+  expect(v[0], `${what}: global default-src`).toContain("default-src 'self'");
+  expect(v[0], `${what}: global script-src`).toContain("script-src 'self' 'unsafe-inline'");
+  expect(v[0], `${what}: global frame-ancestors`).toContain("frame-ancestors 'none'");
+}
+
+test.describe('13 P3 print-path CSP: center admin (fixture …0003)', () => {
+  test.use({ storageState: storageFor('ca') });
+
+  test('AC-12 CSP (N): print 200 carries exactly the strict CSP', async ({ page }) => {
+    needKey();
+    const id = await fixtureCenterId('e2e-center');
+    const res = await get(page, printUrl(id));
+    expect(res.status(), 'status').toBe(200);
+    expectStrictCsp(res, 'print 200');
+  });
+
+  test('AC-12 CSP (N): print refusals (R-403 other center, R-403 random id, R-400) carry exactly the strict CSP', async ({ page }) => {
+    needKey();
+    const other = await fixtureCenterId('e2e-center-b');
+    const r403 = await get(page, printUrl(other));
+    expect(r403.status(), 'other center → 403').toBe(403);
+    expectStrictCsp(r403, 'print R-403 (other center)');
+    const rRandom = await get(page, printUrl(RANDOM_V4));
+    expect(rRandom.status(), 'random id → 403').toBe(403);
+    expectStrictCsp(rRandom, 'print R-403 (random id)');
+    const r400 = await get(page, `${PRINT_PATH}?center=abc`);
+    expect(r400.status(), 'malformed id → 400').toBe(400);
+    expectStrictCsp(r400, 'print R-400');
+  });
+
+  test('AC-12 CSP (N): the PNG route, /console and /console/poster keep the global CSP (path entry does not leak)', async ({ page }) => {
+    needKey();
+    const id = await fixtureCenterId('e2e-center');
+    const png = await get(page, pngUrl(id));
+    expect(png.status(), 'PNG 200').toBe(200);
+    expectGlobalCsp(png, 'PNG 200');
+    expectGlobalCsp(await get(page, `${PNG_PATH}?center=abc`), 'PNG R-400');
+    // /console/poster (the page, P4) shares the print path's prefix; whatever its status, the global CSP applies.
+    expectGlobalCsp(await get(page, '/console/poster'), '/console/poster');
+    expectGlobalCsp(await page.request.get('/console'), '/console');
+  });
+});
