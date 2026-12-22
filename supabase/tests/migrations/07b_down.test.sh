@@ -460,7 +460,7 @@ fingerprint > "$tmp/f_reup"
 cmp -s "$tmp/f07b" "$tmp/f_reup" || fail "supabase db reset --version $V5 re-applies 07-B: catalog = F07B" "$(fp_diff "$tmp/f07b" "$tmp/f_reup")"
 pass "supabase db reset --version $V5 re-applies 07-B: catalog = F07B"
 supabase db reset --local >/dev/null 2>&1 || fail "final full reset (all migrations): 07-B objects present" "supabase db reset failed"
-[ "$(q "select to_regprocedure('$GUEST_FN') is not null and to_regtype('public.visit_kind') is not null
+[ "$(q "select exists (select 1 from pg_proc where pronamespace = 'public'::regnamespace and proname = 'queue_create_guest_visit') and to_regtype('public.visit_kind') is not null
                and exists (select 1 from pg_attribute where attrelid = 'public.visits'::regclass and attname = 'kind'
                                                          and not attisdropped)")" = t ] \
   || fail "final full reset (all migrations): 07-B objects present" "07-B objects missing after the full reset"

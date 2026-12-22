@@ -94,7 +94,7 @@ select i, c from unnest(array[
   'temperature_label:text', 'surprise:boolean', 'tea_queued_at:timestamp with time zone',
   'tea_state_changed_at:timestamp with time zone', 'shake_order_id:uuid', 'shake_state:order_state',
   'shake_label:text', 'shake_queued_at:timestamp with time zone', 'shake_state_changed_at:timestamp with time zone',
-  'refunded:boolean', 'visit_kind:visit_kind']) with ordinality as x(c, i);
+  'refunded:boolean', 'visit_kind:visit_kind', 'ice_label:text']) with ordinality as x(c, i);
 create function pg_temp.viewcols05(p_view text) returns text[] language sql stable as $$
   select array(select a.attname || ':' || regexp_replace(format_type(a.atttypid, a.atttypmod), '^public\.', '')
                  from pg_attribute a
@@ -102,9 +102,9 @@ create function pg_temp.viewcols05(p_view text) returns text[] language sql stab
                 order by a.attnum)
 $$;
 select is(pg_temp.viewcols05('staff_queue'), array(select c from pg_temp.cols05 order by i),
-  'staff_queue: exactly the 24 spec columns in spec order (names + types)');
+  'staff_queue: exactly the 25 spec columns in spec order (names + types)');
 select is(pg_temp.viewcols05('staff_unserved_visits'), array(select c from pg_temp.cols05 order by i),
-  'staff_unserved_visits: the same 24 columns in the same order (spec: the same select list)');
+  'staff_unserved_visits: the same 25 columns in the same order (spec: the same select list)');
 -- the app's explicit select list (@wp/domain STAFF_QUEUE_COLUMNS, P-3 / AC-28): every name is a staff_queue column
 select is(
   array(select n from unnest(array['visit_id', 'center_id', 'service_day', 'token_no', 'visit_status', 'member_name',

@@ -178,7 +178,7 @@ select is(
 -- D-51 not needed). EXECUTE service_role only (AC-14); argument names checked (member-checkin calls it by name) -----
 create temp table g28_ci (sig text not null);
 insert into pg_temp.g28_ci values
-  ('public.member_check_in(uuid, uuid, text, text, uuid, boolean, uuid, uuid, integer)');
+  ('public.member_check_in(uuid, uuid, text, text, uuid, boolean, uuid, uuid, integer, uuid)');
 select ok(to_regprocedure(c.sig) is not null and has_function_privilege('service_role', to_regprocedure(c.sig), 'EXECUTE'),
   format('%s exists; service_role has EXECUTE', c.sig))
   from pg_temp.g28_ci c;
@@ -194,14 +194,14 @@ select is((select format_type(p.prorettype, null) from pg_proc p where p.oid = t
   format('%s returns jsonb', c.sig))
   from pg_temp.g28_ci c;
 select is((select p.proargnames::text from pg_proc p where p.oid = to_regprocedure(c.sig)),
-  '{p_actor,p_request_id,p_request_hash,p_center_slug,p_tea_flavor_id,p_surprise,p_temperature_id,p_shake_id,p_scan_to_submit_ms}',
+  '{p_actor,p_request_id,p_request_hash,p_center_slug,p_tea_flavor_id,p_surprise,p_temperature_id,p_shake_id,p_scan_to_submit_ms,p_ice_id}',
   format('%s argument names as spec M2', c.sig))
   from pg_temp.g28_ci c;
 select is(
   (select format('lang=%s volatile=%s secdef=%s search_path_empty=%s', l.lanname, p.provolatile, p.prosecdef::text,
                  coalesce(p.proconfig @> array['search_path=""'], false)::text)
      from pg_proc p join pg_language l on l.oid = p.prolang
-    where p.oid = to_regprocedure('public.member_check_in(uuid, uuid, text, text, uuid, boolean, uuid, uuid, integer)')),
+    where p.oid = to_regprocedure('public.member_check_in(uuid, uuid, text, text, uuid, boolean, uuid, uuid, integer, uuid)')),
   'lang=plpgsql volatile=v secdef=true search_path_empty=true',
   'public.member_check_in: plpgsql, VOLATILE, SECURITY DEFINER, search_path ''''');
 select is((select count(*)::int from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = 'member_check_in'), 1,
