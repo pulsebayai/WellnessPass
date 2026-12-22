@@ -4,7 +4,7 @@
 --   AC-1 catalog: public.tv_center(text) is exactly one overload named tv_center in public; language sql, STABLE,
 --     SECURITY DEFINER, proconfig exactly {search_path=""}, returns text, not set-returning, argument names
 --     {p_center_slug}; EXECUTE anon + service_role only (none for PUBLIC, authenticated). Body pin: prosrc,
---     whitespace-normalised, equals the spec body, so the function reads only centers.name/slug/is_active.
+--     trimmed of leading and trailing whitespace (newlines included), equals exactly the spec body, so the function reads only centers.name/slug/is_active.
 --   AC-2: the public SECURITY DEFINER functions with anon EXECUTE (extension members excluded) are exactly
 --     {public.tv_board(text), public.tv_center(text), public.tv_settings()} (sorted collate "C" array equality);
 --     the same set is pinned in 0009 and 0055 (owner-approved value swaps); this file repeats it with its own line.
@@ -70,18 +70,18 @@ select is((select count(*)::int from pg_proc p
             where p.pronamespace = 'public'::regnamespace and p.proname = 'tv_center'),
           1, '0056 AC-1: exactly one function named tv_center in public');
 select is(coalesce((select format('lang=%s volatile=%s definer=%s config=%s returns=%s retset=%s argnames=%s',
-                                  l.lanname, p.provolatile, p.prosecdef, p.proconfig::text,
-                                  p.prorettype::regtype::text, p.proretset, p.proargnames::text)
+                                  l.lanname, p.provolatile, p.prosecdef::text, p.proconfig::text,
+                                  p.prorettype::regtype::text, p.proretset::text, p.proargnames::text)
                       from pg_proc p join pg_language l on l.oid = p.prolang
                      where p.oid = to_regprocedure('public.tv_center(text)')), 'missing'),
           'lang=sql volatile=s definer=true config={"search_path=\"\""} returns=text retset=false argnames={p_center_slug}',
           '0056 AC-1: public.tv_center(text): language sql, STABLE, SECURITY DEFINER, search_path '''', returns text, not set-returning, argument names {p_center_slug}');
 select is(pg_temp.exec56('public.tv_center(text)'), 'anon,service_role',
           '0056 AC-1: EXECUTE on public.tv_center(text) for anon and service_role only (none for PUBLIC, authenticated)');
-select is(coalesce((select regexp_replace(btrim(p.prosrc), '\s+', ' ', 'g') from pg_proc p
+select is(coalesce((select btrim(p.prosrc, E' \n\t\r') from pg_proc p
                      where p.oid = to_regprocedure('public.tv_center(text)')), 'missing'),
           'select c.name from public.centers c where c.slug = p_center_slug and c.is_active',
-          '0056 AC-1/AC-3: tv_center body (whitespace-normalised) equals the spec text: reads centers.name/slug/is_active only');
+          '0056 AC-1/AC-3: tv_center body (trimmed at both ends only) equals the spec text: reads centers.name/slug/is_active only');
 select is((select count(*)::int from pg_proc p
             where p.pronamespace = 'public'::regnamespace and p.proname like 'tv\_%'),
           3, '0056 AC-4 aid: public functions named tv_* = 3 (tv_board, tv_center, tv_settings)');
