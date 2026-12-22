@@ -286,3 +286,11 @@ Checked against architecture.md, spec.md (approved; rulings Q-T1..Q-T5, Test str
 - **Assumptions:** [Likely] Next's `headers()` applies to the 404 `/console/poster` response (the guard passed today, so yes before P3; P4 replaces the 404). [Likely] the later `headers()` entry replaces the global CSP value rather than adding a second header (spec R-3; test (1)/(2) pin exactly one value).
 - **testIDs:** none.
 - **Next:** sdlc-builder — P3 (`apps/web/next.config.ts` only: the one appended `headers()` entry).
+
+#### builder · P3 · 2026-12-22
+- **Read:** CLAUDE.md, architecture.md, spec.md (NFR Security, API §4), plan.md P3 + tester P3 handoff (red 51008872326), `apps/web/next.config.ts`, `e2e/poster.spec.ts` l.375–420.
+- **Produced:** commit cbf523c `build: 13 P3 print-path CSP` — `apps/web/next.config.ts` only: one `headers()` entry appended after the global `'/:path*'` entry, `source: '/console/poster/print'`, `Content-Security-Policy` = the strict string from plan P3; global entry unchanged byte for byte. Built `routes-manifest.json` lists the two entries in that order. Local `pnpm lint`, `pnpm typecheck`, `pnpm build` 0 errors.
+- **Green run 51011985083** (cbf523c): all jobs success incl. `web e2e` (poster.spec.ts :386, :394, :408 pass; tv/smoke CSP checks unedited).
+- **State:** P3 built, awaiting verifier. No deviation: Next applied the later entry's value (one CSP header), so the negative-lookahead fallback was not needed.
+- **Assumptions:** [Certain] files ⊆ P3 list. [Likely] Vercel applies `headers()` the same way as `next start` in CI (same routes manifest).
+- **Next:** sdlc-verifier — P3.
