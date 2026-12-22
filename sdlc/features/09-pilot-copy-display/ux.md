@@ -232,7 +232,7 @@ Tests: jest-expo + RNTL for mobile (fake timers, `TZ` set to a non-IST zone, e.g
 | `tv-date` | `<p>` IST date | TV | always in the DOM; empty before the first tick and in fallback |
 | `visit-card-time-tea`, `visit-card-time-shake` | the accessible time row in each card | Android visit status | active (and ended per Q-1) |
 | `visit-card-clock-tea`, `visit-card-clock-shake` | the `Now …` Text in each row | Android visit status | same |
-| `price-line` | the `Tea + Shake Combo - 1 Credit` Text | Android wallet, Confirm, Order | where shown |
+| `wallet-price-line`, `confirm-price-line`, `order-price-line` | the `Tea + Shake Combo - 1 Credit` Text, one id per screen (architect plan P-9, 22 Dec: a single id on three screens would let a wait pass on the wrong screen) | Android wallet, Confirm, Order | where shown |
 
 `tv-clock` and every 06 id are unchanged. Final ids are the tester's to list in its handoff (10 Dec rule); these are proposals.
 
