@@ -1902,3 +1902,383 @@ describe('VisitStatusScreen — "Updated" footer above the Android navigation ba
     expect(b9gClearance(updated, 0)).toBeLessThanOrEqual(FOOTER_BASE);
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// 09 S7 (batch W-CLOCK) — check-in time + live clock on the visit cards (spec AC-17, AC-18; ux §2, UX-AC-5..13;
+// plan S7 + Architect review P-8, P-10, P-11). Appended; no case, helper or mock line above is changed.
+// Contract (plan S7):
+//   - One `useLiveClock(showTimeRow)` per screen (one 1000 ms `setInterval`, shared by both cards); `showTimeRow` = a
+//     visit is shown (cards or the completed/cancelled block) and `istCheckInTime(visit.accepted_at) !== null`. No
+//     1 s interval in loading, first-load error, no visit, unparsable `accepted_at`, blurred or background.
+//   - Each card = plain container with (1) the existing accessible block, label unchanged, and (2) a time row View:
+//     `accessible`, `accessibilityLabel` `Checked in {istCheckInSpoken}`, testID `visit-card-time-tea|shake`, no role,
+//     `flexDirection: 'row'`, `flexWrap: 'wrap'`, `justifyContent: 'space-between'`, holding the Text
+//     `Checked in {istCheckInTime}` (ink, 14) and the clock Text `Now {istClockSeconds}` (ink, 14, 600, tabular-nums,
+//     `importantForAccessibility="no-hide-descendants"`, `accessibilityElementsHidden`, testID
+//     `visit-card-clock-tea|shake`). No live region, no announcement, no label that changes with the second.
+//   - Q-1 (a), P-8: one row of the same shape under the completed / cancelled block: testIDs `visit-ended-time`,
+//     `visit-ended-clock`.
+// The device zone is forced to UTC−05:00 for this block (test-utils/deviceZone.ts; jest's sandboxed process.env cannot
+// change TZ), so IST is proven by the fixed offset, not by the device zone.
+// ---------------------------------------------------------------------------------------------
+import { forceNonIstDeviceZone as s7ForceZone } from '../test-utils/deviceZone';
+describe('VisitStatusScreen — check-in time + live clock (09 S7)', () => {
+  const S7_NOW = new Date('2026-12-21T05:13:07.000Z'); // 10:43:07 am IST
+  const S7_ACCEPTED = '2026-12-21T05:12:30.000+00:00'; // 10:42 am IST
+  const S7_SHOWN = 'Checked in 21 Dec, 10:42 am';
+  const S7_LABEL = 'Checked in 21 December, 10:42 am';
+  const s7Visit = (over: Record<string, unknown> = {}) => b6({ accepted_at: S7_ACCEPTED, service_day: '2026-12-21', ...over });
+  const s7Completed = () =>
+    b6({
+      accepted_at: S7_ACCEPTED,
+      service_day: '2026-12-21',
+      status: 'completed',
+      end_reason: 'served',
+      ended_at: '2026-12-21T05:40:00.000+00:00',
+      tea_state: 'completed',
+      shake_state: 'served',
+    });
+  const s7Cancelled = () =>
+    b6({
+      accepted_at: S7_ACCEPTED,
+      service_day: '2026-12-21',
+      status: 'cancelled',
+      end_reason: 'staff_cancelled',
+      ended_at: '2026-12-21T05:30:00.000+00:00',
+      tea_state: 'cancelled',
+      shake_state: 'cancelled',
+      refunded: false,
+    });
+
+  const ROW = { tea: 'visit-card-time-tea', shake: 'visit-card-time-shake', ended: 'visit-ended-time' } as const;
+  const CLOCK = { tea: 'visit-card-clock-tea', shake: 'visit-card-clock-shake', ended: 'visit-ended-clock' } as const;
+  type S7Where = keyof typeof ROW;
+  const s7Row = (w: S7Where) => screen.getByTestId(ROW[w]);
+  const s7Clock = (w: S7Where) => screen.getByTestId(CLOCK[w], { includeHiddenElements: true });
+  const s7ClockText = (w: S7Where) => textOf(s7Clock(w) as never);
+  const s7NoRows = () => {
+    for (const id of [...Object.values(ROW), ...Object.values(CLOCK)]) {
+      expect(screen.queryByTestId(id, { includeHiddenElements: true })).toBeNull();
+    }
+    expect(screen.queryAllByText(/^Now /, { includeHiddenElements: true })).toHaveLength(0);
+    expect(screen.queryAllByText(/^Checked in /, { includeHiddenElements: true })).toHaveLength(0);
+  };
+  const s7Entry = (testID: string) => {
+    const e = b9Walk().find((x) => x.node.props.testID === testID);
+    if (!e) throw new Error(`no host element with testID ${testID}`);
+    return e;
+  };
+
+  // Live 1000 ms intervals (created minus cleared): the clock's timer, told apart from the 10 s status poll.
+  let siSpy: jest.SpyInstance;
+  let ciSpy: jest.SpyInstance;
+  const live1s = () => {
+    const cleared = new Set(ciSpy.mock.calls.map((c) => c[0]));
+    return siSpy.mock.calls
+      .map((c, i) => (c[1] === 1000 ? { id: siSpy.mock.results[i]?.value } : null))
+      .filter((x): x is { id: unknown } => x !== null && !cleared.has(x.id)).length;
+  };
+
+  let s7RestoreZone: (() => void) | undefined;
+  afterEach(() => {
+    s7RestoreZone?.();
+    s7RestoreZone = undefined;
+  });
+
+  beforeEach(() => {
+    s7RestoreZone = s7ForceZone();
+    expect(new Date(S7_NOW).getTimezoneOffset()).toBe(300); // the forced zone took effect (not IST, −330)
+    expect(new Date(S7_NOW).getHours()).toBe(0); // 00:13 local, 10:43 IST
+    jest.setSystemTime(S7_NOW);
+    mockFetch.mockResolvedValue(s7Visit());
+    siSpy = jest.spyOn(globalThis, 'setInterval');
+    ciSpy = jest.spyOn(globalThis, 'clearInterval');
+    jest.spyOn(ReactNative.Vibration, 'vibrate').mockImplementation(() => undefined);
+  });
+
+  it('AC-17 / UX-AC-5: both cards show "Checked in 21 Dec, 10:42 am" in a time row; card labels unchanged', async () => {
+    const first = await renderStatus();
+    for (const w of ['tea', 'shake'] as const) {
+      const row = s7Row(w);
+      expect(within(row).getByText(S7_SHOWN)).toBeOnTheScreen();
+      expect(within(row).getByTestId(CLOCK[w], { includeHiddenElements: true })).toBeTruthy();
+    }
+    // UX-AC-5 other values (same screen, fresh mounts).
+    expect(teaCard().props.accessibilityLabel).toBe(B9_TEA_QUEUED);
+    expect(shakeCard().props.accessibilityLabel).toBe(B9_SHAKE_LOCKED);
+    await first.view.unmount();
+    for (const [iso, shown] of [
+      ['2026-12-20T18:35:00Z', 'Checked in 21 Dec, 12:05 am'],
+      ['2026-12-21T06:30:00Z', 'Checked in 21 Dec, 12:00 pm'],
+    ] as const) {
+      mockFetch.mockResolvedValue(s7Visit({ accepted_at: iso }));
+      const next = await renderStatus();
+      expect(within(s7Row('tea')).getByText(shown)).toBeOnTheScreen();
+      expect(within(s7Row('shake')).getByText(shown)).toBeOnTheScreen();
+      await next.view.unmount();
+    }
+  });
+
+  it('AC-18 / UX-AC-6: "Now 10:43:07 am" on both cards, +1 s → "Now 10:43:08 am" on both, one 1 s interval for the screen', async () => {
+    const { view } = await renderStatus();
+    expect(s7ClockText('tea')).toBe('Now 10:43:07 am');
+    expect(s7ClockText('shake')).toBe('Now 10:43:07 am');
+    expect(live1s()).toBe(1);
+    await advance(1000);
+    expect(s7ClockText('tea')).toBe('Now 10:43:08 am');
+    expect(s7ClockText('shake')).toBe('Now 10:43:08 am');
+    for (let i = 0; i < 3; i++) await advance(1000);
+    expect(s7ClockText('tea')).toBe('Now 10:43:11 am');
+    expect(s7ClockText('shake')).toBe(s7ClockText('tea'));
+    expect(live1s()).toBe(1);
+    // The clock adds no read: still the one mount read before the 10 s poll.
+    expect(reads()).toBe(1);
+    await view.unmount();
+    expect(live1s()).toBe(0);
+  });
+
+  it('UX-AC-6 midnight: 11:59:59 pm → 12:00:00 am; the check-in date stays "21 Dec"', async () => {
+    jest.setSystemTime(new Date('2026-12-21T18:29:59.000Z'));
+    await renderStatus();
+    expect(s7ClockText('tea')).toBe('Now 11:59:59 pm');
+    await advance(1000);
+    expect(s7ClockText('tea')).toBe('Now 12:00:00 am');
+    expect(s7ClockText('shake')).toBe('Now 12:00:00 am');
+    expect(within(s7Row('tea')).getByText(S7_SHOWN)).toBeOnTheScreen();
+  });
+
+  it('UX-AC-7: blur → no 1 s timer, clock frozen; refocus after 30 s → current time at once; background the same; unmount → none', async () => {
+    const { props, view } = await renderStatus();
+    await advance(2000);
+    expect(s7ClockText('tea')).toBe('Now 10:43:09 am');
+
+    mockFocused.current = false;
+    await rerenderStatus(view, props);
+    expect(live1s()).toBe(0);
+    await advance(30_000);
+    expect(s7ClockText('tea')).toBe('Now 10:43:09 am');
+    expect(live1s()).toBe(0);
+
+    mockFocused.current = true;
+    await rerenderStatus(view, props);
+    expect(s7ClockText('tea')).toBe('Now 10:43:39 am');
+    expect(s7ClockText('shake')).toBe('Now 10:43:39 am');
+    expect(live1s()).toBe(1);
+    await advance(1000);
+    expect(s7ClockText('tea')).toBe('Now 10:43:40 am');
+
+    await setAppState('background');
+    expect(live1s()).toBe(0);
+    await advance(30_000);
+    expect(s7ClockText('tea')).toBe('Now 10:43:40 am');
+    await setAppState('active');
+    await flush();
+    expect(s7ClockText('tea')).toBe('Now 10:44:10 am');
+    expect(live1s()).toBe(1);
+
+    await view.unmount();
+    expect(live1s()).toBe(0);
+  });
+
+  it('UX-AC-8: loading, first-load error and no visit → no time row, no "Now …", no 1 s timer', async () => {
+    // Loading: first read held.
+    mockFetch.mockReset();
+    const held = readLater();
+    let { view } = await renderStatus();
+    expect(screen.getByText(LOADING)).toBeOnTheScreen();
+    s7NoRows();
+    await advance(3000);
+    expect(live1s()).toBe(0);
+    held.resolve(null);
+    await flush();
+    await view.unmount();
+
+    // First-load error.
+    mockFetch.mockReset();
+    mockFetch.mockRejectedValue(new Error('network'));
+    ({ view } = await renderStatus());
+    expect(screen.getByText(B9_LOAD_ERROR)).toBeOnTheScreen();
+    s7NoRows();
+    await advance(3000);
+    expect(live1s()).toBe(0);
+    await view.unmount();
+
+    // No active visit.
+    mockFetch.mockReset();
+    mockFetch.mockResolvedValue(null);
+    ({ view } = await renderStatus());
+    expect(screen.getByText(B9_NOT_FOUND)).toBeOnTheScreen();
+    s7NoRows();
+    await advance(3000);
+    expect(live1s()).toBe(0);
+    await view.unmount();
+  });
+
+  it('Q-1 (a) completed: one row under "Enjoy your shake!" (visit-ended-time / -clock), ticking; no card rows; polling stopped', async () => {
+    await renderStatus();
+    mockFetch.mockResolvedValue(s7Completed());
+    await advance(REFRESH_MS);
+    expect(screen.getByRole('header', { name: B9_ENDED_H1 })).toBeOnTheScreen();
+    expect(screen.queryByTestId(ROW.tea)).toBeNull();
+    expect(screen.queryByTestId(ROW.shake)).toBeNull();
+    const row = s7Row('ended');
+    expect(row.props.accessible).toBe(true);
+    expect(row.props.accessibilityLabel).toBe(S7_LABEL);
+    expect(within(row).getByText(S7_SHOWN)).toBeOnTheScreen();
+    expect(s7ClockText('ended')).toBe('Now 10:43:17 am');
+    const clock = s7Entry(CLOCK.ended);
+    expect(clock.node.props.importantForAccessibility).toBe('no-hide-descendants');
+    expect(clock.node.props.accessibilityElementsHidden).toBe(true);
+    // Under the ended block: after its body line in reading order.
+    const order = b9Walk();
+    const bodyIdx = order.findIndex((e) => e.node.type === 'Text' && b9OwnText(e.node) === B9_ENDED_BODY);
+    const rowIdx = order.findIndex((e) => e.node.props.testID === ROW.ended);
+    expect(bodyIdx).toBeGreaterThanOrEqual(0);
+    expect(rowIdx).toBeGreaterThan(bodyIdx);
+    // The clock keeps ticking after polling stopped.
+    const n = reads();
+    expect(live1s()).toBe(1);
+    await advance(3000);
+    expect(s7ClockText('ended')).toBe('Now 10:43:20 am');
+    expect(reads()).toBe(n);
+  });
+
+  it('Q-1 (a) first read already ended (active, shake served): ended row shown, no card rows', async () => {
+    mockFetch.mockResolvedValue(s7Visit({ tea_state: 'completed', shake_state: 'served' }));
+    await renderStatus();
+    expect(screen.getByRole('header', { name: B9_ENDED_H1 })).toBeOnTheScreen();
+    expect(s7Row('ended').props.accessibilityLabel).toBe(S7_LABEL);
+    expect(s7ClockText('ended')).toBe('Now 10:43:07 am');
+    expect(screen.queryByTestId(ROW.tea)).toBeNull();
+    expect(live1s()).toBe(1);
+  });
+
+  it('Q-1 (a) cancelled: one row under the cancelled block, same shape; no card rows', async () => {
+    await renderStatus();
+    mockFetch.mockResolvedValue(s7Cancelled());
+    await advance(REFRESH_MS);
+    expect(screen.getByRole('header', { name: B6_CANCELLED_H1 })).toBeOnTheScreen();
+    expect(screen.queryByTestId(ROW.tea)).toBeNull();
+    expect(screen.queryByTestId(ROW.shake)).toBeNull();
+    const row = s7Row('ended');
+    expect(row.props.accessible).toBe(true);
+    expect(row.props.accessibilityLabel).toBe(S7_LABEL);
+    expect(within(row).getByText(S7_SHOWN)).toBeOnTheScreen();
+    const order = b9Walk();
+    const bodyIdx = order.findIndex((e) => e.node.type === 'Text' && b9OwnText(e.node) === B6_NOT_REFUNDED);
+    expect(order.findIndex((e) => e.node.props.testID === ROW.ended)).toBeGreaterThan(bodyIdx);
+    expect(bodyIdx).toBeGreaterThanOrEqual(0);
+    await advance(1000);
+    expect(s7ClockText('ended')).toBe('Now 10:43:18 am');
+    expect(live1s()).toBe(1);
+  });
+
+  it('UX-AC-9 offline: "No connection" banner, both rows stay, the clock keeps advancing', async () => {
+    const { props, view } = await renderStatus();
+    mockOnline.current = false;
+    await rerenderStatus(view, props);
+    expect(screen.getByText('No connection')).toBeOnTheScreen();
+    expect(within(s7Row('tea')).getByText(S7_SHOWN)).toBeOnTheScreen();
+    expect(within(s7Row('shake')).getByText(S7_SHOWN)).toBeOnTheScreen();
+    const before = s7ClockText('tea');
+    await advance(1000);
+    expect(s7ClockText('tea')).not.toBe(before);
+    expect(s7ClockText('tea')).toBe('Now 10:43:08 am');
+    await advance(2000);
+    expect(s7ClockText('shake')).toBe('Now 10:43:10 am');
+    expect(live1s()).toBe(1);
+  });
+
+  it('UX-AC-10: unparsable accepted_at → cards as today, no time row, no NaN / Invalid, no 1 s timer', async () => {
+    mockFetch.mockResolvedValue(s7Visit({ accepted_at: 'not a date' }));
+    await renderStatus();
+    expect(teaCard().props.accessibilityLabel).toBe(B9_TEA_QUEUED);
+    expect(shakeCard().props.accessibilityLabel).toBe(B9_SHAKE_LOCKED);
+    s7NoRows();
+    const tree = b6Tree();
+    expect(tree).not.toMatch(/NaN|Invalid/);
+    await advance(3000);
+    expect(live1s()).toBe(0);
+  });
+
+  it('UX-AC-11: card label unchanged; next stop = time row "Checked in 21 December, 10:42 am" (no role); clock hidden; no live region; 5 ticks change no label, announce nothing, move no focus', async () => {
+    await renderStatus();
+    await advance(200); // the first-read focus (100 ms) has happened
+    expect(teaCard().props.accessibilityLabel).toBe(B9_TEA_QUEUED);
+    expect(shakeCard().props.accessibilityLabel).toBe(B9_SHAKE_LOCKED);
+    for (const w of ['tea', 'shake'] as const) {
+      const row = s7Entry(ROW[w]);
+      expect(row.node.props.accessible).toBe(true);
+      expect(row.node.props.accessibilityLabel).toBe(S7_LABEL);
+      expect(row.node.props.accessibilityRole ?? row.node.props.role).toBeUndefined();
+      // The row is its own stop: not grouped inside the card's accessible block, and the card does not contain it.
+      expect(b9Grouped(row)).toBe(false);
+      expect(b9InLiveRegion(row)).toBe(false);
+      const clock = s7Entry(CLOCK[w]);
+      expect(clock.node.props.importantForAccessibility).toBe('no-hide-descendants');
+      expect(clock.node.props.accessibilityElementsHidden).toBe(true);
+      expect(clock.node.props.accessibilityLiveRegion).toBeUndefined();
+      expect(b9InLiveRegion(clock)).toBe(false);
+      expect(b9Hidden(clock)).toBe(true);
+    }
+    // Swipe order: tea card → tea row → shake card → shake row.
+    const stops = b9Walk().filter((e) => e.node.props.accessible === true && !b9Hidden(e));
+    const at = (pred: (e: B9Entry) => boolean) => stops.findIndex(pred);
+    const teaIdx = at((e) => e.node.props.accessibilityLabel === B9_TEA_QUEUED);
+    const teaRowIdx = at((e) => e.node.props.testID === ROW.tea);
+    const shakeIdx = at((e) => e.node.props.accessibilityLabel === B9_SHAKE_LOCKED);
+    const shakeRowIdx = at((e) => e.node.props.testID === ROW.shake);
+    expect(teaIdx).toBeGreaterThanOrEqual(0);
+    expect(teaRowIdx).toBe(teaIdx + 1);
+    expect(shakeIdx).toBe(teaRowIdx + 1);
+    expect(shakeRowIdx).toBe(shakeIdx + 1);
+    // No visible "Now" text is an accessibility stop of its own.
+    expect(screen.queryAllByText(/^Now /)).toHaveLength(0);
+
+    const labels = () => b9Walk().map((e) => e.node.props.accessibilityLabel).filter((l): l is string => typeof l === 'string');
+    const before = labels();
+    expect(before.some((l) => /\d{1,2}:\d{2}:\d{2}/.test(l))).toBe(false);
+    const send = jest.mocked(AccessibilityInfo.sendAccessibilityEvent);
+    const setFocus = jest.mocked(AccessibilityInfo.setAccessibilityFocus);
+    announce.mockClear();
+    announceOpts.mockClear();
+    send.mockClear();
+    setFocus.mockClear();
+    for (let i = 0; i < 5; i++) await advance(1000);
+    expect(s7ClockText('tea')).toBe('Now 10:43:12 am');
+    expect(labels()).toEqual(before);
+    expect(announce).not.toHaveBeenCalled();
+    expect(announceOpts).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(setFocus).not.toHaveBeenCalled();
+  });
+
+  it('UX-AC-12 / 13 structure: row wraps (row, wrap, space-between), no numberOfLines / maxFontSizeMultiplier; ink 14 text, clock 600 tabular-nums', async () => {
+    await renderStatus();
+    for (const w of ['tea', 'shake'] as const) {
+      const walk = b9Walk(); // one walk: ancestor identity holds within one toJSON()
+      const row = walk.find((x) => x.node.props.testID === ROW[w]);
+      if (!row) throw new Error(`no host element with testID ${ROW[w]}`);
+      const rs = b9Flat(row.node);
+      expect(rs.flexDirection).toBe('row');
+      expect(rs.flexWrap).toBe('wrap');
+      expect(rs.justifyContent).toBe('space-between');
+      expect(row.node.props.maxFontSizeMultiplier).toBeUndefined();
+      const texts = walk.filter(
+        (e) => e.node.type === 'Text' && e.ancestors.includes(row.node) && b9OwnText(e.node) !== '',
+      );
+      expect(texts.map((e) => b9OwnText(e.node))).toEqual([S7_SHOWN, 'Now 10:43:07 am']);
+      for (const t of texts) {
+        expect(t.node.props.numberOfLines).toBeUndefined();
+        expect(t.node.props.maxFontSizeMultiplier).toBeUndefined();
+        expect(t.node.props.ellipsizeMode).toBeUndefined();
+        const ts = b9Flat(t.node);
+        expect(ts.color).toBe(colors.ink);
+        expect(ts.fontSize).toBe(14);
+      }
+      const clockStyle = b9Flat(s7Entry(CLOCK[w]).node);
+      expect(clockStyle.fontWeight).toBe('600');
+      expect(clockStyle.fontVariant).toEqual(expect.arrayContaining(['tabular-nums']));
+    }
+  });
+});
