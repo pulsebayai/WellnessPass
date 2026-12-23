@@ -3174,6 +3174,56 @@ describe('QueueScreen — 11 B4 takeover, notices, refusals (UX-AC-7..-11, -14, 
     },
   );
 
+  // 11 B8 (Android run 51457514570, staff-takeover step 2): the own-tap rule above covers taps that END this phone's
+  // token (Mark served, own cancel) and the stale-tap `not_owner` line. An own Start or Mark ready leaves the token
+  // open and this phone's, so a colleague's takeover seen by a read a few seconds later is still a background change:
+  // the sticky notice shows (ux §2h, UX-AC-10), however soon after the own tap.
+  it.each([
+    ['Start', 'queued'],
+    ['Mark ready', 'preparing'],
+  ] as const)(
+    'UX-AC-10 within 10 s of own %s: a read shows my token taken over by E2E Staff A → card leaves, sticky notice "Token 016 was taken over by E2E Staff A."',
+    async (_tap, from) => {
+      const mine = (state: 'preparing' | 'ready') => ({
+        ...N16,
+        tea_state: state,
+        tea_preparing_at: new Date(T0).toISOString(),
+        tea_ready_at: state === 'ready' ? new Date(T0).toISOString() : null,
+        tea_state_changed_at: new Date(T0).toISOString(),
+        tea_owner_id: ME_ID,
+        tea_owner_name: 'E2E Staff',
+        tea_is_mine: true,
+        tea_owner_since: new Date(T0).toISOString(),
+      });
+      mockDb.rows = from === 'queued' ? [N16, N17] : [mine('preparing'), N17];
+      await mount();
+      await advance(100);
+      const after = from === 'queued' ? mine('preparing') : mine('ready');
+      answerNext(okAdvance(16, 'tea', after.tea_state));
+      mockDb.rows = [after, N17];
+      await press(primary('tea', '016'));
+      expect(requests()).toBe(1);
+      expect(bodyOf(0)).toMatchObject({ action: from === 'queued' ? 'start' : 'step', orderId: teaId(16) });
+      await advance(900); // the "✓" beat ends; the token is this phone's open token
+      expect(screen.getByRole('header', { name: 'Your token' })).toBeOnTheScreen();
+      expect(textOf(primary('tea', '016'))).toBe(after.tea_state === 'ready' ? 'Mark served' : 'Mark ready');
+
+      // A colleague takes it over 1–2 s later (well inside 10 s of the own tap); the next poll shows it.
+      mockDb.rows = [takenBy(after, A_ID, 'E2E Staff A'), N17];
+      await advance(2000);
+      const copy = 'Token 016 was taken over by E2E Staff A.';
+      expect(screen.queryByTestId('queue-card-tea-016')).toBeNull();
+      const n = screen.getByTestId('queue-notice');
+      expect(textOf(n)).toBe(copy);
+      expect(inLiveRegion(n)).toBe(true);
+      expect(focused().some((t) => t.includes(copy))).toBe(false);
+      // Sticky past the 10 s mark and later polls.
+      await advance(12_000);
+      expect(textOf(screen.getByTestId('queue-notice'))).toBe(copy);
+      expect(requests()).toBe(1);
+    },
+  );
+
   it('UX-AC-10 stale tap: Mark served answered not_owner → card line "Token 015 was taken over by E2E Staff A." focused, no notice; the card leaves My queue after the beat', async () => {
     mockDb.rows = [Y15, N16];
     await mount();
