@@ -61,6 +61,7 @@ onFlowComplete:
     visible: { id: "queue-filter-all", checked: true }
     timeout: 10000
 - scrollUntilVisible: { element: { id: "queue-takeover-tea-${output.aToken}" }, direction: DOWN, centerElement: true, timeout: 20000 }
+- scrollUntilVisible: { element: { id: "queue-owner-tea-${output.aToken}" }, direction: UP, centerElement: true, timeout: 20000 }
 - assertVisible: { id: "queue-owner-tea-${output.aToken}", text: "With ${output.staffName}" }
 - assertVisible: { id: "queue-takeover-tea-${output.aToken}", text: "Take over token ${output.aTokenSpoken} from ${output.staffName}", enabled: true }
 - assertNotVisible: { id: "queue-action-tea-${output.aToken}" }
