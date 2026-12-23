@@ -12,6 +12,9 @@
 // row and returns `ready` rows first; `ready` reads "Ready, Collect!!" for both kinds (icon `ready`, lime). Mocked collect
 // rows are therefore `ready` rows in server order (ready first); the client keeps the returned order (no client sort in
 // 11-A); the overflow keeps the 06 rule (the "+r more ready" split is 11-B).
+// 11 B5 (ux §5, spec AC-30, C-6; UX-AC-16, UX-AC-17): the client puts `ready` rows first in both columns (stable), and
+// the overflow line reads "+{r} more ready · +{w} more waiting" (r = hidden ready, w = hidden queued + preparing; each
+// part only when > 0). UX-AC-32 (c) and the UX-AC-20 worst case now hide a ready row (aligned/stricter, owner 23 Dec rule).
 import { expect, test, type Page, type Route } from '@playwright/test';
 import {
   ABORT,
@@ -537,7 +540,7 @@ test('UX-AC-32 overflow with collect rows (a)–(e)', async ({ page }) => {
   const cases: { name: string; body: WireRow[]; kind: Kind; shown: number[]; absent: number[]; overflow: string }[] = [
     { name: '(a)', body: [...C('tea', 201, 2), ...O('tea', 101, 8)], kind: 'tea', shown: [201, 202, 101, 102, 103, 104], absent: [105, 106, 107, 108], overflow: '+4 more waiting' },
     { name: '(b)', body: [...C('tea', 201, 1), ...O('tea', 101, 6)], kind: 'tea', shown: [201, 101, 102, 103, 104, 105], absent: [106], overflow: '+1 more waiting' },
-    { name: '(c)', body: [...C('tea', 201, 7), ...O('tea', 101, 3)], kind: 'tea', shown: range(201, 6), absent: [207, 101, 102, 103], overflow: '+3 more waiting' },
+    { name: '(c)', body: [...C('tea', 201, 7), ...O('tea', 101, 3)], kind: 'tea', shown: range(201, 6), absent: [207, 101, 102, 103], overflow: '+1 more ready · +3 more waiting' },
     { name: '(d)', body: [...C('shake', 401, 1), ...O('shake', 301, 8)], kind: 'shake', shown: [401, ...range(301, 5)], absent: [306, 307, 308], overflow: '+3 more waiting' },
     { name: '(e)', body: [...C('tea', 201, 1), ...O('tea', 101, 5)], kind: 'tea', shown: [201, 101, 102, 103, 104, 105], absent: [], overflow: '' },
   ];
@@ -560,6 +563,77 @@ test('UX-AC-32 overflow with collect rows (a)–(e)', async ({ page }) => {
     if (c.overflow) await expect(o, `${c.name}: overflow`).toHaveText(c.overflow);
     else expect(((await o.textContent()) ?? '').trim(), `${c.name}: overflow empty`).toBe('');
   }
+  noOtherSupabaseCall(mock);
+});
+
+// ------------------------------------------------------------------------------------------------------------------
+// 11 B5: ready first in both columns + overflow split (ux §5, spec AC-30, C-6; 11 UX-AC-16, UX-AC-17)
+// ------------------------------------------------------------------------------------------------------------------
+const RETIRED_SERVED_TEA = 'Ready \u2013 please collect'; // 06 label (EN DASH), retired in 11
+
+async function noRetiredText(page: Page, what: string): Promise<void> {
+  const text = (await board(page).textContent()) ?? '';
+  expect(text, `${what}: no "Ready – please collect" anywhere on the board`).not.toContain(RETIRED_SERVED_TEA);
+  expect(text, `${what}: no "Served" anywhere on the board`).not.toMatch(/served/i);
+}
+
+test('11 UX-AC-16 ready rows first in both columns (client order), "Ready, Collect!!", a served token leaves on the next read', async ({ page }) => {
+  // Deliberately NOT ready-first on the wire: the client must still put Ready rows first in each column (ux §5).
+  const first: WireRow[] = [row(11, 'tea', 'queued'), row(12, 'tea', 'preparing'), row(19, 'shake', 'queued'), row(13, 'tea', 'ready'), row(20, 'shake', 'ready')];
+  const mock = new TvMock({ boardDefault: rows(first) });
+  await open(page, mock, { clock: {} });
+  await guardBoard(page);
+  await routeHit(mock);
+  await live(page);
+  await pauseNow(page);
+  await settle(page, mock);
+  await expectColumn(page, 'tea', ids('tea', [13, 11, 12]), 'tea: ready first, then the rest in returned order');
+  await expectColumn(page, 'shake', ids('shake', [20, 19]), 'shake: ready first');
+  await expectRow(page, 'tea', 11, COPY.queued, 'queued');
+  await expectRow(page, 'tea', 12, COPY.preparing, 'preparing');
+  await expectRow(page, 'tea', 13, COPY.ready, 'ready');
+  await expectRow(page, 'shake', 20, COPY.ready, 'ready');
+  await expectRow(page, 'shake', 19, COPY.queued, 'queued');
+  await noRetiredText(page, 'first read');
+
+  // 013 served: tv_board no longer returns it
+  mock.boardDefault = rows(first.filter((r) => !(r.kind === 'tea' && r.token_no === 13)));
+  await nextRead(page, mock);
+  await expect(page.getByTestId(rowId('tea', 13)), '013 gone after it is served').toHaveCount(0);
+  await expectColumn(page, 'tea', ids('tea', [11, 12]), 'next read without 013');
+  await expectColumn(page, 'shake', ids('shake', [20, 19]), 'next read, shake unchanged');
+  await noRetiredText(page, 'next read');
+  noOtherSupabaseCall(mock);
+});
+
+test('11 UX-AC-17 overflow split: 7 ready + 1 queued tea → 6 ready rows, "+1 more ready · +1 more waiting"; single parts', async ({ page }) => {
+  const r7 = range(201, 7).map((t) => row(t, 'tea', 'ready'));
+  const mock = new TvMock({ boardDefault: rows([row(101, 'tea', 'queued'), ...r7]) });
+  await open(page, mock, { clock: {} });
+  await guardBoard(page);
+  await routeHit(mock);
+  await live(page);
+  await pauseNow(page);
+  await settle(page, mock);
+  await expectColumn(page, 'tea', ids('tea', range(201, 6)), '6 ready rows (the queued row returned first is hidden)');
+  await expect(page.getByTestId(rowId('tea', 101)), 'queued 101 hidden').toHaveCount(0);
+  await expect(page.getByTestId(rowId('tea', 207)), 'ready 207 hidden').toHaveCount(0);
+  await expect(page.getByTestId('tv-overflow-tea')).toHaveText('+1 more ready · +1 more waiting');
+  expect(((await page.getByTestId('tv-overflow-shake').textContent()) ?? '').trim(), 'tv-overflow-shake empty').toBe('');
+
+  // only ready hidden: 9 ready shakes → "+3 more ready"
+  mock.boardDefault = rows(range(301, 9).map((t) => row(t, 'shake', 'ready')));
+  await nextRead(page, mock);
+  await expectColumn(page, 'shake', ids('shake', range(301, 6)), '9 ready shakes');
+  await expect(page.getByTestId('tv-overflow-shake')).toHaveText('+3 more ready');
+  expect(((await page.getByTestId('tv-overflow-tea').textContent()) ?? '').trim(), 'tv-overflow-tea empty').toBe('');
+
+  // only waiting hidden: 2 ready + 6 preparing/queued → "+2 more waiting" (the existing copy)
+  mock.boardDefault = rows([...range(401, 6).map((t) => row(t, 'shake', t % 2 ? 'queued' : 'preparing')), row(501, 'shake', 'ready'), row(502, 'shake', 'ready')]);
+  await nextRead(page, mock);
+  await expectColumn(page, 'shake', ids('shake', [501, 502, 401, 402, 403, 404]), 'ready first, then waiting');
+  await expect(page.getByTestId('tv-overflow-shake')).toHaveText('+2 more waiting');
+  await noRetiredText(page, 'overflow');
   noOtherSupabaseCall(mock);
 });
 
@@ -748,9 +822,10 @@ test('UX-AC-19 token and status size at 1920×1080 and 1280×720', async ({ page
 });
 
 test('UX-AC-20 no scrollbars, 5 % safe area, worst case, two viewports', async ({ page }) => {
-  // Tea: 6 collect (ready) 4-digit rows (longest label, first as tv_board returns them) then 3 open → 6 collect rows
-  // shown, "+3 more waiting". Shake: 8 open 4-digit rows → 6 shown, "+2 more waiting".
-  const worst = [...range(1201, 6).map((t) => row(t, 'tea', 'ready')), ...range(1101, 3).map((t) => row(t, 'tea')), ...range(2101, 8).map((t) => row(t, 'shake', 'preparing'))];
+  // Tea: 7 collect (ready) 4-digit rows (longest label, first as tv_board returns them) then 3 open → 6 collect rows
+  // shown, "+1 more ready · +3 more waiting" (11 B5: the longest overflow line). Shake: 8 open 4-digit rows → 6 shown,
+  // "+2 more waiting".
+  const worst = [...range(1201, 7).map((t) => row(t, 'tea', 'ready')), ...range(1101, 3).map((t) => row(t, 'tea')), ...range(2101, 8).map((t) => row(t, 'shake', 'preparing'))];
   const mock = new TvMock({ boardDefault: rows(worst) });
   await mock.install(page);
   for (const [i, vp] of TV_SIZES.entries()) {
@@ -763,7 +838,7 @@ test('UX-AC-20 no scrollbars, 5 % safe area, worst case, two viewports', async (
     await live(page);
     const at = `${vp.width}×${vp.height}`;
     await expectColumn(page, 'tea', ids('tea', range(1201, 6)), `${at} worst case`);
-    await expect(page.getByTestId('tv-overflow-tea')).toHaveText('+3 more waiting');
+    await expect(page.getByTestId('tv-overflow-tea')).toHaveText('+1 more ready · +3 more waiting');
     await expect(page.getByTestId('tv-overflow-shake')).toHaveText('+2 more waiting');
     const sc = await page.evaluate(() => {
       const d = document.documentElement;
