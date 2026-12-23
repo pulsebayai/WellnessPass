@@ -7,8 +7,9 @@
 # (accessibility labels) equal the server's counts of each main list (the Shake badge excludes "Waiting for tea",
 # which is spoken in the Shake label only). Every visit started here is ended in onFlowComplete.
 # 11 A8 compat (E-16; strict FIFO start AC-7, one open token per person AC-4/AC-8): a4 can no longer be started while
-# a1–a3 wait, and an open a4 would block b's shake Start, so a4 stays queued ("Start preparing") and the order advanced
-# is b's shake (Start preparing → Mark ready); queue.js drain runs before and after the flow.
+# a1–a3 wait, and an open a4 would block b's shake Start, so a4 stays queued ("Start preparing"); a1 (FIFO-first) is
+# served to "Served, drinking" before the switch and must still show it after the switch back (server state, AC-33 /
+# UX-AC-7); the shake advanced is b's (Start preparing → Mark ready); queue.js drain runs before and after the flow.
 appId: com.pulsebay.wellnesspass
 name: Staff counter switch
 onFlowStart:
@@ -80,6 +81,25 @@ onFlowComplete:
     notVisible: { id: "queue-card-tea-${output.bToken}" }
     timeout: 6000
 
+# 11 A8 (verifier fix): a1 is now FIFO-first on the Tea tab; serve it to "Served, drinking" (Start preparing → Mark
+# ready → Mark served), so the Tea tab holds a changed order whose server state must still show after the switch back,
+# and this phone holds no open token (one-open rule) before b's shake Start.
+- scrollUntilVisible: { element: { id: "queue-action-tea-${output.a1Token}" }, direction: DOWN, centerElement: true, timeout: 20000 }
+- assertVisible: { id: "queue-action-tea-${output.a1Token}", text: "Start preparing, token ${output.a1TokenSpoken}" }
+- tapOn: { id: "queue-action-tea-${output.a1Token}" }
+- extendedWaitUntil:
+    visible: { id: "queue-action-tea-${output.a1Token}", text: "Mark ready, token ${output.a1TokenSpoken}", enabled: true }
+    timeout: 10000
+- tapOn: { id: "queue-action-tea-${output.a1Token}" }
+- extendedWaitUntil:
+    visible: { id: "queue-action-tea-${output.a1Token}", text: "Mark served, token ${output.a1TokenSpoken}", enabled: true }
+    timeout: 10000
+- tapOn: { id: "queue-action-tea-${output.a1Token}" }
+- extendedWaitUntil:
+    visible: { id: "queue-action-tea-${output.a1Token}", text: "Tea done, token ${output.a1TokenSpoken}" }
+    timeout: 10000
+- assertVisible: "Token ${output.a1TokenSpoken}, .+, Ginger, hot, served, drinking\\."
+
 # Scroll to a tea far down the list (a4, last by queued_at): the Tea tab is now scrolled. a4 stays queued (11 A8).
 - scrollUntilVisible: { element: { id: "queue-action-tea-${output.a4Token}" }, direction: DOWN, centerElement: true, timeout: 20000 }
 - assertVisible: { id: "queue-action-tea-${output.a4Token}", text: "Start preparing, token ${output.a4TokenSpoken}" }
@@ -124,6 +144,11 @@ onFlowComplete:
     text: "Start preparing, token ${output.a4TokenSpoken}"
     above: { id: "queue-tab-tea" }
 - assertVisible: "Token ${output.a4TokenSpoken}, .+, Ginger, hot, in queue, waiting .+\\."
+# a1 still shows its server state after the switch back: "Served, drinking" with Tea done (scroll back up to it).
+- scrollUntilVisible: { element: { id: "queue-action-tea-${output.a1Token}" }, direction: UP, centerElement: true, timeout: 20000 }
+- assertVisible: { id: "queue-action-tea-${output.a1Token}", text: "Tea done, token ${output.a1TokenSpoken}" }
+- assertVisible: "Token ${output.a1TokenSpoken}, .+, Ginger, hot, served, drinking\\."
+- runScript: { file: scripts/queue.js, env: { ACTION: expect_visit, PHONE: "${output.a1Phone}", CENTER: e2e-center, TOKEN: "${output.a1Token}", STATUS: active, TEA: served, SHAKE: locked } }
 - runScript: { file: scripts/queue.js, env: { ACTION: expect_visit, PHONE: "${output.a4Phone}", CENTER: e2e-center, TOKEN: "${output.a4Token}", STATUS: active, TEA: queued, SHAKE: locked } }
 - runScript: { file: scripts/queue.js, env: { ACTION: expect_visit, PHONE: "${output.bPhone}", CENTER: e2e-center, TOKEN: "${output.bToken}", STATUS: active, TEA: completed, SHAKE: ready } }
 - runScript: { file: scripts/queue.js, env: { ACTION: counts, CENTER: e2e-center } }
