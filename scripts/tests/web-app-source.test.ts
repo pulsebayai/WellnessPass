@@ -460,6 +460,11 @@ const R12_FILES = [
   'components/OrderStatePill.tsx',
   'components/CenterSwitcher.tsx',
   'components/VisitStatusScreen.tsx',
+  // 14 S12 (spec §3.12 "later steps": the check-in screens reached on web; BottomSheet is not in the member flow)
+  'components/checkin/ConfirmCenterScreen.tsx',
+  'components/checkin/CheckInBlocked.tsx',
+  'components/checkin/OrderScreen.tsx',
+  'components/ChoiceTile.tsx',
 ];
 
 type HiddenSite = { line: number; spread: boolean };
