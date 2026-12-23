@@ -1,6 +1,6 @@
 import { compareFifo, compareInstants, errorCopy, formatToken, isOpenOrderState, type ErrorCode } from '@wp/domain';
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode, type RefObject } from 'react';
-import { AccessibilityInfo, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { AccessibilityInfo, Pressable, RefreshControl, ScrollView, StyleSheet, Text, Vibration, View } from 'react-native';
 import type { StaffQueueRow } from '../../lib/supabase';
 import { colors, radius } from '../../lib/theme';
 import { usePollSettings } from '../../lib/usePollSettings';
@@ -17,6 +17,7 @@ import { GuestVisitSheet } from './GuestVisitSheet';
 import { PostServeCard } from './PostServeCard';
 import { QueueFilter, type QueueFilterValue } from './QueueFilter';
 import { QueueOrderCard, tokenDigits, type StartGate } from './QueueOrderCard';
+import { TakeOverSheet } from './TakeOverSheet';
 
 // Staff Queue (05 B4b; architect ruling F2 (a), plan D-8): a component, not a route; the staff branch of the home
 // route renders it in place (B5). Layout and behaviour per spec UX §0 6–9, §2a, §2b, §2e–§2g:
@@ -42,6 +43,12 @@ import { QueueOrderCard, tokenDigits, type StartGate } from './QueueOrderCard';
 //   first place, and the live header clock. Route params are never read (D-51).
 // - 11 B3 (ux §2f): the Post-serve tab lists served teas whose shake is locked (`PostServeCard`, by served time, the
 //   same list in both filters, empty card otherwise); the 05 "Waiting for tea" section on the Shake tab is gone.
+// - 11 B4 (ux §2d, §2e, §2h, §2i): a colleague's open card in All carries "Take over" (disabled while this phone holds a
+//   token or is offline) → `TakeOverSheet`; success: the card stays, "✓ Yours" beat, one vibration, toast, focus on
+//   its primary, one read. Background notices come only from comparing reads of this phone's own open token, never
+//   from its own taps: taken over → sticky "Token … was taken over by …" (until the next tap); gone → "Token … is no
+//   longer in the queue." (8 s). A card holding its beat keeps its section even when the read moved it out (e.g. a
+//   refused Start in My queue, a `not_owner` Mark served).
 
 type Kind = 'tea' | 'shake';
 type Section = 'tea' | 'shake' | 'postserve';
@@ -105,6 +112,11 @@ const tokens = (n: number) => `${n} ${n === 1 ? 'token' : 'tokens'}`;
 const teas = (n: number) => `${n} ${n === 1 ? 'tea' : 'teas'}`;
 const OTHER_CENTER_MS = 120_000;
 const ARMING_MS = 800;
+/** 11 B4: a read within this time after this phone's own answer on an order raises no background notice for it. */
+const ACTED_MS = 10_000;
+const ANOTHER_STAFF = 'another staff member';
+const ownerIdOf = (kind: Kind, r: StaffQueueRow) => (kind === 'tea' ? r.tea_owner_id : r.shake_owner_id) ?? null;
+const ownerNameOf = (kind: Kind, r: StaffQueueRow) => (kind === 'tea' ? r.tea_owner_name : r.shake_owner_name) ?? null;
 
 type OpenToken = { kind: Kind; row: StaffQueueRow };
 /** This phone's open (preparing/ready) order at this centre as last read (one per person, D-70). */
@@ -243,11 +255,13 @@ function AccessScreen({ title, body, primary, onPrimary }: { title: string; body
 type Held = { row: StaffQueueRow; section: Section | null };
 /** `code`/`body`: kept for `not_owner`, whose holder name comes from the next read of the row (11-A). */
 type PlaceLine = { text: string; n: number; code?: string; body?: unknown };
-type Notice = { text: string; n: number };
+type Notice = { text: string; n: number; sticky?: boolean };
 type FocusTarget = { kind: 'card'; id: string } | { kind: 'heading'; tab: CounterTab };
 /** The visit a "⋯" was pressed for, and the list it was pressed in (focus goes back there). */
 type SheetTarget = { row: StaffQueueRow; section: Section };
 type Toast = { text: string; n: number };
+/** 11 B4: the colleague's open order the take-over sheet is open for (`id` = the card's list id). */
+type TakeTarget = { key: string; id: string; kind: Kind; row: StaffQueueRow; ownerName: string | null };
 
 function QueueWorkspace({
   centerId,
@@ -286,6 +300,18 @@ function QueueWorkspace({
   const addGuestRef = useRef<ComponentRef<typeof View> | null>(null);
   /** Guest visits this phone created (from the sheet's 200): never announced here (I-3, §B2.5). Never pruned. */
   const ownGuests = useRef(new Set<string>());
+  // 11 B4: takeover.
+  const [takeTarget, setTakeTarget] = useState<TakeTarget | null>(null);
+  /** Orders this phone took over (card key → the owner it replaced) until a read no longer shows that owner. */
+  const [tookOver, setTookOver] = useState<Record<string, string>>({});
+  const [takeoverBeats, setTakeoverBeats] = useState<ReadonlySet<string>>(() => new Set());
+  const [primaryFocus, setPrimaryFocus] = useState<string | null>(null);
+  const takeoverRefs = useRef(new Map<string, ComponentRef<typeof View>>());
+  const takeoverRefCallbacks = useRef(new Map<string, (n: ComponentRef<typeof View> | null) => void>());
+  const primaryRefs = useRef(new Map<string, ComponentRef<typeof View>>());
+  const primaryRefCallbacks = useRef(new Map<string, (n: ComponentRef<typeof View> | null) => void>());
+  /** Card key → time of this phone's last definite answer on it (its own taps raise no background notice). */
+  const acted = useRef(new Map<string, number>());
 
   const mounted = useRef(true);
   const counter = useRef(0);
@@ -336,10 +362,13 @@ function QueueWorkspace({
     setNotice(null);
   }, []);
 
-  const showNotice = useCallback((text: string) => {
+  const showNotice = useCallback((text: string, sticky = false) => {
     if (noticeTimer.current) clearTimeout(noticeTimer.current);
+    noticeTimer.current = null;
     counter.current += 1;
-    setNotice({ text, n: counter.current });
+    setNotice({ text, n: counter.current, sticky });
+    // 11 B4 (ux §2h): a sticky notice stays until the next tap on the Queue (clearNotice), no timer.
+    if (sticky) return;
     noticeTimer.current = setTimeout(() => {
       noticeTimer.current = null;
       if (mounted.current) setNotice(null);
@@ -375,7 +404,10 @@ function QueueWorkspace({
   const afterOutcome = useCallback(
     (cardKey: string, outcome: QueueActionOutcome) => {
       if (!mounted.current) return;
-      const confirmedOrChanged = outcome.kind === 'ok' || (outcome.kind === 'refused' && outcome.code === 'state_changed');
+      if (outcome.kind === 'ok' || outcome.kind === 'refused') acted.current.set(cardKey, Date.now());
+      // 11 B4: `not_owner` holds the card for its beat too (the line shows at it, then it leaves).
+      const confirmedOrChanged =
+        outcome.kind === 'ok' || (outcome.kind === 'refused' && (outcome.code === 'state_changed' || outcome.code === 'not_owner'));
       if (confirmedOrChanged) {
         const row = rowsByKey.current.get(cardKey);
         if (row) {
@@ -511,6 +543,9 @@ function QueueWorkspace({
       // Hold every card of this visit that is on screen for the beat; focus follows the list "⋯" was pressed in.
       const teaKey = `tea:${row.tea_order_id}`;
       const shakeKey = `shake:${row.shake_order_id}`;
+      // 11 B4: this phone's own cancel raises no "no longer in the queue" notice.
+      acted.current.set(teaKey, Date.now());
+      acted.current.set(shakeKey, Date.now());
       const holds: Record<string, Held> = {};
       const teaRow = rowsByKey.current.get(teaKey);
       if (teaRow) holds[teaKey] = { row: teaRow, section: section === 'shake' ? null : section };
@@ -593,6 +628,65 @@ function QueueWorkspace({
     if (mounted.current) onAccessRef.current(code);
   }, []);
 
+  // ---- 11 B4: "Take over" → TakeOverSheet ----
+  const openTakeOver = useCallback(
+    (row: StaffQueueRow, kind: Kind) => {
+      clearNotice();
+      const key = keyOf(kind, row);
+      setTakeTarget({ key, id: `${kind}|${key}`, kind, row, ownerName: ownerNameOf(kind, row) });
+    },
+    [clearNotice],
+  );
+
+  const closeTakeOver = useCallback(() => {
+    const target = takeTarget;
+    setTakeTarget(null);
+    if (!target) return;
+    later(SHEET_FOCUS_MS, () => {
+      const node = takeoverRefs.current.get(target.id) ?? summaryRefs.current.get(target.id) ?? null;
+      if (node) AccessibilityInfo.sendAccessibilityEvent(node, 'focus');
+    });
+  }, [later, takeTarget]);
+
+  const onTakeOverDone = useCallback(() => {
+    const target = takeTarget;
+    setTakeTarget(null);
+    if (!target) return;
+    acted.current.set(target.key, Date.now());
+    const replaced = ownerIdOf(target.kind, target.row);
+    if (replaced) setTookOver((prev) => ({ ...prev, [target.key]: replaced }));
+    setTakeoverBeats((prev) => new Set(prev).add(target.key));
+    later(BEAT_MS, () =>
+      setTakeoverBeats((prev) => {
+        const next = new Set(prev);
+        next.delete(target.key);
+        return next;
+      }),
+    );
+    Vibration.vibrate(40);
+    showToast(`Token ${formatToken(target.row.token_no)} is yours now.`);
+    setPrimaryFocus(target.id);
+    void queueRef.current.refresh();
+  }, [later, showToast, takeTarget]);
+
+  const onTakeOverRefused = useCallback((code: string) => {
+    if (!mounted.current) return;
+    if (ACCESS_CODES.has(code)) {
+      setTakeTarget(null);
+      onAccessRef.current(code as AccessCode);
+      return;
+    }
+    // One read after each definite refusal (the sheet names the new holder from it).
+    void queueRef.current.refresh();
+  }, []);
+
+  useEffect(() => {
+    if (!primaryFocus) return;
+    const node = primaryRefs.current.get(primaryFocus);
+    if (node) AccessibilityInfo.sendAccessibilityEvent(node, 'focus');
+    setPrimaryFocus(null);
+  }, [primaryFocus]);
+
   // Lists: the last read, plus any card holding its beat that the read no longer lists in that section.
   const rows = queue.rows;
   const lists = useMemo(() => {
@@ -609,7 +703,51 @@ function QueueWorkspace({
     return out;
   }, [rows, held]);
 
-  const myOpen = useMemo(() => myOpenToken(rows ?? []), [rows]);
+  const myOpen = useMemo(() => {
+    const fromRead = myOpenToken(rows ?? []);
+    if (fromRead) return fromRead;
+    // 11 B4: a confirmed takeover whose read has not landed yet.
+    for (const r of rows ?? []) {
+      if (tookOver[keyOf('tea', r)] && isOpenOrderState(r.tea_state)) return { kind: 'tea' as const, row: r };
+      if (tookOver[keyOf('shake', r)] && isOpenOrderState(r.shake_state)) return { kind: 'shake' as const, row: r };
+    }
+    return null;
+  }, [rows, tookOver]);
+
+  // 11 B4: a takeover is this phone's until a read no longer shows the owner it replaced.
+  useEffect(() => {
+    if (!rows) return;
+    setTookOver((prev) => {
+      const keys = Object.keys(prev);
+      if (keys.length === 0) return prev;
+      const next: Record<string, string> = {};
+      for (const k of keys) {
+        const kind: Kind = k.startsWith('shake:') ? 'shake' : 'tea';
+        const r = rows.find((x) => keyOf(kind, x) === k);
+        if (r && isOpenOrderState(stateOf(kind, r)) && ownerIdOf(kind, r) === prev[k]) next[k] = prev[k]!;
+      }
+      return Object.keys(next).length === keys.length ? prev : next;
+    });
+  }, [rows]);
+
+  // 11 B4 (ux §2h): background changes to this phone's own open token, seen by comparing reads (never its own tap).
+  const prevMine = useRef<{ key: string; kind: Kind; tokenNo: number } | null>(null);
+  useEffect(() => {
+    if (!rows) return;
+    const prev = prevMine.current;
+    const now = myOpenToken(rows);
+    prevMine.current = now ? { key: keyOf(now.kind, now.row), kind: now.kind, tokenNo: now.row.token_no } : null;
+    if (!prev || (now && keyOf(now.kind, now.row) === prev.key)) return;
+    const actedAt = acted.current.get(prev.key);
+    if (actedAt !== undefined && Date.now() - actedAt < ACTED_MS) return;
+    const token = formatToken(prev.tokenNo);
+    const r = rows.find((x) => keyOf(prev.kind, x) === prev.key);
+    if (r && isOpenOrderState(stateOf(prev.kind, r))) {
+      showNotice(`Token ${token} was taken over by ${ownerNameOf(prev.kind, r) ?? ANOTHER_STAFF}.`, true);
+    } else if (!r || stateOf(prev.kind, r) === 'cancelled') {
+      showNotice(`Token ${token} is no longer in the queue.`);
+    }
+  }, [rows, showNotice]);
 
   // Per counter tab: the sections of the current filter (ux §2c/§2d), from the shown rows (held ones included).
   const sections = useMemo(() => {
@@ -626,17 +764,31 @@ function QueueWorkspace({
       const freshOpen = freshRows.filter((r) => isOpenOrderState(stateOf(kind, r)));
       const freshMine = freshOpen.filter((r) => isMine(kind, r));
       const first = freshQueued[0];
+      let yours = filter === 'mine' ? open.filter((r) => isMine(kind, r) || tookOver[keyOf(kind, r)] !== undefined) : [];
+      let being = filter === 'all' ? [...open].sort(byStart(kind)) : [];
+      let newRows = queued;
+      // 11 B4: a card holding its beat keeps the section it was in, with the row as last read (a refused Start in My
+      // queue shows "Already started by …", a `not_owner` Mark served its line, then they leave).
+      const placed = new Set([...yours, ...being, ...newRows].map((r) => keyOf(kind, r)));
+      for (const [k, h] of Object.entries(held)) {
+        if (placed.has(k) || keyOf(kind, h.row) !== k) continue;
+        const current = shown.find((r) => keyOf(kind, r) === k) ?? h.row;
+        const was = stateOf(kind, h.row);
+        if (was === 'queued') newRows = [...newRows, current].sort(byFifo(kind));
+        else if (isOpenOrderState(was) && filter === 'mine' && isMine(kind, h.row)) yours = [...yours, current];
+        else if (isOpenOrderState(was) && filter === 'all') being = [...being, current].sort(byStart(kind));
+      }
       out[kind] = {
-        yours: filter === 'mine' ? open.filter((r) => isMine(kind, r)) : [],
-        being: filter === 'all' ? [...open].sort(byStart(kind)) : [],
-        fresh: queued,
+        yours,
+        being,
+        fresh: newRows,
         othersOpen: freshOpen.length - freshMine.length,
         badge: freshQueued.length + (filter === 'mine' ? freshMine.length : freshOpen.length),
         firstNew: first ? keyOf(kind, first) : null,
       };
     }
     return out;
-  }, [lists, filter]);
+  }, [lists, filter, held, tookOver]);
 
   // Arming (ux §0 5): a card that becomes the usable first New card after a read (not the first read) shows its
   // Start disabled for 800 ms. Evaluated once per read; the timer below re-renders when the window ends.
@@ -761,6 +913,22 @@ function QueueWorkspace({
     return cb;
   };
 
+  const refFor = (
+    store: Map<string, ComponentRef<typeof View>>,
+    callbacks: Map<string, (n: ComponentRef<typeof View> | null) => void>,
+    id: string,
+  ) => {
+    let cb = callbacks.get(id);
+    if (!cb) {
+      cb = (n) => {
+        if (n) store.set(id, n);
+        else store.delete(id);
+      };
+      callbacks.set(id, cb);
+    }
+    return cb;
+  };
+
   const gateFor = (kind: Kind, key: string): StartGate | undefined => {
     if (key !== sections[kind].firstNew) return 'inline';
     if (myOpen) return { finish: formatToken(myOpen.row.token_no) };
@@ -802,6 +970,18 @@ function QueueWorkspace({
             moreRef={moreRef(id)}
             endedLabel={endedLabel}
             startGate={stateOf(section, row) === 'queued' ? gateFor(section, key) : undefined}
+            takeOver={
+              filter === 'all'
+                ? {
+                    blockedBy: myOpen ? formatToken(myOpen.row.token_no) : null,
+                    onPress: () => openTakeOver(row, section),
+                    buttonRef: refFor(takeoverRefs.current, takeoverRefCallbacks.current, id),
+                  }
+                : undefined
+            }
+            tookOver={tookOver[key] !== undefined}
+            takeoverBeat={takeoverBeats.has(key)}
+            primaryRef={refFor(primaryRefs.current, primaryRefCallbacks.current, id)}
           />
         )}
         {line ? (
@@ -988,7 +1168,9 @@ function QueueWorkspace({
             <Text style={s.infoGlyph} importantForAccessibility="no">
               i
             </Text>
-            <Text style={s.noticeText}>{notice.text}</Text>
+            <Text testID="queue-notice" style={s.noticeText}>
+              {notice.text}
+            </Text>
           </View>
         ) : null}
       </View>
@@ -1050,6 +1232,17 @@ function QueueWorkspace({
           onDone={onCancelDone}
           onClose={closeCancel}
           onRefused={onCancelRefused}
+        />
+      ) : null}
+      {takeTarget ? (
+        <TakeOverSheet
+          key={takeTarget.id}
+          row={byKey.get(takeTarget.key) ?? takeTarget.row}
+          kind={takeTarget.kind}
+          ownerName={takeTarget.ownerName}
+          onDone={onTakeOverDone}
+          onClose={closeTakeOver}
+          onRefused={onTakeOverRefused}
         />
       ) : null}
       {guestOpen ? (

@@ -42,6 +42,9 @@ const QUEUE_RETRY = "We couldn't confirm this change. Try again to check.";
 const OWN = "You can't refund your own visit. Ask another staff member.";
 const ALREADY = "This visit's credit was already refunded.";
 const CONSEQUENCE = 'Both drinks leave the queue. The credit stays used unless you refund it.';
+// 11 B4 (ux §2j, §7 cancel.consequence.ready): a member visit with a drink that is ready.
+const CONSEQUENCE_READY =
+  'Both drinks leave the queue, including a drink that is ready. The credit stays used unless you refund it.';
 const GUEST_CONSEQUENCE =
   'Both drinks leave the queue. Settle any cash with the guest at the counter; nothing is refunded in the app.';
 const HOST_CODES = new Set(['forbidden', 'center_inactive', 'unauthorized', 'pin_change_required']);
@@ -233,7 +236,14 @@ export function CancelSheet({ mode, row, centerName, onDone, onClose, onRefused 
     : [name, serviceDayText(row.service_day), endReasonText(row.end_reason)]
         .filter(Boolean)
         .join(' · ');
-  const consequence = isCancel ? (isGuest ? GUEST_CONSEQUENCE : CONSEQUENCE) : `Adds 1 credit back at ${centerName}.`;
+  const anyReady = row.tea_state === 'ready' || row.shake_state === 'ready';
+  const consequence = isCancel
+    ? isGuest
+      ? GUEST_CONSEQUENCE
+      : anyReady
+        ? CONSEQUENCE_READY
+        : CONSEQUENCE
+    : `Adds 1 credit back at ${centerName}.`;
   const primaryText = sending
     ? isCancel
       ? 'Cancelling…'

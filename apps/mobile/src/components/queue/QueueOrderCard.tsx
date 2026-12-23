@@ -1,4 +1,5 @@
 import {
+  compareInstants,
   errorCopy,
   formatToken,
   isOpenOrderState,
@@ -82,7 +83,7 @@ type CardActionArgs = {
 };
 
 /**
- * Per-card action state shared by `QueueOrderCard` and `WaitingForTeaCard`: sends `queueActionFor(state)` from the
+ * Per-card action state shared by `QueueOrderCard` and `PostServeCard`: sends `queueActionFor(state)` from the
  * shown state (11: `start` for a queued order, `step` with the expected state otherwise)
  * through the screen's `useQueueAction`, keeps the server-confirmed state until the next read changes the row,
  * runs the beat and owns the card's error/info line and its focus move.
@@ -179,6 +180,13 @@ export function useCardAction(args: CardActionArgs) {
           return;
         }
         case 'refused': {
+          if (outcome.code === 'not_owner') {
+            // 11 B4 (ux §2i): the token was taken over meanwhile; the screen shows the line, the card holds its place
+            // for the beat without a primary (no second tap on a token that is no longer this phone's).
+            onRefusal(outcome.code, outcome.body);
+            startBeat({ from: expected, label: null });
+            return;
+          }
           if (outcome.code !== 'state_changed') {
             onRefusal(outcome.code, outcome.body);
             return;
@@ -290,6 +298,8 @@ export function GlyphLabel({ text, style }: { text: string; style: object }) {
 
 type PrimaryProps = {
   testID: string;
+  /** Optional (11 B4): the primary itself, so the screen can move focus to it after a takeover. */
+  buttonRef?: Ref<ComponentRef<typeof View>>;
   action: string;
   busyLabel: string | null;
   digits: string;
@@ -300,13 +310,14 @@ type PrimaryProps = {
 };
 
 /** Full-width primary (≥ 56 dp): next action, busy label + hidden spinner, or the "✓" beat (mint, ink). */
-export function QueuePrimary({ testID, action, busyLabel, digits, busy, beatLabel, disabled, onPress }: PrimaryProps) {
+export function QueuePrimary({ testID, buttonRef, action, busyLabel, digits, busy, beatLabel, disabled, onPress }: PrimaryProps) {
   const text = beatLabel ?? (busy && busyLabel ? busyLabel : action);
   const spoken = beatLabel ? beatLabel.replace(/^✓\s*/, '') : text;
   const tone = beatLabel ? s.beat : disabled ? s.disabled : s.enabled;
   const ink = beatLabel || disabled ? s.inkText : s.paperText;
   return (
     <Pressable
+      ref={buttonRef}
       testID={testID}
       accessibilityRole="button"
       accessibilityLabel={`${spoken}, token ${digits}`}
@@ -422,6 +433,17 @@ type Props = {
   endedLabel?: string;
   /** Optional (11 B2): the screen's FIFO / one-open-token gate for a queued card. */
   startGate?: StartGate;
+  /**
+   * Optional (11 B4, ux §2d): "Take over" on a colleague's open card (the screen passes it in All only). `blockedBy`:
+   * this phone's own open token ("Finish token {mine} first."), else null.
+   */
+  takeOver?: { blockedBy: string | null; onPress(): void; buttonRef?: Ref<ComponentRef<typeof View>> };
+  /** Optional (11 B4): this phone took the order over (confirmed); it is this phone's until a read says otherwise. */
+  tookOver?: boolean;
+  /** Optional (11 B4): the "✓ Yours" beat on the primary after a confirmed takeover. */
+  takeoverBeat?: boolean;
+  /** Optional (11 B4): the primary, for the focus move after a takeover. */
+  primaryRef?: Ref<ComponentRef<typeof View>>;
 };
 
 /** 10 (ux §3, I9/I10): the shake with its ice label when the order has one, else the shake alone (unchanged). */
@@ -459,6 +481,10 @@ export function QueueOrderCard({
   moreRef,
   endedLabel,
   startGate,
+  takeOver,
+  tookOver = false,
+  takeoverBeat = false,
+  primaryRef,
 }: Props) {
   const tea = kind === 'tea';
   const orderId = tea ? row.tea_order_id : row.shake_order_id;
@@ -494,10 +520,17 @@ export function QueueOrderCard({
   const checkedIn = row.tea_queued_at ? istTimeOfDay(row.tea_queued_at) : null;
   const open = isOpenOrderState(card.shown);
   const ownerName = tea ? row.tea_owner_name : row.shake_owner_name;
+  const mine = card.mine || tookOver;
+  // 11 B4 (ux §2e Success): a takeover keeps the start time; an owner since later than the start = taken over.
+  const ownerSince = tea ? row.tea_owner_since : row.shake_owner_since;
+  const startedAtTime = tea ? row.tea_preparing_at : row.shake_preparing_at;
+  const tookItOver = tookOver || (ownerSince != null && startedAtTime != null && compareInstants(ownerSince, startedAtTime) > 0);
   const owner = !open
     ? null
-    : card.mine
-      ? { shown: 'You started this', spoken: 'started by you' }
+    : mine
+      ? tookItOver
+        ? { shown: 'You took this over', spoken: 'taken over by you' }
+        : { shown: 'You started this', spoken: 'started by you' }
       : ownerName
         ? { shown: `With ${ownerName}`, spoken: `with ${ownerName}` }
         : { shown: 'With another staff member', spoken: 'with another staff member' };
@@ -535,7 +568,7 @@ export function QueueOrderCard({
     .join(', ')}.`;
   const infoLeaving = card.beat !== null && card.beat.label === null;
   // 11-A gating (C-3): Mark ready / Mark served only on this phone's own open order; others' show the pill only.
-  const actionable = !open || card.mine;
+  const actionable = !open || mine;
 
   let primaryEl = null;
   if (endedLabel) {
@@ -547,6 +580,20 @@ export function QueueOrderCard({
         digits={digits}
         busy={false}
         beatLabel={endedLabel}
+        disabled
+        onPress={() => undefined}
+      />
+    );
+  } else if (takeoverBeat && open && mine) {
+    primaryEl = (
+      <QueuePrimary
+        testID={`queue-action-${kind}-${token}`}
+        buttonRef={primaryRef}
+        action={labels.action ?? ''}
+        busyLabel={null}
+        digits={digits}
+        busy={false}
+        beatLabel="✓ Yours"
         disabled
         onPress={() => undefined}
       />
@@ -568,6 +615,7 @@ export function QueueOrderCard({
     primaryEl = (
       <QueuePrimary
         testID={`queue-action-${kind}-${token}`}
+        buttonRef={primaryRef}
         action={labels.action}
         busyLabel={labels.busy}
         digits={digits}
@@ -578,6 +626,34 @@ export function QueueOrderCard({
       />
     );
   }
+
+  // 11 B4 (ux §2d, §2l): "Take over" on a colleague's open card; disabled while this phone holds a token or offline.
+  const showTakeOver = takeOver !== undefined && open && !mine && !endedLabel;
+  const takeOverBlocked = showTakeOver && (!online || takeOver.blockedBy !== null);
+  const takeOverName = ownerName ?? 'another staff member';
+  const takeOverEl = showTakeOver ? (
+    <>
+      <Pressable
+        ref={takeOver.buttonRef}
+        testID={`queue-takeover-${kind}-${token}`}
+        accessibilityRole="button"
+        accessibilityLabel={`Take over token ${digits} from ${takeOverName}`}
+        accessibilityState={{ disabled: takeOverBlocked }}
+        disabled={takeOverBlocked}
+        onPress={() => {
+          if (!takeOverBlocked) takeOver.onPress();
+        }}
+        style={[s.secondary, takeOverBlocked ? s.secondaryDisabled : s.secondaryEnabled]}
+      >
+        <Text style={[s.secondaryText, takeOverBlocked ? s.inkText : s.greenText]}>Take over</Text>
+      </Pressable>
+      {!online ? (
+        <Text style={s.reason}>{OFFLINE_REASON}</Text>
+      ) : takeOver.blockedBy !== null ? (
+        <Text style={s.muted}>{`Finish token ${takeOver.blockedBy} first.`}</Text>
+      ) : null}
+    </>
+  ) : null;
 
   return (
     <View testID={`queue-card-${kind}-${token}`} style={s.card}>
@@ -608,6 +684,7 @@ export function QueueOrderCard({
       </View>
       <View style={s.actions}>
         {primaryEl}
+        {takeOverEl}
         {finish !== null && primaryEl && !endedLabel ? (
           <Text style={s.muted}>{`You can start the next token after you mark token ${finish} served.`}</Text>
         ) : null}
@@ -663,6 +740,11 @@ const s = StyleSheet.create({
   beat: { backgroundColor: colors.mint },
   labelRow: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 6 },
   primaryText: { fontSize: 18, fontWeight: '700', textAlign: 'center' },
+  secondary: { minHeight: 48, borderRadius: radius.input, borderWidth: 2, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16, paddingVertical: 8 },
+  secondaryEnabled: { backgroundColor: colors.paper, borderColor: colors.green },
+  secondaryDisabled: { backgroundColor: colors.line, borderColor: colors.line },
+  secondaryText: { fontSize: 16, fontWeight: '700', textAlign: 'center' },
+  greenText: { color: colors.green },
   paperText: { color: colors.paper },
   inkText: { color: colors.ink },
   mutedText: { color: colors.muted },
