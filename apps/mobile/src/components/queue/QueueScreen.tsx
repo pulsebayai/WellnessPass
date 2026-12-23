@@ -312,6 +312,8 @@ function QueueWorkspace({
   const primaryRefCallbacks = useRef(new Map<string, (n: ComponentRef<typeof View> | null) => void>());
   /** Card key → time of this phone's last definite answer on it (its own taps raise no background notice). */
   const acted = useRef(new Map<string, number>());
+  /** 11 B8: card key → the last sent request leaves the token open and this phone's (Start, Mark ready). */
+  const keepsOpen = useRef(new Map<string, boolean>());
 
   const mounted = useRef(true);
   const counter = useRef(0);
@@ -404,7 +406,15 @@ function QueueWorkspace({
   const afterOutcome = useCallback(
     (cardKey: string, outcome: QueueActionOutcome) => {
       if (!mounted.current) return;
-      if (outcome.kind === 'ok' || outcome.kind === 'refused') acted.current.set(cardKey, Date.now());
+      // 11 B8 (ux §2h, UX-AC-10): only own taps that end or lose the token suppress the background notice: an ok
+      // Mark served / Tea done, or a `not_owner` / `state_changed` refusal. An ok Start or Mark ready leaves the token
+      // open and this phone's, so a colleague's takeover right after it still raises the notice.
+      if (outcome.kind === 'ok') {
+        if (keepsOpen.current.get(cardKey)) acted.current.delete(cardKey);
+        else acted.current.set(cardKey, Date.now());
+      } else if (outcome.kind === 'refused' && (outcome.code === 'not_owner' || outcome.code === 'state_changed')) {
+        acted.current.set(cardKey, Date.now());
+      }
       // 11 B4: `not_owner` holds the card for its beat too (the line shows at it, then it leaves).
       const confirmedOrChanged =
         outcome.kind === 'ok' || (outcome.kind === 'refused' && (outcome.code === 'state_changed' || outcome.code === 'not_owner'));
@@ -441,6 +451,12 @@ function QueueWorkspace({
     return {
       send: async (cardKey, request) => {
         begin(cardKey);
+        const before = rowsByKey.current.get(cardKey);
+        const kind: Kind = cardKey.startsWith('shake:') ? 'shake' : 'tea';
+        keepsOpen.current.set(
+          cardKey,
+          request.action === 'start' || (request.action === 'step' && before !== undefined && stateOf(kind, before) === 'preparing'),
+        );
         const outcome = await actions.send(cardKey, request);
         afterOutcome(cardKey, outcome);
         return outcome;
