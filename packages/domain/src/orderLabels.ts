@@ -1,9 +1,11 @@
 import type { OrderKind, OrderState } from './checkin';
 
 /** Order state copy (04 UX §0): text + glyph (glyph hidden from TalkBack); helper null where UX §0 shows "—". */
-export type OrderStateLabel = { label: string; glyph: string; helper: string | null };
+export type OrderStateLabel = { label: string; glyph: string; helper: string | null; spoken?: string };
 
 const CANCELLED: OrderStateLabel = { label: 'Cancelled', glyph: '\u2715', helper: null };
+/** 11-A (spec "11-A compatibility strings", C-3): member `ready`; `spoken` = TalkBack label (only these rows). */
+const READY = { label: 'Ready, Collect!!', glyph: '●', spoken: 'Ready, collect' } as const;
 const UNKNOWN: OrderStateLabel = { label: 'Ask at the counter', glyph: 'i', helper: 'Please ask the staff at the counter.' };
 
 /**
@@ -21,6 +23,8 @@ export function orderStateLabel(kind: OrderKind, state: OrderState, token?: stri
         return { label: 'In queue', glyph: '○', helper: `Wait for ${tokenText} at the tea counter.` };
       case 'preparing':
         return { label: 'Being prepared', glyph: '◐', helper: 'Your tea is being made.' };
+      case 'ready':
+        return { ...READY, helper: 'Collect your tea at the tea counter.' };
       case 'served':
         return { label: 'Ready at the tea counter', glyph: '●', helper: 'Collect your tea at the tea counter.' };
       case 'completed':
@@ -41,6 +45,8 @@ export function orderStateLabel(kind: OrderKind, state: OrderState, token?: stri
         return { label: 'In queue', glyph: '○', helper: `Wait for ${tokenText} at the shake counter.` };
       case 'preparing':
         return { label: 'Being prepared', glyph: '◐', helper: 'Your shake is being made.' };
+      case 'ready':
+        return { ...READY, helper: 'Collect your shake at the shake counter.' };
       case 'served':
         return { label: 'Served', glyph: '✓', helper: null };
       default:
@@ -64,6 +70,8 @@ export type StaffOrderStateLabel = {
 };
 
 const STAFF_START = { action: 'Start preparing', busy: 'Starting\u2026', confirmed: '\u2713 Preparing' } as const;
+/** 11-A (C-3): own `preparing` → Mark ready. */
+const STAFF_READY = { action: 'Mark ready', busy: 'Marking ready\u2026', confirmed: '\u2713 Ready' } as const;
 const STAFF_SERVE = { action: 'Mark served', busy: 'Marking served\u2026', confirmed: '\u2713 Served' } as const;
 
 export function staffOrderStateLabel(kind: OrderKind, state: OrderState): StaffOrderStateLabel | null {
@@ -72,7 +80,9 @@ export function staffOrderStateLabel(kind: OrderKind, state: OrderState): StaffO
     case 'queued':
       return { label: 'In queue', glyph: '○', ...STAFF_START };
     case 'preparing':
-      return { label: 'Preparing', glyph: '◐', ...STAFF_SERVE };
+      return { label: 'Preparing', glyph: '◐', ...STAFF_READY };
+    case 'ready':
+      return { label: 'Ready', glyph: '●', ...STAFF_SERVE };
     case 'served':
       return kind === 'tea'
         ? { label: 'Served, drinking', glyph: '●', action: 'Tea done', busy: 'Saving\u2026', confirmed: '\u2713 Tea done' }

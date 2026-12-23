@@ -19,7 +19,8 @@ const TEA_TEXT: Partial<Record<OrderState, string>> = {
 };
 const OFFLINE_REASON = 'Connect to the internet to update orders.';
 
-const staysWaiting = (state: OrderState) => TEA_TEXT[state] !== undefined;
+// 11-A: a `ready` tea still waits (not served yet); no new copy here until 11-B replaces this card (C-3).
+const staysWaiting = (state: OrderState) => TEA_TEXT[state] !== undefined || state === 'ready';
 const teaLabel = (state: OrderState) => staffOrderStateLabel('tea', state)?.label;
 
 type Props = {

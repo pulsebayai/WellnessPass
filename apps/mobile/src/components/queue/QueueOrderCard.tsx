@@ -1,6 +1,7 @@
 import {
   errorCopy,
   formatToken,
+  isOpenOrderState,
   nextStaffState,
   queueActionFor,
   staffOrderStateLabel,
@@ -25,7 +26,7 @@ export type QueueCardKind = 'tea' | 'shake';
 
 const BEAT_MS = 800;
 const OFFLINE_REASON = 'Connect to the internet to update orders.';
-const ORDER_STATES: readonly OrderState[] = ['locked', 'queued', 'preparing', 'served', 'completed', 'cancelled'];
+const ORDER_STATES: readonly OrderState[] = ['locked', 'queued', 'preparing', 'ready', 'served', 'completed', 'cancelled'];
 
 const isOrderState = (v: unknown): v is OrderState => typeof v === 'string' && (ORDER_STATES as readonly string[]).includes(v);
 
@@ -54,13 +55,18 @@ function useMinuteClock(active: boolean): number {
   return active ? now : Date.now();
 }
 
-type Line = { tone: 'error' | 'info'; text: string; expected: OrderState };
+/** `startRefused`: an info line from `state_changed` on a Start (11-A: a re-read may name who started it). */
+type Line = { tone: 'error' | 'info'; text: string; expected: OrderState; startRefused?: boolean };
 type Beat = { from: OrderState; label: string | null };
 
 type CardActionArgs = {
   cardKey: string;
   orderId: string;
   rowState: OrderState;
+  /** 11-A: the row's `*_is_mine` (missing → false). */
+  rowMine?: boolean;
+  /** 11-A: the row's `*_owner_name` (null when unknown or not visible). */
+  rowOwnerName?: string | null;
   online: boolean;
   queueAction: QueueActions;
   /** True while `state` keeps the card on its list (false → the card collapses after a beat). */
@@ -79,7 +85,11 @@ type CardActionArgs = {
  */
 export function useCardAction(args: CardActionArgs) {
   const { cardKey, orderId, rowState, online, queueAction, stays, stateLabel, onRefusal, onConfirmed } = args;
-  const [override, setOverride] = useState<{ state: OrderState; base: OrderState } | null>(null);
+  const rowMine = args.rowMine === true;
+  const rowOwnerName = args.rowOwnerName ?? null;
+  // `mine`: a confirmed answer on this phone makes the order this phone's (start/step keep the owner); a refusal
+  // never does.
+  const [override, setOverride] = useState<{ state: OrderState; base: OrderState; mine: boolean } | null>(null);
   const [beat, setBeat] = useState<Beat | null>(null);
   const [line, setLine] = useState<Line | null>(null);
   const [sending, setSending] = useState(false);
@@ -89,6 +99,8 @@ export function useCardAction(args: CardActionArgs) {
   const beatTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const rowStateRef = useRef(rowState);
   rowStateRef.current = rowState;
+  const rowOwnerRef = useRef({ mine: rowMine, name: rowOwnerName });
+  rowOwnerRef.current = { mine: rowMine, name: rowOwnerName };
   const lineRef = useRef<ComponentRef<typeof Text> | null>(null);
 
   useEffect(() => {
@@ -100,7 +112,9 @@ export function useCardAction(args: CardActionArgs) {
   }, []);
 
   // The server-confirmed state holds until a read changes the row; the row then wins.
-  const state = override && override.base === rowState ? override.state : rowState;
+  const active = override && override.base === rowState ? override : null;
+  const state = active ? active.state : rowState;
+  const mine = active ? active.mine : rowMine;
 
   // A read that moved the order away from the state a no-answer error was for clears it and drops the frozen key
   // (no beat, no vibration: nothing was confirmed to this phone). An info line is about the old row; it goes too.
@@ -110,12 +124,18 @@ export function useCardAction(args: CardActionArgs) {
     prevRow.current = rowState;
     setOverride(null);
     if (!line) return;
+    // 11-A (C-3): a refused Start whose re-read shows the order open and held by someone else names the holder;
+    // without a name the 05 line stays.
+    if (line.startRefused && isOpenOrderState(rowState) && !rowMine) {
+      if (rowOwnerName) setLine({ ...line, text: errorCopy('state_changed', { surface: 'queue', ownerName: rowOwnerName }) });
+      return;
+    }
     if (line.tone === 'error') {
       if (line.expected === rowState) return;
       queueAction.drop(cardKey);
     }
     setLine(null);
-  }, [rowState, line, queueAction, cardKey]);
+  }, [rowState, rowMine, rowOwnerName, line, queueAction, cardKey]);
 
   // Focus on a line this card just showed (focus-only: the line is not a live region and nothing is announced).
   useEffect(() => {
@@ -143,7 +163,7 @@ export function useCardAction(args: CardActionArgs) {
         case 'ok': {
           const body = (outcome.body ?? {}) as { state?: unknown };
           const next = isOrderState(body.state) ? body.state : nextStaffState(kindOf(cardKey), expected);
-          if (next) setOverride({ state: next, base });
+          if (next) setOverride({ state: next, base, mine: true });
           startBeat({ from: expected, label: confirmedLabel(cardKey, expected) });
           Vibration.vibrate(40);
           onConfirmed();
@@ -159,9 +179,19 @@ export function useCardAction(args: CardActionArgs) {
             setLine({ tone: 'info', text: errorCopy('state_changed', { surface: 'queue' }), expected });
             return;
           }
-          setOverride({ state: current, base });
+          setOverride({ state: current, base, mine: false });
           if (stays(current)) {
-            setLine({ tone: 'info', text: errorCopy('state_changed', { surface: 'queue', state: stateLabel(current) }), expected });
+            // The read may already have landed (row open, held by someone else, named): say who started it.
+            const startRefused = expected === 'queued';
+            const owner = rowOwnerRef.current;
+            const ownerName =
+              startRefused && base === current && isOpenOrderState(current) && !owner.mine && owner.name ? owner.name : undefined;
+            setLine({
+              tone: 'info',
+              text: errorCopy('state_changed', { surface: 'queue', state: stateLabel(current), ownerName }),
+              expected,
+              startRefused,
+            });
           } else {
             setLine({ tone: 'info', text: errorCopy('state_changed', { surface: 'queue' }), expected });
             startBeat({ from: expected, label: null });
@@ -213,6 +243,8 @@ export function useCardAction(args: CardActionArgs) {
     /** State to show: the beat's starting state while a leaving card holds its place, else the current state. */
     shown: leaving && beat ? beat.from : state,
     state,
+    /** 11-A: this phone holds the order (row `*_is_mine` or a confirmed answer here). */
+    mine,
     beat,
     line,
     lineRef,
@@ -390,6 +422,8 @@ export function QueueOrderCard({
     cardKey: `${kind}:${orderId}`,
     orderId,
     rowState,
+    rowMine: kind === 'tea' ? row.tea_is_mine : row.shake_is_mine,
+    rowOwnerName: kind === 'tea' ? row.tea_owner_name : row.shake_owner_name,
     online,
     queueAction,
     stays: STAYS[kind],
@@ -423,6 +457,8 @@ export function QueueOrderCard({
     .filter(Boolean)
     .join(', ')}.`;
   const infoLeaving = card.beat !== null && card.beat.label === null;
+  // 11-A gating (C-3): Mark ready / Mark served only on this phone's own open order; others' show the pill only.
+  const actionable = !isOpenOrderState(card.shown) || card.mine;
 
   return (
     <View testID={`queue-card-${kind}-${token}`} style={s.card}>
@@ -449,7 +485,7 @@ export function QueueOrderCard({
             disabled
             onPress={() => undefined}
           />
-        ) : labels.action && !infoLeaving ? (
+        ) : labels.action && actionable && !infoLeaving ? (
           <QueuePrimary
             testID={`queue-action-${kind}-${token}`}
             action={labels.action}
