@@ -35,8 +35,8 @@ const wrongPin = (right: string) => (right === '135792' ? '246813' : '135792');
 
 test.describe('web sign-in (S9; Maestro signin-member; spec §6.2, §6.6; ux §0.3, §0.9, §1, §2)', () => {
   test.beforeAll(async () => {
-    // Per project: member 1 + enter cases 1 + wrong 1 + lockout 6 + checkin 1 + W1 1 (desktop only).
-    await pinLoginBudget.prepare(11);
+    // Per project: member 1 + enter cases 1 + wrong 1 + lockout 7 + checkin 1 + W1 1 (desktop only).
+    await pinLoginBudget.prepare(12);
   });
 
   test.afterAll(async () => {
@@ -114,17 +114,18 @@ test.describe('web sign-in (S9; Maestro signin-member; spec §6.2, §6.6; ux §0
     expect(await authKeys(page)).toEqual([]);
   });
 
-  test('lockout: wrong PINs 1–4 → incorrect, 5th → locked copy; the right PIN is refused while locked', async ({ page }) => {
+  test('lockout: wrong PINs 1–5 → incorrect (the 5th sets the lock), 6th → locked copy; the right PIN is refused while locked', async ({ page }) => {
     test.skip(!hasServiceKey(), NEEDS_KEY);
     const user = await createThrowawayUser();
     await page.goto('/');
-    for (let i = 1; i <= 4; i++) {
+    // pin_attempt(): the 5th consecutive failure sets locked_until and still answers `invalid`; later calls are 423.
+    for (let i = 1; i <= 5; i++) {
       const r = await submitSignIn(page, user.local, wrongPin(FIXTURE_PIN), 'click');
       expect(r.status(), `attempt ${i}`).toBe(401);
       await expect(page.getByRole('alert').filter({ hasText: INCORRECT })).toBeVisible();
     }
-    const fifth = await submitSignIn(page, user.local, wrongPin(FIXTURE_PIN), 'click');
-    expect(fifth.status(), '5th failed attempt locks the account').toBe(423);
+    const sixth = await submitSignIn(page, user.local, wrongPin(FIXTURE_PIN), 'click');
+    expect(sixth.status(), 'locked after 5 failed attempts').toBe(423);
     await expect(page.getByRole('alert').filter({ hasText: LOCKED_RE })).toBeVisible();
     const right = await submitSignIn(page, user.local, FIXTURE_PIN, 'click');
     expect(right.status(), 'the right PIN is refused while locked').toBe(423);
