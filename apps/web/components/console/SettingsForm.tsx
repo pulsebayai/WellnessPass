@@ -11,43 +11,38 @@ import type { PlatformSettings } from '@/lib/platform-settings';
 import { DialogAlert, fixSummary } from './RecordSubscriptionDialog';
 
 // Platform settings form + confirm dialog (08-A; spec API §3, §9 rulings 31–35; ux-08a.md §3a–§3c). Whole seconds in
-// the fields (intervals ÷1000 shown, ×1000 sent; linger in s). The form keeps a local baseline (the values it treats as
+// the fields (intervals ÷1000 shown, ×1000 sent). From 11 (D-59 amended, D-9 (a)) the TV served linger is unused and
+// has no field: `next` carries the baseline's stored linger unchanged (the `platform.settings` body keeps it). The form keeps a local baseline (the values it treats as
 // stored): it is the `expected` of the next send and the "Current: {v} s." of every help, replaced at once by `saved`
 // (ok, noop included) or by `current` (settings_changed), never waiting for router.refresh(); a later props change
 // replaces it only when its values differ. Idempotency (D-48 as 07 amended): the same key only after no answer (the
 // action rejected, or `code:'error'`), a new key after any definite answer or once a value changed (`nextKey`). One
 // send in flight (synchronous ref, ruling 33). A Next redirect rejection is rethrown. Nothing is logged.
 
-type Field = 'staff' | 'tv' | 'linger';
-const FIELD_ORDER: Field[] = ['staff', 'tv', 'linger'];
+type Field = 'staff' | 'tv';
+const FIELD_ORDER: Field[] = ['staff', 'tv'];
 type Values = Record<Field, string>;
 
-const LABEL: Record<Field, string> = { staff: 'Staff refresh', tv: 'TV refresh', linger: 'TV keeps served orders' };
+const LABEL: Record<Field, string> = { staff: 'Staff refresh', tv: 'TV refresh' };
 const INTERVAL_ERROR = 'Enter a whole number from 1 to 30.';
-const LINGER_ERROR = 'Enter a whole number from 0 to 600.';
 const GENERIC = 'Something went wrong. Try again.';
 const OFFLINE = 'Connect to the internet to save.';
 const CHANGED = 'Another admin changed these settings. The current values are shown; review and save again.';
 const OUT_OF_RANGE = 'A value is outside its allowed range. Check the numbers and try again.';
 
-// Field ranges in seconds. `lib/platform-settings.ts` imports the server Supabase client, so a client component may take
-// only its type; linger = its LINGER_MIN_S..LINGER_MAX_S (the platform_settings CHECK), re-checked by the action.
+// Field ranges in seconds (the stored linger is sent back as read and re-checked by the action).
 const INTERVAL_MIN_S = POLL_INTERVAL_MIN_MS / 1000;
 const INTERVAL_MAX_S = POLL_INTERVAL_MAX_MS / 1000;
-const LINGER_MIN_S = 0;
-const LINGER_MAX_S = 600;
 
 const toValues = (s: PlatformSettings): Values => ({
   staff: String(s.staffPollIntervalMs / 1000),
   tv: String(s.tvPollIntervalMs / 1000),
-  linger: String(s.tvServedLingerS),
 });
 
 /** Seconds as shown for each field. */
 const secondsOf = (s: PlatformSettings): Record<Field, number> => ({
   staff: s.staffPollIntervalMs / 1000,
   tv: s.tvPollIntervalMs / 1000,
-  linger: s.tvServedLingerS,
 });
 
 const sameSettings = (a: PlatformSettings, b: PlatformSettings) =>
@@ -65,18 +60,12 @@ function help(field: Field, v: number): string {
       return `How often staff phones check for new orders. 1 to 30 seconds. Default 2. Current: ${v} s.`;
     case 'tv':
       return `How often TV boards check for changes. 1 to 30 seconds. Default 2. Current: ${v} s.`;
-    case 'linger':
-      return `How long a served order stays on the TV board. 0 to 600 seconds; 0 removes it as soon as it is served. Default 60. Current: ${v} s.`;
   }
 }
 
-/** Summary value: "{v} s", linger 0 → "0 s (not shown)"; the screen-reader form spells out the unit. */
-function summaryValue(field: Field, v: number): { shown: string; spoken: string } {
-  const hidden = field === 'linger' && v === 0;
-  return {
-    shown: hidden ? '0 s (not shown)' : `${v} s`,
-    spoken: `${v} ${v === 1 ? 'second' : 'seconds'}${hidden ? ' (not shown)' : ''}`,
-  };
+/** Summary value: "{v} s"; the screen-reader form spells out the unit. */
+function summaryValue(v: number): { shown: string; spoken: string } {
+  return { shown: `${v} s`, spoken: `${v} ${v === 1 ? 'second' : 'seconds'}` };
 }
 
 const fieldClass =
@@ -99,7 +88,7 @@ export function SettingsForm({ initial }: { initial: PlatformSettings }) {
   const inFlight = useRef(false);
   const baselineRef = useRef(baseline);
   baselineRef.current = baseline;
-  const inputs = useRef<Record<Field, HTMLInputElement | null>>({ staff: null, tv: null, linger: null });
+  const inputs = useRef<Record<Field, HTMLInputElement | null>>({ staff: null, tv: null });
   const titleRef = useRef<HTMLHeadingElement>(null);
   const changedRef = useRef<HTMLDivElement>(null);
   const focusChanged = useRef(false);
@@ -134,18 +123,17 @@ export function SettingsForm({ initial }: { initial: PlatformSettings }) {
     setNothing(false);
     const staff = parseWhole(values.staff);
     const tv = parseWhole(values.tv);
-    const linger = parseWhole(values.linger);
     const local: Partial<Record<Field, string>> = {};
     if (!(staff >= INTERVAL_MIN_S && staff <= INTERVAL_MAX_S)) local.staff = INTERVAL_ERROR;
     if (!(tv >= INTERVAL_MIN_S && tv <= INTERVAL_MAX_S)) local.tv = INTERVAL_ERROR;
-    if (!(linger >= LINGER_MIN_S && linger <= LINGER_MAX_S)) local.linger = LINGER_ERROR;
     setErrors(local);
     const first = FIELD_ORDER.find((f) => local[f]);
     if (first) {
       inputs.current[first]?.focus();
       return;
     }
-    const next: PlatformSettings = { staffPollIntervalMs: staff * 1000, tvPollIntervalMs: tv * 1000, tvServedLingerS: linger };
+    // D-9 (a): the hidden linger goes back as stored (the baseline), never edited here.
+    const next: PlatformSettings = { staffPollIntervalMs: staff * 1000, tvPollIntervalMs: tv * 1000, tvServedLingerS: baseline.tvServedLingerS };
     if (sameSettings(next, baseline)) {
       setNothing(true);
       return;
@@ -298,8 +286,8 @@ export function SettingsForm({ initial }: { initial: PlatformSettings }) {
           <p className="mt-2 text-sm">These apply to every center. Phones and TVs pick up the change within 10 minutes.</p>
           <ul className="mt-3 space-y-1 rounded-xl bg-mint/40 p-3 text-sm">
             {changedRows.map((f) => {
-              const from = summaryValue(f, shown[f]);
-              const to = summaryValue(f, secondsOf(confirm)[f]);
+              const from = summaryValue(shown[f]);
+              const to = summaryValue(secondsOf(confirm)[f]);
               return (
                 <li key={f}>
                   {`${LABEL[f]}: `}

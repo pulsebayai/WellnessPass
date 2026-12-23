@@ -1,9 +1,10 @@
 import Link from 'next/link';
-import { hourRows, type DailyCounts, type WaitStats } from '@/lib/daily-counts-query';
+import { hourRows, type DailyCounts, type MadeCollected, type WaitStats } from '@/lib/daily-counts-query';
 import { formatCount, formatHourBucket, formatPercent, formatTokensUsed, formatWaitStat } from '@/lib/ops-format';
 
 // Daily counts sections (08-A, ux-08a.md §2b 5–10, §2c, §13; spec API §2.7, §2.8): day heading line, summary tiles,
-// "Visits by outcome", "Guest drinks", "Waits and visits by hour" (+ busiest hour, footnote) and the footer; or the
+// "Visits by outcome", "Guest drinks", "Waits and visits by hour" (+ busiest hour, footnote), "Made and collected" (11,
+// ux §6: whole-day medians per kind, made = queued → Ready, collected = Ready → Served) and the footer; or the
 // dashed card for a day with no visits. Counts, tokens and durations only: no names, phones or ids (UX rule 2). Every
 // wait cell with a value carries `data-ms` (the exact ms, API §2.8); "—" cells carry none. Server-safe (no hooks).
 // Both table wrappers are `relative`: the sr-only spans (position: absolute) in far-right cells must have the scroll
@@ -82,6 +83,27 @@ function WaitCells({ stat }: { stat: WaitStats | null | undefined }) {
         {formatWaitStat(stat.p90Ms)}
       </td>
     </>
+  );
+}
+
+/** One median, or "—" (sr "no data") without samples. */
+function Median({ stat }: { stat: WaitStats | null }) {
+  return stat ? <>{formatWaitStat(stat.medianMs)}</> : <NoData />;
+}
+
+/** "Tea: made in {t} · collected {c} after ready" (ux §6); the colon stays in the dt text. */
+function MadeCollectedRow({ label, mc }: { label: string; mc: MadeCollected }) {
+  return (
+    <div className="flex flex-wrap gap-x-1">
+      <dt className="font-medium">{`${label}:`}</dt>
+      <dd className="tabular-nums">
+        {'made in '}
+        <Median stat={mc.made} />
+        {' · collected '}
+        <Median stat={mc.collected} />
+        {' after ready'}
+      </dd>
+    </div>
   );
 }
 
@@ -296,6 +318,13 @@ export function DailyCountsView({ counts, centerName, timezone, isToday }: { cou
       <p className="mt-2 text-xs text-muted">
         Wait = time from joining the queue to served. Tea joins at check-in; the shake joins when the tea is done. 90th percentile: 9 in 10 orders were served within this time. Teas served and Shakes served are counted in the hour the order joined its queue, the same hour as its wait.
       </p>
+
+      <h2 className="mt-8 text-lg font-semibold">Made and collected</h2>
+      <dl className="mt-3 space-y-1 text-sm">
+        <MadeCollectedRow label="Tea" mc={counts.madeAndCollected.tea} />
+        <MadeCollectedRow label="Shake" mc={counts.madeAndCollected.shake} />
+      </dl>
+      <p className="mt-2 text-xs text-muted">Made: from joining the queue to Ready. Collected: from Ready to Served. Days before R1.1 have no Ready times.</p>
 
       <p className="mt-8 text-xs text-muted">
         {`Times in ${timezone}. Counts only: no names or phone numbers. Adjustments not linked to a visit are in the `}

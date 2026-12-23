@@ -15,12 +15,14 @@ export type VisitRow = {
   end_reason: 'served' | 'staff_cancelled' | 'day_closed' | null;
   token_no: number;
   accepted_at: string;
-  orders: { kind: 'tea' | 'shake'; state: OrderState; queued_at: string | null; served_at: string | null }[];
+  orders: { kind: 'tea' | 'shake'; state: OrderState; queued_at: string | null; ready_at: string | null; served_at: string | null }[];
 };
 export type CreditBackRow = { id: string; visit_id: string; entry_type: 'refund' | 'adjustment' };
 
 export type KindCounts = { total: number; served: number; staffCancelled: number; dayClosed: number; active: number };
 export type WaitStats = { n: number; medianMs: number; p90Ms: number };
+/** 11 (O-7 (a)): made = ready_at − queued_at, collected = served_at − ready_at; whole day; null without samples. */
+export type MadeCollected = { made: WaitStats | null; collected: WaitStats | null };
 export type DailyCounts = {
   serviceDay: string;
   member: KindCounts;
@@ -31,12 +33,13 @@ export type DailyCounts = {
   tokensUsed: number; // of TOKEN cap 9999
   visitsByHour: Record<number, { member: number; guest: number }>; // sparse
   peakHour: number | null;
+  madeAndCollected: { tea: MadeCollected; shake: MadeCollected }; // 11: orders without ready_at count in neither
 };
 
 const PAGE_SIZE = POSTGREST_MAX_ROWS;
 const COUNTS_WINDOW_DAYS = 7;
 /** The FK hint is load-bearing (Risk 1): the user_id-based order FK misses guest orders (null user). */
-const VISITS_SELECT = 'id, kind, status, end_reason, token_no, accepted_at, orders!orders_visit_center_fk(kind, state, queued_at, served_at)';
+const VISITS_SELECT = 'id, kind, status, end_reason, token_no, accepted_at, orders!orders_visit_center_fk(kind, state, queued_at, ready_at, served_at)';
 const CREDIT_BACKS_SELECT = 'id, visit_id, entry_type';
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -91,6 +94,8 @@ function waitBlock(samples: { hour: number; ms: number }[]): { day: WaitStats | 
   return { day: samples.length === 0 ? null : stats(samples.map((s) => s.ms)), byHour };
 }
 
+const statsOrNull = (samples: number[]): WaitStats | null => (samples.length === 0 ? null : stats(samples));
+
 export function aggregateDailyCounts(input: { visits: VisitRow[]; creditBacks: CreditBackRow[]; timezone: string; day: string }): DailyCounts {
   const { visits, creditBacks, timezone, day } = input;
   const member = emptyKind();
@@ -98,6 +103,8 @@ export function aggregateDailyCounts(input: { visits: VisitRow[]; creditBacks: C
   const guestServed = { tea: 0, shake: 0 };
   const teaSamples: { hour: number; ms: number }[] = [];
   const shakeSamples: { hour: number; ms: number }[] = [];
+  const made = { tea: [] as number[], shake: [] as number[] };
+  const collected = { tea: [] as number[], shake: [] as number[] };
   const visitsByHourMap = new Map<number, { member: number; guest: number }>();
   const memberVisitIds = new Set<string>();
   let tokensUsed = 0;
@@ -128,6 +135,12 @@ export function aggregateDailyCounts(input: { visits: VisitRow[]; creditBacks: C
         const sample = { hour: centerHour(timezone, o.queued_at), ms: Date.parse(o.served_at) - Date.parse(o.queued_at) };
         if (o.kind === 'tea') teaSamples.push(sample);
         else if (o.kind === 'shake') shakeSamples.push(sample);
+      }
+      // 11 (O-7 (a)): a drink cancelled after Ready was still made; rows from before R1.1 have no ready_at.
+      if ((o.kind === 'tea' || o.kind === 'shake') && o.ready_at != null) {
+        const readyMs = Date.parse(o.ready_at);
+        if (o.queued_at !== null) made[o.kind].push(readyMs - Date.parse(o.queued_at));
+        if (o.served_at !== null) collected[o.kind].push(Date.parse(o.served_at) - readyMs);
       }
     }
   }
@@ -166,6 +179,10 @@ export function aggregateDailyCounts(input: { visits: VisitRow[]; creditBacks: C
     tokensUsed,
     visitsByHour,
     peakHour,
+    madeAndCollected: {
+      tea: { made: statsOrNull(made.tea), collected: statsOrNull(collected.tea) },
+      shake: { made: statsOrNull(made.shake), collected: statsOrNull(collected.shake) },
+    },
   };
 }
 
