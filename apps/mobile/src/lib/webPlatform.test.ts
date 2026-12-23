@@ -55,3 +55,49 @@ describe('14 S6 webPlatform (native no-op, spec §3.5)', () => {
     expect(AccessibilityInfo.announceForAccessibility).toBe(before);
   });
 });
+
+// 14 S10 (spec §6.3; plan "Files that change" webPlatform.ts): the native file gains the idle exports as no-ops, so
+// shared code (index.tsx, IdleSignOut) can import them on Android: `takeSignOutReason()` is always null and
+// `subscribeIdle(cb)` returns an unsubscribe and never calls `cb`. No listener, no timer, no Supabase read on native.
+type IdleNative = {
+  installWebPlatform: () => unknown;
+  takeSignOutReason?: () => unknown;
+  subscribeIdle?: (cb: (s: unknown) => void) => unknown;
+};
+
+describe('14 S10 webPlatform (native idle no-ops)', () => {
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('takeSignOutReason() is a function that returns null, every time', () => {
+    const mod = loadNative() as unknown as IdleNative;
+    expect(typeof mod.takeSignOutReason).toBe('function');
+    mod.installWebPlatform();
+    expect(mod.takeSignOutReason!()).toBeNull();
+    expect(mod.takeSignOutReason!()).toBeNull();
+  });
+
+  it('subscribeIdle(cb) returns an unsubscribe function; cb is never called, even after 61 min; no listener, no timer', () => {
+    jest.useFakeTimers();
+    const add = jest.fn();
+    const savedAdd = g.addEventListener;
+    g.addEventListener = add;
+    try {
+      const mod = loadNative() as unknown as IdleNative;
+      expect(typeof mod.subscribeIdle).toBe('function');
+      mod.installWebPlatform();
+      const cb = jest.fn();
+      const off = mod.subscribeIdle!(cb);
+      expect(typeof off).toBe('function');
+      expect(jest.getTimerCount()).toBe(0);
+      jest.advanceTimersByTime(61 * 60_000);
+      expect(cb).not.toHaveBeenCalled();
+      expect(() => (off as () => void)()).not.toThrow();
+      expect(add).not.toHaveBeenCalled();
+    } finally {
+      if (savedAdd === undefined) delete g.addEventListener;
+      else g.addEventListener = savedAdd;
+    }
+  });
+});

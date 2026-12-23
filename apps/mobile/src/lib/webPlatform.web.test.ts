@@ -369,3 +369,595 @@ describe('14 S9 webPlatform.web — R8: AccessibilityInfo.sendAccessibilityEvent
     expect(() => send(h, 'focus')).not.toThrow();
   });
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// 14 S10 (single: session; spec §6.3, T6; ux §2; OD-2; plan S10 incl. architect review I-4). Idle sign-out watcher of
+// `webPlatform.web.ts`, appended describe only: the S6/S9 cases above are unchanged. The two `jest.mock` calls below
+// are hoisted by babel-jest to the top of the file, so every describe loads the web file against this supabase/auth
+// stand-in (the S6/S9 cases never touch it).
+// Contract (plan S10):
+//   - `installWebPlatform()` subscribes to `supabase.auth.onAuthStateChange`; on INITIAL_SESSION / SIGNED_IN for a
+//     user id other than the last resolved one it reads, once,
+//     `supabase.from('my_role_assignments').select('role').in('role', ['staff','center_admin','platform_admin']).limit(1)`
+//     → scope `staff` (≥ 1 row) or `member` (0 rows); a failed read = `unknown`, retried at the next 30 s check;
+//     `unknown` and `member` never warn or sign out; SIGNED_OUT → no scope (a later sign-in resolves again);
+//   - `pointerdown` / `keydown` / `touchstart` (passive, capture) write localStorage `wp_last_input_at` (epoch ms) at
+//     most once per 15 s; a `storage` event with a newer value (another tab) resets the timer;
+//   - a check every 30 s (wall time, `Date.now()`) and on `visibilitychange` → visible, registered at install, runs
+//     before any poll listener of that event: staff scope + session + ≥ 28 min since the last input → warning,
+//     ≥ 30 min → `signOutLocal()` once, after the reason is set (`takeSignOutReason()` → 'idle' once, then null);
+//   - `subscribeIdle(cb)` notifies `{ warning, deadline }` on change (deadline = last input + 30 min while warning) and
+//     returns an unsubscribe. Polling is not input. (The in-flight queue action case is 14-B, P-10.)
+// Clock: jest modern fake timers (`now`, `setSystemTime`); rAF stays the webGlobals queue.
+// ---------------------------------------------------------------------------------------------------------------
+type MockSession = { user: { id: string }; access_token: string };
+type MockAuthCb = (event: string, session: MockSession | null) => void;
+type MockRead = { table: string; calls: { method: string; args: unknown[] }[] };
+type MockResult = { data: unknown; error: unknown };
+
+const mockAuthState: { subs: MockAuthCb[]; session: MockSession | null } = { subs: [], session: null };
+const mockReads: MockRead[] = [];
+/** The next role reads, in order; when empty the last one repeats. */
+const mockRoleAnswers: (() => Promise<MockResult>)[] = [];
+let mockLastAnswer: () => Promise<MockResult> = async () => ({ data: [], error: null });
+
+function mockEmit(event: string, session: MockSession | null): void {
+  mockAuthState.session = session;
+  for (const cb of [...mockAuthState.subs]) cb(event, session);
+}
+
+function mockFrom(table: string) {
+  const read: MockRead = { table, calls: [] };
+  mockReads.push(read);
+  const answer = mockRoleAnswers.length > 0 ? mockRoleAnswers.shift()! : mockLastAnswer;
+  if (mockRoleAnswers.length === 0) mockLastAnswer = answer;
+  // One request per from() (postgrest builders re-send on every `.then`, so the result is created once, pitfall rule).
+  let result: Promise<MockResult> | null = null;
+  const run = () => (result ??= answer());
+  const q: Record<string, unknown> = {};
+  for (const method of ['select', 'in', 'limit', 'eq', 'order', 'abortSignal']) {
+    q[method] = (...args: unknown[]) => {
+      read.calls.push({ method, args });
+      return q;
+    };
+  }
+  q.maybeSingle = () => {
+    read.calls.push({ method: 'maybeSingle', args: [] });
+    return q;
+  };
+  q.then = (ok: (v: MockResult) => unknown, bad?: (e: unknown) => unknown) => run().then(ok, bad);
+  return q;
+}
+
+const mockSignOutLocal = jest.fn(async () => {
+  await Promise.resolve();
+  mockEmit('SIGNED_OUT', null);
+});
+const mockDirectSignOut = jest.fn(async () => ({ error: null }));
+
+jest.mock('./supabase', () => ({
+  supabase: {
+    auth: {
+      onAuthStateChange: (cb: MockAuthCb) => {
+        mockAuthState.subs.push(cb);
+        return {
+          data: {
+            subscription: {
+              unsubscribe: () => {
+                mockAuthState.subs = mockAuthState.subs.filter((f) => f !== cb);
+              },
+            },
+          },
+        };
+      },
+      getSession: async () => ({ data: { session: mockAuthState.session }, error: null }),
+      signOut: (...a: unknown[]) => mockDirectSignOut(...(a as [])),
+    },
+    from: (table: string) => mockFrom(table),
+  },
+}));
+jest.mock('./auth', () => ({ signOutLocal: () => mockSignOutLocal() }));
+
+type IdleState = { warning: boolean; deadline: number | null };
+type IdleMod = {
+  installWebPlatform: () => unknown;
+  takeSignOutReason: () => 'idle' | null;
+  subscribeIdle: (cb: (s: IdleState) => void) => () => void;
+};
+const loadIdle = (): IdleMod => loadWeb() as unknown as IdleMod;
+
+const MIN = 60_000;
+const T0 = Date.UTC(2026, 11, 24, 4, 30, 0); // 10:00 IST
+const STAFF_A: MockSession = { user: { id: '00000000-0000-4000-8000-0000000000a1' }, access_token: 'test-token-a' };
+const STAFF_B: MockSession = { user: { id: '00000000-0000-4000-8000-0000000000b2' }, access_token: 'test-token-b' };
+const LAST_INPUT_KEY = 'wp_last_input_at';
+
+const staffRows = (role = 'staff') => async (): Promise<MockResult> => ({ data: [{ role }], error: null });
+const memberRows = async (): Promise<MockResult> => ({ data: [], error: null });
+const failedRead = async (): Promise<MockResult> => ({ data: null, error: { message: 'read failed', code: 'PGRST000' } });
+const rejectedRead = async (): Promise<MockResult> => {
+  const e = new Error('The operation was aborted.');
+  e.name = 'AbortError';
+  throw e;
+};
+
+/** A registered DOM listener (window or document), with its options as passed. */
+type Reg = { target: 'window' | 'document'; type: string; fn: (ev: unknown) => void; opts: unknown };
+
+describe('14 S10 webPlatform.web — idle sign-out (spec §6.3, T6; ux §2; OD-2; I-4)', () => {
+  let regs: Reg[];
+  let states: IdleState[];
+
+  const capture = (o: unknown) => o === true || (typeof o === 'object' && o !== null && (o as { capture?: unknown }).capture === true);
+  const passive = (o: unknown) => typeof o === 'object' && o !== null && (o as { passive?: unknown }).passive === true;
+
+  /** Dispatches one event along window (capture) → document (at target, or on the way) → window (bubble), honouring
+   *  stopPropagation / stopImmediatePropagation like a browser. `target: 'document'` for document-targeted events. */
+  function fire(type: string, extra: Record<string, unknown> = {}, on: 'window' | 'document' | 'element' = 'element'): void {
+    let stop = false;
+    let stopNow = false;
+    const ev = {
+      type,
+      bubbles: true,
+      cancelable: true,
+      isTrusted: true,
+      defaultPrevented: false,
+      timeStamp: Date.now(),
+      target: on === 'window' ? g : doc,
+      preventDefault() {
+        ev.defaultPrevented = true;
+      },
+      stopPropagation() {
+        stop = true;
+      },
+      stopImmediatePropagation() {
+        stop = true;
+        stopNow = true;
+      },
+      ...extra,
+    };
+    const run = (list: Reg[]) => {
+      for (const r of list) {
+        if (stopNow) return;
+        if (!regs.includes(r)) continue; // removed meanwhile
+        r.fn.call(r.target === 'window' ? g : doc, ev);
+      }
+    };
+    const of = (t: 'window' | 'document', cap: boolean | null) =>
+      regs.filter((r) => r.target === t && r.type === type && (cap === null || capture(r.opts) === cap));
+    if (on === 'window') {
+      run(of('window', null));
+      return;
+    }
+    run(of('window', true));
+    if (stop) return;
+    run(on === 'document' ? of('document', null) : [...of('document', true), ...of('document', false)]);
+    if (stop) return;
+    run(of('window', false));
+  }
+  const input = (type: 'pointerdown' | 'keydown' | 'touchstart' = 'pointerdown') => fire(type, { key: 'a' });
+  const setVisible = (v: boolean) => {
+    doc.visibilityState = v ? 'visible' : 'hidden';
+    (doc as unknown as { hidden: boolean }).hidden = !v;
+    fire('visibilitychange', {}, 'document');
+  };
+  const otherTabInput = (at: number, key = LAST_INPUT_KEY) => {
+    web.storage.map.set(key, String(at));
+    fire('storage', { key, newValue: String(at), oldValue: null, storageArea: web.storage, url: 'http://127.0.0.1:8081/' }, 'window');
+  };
+  const flush = async () => {
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+  };
+  const advance = async (ms: number) => {
+    await jest.advanceTimersByTimeAsync(ms);
+    await flush();
+  };
+  const warnings = () => states.filter((s) => s.warning === true).length;
+  const roleReads = () => mockReads.filter((r) => r.table === 'my_role_assignments');
+
+  /** Install, subscribe, one pointerdown at T0, then the auth event for `session` and the role read settled. */
+  async function start(answer: () => Promise<MockResult>, session: MockSession | null = STAFF_A, event = 'INITIAL_SESSION'): Promise<IdleMod> {
+    mockLastAnswer = answer;
+    const mod = loadIdle();
+    mod.installWebPlatform();
+    mod.subscribeIdle((s) => states.push(s));
+    input('pointerdown');
+    mockEmit(event, session);
+    await flush();
+    return mod;
+  }
+
+  beforeEach(() => {
+    jest.useFakeTimers({ now: T0, doNotFake: ['nextTick', 'queueMicrotask', 'requestAnimationFrame', 'cancelAnimationFrame'] });
+    mockAuthState.subs = [];
+    mockAuthState.session = null;
+    mockReads.length = 0;
+    mockRoleAnswers.length = 0;
+    mockLastAnswer = memberRows;
+    states = [];
+    regs = [];
+    const rec =
+      (target: 'window' | 'document') =>
+      (type: string, fn: (ev: unknown) => void, opts?: unknown): void => {
+        if (regs.some((r) => r.target === target && r.type === type && r.fn === fn && capture(r.opts) === capture(opts))) return;
+        regs.push({ target, type, fn, opts });
+      };
+    const unrec =
+      (target: 'window' | 'document') =>
+      (type: string, fn: (ev: unknown) => void, opts?: unknown): void => {
+        regs = regs.filter((r) => !(r.target === target && r.type === type && r.fn === fn && capture(r.opts) === capture(opts)));
+      };
+    g.addEventListener = rec('window');
+    g.removeEventListener = unrec('window');
+    (doc as unknown as Record<string, unknown>).addEventListener = rec('document');
+    (doc as unknown as Record<string, unknown>).removeEventListener = unrec('document');
+    (doc as unknown as { hidden: boolean }).hidden = false;
+  });
+  afterEach(() => {
+    jest.clearAllTimers();
+    jest.useRealTimers();
+    mockAuthState.subs = [];
+  });
+
+  describe('exports and input', () => {
+    it('exports takeSignOutReason (null before any sign-out) and subscribeIdle (returns an unsubscribe)', () => {
+      const mod = loadIdle();
+      expect(typeof mod.takeSignOutReason).toBe('function');
+      expect(typeof mod.subscribeIdle).toBe('function');
+      mod.installWebPlatform();
+      expect(mod.takeSignOutReason()).toBeNull();
+      const off = mod.subscribeIdle(() => undefined);
+      expect(typeof off).toBe('function');
+      expect(() => off()).not.toThrow();
+    });
+
+    it('pointerdown, keydown and touchstart listeners are registered at install, passive and capture', () => {
+      loadIdle().installWebPlatform();
+      for (const type of ['pointerdown', 'keydown', 'touchstart']) {
+        const r = regs.filter((x) => x.type === type);
+        expect(r.length).toBeGreaterThanOrEqual(1);
+        expect(r.every((x) => capture(x.opts) && passive(x.opts))).toBe(true);
+      }
+    });
+
+    it.each(['pointerdown', 'keydown', 'touchstart'] as const)('%s writes wp_last_input_at = Date.now() (epoch ms)', async (type) => {
+      loadIdle().installWebPlatform();
+      jest.setSystemTime(T0 + 21_234);
+      input(type);
+      await flush();
+      expect(web.storage.map.get(LAST_INPUT_KEY)).toBe(String(T0 + 21_234));
+    });
+
+    it('writes at most once per 15 s', async () => {
+      loadIdle().installWebPlatform();
+      const writes = () => web.storage.calls.filter((c) => c.op === 'setItem' && c.key === LAST_INPUT_KEY).length;
+      input('pointerdown');
+      await flush();
+      expect(writes()).toBe(1);
+      expect(web.storage.map.get(LAST_INPUT_KEY)).toBe(String(T0));
+      for (const [at, type] of [
+        [1_000, 'keydown'],
+        [5_000, 'touchstart'],
+        [14_000, 'pointerdown'],
+      ] as const) {
+        jest.setSystemTime(T0 + at);
+        input(type);
+        await flush();
+      }
+      expect(writes()).toBe(1);
+      expect(web.storage.map.get(LAST_INPUT_KEY)).toBe(String(T0));
+      jest.setSystemTime(T0 + 16_000);
+      input('keydown');
+      await flush();
+      expect(writes()).toBe(2);
+      expect(web.storage.map.get(LAST_INPUT_KEY)).toBe(String(T0 + 16_000));
+    });
+
+    it('other events and polling are not input: no write, and the idle sign-out still happens on time', async () => {
+      const mod = await start(staffRows());
+      const fetchSpy = jest.fn(async () => ({ ok: true }));
+      const savedFetch = g.fetch;
+      g.fetch = fetchSpy;
+      try {
+        const before = web.storage.calls.filter((c) => c.op === 'setItem' && c.key === LAST_INPUT_KEY).length;
+        for (let m = 1; m <= 29; m++) {
+          await advance(MIN);
+          void (g.fetch as () => Promise<unknown>)(); // a poll every minute
+          fire('focus', {}, 'window');
+          fire('online', {}, 'window');
+          fire('scroll');
+          fire('visibilitychange', {}, 'document');
+        }
+        expect(web.storage.calls.filter((c) => c.op === 'setItem' && c.key === LAST_INPUT_KEY).length).toBe(before);
+        await advance(MIN + 30_000);
+        expect(mockSignOutLocal).toHaveBeenCalledTimes(1);
+        expect(mod.takeSignOutReason()).toBe('idle');
+      } finally {
+        g.fetch = savedFetch;
+      }
+    });
+  });
+
+  describe('scope (I-4: own role read in webPlatform.web, never index.tsx)', () => {
+    it('reads my_role_assignments once per user id with the exact select', async () => {
+      await start(staffRows());
+      expect(roleReads()).toHaveLength(1);
+      const calls = roleReads()[0]!.calls;
+      const sel = calls.filter((c) => c.method === 'select');
+      const inn = calls.filter((c) => c.method === 'in');
+      const lim = calls.filter((c) => c.method === 'limit');
+      expect(sel).toHaveLength(1);
+      expect(sel[0]!.args[0]).toBe('role');
+      expect(inn).toHaveLength(1);
+      expect(inn[0]!.args[0]).toBe('role');
+      expect([...(inn[0]!.args[1] as string[])].sort()).toEqual(['center_admin', 'platform_admin', 'staff']);
+      expect(lim).toHaveLength(1);
+      expect(lim[0]!.args[0]).toBe(1);
+      expect(mockReads.every((r) => r.table === 'my_role_assignments')).toBe(true);
+
+      for (const ev of ['TOKEN_REFRESHED', 'SIGNED_IN', 'USER_UPDATED', 'INITIAL_SESSION']) {
+        mockEmit(ev, STAFF_A);
+        await flush();
+      }
+      await advance(2 * MIN);
+      expect(roleReads()).toHaveLength(1);
+
+      mockEmit('SIGNED_IN', STAFF_B);
+      await flush();
+      expect(roleReads()).toHaveLength(2);
+    });
+
+    it('no session → no role read, no warning, no sign-out', async () => {
+      const mod = await start(staffRows(), null);
+      await advance(31 * MIN);
+      expect(roleReads()).toHaveLength(0);
+      expect(warnings()).toBe(0);
+      expect(mockSignOutLocal).not.toHaveBeenCalled();
+      expect(mockDirectSignOut).not.toHaveBeenCalled();
+      expect(mod.takeSignOutReason()).toBeNull();
+    });
+
+    it.each(['staff', 'center_admin', 'platform_admin'])('a %s row qualifies: warned, then signed out', async (role) => {
+      const mod = await start(staffRows(role));
+      await advance(30 * MIN + 30_000);
+      expect(warnings()).toBeGreaterThanOrEqual(1);
+      expect(mockSignOutLocal).toHaveBeenCalledTimes(1);
+      expect(mod.takeSignOutReason()).toBe('idle');
+    });
+
+    it('member-only (0 rows) is never warned or signed out (OD-2)', async () => {
+      const mod = await start(memberRows);
+      await advance(61 * MIN);
+      setVisible(false);
+      jest.setSystemTime(Date.now() + 40 * MIN);
+      setVisible(true);
+      await advance(MIN);
+      expect(warnings()).toBe(0);
+      expect(mockSignOutLocal).not.toHaveBeenCalled();
+      expect(mockDirectSignOut).not.toHaveBeenCalled();
+      expect(mod.takeSignOutReason()).toBeNull();
+    });
+
+    it.each([
+      ['an error answer', failedRead],
+      ['a rejected read (network)', rejectedRead],
+    ])('%s leaves the scope unknown: never warns or signs out, and is retried at the next 30 s check', async (_n, bad) => {
+      const mod = await start(bad);
+      expect(roleReads()).toHaveLength(1);
+      await advance(30_000);
+      expect(roleReads().length).toBeGreaterThanOrEqual(2);
+      await advance(31 * MIN);
+      expect(warnings()).toBe(0);
+      expect(mockSignOutLocal).not.toHaveBeenCalled();
+      expect(mod.takeSignOutReason()).toBeNull();
+    });
+
+    it('a failed read that succeeds on the retry (staff) then signs out on time', async () => {
+      mockRoleAnswers.push(failedRead, staffRows());
+      const mod = await start(memberRows);
+      expect(roleReads()).toHaveLength(1);
+      await advance(30_000);
+      expect(roleReads()).toHaveLength(2);
+      await advance(29 * MIN);
+      expect(mockSignOutLocal).not.toHaveBeenCalled();
+      await advance(MIN + 30_000);
+      expect(mockSignOutLocal).toHaveBeenCalledTimes(1);
+      expect(mod.takeSignOutReason()).toBe('idle');
+    });
+
+    it('SIGNED_OUT clears the scope; a later sign-in of the same user resolves it again', async () => {
+      const mod = await start(staffRows());
+      mockEmit('SIGNED_OUT', null);
+      await flush();
+      await advance(31 * MIN);
+      expect(mockSignOutLocal).not.toHaveBeenCalled();
+      expect(mod.takeSignOutReason()).toBeNull();
+
+      input('pointerdown');
+      mockEmit('SIGNED_IN', STAFF_A);
+      await flush();
+      expect(roleReads()).toHaveLength(2);
+      await advance(30 * MIN + 30_000);
+      expect(mockSignOutLocal).toHaveBeenCalledTimes(1);
+      expect(mod.takeSignOutReason()).toBe('idle');
+    });
+  });
+
+  describe('warning and sign-out timing', () => {
+    it('28 min: one warning notification with deadline = last input + 30 min; 30 min: signOutLocal once, reason idle once', async () => {
+      const mod = await start(staffRows());
+      const last = Number(web.storage.map.get(LAST_INPUT_KEY));
+      expect(last).toBe(T0);
+
+      await advance(28 * MIN - 1);
+      expect(warnings()).toBe(0);
+      await advance(30_000 + 1);
+      expect(warnings()).toBe(1);
+      const w = states.find((s) => s.warning)!;
+      expect(w.deadline).toBe(last + 30 * MIN);
+      expect(mockSignOutLocal).not.toHaveBeenCalled();
+
+      await advance(90_000 - 1); // 28:30 → 29:59.999 (checks at 29:00 and 29:30)
+      expect(warnings()).toBe(1);
+      expect(mockSignOutLocal).not.toHaveBeenCalled();
+
+      await advance(30_000 + 1); // by 30:30
+      expect(mockSignOutLocal).toHaveBeenCalledTimes(1);
+      expect(mockDirectSignOut).not.toHaveBeenCalled(); // through signOutLocal (scope 'local') only
+      await advance(5 * MIN);
+      expect(mockSignOutLocal).toHaveBeenCalledTimes(1);
+      expect(warnings()).toBe(1);
+
+      expect(mod.takeSignOutReason()).toBe('idle');
+      expect(mod.takeSignOutReason()).toBeNull();
+    });
+
+    it('the reason is set before signOutLocal runs (index reads it on the SIGNED_OUT that follows)', async () => {
+      let seen: 'idle' | null | undefined;
+      let mod: IdleMod | null = null;
+      mockSignOutLocal.mockImplementationOnce(async () => {
+        seen = mod!.takeSignOutReason();
+        mockEmit('SIGNED_OUT', null);
+      });
+      mod = await start(staffRows());
+      await advance(30 * MIN + 30_000);
+      expect(mockSignOutLocal).toHaveBeenCalledTimes(1);
+      expect(seen).toBe('idle');
+    });
+
+    it('a non-idle sign-out (SIGNED_OUT from elsewhere) leaves no reason', async () => {
+      const mod = await start(staffRows());
+      await advance(10 * MIN);
+      mockEmit('SIGNED_OUT', null);
+      await flush();
+      expect(mod.takeSignOutReason()).toBeNull();
+    });
+
+    it('wall time: a clock jump past 30 min with no timer fired signs out at the next 30 s check', async () => {
+      const mod = await start(staffRows());
+      jest.setSystemTime(T0 + 31 * MIN);
+      await flush();
+      expect(mockSignOutLocal).not.toHaveBeenCalled();
+      await advance(30_000);
+      expect(mockSignOutLocal).toHaveBeenCalledTimes(1);
+      expect(mod.takeSignOutReason()).toBe('idle');
+    });
+
+    it('input after the warning (Stay / Esc / any key) resets: warning cleared by the next check, no sign-out at 30 min', async () => {
+      await start(staffRows());
+      await advance(28 * MIN + 30_000);
+      expect(warnings()).toBe(1);
+      jest.setSystemTime(T0 + 29 * MIN);
+      input('keydown');
+      await advance(30_000);
+      expect(states[states.length - 1]!.warning).toBe(false);
+      await advance(5 * MIN);
+      expect(mockSignOutLocal).not.toHaveBeenCalled();
+      await advance(26 * MIN); // 30 min after the 29-min input (≈ 59:00 + one check)
+      expect(mockSignOutLocal).toHaveBeenCalledTimes(1);
+    });
+
+    it('subscribeIdle: an unsubscribed callback is not called', async () => {
+      const mod = await start(staffRows());
+      const late = jest.fn();
+      const off = mod.subscribeIdle(late);
+      off();
+      await advance(29 * MIN);
+      expect(warnings()).toBe(1);
+      expect(late).not.toHaveBeenCalledWith(expect.objectContaining({ warning: true }));
+    });
+
+    it('a second installWebPlatform() adds no second watcher: one read, one warning, one sign-out', async () => {
+      const mod = await start(staffRows());
+      mod.installWebPlatform();
+      mockEmit('INITIAL_SESSION', STAFF_A);
+      await flush();
+      expect(roleReads()).toHaveLength(1);
+      await advance(30 * MIN + 30_000);
+      expect(warnings()).toBe(1);
+      expect(mockSignOutLocal).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('other tabs (storage event)', () => {
+    it('a newer wp_last_input_at from another tab resets the timer', async () => {
+      await start(staffRows());
+      await advance(20 * MIN);
+      otherTabInput(T0 + 20 * MIN);
+      await advance(10 * MIN + 30_000); // 30:30 after this tab's own input
+      expect(warnings()).toBe(0);
+      expect(mockSignOutLocal).not.toHaveBeenCalled();
+      await advance(20 * MIN); // 50:30 = 30:30 after the other tab's input
+      expect(mockSignOutLocal).toHaveBeenCalledTimes(1);
+    });
+
+    it('a newer value during the warning clears it by the next check and prevents the sign-out', async () => {
+      await start(staffRows());
+      await advance(28 * MIN + 30_000);
+      expect(warnings()).toBe(1);
+      otherTabInput(T0 + 28 * MIN + 30_000); // = now
+      await advance(30_000);
+      expect(states[states.length - 1]!.warning).toBe(false);
+      await advance(2 * MIN);
+      expect(mockSignOutLocal).not.toHaveBeenCalled();
+    });
+
+    it('an older value or another key does not reset the timer', async () => {
+      await start(staffRows());
+      await advance(10 * MIN);
+      otherTabInput(T0 - MIN);
+      otherTabInput(T0 + 10 * MIN, 'wp_member_center_x');
+      await advance(20 * MIN + 30_000);
+      expect(mockSignOutLocal).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('hidden tab returning (visibilitychange → visible)', () => {
+    it('after 31 min hidden: signs out during the visibility event, before a poll listener of the same event', async () => {
+      const mod = await start(staffRows());
+      // A poll listener as the app registers it after install (react-native-web AppState: document, bubble).
+      let signOutsSeenByPoll: number | null = null;
+      const poll = jest.fn(() => {
+        signOutsSeenByPoll = mockSignOutLocal.mock.calls.length;
+      });
+      (doc as unknown as { addEventListener: (t: string, f: () => void) => void }).addEventListener('visibilitychange', poll);
+
+      await advance(MIN);
+      setVisible(false);
+      expect(mockSignOutLocal).not.toHaveBeenCalled();
+      poll.mockClear();
+      signOutsSeenByPoll = null;
+
+      jest.setSystemTime(T0 + 31 * MIN); // the tab slept: no timer fired
+      expect(mockSignOutLocal).not.toHaveBeenCalled();
+      setVisible(true);
+      // Synchronously, inside the event: no await, no timer.
+      expect(mockSignOutLocal).toHaveBeenCalledTimes(1);
+      if (poll.mock.calls.length > 0) expect(signOutsSeenByPoll).toBe(1);
+      await flush();
+      expect(mod.takeSignOutReason()).toBe('idle');
+      await advance(MIN);
+      expect(mockSignOutLocal).toHaveBeenCalledTimes(1);
+    });
+
+    it('a visible return within the limit does not sign out and lets the poll listener run', async () => {
+      await start(staffRows());
+      const poll = jest.fn();
+      (doc as unknown as { addEventListener: (t: string, f: () => void) => void }).addEventListener('visibilitychange', poll);
+      setVisible(false);
+      jest.setSystemTime(T0 + 10 * MIN);
+      setVisible(true);
+      expect(mockSignOutLocal).not.toHaveBeenCalled();
+      expect(poll).toHaveBeenCalled();
+    });
+
+    it('a member returning after 31 min is not signed out', async () => {
+      await start(memberRows);
+      setVisible(false);
+      jest.setSystemTime(T0 + 31 * MIN);
+      setVisible(true);
+      await flush();
+      expect(mockSignOutLocal).not.toHaveBeenCalled();
+    });
+  });
+});
