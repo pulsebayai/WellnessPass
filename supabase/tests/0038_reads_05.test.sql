@@ -66,12 +66,20 @@
 --        whose Output names my_center_ids has Actual Loops ≤ 1 (no per-row my_center_ids chain), and such a node exists;
 --   (69)–(78) (c) oracle: as S, SM, CA, CB, PA, every row of each view equals the M1 helpers
 --        (member_name ≡ queue_member_name(membership), refunded = visit_refunded(visit)); (79)–(80) non-vacuity as CA.
+-- 11 E-6 / U-8 (A4; spec AC-19, AC-21, Part 5 tv_board, Part 6 staff_queue; owner O-1 (a)): staff_queue = the 25
+--   columns (07-B + 10's ice_label) + the 14 appended 11 columns in spec order (39); staff_unserved_visits keeps the
+--   first 25 (unchanged by 11); the app list check gains the 14 names; tv_board returns no served row at any linger
+--   (lines (45), (46), (56), (57), (59), (60) re-pinned; (56)'s new-day visit is a completed visit with its tea queued
+--   so an open row proves the timezone filter); (81) a ready shake (written directly as the owner with the edge trigger
+--   disabled, rolled back) comes first on the board, before every non-ready row (order by (state <> 'ready')).
+--   Red before 11-M2 Parts 5–6 (A4, CI db): (1) (25 columns), (3) (14 names missing), (45), (46), (56), (57), (59),
+--   (60) (served rows still returned), (81) (the ready shake sorts by kind after the tea).
 -- Red before T2 (05-M4 missing; CI db): (61)–(66) (M1 text: per-row helpers, `IN ( SELECT`; 0 function scans).
 -- (67)–(68) may be green on M1 (the fixture's statistics may give a hashed plan); they are the deterministic proof
 -- after M4. (69)–(80) green on arrival (equal by construction on M1; the semantics proof after M4).
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(80);
+select plan(81);
 
 \ir test-utils/isolation_prelude_05.psql
 select pg_temp.seed05();
@@ -94,7 +102,14 @@ select i, c from unnest(array[
   'temperature_label:text', 'surprise:boolean', 'tea_queued_at:timestamp with time zone',
   'tea_state_changed_at:timestamp with time zone', 'shake_order_id:uuid', 'shake_state:order_state',
   'shake_label:text', 'shake_queued_at:timestamp with time zone', 'shake_state_changed_at:timestamp with time zone',
-  'refunded:boolean', 'visit_kind:visit_kind', 'ice_label:text']) with ordinality as x(c, i);
+  'refunded:boolean', 'visit_kind:visit_kind', 'ice_label:text',
+  -- 11 (AC-19): the 14 appended columns, in spec Part 6 order (E-6)
+  'tea_preparing_at:timestamp with time zone', 'tea_ready_at:timestamp with time zone',
+  'tea_served_at:timestamp with time zone', 'tea_owner_id:uuid', 'tea_owner_name:text', 'tea_is_mine:boolean',
+  'tea_owner_since:timestamp with time zone', 'shake_preparing_at:timestamp with time zone',
+  'shake_ready_at:timestamp with time zone', 'shake_served_at:timestamp with time zone', 'shake_owner_id:uuid',
+  'shake_owner_name:text', 'shake_is_mine:boolean', 'shake_owner_since:timestamp with time zone'])
+  with ordinality as x(c, i);
 create function pg_temp.viewcols05(p_view text) returns text[] language sql stable as $$
   select array(select a.attname || ':' || regexp_replace(format_type(a.atttypid, a.atttypmod), '^public\.', '')
                  from pg_attribute a
@@ -102,20 +117,25 @@ create function pg_temp.viewcols05(p_view text) returns text[] language sql stab
                 order by a.attnum)
 $$;
 select is(pg_temp.viewcols05('staff_queue'), array(select c from pg_temp.cols05 order by i),
-  'staff_queue: exactly the 25 spec columns in spec order (names + types)');
-select is(pg_temp.viewcols05('staff_unserved_visits'), array(select c from pg_temp.cols05 order by i),
-  'staff_unserved_visits: the same 25 columns in the same order (spec: the same select list)');
+  'staff_queue: exactly the 39 spec columns in spec order (names + types; 25 + 11''s 14, E-6)');
+select is(pg_temp.viewcols05('staff_unserved_visits'), array(select c from pg_temp.cols05 where i <= 25 order by i),
+  'staff_unserved_visits: the first 25 of those columns in the same order (spec: the same select list; unchanged by 11, U-8)');
 -- the app's explicit select list (@wp/domain STAFF_QUEUE_COLUMNS, P-3 / AC-28): every name is a staff_queue column
 select is(
   array(select n from unnest(array['visit_id', 'center_id', 'service_day', 'token_no', 'visit_status', 'member_name',
                                    'is_own', 'tea_order_id', 'tea_state', 'tea_label', 'temperature_label', 'surprise',
                                    'tea_queued_at', 'tea_state_changed_at', 'shake_order_id', 'shake_state',
-                                   'shake_label', 'shake_queued_at', 'shake_state_changed_at', 'refunded']) as u(n)
+                                   'shake_label', 'shake_queued_at', 'shake_state_changed_at', 'refunded',
+                                   -- 11 (E-6, AC-19): the 14 appended names of STAFF_QUEUE_COLUMNS
+                                   'tea_preparing_at', 'tea_ready_at', 'tea_served_at', 'tea_owner_id',
+                                   'tea_owner_name', 'tea_is_mine', 'tea_owner_since', 'shake_preparing_at',
+                                   'shake_ready_at', 'shake_served_at', 'shake_owner_id', 'shake_owner_name',
+                                   'shake_is_mine', 'shake_owner_since']) as u(n)
         except
         select split_part(c, ':', 1) from unnest(pg_temp.viewcols05('staff_queue')) as v(c)
         order by 1),
   '{}'::text[],
-  'STAFF_QUEUE_COLUMNS (the 20 names the app selects, @wp/domain queue.ts) are all staff_queue columns; missing listed');
+  'STAFF_QUEUE_COLUMNS (the 20 names the app selects, @wp/domain queue.ts, + 11''s 14) are all staff_queue columns; missing listed');
 select ok(
   to_regclass('public.staff_queue') is not null and to_regclass('public.staff_unserved_visits') is not null
   and not exists (select 1 from pg_attribute a
@@ -466,14 +486,18 @@ begin
   select v_os, v_v, v_u, v_c, 'shake', 'locked', s.id, s.code, s.label
     from public.menu_items s
    where s.id = pg_temp.fx('mi4:' || v_ctr || ':shake');
+  -- 11 A5 (E-6): the start names an owner (orders: owner required) and walks pass `ready` (11 A11: strict path only,
+  -- the pre-A5 fallback was removed)
   if p_shape in ('completed_served', 'cancelled_tea_served') then
-    update public.orders set state = 'preparing' where id = v_ot;
+    update public.orders set state = 'preparing', owner_id = gen_random_uuid() where id = v_ot;
+    update public.orders set state = 'ready' where id = v_ot;
     update public.orders set state = 'served'    where id = v_ot;
   end if;
   if p_shape = 'completed_served' then
     update public.orders set state = 'completed' where id = v_ot;
     update public.orders set state = 'queued'    where id = v_os;
-    update public.orders set state = 'preparing' where id = v_os;
+    update public.orders set state = 'preparing', owner_id = gen_random_uuid() where id = v_os;
+    update public.orders set state = 'ready' where id = v_os;
     update public.orders set state = 'served'    where id = v_os;
   elsif p_shape = 'cancelled_tea_served' then
     update public.orders set state = 'cancelled' where id = v_os;
@@ -522,15 +546,15 @@ select is(
 -- (45)–(46) A's board
 select is(
   pg_temp.tv05_case((select sql from pg_temp.tv05_setup where k = 'A'), pg_temp.tv05_board_sql('e2e-iso3-a')),
-  'tea:1:preparing;shake:2:queued;shake:101:served',
-  'tv_board(A): today''s queued/preparing/served orders of non-cancelled visits, ordered kind, queued_at, token '
-  '(locked, completed, cancelled orders, the cancelled visit''s served tea and other days out)');
+  'tea:1:preparing;shake:2:queued',
+  'tv_board(A): today''s queued/preparing orders of non-cancelled visits, ordered kind, queued_at, token '
+  '(served (11, O-1 (a): v101''s shake), locked, completed, cancelled orders, the cancelled visit''s served tea and other days out)');
 select is(
   pg_temp.tv05_case((select sql from pg_temp.tv05_setup where k = 'A'),
     $q$ select format('rows=%s times_now=%s', count(*),
                       count(*) filter (where queued_at = now() and state_changed_at = now()))
           from public.tv_board('e2e-iso3-a'::text) $q$),
-  'rows=3 times_now=3',
+  'rows=2 times_now=2',
   'tv_board(A): queued_at and state_changed_at are the orders'' own times (all written in this transaction)');
 
 -- (47) B's board: no A row; XB's token-1 visit was cancelled by queue_cancel_visit in (38), so only SM's token 2
@@ -587,7 +611,8 @@ declare v_tz text; v_d date;
 begin
   select tz, d into v_tz, v_d from pg_temp.tv05_tz;
   update public.centers set timezone = v_tz where id = pg_temp.fx('B');
-  perform pg_temp.tv05_visit('XB@B', v_d, 77, 'completed_served');
+  -- 11 (E-6): a visit of the new local day with an open (queued) tea; served rows no longer reach the board
+  perform pg_temp.tv05_visit('XB@B', v_d, 77, 'completed_tea_queued');
 end $$;
 insert into pg_temp.tv05_setup (k, sql) values
   ('tz', $s$ select pg_temp.tv05_tz_setup() $s$);
@@ -605,8 +630,8 @@ select is(
   'tv_board control (owner): B''s timezone moved to a zone whose local date differs; SM''s visit of the old day stays active');
 select is(
   pg_temp.tv05_case((select sql from pg_temp.tv05_setup where k = 'tz'), pg_temp.tv05_board_sql('e2e-iso3-b')),
-  'shake:77:served',
-  'tv_board(B) after the timezone change: the old day''s visits are off, the visit of the new local day is on');
+  'tea:77:queued',
+  'tv_board(B) after the timezone change: the old day''s visits are off, the visit of the new local day is on (its queued tea)');
 
 -- (57)–(60) part 4 (A21a; reviewer I-1, Owner decision 11, Deviation D-13; spec AC-19 row set, M2 tv_board exact
 -- body, Test strategy §1 row 19): tv_board returns open orders (queued, preparing) and served orders only while
@@ -666,7 +691,9 @@ begin
   select v_os, v_v, v_u, v_c, 'shake', 'locked', s.id, s.code, s.label
     from public.menu_items s
    where s.id = pg_temp.fx('mi4:' || v_ctr || ':shake');
-  update public.orders set state = 'preparing' where id = v_ot;
+  -- 11 A5 (E-6): owner at the start, then `ready` (11 A11: strict path only)
+  update public.orders set state = 'preparing', owner_id = gen_random_uuid() where id = v_ot;
+  update public.orders set state = 'ready' where id = v_ot;
   update public.orders set state = 'served'    where id = v_ot;
   update public.orders set state = 'completed' where id = v_ot;
   update public.orders set state = 'queued'    where id = v_os;
@@ -721,9 +748,9 @@ select is(
                                                  order by t.ordinality) filter (where t.token_no < 1001), '<empty>'))
                  from public.tv_board('e2e-iso3-a'::text) with ordinality as t $q$,
            pg_temp.fx('A'), pg_temp.d05('A'))),
-  'backdated=201 rows=3 past_linger=0 board=tea:1:preparing;shake:2:queued;shake:101:served',
-  'A21a/AC-19 tv_board(A): 201 shakes served 120 s ago (past the 60 s linger) + the queued shake 2 + shake 101 served '
-  'now → only the open rows and the within-linger shake (no past-linger row; completed, locked and cancelled never)');
+  'backdated=201 rows=2 past_linger=0 board=tea:1:preparing;shake:2:queued',
+  'A21a/AC-19 + 11 AC-21 tv_board(A): 201 shakes served 120 s ago + the queued shake 2 + shake 101 served now → only '
+  'the open rows (no served row at all, 11 O-1 (a); completed, locked and cancelled never)');
 
 -- (58) (b)
 select is(
@@ -742,9 +769,9 @@ select is(
                       coalesce(string_agg(t.kind::text || ':' || t.token_no::text || ':' || t.state::text, ';'
                                           order by t.ordinality), '<empty>'))
           from public.tv_board('e2e-iso3-a'::text) with ordinality as t $q$),
-  'linger=60 board=tea:1:preparing;shake:2:queued;shake:202:served',
-  'A21a/AC-19 tv_board(A) boundary (strict >): shake 201 served exactly 60 s (= linger) ago → out; shake 202 served '
-  '59 s ago → in, after the open rows');
+  'linger=60 board=tea:1:preparing;shake:2:queued',
+  'A21a/AC-19 + 11 AC-21 tv_board(A): shake 201 served 60 s ago and shake 202 served 59 s ago (within the linger) → '
+  'both out (no served row at any linger); the open rows unchanged');
 
 -- (60) (d)
 select is(
@@ -756,9 +783,9 @@ select is(
                       coalesce(string_agg(t.kind::text || ':' || t.token_no::text || ':' || t.state::text, ';'
                                           order by t.ordinality) filter (where t.state::text <> 'served'), '<empty>'))
           from public.tv_board('e2e-iso3-a'::text) with ordinality as t $q$),
-  'rows=200 open=3 open_first=true open_rows=tea:1:preparing;shake:2:queued;shake:1300:queued',
-  'A21a/AC-19 tv_board(A) cap: 201 shakes served within linger + the queued shake 1300 (highest token) → 200 rows, '
-  'every open row first and kept (the queued shake 1300 is not cut)');
+  'rows=3 open=3 open_first=true open_rows=tea:1:preparing;shake:2:queued;shake:1300:queued',
+  'A21a/AC-19 + 11 AC-21 tv_board(A): 201 shakes served within linger + the queued shake 1300 (highest token) → '
+  'only the 3 open rows (no served row; the queued shake 1300 kept)');
 
 -- (61)–(80) part 5 (05 T10 fix, #82; 05-M4) ------------------------------------------------------------------------
 -- (61)–(62) (a) the view text calls queue_visit_extras once and no per-row helper
@@ -868,6 +895,27 @@ select is(
   'rows=true',
   'oracle non-vacuity: CA''s staff_unserved_visits has at least one row');
 reset role;
+
+-- (81) 11 AC-21 (E-6): a ready order comes first, before every non-ready row (order by (state <> 'ready'), kind, …).
+-- Inside the rolled-back case, as owner: pending orders_state_consistent events are fired first (set constraints …
+-- immediate; ALTER TABLE refuses pending trigger events, the tv21_backdate precedent), orders_before_update is
+-- disabled and the constraint deferred again (the case rolls back before the ready shape is ever checked against the
+-- visit consistency rule, which A5 widens), then SM's queued shake (token 2) is written as
+-- ready with its owner and times (owner SM; the shape A5's orders_owner_shape accepts). Without the ready-first key
+-- the shake would follow the tea (kind order).
+create function pg_temp.tv11_ready_setup() returns void language plpgsql as $$
+begin
+  set constraints public.orders_state_consistent immediate;
+  alter table public.orders disable trigger orders_before_update;
+  set constraints public.orders_state_consistent deferred;
+  execute format('update public.orders set state = %L, preparing_at = now(), ready_at = now(), owner_id = %L, '
+                 'owner_since = now(), state_changed_at = now() where id = %L',
+                 'ready', pg_temp.fx('SM'), pg_temp.fx('o5:SM@A:now:shake'));
+end $$;
+select is(
+  pg_temp.tv05_case($s$ select pg_temp.tv11_ready_setup() $s$, pg_temp.tv05_board_sql('e2e-iso3-a')),
+  'shake:2:ready;tea:1:preparing',
+  '11 AC-21 tv_board(A): the ready shake 2 comes first, before the preparing tea 1 (ready rows first, then kind)');
 
 select * from finish();
 rollback;

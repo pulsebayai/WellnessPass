@@ -46,7 +46,7 @@ jest.mock('./supabase', () => {
 });
 
 // 05 B6 #10 (C-1): `fetchVisitById` is the read for every later status-screen read (any status).
-import { fetchActiveVisit, fetchVisitById } from './visits';
+import { fetchActiveVisit, fetchActiveVisits, fetchVisitById } from './visits';
 
 const CENTER_A = 'aaaaaaaa-0000-4000-8000-00000000000a';
 // The `my_visits` columns (spec M1 views): the 13 of 04 + the 4 appended in 05 (#10, AC-18: end_reason, ended_at,
@@ -238,5 +238,22 @@ describe('10 S10: my_visits ice_label (AC-22)', () => {
       const sel2 = String(opsNamed(onlyCall(), 'select')[0]![0]).trim();
       if (sel2 !== '*') expect(columns(sel2)).toContain('ice_label');
     }
+  });
+});
+
+// 11 A8 (spec "11-A compatibility strings"; E-16 visits compat; AC-32): `my_visits` can now hold `ready` orders. Both
+// reads return them as read (no state filter, no mapping), and fetchActiveVisits keeps an active visit whose tea or
+// shake is `ready`. Green on arrival (the reads never filter by order state); pinned as a guard for A8.
+describe('11 A8: ready orders pass through the member reads', () => {
+  it.each([[{ tea_state: 'ready' }], [{ tea_state: 'completed', shake_state: 'ready' }]] as const)('%o', async (over) => {
+    const row = { ...VISIT, ...over };
+    mockState.rows = [row];
+    await expect(fetchActiveVisit(CENTER_A)).resolves.toEqual(row);
+    expect(filters(onlyCall()).some(([c]) => c === 'tea_state' || c === 'shake_state')).toBe(false);
+    mockState.calls = [];
+    await expect(fetchVisitById(VISIT.visit_id)).resolves.toEqual(row);
+    mockState.calls = [];
+    await expect(fetchActiveVisits()).resolves.toEqual([row]);
+    expect(filters(onlyCall()).some(([c]) => c === 'tea_state' || c === 'shake_state')).toBe(false);
   });
 });

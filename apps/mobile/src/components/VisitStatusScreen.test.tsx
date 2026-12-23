@@ -2343,3 +2343,56 @@ describe('VisitStatusScreen — 10 S10 shake ice (UX-AC-16, 17, 24, 26)', () => 
     expect(within(shakeCard()).queryByText(/[❄❅❆🧊]/u, { includeHiddenElements: true })).toBeNull();
   });
 });
+
+// 11 A8 — member `ready` (spec "11-A compatibility strings", C-3; AC-32 [A compat]; ux §4; UX-AC-15 ready half; E-16).
+// Contract (tester, A8): tea or shake `ready` → pill "Ready, Collect!!" with a hidden "●", ink on mint; helper "Collect
+// your tea at the tea counter." / "Collect your shake at the shake counter."; the card's one accessible label reads
+// the state as "ready, collect" (never "!!"): "Tea, Ginger, hot, ready, collect. Collect your tea at the tea counter.";
+// "Done with tea" stays tied to tea `served` only (not shown on `ready`). Tea `served` keeps "Ready at the tea counter"
+// until 11-B. Announcements and the ready vibration are 11-B (B1), not pinned here.
+describe('VisitStatusScreen — 11 A8 member ready (AC-32 compat)', () => {
+  beforeEach(() => {
+    jest.spyOn(ReactNative.Vibration, 'vibrate').mockImplementation(() => undefined);
+  });
+
+  it('tea ready → "Ready, Collect!!" ● (hidden), helper, label "…, ready, collect. …", no "Done with tea"', async () => {
+    mockFetch.mockResolvedValue(b6({ tea_state: 'ready' }));
+    await renderStatus();
+    expect(within(teaCard()).getByText('Ready, Collect!!')).toBeOnTheScreen();
+    expect(within(teaCard()).getByText('Collect your tea at the tea counter.')).toBeOnTheScreen();
+    expect(teaCard().props.accessibilityLabel).toBe('Tea, Ginger, hot, ready, collect. Collect your tea at the tea counter.');
+    expect(String(teaCard().props.accessibilityLabel)).not.toContain('!');
+    const glyph = within(teaCard()).getByText('●', { includeHiddenElements: true }) as unknown as HostNode;
+    const hidden =
+      glyph.props.importantForAccessibility === 'no' ||
+      glyph.props.importantForAccessibility === 'no-hide-descendants' ||
+      glyph.props.accessibilityElementsHidden === true;
+    expect(hidden).toBe(true);
+    const look = pillLook(teaCard(), 'Ready, Collect!!');
+    expect(look.fills).toContain(colors.mint);
+    expect(look.color).toBe(colors.ink);
+    expect(b6Done()).toBeNull();
+    expect(screen.queryByText(B6_DONE)).toBeNull();
+    expect(screen.queryByText(B6_SUB)).toBeNull();
+  });
+
+  it('shake ready → "Ready, Collect!!", helper "Collect your shake at the shake counter.", label exact', async () => {
+    mockFetch.mockResolvedValue(b6({ tea_state: 'completed', shake_state: 'ready' }));
+    await renderStatus();
+    expect(within(shakeCard()).getByText('Ready, Collect!!')).toBeOnTheScreen();
+    expect(within(shakeCard()).getByText('Collect your shake at the shake counter.')).toBeOnTheScreen();
+    expect(shakeCard().props.accessibilityLabel).toBe('Shake, Vanilla, ready, collect. Collect your shake at the shake counter.');
+    expect(b6Done()).toBeNull();
+  });
+
+  it('tea ready → served on the next read: "Ready at the tea counter" (unchanged until 11-B) and "Done with tea" appears', async () => {
+    mockFetch.mockResolvedValue(b6({ tea_state: 'ready' }));
+    await renderStatus();
+    expect(b6Done()).toBeNull();
+    mockFetch.mockResolvedValue(B6_SERVED);
+    await advance(REFRESH_MS);
+    expect(within(teaCard()).getByText('Ready at the tea counter')).toBeOnTheScreen();
+    expect(within(teaCard()).queryByText('Ready, Collect!!')).toBeNull();
+    expect(b6DoneButton()).toBeOnTheScreen();
+  });
+});

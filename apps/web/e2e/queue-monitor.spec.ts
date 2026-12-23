@@ -40,7 +40,6 @@ import {
   QUEUE_PATH,
   STATE_TEXT,
   advance,
-  completeTea,
   contextOf,
   counterTable,
   countLine,
@@ -127,12 +126,14 @@ test.describe('08 queue monitor (L): platform admin watching a throwaway center'
       visits.push(m5);
       const g6 = await guest(x, staff);
       visits.push(g6);
-      await advance(staff, m3.visitId, 'tea', 'queued'); // m3 tea preparing
-      await advance(staff, g4.visitId, 'tea', 'queued');
-      await advance(staff, g4.visitId, 'tea', 'preparing'); // g4 tea served → context, not a row
-      await completeTea(staff, g6.visitId); // g6 shake unlocks first …
-      await completeTea(staff, m5.visitId); // … m5 second: shake order g6 then m5 (queued_at, not token)
-      await advance(staff, g6.visitId, 'shake', 'queued'); // g6 shake preparing
+      // 11 A5 (E-13, AC-7): starts follow FIFO (token order here), each by its own fresh owner; an owner finishes its
+      // token in any order, so m2's tea completes before g1's and m2's shake unlocks first.
+      for (const v of [g1, m2, m3, g4]) await advance(staff, v.visitId, 'tea', 'queued'); // teas preparing
+      await advance(staff, g4.visitId, 'tea', 'preparing'); // → ready
+      await advance(staff, g4.visitId, 'tea', 'ready'); // g4 tea served → context, not a row
+      for (const v of [m2, g1]) for (const st of ['preparing', 'ready', 'served']) await advance(staff, v.visitId, 'tea', st);
+      // m2 shake unlocked first, g1 second: shake order m2 then g1 (queued_at, not token)
+      await advance(staff, m2.visitId, 'shake', 'queued'); // m2 shake preparing (FIFO-first shake)
 
       await page.reload();
       await guardQueue(page);
@@ -140,23 +141,23 @@ test.describe('08 queue monitor (L): platform admin watching a throwaway center'
       await expect(main(page).getByRole('heading', { level: 2, name: QCOPY.counter.tea, exact: true })).toBeVisible();
       await expect(main(page).getByRole('heading', { level: 2, name: QCOPY.counter.shake, exact: true })).toBeVisible();
 
-      await expectRows(page, 'tea', [rowTestId('tea', g1.token), rowTestId('tea', m2.token), rowTestId('tea', m3.token)], 'tea queued_at asc');
-      await expectRows(page, 'shake', [rowTestId('shake', g6.token), rowTestId('shake', m5.token)], 'shake by unlock time, not token');
+      await expectRows(page, 'tea', [rowTestId('tea', m3.token), rowTestId('tea', m5.token), rowTestId('tea', g6.token)], 'tea queued_at asc');
+      await expectRows(page, 'shake', [rowTestId('shake', m2.token), rowTestId('shake', g1.token)], 'shake by unlock time, not token');
 
       const tea = await readCounter(page, 'tea');
-      expect(tea.map((r) => r.token)).toEqual([g1, m2, m3].map((v) => formatToken(v.token)));
-      expect(tea.map((r) => r.guest), 'guest tag on g1 only').toEqual([true, false, false]);
-      expect(tea[0]!.state).toMatch(STATE_TEXT.queued);
+      expect(tea.map((r) => r.token)).toEqual([m3, m5, g6].map((v) => formatToken(v.token)));
+      expect(tea.map((r) => r.guest), 'guest tag on g6 only').toEqual([false, false, true]);
+      expect(tea[0]!.state).toMatch(STATE_TEXT.preparing);
       expect(tea[1]!.state).toMatch(STATE_TEXT.queued);
-      expect(tea[2]!.state).toMatch(STATE_TEXT.preparing);
+      expect(tea[2]!.state).toMatch(STATE_TEXT.queued);
       for (const r of tea) expect(r.waiting, `${r.id}: waiting (UX §0.6 monitor format)`).toMatch(WAITING);
       const shake = await readCounter(page, 'shake');
-      expect(shake.map((r) => r.guest), 'guest tag on g6 only').toEqual([true, false]);
+      expect(shake.map((r) => r.guest), 'guest tag on g1 only').toEqual([false, true]);
       expect(shake[0]!.state).toMatch(STATE_TEXT.preparing);
       expect(shake[1]!.state).toMatch(STATE_TEXT.queued);
 
       // No served / locked / completed order is a row.
-      for (const id of [rowTestId('tea', g4.token), rowTestId('tea', m5.token), rowTestId('tea', g6.token), rowTestId('shake', g1.token), rowTestId('shake', g4.token)]) {
+      for (const id of [rowTestId('tea', g4.token), rowTestId('tea', g1.token), rowTestId('tea', m2.token), rowTestId('shake', m3.token), rowTestId('shake', g4.token)]) {
         await expect(page.getByTestId(id), `${id} is not a row`).toHaveCount(0);
       }
       await expect(countLineOf(page, 'tea')).toHaveText(countLine(2, 1));
@@ -209,7 +210,7 @@ test.describe('08 queue monitor (L): platform admin watching a throwaway center'
       visits.push(m);
       await page.reload();
       await guardQueue(page);
-      for (const v of visits) await expect(page.getByTestId(rowTestId('tea', v.token)), `${formatToken(v.token)} in queue`).toContainText('In queue');
+      for (const v of visits) await expect(page.getByTestId(rowTestId('tea', v.token)), `${formatToken(v.token)} new (11 ux §6: "○ New")`).toContainText('New');
 
       const seen = () => page.evaluate(() => (window as unknown as { __wpSeen: Record<string, number> }).__wpSeen);
       const samples: number[] = [];
@@ -229,7 +230,8 @@ test.describe('08 queue monitor (L): platform admin watching a throwaway center'
       expect(max, 'metric 4: staff advance → monitor ≤ 30 s + 1 s').toBeLessThanOrEqual(METRIC4_GATE_MS);
 
       // "Refresh now": m's tea served leaves the table after one read; the announcer speaks the counts.
-      await advance(staff, m.visitId, 'tea', 'preparing');
+      await advance(staff, m.visitId, 'tea', 'preparing'); // → ready (11: still an open row)
+      await advance(staff, m.visitId, 'tea', 'ready'); // → served
       await refreshButton(page).click();
       await expect(page.getByTestId(rowTestId('tea', m.token)), 'served tea leaves after one manual read').toHaveCount(0, { timeout: 10_000 });
       await expect(announcer(page)).toHaveText(QCOPY.announce.manual(1, 0));

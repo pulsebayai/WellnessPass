@@ -521,6 +521,31 @@ for (const [fn, args] of PLATFORM_ADMIN_RPCS) {
   });
 }
 
+// 11 A6 (spec AC-29, Test strategy "Smoke"; architecture.md Release policy 3, prod smoke from 11): anon RPC on the two
+// service-role-only queue writers 11 adds is refused and executes nothing. Read-only and prod-safe: no sign-in, no
+// service key; anon holds no EXECUTE (11-M2 revokes it), and the arguments are nil-style dummy UUIDs, so even a granted
+// call would answer not_found before any write. Refused = 401/403/404 with a PostgREST error body (42501 permission
+// denied, or PGRST202 if the schema cache hides a function anon cannot execute or it does not exist yet), never a 2xx
+// and never rows. Green on arrival (plan A6: a missing function is refused with PGRST202 just as a revoked one with
+// 42501): listed in the A6 red run as pins, not as red tests.
+const QUEUE_11_RPCS: ReadonlyArray<[string, Record<string, unknown>]> = [
+  ['queue_start_order', { p_actor: NIL(0), p_request_id: NIL(1), p_request_hash: '0'.repeat(64), p_order_id: NIL(2) }],
+  ['queue_take_over_order', { p_actor: NIL(0), p_request_id: NIL(1), p_request_hash: '0'.repeat(64), p_order_id: NIL(2), p_expected_owner: NIL(3) }],
+];
+for (const [fn, args] of QUEUE_11_RPCS) {
+  test(`@smoke anon rpc/${fn} is refused, nothing executed`, async ({ request }) => {
+    const url = process.env.SUPABASE_URL;
+    const key = process.env.SUPABASE_ANON_KEY;
+    test.skip(!url || !key, 'SUPABASE_URL / SUPABASE_ANON_KEY not provided');
+    const res = await request.post(`${url}/rest/v1/rpc/${fn}`, { headers: { apikey: key!, 'content-type': 'application/json' }, data: args });
+    const parsed = parseJson(await res.text());
+    expect([401, 403, 404], `${fn}: refused (401/403/404, got ${res.status()})`).toContain(res.status());
+    expect(Array.isArray(parsed), `${fn}: no rows returned`).toBe(false);
+    expect((parsed as { ok?: unknown } | null)?.ok, `${fn}: no function body returned`).toBeUndefined();
+    expect(['42501', 'PGRST202'], `${fn}: permission denied`).toContain((parsed as { code?: string } | null)?.code);
+  });
+}
+
 // 12 S2 (spec Test strategy §8, AC-18): a token-less console-admin `platform_admin.add` is refused at the Bearer shape
 // check before any GoTrue or DB call (A-35), so prod-safe; no CORS header on hosted targets. Green on arrival (the
 // Bearer check precedes the action lookup): a pin, not S2's red.

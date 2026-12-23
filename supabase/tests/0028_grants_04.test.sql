@@ -171,8 +171,9 @@ select is(
          where p.pronamespace = 'private'::regnamespace and has_function_privilege('authenticated', p.oid, 'EXECUTE')
          order by 1),
   array['can_reset_pin', 'has_center_role', 'is_platform_admin', 'my_center_ids', 'my_member_center_ids',
-        'pin_change_pending', 'queue_member_name', 'queue_visit_extras', 'visible_profile_ids', 'visit_refunded'],
-  'guard: private EXECUTE set for authenticated = 02 five + 03 two + 05 three (service_day not in it)');
+        'pin_change_pending', 'queue_member_name', 'queue_staff_names', 'queue_visit_extras', 'visible_profile_ids',
+        'visit_refunded'],
+  'guard: private EXECUTE set for authenticated = 02 five + 03 two + 05 three + 11 queue_staff_names (service_day not in it; 11 E-8)');
 
 -- A7 (8): M2 part 2, public.member_check_in (spec M2 signature; no p_session_id: the A1 GoTrue probe was green,
 -- D-51 not needed). EXECUTE service_role only (AC-14); argument names checked (member-checkin calls it by name) -----

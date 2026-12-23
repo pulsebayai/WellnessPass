@@ -226,7 +226,7 @@ test('UX-AC-21 no personal data in the DOM', async ({ page }) => {
 
   // Visible text of tv-board: only §4 copy, tokens and times (text nodes, so CSS text-transform does not matter).
   const allowed = new Set<string>([
-    COPY.eyebrow, COPY.heading, COPY.tea, COPY.shake, COPY.queued, COPY.preparing, COPY.servedTea, COPY.servedShake,
+    COPY.eyebrow, COPY.heading, COPY.tea, COPY.shake, COPY.queued, COPY.preparing, COPY.ready,
     COPY.unknown, COPY.empty, COPY.connecting, COPY.reconnectingNoTime, COPY.startingTitle, COPY.startingBody,
     COPY.staleTitle, COPY.staleBody, COPY.staleHelp, COPY.fallbackTitle, COPY.fallbackBody, COPY.fallbackStaff,
     COPY.clockPlaceholder, 'Token', busy.center.name,

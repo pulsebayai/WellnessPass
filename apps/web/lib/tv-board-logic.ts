@@ -109,19 +109,15 @@ function column(rows: readonly TvRow[], rowsPerColumn: number): TvColumn {
 }
 
 /**
- * Row order and overflow (UX §5): split by kind in returned order; in Tea only, every `served` row moves (stably) before
- * the other tea rows; each column shows its first `rowsPerColumn` rows; `more` counts the hidden queued/preparing rows.
- * The input is never mutated.
+ * Row order and overflow (UX §5; 11-A): split by kind in the returned order (tv_board already puts `ready` rows first;
+ * no client re-sorting); each column shows its first `rowsPerColumn` rows; `more` counts the hidden queued/preparing
+ * rows (06 rule; the ready split is 11-B). The input is never mutated.
  */
 export function buildColumns(rows: readonly TvRow[], rowsPerColumn: number): TvColumns {
-  const teaServed: TvRow[] = [];
-  const teaOther: TvRow[] = [];
+  const tea: TvRow[] = [];
   const shake: TvRow[] = [];
-  for (const r of rows) {
-    if (r.kind === 'tea') (r.state === 'served' ? teaServed : teaOther).push(r);
-    else shake.push(r);
-  }
-  return { tea: column([...teaServed, ...teaOther], rowsPerColumn), shake: column(shake, rowsPerColumn) };
+  for (const r of rows) (r.kind === 'tea' ? tea : shake).push(r);
+  return { tea: column(tea, rowsPerColumn), shake: column(shake, rowsPerColumn) };
 }
 
 /** Display state machine (spec table, first match; `fallback` is set only by the watchdog). */

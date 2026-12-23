@@ -15,6 +15,8 @@
 // `supabaseServer` is mocked (fake PostgREST builder); `service-day.ts` is the real module (W1a). No network.
 // Fixture-style ids only; no names, no phones.
 // Red at the test commit: `apps/web/lib/queue-monitor-query.ts` does not exist ("Cannot find module" from load()).
+// 11 E-13 (A9, 11-A part; spec Console, AC-33 [A compat]): rows = orders in queued|preparing|ready; `open` = counts
+// {queued, preparing, ready}; the select is unchanged (no owner column: tokens only).
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 
 vi.mock('next/headers', () => ({
@@ -33,14 +35,14 @@ vi.mock('@/lib/supabase-server', () => ({
 import { supabaseServer } from '@/lib/supabase-server';
 
 // ---- local copy of the API §1 contract (never imported) ----
-type MonitorRow = { tokenNo: number; visitKind: 'member' | 'guest'; kind: 'tea' | 'shake'; state: 'queued' | 'preparing'; queuedAt: string };
+type MonitorRow = { tokenNo: number; visitKind: 'member' | 'guest'; kind: 'tea' | 'shake'; state: 'queued' | 'preparing' | 'ready'; queuedAt: string };
 type MonitorSnapshot = {
   serviceDay: string;
   serverNow: string;
   timezone: string;
   tea: MonitorRow[];
   shake: MonitorRow[];
-  open: { tea: { queued: number; preparing: number }; shake: { queued: number; preparing: number } };
+  open: { tea: { queued: number; preparing: number; ready: number }; shake: { queued: number; preparing: number; ready: number } };
   context: { teaServed: number; shakeLocked: number };
 };
 type QueryModule = { loadQueueMonitor(centerId: string): Promise<MonitorSnapshot | null> };
@@ -229,7 +231,7 @@ describe('queue-monitor-query: paging past max_rows 1000 (AC-A13)', () => {
       [['center_id', CENTER], ['service_day', '2026-12-16'], ['status', 'active']].map((a) => JSON.stringify(a)).sort(),
     );
     expect(snap!.tea).toHaveLength(1000);
-    expect(snap!.open.tea).toEqual({ queued: 1000, preparing: 0 });
+    expect(snap!.open.tea).toEqual({ queued: 1000, preparing: 0, ready: 0 });
     expect(snap!.context.shakeLocked).toBe(1000);
   });
 
@@ -353,8 +355,38 @@ describe('queue-monitor-query: aggregation (AC-A1, AC-A2)', () => {
     const { loadQueueMonitor } = await load();
     use([ok({ timezone: 'Asia/Kolkata' }), ok(DAY)]);
     const snap = await loadQueueMonitor(CENTER);
-    expect(snap!.open).toEqual({ tea: { queued: 1, preparing: 1 }, shake: { queued: 1, preparing: 1 } });
+    expect(snap!.open).toEqual({ tea: { queued: 1, preparing: 1, ready: 0 }, shake: { queued: 1, preparing: 1, ready: 0 } });
     expect(snap!.context).toEqual({ teaServed: 1, shakeLocked: 3 });
+  });
+
+  it('11 AC-33: ready orders are open rows (sorted with the others by queued_at, then token) and counted as ready; served/locked still are not', async () => {
+    const { loadQueueMonitor } = await load();
+    const withReady: VisitRow[] = [
+      ...DAY,
+      { token_no: 7, kind: 'member', orders: [
+        { kind: 'tea', state: 'ready', queued_at: q('04:10:03.000000') },
+        { kind: 'shake', state: 'locked', queued_at: null },
+      ] },
+      { token_no: 8, kind: 'guest', orders: [
+        { kind: 'shake', state: 'ready', queued_at: q('04:11:00.000000') },
+        { kind: 'tea', state: 'completed', queued_at: q('04:04:00.000000') },
+      ] },
+    ];
+    use([ok({ timezone: 'Asia/Kolkata' }), ok(withReady)]);
+    const snap = await loadQueueMonitor(CENTER);
+    expect(snap!.tea).toEqual([
+      { tokenNo: 2, visitKind: 'guest', kind: 'tea', state: 'preparing', queuedAt: q('04:10:01.000000') },
+      { tokenNo: 7, visitKind: 'member', kind: 'tea', state: 'ready', queuedAt: q('04:10:03.000000') },
+      { tokenNo: 1, visitKind: 'member', kind: 'tea', state: 'queued', queuedAt: q('04:10:05.000000') },
+    ]);
+    expect(snap!.shake).toEqual([
+      { tokenNo: 8, visitKind: 'guest', kind: 'shake', state: 'ready', queuedAt: q('04:11:00.000000') },
+      { tokenNo: 5, visitKind: 'member', kind: 'shake', state: 'preparing', queuedAt: q('04:12:00.000000') },
+      { tokenNo: 3, visitKind: 'member', kind: 'shake', state: 'queued', queuedAt: q('04:13:00.000000') },
+    ]);
+    expect(snap!.open).toEqual({ tea: { queued: 1, preparing: 1, ready: 1 }, shake: { queued: 1, preparing: 1, ready: 1 } });
+    expect(snap!.context).toEqual({ teaServed: 1, shakeLocked: 4 });
+    expect(callsOf(requests[1]!, 'select')).toEqual([[SELECT]]);
   });
 
   it('a tie on the same queued_at string sorts by token_no ascending, whatever the returned order', async () => {
@@ -407,7 +439,7 @@ describe('queue-monitor-query: aggregation (AC-A1, AC-A2)', () => {
     const snap = await loadQueueMonitor(CENTER);
     expect(snap!.tea.map((r) => [r.tokenNo, r.visitKind])).toEqual([[11, 'guest']]);
     expect(snap!.shake.map((r) => [r.tokenNo, r.visitKind])).toEqual([[12, 'guest']]);
-    expect(snap!.open).toEqual({ tea: { queued: 1, preparing: 0 }, shake: { queued: 1, preparing: 0 } });
+    expect(snap!.open).toEqual({ tea: { queued: 1, preparing: 0, ready: 0 }, shake: { queued: 1, preparing: 0, ready: 0 } });
     expect(snap!.context).toEqual({ teaServed: 0, shakeLocked: 1 });
   });
 
@@ -417,8 +449,8 @@ describe('queue-monitor-query: aggregation (AC-A1, AC-A2)', () => {
     const snap = (await loadQueueMonitor(CENTER))!;
     expect(Object.keys(snap).sort()).toEqual(['context', 'open', 'serverNow', 'serviceDay', 'shake', 'tea', 'timezone']);
     expect(Object.keys(snap.open).sort()).toEqual(['shake', 'tea']);
-    expect(Object.keys(snap.open.tea).sort()).toEqual(['preparing', 'queued']);
-    expect(Object.keys(snap.open.shake).sort()).toEqual(['preparing', 'queued']);
+    expect(Object.keys(snap.open.tea).sort()).toEqual(['preparing', 'queued', 'ready']);
+    expect(Object.keys(snap.open.shake).sort()).toEqual(['preparing', 'queued', 'ready']);
     expect(Object.keys(snap.context).sort()).toEqual(['shakeLocked', 'teaServed']);
     for (const row of [...snap.tea, ...snap.shake]) {
       expect(Object.keys(row).sort()).toEqual(['kind', 'queuedAt', 'state', 'tokenNo', 'visitKind']);
@@ -443,7 +475,7 @@ describe('queue-monitor-query: aggregation (AC-A1, AC-A2)', () => {
       timezone: 'Asia/Kolkata',
       tea: [],
       shake: [],
-      open: { tea: { queued: 0, preparing: 0 }, shake: { queued: 0, preparing: 0 } },
+      open: { tea: { queued: 0, preparing: 0, ready: 0 }, shake: { queued: 0, preparing: 0, ready: 0 } },
       context: { teaServed: 0, shakeLocked: 0 },
     });
   });

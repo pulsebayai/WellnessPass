@@ -26,6 +26,8 @@ const API_CODES = [
   'shake_required', 'invalid_order', 'menu_item_unavailable',
   // 05 (spec API → Error codes, 05 additions + console-admin platform.settings; approved change #16, P-4)
   'state_changed', 'visit_not_active', 'invalid_transition', 'not_refundable', 'already_refunded', 'invalid_value',
+  // 11 (spec API → queue-action "New error codes (409)"; E-11 + new codes)
+  'not_next', 'open_token_exists', 'not_owner', 'owner_changed',
 ] as const;
 
 /** Surfaces where §10 gives the code visible copy (pin_change_required on sign-in has none: it routes to Set new PIN). */
@@ -85,6 +87,12 @@ const APPLICABLE: Record<(typeof API_CODES)[number], Surface[]> = {
   not_refundable: ['queue'],
   already_refunded: ['queue'],
   invalid_value: [],
+  // 11 A8 (spec "11-A compatibility strings"): staff Android queue. owner_changed answers only `takeover`, which no
+  // 11-A client sends; its copy (takeover sheet) is 11-B.
+  not_next: ['queue'],
+  open_token_exists: ['queue'],
+  not_owner: ['queue'],
+  owner_changed: [],
 };
 
 const FULL_CTX = {
@@ -508,5 +516,69 @@ describe('errorCopy: 05 codes outside their surface → generic copy, no throw (
   });
   it.each([['state_changed'], ['visit_not_active']] as const)('%s on checkin (silent re-read; no visible copy)', (code) => {
     expect(errorCopy(code, { surface: 'checkin', center: 'E2E Center' })).toBe(GENERIC);
+  });
+});
+
+// 11 A8 (spec API → "11-A compatibility strings", C-3, C-4; ux §2g refusal table; E-11 + new codes).
+// Contract (tester, A8) — ctx fields on surface 'queue':
+//   - not_next: ctx.token = formatToken(refusal tokenNo) (the OLDER token) → "Token {token} is older. Start it first."
+//   - open_token_exists: ctx.otherCenter = the refusal's `centerName` when its `centerId` is not this Queue's centre →
+//     "Finish your token at {otherCenter} first."; else ctx.token = formatToken(refusal tokenNo) (the caller's own open
+//     token) → "Finish token {token} first."; neither (the five keys null, race path) → "Finish your open token
+//     first." (C-4 fallback). otherCenter wins over token.
+//   - not_owner: ctx.token (required) + ctx.ownerName (from the re-read; optional) → "Token {token} was taken over by
+//     {ownerName}." / "Token {token} was taken over by another staff member."
+//   - state_changed on queue with ctx.ownerName (a Start the re-read shows started by someone else) → "Already started
+//     by {ownerName}."; without ownerName the 05 copy is unchanged (pinned above).
+describe('errorCopy: 11-A compat refusal copy on queue', () => {
+  it('not_next → "Token {oldest} is older. Start it first."', () => {
+    expect(errorCopy('not_next', { surface: 'queue', token: '011' })).toBe('Token 011 is older. Start it first.');
+    expect(errorCopy('not_next', { surface: 'queue', token: '1000' })).toBe('Token 1000 is older. Start it first.');
+  });
+
+  it('open_token_exists: same centre → "Finish token {mine} first."', () => {
+    expect(errorCopy('open_token_exists', { surface: 'queue', token: '012', center: 'E2E Center' })).toBe('Finish token 012 first.');
+  });
+
+  it('open_token_exists: other centre → "Finish your token at {center} first." (otherCenter wins over token)', () => {
+    expect(errorCopy('open_token_exists', { surface: 'queue', otherCenter: 'E2E Center B' })).toBe(
+      'Finish your token at E2E Center B first.',
+    );
+    expect(
+      errorCopy('open_token_exists', { surface: 'queue', token: '012', center: 'E2E Center', otherCenter: 'E2E Center B' }),
+    ).toBe('Finish your token at E2E Center B first.');
+  });
+
+  it('open_token_exists: keys null (race) → "Finish your open token first." (C-4), never a throw', () => {
+    expect(errorCopy('open_token_exists', { surface: 'queue' })).toBe('Finish your open token first.');
+    expect(errorCopy('open_token_exists', { surface: 'queue', center: 'E2E Center' })).toBe('Finish your open token first.');
+  });
+
+  it('not_owner → "Token {token} was taken over by {name}." / "… by another staff member."', () => {
+    expect(errorCopy('not_owner', { surface: 'queue', token: '012', ownerName: 'E2E Staff B' })).toBe(
+      'Token 012 was taken over by E2E Staff B.',
+    );
+    expect(errorCopy('not_owner', { surface: 'queue', token: '012' })).toBe('Token 012 was taken over by another staff member.');
+  });
+
+  it('state_changed with ownerName → "Already started by {name}."; the 05 copy is unchanged without it', () => {
+    expect(errorCopy('state_changed', { surface: 'queue', ...Q, ownerName: 'E2E Staff B' })).toBe('Already started by E2E Staff B.');
+    expect(errorCopy('state_changed', { surface: 'queue', ...Q, state: 'Preparing', ownerName: 'E2E Staff B' })).toBe(
+      'Already started by E2E Staff B.',
+    );
+    expect(errorCopy('state_changed', { surface: 'queue', ...Q, state: 'Preparing' })).toBe(
+      'Already updated on another phone. Now: Preparing.',
+    );
+    expect(errorCopy('state_changed', { surface: 'queue', ...Q })).toBe('Already done on another phone.');
+  });
+
+  it('the 11 codes outside the queue surface → generic copy, no throw; state_changed elsewhere ignores ownerName', () => {
+    const GENERIC = 'Something went wrong. Try again.';
+    for (const code of ['not_next', 'open_token_exists', 'not_owner', 'owner_changed'] as const) {
+      for (const surface of ['console', 'center', 'person', 'member', 'ledger', 'checkin'] as const) {
+        expect(errorCopy(code, { surface, token: '012', center: 'E2E Center' })).toBe(GENERIC);
+      }
+    }
+    expect(errorCopy('state_changed', { surface: 'checkin', center: 'E2E Center', ownerName: 'E2E Staff B' })).toBe(GENERIC);
   });
 });

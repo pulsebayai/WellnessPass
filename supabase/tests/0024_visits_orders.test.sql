@@ -27,7 +27,7 @@
 -- does not exist` (not ok; the file runs to the end).
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(116);
+select plan(118);
 
 \ir test-utils/isolation_prelude_04.psql
 
@@ -285,16 +285,16 @@ select pg_temp.code24(
   pg_temp.try24('owner', array[pg_temp.v24('v24:1', 'M@A', 1)], pg_temp.tea24('o24:tea', 'v24:1', 'M@A', 'queued', 'mi:B:tea', 'mi:A:hot')),
   '23503|23514', 'orders: a tea at A whose flavor belongs to B is refused (23503 orders_item_fk or 23514 item kind)');
 
--- initial state (10): 04 writes only tea queued / shake locked (§4 "Canceled order": out of scope, 05)
+-- initial state (12; 11 E-2 adds 'ready' to both lists, green on arrival): 04 writes only tea queued / shake locked (§4 "Canceled order": out of scope, 05)
 select pg_temp.code24(
   pg_temp.try24('owner', array[pg_temp.v24('v24:1', 'M@A', 1)], pg_temp.tea24('o24:tea', 'v24:1', 'M@A', st)),
   '23514', format('orders_before_insert: tea inserted as %s (not queued) → 23514', st))
-  from unnest(array['locked', 'preparing', 'served', 'completed', 'cancelled']) with ordinality as x(st, i)
+  from unnest(array['locked', 'preparing', 'ready', 'served', 'completed', 'cancelled']) with ordinality as x(st, i)
  order by i;
 select pg_temp.code24(
   pg_temp.try24('owner', array[pg_temp.v24('v24:1', 'M@A', 1)], pg_temp.shake24('o24:shake', 'v24:1', 'M@A', st)),
   '23514', format('orders_before_insert: shake inserted as %s (not locked) → 23514', st))
-  from unnest(array['queued', 'preparing', 'served', 'completed', 'cancelled']) with ordinality as x(st, i)
+  from unnest(array['queued', 'preparing', 'ready', 'served', 'completed', 'cancelled']) with ordinality as x(st, i)
  order by i;
 
 -- queued_at tea only; created_at = state_changed_at = now() set by the trigger (2): explicit values are overwritten
@@ -431,17 +431,21 @@ select is(
   pg_temp.try24('owner',
     (select setup from pg_temp.t24_full)
     || array(select format('update public.orders set state = %L%s where id = %L', s,
-                           case when s = 'queued' then ', queued_at = now()' else '' end, pg_temp.fx(o))
-               from (values (1, 'o24:tea', 'preparing'), (2, 'o24:tea', 'served'), (3, 'o24:tea', 'completed'),
-                            (4, 'o24:shake', 'queued'), (5, 'o24:shake', 'preparing'), (6, 'o24:shake', 'served'))
+                           case when s = 'queued' then ', queued_at = now()'
+                                when s = 'preparing' then ', owner_id = gen_random_uuid()' else '' end, pg_temp.fx(o))
+               -- 11 A5 (E-2): the start names an owner (orders: owner required); preparing → ready → served
+               from (values (1, 'o24:tea', 'preparing'), (2, 'o24:tea', 'ready'), (3, 'o24:tea', 'served'),
+                            (4, 'o24:tea', 'completed'), (5, 'o24:shake', 'queued'), (6, 'o24:shake', 'preparing'),
+                            (7, 'o24:shake', 'ready'), (8, 'o24:shake', 'served'))
                     as w(i, o, s)
               order by i),
     format('update public.visits set status = ''completed'', ended_at = now(), end_reason = ''served'' where id = %L', pg_temp.fx('v24:1'))),
   'ok', 'visits_before_update: owner UPDATE of status, ended_at and end_reason is accepted (orders walked to tea completed, shake served)');
 select is(
   pg_temp.try24('owner', (select setup from pg_temp.t24_full),
-    format('update public.orders set state = ''preparing'', state_changed_at = now(), queued_at = now() where id = %L', pg_temp.fx('o24:tea'))),
-  'ok', 'orders_before_update: owner UPDATE of a tea''s state, state_changed_at and queued_at is accepted');
+    format('update public.orders set state = ''preparing'', state_changed_at = now(), queued_at = now(), owner_id = %L where id = %L',
+           md5('e2e-t24-owner')::uuid, pg_temp.fx('o24:tea'))),
+  'ok', 'orders_before_update: owner UPDATE of a tea''s state, state_changed_at, queued_at and owner_id (11 E-2: the start names its owner) is accepted');
 select is(
   pg_temp.try24('owner', (select setup from pg_temp.t24_full),
     format('update public.orders set state = ''queued'', state_changed_at = now(), queued_at = now() where id = %L', pg_temp.fx('o24:shake'))),

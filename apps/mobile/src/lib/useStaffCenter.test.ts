@@ -186,7 +186,7 @@ describe('useStaffCenter (AC-27, UX-AC-1)', () => {
     expect(result.current.center.centerId).toBe(B.id);
 
     await act(async () => {
-      await result.current.action.send(`tea:${ORDER_1}`, { action: 'advance', orderId: ORDER_1, expectedState: 'queued' });
+      await result.current.action.send(`tea:${ORDER_1}`, { action: 'start', orderId: ORDER_1 });
     });
     const invoke = jest.mocked(supabase.functions.invoke);
     expect(invoke).toHaveBeenCalledTimes(1);

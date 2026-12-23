@@ -26,6 +26,10 @@ describe('every kind × state + unknown → "Ask at the counter"', () => {
     ['shake', 'queued', { label: 'In queue', glyph: '○', helper: 'Wait for token 012 at the shake counter.' }],
     ['shake', 'preparing', { label: 'Being prepared', glyph: '◐', helper: 'Your shake is being made.' }],
     ['shake', 'served', { label: 'Served', glyph: '✓', helper: null }],
+    // 11 A8 (spec "11-A compatibility strings", C-3; E-11 ready rows): member `ready`, final ux §4 wording now.
+    // `spoken` = the TalkBack label (the "!!" is not read); only the ready rows carry it.
+    ['tea', 'ready', { label: 'Ready, Collect!!', glyph: '●', helper: 'Collect your tea at the tea counter.', spoken: 'Ready, collect' }],
+    ['shake', 'ready', { label: 'Ready, Collect!!', glyph: '●', helper: 'Collect your shake at the shake counter.', spoken: 'Ready, collect' }],
   ] as const)('%s %s (UX §0 row)', (kind, state, expected) => {
     expect(orderStateLabel(kind, state, '012')).toEqual(expected);
   });
@@ -39,6 +43,8 @@ describe('every kind × state + unknown → "Ask at the counter"', () => {
     expect(orderStateLabel('tea', 'preparing')).toEqual(orderStateLabel('tea', 'preparing', '012'));
     expect(orderStateLabel('shake', 'locked')).toEqual(orderStateLabel('shake', 'locked', '012'));
     expect(orderStateLabel('shake', 'served')).toEqual(orderStateLabel('shake', 'served', '012'));
+    expect(orderStateLabel('tea', 'ready')).toEqual(orderStateLabel('tea', 'ready', '012'));
+    expect(orderStateLabel('shake', 'ready')).toEqual(orderStateLabel('shake', 'ready', '012'));
   });
 
   // 05 A3, owner-approved contract change #15 (designer P-12, 9 Dec): `cancelled` now has its own copy (below);
@@ -77,16 +83,20 @@ describe('cancelled (tea and shake) → Cancelled ✕, no helper (#15, P-12)', (
 describe('staffOrderStateLabel every kind × state (UX §0 2)', () => {
   const START = { action: 'Start preparing', busy: 'Starting…', confirmed: '✓ Preparing' };
   const SERVE = { action: 'Mark served', busy: 'Marking served…', confirmed: '✓ Served' };
+  // 11 A8 (spec "11-A compatibility strings", C-3; E-11): own `preparing` → Mark ready; own `ready` → Mark served.
+  const READY = { action: 'Mark ready', busy: 'Marking ready…', confirmed: '✓ Ready' };
   it.each([
     ['tea', 'queued', { label: 'In queue', glyph: '○', ...START }],
-    ['tea', 'preparing', { label: 'Preparing', glyph: '◐', ...SERVE }],
+    ['tea', 'preparing', { label: 'Preparing', glyph: '◐', ...READY }],
+    ['tea', 'ready', { label: 'Ready', glyph: '●', ...SERVE }],
     ['tea', 'served', { label: 'Served, drinking', glyph: '●', action: 'Tea done', busy: 'Saving…', confirmed: '✓ Tea done' }],
     ['tea', 'locked', null],
     ['tea', 'completed', null],
     ['tea', 'cancelled', null],
     ['shake', 'locked', { label: 'Waiting for tea', glyph: '‖', action: null, busy: null, confirmed: null }],
     ['shake', 'queued', { label: 'In queue', glyph: '○', ...START }],
-    ['shake', 'preparing', { label: 'Preparing', glyph: '◐', ...SERVE }],
+    ['shake', 'preparing', { label: 'Preparing', glyph: '◐', ...READY }],
+    ['shake', 'ready', { label: 'Ready', glyph: '●', ...SERVE }],
     ['shake', 'served', null],
     ['shake', 'completed', null],
     ['shake', 'cancelled', null],
@@ -105,5 +115,27 @@ describe('staffOrderStateLabel every kind × state (UX §0 2)', () => {
   it('ellipsis is the single character U+2026 and the tick is U+2713', () => {
     expect(staffOrderStateLabel('tea', 'queued')?.busy).toBe('Starting\u2026');
     expect(staffOrderStateLabel('tea', 'served')?.confirmed).toBe('\u2713 Tea done');
+    expect(staffOrderStateLabel('tea', 'preparing')?.busy).toBe('Marking ready\u2026');
+    expect(staffOrderStateLabel('shake', 'preparing')?.confirmed).toBe('\u2713 Ready');
+  });
+});
+
+// 11 A8 (spec "11-A compatibility strings", C-3): every string 11-A does not own stays as it is until 11-B.
+describe('11-A compat: existing staff and member strings unchanged', () => {
+  it('staff pill "In queue" ○ for queued, "Served, drinking" ● for tea served; member tea served "Ready at the tea counter"', () => {
+    expect(staffOrderStateLabel('tea', 'queued')).toMatchObject({ label: 'In queue', glyph: '○' });
+    expect(staffOrderStateLabel('tea', 'served')).toMatchObject({ label: 'Served, drinking', glyph: '●' });
+    expect(orderStateLabel('tea', 'served')).toEqual({
+      label: 'Ready at the tea counter',
+      glyph: '●',
+      helper: 'Collect your tea at the tea counter.',
+    });
+  });
+  it('only the ready rows carry a spoken label', () => {
+    for (const kind of ['tea', 'shake'] as const) {
+      for (const state of ['locked', 'queued', 'preparing', 'served', 'completed', 'cancelled'] as const) {
+        expect((orderStateLabel(kind, state) as { spoken?: string }).spoken).toBeUndefined();
+      }
+    }
   });
 });

@@ -1,6 +1,10 @@
 // 06 tv-display, plan step 4a (batch W1): TV copy, state → label/icon, constants, CSS and watchdog text
 // (spec "API / interfaces → tv-labels.ts", "UX flows & screens" §2–§5a, §4 copy table; AC-3 constants half,
 // UX-AC-4 / UX-AC-6 wording, A3 served wording with the en dash U+2013).
+// 11 E-12 (A9, 11-A part; spec "11-A compatibility strings" row "TV `ready`", ux §5): one label `stateReady` =
+// "Ready, Collect!!" for both kinds (owner text, verbatim); `TV_SERVED_TEA_LABEL` and `stateServedTea`/`stateServedShake`
+// retired; icon and row style `served` renamed `ready` (CSS class `tv-ready`, lime); a `served` state is no longer a TV
+// state (tv_board returns none from 11-A4) and renders as unknown.
 // Every expected string is typed here from UX §4, never imported from the module. Special characters are written as
 // escapes so no editor or font can swap them: EN DASH U+2013, HORIZONTAL ELLIPSIS U+2026, MIDDLE DOT U+00B7.
 //
@@ -12,11 +16,10 @@ import { describe, expect, it } from 'vitest';
 
 type TvKind = 'tea' | 'shake';
 type TvConnection = 'connecting' | 'live' | 'reconnecting' | 'reconnectingNoTime';
-type TvIcon = 'queued' | 'preparing' | 'served' | 'unknown';
+type TvIcon = 'queued' | 'preparing' | 'ready' | 'unknown';
 type LabelsModule = {
   TV_ROWS_PER_COLUMN: number;
   TV_START_WATCHDOG_MS: number;
-  TV_SERVED_TEA_LABEL: string;
   TV_COPY: Record<string, string>;
   tvStateDisplay(kind: TvKind, state: string): { label: string; icon: TvIcon };
   tvOverflowText(n: number): string;
@@ -33,7 +36,8 @@ async function load(): Promise<LabelsModule> {
 const EN_DASH = '–';
 const ELLIPSIS = '…';
 const MIDDOT = '·';
-const SERVED_TEA = `Ready ${EN_DASH} please collect`;
+const SERVED_TEA = `Ready ${EN_DASH} please collect`; // 06 label, retired in 11 (must not appear)
+const READY = 'Ready, Collect!!'; // 11 owner text, verbatim: capital C, comma, two '!'
 
 // UX §4, key by key (spec TV_COPY type lists exactly these keys).
 const EXPECTED_COPY: Record<string, string> = {
@@ -44,8 +48,7 @@ const EXPECTED_COPY: Record<string, string> = {
   columnShake: 'Shake',
   stateQueued: 'Waiting',
   statePreparing: 'Preparing',
-  stateServedTea: SERVED_TEA,
-  stateServedShake: 'Served',
+  stateReady: READY,
   stateUnknown: 'Ask at the counter',
   srPrefix: 'Token ',
   empty: 'No tokens waiting',
@@ -102,15 +105,18 @@ describe('tv-labels: copy and constants', () => {
     for (const [k, v] of Object.entries(EXPECTED_COPY)) expect(TV_COPY[k], k).toBe(v);
   });
 
-  it('TV_SERVED_TEA_LABEL: U+2013 at index 6, one space each side', async () => {
-    const { TV_SERVED_TEA_LABEL, TV_COPY } = await load();
-    expect(TV_SERVED_TEA_LABEL).toBe(SERVED_TEA);
-    expect(TV_SERVED_TEA_LABEL.codePointAt(6)).toBe(0x2013);
-    expect(TV_SERVED_TEA_LABEL[5]).toBe(' ');
-    expect(TV_SERVED_TEA_LABEL[7]).toBe(' ');
-    expect(TV_SERVED_TEA_LABEL).not.toContain('—'); // not the em dash
-    expect(TV_SERVED_TEA_LABEL).not.toContain('-');
-    expect(TV_COPY.stateServedTea).toBe(TV_SERVED_TEA_LABEL);
+  it('11 stateReady = "Ready, Collect!!" exactly (16 code points, ASCII only); TV_SERVED_TEA_LABEL and the served labels retired', async () => {
+    const mod = (await load()) as unknown as Record<string, unknown>;
+    const { TV_COPY } = mod as unknown as LabelsModule;
+    expect(TV_COPY.stateReady).toBe(READY);
+    expect([...TV_COPY.stateReady!].map((c) => c.codePointAt(0))).toStrictEqual([...READY].map((c) => c.charCodeAt(0)));
+    expect(TV_COPY.stateReady!.length).toBe(16);
+    expect(TV_COPY.stateReady).toMatch(/^[\x20-\x7e]+$/); // no typographic look-alikes
+    expect(mod, 'TV_SERVED_TEA_LABEL retired').not.toHaveProperty('TV_SERVED_TEA_LABEL');
+    expect(TV_COPY, 'stateServedTea retired').not.toHaveProperty('stateServedTea');
+    expect(TV_COPY, 'stateServedShake retired').not.toHaveProperty('stateServedShake');
+    expect(Object.values(TV_COPY), 'the 06 served wording is gone').not.toContain(SERVED_TEA);
+    expect(Object.values(TV_COPY), '"Served" is no TV label').not.toContain('Served');
   });
 
   it('TV_ROWS_PER_COLUMN = 6; TV_START_WATCHDOG_MS = 20000', async () => {
@@ -119,21 +125,23 @@ describe('tv-labels: copy and constants', () => {
     expect(TV_START_WATCHDOG_MS).toBe(20000);
   });
 
-  it("tvStateDisplay: tea and shake × queued, preparing, served, '', 'cancelled'", async () => {
+  it("tvStateDisplay: tea and shake × queued, preparing, ready, served, '', 'cancelled'", async () => {
     const { tvStateDisplay } = await load();
     const unknown = { label: 'Ask at the counter', icon: 'unknown' };
     expect(tvStateDisplay('tea', 'queued')).toStrictEqual({ label: 'Waiting', icon: 'queued' });
     expect(tvStateDisplay('tea', 'preparing')).toStrictEqual({ label: 'Preparing', icon: 'preparing' });
-    expect(tvStateDisplay('tea', 'served')).toStrictEqual({ label: SERVED_TEA, icon: 'served' });
+    expect(tvStateDisplay('tea', 'ready')).toStrictEqual({ label: READY, icon: 'ready' });
+    expect(tvStateDisplay('tea', 'served')).toStrictEqual(unknown); // 11: no served row on the TV (AC-21); no special label
     expect(tvStateDisplay('tea', '')).toStrictEqual(unknown);
     expect(tvStateDisplay('tea', 'cancelled')).toStrictEqual(unknown);
     expect(tvStateDisplay('shake', 'queued')).toStrictEqual({ label: 'Waiting', icon: 'queued' });
     expect(tvStateDisplay('shake', 'preparing')).toStrictEqual({ label: 'Preparing', icon: 'preparing' });
-    expect(tvStateDisplay('shake', 'served')).toStrictEqual({ label: 'Served', icon: 'served' });
+    expect(tvStateDisplay('shake', 'ready')).toStrictEqual({ label: READY, icon: 'ready' });
+    expect(tvStateDisplay('shake', 'served')).toStrictEqual(unknown);
     expect(tvStateDisplay('shake', '')).toStrictEqual(unknown);
     expect(tvStateDisplay('shake', 'cancelled')).toStrictEqual(unknown);
     // any other value (case differs, locked, completed, injected text) is unknown and never echoed
-    for (const s of ['Served', 'QUEUED', 'locked', 'completed', '<b>x</b>']) {
+    for (const s of ['Served', 'QUEUED', 'Ready', 'READY', 'locked', 'completed', '<b>x</b>']) {
       expect(tvStateDisplay('tea', s), s).toStrictEqual(unknown);
       expect(tvStateDisplay('shake', s), s).toStrictEqual(unknown);
     }
@@ -277,6 +285,21 @@ describe('tv-labels: CSS constants (AC-3 constants half)', () => {
     const classes = classSelectors(css);
     expect(classes.length).toBeGreaterThan(0);
     for (const c of classes) expect(c, `class selector .${c}`).toMatch(/^tv-/);
+  });
+
+  // 11 E-12 (A9): the 06 `tv-served` style is renamed `tv-ready` (ux §5 "lime text (the 06 `tv-served` style, renamed)").
+  it('11 TV_CSS: .tv-ready { color: #c8df85 } (lime); no .tv-served selector left', async () => {
+    const { TV_CSS } = await load();
+    const css = stripComments(TV_CSS);
+    const classes = classSelectors(css);
+    expect(classes, 'tv-ready styled').toContain('tv-ready');
+    expect(classes, 'tv-served renamed').not.toContain('tv-served');
+    const lime = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+      .filter((m) => !m[1]!.trim().startsWith('@') && m[1]!.split(',').map((x) => x.trim()).includes('.tv-ready'))
+      .flatMap((m) => declarations(m[2]!))
+      .filter((d) => d.prop === 'color')
+      .map((d) => d.value.toLowerCase());
+    expect(lime, '.tv-ready colour').toContain('#c8df85');
   });
 
   // 09 W-TV (spec AC-12/AC-13 FR-4, ux §3.2 and §3.5; UX-AC-25 CSS half): header classes for the center name, the date

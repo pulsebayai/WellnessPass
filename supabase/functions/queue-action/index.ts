@@ -1,9 +1,11 @@
-// queue-action (05 FR-2, D-22): staff advance / cancel / refund, the member's "Done with tea" and (07-B, D-65) the
-// staff guest visit. verify_jwt is off
+// queue-action (05 FR-2, D-22): staff start / step / takeover (11: pick-up, owner-only steps and the audited
+// takeover; `advance` retired → 400 invalid_request) / cancel / refund, the member's "Done with tea" and (07-B, D-65) the staff guest visit. verify_jwt is off
 // (A-35): the function verifies the caller itself (Bearer shape check, then GoTrue getUser), so the actor is always a
 // live Auth user and every 401 is ours. Each action calls exactly one service-role SQL function, which does authZ,
 // the compare-and-set, the ledger write (refund), one audit row and idempotency in one transaction.
-// POST bodies (spec API, validateQueueRequest): {action:'advance', idempotencyKey, orderId, expectedState} ·
+// POST bodies (spec API, validateQueueRequest): {action:'start', idempotencyKey, orderId} ·
+// {action:'step', idempotencyKey, orderId, expectedState} (preparing | ready | served) ·
+// {action:'takeover', idempotencyKey, orderId, expectedOwnerId} ·
 // {action:'tea_done', idempotencyKey, visitId} · {action:'cancel', idempotencyKey, visitId, reason, refund} ·
 // {action:'refund', idempotencyKey, visitId, reason} · {action:'guest', idempotencyKey, centerId, teaFlavorId,
 // surprise, temperatureId, shakeId [, iceId]} (centerId is input, never authZ: SQL decides forbidden / center_inactive,
@@ -25,7 +27,8 @@ const url = Deno.env.get('SUPABASE_URL')!;
 const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
 const admin = createClient(url, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } });
 
-// Spec API → Error codes (05 additions, 07-B guest codes + reused codes). Anything else from SQL is a bug → 500.
+// Spec API → Error codes (05 additions, 07-B guest codes + reused codes, 11 start/step/takeover codes). Anything else from SQL
+// is a bug → 500.
 const STATUS: Record<string, number> = {
   invalid_request: 400,
   invalid_transition: 400,
@@ -44,6 +47,10 @@ const STATUS: Record<string, number> = {
   menu_item_unavailable: 409,
   center_inactive: 409,
   idempotency_conflict: 409,
+  not_next: 409,
+  open_token_exists: 409,
+  not_owner: 409,
+  owner_changed: 409,
   rate_limited: 429,
   error: 500,
 };
@@ -133,11 +140,19 @@ function sqlResponse(res: RpcResult): Response {
 function callAction(actor: string, q: QueueRequest, hash: string): Promise<RpcResult> {
   const common = { p_actor: actor, p_request_id: q.idempotencyKey.toLowerCase(), p_request_hash: hash };
   switch (q.action) {
-    case 'advance':
+    case 'start':
+      return admin.rpc('queue_start_order', { ...common, p_order_id: q.orderId }) as unknown as Promise<RpcResult>;
+    case 'step':
       return admin.rpc('queue_advance_order', {
         ...common,
         p_order_id: q.orderId,
         p_expected_state: q.expectedState,
+      }) as unknown as Promise<RpcResult>;
+    case 'takeover':
+      return admin.rpc('queue_take_over_order', {
+        ...common,
+        p_order_id: q.orderId,
+        p_expected_owner: q.expectedOwnerId,
       }) as unknown as Promise<RpcResult>;
     case 'tea_done':
       return admin.rpc('member_complete_tea', { ...common, p_visit_id: q.visitId }) as unknown as Promise<RpcResult>;

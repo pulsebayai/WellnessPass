@@ -57,7 +57,8 @@ async function expectNoSeriousAxeViolations(page: Page, what: string) {
 function board(serverNow: string): SnapshotSpec {
   return {
     serverNow,
-    tea: [mrow('tea', 15, 'queued', isoShift(serverNow, -6 * 60_000), 'guest'), mrow('tea', 12, 'preparing', isoShift(serverNow, -2 * 60_000))],
+    // 11 E-13 (A9): a `ready` row joins the scanned success state (11 AC-33, "● Ready").
+    tea: [mrow('tea', 15, 'queued', isoShift(serverNow, -6 * 60_000), 'guest'), mrow('tea', 12, 'preparing', isoShift(serverNow, -2 * 60_000)), mrow('tea', 11, 'ready', isoShift(serverNow, -60_000))],
     shake: [mrow('shake', 10, 'queued', isoShift(serverNow, -30_000), 'guest')],
     context: { teaServed: 2, shakeLocked: 1 },
   };
@@ -197,7 +198,8 @@ test.describe('08 ops a11y (L): Daily counts at throwaway centers', () => {
     const g = await createGuestVisit(c.id, staff.id);
     try {
       await advance(staff, g.visitId, 'tea', 'queued');
-      await advance(staff, g.visitId, 'tea', 'preparing'); // one tea wait sample; no shake sample → "—" cells
+      await advance(staff, g.visitId, 'tea', 'preparing');
+      await advance(staff, g.visitId, 'tea', 'ready'); // tea served (11 A5): one tea wait sample; no shake sample → "—" cells
       await setActiveCenter(context, c.id);
       await page.goto(COUNTS_PATH);
       await guardCounts(page);

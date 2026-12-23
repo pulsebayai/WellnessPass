@@ -112,9 +112,11 @@ create function pg_temp.base43(p_v text default 'v43:1', p_m text default 'M@A',
      else '{}'::text[] end
 $$;
 
--- st43(order label, states[]): one UPDATE of the order's state per element, in order
+-- st43(order label, states[]): one UPDATE of the order's state per element, in order; a step into `preparing` is the
+-- start and sets a synthetic owner (11 A5, E-3: orders: owner required; walks go through `ready`)
 create function pg_temp.st43(p_o text, p_states text[]) returns text[] language sql stable as $$
-  select array(select format('update public.orders set state = %L where id = %L', s, pg_temp.fx(p_o))
+  select array(select format('update public.orders set state = %L%s where id = %L', s,
+                             case when s = 'preparing' then ', owner_id = gen_random_uuid()' else '' end, pg_temp.fx(p_o))
                  from unnest(p_states) with ordinality as x(s, i) order by i)
 $$;
 
@@ -131,8 +133,8 @@ $$;
 
 -- complete43(visit): tea → completed, shake → served, visit → completed (served) through the allowed 05 edges
 create function pg_temp.complete43(p_v text default 'v43:1') returns text[] language sql stable as $$
-  select pg_temp.st43(p_v || ':tea', '{preparing,served,completed}')
-         || pg_temp.st43(p_v || ':shake', '{queued,preparing,served}') || pg_temp.vu43(p_v, 'completed', 'served')
+  select pg_temp.st43(p_v || ':tea', '{preparing,ready,served,completed}')
+         || pg_temp.st43(p_v || ':shake', '{queued,preparing,ready,served}') || pg_temp.vu43(p_v, 'completed', 'served')
 $$;
 
 -- le43(id label|null, membership 'X@A', type, quantity, visit label|null, subscription label, voided entry label,

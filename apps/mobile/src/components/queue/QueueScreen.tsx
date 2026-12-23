@@ -59,8 +59,8 @@ const ACCESS_CODES = new Set(['forbidden', 'center_inactive', 'unauthorized', 'p
 const QUEUE_RETRY = "We couldn't confirm this change. Try again to check.";
 const GUEST_UNCONFIRMED = "We couldn't confirm the last guest visit. Check the Tea queue for a new guest token before adding it again.";
 
-const TEA_OPEN = new Set(['queued', 'preparing', 'served']);
-const SHAKE_OPEN = new Set(['queued', 'preparing']);
+const TEA_OPEN = new Set(['queued', 'preparing', 'ready', 'served']);
+const SHAKE_OPEN = new Set(['queued', 'preparing', 'ready']);
 const inTea = (r: StaffQueueRow) => TEA_OPEN.has(r.tea_state);
 const inShake = (r: StaffQueueRow) => SHAKE_OPEN.has(r.shake_state);
 const inWaiting = (r: StaffQueueRow) => r.shake_state === 'locked' && TEA_OPEN.has(r.tea_state);
@@ -83,10 +83,54 @@ function fifo(section: Section, rows: readonly StaffQueueRow[]): StaffQueueRow[]
   return [...rows].sort((a, b) => at(a) - at(b) || a.token_no - b.token_no);
 }
 
-/** §7 copy for a refusal on the queue surface; any code without queue copy → the generic queue line. */
-function refusalCopy(code: string, row: StaffQueueRow, centerName: string): string {
+const field = (body: unknown, key: string): unknown =>
+  body !== null && typeof body === 'object' ? (body as Record<string, unknown>)[key] : undefined;
+const tokenFrom = (body: unknown): string | undefined => {
+  const n = field(body, 'tokenNo');
+  return typeof n === 'number' && Number.isInteger(n) && n > 0 ? formatToken(n) : undefined;
+};
+
+/**
+ * §7 copy for a refusal on the queue surface; any code without queue copy → the generic queue line. 11-A (C-3, C-4):
+ * `not_next` names the older token and `open_token_exists` the caller's own open token (or its other centre) from the
+ * refusal body; `not_owner` names the holder from the row as last read (the re-read after the answer).
+ */
+function refusalCopy(
+  code: string,
+  body: unknown,
+  section: Section,
+  row: StaffQueueRow,
+  centerId: string,
+  centerName: string,
+): string {
   try {
-    return errorCopy(code as ErrorCode, { surface: 'queue', token: formatToken(row.token_no), center: centerName }) ?? QUEUE_RETRY;
+    switch (code) {
+      case 'not_next':
+        return errorCopy('not_next', { surface: 'queue', token: tokenFrom(body) });
+      case 'open_token_exists': {
+        const otherId = field(body, 'centerId');
+        const otherName = field(body, 'centerName');
+        if (typeof otherId === 'string' && otherId !== centerId) {
+          return errorCopy('open_token_exists', {
+            surface: 'queue',
+            otherCenter: typeof otherName === 'string' && otherName !== '' ? otherName : undefined,
+          });
+        }
+        return errorCopy('open_token_exists', { surface: 'queue', token: tokenFrom(body) });
+      }
+      case 'not_owner': {
+        const tea = section !== 'shake';
+        const holder = tea ? row.tea_owner_name : row.shake_owner_name;
+        const isMine = tea ? row.tea_is_mine : row.shake_is_mine;
+        return errorCopy('not_owner', {
+          surface: 'queue',
+          token: formatToken(row.token_no),
+          ownerName: isMine !== true && holder ? holder : undefined,
+        });
+      }
+      default:
+        return errorCopy(code as ErrorCode, { surface: 'queue', token: formatToken(row.token_no), center: centerName }) ?? QUEUE_RETRY;
+    }
   } catch {
     return QUEUE_RETRY;
   }
@@ -164,7 +208,8 @@ function AccessScreen({ title, body, primary, onPrimary }: { title: string; body
 }
 
 type Held = { row: StaffQueueRow; section: Section | null };
-type PlaceLine = { text: string; n: number };
+/** `code`/`body`: kept for `not_owner`, whose holder name comes from the next read of the row (11-A). */
+type PlaceLine = { text: string; n: number; code?: string; body?: unknown };
 type Notice = { text: string; n: number };
 type FocusTarget = { kind: 'card'; id: string } | { kind: 'heading'; tab: Kind };
 /** The visit a "⋯" was pressed for, and the list it was pressed in (focus goes back there). */
@@ -342,23 +387,23 @@ function QueueWorkspace({
   }, [actions, afterOutcome, clearNotice]);
 
   const onRefusal = useCallback(
-    (section: Section, row: StaffQueueRow, code: string) => {
+    (section: Section, row: StaffQueueRow, code: string, body?: unknown) => {
       if (!mounted.current) return;
       if (code === 'forbidden' || code === 'center_inactive' || code === 'unauthorized' || code === 'pin_change_required') {
         onAccessRef.current(code);
         return;
       }
-      const text = refusalCopy(code, row, centerName);
+      const text = refusalCopy(code, body, section, row, centerId, centerName);
       const kind = tabOf(section);
       if (kind === tabRef.current) {
         counter.current += 1;
         const n = counter.current;
-        setPlaceLines((prev) => ({ ...prev, [`${section}|${keyOf(section, row)}`]: { text, n } }));
+        setPlaceLines((prev) => ({ ...prev, [`${section}|${keyOf(section, row)}`]: { text, n, code, body } }));
       } else {
         showNotice(`Token ${formatToken(row.token_no)} on the ${kind} counter: ${text}`);
       }
     },
-    [centerName, showNotice],
+    [centerId, centerName, showNotice],
   );
 
   const noop = useCallback(() => undefined, []);
@@ -594,7 +639,7 @@ function QueueWorkspace({
     const key = keyOf(section, row);
     const id = `${section}|${key}`;
     const line = placeLines[id];
-    const refuse = (code: string) => onRefusal(section, row, code);
+    const refuse = (code: string, body: unknown) => onRefusal(section, row, code, body);
     const more = () => openMenu(row, section);
     const endedLabel = cancelled.has(row.visit_id) ? '✓ Cancelled' : undefined;
     return (
@@ -625,7 +670,12 @@ function QueueWorkspace({
             endedLabel={endedLabel}
           />
         )}
-        {line ? <RefusalLine key={line.n} text={line.text} /> : null}
+        {line ? (
+          <RefusalLine
+            key={line.n}
+            text={line.code === 'not_owner' ? refusalCopy(line.code, line.body, section, row, centerId, centerName) : line.text}
+          />
+        ) : null}
       </View>
     );
   };

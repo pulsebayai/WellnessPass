@@ -29,8 +29,12 @@ import {
   STAFF_NEXT_STATE,
   STAFF_QUEUE_COLUMNS,
   VISIT_END_REASONS,
+  OPEN_ORDER_STATES,
+  fifoFirst,
+  isOpenOrderState,
   isValidReason,
   nextStaffState,
+  queueActionFor,
   normalizePollInterval,
   pollIsStale,
   validateQueueRequest,
@@ -40,7 +44,14 @@ const KEY = '3f2b8c1e-5d4a-4c6b-9e7f-0a1b2c3d4e5f';
 const ORDER = '7a6b5c4d-3e2f-4a1b-8c9d-0e1f2a3b4c5d';
 const VISIT = 'c0ffee00-1234-4abc-9def-0123456789ab';
 
-const ADVANCE = { action: 'advance', idempotencyKey: KEY, orderId: ORDER, expectedState: 'queued' } as const;
+// 11 A5 (E-11, AC-22, P-5): `advance` is retired; a pre-11 client's body is refused as invalid_request. `start` takes
+// a queued order (no expectedState); `step` moves preparing → ready → served and tea served → completed.
+const OLD_ADVANCE = { action: 'advance', idempotencyKey: KEY, orderId: ORDER, expectedState: 'queued' } as const;
+const START = { action: 'start', idempotencyKey: KEY, orderId: ORDER } as const;
+const STEP = { action: 'step', idempotencyKey: KEY, orderId: ORDER, expectedState: 'preparing' } as const;
+const OWNER = '5e4d3c2b-1a09-4f8e-b7d6-c5b4a3928170';
+// 11 A6 (AC-16, AC-22): takeover {idempotencyKey, orderId, expectedOwnerId}; the owner check is SQL's.
+const TAKEOVER = { action: 'takeover', idempotencyKey: KEY, orderId: ORDER, expectedOwnerId: OWNER } as const;
 const TEA_DONE = { action: 'tea_done', idempotencyKey: KEY, visitId: VISIT } as const;
 const CANCEL = { action: 'cancel', idempotencyKey: KEY, visitId: VISIT, reason: 'Member left', refund: false } as const;
 const REFUND = { action: 'refund', idempotencyKey: KEY, visitId: VISIT, reason: 'Member left' } as const;
@@ -52,31 +63,34 @@ function without(body: Record<string, unknown>, key: string): Record<string, unk
   return b;
 }
 
-const ALL_STATES = ['locked', 'queued', 'preparing', 'served', 'completed', 'cancelled'] as const;
+const ALL_STATES = ['locked', 'queued', 'preparing', 'ready', 'served', 'completed', 'cancelled'] as const;
 const KINDS = ['tea', 'shake'] as const;
 
-describe('STAFF_NEXT_STATE exact; nextStaffState over every kind × state (5 edges, all else null)', () => {
-  it('STAFF_NEXT_STATE is the FR-9 literal', () => {
+// 11 A5 (E-11, spec API → @wp/domain): + `ready` between preparing and served for both kinds (7 edges).
+describe('STAFF_NEXT_STATE exact; nextStaffState over every kind × state (7 edges, all else null)', () => {
+  it('STAFF_NEXT_STATE is the 11 spec literal', () => {
     expect(STAFF_NEXT_STATE).toEqual({
-      tea: { queued: 'preparing', preparing: 'served', served: 'completed' },
-      shake: { queued: 'preparing', preparing: 'served' },
+      tea: { queued: 'preparing', preparing: 'ready', ready: 'served', served: 'completed' },
+      shake: { queued: 'preparing', preparing: 'ready', ready: 'served' },
     });
   });
 
   const EDGES: Record<string, string> = {
     'tea queued': 'preparing',
-    'tea preparing': 'served',
+    'tea preparing': 'ready',
+    'tea ready': 'served',
     'tea served': 'completed',
     'shake queued': 'preparing',
-    'shake preparing': 'served',
+    'shake preparing': 'ready',
+    'shake ready': 'served',
   };
   const grid = KINDS.flatMap((k) => ALL_STATES.map((s) => [k, s, EDGES[`${k} ${s}`] ?? null] as const));
   it.each(grid)('%s %s → %s', (kind, state, next) => {
     expect(nextStaffState(kind, state)).toBe(next);
   });
 
-  it('exactly 5 edges in the grid', () => {
-    expect(grid.filter(([, , n]) => n !== null)).toHaveLength(5);
+  it('exactly 7 edges in the grid', () => {
+    expect(grid.filter(([, , n]) => n !== null)).toHaveLength(7);
   });
 
   it.each([
@@ -137,7 +151,8 @@ describe('constants exact (timeouts, bounds, SETTINGS_REFRESH_MS, SERVED_LINGER_
 
   it('lists in order', () => {
     expect([...VISIT_END_REASONS]).toEqual(['served', 'staff_cancelled', 'day_closed']);
-    expect([...QUEUE_ACTIONS]).toEqual(['advance', 'tea_done', 'cancel', 'refund', 'guest']);
+    // 11 A6 (AR-5, P-5 (b)): the final spec list; `takeover` in spec position 3.
+    expect([...QUEUE_ACTIONS]).toEqual(['start', 'step', 'takeover', 'tea_done', 'cancel', 'refund', 'guest']);
   });
 
   it('./index re-exports queue (06 imports normalizePollInterval, pollIsStale, DEFAULT_POLL_INTERVAL_MS, SERVED_LINGER_DEFAULT_S)', () => {
@@ -149,12 +164,94 @@ describe('constants exact (timeouts, bounds, SETTINGS_REFRESH_MS, SERVED_LINGER_
     expect(domain.STAFF_QUEUE_COLUMNS).toBe(STAFF_QUEUE_COLUMNS);
     expect(domain.nextStaffState).toBe(nextStaffState);
   });
+
+  it('./index re-exports the 11 helpers (A5)', () => {
+    expect([typeof isOpenOrderState, typeof queueActionFor, typeof fifoFirst, Array.isArray(OPEN_ORDER_STATES)]).toEqual([
+      'function',
+      'function',
+      'function',
+      true,
+    ]);
+    expect(domain.OPEN_ORDER_STATES).toBe(OPEN_ORDER_STATES);
+    expect(domain.isOpenOrderState).toBe(isOpenOrderState);
+    expect(domain.queueActionFor).toBe(queueActionFor);
+    expect(domain.fifoFirst).toBe(fifoFirst);
+  });
+});
+
+// 11 A5 (spec API → @wp/domain, AR-6): open = preparing | ready; the client action for a state; the FIFO-first
+// queued row (client hint only; SQL decides). Tie-break (queuedAt, tokenNo, orderId) = the SQL order.
+describe('OPEN_ORDER_STATES / isOpenOrderState / queueActionFor (11 A5)', () => {
+  it('OPEN_ORDER_STATES is exactly [preparing, ready]', () => {
+    expect([...OPEN_ORDER_STATES]).toEqual(['preparing', 'ready']);
+  });
+  it.each(ALL_STATES.map((s) => [s, s === 'preparing' || s === 'ready'] as const))('isOpenOrderState(%s) → %s', (s, open) => {
+    expect(isOpenOrderState(s)).toBe(open);
+  });
+  it.each([['mystery'], [''], [null], [undefined], [1]])('isOpenOrderState(%j) → false', (s) => {
+    expect(isOpenOrderState(s as never)).toBe(false);
+  });
+  const ACTION_FOR: Record<string, 'start' | 'step' | null> = {
+    locked: null,
+    queued: 'start',
+    preparing: 'step',
+    ready: 'step',
+    served: 'step',
+    completed: null,
+    cancelled: null,
+  };
+  it.each(ALL_STATES.map((s) => [s, ACTION_FOR[s]] as const))('queueActionFor(%s) → %s', (s, a) => {
+    expect(queueActionFor(s)).toBe(a);
+  });
+  it.each([['mystery'], [''], [null], [undefined]])('queueActionFor(%j) → null', (s) => {
+    expect(queueActionFor(s as never)).toBeNull();
+  });
+});
+
+describe('fifoFirst (11 A5, AR-6)', () => {
+  type Row = { state: (typeof ALL_STATES)[number]; queuedAt: string; tokenNo: number; orderId: string; tag: string };
+  const r = (tag: string, state: Row['state'], queuedAt: string, tokenNo: number, orderId: string): Row => ({
+    state,
+    queuedAt,
+    tokenNo,
+    orderId,
+    tag,
+  });
+  const T1 = '2026-12-23T04:00:00.000Z';
+  const T2 = '2026-12-23T04:00:05.000Z';
+  const T3 = '2026-12-23T04:01:00.000Z';
+  const A = '00000000-0000-4000-8000-00000000000a';
+  const B = '00000000-0000-4000-8000-00000000000b';
+
+  it('empty list → null', () => expect(fifoFirst([])).toBeNull());
+  it('no queued row → null (preparing, ready, served, locked are never picked)', () => {
+    expect(fifoFirst([r('p', 'preparing', T1, 1, A), r('r', 'ready', T1, 2, A), r('s', 'served', T1, 3, A), r('l', 'locked', T1, 4, A)])).toBeNull();
+  });
+  it('earliest queuedAt wins, whatever the token and list order', () => {
+    expect(fifoFirst([r('late', 'queued', T3, 1, A), r('early', 'queued', T1, 9, B), r('mid', 'queued', T2, 2, A)])?.tag).toBe('early');
+  });
+  it('an older non-queued row does not count', () => {
+    expect(fifoFirst([r('prep', 'preparing', T1, 1, A), r('q', 'queued', T2, 2, A)])?.tag).toBe('q');
+  });
+  it('equal queuedAt → smaller tokenNo', () => {
+    expect(fifoFirst([r('t7', 'queued', T1, 7, A), r('t3', 'queued', T1, 3, B)])?.tag).toBe('t3');
+  });
+  it('equal queuedAt and tokenNo → smaller orderId', () => {
+    expect(fifoFirst([r('b', 'queued', T1, 5, B), r('a', 'queued', T1, 5, A)])?.tag).toBe('a');
+  });
+  it('returns the row object itself and does not reorder the input', () => {
+    const rows = [r('x', 'queued', T2, 2, A), r('y', 'queued', T1, 1, B)];
+    const copy = [...rows];
+    expect(fifoFirst(rows)).toBe(rows[1]);
+    expect(rows).toEqual(copy);
+  });
 });
 
 // 07-B B8, ruled #6 (owner 15 Dec 14:56; spec-07b §9): + 'visit_kind' (D-56 amended, D-65).
 // 10 S6 (AC-20, D-68): + 'ice_label' after visit_kind. The view has 25 columns; the app selects these 22 (0038 keeps its 20-name subset check, N-1).
+// 11 A4 (E-11, AC-19, R-5): + the 14 appended staff_queue columns after ice_label, in spec Part 6 order (36 names; the view has 39).
 describe('STAFF_QUEUE_COLUMNS exact list', () => {
-  it('STAFF_QUEUE_COLUMNS is exactly the 20 names + visit_kind + ice_label', () => {
+  it('STAFF_QUEUE_COLUMNS is exactly the 20 names + visit_kind + ice_label + the 14 11 columns (36)', () => {
     expect([...STAFF_QUEUE_COLUMNS]).toEqual([
       'visit_id',
       'center_id',
@@ -178,7 +275,22 @@ describe('STAFF_QUEUE_COLUMNS exact list', () => {
       'refunded',
       'visit_kind',
       'ice_label',
+      'tea_preparing_at',
+      'tea_ready_at',
+      'tea_served_at',
+      'tea_owner_id',
+      'tea_owner_name',
+      'tea_is_mine',
+      'tea_owner_since',
+      'shake_preparing_at',
+      'shake_ready_at',
+      'shake_served_at',
+      'shake_owner_id',
+      'shake_owner_name',
+      'shake_is_mine',
+      'shake_owner_since',
     ]);
+    expect(STAFF_QUEUE_COLUMNS).toHaveLength(36);
   });
 });
 
@@ -210,8 +322,9 @@ describe('validateQueueRequest', () => {
     expect(validateQueueRequest(body)).toEqual({ ok: false, code });
 
   describe('each shape ok', () => {
-    it.each(['queued', 'preparing', 'served'])('advance expectedState %s', (s) => {
-      ok({ ...ADVANCE, expectedState: s });
+    it('start', () => ok({ ...START }));
+    it.each(['preparing', 'ready', 'served'])('step expectedState %s', (s) => {
+      ok({ ...STEP, expectedState: s });
     });
     it('tea_done', () => ok({ ...TEA_DONE }));
     it('cancel refund:false', () => ok({ ...CANCEL }));
@@ -231,16 +344,23 @@ describe('validateQueueRequest', () => {
   });
 
   describe('invalid_request: not an object / unknown action', () => {
-    it.each([[null], [undefined], ['advance'], [42], [true], [[]], [[ADVANCE]]])('%j', (b) => fail(b, 'invalid_request'));
-    it.each([['done'], ['ADVANCE'], [''], [null], [1]])('action %j', (a) => fail({ ...ADVANCE, action: a }, 'invalid_request'));
+    it.each([[null], [undefined], ['start'], [42], [true], [[]], [[STEP]]])('%j', (b) => fail(b, 'invalid_request'));
+    it.each([['done'], ['STEP'], ['Start'], [''], [null], [1]])('action %j', (a) => fail({ ...STEP, action: a }, 'invalid_request'));
+    // 11 A5 (AC-22, P-5): a pre-11 client's `advance` body is refused as a shape fault, whatever its expectedState.
+    it.each(['queued', 'preparing', 'served'])('retired action advance (expectedState %s)', (s) =>
+      fail({ ...OLD_ADVANCE, expectedState: s }, 'invalid_request'),
+    );
+    it('advance with a start-shaped body', () => fail({ ...START, action: 'advance' }, 'invalid_request'));
     it('no action key', () => fail(without(TEA_DONE, 'action'), 'invalid_request'));
   });
 
   describe('invalid_request: missing key (incl. missing `reason`)', () => {
     const cases: [string, Record<string, unknown>, string][] = [
-      ['advance', ADVANCE, 'idempotencyKey'],
-      ['advance', ADVANCE, 'orderId'],
-      ['advance', ADVANCE, 'expectedState'],
+      ['start', START, 'idempotencyKey'],
+      ['start', START, 'orderId'],
+      ['step', STEP, 'idempotencyKey'],
+      ['step', STEP, 'orderId'],
+      ['step', STEP, 'expectedState'],
       ['tea_done', TEA_DONE, 'idempotencyKey'],
       ['tea_done', TEA_DONE, 'visitId'],
       ['cancel', CANCEL, 'idempotencyKey'],
@@ -256,9 +376,12 @@ describe('validateQueueRequest', () => {
 
   describe('invalid_request: extra key', () => {
     it.each([
-      ['advance + visitId', { ...ADVANCE, visitId: VISIT }],
-      ['advance + reason', { ...ADVANCE, reason: 'Member left' }],
-      ['advance + kind', { ...ADVANCE, kind: 'tea' }],
+      ['start + expectedState', { ...START, expectedState: 'queued' }],
+      ['start + visitId', { ...START, visitId: VISIT }],
+      ['start + expectedOwnerId', { ...START, expectedOwnerId: VISIT }],
+      ['step + visitId', { ...STEP, visitId: VISIT }],
+      ['step + reason', { ...STEP, reason: 'Member left' }],
+      ['step + kind', { ...STEP, kind: 'tea' }],
       ['tea_done + orderId', { ...TEA_DONE, orderId: ORDER }],
       ['tea_done + expectedState', { ...TEA_DONE, expectedState: 'served' }],
       ['cancel + orderId', { ...CANCEL, orderId: ORDER }],
@@ -282,13 +405,15 @@ describe('validateQueueRequest', () => {
       123,
     ];
     it.each(BAD)('idempotencyKey %j', (v) => {
-      fail({ ...ADVANCE, idempotencyKey: v }, 'invalid_request');
+      fail({ ...START, idempotencyKey: v }, 'invalid_request');
+      fail({ ...STEP, idempotencyKey: v }, 'invalid_request');
       fail({ ...TEA_DONE, idempotencyKey: v }, 'invalid_request');
       fail({ ...CANCEL, idempotencyKey: v }, 'invalid_request');
       fail({ ...REFUND, idempotencyKey: v }, 'invalid_request');
     });
     it.each(BAD)('orderId / visitId %j', (v) => {
-      fail({ ...ADVANCE, orderId: v }, 'invalid_request');
+      fail({ ...START, orderId: v }, 'invalid_request');
+      fail({ ...STEP, orderId: v }, 'invalid_request');
       fail({ ...TEA_DONE, visitId: v }, 'invalid_request');
       fail({ ...CANCEL, visitId: v }, 'invalid_request');
       fail({ ...REFUND, visitId: v }, 'invalid_request');
@@ -296,8 +421,8 @@ describe('validateQueueRequest', () => {
   });
 
   describe('invalid_request: non-enum expectedState', () => {
-    it.each([['Queued'], ['ready'], [''], [null], [1], [['queued']], [' queued']])('%j', (s) =>
-      fail({ ...ADVANCE, expectedState: s }, 'invalid_request'),
+    it.each([['Queued'], ['Ready'], ['waiting'], [''], [null], [1], [['ready']], [' ready']])('%j', (s) =>
+      fail({ ...STEP, expectedState: s }, 'invalid_request'),
     );
   });
 
@@ -319,7 +444,8 @@ describe('validateQueueRequest', () => {
   });
 
   describe('invalid_transition: enum non-edge expectedState', () => {
-    it.each(['locked', 'completed', 'cancelled'])('%s', (s) => fail({ ...ADVANCE, expectedState: s }, 'invalid_transition'));
+    // 11 A5 (AC-14): `queued` is no step edge (the only way out of queued is `start`).
+    it.each(['locked', 'queued', 'completed', 'cancelled'])('step %s', (s) => fail({ ...STEP, expectedState: s }, 'invalid_transition'));
   });
 
   describe('reason_required: reason null; trimmed outside 3–200', () => {
@@ -340,9 +466,10 @@ describe('validateQueueRequest', () => {
 
   describe('precedence per P-5 / I-1', () => {
     it('shape fault beats invalid_transition', () => {
-      fail({ ...ADVANCE, expectedState: 'locked', idempotencyKey: 'bad' }, 'invalid_request');
-      fail({ ...ADVANCE, expectedState: 'cancelled', extra: true }, 'invalid_request');
-      fail({ ...ADVANCE, expectedState: 'completed', orderId: 'bad' }, 'invalid_request');
+      fail({ ...STEP, expectedState: 'locked', idempotencyKey: 'bad' }, 'invalid_request');
+      fail({ ...STEP, expectedState: 'cancelled', extra: true }, 'invalid_request');
+      fail({ ...STEP, expectedState: 'completed', orderId: 'bad' }, 'invalid_request');
+      fail({ ...STEP, expectedState: 'queued', orderId: 'bad' }, 'invalid_request');
     });
     it('shape fault beats reason_required', () => {
       fail({ ...CANCEL, reason: null, refund: 'yes' }, 'invalid_request');
@@ -454,7 +581,10 @@ describe('validateQueueRequest guest (07-B B3, AC-B3, FR-B5)', () => {
   });
 
   describe('validateQueueRequest guest: other actions keep their shapes (guest keys are not accepted there)', () => {
-    it('advance + centerId → invalid_request', () => bad({ ...ADVANCE, centerId: CENTER }));
+    it('start / step + centerId → invalid_request', () => {
+      bad({ ...START, centerId: CENTER });
+      bad({ ...STEP, centerId: CENTER });
+    });
     it('tea_done with the guest keys → invalid_request', () => bad({ ...GUEST, action: 'tea_done' }));
     it('action "Guest" / "guests" → invalid_request', () => {
       bad({ ...GUEST, action: 'Guest' });
@@ -523,7 +653,8 @@ describe('validateQueueRequest guest iceId (10 S6, AC-18)', () => {
 
   describe('iceId on any other action → invalid_request (exact key sets unchanged)', () => {
     it.each([
-      ['advance', ADVANCE],
+      ['start', START],
+      ['step', STEP],
       ['tea_done', TEA_DONE],
       ['cancel', CANCEL],
       ['refund', REFUND],
@@ -532,10 +663,56 @@ describe('validateQueueRequest guest iceId (10 S6, AC-18)', () => {
       bad({ ...body, iceId: null });
     });
     it('the same bodies without iceId still pass (guard)', () => {
-      ok({ ...ADVANCE });
+      ok({ ...START });
+      ok({ ...STEP });
       ok({ ...TEA_DONE });
       ok({ ...CANCEL });
       ok({ ...REFUND });
     });
+  });
+});
+
+// 11 A6 (AC-16, AC-22, AR-5): the takeover request variant. Red before A6: QUEUE_ACTIONS lacks 'takeover', so every
+// `ok` case below answers invalid_request; the refusal cases are guards (invalid_request before and after).
+describe('validateQueueRequest: takeover (11 A6)', () => {
+  const ok = (body: unknown) => expect(validateQueueRequest(body)).toEqual({ ok: true, value: body });
+  const bad = (body: unknown) => expect(validateQueueRequest(body)).toEqual({ ok: false, code: 'invalid_request' });
+
+  it('exact shape → ok, value = the body', () => ok({ ...TAKEOVER }));
+  it('key order does not matter', () => ok({ expectedOwnerId: OWNER, orderId: ORDER, idempotencyKey: KEY, action: 'takeover' }));
+  it('expectedOwnerId may equal any uuid (the owner check is SQL\'s)', () => ok({ ...TAKEOVER, expectedOwnerId: VISIT }));
+
+  it.each(['idempotencyKey', 'orderId', 'expectedOwnerId'])('without %s → invalid_request', (k) => bad(without(TAKEOVER, k)));
+
+  it.each([
+    ['expectedState', 'preparing'],
+    ['visitId', VISIT],
+    ['reason', 'Member left'],
+    ['iceId', VISIT],
+    ['centerId', VISIT],
+    ['ownerId', OWNER],
+  ])('+ %s → invalid_request', (k, v) => bad({ ...TAKEOVER, [k]: v }));
+
+  it.each([
+    ['not-a-uuid'],
+    [''],
+    [null],
+    [123],
+    ['5e4d3c2b1a094f8eb7d6c5b4a3928170'],
+    [' 5e4d3c2b-1a09-4f8e-b7d6-c5b4a3928170'],
+  ])('bad uuid %j in expectedOwnerId / orderId / idempotencyKey → invalid_request', (v) => {
+    bad({ ...TAKEOVER, expectedOwnerId: v });
+    bad({ ...TAKEOVER, orderId: v });
+    bad({ ...TAKEOVER, idempotencyKey: v });
+  });
+
+  it('action casing → invalid_request', () => {
+    bad({ ...TAKEOVER, action: 'Takeover' });
+    bad({ ...TAKEOVER, action: 'take_over' });
+  });
+
+  it('start and step bodies still refuse expectedOwnerId (exact key sets)', () => {
+    bad({ ...START, expectedOwnerId: OWNER });
+    bad({ ...STEP, expectedOwnerId: OWNER });
   });
 });

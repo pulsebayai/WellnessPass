@@ -139,7 +139,22 @@ const SECTION_13: Row[] = [
   },
 ];
 
-const ALL_ROWS: Row[] = [...SECTION_10, ...SECTION_11, ...SECTION_12, ...SECTION_13];
+/**
+ * 11 spec API → "11-A compatibility strings" (queue-action new 409 codes; A8, L-1 miss, owner default 23 Dec). The
+ * three 11-A refusal codes use the staff Android surface 'queue' with the spec's exact copy. owner_changed answers
+ * only `takeover`, which no 11-A client sends and the spec gives no console copy for, so the console gets the
+ * generic line (the 05 rule for codes without client copy, as invalid_value). Keeps the coverage check below
+ * exhaustive over every ERROR_CODES member.
+ */
+const SECTION_14: Row[] = [
+  { code: 'not_next', ctx: { surface: 'queue', center, token: '011' }, copy: 'Token 011 is older. Start it first.' },
+  { code: 'open_token_exists', ctx: { surface: 'queue', center, token: '012' }, copy: 'Finish token 012 first.' },
+  { code: 'open_token_exists', ctx: { surface: 'queue', center }, copy: 'Finish your open token first.' },
+  { code: 'not_owner', ctx: { surface: 'queue', center, token: '012' }, copy: 'Token 012 was taken over by another staff member.' },
+  { code: 'owner_changed', ctx: { surface: 'console' }, copy: 'Something went wrong. Try again.' },
+];
+
+const ALL_ROWS: Row[] = [...SECTION_10, ...SECTION_11, ...SECTION_12, ...SECTION_13, ...SECTION_14];
 
 describe('UX-AC-25: §10 copy from @wp/domain errorCopy', () => {
   it('every ERROR_CODES member has a §10 row', () => {

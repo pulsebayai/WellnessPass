@@ -144,6 +144,23 @@ export type StaffQueueRow = {
   visit_kind?: 'member' | 'guest';
   /** 10 (D-68): the shake's ice label as snapshotted at the order (null = no ice). Optional (05 P-18 rule). */
   ice_label?: string | null;
+  /** 11 (D-70, spec Part 6): per-order times and owner columns. Optional (05 P-18 rule: `staff_unserved_visits`,
+   *  read with `*`, lacks them). Owner columns are null unless the order is preparing/ready; `*_owner_name` is null
+   *  unless the owner is active staff of one of the caller's centres; `*_is_mine` is never null in `staff_queue`. */
+  tea_preparing_at?: string | null;
+  tea_ready_at?: string | null;
+  tea_served_at?: string | null;
+  tea_owner_id?: string | null;
+  tea_owner_name?: string | null;
+  tea_is_mine?: boolean;
+  tea_owner_since?: string | null;
+  shake_preparing_at?: string | null;
+  shake_ready_at?: string | null;
+  shake_served_at?: string | null;
+  shake_owner_id?: string | null;
+  shake_owner_name?: string | null;
+  shake_is_mine?: boolean;
+  shake_owner_since?: string | null;
 };
 
 /** The `platform_settings` values a staff client may read (05, D-59; column grant on these three only). */

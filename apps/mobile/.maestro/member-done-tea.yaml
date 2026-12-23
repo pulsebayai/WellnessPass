@@ -3,19 +3,23 @@
 # at E2E Center) checks in by script; fixture staff …0002 serves the tea; the MEMBER then marks the tea done through
 # scripts/queue.js tea_done with the member's own session (queue-action, 0 staff taps); the staff Queue picks that up
 # by polling (default 2 s: wait ≤ interval + 1 s + margin = 6 s) and the shake joins the shake queue. Between
-# `# taps:start` and `# taps:end`: exactly 5 taps (4 state changes + 1 counter switch), counted statically by
+# `# taps:start` and `# taps:end`: exactly 7 taps (6 state changes + 1 counter switch; 11 A8 compat: Start preparing →
+# Mark ready → Mark served per drink), counted statically by
 # scripts/tests/maestro-taps.test.sh. The visit ends completed (read from my_visits as the member).
 # The member-app "Done with tea" button itself is covered by jest-expo (VisitStatusScreen.test.tsx) and B9 (manual).
 appId: com.pulsebay.wellnesspass
-name: Member Done with tea, staff 4 taps
+name: Member Done with tea, staff 6 taps
 onFlowStart:
   - setAirplaneMode: disabled
+  # 11 A8: FIFO and one-open hygiene (spec Test strategy §5): E2E Center starts with no active visit.
+  - runScript: { file: scripts/queue.js, env: { ACTION: drain, CENTER: e2e-center } }
   - runScript: { file: scripts/checkin.js, env: { ACTION: create_pool, AS: m } }
   - runScript: { file: scripts/checkin.js, env: { ACTION: attach, PHONE: "${output.mPhone}", CENTER: e2e-center } }
   - runScript: { file: scripts/checkin.js, env: { ACTION: grant, PHONE: "${output.mPhone}", CENTER: e2e-center, CREDITS: "2" } }
   - runScript: { file: scripts/queue.js, env: { ACTION: checkin, PHONE: "${output.mPhone}", CENTER: e2e-center } }
 onFlowComplete:
   - runScript: { file: scripts/queue.js, env: { ACTION: end, PHONE: "${output.mPhone}", CENTER: e2e-center } }
+  - runScript: { file: scripts/queue.js, env: { ACTION: drain, CENTER: e2e-center } }
 ---
 - clearState
 - runScript: scripts/settle.js
@@ -39,9 +43,14 @@ onFlowComplete:
 # taps:start
 - tapOn: { id: "queue-action-tea-${output.token}" }
 - extendedWaitUntil:
-    visible: { id: "queue-action-tea-${output.token}", text: "Mark served, token ${output.tokenSpoken}" }
+    visible: { id: "queue-action-tea-${output.token}", text: "Mark ready, token ${output.tokenSpoken}", enabled: true }
     timeout: 10000
 - assertVisible: "Token ${output.tokenSpoken}, .+, Ginger, hot, preparing, waiting .+\\."
+- tapOn: { id: "queue-action-tea-${output.token}" }
+- extendedWaitUntil:
+    visible: { id: "queue-action-tea-${output.token}", text: "Mark served, token ${output.tokenSpoken}", enabled: true }
+    timeout: 10000
+- assertVisible: "Token ${output.tokenSpoken}, .+, Ginger, hot, ready.*"
 - tapOn: { id: "queue-action-tea-${output.token}" }
 - extendedWaitUntil:
     visible: { id: "queue-action-tea-${output.token}", text: "Tea done, token ${output.tokenSpoken}" }
@@ -63,14 +72,19 @@ onFlowComplete:
 - assertNotVisible: { id: "waiting-card-${output.token}" }
 - tapOn: { id: "queue-action-shake-${output.token}" }
 - extendedWaitUntil:
-    visible: { id: "queue-action-shake-${output.token}", text: "Mark served, token ${output.tokenSpoken}" }
+    visible: { id: "queue-action-shake-${output.token}", text: "Mark ready, token ${output.tokenSpoken}", enabled: true }
     timeout: 10000
 - assertVisible: "Token ${output.tokenSpoken}, .+, Vanilla, preparing, waiting .+\\."
+- tapOn: { id: "queue-action-shake-${output.token}" }
+- extendedWaitUntil:
+    visible: { id: "queue-action-shake-${output.token}", text: "Mark served, token ${output.tokenSpoken}", enabled: true }
+    timeout: 10000
+- assertVisible: "Token ${output.tokenSpoken}, .+, Vanilla, ready.*"
 - tapOn: { id: "queue-action-shake-${output.token}" }
 - extendedWaitUntil:
     notVisible: { id: "queue-card-shake-${output.token}" }
     timeout: 10000
 # taps:end
 
-- evalScript: "${console.log('taps per visit: 4 staff + 1 switch (member Done with tea)')}"
+- evalScript: "${console.log('taps per visit: 6 staff + 1 switch (member Done with tea)')}"
 - runScript: { file: scripts/queue.js, env: { ACTION: expect_visit, PHONE: "${output.mPhone}", CENTER: e2e-center, TOKEN: "${output.token}", STATUS: completed, TEA: completed, SHAKE: served } }

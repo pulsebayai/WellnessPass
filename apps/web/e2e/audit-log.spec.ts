@@ -946,3 +946,88 @@ test.describe('07-B audit page: guest rows at a throwaway center', () => {
     }
   });
 });
+
+// ======================= 11 A6: Marked ready and Took over rows (E-14 pw half; spec API → Console "Audit copy") ====
+// Data (service key; local stack and hosted dev; skipped without a key): a fresh throwaway center T with the test menu
+// (createThrowawayCenter + ops_upsert_menu_item), a pool center admin (paced sign-in, 1 call) and two pool staff S1,
+// S2 (never the fixture staff, never E2E Center). One guest visit (no member, no wallet): S1 starts its tea and marks
+// it ready over `queue-action` (`start`, `step preparing`), S2 takes it over (`takeover`, expectedOwnerId S1), then S2
+// cancels the visit (reason "Guest left", no refund). `finally` ends the visit if a step failed in between.
+// Expected RED before 11-A6 (CI web e2e): the `takeover` answer is 400 invalid_request (asserted 200), so the test
+// fails there, before the page is read.
+test.describe('11 audit page: Marked ready and Took over at a throwaway center', () => {
+  test.beforeAll(async () => {
+    if (!hasServiceKey()) return;
+    await pinLoginBudget.prepare(1);
+  });
+  test.afterAll(async () => {
+    if (hasServiceKey()) await deactivateThrowawayCenters();
+  });
+
+  test('audit log: order.advanced to ready → "Marked ready", order.taken_over → "Took over" (guest tea, two pool staff)', async ({ page }) => {
+    test.skip(!hasServiceKey(), NEEDS_KEY);
+    test.setTimeout(180_000);
+    const g = await createThrowawayCenter();
+    for (const [kind, code, label] of [
+      ['tea_flavor', 'a6-ginger', 'Ginger'],
+      ['tea_temperature', 'a6-hot', 'Hot'],
+      ['shake', 'a6-vanilla', 'Vanilla'],
+    ] as const) {
+      const { data, error } = await adminDb().rpc('ops_upsert_menu_item', {
+        p_center_id: g.id,
+        p_kind: kind,
+        p_code: code,
+        p_label: label,
+        p_sort_order: 1,
+        p_is_active: true,
+      });
+      if (error || !data) throw new Error(`audit-log A6: ops_upsert_menu_item failed: ${error?.message ?? 'no id'}`);
+    }
+    const ca = await createPoolMember({ role: 'center_admin', centerId: g.id });
+    const s1 = await freshPoolStaff(g);
+    const s2 = await freshPoolStaff(g);
+
+    let guest: { visitId: string; tokenNo: number } | null = null;
+    try {
+      guest = await createGuestVisit(g.id, s1.id);
+      const tea = await adminDb().from('orders').select('id').eq('visit_id', guest.visitId).eq('kind', 'tea').single();
+      if (tea.error || !tea.data) throw new Error(`audit-log A6: tea order read failed: ${tea.error?.code ?? 'no row'}`);
+      const teaId = String(tea.data.id);
+      const st = await postQueueAction(s1, { action: 'start', idempotencyKey: randomUUID(), orderId: teaId });
+      expect([st.status, st.body?.state], 'S1 starts the guest tea').toEqual([200, 'preparing']);
+      const rd = await postQueueAction(s1, { action: 'step', idempotencyKey: randomUUID(), orderId: teaId, expectedState: 'preparing' });
+      expect([rd.status, rd.body?.state], 'S1 marks it ready').toEqual([200, 'ready']);
+      const tk = await postQueueAction(s2, { action: 'takeover', idempotencyKey: randomUUID(), orderId: teaId, expectedOwnerId: s1.id });
+      expect([tk.status, tk.body?.ok, tk.body?.ownerId], `S2 takes it over (${JSON.stringify(tk.body)})`).toEqual([200, true, s2.id]);
+      expect(await endGuestVisit({ visitId: guest.visitId, actorId: s2.id, reason: 'Guest left' }), 'the guest visit was cancelled here').toBe(true);
+    } finally {
+      if (guest) await endGuestVisit({ visitId: guest.visitId, actorId: s2.id });
+    }
+    const t = formatToken(guest.tokenNo);
+
+    await signInPaced(page, ca.local, pinLoginBudget);
+    await page.goto('/console/audit');
+    await guard(page);
+    await expect(main(page).getByText(COPY.introCenter(g.name), { exact: true }), 'T is the active center').toBeVisible();
+
+    await main(page).getByLabel('Category').selectOption({ label: 'Queue and visits' });
+    await main(page).getByRole('button', { name: 'Apply filters', exact: true }).click();
+    await expect(page).toHaveURL((u) => new URL(u).searchParams.get('category') === 'visit');
+    await expect(entries(page)).toHaveCount(5);
+
+    const who1 = `${s1.name} Staff`;
+    const who2 = `${s2.name} Staff`;
+    const about = `Guest${DOT}token ${t}`;
+    const want: Entry[] = [
+      { Time: '', Who: who2, Action: 'Visit cancelled', About: about, Reason: 'Guest left', Details: `Token ${t}${DOT}guest` },
+      { Time: '', Who: who2, Action: 'Took over', About: about, Reason: DASH, Details: `Tea${DOT}token ${t}${DOT}Ready` },
+      { Time: '', Who: who1, Action: 'Marked ready', About: about, Reason: DASH, Details: `Tea${DOT}token ${t}${DOT}Preparing${ARROW}Ready` },
+      { Time: '', Who: who1, Action: 'Started preparing', About: about, Reason: DASH, Details: `Tea${DOT}token ${t}${DOT}In queue${ARROW}Preparing` },
+      { Time: '', Who: who1, Action: 'Guest visit added', About: about, Reason: DASH, Details: `Token ${t}${DOT}guest${DOT}no credit used` },
+    ];
+    expectEntriesMatch(await tableEntries(page), want, 'T order rows as CA');
+    // No owner id (S1, S2) anywhere in the visible text.
+    const visible = await main(page).innerText();
+    for (const id of [s1.id, s2.id]) expect(visible, `visible text: no owner id ${id}`).not.toContain(id);
+  });
+});

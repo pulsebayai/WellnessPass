@@ -109,14 +109,14 @@ import { loadCentersList } from '@/lib/centers-query';
 vi.mock('@/components/console/NewCenterDialog', () => ({ NewCenterButton: () => null }));
 
 // ---- local copy of the API §1 snapshot (never imported) ----
-type MonitorRow = { tokenNo: number; visitKind: 'member' | 'guest'; kind: 'tea' | 'shake'; state: 'queued' | 'preparing'; queuedAt: string };
+type MonitorRow = { tokenNo: number; visitKind: 'member' | 'guest'; kind: 'tea' | 'shake'; state: 'queued' | 'preparing' | 'ready'; queuedAt: string };
 type MonitorSnapshot = {
   serviceDay: string;
   serverNow: string;
   timezone: string;
   tea: MonitorRow[];
   shake: MonitorRow[];
-  open: { tea: { queued: number; preparing: number }; shake: { queued: number; preparing: number } };
+  open: { tea: { queued: number; preparing: number; ready: number }; shake: { queued: number; preparing: number; ready: number } };
   context: { teaServed: number; shakeLocked: number };
 };
 const SNAPSHOT: MonitorSnapshot = {
@@ -125,7 +125,7 @@ const SNAPSHOT: MonitorSnapshot = {
   timezone: 'Asia/Kolkata',
   tea: [{ tokenNo: 15, visitKind: 'guest', kind: 'tea', state: 'queued', queuedAt: '2026-12-16T05:00:00+00:00' }],
   shake: [],
-  open: { tea: { queued: 1, preparing: 0 }, shake: { queued: 0, preparing: 0 } },
+  open: { tea: { queued: 1, preparing: 0, ready: 0 }, shake: { queued: 0, preparing: 0, ready: 0 } },
   context: { teaServed: 0, shakeLocked: 1 },
 };
 
@@ -249,6 +249,51 @@ describe('Queue monitor page /console/queue (A10)', () => {
     expect(vi.mocked(loadQueueMonitor).mock.calls).toEqual([[A.id]]);
     const props = findAll(tree, QueueMonitor)[0]!.props as Record<string, unknown>;
     expect(JSON.stringify(props)).not.toContain(other);
+  });
+});
+
+// =====================================================================================================================
+// 11 E-13 (A9, 11-A part; spec "11-A compatibility strings" row "console monitor", ux §6; AC-33 [A compat]): one counter
+// panel rendered with react-dom/server. State cells "○ New" / "◐ Preparing" / "● Ready" (glyph aria-hidden); count line
+// "{n} open · {q} new · {p} preparing · {r} ready", zero "0 open"; tokens only (no owner or staff name).
+// =====================================================================================================================
+const COUNTER_TABLE: string = '@/components/console/QueueCounterTable';
+describe('11 Queue monitor counter panel accepts ready (A9)', () => {
+  const NOW = '2026-12-16T05:12:00.000Z';
+  const tea: MonitorRow[] = [
+    { tokenNo: 21, visitKind: 'member', kind: 'tea', state: 'queued', queuedAt: '2026-12-16T05:00:00+00:00' },
+    { tokenNo: 22, visitKind: 'guest', kind: 'tea', state: 'preparing', queuedAt: '2026-12-16T05:01:00+00:00' },
+    { tokenNo: 23, visitKind: 'member', kind: 'tea', state: 'ready', queuedAt: '2026-12-16T05:02:00+00:00' },
+    { tokenNo: 24, visitKind: 'member', kind: 'tea', state: 'ready', queuedAt: '2026-12-16T05:03:00+00:00' },
+  ];
+  async function render(rows: MonitorRow[], open: { queued: number; preparing: number; ready: number }, kind: 'tea' | 'shake' = 'tea') {
+    const Table = (await component(COUNTER_TABLE, 'QueueCounterTable')) as (p: Record<string, unknown>) => ReactElement;
+    return renderToStaticMarkup(createElement(Table, { kind, rows, serverNow: NOW, open, contextCount: 0 }));
+  }
+  const cell = (html: string, token: string) => {
+    const m = html.match(new RegExp(`data-testid="queue-row-tea-${token}"[\\s\\S]*?</tr>`));
+    expect(m, `row ${token} rendered`).not.toBeNull();
+    return m![0];
+  };
+
+  it('state cells: queued "○ New", preparing "◐ Preparing", ready "● Ready"; each glyph aria-hidden', async () => {
+    const html = await render(tea, { queued: 1, preparing: 1, ready: 2 });
+    for (const [token, glyph, label] of [['021', '○', 'New'], ['022', '◐', 'Preparing'], ['023', '●', 'Ready'], ['024', '●', 'Ready']] as const) {
+      const row = cell(html, token);
+      expect(row, `${token}: glyph ${glyph} aria-hidden`).toMatch(new RegExp(`<span aria-hidden="true">${glyph}</span>`));
+      expect(textOf(row), `${token}: state text`).toContain(`${glyph} ${label}`);
+    }
+    expect(textOf(html), 'the 05 pill "In queue" is not used in the console from 11').not.toContain('In queue');
+  });
+
+  it('count line "{n} open · {q} new · {p} preparing · {r} ready"; zero → "0 open"', async () => {
+    const html = await render(tea, { queued: 1, preparing: 1, ready: 2 });
+    expect(html).toMatch(/data-testid="queue-count-tea"[^>]*>4 open · 1 new · 1 preparing · 2 ready</);
+    const readyOnly = await render([{ tokenNo: 9, visitKind: 'member', kind: 'shake', state: 'ready', queuedAt: '2026-12-16T05:03:00+00:00' }], { queued: 0, preparing: 0, ready: 1 }, 'shake');
+    expect(readyOnly).toMatch(/data-testid="queue-count-shake"[^>]*>1 open · 0 new · 0 preparing · 1 ready</);
+    const empty = await render([], { queued: 0, preparing: 0, ready: 0 });
+    expect(empty).toMatch(/data-testid="queue-count-tea"[^>]*>0 open</);
+    expect(textOf(empty)).not.toMatch(/waiting ·|0 waiting/);
   });
 });
 
