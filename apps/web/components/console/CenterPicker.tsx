@@ -41,10 +41,10 @@ export function CenterPicker({ centers, activeId, disabled }: { centers: Console
   };
 
   return (
-    <label className="flex items-center gap-2 text-sm">
+    <label className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1 text-sm">
       <span className="text-muted">Active center</span>
       <select
-        className="h-10 rounded-xl border border-line bg-paper px-2 text-sm text-ink focus:outline-none focus:ring-2 focus:ring-green disabled:opacity-60"
+        className="h-10 min-w-0 max-w-full rounded-xl border border-line bg-paper px-2 text-sm text-ink focus:outline-none focus:ring-2 focus:ring-green disabled:opacity-60"
         value={value}
         disabled={disabled || pending}
         aria-busy={pending || undefined}
