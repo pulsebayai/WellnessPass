@@ -260,7 +260,8 @@ Rule: **platform code lives in `*.web.ts(x)` siblings** (Metro resolves `.web` f
 
 ## Hosting
 ### 4.1 Vercel project
-- One **new Vercel project per environment** (owner decision O-1 (a), approved): `wp-web-app-dev`, `wp-web-app-staging`, `wp-web-app-prod`. Framework preset: "Other" (no build on Vercel; deploys are prebuilt from CI).
+- One **new Vercel project per environment** (owner decision O-1 (a), approved): `wellnesspass-app-dev`, `wellnesspass-app-staging`, `wellness-pass-app` (named after their domains; owner 23 Dec, created with the Vercel CLI). Framework preset: "Other" (no build on Vercel; deploys are prebuilt from CI).
+- **No Git integration:** the projects are CLI-created and deploy only prebuilt from CI (`deploy.yml`, `vercel deploy --prebuilt`). If a project gets linked to the repo, disconnect it or set its Ignored Build Step to `exit 0`, so Vercel never builds a commit itself.
 - **Domains (OD-1, owner 23 Dec 12:40: as proposed):** `wellnesspass-app-dev.vercel.app`, `wellnesspass-app-staging.vercel.app` and **`wellness-pass-app.vercel.app`** (prod). Each origin goes into that environment's `WEB_APP_ORIGINS` and `NEXT_PUBLIC_WP_WEB_APP_URL`.
 - **Vercel Deployment Protection:** on for dev and staging, as for the console (hosted CI uses a bypass cookie scoped to the web-app origin, secret `VERCEL_WEB_APP_BYPASS`); off for prod. Preflights go to Supabase, not Vercel, so protection does not affect CORS.
 - Vercel function region is irrelevant: static only, no server code.
