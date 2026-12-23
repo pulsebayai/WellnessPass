@@ -1,5 +1,5 @@
 # UX: 14 Wellness Pass in the browser (Expo web)
-Author: designer · Status: **draft** · Date: 2026-12-23 · Intent: approved (owner 23 Dec, decisions block) · Copy rules: 09 (Tea + Shake Combo), 10 (ice), 11 (queue states) apply unchanged.
+Author: designer · Status: **draft, aligned with the approved spec (plan S2, 23 Dec)** · Date: 2026-12-23 · Intent: approved (owner 23 Dec, decisions block) · Copy rules: 09 (Tea + Shake Combo), 10 (ice), 11 (queue states) apply unchanged.
 Scope tags: **[A]** = 14-A (web set-up + member flow), **[B]** = 14-B (staff flow, after 11-B). **NEW** = a new string (verbatim); every other string is reused as built.
 
 ## 0. Cross-cutting web rules [A]
@@ -31,7 +31,7 @@ Scope tags: **[A]** = 14-A (web set-up + member flow), **[B]** = 14-B (staff flo
    |---|---|
    | Sign in / Set a new PIN | "Sign in · Wellness Pass" |
    | Home (wallet or staff home) | "Wellness Pass" |
-   | Confirm / Order | "Check in · Wellness Pass" |
+   | Confirm / Order / `/scan` on web (§3) | "Check in · Wellness Pass" |
    | Visit status | "Your visit · Wellness Pass" |
    | Queue [B] | "Queue · Wellness Pass" |
    | Not served [B] | "Not served · Wellness Pass" |
@@ -42,15 +42,16 @@ Scope tags: **[A]** = 14-A (web set-up + member flow), **[B]** = 14-B (staff flo
 ## 1. Member web entry: `/c/<slug>` → web check-in [A]
 Purpose: a member scans the poster with the phone camera and reaches Confirm in the browser (intent O-4 (b), metric 3 < 60 s).
 
-**`/c/<slug>` (console project, static, reads nothing, D-47).** It cannot know whether the member is signed in or the centre is active, so it has **one state**. Changed copy, verbatim:
+**`/c/<slug>` (console project, static, reads nothing, D-47).** It cannot know whether the member is signed in or the centre is active, so it has **one state**. Copy, verbatim (OD-4, owner 23 Dec 12:40: keep both sentences, add the link):
 
 | Element | Copy |
 |---|---|
 | h1 | "Wellness Pass" (kept) |
-| Primary link (button style, full width, 52 px) | **"Check in in your browser"** (NEW) → `https://<web-app origin>/checkin/<slug>` (the slug in the path only, already format-checked; invalid slug → 404, as today) |
-| Secondary text (muted) | **"Using the Wellness Pass Android app? Open it and tap Check in."** (NEW; replaces "To check in, open the Wellness Pass app and tap Check in." and "Scanning this code with your phone camera doesn't check you in.", which are now untrue) |
+| Text | "To check in, open the Wellness Pass app and tap Check in." (kept, word for word) |
+| Text (muted) | "Scanning this code with your phone camera doesn’t check you in." (kept, word for word, typographic apostrophe as built) |
+| Link (below the two sentences; button style, full width, 52 px) | **"Check in in your browser"** (NEW) → `https://<web-app origin>/checkin/<slug>` (the slug in the path only, already format-checked; invalid slug → 404, as today) |
 
-The 04 tests pin the old copy, so this needs an owner-approved test change (see §9 Q-2).
+No existing test changes (OD-4).
 
 **Web app `/checkin/<slug>`:** what the member sees in each state.
 
@@ -66,9 +67,9 @@ The 04 tests pin the old copy, so this needs an owner-approved test change (see 
 
 ## 2. Sign-in, Sign out and idle sign-out on web [A]
 - **Sign-in and PIN change:** `SignInScreen` / `SetPinScreen` unchanged. Lockout and limits reuse `errorCopy('invalid' | 'locked' | 'rate_limited', {surface:'sign_in'})` verbatim; no new copy. Web inputs:
-  - Phone: `type="tel"`, `inputmode="numeric"`.
-  - PIN and new PIN: `type="password"`, `inputmode="numeric"`.
-  - All three: `autocomplete="off"`, so shared tablets do not offer to save a PIN. A browser that still offers it is a staff-training item: tap "Never".
+  - Phone: `type="tel"`, `inputmode="numeric"`, `autocomplete="off"` (no list of earlier phones on a shared tablet).
+  - PIN and new PIN: `type="password"`, `inputmode="numeric"`, `autocomplete="new-password"` (spec §6.6, P-6: the value browsers respect best for "do not fill a saved password"). If a browser offers a generated password, the digits-only filter and the 6-digit limit reject it.
+  - A browser that still offers to save or fill a PIN is a staff-training item: tap "Never".
 - **Sign out (visible):** the existing "Sign out" stays in the wallet header, the staff centre chooser and the loading screen. **[B]** On web the Queue header also shows "Sign out" (≥ 48 px), not only inside "More", because tablets are shared.
   - Sign-out is local (`scope: 'local'`) and needs no confirmation. It `replace`s to Sign in with the phone field empty.
   - Other open tabs of the app follow any session change at once: they reload to the home route (Sign in if no session). No new copy.
@@ -86,11 +87,12 @@ The 04 tests pin the old copy, so this needs an owner-approved test change (see 
 ## 3. Browser-specific states [A]
 | State | Trigger (detection: architect) | Screen (static, no data, `NotFoundScreen` layout) |
 |---|---|---|
-| Unsupported browser | Script blocked, the bundle fails to start within 20 s (watchdog, as the TV D-61), or a required feature is missing | h1 **"This browser can't run Wellness Pass"** (NEW) · body **"Open this page in Chrome on Android, Safari on iPhone or iPad (iOS 17 or later), or Chrome or Edge on a computer."** (NEW). `<noscript>`: **"Turn on JavaScript to use Wellness Pass."** (NEW) |
+| Unsupported browser | The app has not started 20 s after the page finished loading, or a required browser feature is missing (spec AC-14, C-2). JavaScript off → the `<noscript>` line. | h1 **"This browser can't run Wellness Pass"** (NEW) · body **"Open this page in Chrome on Android, Safari on iPhone or iPad (iOS 17 or later), or Chrome or Edge on a computer."** (NEW). `<noscript>`: **"Turn on JavaScript to use Wellness Pass."** (NEW). The copy is fixed text: h1 and body inside `/wp-watchdog.js`, the `<noscript>` line inside `index.html` (no inline script). |
 | Storage blocked | localStorage throws or is unavailable (blocked site data). Safari Private Browsing that works but forgets on close is **not** blocked: it simply signs out when the tab closes. | h1 **"This browser is blocking site storage"** (NEW) · body **"Wellness Pass needs site storage to keep you signed in. Allow site data for this site or leave private browsing, then reload."** (NEW) · button **"Reload"** (NEW, primary). Sign-in is not offered. |
 | Tab hidden | `visibilitychange` | No UI change; polling paused (§0.7) |
 | Offline / stale | as built | Reused (§0.8) |
-| Not found | unknown route, `/scan` on web, `/_sitemap` | Existing `NotFoundScreen` + "Back to home" |
+| Not found | unknown route, `/_sitemap` | Existing `NotFoundScreen` + "Back to home" |
+| `/scan` on web (C-1) | any visit to `/scan` in the browser (old link, history, typed); renders no param | Static screen (`scan.web.tsx`, `NotFoundScreen` layout, no data): h1 **"No camera in the browser"** (NEW) · body **"Scan the QR code at your center's counter with your phone's camera app."** (NEW) · primary button "Back to home" (reused, `replace('/')`). Page title "Check in · Wellness Pass" (reused from §0.9, same as Confirm / Order). |
 
 ## 4. Staff flow on a tablet [B] (short; 14-B re-checks after 11-B merges)
 - 11-B screens unchanged in content and tap counts (intent metric 1).
@@ -103,7 +105,7 @@ The 04 tests pin the old copy, so this needs an owner-approved test change (see 
 - No vibration on web: the existing visual and announced confirmations are the only feedback (intent out of scope).
 
 ## 5. What the web app does not have
-- **No in-app scanner.** On web the wallet's "Check in" button is replaced by a paper card with the "i" chip and the text **"To check in, scan the QR code at your center's counter with your phone camera."** (NEW, not a button). `/scan` shows not found.
+- **No in-app scanner.** On web the wallet's "Check in" button is replaced by a paper card with the "i" chip and the text **"To check in, scan the QR code at your center's counter with your phone camera."** (NEW, not a button). `/scan` shows the static no-camera screen (§3, C-1), not the not-found screen.
 - **No `wellnesspass://` links** (they are Android-only). The `/c/<slug>` https link (§1) is the web entry.
 - No install / Add to Home Screen prompt, no offline mode, no push (intent out of scope).
 
@@ -166,7 +168,7 @@ The 04 tests pin the old copy, so this needs an owner-approved test change (see 
 - **UX-AC-W13 No camera on web.**
   - Given the wallet on web.
   - Then no "Check in" button and no "Scan again" exist, and the §5 hint card shows.
-  - `/scan` shows not found.
+  - `/scan` shows the static no-camera screen ("No camera in the browser") with Back to home (not the not-found screen).
 
 ## 7. Testability IDs (new; builder adds per the tester's list)
 | ID | Element | Screen |
@@ -179,6 +181,7 @@ The 04 tests pin the old copy, so this needs an owner-approved test change (see 
 | `storage-blocked` / `storage-reload-button` | screen, Reload | storage blocked |
 | `unsupported-browser` | static fallback root | unsupported |
 | `queue-signout-button` [B] | header Sign out | Queue (web) |
+| `scan-web` | screen root of the static no-camera screen (plan S2 (h): kept only if the tester lists it in S6) | `/scan` (web) |
 
 Existing IDs reused: `phone-input`, `pin-input`, `signin-button`, `signout-button`.
 
@@ -194,11 +197,10 @@ Existing IDs reused: `phone-input`, `pin-input`, `signin-button`, `signout-butto
   - Page-title rule (§0.9).
   - Idle sign-out pattern.
 
-## 9. Open questions for the owner
-- **Q-1 Idle sign-out scope.**
-  - Recommend 30 min for staff/center_admin accounts only; none for members on their own phones.
-  - Alternative: all accounts at 30 min, which is safer on a shared tablet a member borrows but annoying on personal phones.
-- **Q-2 `/c/<slug>` copy change.** The old line "…doesn't check you in" becomes untrue and is pinned by 04 tests. Approve the test change, with the new copy in §1.
+## 9. Owner questions (decided)
+- **Q-1 Idle sign-out scope: decided (OD-2, owner 23 Dec 12:40).** 30 min for accounts with a `staff`, `center_admin` or `platform_admin` role; no idle sign-out for member-only accounts. §2 applies it.
+- **Q-2 `/c/<slug>` copy: decided (OD-4, owner 23 Dec 12:40).** Keep both current sentences word for word and add the link "Check in in your browser"; no test change. §1 applies it.
 
 ## Handoff
 Read: intent (approved), ui-reference, mobile SignIn/Confirm/CheckInBlocked/OfflineBanner/ConnectionStatusLine, `/c/[slug]`, 11 ux.md §2. Produced: this ux.md (draft). State: UX for 14-A complete; 14-B section is a delta to re-check after 11-B. Assumptions: centre-inactive on web = D-40 hidden membership [Certain]; `/c` cannot see the web app's session (separate origin, O-1 (a)) [Likely]; idle scope staff-only [Uncertain, Q-1]. Next: architect references §0–§5 in spec.md; tester takes §6–§7.
+S2 alignment (designer, 23 Dec): §1 `/c` keeps both sentences + link (OD-4); §2 autocomplete phone `off`, PINs `new-password` (§6.6, P-6); §3 unsupported trigger per AC-14/C-2, copy fixed in `/wp-watchdog.js` and `index.html`; §3 new `/scan` on web row with NEW copy (C-1), removed from Not found; §0.9 title row; §5 and W13 updated; §9 Q-1/Q-2 decided (OD-2, OD-4); §7 `scan-web` conditional on the tester's S6 list. Only ux.md changed.
