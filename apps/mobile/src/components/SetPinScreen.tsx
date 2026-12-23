@@ -2,6 +2,8 @@ import { errorCopy, isValidPin } from '@wp/domain';
 import { type ComponentRef, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, BackHandler, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { colors, radius } from '../lib/theme';
+import { webSubmitProps, webTextInputProps } from '../lib/webProps';
+import { useWebTitle } from '../lib/useWebTitle';
 import { OfflineBanner } from './OfflineBanner';
 import type { SignInResult } from './SignInScreen';
 
@@ -37,6 +39,7 @@ export function SetPinScreen({ online, phoneE164, temporaryPin, changePin, onBac
   const mounted = useRef(true);
   const newRef = useRef<ComponentRef<typeof TextInput>>(null);
   const confirmRef = useRef<ComponentRef<typeof TextInput>>(null);
+  useWebTitle('Sign in · Wellness Pass');
 
   useEffect(() => {
     mounted.current = true;
@@ -127,13 +130,13 @@ export function SetPinScreen({ online, phoneE164, temporaryPin, changePin, onBac
       <Text style={s.label}>New PIN</Text>
       <TextInput ref={newRef} testID="new-pin-input" accessibilityLabel="New PIN" style={s.input} keyboardType="number-pad"
         secureTextEntry maxLength={6} value={newPin} onChangeText={(t) => setNewPin(digitsOnly(t))}
-        editable={!busy} aria-disabled={busy} />
+        editable={!busy} aria-disabled={busy} {...webTextInputProps('pin')} {...webSubmitProps(onSave)} />
       {newError && <FieldError message={newError} />}
 
       <Text style={s.label}>Confirm new PIN</Text>
       <TextInput ref={confirmRef} testID="confirm-pin-input" accessibilityLabel="Confirm new PIN" style={s.input}
         keyboardType="number-pad" secureTextEntry maxLength={6} value={confirm} onChangeText={(t) => setConfirm(digitsOnly(t))}
-        editable={!busy} aria-disabled={busy} />
+        editable={!busy} aria-disabled={busy} {...webTextInputProps('pin')} {...webSubmitProps(onSave)} />
       {confirmError && <FieldError message={confirmError} />}
 
       {alert && <FieldError message={alert} />}

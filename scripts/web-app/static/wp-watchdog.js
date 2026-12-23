@@ -43,6 +43,7 @@
   }
 
   if (!ok) {
+    w.__wpUnsupported = true;
     if (d.readyState === 'loading') d.addEventListener('DOMContentLoaded', show);
     else show();
     return;

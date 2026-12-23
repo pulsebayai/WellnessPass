@@ -6,9 +6,11 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, StyleSheet, View } from 'react-native';
 import { ConfirmCenterScreen } from '../../components/checkin/ConfirmCenterScreen';
+import { CheckinSignIn } from '../../components/web/CheckinSignIn';
 import { OrderScreen } from '../../components/checkin/OrderScreen';
 import { supabase, type MenuItem, type MyMembership, type MyVisit } from '../../lib/supabase';
 import { colors } from '../../lib/theme';
+import { IS_WEB } from '../../lib/webCaps';
 
 export default function CheckInSlug() {
   const router = useRouter();
@@ -40,9 +42,9 @@ export default function CheckInSlug() {
     else router.replace('/');
   }, [router]);
 
-  // Not signed in: the home route shows sign-in.
+  // Not signed in: the home route shows sign-in (web: Sign in in place, below).
   useEffect(() => {
-    if (userId === null) router.replace('/');
+    if (userId === null && !IS_WEB) router.replace('/');
   }, [userId, router]);
 
   const scanAgain = useCallback(() => router.replace('/scan'), [router]);
@@ -59,6 +61,7 @@ export default function CheckInSlug() {
     [router],
   );
 
+  if (IS_WEB && userId === null) return <CheckinSignIn onSignedIn={setUserId} />;
   if (!userId) {
     return (
       <View style={s.loading}>
