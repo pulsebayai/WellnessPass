@@ -8,7 +8,12 @@
 // (a) one visually hidden polite live region; AccessibilityInfo.announceForAccessibility (a no-op in
 //     react-native-web) clears it now and sets the text on the next frame, so the same message twice is announced;
 // plus one stylesheet: the :focus-visible ring and the pointer cursor on pressables. Idempotent.
+// (S10, spec §6.3, OD-2, plan I-4) the idle sign-out watcher: input listeners, a 30 s check and a visibility check,
+// with its own role-scope read; see installIdle() below.
 import { AccessibilityInfo } from 'react-native';
+
+export type SignOutReason = 'idle' | 'user';
+export type IdleState = { warning: boolean; deadline: number | null };
 
 type El = {
   id: string;
@@ -110,4 +115,201 @@ export function installWebPlatform(): void {
     style.textContent = CSS;
     (doc.head ?? parent)?.appendChild(style);
   }
+
+  installIdle();
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// S10 idle sign-out (spec §6.3; ux §2; OD-2: accounts with a staff/center_admin/platform_admin role only; I-4: the
+// scope is read here, once per user id, so every route is covered, not only `/`).
+// - pointerdown/keydown/touchstart (window, capture, passive) are input; `wp_last_input_at` (epoch ms) is written at
+//   most once per 15 s and shared with other tabs through the `storage` event. Polling and other events are not input.
+// - A check every 30 s while a session exists (wall time) and on visibilitychange → visible (window, capture: before react-native-web's
+//   AppState listener on document and auth-js's on window). ≥ 28 min → warning; ≥ 30 min → reason 'idle', then
+//   signOutLocal() (scope 'local'). A visibility check that signs out stops the event, so no screen re-reads with
+//   the old session on return.
+// - Scope: unknown (failed read, retried at the next check) and member never warn or sign out.
+const IDLE_SIGN_OUT_MS = 30 * 60_000;
+const IDLE_WARN_MS = 28 * 60_000;
+const INPUT_WRITE_THROTTLE_MS = 15_000;
+const IDLE_CHECK_MS = 30_000;
+const LAST_INPUT_KEY = 'wp_last_input_at';
+const STAFF_ROLES = ['staff', 'center_admin', 'platform_admin'];
+
+type IdleEvent = { type?: string; key?: string | null; newValue?: string | null; stopImmediatePropagation?: () => void };
+type IdleGlobal = {
+  localStorage?: { getItem(k: string): string | null; setItem(k: string, v: string): void };
+  addEventListener?: (type: string, fn: (ev: IdleEvent) => void, opts?: unknown) => void;
+  document?: { visibilityState?: string };
+};
+
+type Deps = { supabase: typeof import('./supabase').supabase; signOutLocal: typeof import('./auth').signOutLocal };
+
+/** The Supabase client and signOutLocal, loaded at install (not at module load): this module is also loaded by the
+ *  stylesheet-only checks, where no client can be built; there the watcher stays off. The app always has a client
+ *  (index.tsx imports the same module, and the build refuses a missing key, D-71). */
+function loadDeps(): Deps | null {
+  try {
+    /* eslint-disable @typescript-eslint/no-require-imports -- lazy load at install, see above */
+    const { supabase } = require('./supabase') as typeof import('./supabase');
+    const { signOutLocal } = require('./auth') as typeof import('./auth');
+    /* eslint-enable @typescript-eslint/no-require-imports */
+    return { supabase, signOutLocal };
+  } catch {
+    return null;
+  }
+}
+
+let deps: Deps | null = null;
+let idleInstalled = false;
+let sessionUserId: string | null = null;
+let scopeUserId: string | null = null;
+let scope: 'pending' | 'unknown' | 'member' | 'staff' | null = null;
+let scopeSeq = 0;
+let lastInput = 0;
+let lastWrite: number | null = null;
+let signingOut = false;
+let timer: ReturnType<typeof setInterval> | null = null;
+let reason: SignOutReason | null = null;
+let state: IdleState = { warning: false, deadline: null };
+const listeners = new Set<(s: IdleState) => void>();
+
+function setState(next: IdleState): void {
+  if (next.warning === state.warning && next.deadline === state.deadline) return;
+  state = next;
+  for (const cb of [...listeners]) cb(next);
+}
+
+function storedLastInput(): number {
+  try {
+    const v = Number((globalThis as unknown as IdleGlobal).localStorage?.getItem(LAST_INPUT_KEY));
+    return Number.isFinite(v) && v > 0 ? v : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function onInput(): void {
+  const now = Date.now();
+  lastInput = Math.max(lastInput, now);
+  if (lastWrite !== null && now - lastWrite < INPUT_WRITE_THROTTLE_MS) return;
+  lastWrite = now;
+  try {
+    (globalThis as unknown as IdleGlobal).localStorage?.setItem(LAST_INPUT_KEY, String(now));
+  } catch {
+    /* storage blocked: BrowserGate shows its screen */
+  }
+}
+
+function onStorage(ev: IdleEvent): void {
+  if (ev.key !== LAST_INPUT_KEY) return;
+  const v = Number(ev.newValue);
+  if (Number.isFinite(v) && v > lastInput) lastInput = v;
+}
+
+function readScope(userId: string): void {
+  const seq = ++scopeSeq;
+  scopeUserId = userId;
+  scope = 'pending';
+  const done = (next: 'unknown' | 'member' | 'staff') => {
+    if (seq === scopeSeq && scopeUserId === userId) scope = next;
+  };
+  try {
+    Promise.resolve(deps!.supabase.from('my_role_assignments').select('role').in('role', STAFF_ROLES).limit(1)).then(
+      ({ data, error }) => done(error || !Array.isArray(data) ? 'unknown' : data.length > 0 ? 'staff' : 'member'),
+      () => done('unknown'),
+    );
+  } catch {
+    done('unknown');
+  }
+}
+
+/** Runs the idle rule now; returns true when it started the sign-out. */
+function check(): boolean {
+  if (!sessionUserId || signingOut) return false;
+  if (scope === 'unknown') readScope(sessionUserId);
+  if (scope !== 'staff') {
+    setState({ warning: false, deadline: null });
+    return false;
+  }
+  const last = Math.max(lastInput, storedLastInput());
+  lastInput = last;
+  const now = Date.now();
+  if (now - last >= IDLE_SIGN_OUT_MS) {
+    signingOut = true;
+    reason = 'idle';
+    setState({ warning: false, deadline: null });
+    deps!.signOutLocal().then(
+      () => undefined,
+      () => undefined,
+    ).finally(() => {
+      signingOut = false;
+    });
+    return true;
+  }
+  if (now - last >= IDLE_WARN_MS) setState({ warning: true, deadline: last + IDLE_SIGN_OUT_MS });
+  else setState({ warning: false, deadline: null });
+  return false;
+}
+
+function onVisibility(ev: IdleEvent): void {
+  if ((globalThis as unknown as IdleGlobal).document?.visibilityState !== 'visible') return;
+  if (check()) ev.stopImmediatePropagation?.();
+}
+
+function installIdle(): void {
+  if (idleInstalled) return;
+  deps = loadDeps();
+  if (!deps) return;
+  idleInstalled = true;
+  const g = globalThis as unknown as IdleGlobal;
+  lastInput = storedLastInput() || Date.now();
+  const opts = { capture: true, passive: true };
+  for (const type of ['pointerdown', 'keydown', 'touchstart']) g.addEventListener?.(type, onInput, opts);
+  g.addEventListener?.('storage', onStorage);
+  g.addEventListener?.('visibilitychange', onVisibility, true);
+  deps.supabase.auth.onAuthStateChange((event, session) => {
+    const uid = session?.user.id ?? null;
+    if (event === 'SIGNED_OUT' || !uid) {
+      // Another tab's idle sign-out reaches this tab as SIGNED_OUT: show the idle line here too, never "access changed".
+      if (event === 'SIGNED_OUT' && reason === null && scope === 'staff' && Date.now() - Math.max(lastInput, storedLastInput()) >= IDLE_SIGN_OUT_MS) {
+        reason = 'idle';
+      }
+      sessionUserId = null;
+      if (timer !== null) clearInterval(timer);
+      timer = null;
+      scopeUserId = null;
+      scope = null;
+      scopeSeq++;
+      setState({ warning: false, deadline: null });
+      return;
+    }
+    sessionUserId = uid;
+    // The 30 s check runs only while a session exists (no timer on a signed-out page).
+    if (timer === null) timer = setInterval(check, IDLE_CHECK_MS);
+    if (event === 'SIGNED_IN') reason = null;
+    if ((event === 'INITIAL_SESSION' || event === 'SIGNED_IN') && uid !== scopeUserId) readScope(uid);
+  });
+}
+
+/** The reason of the last app-started sign-out ('idle' after the 30-min sign-out, 'user' after the idle dialog's
+ *  Sign out), returned once, then null. */
+export function takeSignOutReason(): SignOutReason | null {
+  const r = reason;
+  reason = null;
+  return r;
+}
+
+/** Calls `cb` on every change of the warning state (deadline = last input + 30 min while warning). */
+export function subscribeIdle(cb: (s: IdleState) => void): () => void {
+  listeners.add(cb);
+  if (state.warning) cb(state);
+  return () => {
+    listeners.delete(cb);
+  };
+}
+
+/** The idle dialog's own Sign out: Sign in then shows no info line (designer S10 ruling (2)). */
+export function noteUserSignOut(): void {
+  reason = 'user';
 }
