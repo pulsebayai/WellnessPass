@@ -29,7 +29,7 @@ A detached worktree at 0a3a743 with `pnpm install --frozen-lockfile --ignore-scr
 ## User stories & acceptance criteria (technical; UX-ACs are the designer's)
 - **AC-1 Build.** `pnpm build:web-app` (root script) exports the web app with `WP_WEB=1`, `EXPO_PUBLIC_WP_SCAN_HOOK=0` and the environment's `EXPO_PUBLIC_*` values.
   - It refuses (exit ≠ 0) if `EXPO_PUBLIC_SUPABASE_URL` is unset or is not `https://<20-char ref>.supabase.co`, unless the target is local (`http://127.0.0.1|localhost:<port>`).
-  - It also refuses if the output contains an `e2e-scan` chunk, the string `sb_secret_`, `service_role` inside a JWT payload, or `PIN_LOGIN_FORWARD_SECRET`.
+  - It also refuses if the output contains an `e2e-scan` chunk, a **key-shaped secret token** matching `/sb_secret_[A-Za-z0-9_-]{8,}/` (architect ruling R6, 23 Dec: the bare literal `sb_secret_` is supabase-js's own key-prefix check and is in every export), `service_role` inside a JWT payload, or `PIN_LOGIN_FORWARD_SECRET`.
 - **AC-2 Native unchanged.** `mobile-native-unchanged.test.sh` stays green **unedited**: fixtures `mobile-native-04.json` and `mobile-fingerprint-04.json` are unchanged.
 - **AC-3 CORS.** For each of the four functions:
   - **Allowed `Origin`, preflight:** `OPTIONS` → 204, empty body. Headers: `Access-Control-Allow-Origin: <that origin>`, `Access-Control-Allow-Methods: POST`, `Access-Control-Allow-Headers: authorization, apikey, content-type, x-client-info, x-region`, `Access-Control-Max-Age: 600`, `Vary: Origin`.
@@ -287,7 +287,8 @@ Decision: keep a watchdog, as a **same-origin external classic script**, covered
 - Copy lives in this file and in `index.html`, not in RN components; the designer owns the strings (ux §3) and the builder copies them exactly.
 - **Script guards:** both scripts read no secrets.
   - `web-app-build.ts` takes the public `EXPO_PUBLIC_SUPABASE_URL`, `EXPO_PUBLIC_SUPABASE_ANON_KEY` (publishable key on staging/prod, D-67), `EXPO_PUBLIC_SENTRY_DSN` and `EXPO_PUBLIC_WP_ENV` from the environment.
-  - Refusals (AC-1): a URL that is not a Supabase/local origin, a key that starts with `sb_secret_`, or a JWT key whose payload `role` is `service_role`.
+  - Refusals (AC-1): a URL that is not a Supabase/local origin, a key that starts with `sb_secret_` (`checkEnv`: prefix rule, unchanged), or a JWT key whose payload `role` is `service_role`.
+  - **Secret scan of the output (`checkExport`, ruling R6):** every text file (`.js .mjs .html .json .map .css .txt .svg`) is searched with `/sb_secret_[A-Za-z0-9_-]{8,}/`; any match refuses, with a reason naming the file and `sb_secret_`, never the match. The bare prefix literal (supabase-js `isNewApiKey`: `startsWith("sb_secret_")`, quoted with `"`, `'` or a backtick depending on the build) and doc text such as `sb_secret_…` do not match and pass. No exemption list, no dependency patch.
 - Output is deterministic for the same commit and env. The CSP is computed from `EXPO_PUBLIC_SUPABASE_URL` at build time, so each environment gets its own exact `connect-src`.
 
 ### 4.3 Routes (`config.json`, in this order)
@@ -476,6 +477,7 @@ The `/c` sentence edits are no longer needed (OD-4 keeps both sentences). The A1
 | R-10 | First-load size on slow 4G pushes check-in toward 60 s | Low / medium | Bundle budget gate (≤ 900 KB gz), immutable caching, stopwatch |
 | R-11 | Egress and reads grow with web staff tabs left open | Low / low | D-57 pause on hidden; idle sign-out stops polling; egress check at release |
 | R-12 | CSP `style-src 'unsafe-inline'` allows CSS injection | Low / low | No HTML sinks; scripts strict; hash later |
+| R-13 | A secret key reaches the web bundle in a form the output scan (`/sb_secret_[A-Za-z0-9_-]{8,}/`, R6) misses: split across string pieces, or a key format with a character outside `[A-Za-z0-9_-]` in its first 8 characters | Very low / high | Primary control is upstream: no secret is in the build env (deploy passes public values only) and `checkEnv` refuses any `EXPO_PUBLIC_SUPABASE_ANON_KEY` starting with `sb_secret_` before the export; a JS bundle inlines an env value as one contiguous literal; the old substring rule missed a split key too. If Supabase changes its key alphabet, widen the class (spec + test change) |
 
 ## Out of scope
 Everything in the intent's out-of-scope list (iOS native, store listings, PWA/offline/service worker, push, tablet redesign, admin features, iOS vibration fallback). Also out: camera on web, a same-origin proxy, Trusted Types and per-platform analytics columns.
@@ -654,7 +656,7 @@ Tester, 23 Dec 2026, from the inputs above, ux.md (f15d68f) and the existing sui
   - Without these, AC-1/AC-7 can only be tested through a full `expo export`, which the `unit` job cannot afford.
 - **st `web-app-build.test.ts`:**
   - **`checkEnv` refusals:** unset URL; `https://evil.supabase.co.example`; a 19- or 21-char ref; `http://` hosted; an `sb_secret_…` key; a JWT whose payload `role` is `service_role`. Accepted: `http://127.0.0.1:54321` and a 20-char ref URL. The CLI with a bad URL exits ≠ 0 **before** running `expo export` (stderr names the reason, never the key value).
-  - **`checkExport`** on fixture dirs refuses an `e2e-scan` chunk name, `sb_secret_`, a `service_role` JWT payload or `PIN_LOGIN_FORWARD_SECRET` anywhere in the output, **`getUserMedia` in any emitted `.js` file (ruling R2)**, and an `index.html` whose `<noscript>` count ≠ 1 or whose `<noscript>` text ≠ the ux string (ruling R4). A clean fixture passes; the post-processing test checks that a fixture `index.html` carrying Expo's `<noscript>` comes out with exactly one, ours, first in `<body>`.
+  - **`checkExport`** on fixture dirs refuses an `e2e-scan` chunk name, a key-shaped `sb_secret_` token (`/sb_secret_[A-Za-z0-9_-]{8,}/`, R6; the fixture key `sb_secret_S7fixture…` is one), a `service_role` JWT payload or `PIN_LOGIN_FORWARD_SECRET` anywhere in the output, **`getUserMedia` in any emitted `.js` file (ruling R2)**, and an `index.html` whose `<noscript>` count ≠ 1 or whose `<noscript>` text ≠ the ux string (ruling R4). A clean fixture passes; the post-processing test checks that a fixture `index.html` carrying Expo's `<noscript>` comes out with exactly one, ours, first in `<body>`.
   - **`cspFor`** equals the §4.4 string exactly for a hosted URL. For a local URL the string is the same minus `upgrade-insecure-requests`, and the local routes have no HSTS. `connect-src` has no `'self'` and no `*`; `script-src` is exactly `'self'`.
   - **`routesFor`** equals §4.3 in order: immutable cache first, security headers, `index.html` no-cache, filesystem, `/_expo` 404, SPA fallback. `metadata.json` is absent.
 - **st `web-app-serve.test.ts`:** starts the serve script on `__fixtures__/web-app-output/` on a free port and checks:
