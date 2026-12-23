@@ -101,7 +101,7 @@ Diff-scope boundary for the verifier. "web" = `apps/web/`.
 
 - [x] **S9. architecture.md + 02 AC-8 note** (trivial lane; architect, `arch:`; verifier check). Precondition: 10 merged (architecture lock to 12 at 10's merge, fast track (4)) and S8 (a) merged main (so 10's D-68 text is present). Apply spec "Proposed architecture changes" 1–10: permission-matrix row; Auth & permissions sentences; Edge Functions list; lock order + advisory key spaces (class 12); D-69 row (text as spec, date = commit date); D-16/D-25/D-31 amendments; release policy prod smoke rows + R1.1 checklist rows (metric 1 count, metric 4 stopwatch); header entry; `sdlc/features/02-tenancy-roles/spec.md` AC-8 note (spec item 8, text only). L-8: push with the S8 `build:` commit or when no run is in flight. — proof: the two docs are the only files in the commit; verifier reads them against spec l.544–554. — out of scope: roadmap.md, product.md. Size 0.3.
 
-- [ ] **S10. Full suite** (single). On the head after S8/S9 (merge main again if it moved): full PR suite green **on attempt 1** (L-3): lint, typecheck, unit, scripts volume 1/2 + 2/2, build, db, functions, web e2e, evidence summary (android e2e not planned: no mobile change). Verifier: `git diff --name-only origin/main...HEAD` ⊆ Files that change (+ recorded deviations); `-- .github` = S8's three additions; `-- packages apps/mobile pnpm-lock.yaml` empty; existing tests changed = the approved list only; fills Proof of done. Size 0.3.
+- [x] **S10. Full suite** (single). On the head after S8/S9 (merge main again if it moved): full PR suite green **on attempt 1** (L-3): lint, typecheck, unit, scripts volume 1/2 + 2/2, build, db, functions, web e2e, evidence summary (android e2e not planned: no mobile change). Verifier: `git diff --name-only origin/main...HEAD` ⊆ Files that change (+ recorded deviations); `-- .github` = S8's three additions; `-- packages apps/mobile pnpm-lock.yaml` empty; existing tests changed = the approved list only; fills Proof of done. Size 0.3.
 
 - [x] **S11b. Reviewer delta** (read-only): the merge resolution, S8, S9, and anything changed since S11a. No Important finding is a merge precondition. Size 0.1.
 
@@ -507,3 +507,6 @@ None open. All gates use the approved spec decisions and the standing instructio
 - S11a: 1 Important (I-1 L-10 record) fixed in 5502af5; N-1, N-3 fixed; N-2 → Later item proposal at S14 (console reflow 320 px/200% on /console, staff, centers, members, settings, menu); N-4 noted.
 - S11b on 090c97f: no Important. Nit 1: merge commit d562ff9 titled plan: (keep git default message for future main merges). Nit 2: evidence cites 51235622519 as case-12 red only; 43–44 proven red locally.
 - Next: S10 run 51242068921 green on attempt 1 → S12 merge after the nightly following 10 merge is read.
+
+#### orchestrator · S10 · 2026-12-23
+- Full PR suite green on attempt 1: run 51242068921 on 090c97f (all jobs; android not planned). Remaining for S12: nightly after 10 merge (main c682f3f) read; then merge (pre-approved).
