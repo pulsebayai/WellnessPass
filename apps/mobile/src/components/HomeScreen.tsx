@@ -6,6 +6,7 @@ import { memberViewAvailable } from '../lib/useMemberCenter';
 import { MemberWallet } from './MemberWallet';
 import { OfflineBanner } from './OfflineBanner';
 import { StaffHome, type HomeCenter } from './StaffHome';
+import { WebRefreshButton } from './web/WebRefreshButton';
 
 export type { HomeCenter } from './StaffHome';
 
@@ -129,6 +130,7 @@ export function HomeScreen({
         <Pressable testID="signout-button" accessibilityRole="button" accessibilityLabel="Sign out" onPress={onSignOut} style={s.signOut}>
           <Text style={s.signOutText}>Sign out</Text>
         </Pressable>
+        <WebRefreshButton label="Refresh credits" onPress={() => void onRefresh()} />
       </View>
       <Text style={s.greeting} accessibilityRole="header">Hello, {displayName}</Text>
       {notice ? (
