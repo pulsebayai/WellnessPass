@@ -75,6 +75,9 @@ export const startBody = (orderId: string, key: string = crypto.randomUUID()) =>
   ({ action: 'start', idempotencyKey: key, orderId }) as Record<string, unknown>;
 export const stepBody = (orderId: string, expectedState: string, key: string = crypto.randomUUID()) =>
   ({ action: 'step', idempotencyKey: key, orderId, expectedState }) as Record<string, unknown>;
+/** 11 A6: takeover of an open (preparing/ready) order, compare-and-set on its current owner. */
+export const takeoverBody = (orderId: string, expectedOwnerId: string, key: string = crypto.randomUUID()) =>
+  ({ action: 'takeover', idempotencyKey: key, orderId, expectedOwnerId }) as Record<string, unknown>;
 /** A pre-11 client's body (only for the AC-22 "advance → 400" cases). */
 export const legacyAdvanceBody = (orderId: string, expectedState: string, key: string = crypto.randomUUID()) =>
   ({ action: 'advance', idempotencyKey: key, orderId, expectedState }) as Record<string, unknown>;

@@ -79,7 +79,7 @@
 -- want 10). Guards (ok before T2): the 2 security_invoker lines.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(79);
+select plan(82);
 
 create function pg_temp.public_execute(p_fn oid) returns boolean language sql stable as $$
   select exists (select 1 from aclexplode(coalesce((select proacl from pg_proc where oid = p_fn),
@@ -294,13 +294,15 @@ select ok(
 
 -- part 5 (A8) ------------------------------------------------------------------------------------------------------
 
--- queue_advance_order, member_complete_tea (+ 11 A5 E-8/I-5: queue_start_order) (9): EXECUTE service_role only;
+-- queue_advance_order, member_complete_tea (+ 11 A5 E-8/I-5: queue_start_order; + 11 A6 E-8/I-5: queue_take_over_order)
+-- (12): EXECUTE service_role only;
 -- attributes (02-pattern definer)
 select ok(to_regprocedure(f) is not null and has_function_privilege('service_role', to_regprocedure(f), 'EXECUTE'),
   format('%s exists; service_role has EXECUTE', f))
   from unnest(array['public.queue_advance_order(uuid, uuid, text, uuid, public.order_state)',
                     'public.member_complete_tea(uuid, uuid, text, uuid)',
-                    'public.queue_start_order(uuid, uuid, text, uuid)']) with ordinality as x(f, i)
+                    'public.queue_start_order(uuid, uuid, text, uuid)',
+                    'public.queue_take_over_order(uuid, uuid, text, uuid, uuid)']) with ordinality as x(f, i)
  order by i;
 select ok(to_regprocedure(f) is not null
           and not pg_temp.public_execute(to_regprocedure(f))
@@ -309,7 +311,8 @@ select ok(to_regprocedure(f) is not null
   format('%s exists; no EXECUTE for PUBLIC, anon, authenticated', f))
   from unnest(array['public.queue_advance_order(uuid, uuid, text, uuid, public.order_state)',
                     'public.member_complete_tea(uuid, uuid, text, uuid)',
-                    'public.queue_start_order(uuid, uuid, text, uuid)']) with ordinality as x(f, i)
+                    'public.queue_start_order(uuid, uuid, text, uuid)',
+                    'public.queue_take_over_order(uuid, uuid, text, uuid, uuid)']) with ordinality as x(f, i)
  order by i;
 select is(
   (select format('returns=%s lang=%s secdef=%s search_path_empty=%s', p.prorettype::regtype, l.lanname, p.prosecdef,
@@ -320,7 +323,8 @@ select is(
   format('%s returns jsonb, plpgsql, SECURITY DEFINER, search_path ''''', f))
   from unnest(array['public.queue_advance_order(uuid, uuid, text, uuid, public.order_state)',
                     'public.member_complete_tea(uuid, uuid, text, uuid)',
-                    'public.queue_start_order(uuid, uuid, text, uuid)']) with ordinality as x(f, i)
+                    'public.queue_start_order(uuid, uuid, text, uuid)',
+                    'public.queue_take_over_order(uuid, uuid, text, uuid, uuid)']) with ordinality as x(f, i)
  order by i;
 
 -- part 6 (A9) ------------------------------------------------------------------------------------------------------

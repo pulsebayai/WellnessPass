@@ -12,6 +12,11 @@
 // <runId> <n>"), never deleted; each member gets an own grant of the one credit it debits; every visit a case creates
 // is ended (queue_cancel_visit, refund false) in the finally block. Fixture wallets are never touched. No log line
 // carries a phone, name, PIN or token; ids only.
+// A6 cases (spec §2): R-3 takeover ∥ the owner's Ready, forced both ways (5 iterations each); R-4 two staff take over
+// the same token at once (20 iterations); R-8 lock-order smoke (start, step, takeover, tea_done, cancel, a check-in, a
+// guest create and a centre deactivation at one centre at once, 20 iterations, no 40P01 and no raised error); R-9 same
+// key ×5 for takeover. Expected RED before 11-A6 (CI functions): public.queue_take_over_order does not exist (42883)
+// in R-3, R-4, R-9 (takeover) and in R-8's takeover call (R-8 asserts that no call raised); setup is green before A6.
 // Expected RED before 11-A5 (CI functions): public.queue_start_order does not exist (42883 "function ... does not
 // exist") in every case; setup (centres, users, grants, check-ins, cancels) is green before A5.
 // Env: SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_DB_URL (default the local stack).
@@ -68,6 +73,10 @@ const DEACTIVATE_SQL = "select public.admin_set_center_active($1::uuid, $2::uuid
 // the cleanup's endVisit failed on R-7's visit); the centre is reactivated, the visit ended by cleanup, which then
 // deactivates every centre of this run.
 const REACTIVATE_SQL = "select public.admin_set_center_active($1::uuid, $2::uuid, $3::text, $4::uuid, true, 'E2E 11 race teardown') as r";
+const TAKEOVER_SQL = 'select public.queue_take_over_order($1::uuid, $2::uuid, $3::text, $4::uuid, $5::uuid) as r';
+const TEA_DONE_SQL = 'select public.member_complete_tea($1::uuid, $2::uuid, $3::text, $4::uuid) as r';
+const GUEST_SQL =
+  'select public.queue_create_guest_visit($1::uuid, $2::uuid, $3::text, $4::uuid, $5::uuid, false, $6::uuid, $7::uuid, null::uuid) as r';
 const CHECKIN_SQL =
   'select public.member_check_in($1::uuid, $2::uuid, $3::text, $4::text, $5::uuid, $6::boolean, $7::uuid, $8::uuid, $9::integer) as r';
 
@@ -84,6 +93,12 @@ async function start(c: Client, actor: string, orderId: string, k?: Call): Promi
 async function step(c: Client, actor: string, orderId: string, expected: string): Promise<any> {
   const x = await call();
   return one(c, STEP_SQL, actor, x.key, x.hash, orderId, expected);
+}
+
+// deno-lint-ignore no-explicit-any
+async function takeover(c: Client, actor: string, orderId: string, expectedOwner: string, k?: Call): Promise<any> {
+  const x = k ?? await call();
+  return one(c, TAKEOVER_SQL, actor, x.key, x.hash, orderId, expectedOwner);
 }
 
 /** T1: a transaction held open on its own connection. */
@@ -502,6 +517,223 @@ Deno.test({
       assertEquals(rs[0].ownerId, s.id, 'ownerId');
       assertEquals((await auditFor([k.key])).length, 1, 'one audit row');
       assertEquals(await orderRow(v.teaId), { state: 'preparing', owner_id: s.id }, 'one transition');
+    } finally {
+      for (const cn of conns) await disconnect(cn);
+    }
+  },
+});
+
+// --- A6: takeover races -------------------------------------------------------------------------------------------
+type M = { id: string; membershipId: string };
+/** A reusable pool member with a membership at `c` (one own credit is granted per check-in). */
+async function memberAt(c: CheckinCenter): Promise<M> {
+  const m = await personas.poolMember();
+  return { id: m.id, membershipId: await ensureMembership(personas, m, c.id) };
+}
+/** Committed check-in of `m` at `c` with a fresh own credit (direct SQL, as member-checkin calls it). */
+async function checkInAs(c: CheckinCenter, m: M, staffForCleanup: string): Promise<V> {
+  await grant(personas, m.membershipId, 1);
+  const r = await checkInOn(await poller(), m.id, c);
+  if (r?.ok !== true) throw new Error(`setup: check-in refused (${JSON.stringify(r?.code ?? null)})`);
+  return await visitOf(r.visitId as string, m.id, staffForCleanup);
+}
+async function takeoverAudit(key: string): Promise<{ action: string; object_id: string; before: unknown; after: unknown }[]> {
+  return await q(await poller(),
+    'select action, object_id::text as object_id, before, after from public.audit_events where request_id = $1::uuid', key);
+}
+function assertOneOwner(row: OrderRow, o: string, t: string, nO: number, nT: number, label: string) {
+  assert(row.owner_id === o || row.owner_id === t, `${label}: the order has an owner (O or the taker): ${row.owner_id}`);
+  assertEquals(nO + nT, 1, `${label}: exactly one open order across O and the taker (never two owners, never lost)`);
+}
+
+Deno.test({
+  ...T,
+  name: 'R-3(i) forced ×5: takeover uncommitted, the owner\'s step preparing blocks → not_owner after the takeover commits; the order stays preparing with the taker',
+  fn: async () => {
+    const c = await checkinCenter(personas);
+    const [o, t] = [await staffAt(c), await staffAt(c)];
+    const m = await memberAt(c);
+    for (let i = 0; i < 5; i++) {
+      const label = `R-3(i) #${i}`;
+      const v = await checkInAs(c, m, o.id);
+      const r0 = await start(await poller(), o.id, v.teaId);
+      assertEquals(r0?.ok, true, `${label}: setup start by O (${JSON.stringify(r0?.code ?? null)})`);
+      const t1 = await openT1();
+      const c2 = await connect();
+      try {
+        const r1 = await takeover(t1.conn, t.id, v.teaId, o.id);
+        assertEquals([r1?.ok, r1?.noop, r1?.ownerId], [true, false, t.id], `${label}: T1 takeover ${JSON.stringify(r1)}`);
+        const k2 = await call();
+        const pending = one(c2, STEP_SQL, o.id, k2.key, k2.hash, v.teaId, 'preparing');
+        const w = await waitBlocked(t1.pid, pending, 'queue_advance_order', `${label} step`);
+        await t1.commit();
+        const r2 = await pending;
+        assertEquals(r2, { ok: false, code: 'not_owner', tokenNo: v.tokenNo }, `${label}: the owner's step after the takeover`);
+        await assertFromWaiter(w, o.id, k2.key, label);
+        const row = await orderRow(v.teaId);
+        assertEquals(row, { state: 'preparing', owner_id: t.id }, `${label}: preparing, owner = the taker`);
+        assertOneOwner(row, o.id, t.id, await openOf(o.id), await openOf(t.id), label);
+      } finally {
+        await t1.close();
+        await disconnect(c2);
+        await endVisit(admin, o.id, v.visitId);
+      }
+    }
+  },
+});
+
+Deno.test({
+  ...T,
+  name: 'R-3(ii) forced ×5: the owner\'s Ready uncommitted, takeover blocks → ok on the ready order (before {owner_id O, state ready}); one owner',
+  fn: async () => {
+    const c = await checkinCenter(personas);
+    const [o, t] = [await staffAt(c), await staffAt(c)];
+    const m = await memberAt(c);
+    for (let i = 0; i < 5; i++) {
+      const label = `R-3(ii) #${i}`;
+      const v = await checkInAs(c, m, o.id);
+      const r0 = await start(await poller(), o.id, v.teaId);
+      assertEquals(r0?.ok, true, `${label}: setup start by O (${JSON.stringify(r0?.code ?? null)})`);
+      const t1 = await openT1();
+      const c2 = await connect();
+      try {
+        const r1 = await step(t1.conn, o.id, v.teaId, 'preparing');
+        assertEquals([r1?.ok, r1?.state], [true, 'ready'], `${label}: T1 Ready ${JSON.stringify(r1)}`);
+        const k2 = await call();
+        const pending = takeover(c2, t.id, v.teaId, o.id, k2);
+        const w = await waitBlocked(t1.pid, pending, 'queue_take_over_order', `${label} takeover`);
+        await t1.commit();
+        const r2 = await pending;
+        assertEquals(r2, { ok: true, noop: false, orderId: v.teaId, kind: 'tea', state: 'ready', visitId: v.visitId, tokenNo: v.tokenNo, ownerId: t.id },
+          `${label}: takeover after the Ready`);
+        await assertFromWaiter(w, t.id, k2.key, label);
+        const au = await takeoverAudit(k2.key);
+        assertEquals(au.map((a) => [a.action, a.object_id, a.before]), [['order.taken_over', v.teaId, { owner_id: o.id, state: 'ready' }]],
+          `${label}: one order.taken_over row, before {owner_id O, state ready}`);
+        const row = await orderRow(v.teaId);
+        assertEquals(row, { state: 'ready', owner_id: t.id }, `${label}: ready, owner = the taker`);
+        assertOneOwner(row, o.id, t.id, await openOf(o.id), await openOf(t.id), label);
+      } finally {
+        await t1.close();
+        await disconnect(c2);
+        await endVisit(admin, o.id, v.visitId);
+      }
+    }
+  },
+});
+
+Deno.test({
+  ...T,
+  name: 'R-4 two staff take over the same token at once ×20 → one ok, one owner_changed {tokenNo, currentState}; exactly one owner',
+  fn: async () => {
+    const c = await checkinCenter(personas);
+    const [o, t1s, t2s] = [await staffAt(c), await staffAt(c), await staffAt(c)];
+    const m = await memberAt(c);
+    const [c1, c2] = [await connect(), await connect()];
+    try {
+      for (let i = 0; i < 20; i++) {
+        const label = `R-4 #${i}`;
+        const v = await checkInAs(c, m, o.id);
+        try {
+          const r0 = await start(await poller(), o.id, v.teaId);
+          assertEquals(r0?.ok, true, `${label}: setup start by O (${JSON.stringify(r0?.code ?? null)})`);
+          const [k1, k2] = [await call(), await call()];
+          const [r1, r2] = await Promise.all([takeover(c1, t1s.id, v.teaId, o.id, k1), takeover(c2, t2s.id, v.teaId, o.id, k2)]);
+          assertEquals(settledCodes([r1, r2]), ['ok', 'owner_changed'], `${label}: answers ${JSON.stringify([r1?.code, r2?.code])}`);
+          const [win, lose, loser, loseKey] = r1.ok === true ? [t1s, r2, t2s, k2] : [t2s, r1, t1s, k1];
+          assertEquals(lose, { ok: false, code: 'owner_changed', tokenNo: v.tokenNo, currentState: 'preparing' }, `${label}: loser body`);
+          assertEquals((await idemFor(loser.id, [loseKey.key]))[0]?.response, lose, `${label}: owner_changed stored`);
+          assertEquals(await orderRow(v.teaId), { state: 'preparing', owner_id: win.id }, `${label}: one owner = the winner`);
+          assertEquals((await auditFor([k1.key, k2.key])).map((a) => a.action), ['order.taken_over'], `${label}: one audit row`);
+          assertEquals([await openOf(o.id), await openOf(t1s.id) + await openOf(t2s.id)], [0, 1], `${label}: O freed, one taker holds it`);
+        } finally {
+          await endVisit(admin, o.id, v.visitId);
+        }
+      }
+    } finally {
+      await disconnect(c1);
+      await disconnect(c2);
+    }
+  },
+});
+
+Deno.test({
+  ...T,
+  name: 'R-8 lock-order smoke ×20: start, step, takeover, tea_done, cancel, a check-in, a guest create and the centre deactivation at one centre at once → no 40P01, no raised error',
+  fn: async () => {
+    const c = await checkinCenter(personas);
+    const [a, b, cs, d] = [await staffAt(c), await staffAt(c), await staffAt(c), await staffAt(c)];
+    const ms = await Promise.all([0, 1, 2, 3, 4, 5].map(() => memberAt(c)));
+    const pa = await personas.platformAdmin();
+    const conns = await Promise.all([0, 1, 2, 3, 4, 5, 6, 7].map(() => connect()));
+    const raised: string[] = [];
+    try {
+      for (let i = 0; i < 20; i++) {
+        const label = `R-8 #${i}`;
+        // FIFO setup: v2 tea preparing (A), v3 tea preparing (B), v4 tea served (D, free), then v1 (queued, FIFO-first) and v5
+        const v2 = await checkInAs(c, ms[1], a.id);
+        assertEquals((await start(await poller(), a.id, v2.teaId))?.ok, true, `${label}: setup start v2`);
+        const v3 = await checkInAs(c, ms[2], a.id);
+        assertEquals((await start(await poller(), b.id, v3.teaId))?.ok, true, `${label}: setup start v3`);
+        const v4 = await checkInAs(c, ms[3], a.id);
+        await serveTea(d.id, v4);
+        const v1 = await checkInAs(c, ms[0], a.id);
+        const v5 = await checkInAs(c, ms[4], a.id);
+        await grant(personas, ms[5].membershipId, 1);
+        const ks = await Promise.all([0, 1, 2, 3, 4, 5, 6].map(() => call()));
+        const guest = checkinBody(c);
+        const calls: [string, Promise<unknown>][] = [
+          ['start', one(conns[0], START_SQL, d.id, ks[0].key, ks[0].hash, v1.teaId)],
+          ['step', one(conns[1], STEP_SQL, a.id, ks[1].key, ks[1].hash, v2.teaId, 'preparing')],
+          ['takeover', one(conns[2], TAKEOVER_SQL, cs.id, ks[2].key, ks[2].hash, v3.teaId, b.id)],
+          ['tea_done', one(conns[3], TEA_DONE_SQL, v4.member, ks[3].key, ks[3].hash, v4.visitId)],
+          ['cancel', one(conns[4], CANCEL_SQL, b.id, ks[4].key, ks[4].hash, v5.visitId)],
+          ['check-in', checkInOn(conns[5], ms[5].id, c)],
+          ['guest', one(conns[6], GUEST_SQL, a.id, ks[5].key, ks[5].hash, c.id, guest.teaFlavorId, guest.temperatureId, guest.shakeId)],
+          ['deactivate', one(conns[7], DEACTIVATE_SQL, pa.id, ks[6].key, ks[6].hash, c.id)],
+        ];
+        const settled = await Promise.allSettled(calls.map(([, p]) => p));
+        settled.forEach((r, j) => {
+          if (r.status === 'rejected') {
+            const code = (r.reason as { fields?: { code?: string } })?.fields?.code ?? 'unknown';
+            raised.push(`${label} ${calls[j][0]}: ${code}`);
+          }
+        });
+        // teardown: reactivate (no_change if the deactivation lost to nothing), then end every active visit at the centre
+        const y = await call();
+        const re = await one(await poller(), REACTIVATE_SQL, pa.id, y.key, y.hash, c.id);
+        assert(re?.ok === true || re?.code === 'no_change', `${label}: reactivate (${JSON.stringify(re?.code ?? null)})`);
+        const act = await q<{ id: string }>(await poller(),
+          "select id::text as id from public.visits where center_id = $1::uuid and status = 'active'", c.id);
+        for (const { id } of act) await endVisit(admin, a.id, id);
+        for (const st of [a, b, cs, d]) assertEquals(await openOf(st.id), 0, `${label}: teardown frees ${st.id}`);
+      }
+      assertEquals(raised.filter((x) => x.endsWith('40P01')), [], 'no deadlock (40P01) in any iteration');
+      assertEquals(raised, [], 'no call raised (every writer answered with a body)');
+    } finally {
+      for (const cn of conns) await disconnect(cn);
+    }
+  },
+});
+
+Deno.test({
+  ...T,
+  name: 'R-9 same key ×5 for takeover at once → five identical bodies, one owner change, one audit row',
+  fn: async () => {
+    const c = await checkinCenter(personas);
+    const [o, t] = [await staffAt(c), await staffAt(c)];
+    const v = await checkIn(c, o.id);
+    const r0 = await start(await poller(), o.id, v.teaId);
+    assertEquals(r0?.ok, true, `setup start by O (${JSON.stringify(r0?.code ?? null)})`);
+    const conns = await Promise.all([0, 1, 2, 3, 4].map(() => connect()));
+    try {
+      const k = await call();
+      const rs = await Promise.all(conns.map((cn) => takeover(cn, t.id, v.teaId, o.id, k)));
+      for (let i = 1; i < 5; i++) assertEquals(rs[i], rs[0], `body ${i} = body 0`);
+      assertEquals([rs[0]?.ok, rs[0]?.noop, rs[0]?.ownerId], [true, false, t.id], `answer ${JSON.stringify(rs[0])}`);
+      assertEquals((await auditFor([k.key])).map((a) => a.action), ['order.taken_over'], 'one audit row');
+      assertEquals(await orderRow(v.teaId), { state: 'preparing', owner_id: t.id }, 'one owner change');
+      assertEquals((await idemFor(t.id, [k.key])).map((r) => r.action), ['order.takeover'], 'stored under order.takeover');
     } finally {
       for (const cn of conns) await disconnect(cn);
     }

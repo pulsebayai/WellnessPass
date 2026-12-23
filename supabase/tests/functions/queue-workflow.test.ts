@@ -13,6 +13,16 @@
 // C-9 (owner 22 Dec 12:18, dev only, never staging/prod; Risk 10): the setup case first cancels, without refund,
 // every active visit at the centre and every visit holding an open order of this file's staff (leftovers of a crashed
 // run would make FIFO answer not_next or the one-open rule open_token_exists); logged by id only.
+// A6 (takeover part; spec API `takeover {idempotencyKey, orderId, expectedOwnerId}` → queue_take_over_order, AC-16,
+// AC-17 (sequential), AC-22, AC-23): shape faults → 400 invalid_request (not stored); a queued order → 409
+// state_changed; a stale expectedOwnerId → 409 owner_changed (checked before open_token_exists); a caller holding
+// another open order → 409 open_token_exists; success → 200 {ok, noop:false, orderId, kind, state, visitId, tokenNo,
+// ownerId}, one order.taken_over row (object_type order, reason null, before {owner_id, state}, after {owner_id,
+// state, kind, visit_id, token_no}), stored under order.takeover; the previous owner's step → 409 not_owner; the new
+// owner's repeat → noop; one key ×5 at once → five identical bodies and one audit row; same key, other body →
+// idempotency_conflict.
+// Expected RED before 11-A6 (CI functions): every takeover line answers 400 invalid_request (`takeover` is not in
+// QUEUE_ACTIONS), so the first asserted 409/200 fails; the shape-fault lines are guards.
 // Expected RED before 11-A5 (CI functions): the old validator refuses `start`/`step` (400 invalid_request), so every
 // start/step line is not the asserted status; the legacy `advance` line answers 200 instead of 400. Guards (green
 // before A5): setup, drain, the fixture/cleanup lines.
@@ -23,7 +33,8 @@ import { sessionFor } from './test-utils/session.ts';
 import { ActorPacer, type CheckinCenter, fixtureWallets, type Res } from './test-utils/checkin.ts';
 import {
   type Actor, callQueue, checkInPoolMember, deactivateReusableCenter, endVisit, ensureMembership, ensureRole, legacyAdvanceBody,
-  poolUser, queueCenter, queueRequestHash, type QueueMember, type QVisit, startBody, stepBody, teaDoneBody, visitState,
+  poolUser, queueCenter, queueRequestHash, type QueueMember, type QVisit, startBody, stepBody, takeoverBody, teaDoneBody,
+  visitState,
 } from './test-utils/queue.ts';
 
 const URL_ = Deno.env.get('SUPABASE_URL') ?? '';
@@ -34,6 +45,7 @@ const WRITES = LOCAL || DEV_HOSTED;
 
 const STEP_KEYS = ['kind', 'noop', 'ok', 'orderId', 'ownerId', 'shakeState', 'state', 'teaState', 'tokenNo', 'visitId', 'visitStatus'];
 const OTE_KEYS = ['centerId', 'centerName', 'code', 'kind', 'ok', 'orderId', 'tokenNo'];
+const TAKEOVER_KEYS = ['kind', 'noop', 'ok', 'orderId', 'ownerId', 'state', 'tokenNo', 'visitId'];
 
 function wtest(name: string, fn: () => Promise<void>): void {
   Deno.test({ name, ignore: !WRITES, fn });
@@ -200,6 +212,87 @@ wtest('11 AC-15 + AC-23 over HTTP — the member\'s Done with tea from ready →
       { ok: false, code: 'state_changed', currentState: 'ready', tokenNo: v.tokenNo, visitStatus: 'active' }, 'AC-15 Done with tea from ready');
   } finally {
     await endVisit(admin, c.s1.id, v.visitId);
+  }
+});
+
+async function takeoverAudit(key: string) {
+  const { data, error } = await admin.from('audit_events')
+    .select('actor_id, actor_role, action, object_type, object_id, center_id, reason, before, after').eq('request_id', key);
+  if (error) throw new Error(`audit read: ${error.message}`);
+  return data;
+}
+
+wtest('11 A6 AC-16/17/22/23 over HTTP — takeover: shape faults 400 (not stored); a queued order → state_changed; a stale expectedOwnerId → owner_changed before open_token_exists; holding another open order → open_token_exists; success → 200 body, one order.taken_over row, stored under order.takeover; the previous owner\'s step → not_owner; the owner\'s repeat → noop; one key ×5 at once → identical bodies, one audit row; same key, other body → idempotency_conflict', async () => {
+  const c = await ctx();
+  const v1 = await visitIn(c.p1, c);
+  const v2 = await visitIn(c.p2, c);
+  try {
+    const st = await qa(c.s1, startBody(v1.teaId));
+    assertEquals([st.status, st.body?.ownerId], [200, c.s1.id], 'setup: S1 starts V1\'s tea');
+    // AC-22 shape faults (not stored)
+    for (const [label, body] of [
+      ['takeover without expectedOwnerId', (({ expectedOwnerId: _x, ...rest }) => rest)(takeoverBody(v1.teaId, c.s1.id))],
+      ['takeover with a non-uuid expectedOwnerId', takeoverBody(v1.teaId, 'not-a-uuid')],
+      ['takeover with an extra expectedState', { ...takeoverBody(v1.teaId, c.s1.id), expectedState: 'preparing' }],
+    ] as [string, Record<string, unknown>][]) {
+      assertCode(await qa(c.s2, body), 400, { ok: false, code: 'invalid_request' }, label);
+      assertEquals(await idem(c.s2.id, body.idempotencyKey as string), [], `${label}: not stored`);
+    }
+    // AC-16 state_changed: V2's tea is queued
+    const sc = takeoverBody(v2.teaId, c.s2.id);
+    assertCode(await qa(c.s1, sc), 409,
+      { ok: false, code: 'state_changed', currentState: 'queued', tokenNo: v2.tokenNo, visitStatus: 'active' }, 'AC-16 takeover of a queued order');
+    assertEquals((await idem(c.s1.id, sc.idempotencyKey as string)).map((x) => x.action), ['order.takeover'], 'AC-16 state_changed stored under order.takeover');
+    // S2 picks up V2's tea, so S2 holds an open order
+    const st2 = await qa(c.s2, startBody(v2.teaId));
+    assertEquals([st2.status, st2.body?.ownerId], [200, c.s2.id], 'setup: S2 starts V2\'s tea');
+    // owner_changed before open_token_exists
+    assertCode(await qa(c.s2, takeoverBody(v1.teaId, c.s2.id)), 409,
+      { ok: false, code: 'owner_changed', tokenNo: v1.tokenNo, currentState: 'preparing' }, 'AC-16 stale expectedOwnerId → owner_changed (S2 also holds V2\'s tea)');
+    const ote = await qa(c.s2, takeoverBody(v1.teaId, c.s1.id));
+    assertEquals(ote.status, 409, ote.text.slice(0, 200));
+    assertEquals(Object.keys(ote.body).sort(), OTE_KEYS, 'AC-16 open_token_exists keys');
+    assertEquals(ote.body, { ok: false, code: 'open_token_exists', tokenNo: v2.tokenNo, kind: 'tea', orderId: v2.teaId, centerId: c.a.id, centerName: c.a.name },
+      'AC-16 takeover while holding another open order → open_token_exists naming it');
+    assertEquals(await owner(v1.teaId), c.s1.id, 'refusals change nothing');
+    // S2 finishes V2's tea (free again)
+    for (const e of ['preparing', 'ready']) {
+      const r = await qa(c.s2, stepBody(v2.teaId, e));
+      assertEquals(r.status, 200, `setup: S2 steps V2's tea from ${e}: ${r.text.slice(0, 120)}`);
+    }
+    // AC-16 success
+    const tk = takeoverBody(v1.teaId, c.s1.id);
+    const r = await qa(c.s2, tk);
+    assertEquals(r.status, 200, r.text.slice(0, 300));
+    assertEquals(Object.keys(r.body).sort(), TAKEOVER_KEYS, 'AC-16 takeover answer keys');
+    assertEquals(r.body, { ok: true, noop: false, orderId: v1.teaId, kind: 'tea', state: 'preparing', visitId: v1.visitId, tokenNo: v1.tokenNo, ownerId: c.s2.id },
+      'AC-16 takeover body');
+    const ir = await idem(c.s2.id, tk.idempotencyKey as string);
+    assertEquals([ir[0]?.action, ir[0]?.request_hash], ['order.takeover', await queueRequestHash(tk)], 'AC-16 idempotency action + hash');
+    assertEquals(await takeoverAudit(tk.idempotencyKey as string), [{
+      actor_id: c.s2.id, actor_role: 'staff', action: 'order.taken_over', object_type: 'order', object_id: v1.teaId, center_id: c.a.id,
+      reason: null, before: { owner_id: c.s1.id, state: 'preparing' },
+      after: { owner_id: c.s2.id, state: 'preparing', kind: 'tea', visit_id: v1.visitId, token_no: v1.tokenNo },
+    }], 'AC-16 one order.taken_over row (ids only, no reason)');
+    assertEquals(await owner(v1.teaId), c.s2.id, 'AC-16 owner S2');
+    // AC-17 (sequential): the previous owner's step
+    assertCode(await qa(c.s1, stepBody(v1.teaId, 'preparing')), 409, { ok: false, code: 'not_owner', tokenNo: v1.tokenNo }, 'AC-17 previous owner\'s Ready → not_owner');
+    // noop
+    const np = await qa(c.s2, takeoverBody(v1.teaId, c.s2.id));
+    assertEquals([np.status, np.body?.noop, np.body?.ownerId, np.body?.state], [200, true, c.s2.id, 'preparing'], 'AC-16 the owner takes over again → noop');
+    // AC-23: one key ×5 at once (S1 takes it back)
+    const back = takeoverBody(v1.teaId, c.s2.id);
+    const rs = await Promise.all(Array.from({ length: 5 }, () => qa(c.s1, back)));
+    assertEquals(rs.map((x) => x.status), [200, 200, 200, 200, 200], rs.map((x) => x.text.slice(0, 80)).join(' | '));
+    for (const x of rs.slice(1)) assertEquals(x.body, rs[0].body, 'AC-23 identical bodies');
+    assertEquals([rs[0].body.noop, rs[0].body.ownerId], [false, c.s1.id], 'AC-23 one real takeover');
+    assertEquals((await takeoverAudit(back.idempotencyKey as string)).length, 1, 'AC-23 one audit row');
+    assertCode(await qa(c.s1, takeoverBody(v1.teaId, c.s1.id, back.idempotencyKey as string)), 409, { ok: false, code: 'idempotency_conflict' },
+      'AC-23 same key, other body');
+    assertEquals(await owner(v1.teaId), c.s1.id, 'AC-23 one owner (S1)');
+  } finally {
+    await endVisit(admin, c.s1.id, v1.visitId);
+    await endVisit(admin, c.s1.id, v2.visitId);
   }
 });
 

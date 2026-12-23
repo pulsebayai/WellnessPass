@@ -22,6 +22,10 @@
 --     attributes and EXECUTE service_role only (the new body keeps the 05 ACL).
 --   Red before 11-A5 (CI db): the three queue_start_order lines ('overloads=0' / 'missing').
 --   Guards (ok before and after A5): the two queue_advance_order lines.
+-- Part 3 (A6; spec M2 Part 5 new queue_take_over_order "Grants as start"; AC-26; plan A6):
+--   public.queue_take_over_order(uuid, uuid, text, uuid, uuid): exactly one overload in public; plpgsql, SECURITY
+--     DEFINER, VOLATILE, returns jsonb, proconfig exactly {search_path=""}; EXECUTE service_role only.
+--   Red before 11-A6 (CI db): the three queue_take_over_order lines ('overloads=0' / 'missing').
 -- Catalog reads only (no row is written); every line reports 'missing' instead of failing on a missing object, so
 -- the file always runs to finish().
 -- Red before 11-M2 Part 5 (A4, CI db): the three queue_staff_names lines ('missing' / 'overloads=0').
@@ -30,7 +34,7 @@
 -- restatement would show here).
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(14);
+select plan(17);
 
 -- helpers -----------------------------------------------------------------------------------------------------------
 -- EXECUTE per role 'pub:… anon:… auth:… sr:…' for one signature, or 'missing' (0060 exec60)
@@ -139,6 +143,22 @@ select is(
 select is(pg_temp.exec65('public.queue_advance_order(uuid, uuid, text, uuid, public.order_state)'),
   'pub:false anon:false auth:false sr:true',
   '0065 A5 guard AC-26: queue_advance_order EXECUTE service_role only (ACL kept)');
+
+-- =====================================================================================================================
+-- Part 3 — A6: queue_take_over_order grants and attributes (3)
+
+select is(
+  format('overloads=%s sig=%s',
+         (select count(*) from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = 'queue_take_over_order'),
+         (to_regprocedure('public.queue_take_over_order(uuid, uuid, text, uuid, uuid)') is not null)::text),
+  'overloads=1 sig=true',
+  '0065 A6: public.queue_take_over_order has exactly one overload, (uuid, uuid, text, uuid, uuid)');
+select is(pg_temp.attr65('public.queue_take_over_order(uuid, uuid, text, uuid, uuid)'),
+  'lang=plpgsql secdef=true vol=v retset=false rows=0 nargs=5 cfg=search_path="" result=jsonb',
+  '0065 A6: queue_take_over_order: plpgsql, SECURITY DEFINER, VOLATILE, returns jsonb, search_path ''''');
+select is(pg_temp.exec65('public.queue_take_over_order(uuid, uuid, text, uuid, uuid)'),
+  'pub:false anon:false auth:false sr:true',
+  '0065 A6 AC-26: queue_take_over_order EXECUTE service_role only (none for PUBLIC, anon, authenticated)');
 
 select * from finish();
 rollback;

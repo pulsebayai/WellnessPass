@@ -49,6 +49,9 @@ const VISIT = 'c0ffee00-1234-4abc-9def-0123456789ab';
 const OLD_ADVANCE = { action: 'advance', idempotencyKey: KEY, orderId: ORDER, expectedState: 'queued' } as const;
 const START = { action: 'start', idempotencyKey: KEY, orderId: ORDER } as const;
 const STEP = { action: 'step', idempotencyKey: KEY, orderId: ORDER, expectedState: 'preparing' } as const;
+const OWNER = '5e4d3c2b-1a09-4f8e-b7d6-c5b4a3928170';
+// 11 A6 (AC-16, AC-22): takeover {idempotencyKey, orderId, expectedOwnerId}; the owner check is SQL's.
+const TAKEOVER = { action: 'takeover', idempotencyKey: KEY, orderId: ORDER, expectedOwnerId: OWNER } as const;
 const TEA_DONE = { action: 'tea_done', idempotencyKey: KEY, visitId: VISIT } as const;
 const CANCEL = { action: 'cancel', idempotencyKey: KEY, visitId: VISIT, reason: 'Member left', refund: false } as const;
 const REFUND = { action: 'refund', idempotencyKey: KEY, visitId: VISIT, reason: 'Member left' } as const;
@@ -148,8 +151,8 @@ describe('constants exact (timeouts, bounds, SETTINGS_REFRESH_MS, SERVED_LINGER_
 
   it('lists in order', () => {
     expect([...VISIT_END_REASONS]).toEqual(['served', 'staff_cancelled', 'day_closed']);
-    // 11 A5 (AR-5, P-5 (b)): `takeover` joins in A6, in spec position 3.
-    expect([...QUEUE_ACTIONS]).toEqual(['start', 'step', 'tea_done', 'cancel', 'refund', 'guest']);
+    // 11 A6 (AR-5, P-5 (b)): the final spec list; `takeover` in spec position 3.
+    expect([...QUEUE_ACTIONS]).toEqual(['start', 'step', 'takeover', 'tea_done', 'cancel', 'refund', 'guest']);
   });
 
   it('./index re-exports queue (06 imports normalizePollInterval, pollIsStale, DEFAULT_POLL_INTERVAL_MS, SERVED_LINGER_DEFAULT_S)', () => {
@@ -666,5 +669,50 @@ describe('validateQueueRequest guest iceId (10 S6, AC-18)', () => {
       ok({ ...CANCEL });
       ok({ ...REFUND });
     });
+  });
+});
+
+// 11 A6 (AC-16, AC-22, AR-5): the takeover request variant. Red before A6: QUEUE_ACTIONS lacks 'takeover', so every
+// `ok` case below answers invalid_request; the refusal cases are guards (invalid_request before and after).
+describe('validateQueueRequest: takeover (11 A6)', () => {
+  const ok = (body: unknown) => expect(validateQueueRequest(body)).toEqual({ ok: true, value: body });
+  const bad = (body: unknown) => expect(validateQueueRequest(body)).toEqual({ ok: false, code: 'invalid_request' });
+
+  it('exact shape → ok, value = the body', () => ok({ ...TAKEOVER }));
+  it('key order does not matter', () => ok({ expectedOwnerId: OWNER, orderId: ORDER, idempotencyKey: KEY, action: 'takeover' }));
+  it('expectedOwnerId may equal any uuid (the owner check is SQL\'s)', () => ok({ ...TAKEOVER, expectedOwnerId: VISIT }));
+
+  it.each(['idempotencyKey', 'orderId', 'expectedOwnerId'])('without %s → invalid_request', (k) => bad(without(TAKEOVER, k)));
+
+  it.each([
+    ['expectedState', 'preparing'],
+    ['visitId', VISIT],
+    ['reason', 'Member left'],
+    ['iceId', VISIT],
+    ['centerId', VISIT],
+    ['ownerId', OWNER],
+  ])('+ %s → invalid_request', (k, v) => bad({ ...TAKEOVER, [k]: v }));
+
+  it.each([
+    ['not-a-uuid'],
+    [''],
+    [null],
+    [123],
+    ['5e4d3c2b1a094f8eb7d6c5b4a3928170'],
+    [' 5e4d3c2b-1a09-4f8e-b7d6-c5b4a3928170'],
+  ])('bad uuid %j in expectedOwnerId / orderId / idempotencyKey → invalid_request', (v) => {
+    bad({ ...TAKEOVER, expectedOwnerId: v });
+    bad({ ...TAKEOVER, orderId: v });
+    bad({ ...TAKEOVER, idempotencyKey: v });
+  });
+
+  it('action casing → invalid_request', () => {
+    bad({ ...TAKEOVER, action: 'Takeover' });
+    bad({ ...TAKEOVER, action: 'take_over' });
+  });
+
+  it('start and step bodies still refuse expectedOwnerId (exact key sets)', () => {
+    bad({ ...START, expectedOwnerId: OWNER });
+    bad({ ...STEP, expectedOwnerId: OWNER });
   });
 });

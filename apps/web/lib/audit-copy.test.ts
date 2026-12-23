@@ -774,3 +774,86 @@ describe('07-B guest rows (UX §B8.1)', () => {
     }
   });
 });
+
+// 11 A6 (E-14, T-13; spec API → Console "Audit copy" and the 11-A compatibility strings row "console audit"; C-3):
+// `order.advanced` to ready → "Marked ready", details "{Tea|Shake} · token {t} · Preparing → Ready" (the 05 pattern:
+// state words are the staff pill words, `ready` = "Ready"); `order.taken_over` (category visit by the view's `order.`
+// rule) → "Took over", details "{Tea|Shake} · token {t} · {state word}". The after shapes are the ones 11-M2 writes:
+// order.advanced after {state, kind, visit_id, token_no, owner_id, shake_unlocked, visit_completed}; order.taken_over
+// before {owner_id, state}, after {owner_id, state, kind, visit_id, token_no}. Additive (#10): the A1 fixture and the
+// `toHaveLength(23)` case stay untouched. Owner ids never reach the output.
+// Red before 11-A6 (CI unit): "Other change" / "—" from the 10 copy (no `ready` word, no `order.taken_over` label).
+describe('11 A6 order rows: Marked ready, Took over', () => {
+  const READY_AFTER = { state: 'ready', kind: 'tea', visit_id: UUID_A, token_no: 12, owner_id: UUID_B, shake_unlocked: false, visit_completed: false };
+  const TAKEN_BEFORE = { owner_id: UUID_B, state: 'preparing' };
+  const TAKEN_AFTER = { owner_id: UUID_C, state: 'preparing', kind: 'tea', visit_id: UUID_A, token_no: 12 };
+
+  it('order.advanced to ready → "Marked ready", Details "Tea · token 012 · Preparing → Ready"', async () => {
+    const { auditActionLabel, auditSummary } = await load();
+    expect(auditActionLabel('order.advanced', READY_AFTER)).toBe('Marked ready');
+    expect(auditSummary({ action: 'order.advanced', before: { state: 'preparing' }, after: READY_AFTER, token_no: 12 })).toBe(
+      `Tea ${DOT} token 012 ${DOT} Preparing ${ARROW} Ready`,
+    );
+    const shake = { ...READY_AFTER, kind: 'shake' };
+    expect(auditActionLabel('order.advanced', shake)).toBe('Marked ready');
+    expect(auditSummary({ action: 'order.advanced', before: { state: 'preparing' }, after: shake, token_no: 1234 })).toBe(
+      `Shake ${DOT} token 1234 ${DOT} Preparing ${ARROW} Ready`,
+    );
+  });
+
+  it('order.advanced ready → served keeps "Marked served", Details "… · Ready → Served"', async () => {
+    const { auditActionLabel, auditSummary } = await load();
+    const served = { ...READY_AFTER, state: 'served' };
+    expect(auditActionLabel('order.advanced', served)).toBe('Marked served');
+    expect(auditSummary({ action: 'order.advanced', before: { state: 'ready' }, after: served, token_no: 12 })).toBe(
+      `Tea ${DOT} token 012 ${DOT} Ready ${ARROW} Served`,
+    );
+  });
+
+  it('order.taken_over → "Took over", category "Queue and visits", Details "Tea · token 012 · Preparing" / "… · Ready"', async () => {
+    const { auditActionLabel, auditCategoryLabel, auditSummary, auditWho } = await load();
+    expect(auditActionLabel('order.taken_over', TAKEN_AFTER)).toBe('Took over');
+    expect(auditActionLabel('order.taken_over', null)).toBe('Took over');
+    expect(sqlCategory('order.taken_over')).toBe('visit');
+    expect(auditCategoryLabel(sqlCategory('order.taken_over'))).toBe('Queue and visits');
+    expect(auditSummary({ action: 'order.taken_over', before: TAKEN_BEFORE, after: TAKEN_AFTER, token_no: 12 })).toBe(
+      `Tea ${DOT} token 012 ${DOT} Preparing`,
+    );
+    const ready = { ...TAKEN_AFTER, state: 'ready', kind: 'shake' };
+    expect(auditSummary({ action: 'order.taken_over', before: { ...TAKEN_BEFORE, state: 'ready' }, after: ready, token_no: 7 })).toBe(
+      `Shake ${DOT} token 007 ${DOT} Ready`,
+    );
+    expect(auditWho({ actor_role: 'staff', actor_name: 'E2E Pool Staff', action: 'order.taken_over' })).toEqual({
+      name: 'E2E Pool Staff',
+      role: 'Staff',
+    });
+    expect(auditWho({ actor_role: 'center_admin', actor_name: 'E2E Center Admin', action: 'order.taken_over' })).toEqual({
+      name: 'E2E Center Admin',
+      role: 'Center admin',
+    });
+  });
+
+  it('order.taken_over with its allow-listed keys missing → "—"', async () => {
+    const { auditSummary } = await load();
+    expect(auditSummary({ action: 'order.taken_over', before: null, after: null, token_no: null })).toBe(DASH);
+    expect(auditSummary({ action: 'order.taken_over', before: TAKEN_BEFORE, after: { owner_id: UUID_C }, token_no: 12 })).toBe(DASH);
+  });
+
+  it('fuzzed: owner ids and injected person keys never reach the label or Details', async () => {
+    const { auditActionLabel, auditSummary } = await load();
+    const rows: Array<{ action: string; before: Record<string, unknown> | null; after: Record<string, unknown>; want: string; label: string }> = [
+      { action: 'order.advanced', before: { state: 'preparing' }, after: READY_AFTER, label: 'Marked ready', want: `Tea ${DOT} token 012 ${DOT} Preparing ${ARROW} Ready` },
+      { action: 'order.taken_over', before: TAKEN_BEFORE, after: TAKEN_AFTER, label: 'Took over', want: `Tea ${DOT} token 012 ${DOT} Preparing` },
+    ];
+    for (const r of rows) {
+      const label = auditActionLabel(r.action, fuzz(r.after));
+      const details = auditSummary({ action: r.action, before: fuzz(r.before), after: fuzz(r.after), token_no: 12 });
+      expect(label).toBe(r.label);
+      expect(details).toBe(r.want);
+      for (const out of [label, details]) {
+        assertClean(out, r.action);
+        for (const id of [UUID_A, UUID_B, UUID_C, 'owner_id']) expect(out.includes(id), `${r.action}: ${id} in ${out}`).toBe(false);
+      }
+    }
+  });
+});

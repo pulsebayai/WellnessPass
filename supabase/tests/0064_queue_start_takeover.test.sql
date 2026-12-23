@@ -29,9 +29,21 @@
 -- not_next / open_token_exists / not_owner lines, the step-queued line (10 answers ok), the AC-15 ready line, the
 -- AC-18 owner-freed lines and the aggregates. Guards (ok before A5): the setup line, the invalid_request lines, the
 -- pin / not_found / forbidden lines (the old function is never called) and the "nothing stored" guard.
+-- Part 2 (A6): public.queue_take_over_order(p_actor, p_request_id, p_request_hash, p_order_id, p_expected_owner) returns
+--   jsonb (idempotency action 'order.takeover'): (0) null expected owner / order → invalid_request; (2), (3) as start
+--   (not stored); stored in this order: visit_not_active, X not preparing/ready → state_changed {currentState, tokenNo,
+--   visitStatus}, owner = actor → ok noop:true (before the expected-owner check), owner ≠ expected → owner_changed
+--   {tokenNo, currentState}, the actor's other open order → open_token_exists (after owner_changed); then owner → actor,
+--   state and timestamps kept; one order.taken_over row (object_type order, actor role at the centre, reason null,
+--   before {owner_id, state}, after {owner_id, state, kind, visit_id, token_no}); ok {ok, noop:false, orderId, kind,
+--   state, visitId, tokenNo, ownerId}. AC-17 single session: the previous owner's step → not_owner; Ready first →
+--   takeover on ready. AC-18: a cancel frees the taker. Reconciliation 8e shape on every order.taken_over row.
+--   Red before 11-A6 (CI db): the catalog line and every takeover line ({"raised":"42883", … queue_take_over_order …
+--   does not exist}) and the lines that depend on a takeover (rows, audit, not_owner, the V6 start that needs S2 freed,
+--   aggregates). Guard (ok before A6): the 'nothing stored' line. No line aborts the file (call64 returns errors).
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(52);
+select plan(80);
 
 \ir test-utils/checkin_prelude_04.psql
 
@@ -455,6 +467,181 @@ select is(
                    and o2.state in ('preparing', 'ready'))),
   0,
   '0064 AC-4: no person holds two open orders anywhere at the end of the file');
+
+-- =====================================================================================================================
+-- Part 2 — A6: takeover (public.queue_take_over_order; AC-16, AC-17 single session, AC-18) (27)
+-- State after Part 1: W: V5 (token 5, member 83) tea preparing owned by S2 (u71), shake locked; S1 (u70), CA (u72),
+-- S3 (u73) hold no open order. Keys 60–99. Writes and the STABLE reads (open64, vs64) run in separate statements.
+
+create function pg_temp.tk64r(p_actor uuid, p_key uuid, p_hash text, p_order uuid, p_expected uuid) returns jsonb
+language sql as $$
+  select pg_temp.call64(format('select public.queue_take_over_order(%L::uuid, %L::uuid, %L::text, %L::uuid, %L::uuid)',
+                               p_actor, p_key, p_hash, p_order, p_expected)) $$;
+-- by label: actor, key/hash number, order, expected owner label (null → null)
+create function pg_temp.tk64(p_actor text, p_n int, p_order text, p_expected text) returns jsonb language sql as $$
+  select pg_temp.tk64r(pg_temp.ck(p_actor), pg_temp.ck_k(p_n), pg_temp.ck_h(p_n), pg_temp.ck(p_order),
+                       case when p_expected is null then null else pg_temp.ck(p_expected) end) $$;
+-- expected ok / noop of a takeover: {ok, noop, orderId, kind, state, visitId, tokenNo, ownerId}
+create function pg_temp.okt64(p_o text, p_noop boolean, p_state text, p_owner text) returns jsonb language plpgsql as $$
+declare r record;
+begin
+  perform pg_temp.ck_owner();
+  select o.id, o.kind::text as kind, o.visit_id, v.token_no into r
+    from public.orders o join public.visits v on v.id = o.visit_id where o.id = pg_temp.ck(p_o);
+  return jsonb_build_object('ok', true, 'noop', p_noop, 'orderId', r.id, 'kind', r.kind, 'state', p_state,
+                            'visitId', r.visit_id, 'tokenNo', r.token_no, 'ownerId', pg_temp.ck(p_owner));
+end $$;
+create function pg_temp.oc64(p_visit text, p_current text) returns jsonb language sql stable as $$
+  select jsonb_build_object('ok', false, 'code', 'owner_changed', 'tokenNo', pg_temp.tok64(p_visit),
+                            'currentState', p_current) $$;
+-- order.taken_over rows of one order (count) and of one order + key (text)
+create function pg_temp.nt64(p_o text) returns int language plpgsql as $$
+declare v int;
+begin
+  perform pg_temp.ck_owner();
+  select count(*)::int into v from public.audit_events a where a.action = 'order.taken_over' and a.object_id = pg_temp.ck(p_o);
+  return v;
+end $$;
+create function pg_temp.aut64(p_o text, p_n int) returns text language plpgsql as $$
+declare v text;
+begin
+  perform pg_temp.ck_owner();
+  select format('n=%s actor=%s role=%s type=%s object=%s center=%s reason=%s before=%s after=%s', count(*),
+                string_agg(pg_temp.lbl64(a.actor_id), ','), string_agg(a.actor_role, ','), string_agg(a.object_type, ','),
+                string_agg(pg_temp.lbl64(a.object_id), ','), string_agg(pg_temp.lbl64(a.center_id), ','),
+                coalesce(string_agg(a.reason, ','), 'null'), string_agg(a.before::text, ','), string_agg(a.after::text, ','))
+    into v from public.audit_events a
+   where a.action = 'order.taken_over' and a.object_id = pg_temp.ck(p_o) and a.request_id = pg_temp.ck_k(p_n);
+  return v;
+end $$;
+create function pg_temp.autx64(p_actor text, p_role text, p_o text, p_state text, p_from text) returns text
+language plpgsql as $$
+declare r record;
+begin
+  perform pg_temp.ck_owner();
+  select o.kind::text as kind, o.visit_id, v.token_no, o.center_id into r
+    from public.orders o join public.visits v on v.id = o.visit_id where o.id = pg_temp.ck(p_o);
+  return format('n=1 actor=%s role=%s type=order object=%s center=%s reason=null before=%s after=%s', p_actor, p_role,
+                p_o, pg_temp.lbl64(r.center_id),
+                jsonb_build_object('owner_id', pg_temp.ck(p_from), 'state', p_state)::text,
+                jsonb_build_object('owner_id', pg_temp.ck(p_actor), 'state', p_state, 'kind', r.kind,
+                                   'visit_id', r.visit_id, 'token_no', r.token_no)::text);
+end $$;
+
+-- catalog (1) -------------------------------------------------------------------------------------------------------
+select ok(to_regprocedure('public.queue_take_over_order(uuid, uuid, text, uuid, uuid)') is not null,
+  '0064 A6: public.queue_take_over_order(uuid, uuid, text, uuid, uuid) exists');
+
+-- (0) shape (2), (2) gate (1), (3) not_found / forbidden (2), nothing stored (1) -------------------------------------
+select is(pg_temp.tk64r(pg_temp.ck('u70'), pg_temp.ck_k(60), pg_temp.ck_h(60), pg_temp.ck('o:V5:tea'), null),
+  pg_temp.err64('invalid_request'), '0064 takeover (0): null expected owner → invalid_request');
+select is(pg_temp.tk64r(pg_temp.ck('u70'), pg_temp.ck_k(60), pg_temp.ck_h(60), null, pg_temp.ck('u71')),
+  pg_temp.err64('invalid_request'), '0064 takeover (0): null order → invalid_request');
+select is(pg_temp.tk64('u77', 61, 'o:V5:tea', 'u71'), pg_temp.err64('pin_change_required'),
+  '0064 takeover (2): staff with a pending PIN change → pin_change_required');
+select is(pg_temp.tk64r(pg_temp.ck('u70'), pg_temp.ck_k(60), pg_temp.ck_h(60), '00000000-0000-4000-8000-0000000cde64',
+                        pg_temp.ck('u71')),
+  pg_temp.err64('not_found'), '0064 takeover (3): unknown order → not_found');
+select is(pg_temp.tk64('u74', 62, 'o:V5:tea', 'u71'), pg_temp.err64('forbidden'),
+  '0064 takeover (3): staff of V only, on an order at W → forbidden');
+select is(
+  format('takeover_rows=%s audit=%s V5=%s', (select count(*) from public.idempotency_keys where action = 'order.takeover'),
+         (select count(*) from public.audit_events where action = 'order.taken_over'), pg_temp.own64('o:V5:tea')),
+  'takeover_rows=0 audit=0 V5=preparing|owner=u71|since=now|prep=now|ready=null',
+  '0064 takeover (0)/(2)/(3) refusals: nothing written, nothing stored');
+
+-- state_changed on a locked order (1) ----------------------------------------------------------------------------------
+select is(pg_temp.tk64('u70', 63, 'o:V5:shake', 'u71') || jsonb_build_object('stored', pg_temp.idem64('u70', 63) <> '<none>'),
+  pg_temp.sc64('v:V5', 'locked', 'active') || jsonb_build_object('stored', true),
+  '0064 AC-16: takeover of a locked shake → state_changed {currentState locked, tokenNo, visitStatus active}, stored');
+
+-- AC-16 success (4), replay (1), noop (2) ------------------------------------------------------------------------------
+select is(pg_temp.tk64('u70', 64, 'o:V5:tea', 'u71'), pg_temp.okt64('o:V5:tea', false, 'preparing', 'u70'),
+  '0064 AC-16: S1 (no open order) takes over V5''s preparing tea from S2 → {ok, noop:false, orderId, kind, state preparing, visitId, tokenNo, ownerId S1}');
+select is(pg_temp.own64('o:V5:tea'), 'preparing|owner=u70|since=now|prep=now|ready=null',
+  '0064 AC-16: owner → S1, owner_since set, state and preparing_at kept, ready_at still null');
+select is(pg_temp.open64('u71') || ' ' || pg_temp.open64('u70'), '0 1',
+  '0064 AC-16: S2 no longer holds an open order; S1 holds exactly one');
+select is(pg_temp.aut64('o:V5:tea', 64), pg_temp.autx64('u70', 'staff', 'o:V5:tea', 'preparing', 'u71'),
+  '0064 AC-16: exactly one order.taken_over row (actor S1, staff, object the order, centre W, reason null, before {owner_id S2, state}, after {owner_id S1, state, kind, visit_id, token_no})');
+select is(pg_temp.tk64('u70', 64, 'o:V5:tea', 'u71') || jsonb_build_object('audit', pg_temp.nt64('o:V5:tea')),
+  pg_temp.okt64('o:V5:tea', false, 'preparing', 'u70') || jsonb_build_object('audit', 1),
+  '0064 AC-23: the same key and body replays the stored ok (noop:false), no second audit row');
+select is(pg_temp.tk64('u70', 65, 'o:V5:tea', 'u70'), pg_temp.okt64('o:V5:tea', true, 'preparing', 'u70'),
+  '0064 AC-16: S1 (already the owner) takes over again with a new key → ok noop:true');
+select is(pg_temp.tk64('u70', 66, 'o:V5:tea', 'u71') || jsonb_build_object('audit', pg_temp.nt64('o:V5:tea'),
+                                                                          'stored', pg_temp.idem64('u70', 66)),
+  pg_temp.okt64('o:V5:tea', true, 'preparing', 'u70')
+  || jsonb_build_object('audit', 1, 'stored', 'order.takeover ' || pg_temp.okt64('o:V5:tea', true, 'preparing', 'u70')::text),
+  '0064 AC-16: the owner check comes before the expected-owner check (stale expectedOwnerId S2 → still noop), stored, no audit row');
+
+-- AC-17 single session: (i) after the takeover the old owner's Ready → not_owner (1) ----------------------------------
+select is(pg_temp.sp64('u71', 67, 'o:V5:tea', 'preparing') || jsonb_build_object('row', pg_temp.own64('o:V5:tea')),
+  pg_temp.nn64('not_owner', 'v:V5') || jsonb_build_object('row', 'preparing|owner=u70|since=now|prep=now|ready=null'),
+  '0064 AC-17 (i): S2 (the previous owner) steps preparing after the takeover → not_owner; the order stays with S1');
+
+-- AC-17 (ii) the owner's Ready first, then the takeover succeeds on ready (3) ------------------------------------------
+insert into pg_temp.w64 values ('68', pg_temp.sp64('u70', 68, 'o:V5:tea', 'preparing')::text);
+select is(pg_temp.tk64('u72', 69, 'o:V5:tea', 'u70'), pg_temp.okt64('o:V5:tea', false, 'ready', 'u72'),
+  '0064 AC-17 (ii): S1 marks V5''s tea ready; CA (centre admin) takes it over → ok, state ready, ownerId CA');
+select is(((select r from pg_temp.w64 where k = '68')::jsonb ->> 'state') || ' ' || pg_temp.own64('o:V5:tea'),
+  'ready ready|owner=u72|since=now|prep=now|ready=now',
+  '0064 AC-17 (ii): the tea stays ready (ready_at kept), owner CA');
+select is(pg_temp.aut64('o:V5:tea', 69), pg_temp.autx64('u72', 'center_admin', 'o:V5:tea', 'ready', 'u70'),
+  '0064 AC-17 (ii): one order.taken_over row by CA (role center_admin), before {owner_id S1, state ready}');
+
+-- owner_changed before open_token_exists (3) ---------------------------------------------------------------------------
+select pg_temp.ci64(80, 70, 'W', 'V6');  -- own statement (labels v:V6 / o:V6:*)
+select is(pg_temp.st64('u71', 71, 'o:V6:tea') ->> 'ownerId', pg_temp.ck('u71')::text,
+  '0064 setup: S2 starts V6''s tea (FIFO-first) and now holds an open order');
+select is(pg_temp.tk64('u71', 72, 'o:V5:tea', 'u70') || jsonb_build_object('stored', pg_temp.idem64('u71', 72) <> '<none>',
+                                                                         'row', pg_temp.own64('o:V5:tea')),
+  pg_temp.oc64('v:V5', 'ready') || jsonb_build_object('stored', true, 'row', 'ready|owner=u72|since=now|prep=now|ready=now'),
+  '0064 AC-16: S2 (holding V6''s tea) takes over V5 expecting S1 (owner is CA) → owner_changed {tokenNo, currentState ready}, checked before open_token_exists; stored; nothing changed');
+select is(pg_temp.tk64('u71', 73, 'o:V5:tea', 'u72') || jsonb_build_object('stored', pg_temp.idem64('u71', 73) <> '<none>',
+                                                                         'row', pg_temp.own64('o:V5:tea')),
+  pg_temp.ote64('o:V6:tea') || jsonb_build_object('stored', true, 'row', 'ready|owner=u72|since=now|prep=now|ready=now'),
+  '0064 AC-16/AC-4: S2 takes over V5 expecting CA while holding V6''s tea → open_token_exists naming V6''s tea; stored; nothing changed');
+
+-- AC-18 cancel frees the taker; a cancelled visit refuses takeover (3) ---------------------------------------------------
+insert into pg_temp.w64 values ('74', pg_temp.cancel64('u73', 74, 'v:V5', false)::text);
+select is(((select r from pg_temp.w64 where k = '74')::jsonb ->> 'ok') || ' ' || pg_temp.own64('o:V5:tea')
+          || ' open=' || pg_temp.open64('u72'),
+  'true cancelled|owner=u72|since=now|prep=now|ready=now open=0',
+  '0064 AC-18: S3 cancels V5 → the ready tea is cancelled, keeps CA as history, CA holds no open order');
+select is(pg_temp.tk64('u70', 75, 'o:V5:tea', 'u72'),
+  jsonb_build_object('ok', false, 'code', 'visit_not_active', 'visitStatus', 'cancelled', 'endReason', 'staff_cancelled'),
+  '0064 AC-16/AC-18: takeover on an order of a cancelled visit → visit_not_active {cancelled, staff_cancelled}');
+select is(pg_temp.tk64('u72', 76, 'o:V6:tea', 'u71'), pg_temp.okt64('o:V6:tea', false, 'preparing', 'u72'),
+  '0064 AC-18: CA (freed by the cancel) takes over V6''s tea from S2 → ok');
+
+-- state_changed on a served order (1) ----------------------------------------------------------------------------------
+insert into pg_temp.w64 values ('77', pg_temp.sp64('u72', 77, 'o:V6:tea', 'preparing')::text);
+insert into pg_temp.w64 values ('78', pg_temp.sp64('u72', 78, 'o:V6:tea', 'ready')::text);
+select is(((select r from pg_temp.w64 where k = '78')::jsonb ->> 'state') || ' '
+          || pg_temp.tk64('u70', 79, 'o:V6:tea', 'u72')::text,
+  'served ' || pg_temp.sc64('v:V6', 'served', 'active')::text,
+  '0064 AC-16: takeover of a served tea (visit active) → state_changed {currentState served, tokenNo, visitStatus active}');
+
+-- aggregates (2) -----------------------------------------------------------------------------------------------------
+select is(
+  (select format('rows=%s accepts=%s distinct_owners=%s open_state=%s reason_null=%s', count(*),
+                 (select count(*) from public.idempotency_keys
+                   where action = 'order.takeover' and response ->> 'ok' = 'true' and response ->> 'noop' = 'false'),
+                 bool_and(a.before ->> 'owner_id' is not null and a.after ->> 'owner_id' is not null
+                          and a.before ->> 'owner_id' <> a.after ->> 'owner_id')::text,
+                 bool_and(a.after ->> 'state' in ('preparing', 'ready') and a.before ->> 'state' = a.after ->> 'state')::text,
+                 bool_and(a.reason is null)::text)
+     from public.audit_events a where a.action = 'order.taken_over'),
+  'rows=3 accepts=3 distinct_owners=true open_state=true reason_null=true',
+  '0064 AC-16 / reconciliation 8e: order.taken_over rows = stored non-noop takeovers (3); owners non-null and different, state preparing/ready and unchanged, no reason');
+select is(
+  (select count(*)::int from public.orders o where o.owner_id is not null
+     and o.state in ('preparing', 'ready')
+     and exists (select 1 from public.orders o2 where o2.owner_id = o.owner_id and o2.id <> o.id
+                   and o2.state in ('preparing', 'ready'))),
+  0,
+  '0064 AC-4: no person holds two open orders anywhere after the takeovers');
 
 select * from finish();
 rollback;
