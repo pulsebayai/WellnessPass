@@ -128,13 +128,13 @@ No existing test changes (OD-4).
   - Given any web screen scanned with axe (Playwright).
   - Then there are 0 serious or critical violations.
   - Every input, button and link has an accessible name equal to its visible text or the existing `accessibilityLabel`.
-  - Decorative glyphs (●, !, i) are hidden; the page has one h1 and its §0.9 title.
+  - Decorative glyphs (●, !, i) are hidden: a screen reader never announces them, and the text beside them carries the meaning (S11 ruling). The page has one h1 and its §0.9 title.
 - **UX-AC-W5 ♿ Contrast.**
   - Given the ui-reference tokens.
   - Then text is ≥ 4.5:1, and the focus ring and input borders that convey state are ≥ 3:1 against their background.
   - The disabled style keeps ink on `line` (no opacity fade on web either).
 - **UX-AC-W6 ♿ Reflow.**
-  - Given a 320 px-wide viewport at 200 % browser zoom (and iPhone Safari at the largest Dynamic Type the page honours).
+  - Given a viewport 320 CSS px wide (e.g. a 640 px window at 200 % zoom, WCAG 1.4.10), and iPhone Safari at the largest Dynamic Type the page honours.
   - Then Sign in, wallet, Confirm, Order, visit status and Queue [B] need no horizontal scrolling and truncate no text.
   - Targets stay ≥ 48 px, and the tab bar labels wrap (11 §2b).
 - **UX-AC-W7 ♿ VoiceOver Safari.**
@@ -208,6 +208,10 @@ Existing IDs reused: `phone-input`, `pin-input`, `signin-button`, `signout-butto
 - **Designer S10 ruling, idle dialog (designer, 24 Dec; owner default (standing instruction 22 Dec 23:09)).** Raised by the tester in S10 (red run 51412087386).
   - (1) Default focus: the dialog title "Still there?" takes focus on open, as spec T6, UX-AC-W3 and UX-AC-W10 say; Tab reaches "Stay signed in" first. §2 no longer says "Stay signed in" has default focus. Reason: the dialog opens without a user action, so a screen reader must hear the title first; Esc and one Tab still reach Stay signed in quickly. No accessibility reason found against it.
   - (2) The dialog's own "Sign out": Sign in shows **no** info line (the user chose to sign out, same as the visible Sign out). The idle line "You were signed out after 30 minutes without activity." shows only after the automatic sign-out at 30 min. Never "Your access changed".
+  - No copy change.
+- **Designer S11 ruling (designer, 24 Dec; owner default (standing instruction 22 Dec 23:09)).** Raised by the tester in S11 (F-4, F-3).
+  - (F-4) Reflow width: W6 means a viewport **320 CSS px** wide, e.g. a 640 px window at 200 % zoom (WCAG 1.4.10 reading, the same as the Android "320 dp / 200 %" checks). It does not mean a 320 px window at 200 % (160 CSS px). W6 is restated. The tests' 320 CSS px reading stands. Not found and every other screen are judged at 320 CSS px.
+  - (F-3) Decorative glyphs on web (StatusBadge "●", OfflineBanner "!", notice "i"): the UX intent is that a screen reader never announces them on any platform, web included; the text beside each glyph carries the meaning, so nothing is lost. W4 is restated with this intent only. The architect rules how web hides them (react-native-web ignores `accessibilityElementsHidden`); the visible glyphs stay.
   - No copy change.
 
 ## Handoff
