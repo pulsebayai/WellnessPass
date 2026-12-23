@@ -66,7 +66,7 @@ onFlowComplete:
 - extendedWaitUntil:
     notVisible: { id: "queue-card-tea-${output.token}" }
     timeout: 10000
-- assertVisible: { id: "queue-tab-postserve", text: "Post-serve, 1 teas? waiting for Tea done" }
+- assertVisible: { id: "queue-tab-postserve", text: "Post-serve, 1 teas waiting for Tea done" }
 - tapOn: { id: "queue-tab-postserve" }
 - extendedWaitUntil:
     visible: { id: "queue-tab-postserve", selected: true }
@@ -104,7 +104,7 @@ onFlowComplete:
 
 - evalScript: "${console.log('taps per visit: 7 staff + 2 switch')}"
 # The visit appears in no tab, and the server says it is completed (tea completed, shake served).
-- assertVisible: { id: "queue-tab-postserve", text: "Post-serve, 0 teas? waiting for Tea done" }
+- assertVisible: { id: "queue-tab-postserve", text: "Post-serve, 0 teas waiting for Tea done" }
 - tapOn: { id: "queue-tab-tea" }
 - extendedWaitUntil:
     visible: { id: "queue-tab-tea", selected: true }
