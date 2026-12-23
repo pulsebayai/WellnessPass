@@ -14,9 +14,9 @@ import { CancelSheet, type CancelSheetResult } from './CancelSheet';
 import { CounterTabBar, type CounterTab } from './CounterTabBar';
 import { ElsewhereLine } from './ElsewhereLine';
 import { GuestVisitSheet } from './GuestVisitSheet';
+import { PostServeCard } from './PostServeCard';
 import { QueueFilter, type QueueFilterValue } from './QueueFilter';
 import { QueueOrderCard, tokenDigits, type StartGate } from './QueueOrderCard';
-import { WaitingForTeaCard } from './WaitingForTeaCard';
 
 // Staff Queue (05 B4b; architect ruling F2 (a), plan D-8): a component, not a route; the staff branch of the home
 // route renders it in place (B5). Layout and behaviour per spec UX §0 6–9, §2a, §2b, §2e–§2g:
@@ -35,14 +35,16 @@ import { WaitingForTeaCard } from './WaitingForTeaCard';
 // - 07-B B9 (spec-07b UX §B1, §B2.5, §B4): header "Add guest" opens `GuestVisitSheet` for this Queue's center. Leaving
 //   its result → toast "Guest token {t} added.", one read, focus back to "Add guest"; closing on no answer → the
 //   notice. This phone never announces its own guest's new tea: `ownGuests` holds the visit ids from the sheet's 200.
-// - 11 B2 (ux §2a–§2d, §2g): three tabs (Tea, Shake, Post-serve; Post-serve content is B3), the "My queue" / "All"
+// - 11 B2 (ux §2a–§2d, §2g): three tabs (Tea, Shake, Post-serve), the "My queue" / "All"
 //   filter (screen memory only, shared by Tea and Shake, hidden on Post-serve), sections ("Your token", elsewhere line,
 //   "New · n" / "Being made · n", "New · n"), strict FIFO to the microsecond, Start only on the first New card and only
 //   while this phone holds no open token (else "Finish token … first"), the 800 ms arming of a card that moved into
 //   first place, and the live header clock. Route params are never read (D-51).
+// - 11 B3 (ux §2f): the Post-serve tab lists served teas whose shake is locked (`PostServeCard`, by served time, the
+//   same list in both filters, empty card otherwise); the 05 "Waiting for tea" section on the Shake tab is gone.
 
 type Kind = 'tea' | 'shake';
-type Section = 'tea' | 'shake' | 'waiting';
+type Section = 'tea' | 'shake' | 'postserve';
 type AccessCode = 'forbidden' | 'center_inactive' | 'unauthorized' | 'pin_change_required';
 
 type Props = {
@@ -69,16 +71,16 @@ const GUEST_UNCONFIRMED = "We couldn't confirm the last guest visit. Check the T
 
 // 11 B2: a counter tab lists its kind's queued (New) and open (preparing/ready) orders; a served tea is Post-serve.
 const ON_COUNTER = new Set(['queued', 'preparing', 'ready']);
-const TEA_OPEN = new Set(['queued', 'preparing', 'ready', 'served']);
 const inTea = (r: StaffQueueRow) => ON_COUNTER.has(r.tea_state);
 const inShake = (r: StaffQueueRow) => ON_COUNTER.has(r.shake_state);
-// 05 "Waiting for tea" (Shake tab) stays until B3 replaces it with the Post-serve tab.
-const inWaiting = (r: StaffQueueRow) => r.shake_state === 'locked' && TEA_OPEN.has(r.tea_state);
+// 11 B3 (ux §2f): Post-serve = a served tea whose shake is still locked (replaces the 05 "Waiting for tea" section).
 const inPostServe = (r: StaffQueueRow) => r.tea_state === 'served' && r.shake_state === 'locked';
-const FILTER: Record<Section, (r: StaffQueueRow) => boolean> = { tea: inTea, shake: inShake, waiting: inWaiting };
+const FILTER: Record<Section, (r: StaffQueueRow) => boolean> = { tea: inTea, shake: inShake, postserve: inPostServe };
 
 const keyOf = (section: Section, r: StaffQueueRow) => (section === 'shake' ? `shake:${r.shake_order_id}` : `tea:${r.tea_order_id}`);
-const tabOf = (section: Section): Kind => (section === 'tea' ? 'tea' : 'shake');
+const tabOf = (section: Section): CounterTab => section;
+/** The counter a section's order belongs to (Post-serve cards are teas). */
+const kindOf = (section: Section): Kind => (section === 'shake' ? 'shake' : 'tea');
 
 const stateOf = (kind: Kind, r: StaffQueueRow) => (kind === 'tea' ? r.tea_state : r.shake_state);
 const isMine = (kind: Kind, r: StaffQueueRow) => (kind === 'tea' ? r.tea_is_mine : r.shake_is_mine) === true;
@@ -94,8 +96,10 @@ const startedAt = (kind: Kind, r: StaffQueueRow) =>
   (kind === 'tea' ? (r.tea_preparing_at ?? r.tea_state_changed_at) : (r.shake_preparing_at ?? r.shake_state_changed_at)) ?? '';
 const byStart = (kind: Kind) => (a: StaffQueueRow, b: StaffQueueRow) =>
   compareInstants(startedAt(kind, a), startedAt(kind, b)) || byFifo(kind)(a, b);
-/** The waiting section keeps the 05 order (by the tea's check-in). */
-const byCheckIn = (a: StaffQueueRow, b: StaffQueueRow) => byFifo('tea')(a, b);
+/** Post-serve (ux §2f): by the tea's served time, oldest first; ties in FIFO order. */
+const byServed = (a: StaffQueueRow, b: StaffQueueRow) =>
+  compareInstants(a.tea_served_at ?? a.tea_state_changed_at ?? '', b.tea_served_at ?? b.tea_state_changed_at ?? '') ||
+  byFifo('tea')(a, b);
 
 const tokens = (n: number) => `${n} ${n === 1 ? 'token' : 'tokens'}`;
 const teas = (n: number) => `${n} ${n === 1 ? 'tea' : 'teas'}`;
@@ -240,7 +244,7 @@ type Held = { row: StaffQueueRow; section: Section | null };
 /** `code`/`body`: kept for `not_owner`, whose holder name comes from the next read of the row (11-A). */
 type PlaceLine = { text: string; n: number; code?: string; body?: unknown };
 type Notice = { text: string; n: number };
-type FocusTarget = { kind: 'card'; id: string } | { kind: 'heading'; tab: Kind };
+type FocusTarget = { kind: 'card'; id: string } | { kind: 'heading'; tab: CounterTab };
 /** The visit a "⋯" was pressed for, and the list it was pressed in (focus goes back there). */
 type SheetTarget = { row: StaffQueueRow; section: Section };
 type Toast = { text: string; n: number };
@@ -298,13 +302,13 @@ function QueueWorkspace({
   /** Rows by card key as last rendered (the snapshot a leaving card keeps for its beat). */
   const rowsByKey = useRef(new Map<string, StaffQueueRow>());
   /** Card keys per section as last rendered (held ones included), and the keys the last read listed. */
-  const shownKeys = useRef<Record<Section, string[]>>({ tea: [], shake: [], waiting: [] });
-  const freshKeys = useRef<Record<Section, Set<string>>>({ tea: new Set(), shake: new Set(), waiting: new Set() });
+  const shownKeys = useRef<Record<Section, string[]>>({ tea: [], shake: [], postserve: [] });
+  const freshKeys = useRef<Record<Section, Set<string>>>({ tea: new Set(), shake: new Set(), postserve: new Set() });
   const summaryRefs = useRef(new Map<string, ComponentRef<typeof View>>());
   const summaryRefCallbacks = useRef(new Map<string, (n: ComponentRef<typeof View> | null) => void>());
   const moreRefs = useRef(new Map<string, ComponentRef<typeof View>>());
   const moreRefCallbacks = useRef(new Map<string, (n: ComponentRef<typeof View> | null) => void>());
-  const headingRefs = useRef<Record<Kind, ComponentRef<typeof Text> | null>>({ tea: null, shake: null });
+  const headingRefs = useRef<Record<CounterTab, ComponentRef<typeof Text> | null>>({ tea: null, shake: null, postserve: null });
 
   useEffect(() => {
     mounted.current = true;
@@ -378,7 +382,7 @@ function QueueWorkspace({
           const kind: Kind = cardKey.startsWith('shake:') ? 'shake' : 'tea';
           const visible = tabRef.current;
           const section: Section | null =
-            kind === 'tea' ? (visible === 'tea' ? 'tea' : visible === 'shake' ? 'waiting' : null) : visible === 'shake' ? 'shake' : null;
+            kind === 'tea' ? (visible === 'tea' ? 'tea' : visible === 'postserve' ? 'postserve' : null) : visible === 'shake' ? 'shake' : null;
           setHeld((prev) => ({ ...prev, [cardKey]: { row, section } }));
           later(BEAT_MS, () => release(cardKey));
         }
@@ -438,13 +442,12 @@ function QueueWorkspace({
           later(OTHER_CENTER_MS, () => setOtherCenter((prev) => (prev && prev.n === n ? null : prev)));
         }
       }
-      const kind = tabOf(section);
-      if (kind === tabRef.current) {
+      if (tabOf(section) === tabRef.current) {
         counter.current += 1;
         const n = counter.current;
         setPlaceLines((prev) => ({ ...prev, [`${section}|${keyOf(section, row)}`]: { text, n, code, body } }));
       } else {
-        showNotice(`Token ${formatToken(row.token_no)} on the ${kind} counter: ${text}`);
+        showNotice(`Token ${formatToken(row.token_no)} on the ${kindOf(section)} counter: ${text}`);
       }
     },
     [centerId, centerName, later, showNotice],
@@ -594,8 +597,8 @@ function QueueWorkspace({
   const rows = queue.rows;
   const lists = useMemo(() => {
     const out = {} as Record<Section, { shown: StaffQueueRow[]; fresh: StaffQueueRow[] }>;
-    for (const section of ['tea', 'shake', 'waiting'] as const) {
-      const sort = section === 'waiting' ? byCheckIn : byFifo(section);
+    for (const section of ['tea', 'shake', 'postserve'] as const) {
+      const sort = section === 'postserve' ? byServed : byFifo(section);
       const fresh = (rows ?? []).filter(FILTER[section]).sort(sort);
       const freshSet = new Set(fresh.map((r) => keyOf(section, r)));
       const extra = Object.entries(held)
@@ -673,9 +676,9 @@ function QueueWorkspace({
   };
 
   const byKey = new Map<string, StaffQueueRow>();
-  for (const section of ['tea', 'shake', 'waiting'] as const) {
+  for (const section of ['tea', 'shake', 'postserve'] as const) {
     const ordered =
-      section === 'waiting' ? lists.waiting.shown : [...sections[section].yours, ...sections[section].being, ...sections[section].fresh];
+      section === 'postserve' ? lists.postserve.shown : [...sections[section].yours, ...sections[section].being, ...sections[section].fresh];
     shownKeys.current[section] = ordered.map((r) => keyOf(section, r));
     freshKeys.current[section] = new Set(lists[section].fresh.map((r) => keyOf(section, r)));
     for (const r of lists[section].shown) byKey.set(keyOf(section, r), r);
@@ -771,11 +774,11 @@ function QueueWorkspace({
     const refuse = (code: string, body: unknown) => onRefusal(section, row, code, body);
     const more = () => openMenu(row, section);
     const endedLabel = cancelled.has(row.visit_id) ? '✓ Cancelled' : undefined;
-    const cardKind: Kind = section === 'shake' ? 'shake' : 'tea';
+    const cardKind = kindOf(section);
     return (
       <View key={id} style={s.item}>
-        {section === 'waiting' ? (
-          <WaitingForTeaCard
+        {section === 'postserve' ? (
+          <PostServeCard
             row={row}
             online={online}
             queueAction={queueAction}
@@ -814,8 +817,7 @@ function QueueWorkspace({
 
   const teaCount = sections.tea.badge;
   const shakeCount = sections.shake.badge;
-  const postServeCount = (rows ?? []).filter(inPostServe).length;
-  const waitingCount = lists.waiting.fresh.length;
+  const postServeCount = lists.postserve.fresh.length;
   const loaded = rows !== undefined;
 
   const sectionHeading = (key: string, text: string, label: string) => (
@@ -829,7 +831,6 @@ function QueueWorkspace({
     const count = kind === 'tea' ? teaCount : shakeCount;
     const title = kind === 'tea' ? 'Tea queue' : 'Shake queue';
     const sec = sections[kind];
-    const waiting = lists.waiting.shown;
     const other: Kind = kind === 'tea' ? 'shake' : 'tea';
     const items: ReactNode[] = [];
     if (filter === 'mine') {
@@ -901,26 +902,15 @@ function QueueWorkspace({
             {title}
           </Text>
           {items}
-          {kind === 'shake' && waiting.length > 0 ? (
-            <>
-              <Text
-                accessibilityRole="header"
-                accessibilityLabel={`Waiting for tea, ${waitingCount} ${waitingCount === 1 ? 'visit' : 'visits'}`}
-                style={s.subheading}
-              >
-                {`Waiting for tea · ${waitingCount}`}
-              </Text>
-              {waiting.map((r) => renderItem('waiting', r))}
-            </>
-          ) : null}
         </ScrollView>
       </View>
     );
   };
 
-  // Post-serve (ux §2f): B2 gives the tab and its heading; its cards are B3.
+  // Post-serve (ux §2f): served teas by served time, no filter; empty card when none.
   const postServeList = () => {
     const visible = tab === 'postserve';
+    const shown = lists.postserve.shown;
     return (
       <View
         key="postserve"
@@ -935,9 +925,18 @@ function QueueWorkspace({
             <RefreshControl refreshing={refreshing} onRefresh={onPullRefresh} accessibilityLabel="Refresh queue" colors={[colors.green]} />
           }
         >
-          <Text accessibilityRole="header" accessibilityLabel={`Post-serve, ${teas(postServeCount)}`} style={s.heading}>
+          <Text
+            ref={(n) => {
+              headingRefs.current.postserve = n;
+            }}
+            accessibilityRole="header"
+            accessibilityLabel={`Post-serve, ${teas(postServeCount)}`}
+            style={s.heading}
+          >
             Post-serve
           </Text>
+          {shown.map((r) => renderItem('postserve', r))}
+          {shown.length === 0 ? <EmptyCard text="No teas waiting for Tea done. Members usually tap Done with tea themselves." /> : null}
         </ScrollView>
       </View>
     );
