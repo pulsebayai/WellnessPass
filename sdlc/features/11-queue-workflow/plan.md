@@ -744,3 +744,12 @@ Checked against architecture.md (main da660fa, incl. 09), the approved spec (dec
 - **Local:** `run.sh fast` all pass; `bash -n 11_down.test.sh` clean.
 - **Assumptions:** [Certain] trigger count 5 (static, all migrations). [Likely] the A11 SQL tidy is behaviour-neutral at head (the strict branch was the one taken since A5; proven again by the A12 `db` job).
 - **Next:** tester A12 (label `mobile-e2e`, full suite on this head).
+
+#### tester · A12 · 2026-12-23
+- **Read:** plan A12, A11 handoff; `git fetch`: main still ea18c9f (no merge needed).
+- **Produced:** label `mobile-e2e` on PR #145 (after pushing 952930f `test: 11 A11 pre-merge tidy`); no code or test change in A12.
+- **PR suite, head 952930f, run 51283081050, attempt 1: success** — what changed, lint, typecheck, unit (incl. `mobile-native-unchanged`, `maestro-taps`, `test-pitfalls`), build, scripts volume 1/2 + 2/2, db (incl. `11_down` T19 "exactly 5, all enabled" ok and the A11 strict-path preludes/0035/0036/0038/0045), functions, web e2e, evidence summary.
+- **Android, run 51283085870 (`android-e2e`, label trigger), attempt 1: success** — all flows, not SUBSET: `24/24 Flows Passed in 21m 1s`, incl. the six reworked flows (staff-queue, staff-counter-switch, staff-cancel-refund, staff-guest, staff-guest-cancel, member-done-tea) and 10's `checkin-ice` on their first Maestro run. `#44 summary: flows=24 failed=0 phone_input=0 crash_anr=0 relaunch=0 settle_timeout=6`. APK **cold**: `E2E APK: built and stored (wp-e2e-apk-v1-0e32a12a…)` (AC-34: one cold build for 11-A, as planned). Push-time run 51283081118 skipped (no label yet), as expected.
+- **State:** A12 green on attempt 1; nothing fixed, nothing re-run (L-3). No regression run in flight at hand-off. testIDs: none.
+- **Assumptions:** [Certain] run ids and lines above are read from the job logs. [Likely] `settle_timeout=6` is the report-only #44 settle bound (8 s) being hit, not a failure (D-52; seen at 2 in earlier runs); recorded for the #44 count.
+- **Next:** verifier A12 (diff ⊆ Files that change incl. the A11 "Recorded at A11" table, Hard limits, approved test edits only, Proof of done 11-A rows); then reviewer A13.
