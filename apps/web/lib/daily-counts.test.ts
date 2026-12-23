@@ -6,7 +6,7 @@
 //   result; the page alone reads the clock for T);
 // - reads (fake client): `loadCenterTimezone(centerId)` = `centers.select('timezone').eq('id', id).maybeSingle()` through
 //   `validTimezone` (no Asia/Kolkata fallback); `loadDailyCounts(centerId, day)` = that read, then visits keyset-paged by
-//   token_no with `orders!orders_visit_center_fk(kind, state, queued_at, served_at)` (Risk 1), and credit-backs
+//   token_no with `orders!orders_visit_center_fk(kind, state, queued_at, ready_at, served_at)` (Risk 1, 11 B6), and credit-backs
 //   keyset-paged by id with `.gte('created_at', '<day − 1>T00:00:00Z')`; any page error or null data → null.
 // Architect rulings (spec API §9): 17 no `abortSignal` on any request; 18 a rejected request → null in both loaders,
 // and every request without a queued reply is recorded and asserted empty after each case; 19–21 need no test change.
@@ -15,6 +15,11 @@
 // module (W1a). No network. Fixture-style ids only; no names, no phones.
 // Red at the test commit: `apps/web/lib/daily-counts-query.ts` does not exist ("Cannot find module" / "Failed to load
 // url" from load(), ENOENT for the source check).
+// 11 B6 (spec AC-33 [B], E-13, O-7 (a); ux §6 "Made and collected"; aligned edits, owner default under the owner's 23 Dec
+// rule): the orders select adds `ready_at` (`queued_at, ready_at, served_at`); the result gains
+// `madeAndCollected: { tea, shake }`, each `{ made, collected }` = WaitStats | null over the whole day (made = ready_at −
+// queued_at, collected = served_at − ready_at, both timestamps set; orders without `ready_at` (days before R1.1) count in
+// neither); the hourly and day waits keep served_at − queued_at. Fixture orders carry `ready_at` (null unless given).
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -35,7 +40,7 @@ vi.mock('@/lib/supabase-server', () => ({
 import { supabaseServer } from '@/lib/supabase-server';
 
 // ---- local copy of the API §2 / §8 contract (never imported) ----
-type OrderState = 'queued' | 'preparing' | 'served' | 'completed' | 'locked' | 'cancelled';
+type OrderState = 'queued' | 'preparing' | 'ready' | 'served' | 'completed' | 'locked' | 'cancelled';
 type VisitRow = {
   id: string;
   kind: 'member' | 'guest';
@@ -43,11 +48,12 @@ type VisitRow = {
   end_reason: 'served' | 'staff_cancelled' | 'day_closed' | null;
   token_no: number;
   accepted_at: string;
-  orders: { kind: 'tea' | 'shake'; state: OrderState; queued_at: string | null; served_at: string | null }[];
+  orders: { kind: 'tea' | 'shake'; state: OrderState; queued_at: string | null; ready_at: string | null; served_at: string | null }[];
 };
 type CreditBackRow = { id: string; visit_id: string; entry_type: 'refund' | 'adjustment' };
 type KindCounts = { total: number; served: number; staffCancelled: number; dayClosed: number; active: number };
 type WaitStats = { n: number; medianMs: number; p90Ms: number };
+type MadeCollected = { made: WaitStats | null; collected: WaitStats | null };
 type DailyCounts = {
   serviceDay: string;
   member: KindCounts;
@@ -58,6 +64,7 @@ type DailyCounts = {
   tokensUsed: number;
   visitsByHour: Record<number, { member: number; guest: number }>;
   peakHour: number | null;
+  madeAndCollected: { tea: MadeCollected; shake: MadeCollected }; // 11 B6
 };
 type CountsModule = {
   parseCountsDay(raw: unknown, today: string): string;
@@ -128,7 +135,7 @@ const TZ = 'Asia/Kolkata';
 const DAY = '2026-12-16';
 const NOW_ISO = '2026-12-16T12:00:00.000Z'; // 17:30 IST → T = 2026-12-16 in Asia/Kolkata
 const DAYS_T = ['2026-12-16', '2026-12-15', '2026-12-14', '2026-12-13', '2026-12-12', '2026-12-11', '2026-12-10'];
-const VISITS_SELECT = 'id, kind, status, end_reason, token_no, accepted_at, orders!orders_visit_center_fk(kind, state, queued_at, served_at)';
+const VISITS_SELECT = 'id, kind, status, end_reason, token_no, accepted_at, orders!orders_visit_center_fk(kind, state, queued_at, ready_at, served_at)';
 const CREDIT_SELECT = 'id, visit_id, entry_type';
 
 /** IST wall time on 2026-12-16 → the PostgREST timestamptz text in UTC (IST = UTC + 5:30). */
@@ -142,8 +149,22 @@ const vid = (n: number) => `20000000-0000-4000-8000-${String(n).padStart(12, '0'
 const cid = (n: number) => `30000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 
 type O = VisitRow['orders'][number];
-const tea = (state: OrderState, queued: string | null, served: string | null = null): O => ({ kind: 'tea', state, queued_at: queued, served_at: served });
-const shake = (state: OrderState, queued: string | null, served: string | null = null): O => ({ kind: 'shake', state, queued_at: queued, served_at: served });
+const tea = (state: OrderState, queued: string | null, served: string | null = null, ready: string | null = null): O => ({
+  kind: 'tea',
+  state,
+  queued_at: queued,
+  ready_at: ready,
+  served_at: served,
+});
+const shake = (state: OrderState, queued: string | null, served: string | null = null, ready: string | null = null): O => ({
+  kind: 'shake',
+  state,
+  queued_at: queued,
+  ready_at: ready,
+  served_at: served,
+});
+/** 11 B6: no order of the day has a Ready time (days before R1.1). */
+const NO_READY = { tea: { made: null, collected: null }, shake: { made: null, collected: null } };
 function visit(n: number, kind: VisitRow['kind'], status: VisitRow['status'], endReason: VisitRow['end_reason'], accepted: string, orders: O[]): VisitRow {
   return { id: vid(n), kind, status, end_reason: endReason, token_no: n, accepted_at: accepted, orders };
 }
@@ -383,6 +404,7 @@ describe('daily-counts: aggregateDailyCounts golden day (AC-A8..A12, metric 3)',
       tokensUsed: 9,
       visitsByHour: { 7: { member: 2, guest: 0 }, 8: { member: 1, guest: 2 }, 10: { member: 2, guest: 2 } },
       peakHour: 10,
+      madeAndCollected: NO_READY,
     });
   });
 
@@ -398,6 +420,7 @@ describe('daily-counts: aggregateDailyCounts golden day (AC-A8..A12, metric 3)',
       tokensUsed: 0,
       visitsByHour: {},
       peakHour: null,
+      madeAndCollected: NO_READY,
     });
   });
 
@@ -533,6 +556,7 @@ function emptyCounts(): DailyCounts {
     tokensUsed: 0,
     visitsByHour: {},
     peakHour: null,
+    madeAndCollected: { tea: { made: null, collected: null }, shake: { made: null, collected: null } },
   };
 }
 const ws = (n: number): WaitStats => ({ n, medianMs: 1_000, p90Ms: 1_000 });
@@ -896,10 +920,99 @@ describe('daily-counts: source rules (plan A9 verifier items, Risk 1, FR-2)', ()
   it('the module names orders!orders_visit_center_fk, has no Asia/Kolkata literal and imports nothing from a packages/ path', async () => {
     await load(); // red for the same reason as every other case before the module exists
     const src = readFileSync(fileURLToPath(new URL('./daily-counts-query.ts', import.meta.url)), 'utf8');
-    expect(src.includes('orders!orders_visit_center_fk(kind, state, queued_at, served_at)')).toBe(true);
+    expect(src.includes('orders!orders_visit_center_fk(kind, state, queued_at, ready_at, served_at)')).toBe(true);
     expect(src.includes('orders_visit_fk')).toBe(false);
     expect(src.includes('Asia/Kolkata')).toBe(false);
     const specs = [...src.matchAll(/\bfrom\s*['"]([^'"]+)['"]/g), ...src.matchAll(/\bimport\s*\(\s*['"]([^'"]+)['"]/g)].map((m) => m[1]!);
     for (const s of specs) expect(s.includes('packages/')).toBe(false);
+  });
+});
+
+// =====================================================================================================================
+// 11 B6 — "Made and collected" (spec AC-33 [B], O-7 (a), E-13; ux §6): per kind, whole day, nearest rank as the waits.
+// made = ready_at − queued_at (both set, any state: a drink cancelled after Ready was still made); collected =
+// served_at − ready_at (both set). Orders without ready_at (served before R1.1) count in neither, but keep their
+// served_at − queued_at wait. Red at the test commit: no `madeAndCollected` key; the select has no `ready_at`.
+// =====================================================================================================================
+describe('daily-counts: 11 B6 made and collected (AC-33 [B], O-7 (a))', () => {
+  /**
+   * IST, all on D:
+   *  #1 member completed: tea completed q 09:00:00 r 09:03:10 s 09:03:50 (made 190 000, collected 40 000, wait 230 000);
+   *     shake served q 09:10:00 r 09:12:30 s 09:13:00 (made 150 000, collected 30 000, wait 180 000)
+   *  #2 guest active: tea served q 09:01:00 r 09:02:00 s 09:04:00 (made 60 000, collected 120 000, wait 180 000); shake locked
+   *  #3 member active: tea ready q 09:05:00 r 09:10:00 (made 300 000; not collected, no wait); shake locked
+   *  #4 member staff-cancelled: tea cancelled after Ready q 09:20:00 r 09:25:00 (made 300 000); shake cancelled (locked)
+   *  #5 member completed before R1.1: tea q 08:00:00 s 08:05:00, shake q 08:10:00 s 08:12:00, no ready_at
+   *     (waits 300 000 and 120 000 only)
+   *  #6 guest active: tea preparing q 09:30:00 (nothing)
+   * tea made [60 000, 190 000, 300 000, 300 000] → n 4, median idx 1 = 190 000, p90 idx ceil(3.6) − 1 = 3 = 300 000;
+   * tea collected [40 000, 120 000] → n 2, median 40 000, p90 120 000; shake made 150 000, collected 30 000 (n 1).
+   */
+  function readyDay(): VisitRow[] {
+    return [
+      visit(1, 'member', 'completed', 'served', ist('09:00:00'), [
+        tea('completed', ist('09:00:00'), ist('09:03:50'), ist('09:03:10')),
+        shake('served', ist('09:10:00'), ist('09:13:00'), ist('09:12:30')),
+      ]),
+      visit(2, 'guest', 'active', null, ist('09:01:00'), [tea('served', ist('09:01:00'), ist('09:04:00'), ist('09:02:00')), shake('locked', null)]),
+      visit(3, 'member', 'active', null, ist('09:05:00'), [tea('ready', ist('09:05:00'), null, ist('09:10:00')), shake('locked', null)]),
+      visit(4, 'member', 'cancelled', 'staff_cancelled', ist('09:20:00'), [tea('cancelled', ist('09:20:00'), null, ist('09:25:00')), shake('cancelled', null)]),
+      visit(5, 'member', 'completed', 'served', ist('08:00:00'), [tea('completed', ist('08:00:00'), ist('08:05:00')), shake('served', ist('08:10:00'), ist('08:12:00'))]),
+      visit(6, 'guest', 'active', null, ist('09:30:00'), [tea('preparing', ist('09:30:00')), shake('locked', null)]),
+    ];
+  }
+
+  it('made = ready − queued and collected = served − ready, medians and p90 by nearest rank, whole day per kind; pre-R1.1 rows and unready rows count in neither', async () => {
+    const m = await load();
+    expect(agg(m, readyDay()).madeAndCollected).toEqual({
+      tea: { made: { n: 4, medianMs: 190_000, p90Ms: 300_000 }, collected: { n: 2, medianMs: 40_000, p90Ms: 120_000 } },
+      shake: { made: { n: 1, medianMs: 150_000, p90Ms: 150_000 }, collected: { n: 1, medianMs: 30_000, p90Ms: 30_000 } },
+    });
+  });
+
+  it('the 08 waits keep served − queued (O-7 (a)): tea day {3, 230 000, 300 000}, hours 8 and 9; shake day {2, 120 000, 180 000}', async () => {
+    const m = await load();
+    const { waits } = agg(m, readyDay());
+    expect(waits.tea).toEqual({
+      day: { n: 3, medianMs: 230_000, p90Ms: 300_000 },
+      byHour: { 8: { n: 1, medianMs: 300_000, p90Ms: 300_000 }, 9: { n: 2, medianMs: 180_000, p90Ms: 230_000 } },
+    });
+    expect(waits.shake).toEqual({
+      day: { n: 2, medianMs: 120_000, p90Ms: 180_000 },
+      byHour: { 8: { n: 1, medianMs: 120_000, p90Ms: 120_000 }, 9: { n: 1, medianMs: 180_000, p90Ms: 180_000 } },
+    });
+  });
+
+  it('a day before R1.1 (no ready_at anywhere, the golden day) → made and collected null for both kinds, waits unchanged', async () => {
+    const m = await load();
+    const c = agg(m, goldenVisits(), goldenCreditBacks());
+    expect(c.madeAndCollected).toEqual(NO_READY);
+    expect(c.waits.tea.day).toEqual({ n: 6, medianMs: 90_000, p90Ms: 240_000 });
+  });
+
+  it('only open Ready drinks (nothing served yet) → made set, collected null', async () => {
+    const m = await load();
+    const c = agg(m, [visit(1, 'guest', 'active', null, ist('10:00:00'), [tea('ready', ist('10:00:00'), null, ist('10:01:30')), shake('locked', null)])]);
+    expect(c.madeAndCollected).toEqual({ tea: { made: { n: 1, medianMs: 90_000, p90Ms: 90_000 }, collected: null }, shake: { made: null, collected: null } });
+    expect(c.waits.tea.day, 'no served drink → no wait sample').toBeNull();
+  });
+
+  it('µs are dropped per timestamp (trunc_ms, as the waits): q …:10.000001, r …:15.123999, s …:20.500000 → made 5 123, collected 5 377', async () => {
+    const m = await load();
+    const v = visit(1, 'guest', 'active', null, '2026-12-16T05:00:10.000001+00:00', [
+      tea('served', '2026-12-16T05:00:10.000001+00:00', '2026-12-16T05:00:20.500000+00:00', '2026-12-16T05:00:15.123999+00:00'),
+      shake('locked', null),
+    ]);
+    expect(agg(m, [v]).madeAndCollected.tea).toEqual({ made: { n: 1, medianMs: 5_123, p90Ms: 5_123 }, collected: { n: 1, medianMs: 5_377, p90Ms: 5_377 } });
+  });
+
+  it('loadDailyCounts reads ready_at in the orders embed (exact select) and returns madeAndCollected from the read rows', async () => {
+    const m = await load();
+    use({ centers: [ok({ timezone: TZ })], visits: [ok(readyDay())], credit_ledger: [ok([])] });
+    const c = await m.loadDailyCounts(CENTER, DAY);
+    expect(callsOf(reqsTo('visits')[0]!, 'select')).toEqual([[VISITS_SELECT]]);
+    expect(VISITS_SELECT).toContain('orders!orders_visit_center_fk(kind, state, queued_at, ready_at, served_at)');
+    expect(c!.madeAndCollected).toEqual(agg(m, readyDay()).madeAndCollected);
+    expect(c!.madeAndCollected.tea.made).toEqual({ n: 4, medianMs: 190_000, p90Ms: 300_000 });
   });
 });
