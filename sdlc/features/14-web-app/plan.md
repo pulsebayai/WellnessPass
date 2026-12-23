@@ -104,3 +104,25 @@ Status: not written yet (planner writes steps after the spec gate). This file ho
   - [Likely] Playwright `context.clock` drives both tabs in `idle.spec.ts`.
   - [Uncertain] job time ≤ 10 min with WebKit on every PR.
 - **Next:** owner at the spec gate (OD-1..OD-6, L-1 items 1–3, conflicts a–d); planner writes the steps; tester writes tests per step after A1 is recorded.
+
+### 2026-12-23 — architect: spec conflicts resolved, owner decisions recorded
+- **Read:** CLAUDE.md, architecture.md, roadmap.md, `intent.md`, `spec.md` (12a899f), `ux.md` (f15d68f), this plan (tester handoff), `.github/workflows/deploy.yml` (prod trigger), `eslint.config.mjs`, `apps/web/playwright.config.ts`, `apps/web/lib/landing-no-db.test.ts`.
+- **Produced (spec.md only):**
+  - new sections "Spec gate resolutions" (C-1..C-4) and "Owner decisions" (OD-1..OD-4 decided, OD-5/OD-6/L-1 open);
+  - C-1: AC-11 + §3.6 `/scan` on web = static "no camera in the browser" screen with "Back to home" (not not-found); T7 lines updated;
+  - C-2: new AC-14 + §4.2a: watchdog = external classic `/wp-watchdog.js` under `script-src 'self'` (no hash), timer from window `load`, feature check, `<noscript>` line, `__wpBooted` set by `installWebPlatform()`; `no-cache` route in §4.3; T6 updated; lint/gitignore globs;
+  - C-3: one host `http://127.0.0.1:8081` for serve bind, `ci.env`, pw-web baseURL/webServer, console `NEXT_PUBLIC_WP_WEB_APP_URL`; T1/T2/T3 updated;
+  - C-4: no smoke skip; `deploy.yml` step 0 refuses a hosted deploy without `vars.WEB_APP_ORIGIN` / `secrets.VERCEL_WEB_APP_PROJECT_ID` (+ bypass on dev/staging) before any change; release-checklist prerequisite (§4.5, arch item 11);
+  - OD-1 domains in the origin table; OD-2 30 min for staff/center_admin/platform_admin, never members (§6.3, D-71 (c)); OD-3 app.json exception; OD-4 keep sentences (L-1 #2 withdrawn).
+- **State:** spec ready for the spec gate. No code, test or architecture.md change (architecture lock with 11). Each C-1..C-4 is an owner default (standing instruction 22 Dec 23:09).
+- **Assumptions:**
+  - [Certain] prod deploys only via owner-reviewed `deploy.yml` dispatch on `refs/heads/main`; no push-triggered prod deploy.
+  - [Certain] R1 prod has not been deployed and ships with R1.1 (roadmap).
+  - [Likely] Expo `output: single` `index.html` stays a blank root with `<script src>` tags (P6), so the watchdog is needed.
+  - [Likely] `http://127.0.0.1` is a secure context in Chromium and WebKit (`crypto.randomUUID`, `navigator.locks` available).
+- **Designer (next, ux.md only):**
+  - C-1: write the web `/scan` copy (heading, one body line: no camera in the browser, scan the printed QR at the counter with the phone camera; button "Back to home"); replace "`/scan` shows not found" in ux §3 Not-found row, §5 and UX-AC-W13; add a testID for the screen root if the tester asks.
+  - C-2: ux §3 "Unsupported browser" row: drop "watchdog, as the TV D-61"; describe it as "the app has not started 20 s after the page loaded, or a required feature is missing"; copy stays fixed text (it lives in `/wp-watchdog.js` and `index.html`, not RN).
+  - OD-4: ux §1 keeps both current `/c` sentences and adds only the link (the "Using the Wellness Pass Android app?" reword is withdrawn).
+- **Tester:** follow C-1..C-4 in T1/T2/T6/T7/T8; L-1 #2 withdrawn; L-1 #1 and #3 wait for the owner.
+- **Next:** owner spec gate (OD-5 open, OD-6, L-1 #1/#3); planner writes steps (A1 spike first).

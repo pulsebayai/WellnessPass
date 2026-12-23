@@ -1,5 +1,5 @@
 # Spec: 14 web-app (Wellness Pass in the browser, Expo web)
-Status: **draft** (technical sections, architect, 23 Dec 2026) · Intent: approved (owner 23 Dec, `intent.md`) · Branch `feat/14-web-app` at 0a3a743 (main 0585d42 + intent) · Architecture lock: **held by 11** until 11-A merges, so every architecture.md change is listed under "Proposed architecture changes" only · Schema lock: not needed (no migration)
+Status: **draft, ready for the spec gate** (technical sections, architect, 23 Dec 2026; spec/ux conflicts C-1..C-4 resolved and owner decisions OD-1..OD-4 of 23 Dec 12:40 recorded, see "Spec gate resolutions" and "Owner decisions") · Intent: approved (owner 23 Dec, `intent.md`) · Branch `feat/14-web-app` at 0a3a743 (main 0585d42 + intent) · Architecture lock: **held by 11** until 11-A merges, so every architecture.md change is listed under "Proposed architecture changes" only · Schema lock: not needed (no migration)
 
 Evidence tags: **[Evidence: …]** = observed in this repo or in a probe run for this spec. **[Likely]** = from documentation or library source, not run here. **[Uncertain]** = needs the day-1 spike (A1). Owner decisions are marked **OWNER**; architect defaults (taken under the standing instruction of 22 Dec 23:09 unless the owner objects) are marked **DEFAULT**.
 
@@ -46,7 +46,8 @@ A detached worktree at 0a3a743 with `pnpm install --frozen-lockfile --ignore-scr
 - **AC-8 No CSP violations.** The member flow (and the staff flow in 14-B) runs in Chromium and WebKit with **0 `securitypolicyviolation` events** and 0 page errors.
 - **AC-9 `/c/<slug>`.** The page keeps its current text and adds one link whose href is exactly `${NEXT_PUBLIC_WP_WEB_APP_URL}/checkin/<slug>`. Visible text is identical for every valid slug (no DB read, no centre name; D-47).
 - **AC-10 D-51 on web.** Route params stay ids, flags or numbers checked against a server read. After sign-in, the only return target honoured is `/checkin/<slug>` with `isValidCenterSlug(slug)`; anything else goes home. `e2e-scan` is absent. `/_sitemap` and unknown paths show the fixed not-found screen.
-- **AC-11 Scan on web.** `/scan` on web renders `scan.web.tsx`, which imports no `expo-camera` and requests no camera permission. Copy is the designer's.
+- **AC-11 Scan on web (C-1).** `/scan` on web renders `scan.web.tsx`: a **static screen, not the not-found screen**. It imports no `expo-camera`, requests no camera permission, reads no param and calls no Supabase. Content: one heading and one body line that say plainly that the browser version has no camera scanner and that the member scans the printed QR code at the counter with the phone's own camera app, plus one primary button "Back to home" (`router.replace('/')`). Exact copy is the designer's (ux.md). Nowhere on web links to `/scan` (the wallet shows the web hint card instead, ux §5); the screen exists only for a typed URL, history entry or old link.
+- **AC-14 Start-up fallback (C-2).** The web app's `index.html` carries no inline script. A same-origin classic script `/wp-watchdog.js` (§4.2a) shows the ux "unsupported browser" fallback when a required browser feature is missing, or when the app has not started 20 s after the window `load` event; `<noscript>` shows the ux JavaScript-off line. 0 CSP violations in every case.
 - **AC-12 Polling.** Staff queue, member status and settings polling pause while `document.visibilityState === 'hidden'` (AppState via RNW, P9) and read once on return (D-57).
 - **AC-13 Accessibility.** Every web screen has axe 0 serious/critical. Every `announceForAccessibility` call reaches a polite live region on web (§3.5). Targets are ≥ 48 CSS px. Keyboard operation and visible focus are covered in §5.
 
@@ -72,7 +73,8 @@ A detached worktree at 0a3a743 with `pnpm install --frozen-lockfile --ignore-scr
 ## UX flows & screens
 **See ux.md** (designer draft f15d68f: §0–§5 flows and states, §6 UX-AC-W1..W13, §7 testIDs); the orchestrator merges it here.
 **Placeholder: designer.** Inputs the designer needs from this spec:
-- web `/scan` copy (AC-11);
+- web `/scan` static-screen copy (AC-11, C-1: heading, one body line, "Back to home"; replaces ux "`/scan` shows not found");
+- the unsupported-browser and `<noscript>` copy is fixed text inside `/wp-watchdog.js` and `index.html` (AC-14, C-2), so ux §3 must not call it "a watchdog as the TV" (no inline script);
 - the `/c/<slug>` link text (AC-9, additive; no change to the two pinned sentences, see §2.4);
 - Sign out placement on every signed-in screen;
 - the idle sign-out notice;
@@ -117,10 +119,10 @@ export function withCors(handler: (req: Request) => Promise<Response>): (req: Re
 
   | Env | `WEB_APP_ORIGINS` |
   |---|---|
-  | local / CI | `http://localhost:8081` (`supabase/functions/ci.env`); see the A1 fallback |
-  | dev | dev web-app origin (OWNER, §Owner decisions OD-1) |
-  | staging | staging web-app origin |
-  | prod | prod web-app origin only |
+  | local / CI | `http://127.0.0.1:8081` (`supabase/functions/ci.env`; C-3: the same host as the serve bind); see the A1 fallback |
+  | dev | `https://wellnesspass-app-dev.vercel.app` (OD-1, owner 23 Dec 12:40) |
+  | staging | `https://wellnesspass-app-staging.vercel.app` (OD-1) |
+  | prod | `https://wellness-pass-app.vercel.app` only (OD-1) |
 
   `deploy.yml` refuses to set a non-`https://` value on a hosted target.
 - **Local-stack caveat [Uncertain → spike A1]:** the existing tests note that "the LOCAL stack's gateway adds `*` itself" [Evidence: `smoke.spec.ts` comment l.170, `if (!LOCAL)` guards]. If the local gateway also answers or overwrites CORS, then:
@@ -136,6 +138,7 @@ export function withCors(handler: (req: Request) => Promise<Response>): (req: Re
   - web app `GET /` → 200, CSP header exact (§4.4), `X-Frame-Options: DENY`;
   - `GET /_expo/static/js/web/does-not-exist.js` → 404;
   - `GET /c/<smoke slug>` on the console → link href = prod web-app origin + `/checkin/<slug>`.
+  - **No skip (C-4).** These rows never skip when the prod web app or origin is missing; they fail. The prerequisite is enforced earlier, at deploy time (§4.5 step 0) and in the release checklist, so a prod deploy of a main holding 14-A cannot happen before `vars.WEB_APP_ORIGIN`, `secrets.VERCEL_WEB_APP_PROJECT_ID` and the prod web-app Vercel project exist.
 
 ### 2. PIN per-IP limit from browsers (D-19, D-13)
 - The browser calls `pin-login`/`pin-change` **directly** (intent O-2 (a)). On hosted, `PIN_LOGIN_CLIENT_IP_HEADER=cf-connecting-ip` is the browser's public IP [Likely: same path as the APK today]. No forwarding secret is involved: `PIN_LOGIN_FORWARD_SECRET` stays console-only and is never in a browser bundle (AC-1 check).
@@ -149,12 +152,12 @@ export function withCors(handler: (req: Request) => Promise<Response>): (req: Re
 - Idempotency keys on web come from `expo` `uuid.v4()` → `crypto.randomUUID()` (P7), so `checkin.ts`, `useQueueAction.ts` and `GuestVisitSheet.tsx` need no change. D-48 and D-53 hold as written.
 
 ### 4. `/c/<slug>` landing (console project, `apps/web/app/c/[slug]/page.tsx`)
-- **Change:** add one link below the existing two sentences: `<a href={`${WEB_APP_URL}/checkin/${slug}`}>` with the designer's text.
+- **Change (OD-4, owner 23 Dec 12:40: add the link, keep both sentences):** add one link below the existing two sentences, which stay word for word: `<a href={`${WEB_APP_URL}/checkin/${slug}`}>` with the designer's text.
   - `WEB_APP_URL` = `process.env.NEXT_PUBLIC_WP_WEB_APP_URL`, validated at module load as an origin (same regex as `parseOrigins`). If it is unset or invalid → **no link** (the page is exactly today's).
   - `slug` has already passed `isValidCenterSlug`, so it is `[a-z0-9-]` and safe in a path.
 - The page still reads nothing (no DB, cookie, session or header), so there is no existence oracle (D-47). Visible text is identical for all valid slugs.
 - **Pinned 04 test:** `checkin-landing.spec.ts` checks the two sentences (`BODY` substring, `CAMERA_NOTE`), forbidden words and "identical innerText for a known and an unknown slug". An additive link whose text is the same for every slug and avoids "credit/balance/token" keeps it **green unedited** [Evidence: test reads `innerText`, not `href`].
-  - **OWNER (OD-4):** if the designer wants to *reword* either pinned sentence (e.g. "open the Wellness Pass app" is no longer the only way), that is an owner-approved edit of `checkin-landing.spec.ts` constants `BODY`/`CAMERA_NOTE`. Recommendation: keep both sentences (both stay true) and add the link. No test edit.
+  - **OD-4 decided (owner 23 Dec 12:40):** keep both sentences and add the link; no edit of `checkin-landing.spec.ts` or `smoke.spec.ts:68`. The ux.md §1 reword ("Using the Wellness Pass Android app? …", replacing both sentences) is withdrawn; the designer aligns ux §1.
 - `QR_HOSTS`, `centerQrUrl`, posters and the in-app scanner are unchanged (D-47).
 
 ### 5. Web routes and D-51
@@ -199,12 +202,13 @@ Rule: **platform code lives in `*.web.ts(x)` siblings** (Metro resolves `.web` f
 - `src/lib/webPlatform.ts` (new, native: exports `installWebPlatform(): void` as a no-op) and `src/lib/webPlatform.web.ts` (new).
 - `installWebPlatform()` on web:
   - (a) creates one visually hidden `<div aria-live="polite" aria-atomic="true">` and replaces RNW's no-op `AccessibilityInfo.announceForAccessibility` with a function that sets the div's `textContent` (clear, then set on the next frame, so repeated identical messages are announced);
-  - (b) starts the idle sign-out watcher (§6.3).
+  - (b) starts the idle sign-out watcher (§6.3);
+  - (c) first of all, sets `window.__wpBooted = true` and removes the watchdog fallback if it is showing (§4.2a, C-2).
 - `src/app/_layout.tsx`: add `import { installWebPlatform } from '../lib/webPlatform'` and one call next to `initSentry()`. This is the **only** edit to an existing Android source file. It is JS-only: the APK's native side and fingerprint are unaffected, and the Android bundle gains a no-op.
 - Rejected alternative: wrapping every `announceForAccessibility` call site (≈ 15 files). That changes many native files for a web-only gap.
 
 ### 3.6 Camera and the scan routes on web
-- `src/app/scan.web.tsx` (new route sibling): static screen with designer copy and one "Back" button. It imports nothing from `expo-camera`, `CameraPermissionScreen` or `ScannerScreen` [Likely: Expo Router supports platform-extension route files when a non-platform sibling exists; spike A1 confirms that `scan` resolves to the `.web` file in the export and that no `expo-camera` web code is in the web bundle].
+- `src/app/scan.web.tsx` (new route sibling): static screen per AC-11 (C-1): designer copy (no camera in the browser; scan the printed QR at the counter with the phone camera) and one "Back to home" button (`router.replace('/')`), no param read, no Supabase call. It is **not** `NotFoundScreen`. It imports nothing from `expo-camera`, `CameraPermissionScreen` or `ScannerScreen` [Likely: Expo Router supports platform-extension route files when a non-platform sibling exists; spike A1 confirms that `scan` resolves to the `.web` file in the export and that no `expo-camera` web code is in the web bundle].
 - Fallback if Expo Router does not take the sibling: a Metro `resolver.resolveRequest` rule in `metro.config.js` maps `expo-camera` to an empty stub **only when `platform === 'web'`**, and `scan.tsx` branches on `Platform.OS`. This fallback edits a native file and is used only if A1 fails.
 - `e2e-scan.tsx` is excluded on web by the existing `blockList`, because the export pins `EXPO_PUBLIC_WP_SCAN_HOOK=0` [Evidence: P6]. AC-1 adds a build-time check.
 - Web Permissions-Policy forbids camera (§4.4), so even a regression cannot open it.
@@ -238,14 +242,30 @@ Rule: **platform code lives in `*.web.ts(x)` siblings** (Metro resolves `.web` f
 ## Hosting
 ### 4.1 Vercel project
 - One **new Vercel project per environment** (owner decision O-1 (a), approved): `wp-web-app-dev`, `wp-web-app-staging`, `wp-web-app-prod`. Framework preset: "Other" (no build on Vercel; deploys are prebuilt from CI).
-- **Domains (OWNER OD-1):** proposal `wellnesspass-app-dev.vercel.app`, `wellnesspass-app-staging.vercel.app` and **`wellness-pass-app.vercel.app`** (prod). Each origin goes into that environment's `WEB_APP_ORIGINS` and `NEXT_PUBLIC_WP_WEB_APP_URL`.
+- **Domains (OD-1, owner 23 Dec 12:40: as proposed):** `wellnesspass-app-dev.vercel.app`, `wellnesspass-app-staging.vercel.app` and **`wellness-pass-app.vercel.app`** (prod). Each origin goes into that environment's `WEB_APP_ORIGINS` and `NEXT_PUBLIC_WP_WEB_APP_URL`.
 - **Vercel Deployment Protection:** on for dev and staging, as for the console (hosted CI uses a bypass cookie scoped to the web-app origin, secret `VERCEL_WEB_APP_BYPASS`); off for prod. Preflights go to Supabase, not Vercel, so protection does not affect CORS.
 - Vercel function region is irrelevant: static only, no server code.
 
 ### 4.2 Build and output
 - **Root `package.json` scripts (new):**
   - `"build:web-app": "node scripts/web-app-build.ts"`. It sets `WP_WEB=1` and `EXPO_PUBLIC_WP_SCAN_HOOK=0`, runs `pnpm --filter @wp/mobile exec expo export -p web --output-dir dist-web --clear`, runs the AC-1 checks, then writes **`.vercel/output/`** (Build Output API v3): `static/` = the export, plus `config.json` with the routes in §4.3.
-  - `"serve:web-app": "node scripts/web-app-serve.ts"`: a tiny Node `http` server on `127.0.0.1:8081` that reads `.vercel/output/config.json` and applies **the same headers and fallback** (CI and local only).
+  - `"serve:web-app": "node scripts/web-app-serve.ts"`: a tiny Node `http` server that **listens on host `127.0.0.1`, port 8081** (defaults; `--port` overrides the port, the host is fixed) and reads `.vercel/output/config.json` and applies **the same headers and fallback** (CI and local only).
+  - **One host everywhere (C-3, DEFAULT):** the local/CI web-app origin is exactly `http://127.0.0.1:8081`: the serve bind, `ci.env` `WEB_APP_ORIGINS`, the pw-web `baseURL` default and `webServer.url`, and the console `web e2e` job's `NEXT_PUBLIC_WP_WEB_APP_URL`. `localhost` is not used: Node ≥ 17 may resolve it to `::1` first, which a `127.0.0.1` bind does not answer, and a `localhost` page would be a different origin from the CORS list. `http://127.0.0.1` is a secure context, so `crypto.randomUUID` and `navigator.locks` work; the page and the local Supabase (`127.0.0.1:54321`) differ by port, so every function call stays cross-origin and the browser still exercises CORS.
+- **Lint and git hygiene:** add `'**/dist-web/**'`, `'**/.vercel/**'` and `'scripts/web-app/static/**'` to the `ignores` of `eslint.config.mjs`, and `dist-web/` and `.vercel/` to `.gitignore` (build outputs; the watchdog is browser ES5 with DOM globals).
+
+### 4.2a Start-up watchdog and `<noscript>` (C-2, DEFAULT: external file, no hash)
+Decision: keep a watchdog, as a **same-origin external classic script**, covered by `script-src 'self'` (no hash, no `'unsafe-inline'`). Dropping it was rejected: Expo's `output: single` `index.html` is an empty root plus `<script src>` bundle tags (P6), so a failed or unsupported bundle leaves a blank white page with no message (UX-AC-W12 needs one). A CSP hash was rejected: it ties the CSP to the exact inline bytes, so any copy edit silently breaks the page or the test.
+- **Source:** `scripts/web-app/static/wp-watchdog.js` (new, plain ES5, no module syntax, no `eval`, no `innerHTML`; < 2 KB). `web-app-build.ts` copies it to `static/wp-watchdog.js` and post-processes the exported `index.html`:
+  - inserts `<script src="/wp-watchdog.js"></script>` as the **first** element of `<head>` (classic, not `defer`/`async`/`module`, so it runs before the bundle tags);
+  - inserts `<noscript>Turn on JavaScript to use Wellness Pass.</noscript>` (ux copy) as the first child of `<body>`;
+  - nothing else in `index.html` changes; `checkExport` refuses an `index.html` with any `<script>` lacking `src`.
+- **Behaviour:**
+  1. On run, feature check: `window.crypto && crypto.randomUUID`, `window.AbortController`, `window.BroadcastChannel`, `navigator.locks`, `window.localStorage` *existence* (access may throw; a throwing storage is the app's "storage blocked" screen, not this one). Any missing → show the fallback at once (on `DOMContentLoaded`).
+  2. Otherwise, on window `load` start a 20 s timer (from `load`, not navigation start, so a slow 4G download of the bundle never triggers it). When it fires, if `window.__wpBooted !== true`, show the fallback.
+  3. **Fallback:** a `<div id="wp-fallback" data-testid="unsupported-browser" role="alert">` built with `createElement`/`textContent` (inline `style` attribute only, allowed by `style-src 'unsafe-inline'`), with the ux h1 and body copy as fixed strings, appended to `<body>`; the app root is hidden (`style.display='none'`).
+- **App side:** `installWebPlatform()` (§3.5) sets `window.__wpBooted = true` first, and removes `#wp-fallback` and un-hides the root if they exist (a late boot wins).
+- **Caching:** `/wp-watchdog.js` is not hashed, so it is `Cache-Control: no-cache` (route in §4.3).
+- Copy lives in this file and in `index.html`, not in RN components; the designer owns the strings (ux §3) and the builder copies them exactly.
 - **Script guards:** both scripts read no secrets.
   - `web-app-build.ts` takes the public `EXPO_PUBLIC_SUPABASE_URL`, `EXPO_PUBLIC_SUPABASE_ANON_KEY` (publishable key on staging/prod, D-67), `EXPO_PUBLIC_SENTRY_DSN` and `EXPO_PUBLIC_WP_ENV` from the environment.
   - Refusals (AC-1): a URL that is not a Supabase/local origin, a key that starts with `sb_secret_`, or a JWT key whose payload `role` is `service_role`.
@@ -256,7 +276,7 @@ Rule: **platform code lives in `*.web.ts(x)` siblings** (Metro resolves `.web` f
 2. `{ src: '^/(.*)$', headers: <security headers §4.4>, continue: true }`
 3. `{ handle: 'filesystem' }`
 4. `{ src: '^/_expo/.*$', status: 404 }` (a missing hashed file never becomes HTML)
-5. `{ src: '^/(.*)$', dest: '/index.html', headers: { 'Cache-Control': 'no-cache' } }` (SPA fallback; `index.html` itself also gets `no-cache` through a route `{ src: '^/(index\\.html)?$', headers: { 'Cache-Control': 'no-cache' }, continue: true }` placed before 3)
+5. `{ src: '^/(.*)$', dest: '/index.html', headers: { 'Cache-Control': 'no-cache' } }` (SPA fallback; `index.html` itself also gets `no-cache` through a route `{ src: '^/(index\\.html)?$', headers: { 'Cache-Control': 'no-cache' }, continue: true }` placed before 3, and `/wp-watchdog.js` through `{ src: '^/wp-watchdog\\.js$', headers: { 'Cache-Control': 'no-cache' }, continue: true }` placed right after it, also before 3 (C-2))
 
 `favicon.ico`: `public, max-age=3600`. `metadata.json` is deleted from the output (not needed).
 
@@ -271,13 +291,14 @@ Strict-Transport-Security: max-age=63072000; includeSubDomains
 Cross-Origin-Opener-Policy: same-origin
 ```
 - On the local CI server, `upgrade-insecure-requests` and HSTS are omitted (the stack is `http://127.0.0.1`). The build script emits both only for `https` Supabase URLs.
-- **`script-src 'self'`**, with no `'unsafe-inline'` and no `'unsafe-eval'`: the export has no inline script [Evidence: P6 `index.html`], and no `eval` runs in browsers (P7). Async route chunks load as same-origin `<script src>`.
+- **`script-src 'self'`**, with no `'unsafe-inline'`, no hash and no `'unsafe-eval'`: the export has no inline script [Evidence: P6 `index.html`], the watchdog is the external `/wp-watchdog.js` (§4.2a), and no `eval` runs in browsers (P7). Async route chunks load as same-origin `<script src>`.
 - **`style-src 'unsafe-inline'`:** needed for the inline `<style id="expo-reset">` and RNW's runtime stylesheet [Evidence: P6; RNW behaviour Likely]. Risk is low because scripts stay strict; the console uses the same. Later tightening: a `'sha256-…'` hash of `expo-reset` once A1 proves RNW needs no inline `<style>` text.
 - **`connect-src`** has no `'self'`, because no same-origin fetch is needed after §3.4.
 - **Sentry:** one listed ingest host family, the same as the console. Event payloads are scrubbed (§3.7).
 - No Trusted Types in R1.1 (later item; RNW compatibility is unproven).
 
 ### 4.5 Deploy order (`deploy.yml`; per environment)
+0. **Web-app precheck (new, first step of the deploy job, C-4):** on every hosted target (dev, staging, prod) the job fails, before `db push` or any other change, if `vars.WEB_APP_ORIGIN` is empty or not `https://` (same regex as `parseOrigins`), or `secrets.VERCEL_WEB_APP_PROJECT_ID` is empty; for dev/staging also `secrets.VERCEL_WEB_APP_BYPASS`. Fixed message `web-app config missing for <target>` (names the missing variable, never a value). So a deploy of a main holding 14-A either has everything the web app, CORS and the smoke rows need, or changes nothing.
 1. `db push` (nothing new).
 2. Functions: the four wrapped functions redeploy with `--no-verify-jwt` (unchanged command lines).
 3. **`supabase secrets set WEB_APP_ORIGINS="$WEB_APP_ORIGIN"`** (new; from `vars.WEB_APP_ORIGIN`, https only).
@@ -293,6 +314,10 @@ The web app deploys after functions and the secret, so a new web-app build never
 - `secrets.VERCEL_WEB_APP_PROJECT_ID`;
 - for dev/staging, `secrets.VERCEL_WEB_APP_BYPASS`;
 - the existing `vars.SUPABASE_URL`, the publishable/anon key and the Sentry DSN are reused.
+
+**Prod prerequisite (C-4; release checklist and deploy order):** before the **first prod deploy of a main that holds 14-A**, the owner creates the prod web-app Vercel project (`wellness-pass-app`, protection off, OD-1) and sets, on the GitHub `prod` environment, `vars.WEB_APP_ORIGIN=https://wellness-pass-app.vercel.app` and `secrets.VERCEL_WEB_APP_PROJECT_ID`. dev must have its own set before 14-A merges (the merge deploys dev), staging before the R1.1 staging deploy. Step 0 enforces all three.
+- **Timing:** R1 prod has not been deployed (roadmap: prod stays as it is until R1.1 passes its gate) and ships with R1.1, so in the planned order the first prod deploy already holds 14-A and the prerequisite sits in the R1.1 release checklist.
+- **Other paths that would deploy prod earlier:** only one exists, a manual `deploy.yml` dispatch with target `prod`, which runs only on `refs/heads/main` (HEAD at dispatch) and needs the owner as the `prod` environment reviewer. There is no push-triggered prod deploy and no way to dispatch an older main SHA. So: an owner-dispatched prod deploy *before* 14-A merges deploys pre-14-A code and is unaffected (and its smoke run predates the new rows); any prod dispatch *after* 14-A merges (an R1 go-live, a hotfix) needs the prerequisite, and step 0 stops it cleanly if it is missing. `regression.yml` prod smoke is read-only and does not deploy; run against a prod that was last deployed before 14-A it would fail the new rows, which is correct (smoke follows a deploy).
 
 ### 4.6 Rollback
 - Web app: Vercel "promote previous deployment" (static, instant).
@@ -312,7 +337,7 @@ The web app deploys after functions and the secret, so a new web-app build never
 - No cookies on the web-app origin. `form-action 'none'` plus no `<form>` element means a PIN is never submitted as a GET query. RNW `TextInput` is not in a form [Likely; the tester asserts no `form` element on the sign-in screen].
 
 ### 6.3 Shared-tablet idle timeout
-- **Proposed value (OWNER OD-2):** `IDLE_SIGN_OUT_MS = 30 min` for accounts with a `staff` or `center_admin` role (from `my_role_assignments`, already read), and **no idle sign-out for member-only accounts** (own phone).
+- **Decided (OD-2, owner 23 Dec 12:40):** `IDLE_SIGN_OUT_MS = 30 min` for accounts with a `staff`, `center_admin` or `platform_admin` role (from `my_role_assignments`, already read; "staff/admins"), and **no idle sign-out for member-only accounts** (own phone). Options (b) and (c) below were not chosen.
   - Reason: staff wait between peaks; 15 min would force a PIN entry at most peak starts, while 30 min still clears a tablet left unattended after a shift.
   - Option (b): 30 min for everyone (members then sign in again at nearly every visit).
   - Option (c): 15 min for staff (stricter, more PIN entries).
@@ -353,7 +378,8 @@ A counter tablet that sleeps hides the page, so polling pauses (correct, D-57). 
 | Mobile new | `src/lib/secureStorage.web.ts`, `useOnline.web.ts`, `webPlatform.ts`, `webPlatform.web.ts`, `sentry.web.ts`, `src/app/scan.web.tsx` | §3 |
 | Mobile (designer-dependent) | `SignInScreen.tsx`/`SetPinScreen.tsx` (web-only autofill props), Sign out placement, signed-out `/checkin/<slug>` | §2.5, §6.6 |
 | Console | `apps/web/app/c/[slug]/page.tsx` | link (AC-9) |
-| Scripts | `scripts/web-app-build.ts`, `scripts/web-app-serve.ts` (new), root `package.json` (2 scripts) | §4.2 |
+| Scripts | `scripts/web-app-build.ts`, `scripts/web-app-serve.ts`, `scripts/web-app/static/wp-watchdog.js` (new), root `package.json` (2 scripts) | §4.2, §4.2a |
+| Repo config | `eslint.config.mjs` (3 ignore globs), `.gitignore` (`dist-web/`, `.vercel/`) | §4.2 |
 | CI | `.github/workflows/ci.yml` (job `web-app e2e`), `deploy.yml` (secret + web-app step), `regression.yml` (hosted web-app subset) | §4.5, Test strategy |
 | Lockfile | `pnpm-lock.yaml` | 2 deps |
 
@@ -364,7 +390,10 @@ A counter tablet that sleeps hides the page, so polling pauses (correct, D-57). 
 - `eas-scan-hook.test.sh` (no eas.json change);
 - jest suites (native files untouched).
 
-**Existing tests needing owner-approved edits:** none, unless OD-4 (reword the `/c` sentences) or the A1 fallback forces otherwise.
+**Existing tests needing owner-approved edits (L-1, Test strategy T10):** two, both pending owner approval at the spec gate:
+1. `apps/web/lib/landing-no-db.test.ts:47`: allow exactly `process.env.NEXT_PUBLIC_WP_WEB_APP_URL` (every other `process.env` stays forbidden). Needed by §4.
+2. `apps/web/playwright.config.ts:44`: add `testIgnore: /\/web-app\//` to the `chromium` project (additive), or the zero-edit alternative `*.wa.ts`.
+The `/c` sentence edits are no longer needed (OD-4 keeps both sentences). The A1 fallback needs no existing-test edit.
 
 ## Backward compatibility
 - **APK:**
@@ -384,10 +413,11 @@ A counter tablet that sleeps hides the page, so polling pauses (correct, D-57). 
 2. **D-71 (new) Web app:**
    - (a) hosting and headers via the Build Output API, as in §4;
    - (b) CORS only on `pin-login`, `pin-change`, `member-checkin` and `queue-action`, for the exact origins in `WEB_APP_ORIGINS` (fail closed, no credentials, preflight before any I/O); `console-admin` stays CORS-free;
-   - (c) browser session in localStorage, `detectSessionInUrl:false`, CSP `script-src 'self'`, idle sign-out for staff/center_admin accounts, visible local sign-out;
+   - (c) browser session in localStorage, `detectSessionInUrl:false`, CSP `script-src 'self'` (no inline script; start-up watchdog as the external `/wp-watchdog.js`), idle sign-out after 30 min for staff/center_admin/platform_admin accounts and none for member-only accounts (OD-2), visible local sign-out;
    - (d) platform code only in `.web` siblings, plus the `_layout.tsx` hook;
    - (e) `WP_WEB=1` only on the web-app build, `platforms` set in `app.config.ts`, and no `apps/mobile` scripts (fingerprint);
-   - (f) no camera on web in R1.1, and `/c/<slug>` links to the web app's `/checkin/<slug>`;
+   - (f) no camera on web in R1.1 (`/scan` on web = a static "no camera in the browser" screen), and `/c/<slug>` links to the web app's `/checkin/<slug>`;
+   - (h) `deploy.yml` step 0 refuses a hosted deploy without the web-app config (C-4); local/CI origin `http://127.0.0.1:8081` (C-3);
    - (g) tests per the D-07 analogue below.
    - Accepted risks: O-2, O-3 (owner 23 Dec) and the risks below.
 3. **Stack → apps/mobile:**
@@ -406,7 +436,8 @@ A counter tablet that sleeps hides the page, so polling pauses (correct, D-57). 
 11. **Release & regression policy:**
     - (1) PR job `web-app e2e` (D-07 analogue below);
     - (3c) release checklist from 14: the staff queue flow on the pilot tablet's real browser (intent metric 1) and on one Android phone in Chrome, the web check-in stopwatch (≥ 10 samples), Sign out and idle sign-out on a shared tablet;
-    - prod smoke rows from API §1.
+    - prod smoke rows from API §1;
+    - (3) release prerequisite: the prod web-app project and `vars.WEB_APP_ORIGIN` / `secrets.VERCEL_WEB_APP_PROJECT_ID` exist before the first prod deploy of a main holding 14-A (§4.5).
 12. **Sentry:** `wp-mobile` also receives web events (`dist: web`; DOM and console breadcrumbs off).
 13. **Test paths:** unchanged if the web-app Playwright specs live under `apps/web/e2e/web-app/**` (recommended); a new location would need adding.
 
@@ -429,13 +460,23 @@ A counter tablet that sleeps hides the page, so polling pauses (correct, D-57). 
 ## Out of scope
 Everything in the intent's out-of-scope list (iOS native, store listings, PWA/offline/service worker, push, tablet redesign, admin features, iOS vibration fallback). Also out: camera on web, a same-origin proxy, Trusted Types and per-platform analytics columns.
 
-## Owner decisions needed (spec gate; recommendation first)
-- **OD-1 Web-app domains:** `wellnesspass-app-dev.vercel.app`, `wellnesspass-app-staging.vercel.app`, `wellness-pass-app.vercel.app` (prod), with Vercel protection on dev/staging. Needed before the first deploy (CORS lists and the `/c` link depend on it).
-- **OD-2 Idle sign-out:** 30 min for staff/center_admin accounts, none for member-only accounts (recommended). Alternatives: 30 min for all, or 15 min for staff.
-- **OD-3 `app.json` edit:** approve deleting exactly `"platforms": ["android"]` (moved to `app.config.ts`). Proven fingerprint-neutral (P4); needed because Expo CLI reads the raw `app.json` (P5).
-- **OD-4 `/c/<slug>` copy:** add the link and keep both pinned sentences, with no test edit (recommended). A reword needs an owner-approved edit of `checkin-landing.spec.ts`.
-- **OD-5 Pilot counter device** (open since the intent): until named, Playwright covers Chromium (Pixel-class) and WebKit (iPad-class) equally, and the manual staging check uses one Android tablet in Chrome and one iPad in Safari.
-- **OD-6 New release checklist and prod smoke rows** (Architecture changes item 11, API §1): approve with the spec.
+## Owner decisions
+**Decided (owner 23 Dec 12:40):**
+- **OD-1 Web-app domains: as proposed.** `wellnesspass-app-dev.vercel.app`, `wellnesspass-app-staging.vercel.app` (both behind Vercel protection) and `wellness-pass-app.vercel.app` (prod, no protection). Applied in §1 (origin table) and §4.1.
+- **OD-2 Idle sign-out: 30 min for staff/admins, never for members.** Applied in §6.3 (roles `staff`, `center_admin`, `platform_admin`).
+- **OD-3 `app.json` edit: approved.** Delete exactly `"platforms": ["android"]` (moved to `app.config.ts`, §3.9); nothing else in `app.json` may change (pinned by `app-json-14.json`, T4). The verifier's mobile checklist line "no app.json change (AC-28)" has this one approved exception for 14-A.
+- **OD-4 `/c/<slug>`: add the link, keep both current sentences.** Applied in §4; no existing test edit for it.
+
+**Open:**
+- **OD-5 Pilot counter device** (open since the intent): until named, Playwright covers Chromium (Pixel-class) and WebKit (iPad-class) equally, and the manual staging check uses one Android tablet in Chrome and one iPad in Safari. Needed before the 14-B staging check, not before 14-A.
+- **OD-6 New release checklist rows, release prerequisite and prod smoke rows** (Architecture changes item 11, API §1, §4.5): for the owner to approve with the spec at the gate (recommended).
+- **L-1 existing-test edits** (T10 items 1 and 3; see "Existing code affected"): owner approval before the tester commits them.
+
+## Spec gate resolutions (spec/ux/test conflicts found by the tester, 23 Dec; owner default (standing instruction 22 Dec 23:09))
+- **C-1 `/scan` on web:** the spec's static screen stays (AC-11, §3.6), not the not-found screen. It states plainly that the browser version has no camera and that the member scans the printed QR with the phone camera; one "Back to home". Reason: a member who reaches `/scan` (old link, history, typed) gets a reason and the next step instead of a dead end; it still renders no param. ux.md §3/§5/W13 and T7 "`/scan` shows not found" are superseded; the designer gives the exact copy.
+- **C-2 Watchdog vs CSP:** kept, as the external same-origin classic script `/wp-watchdog.js` under `script-src 'self'` (no hash, no inline script), timer from window `load`, plus a feature check; `<noscript>` line in `index.html` (§4.2a, AC-14). Rejected: dropping it (Expo's static `index.html` is a blank root, so a failed bundle shows a white page) and a CSP hash (couples the CSP to copy bytes).
+- **C-3 Origin vs bind:** one host, `http://127.0.0.1:8081`, for the serve bind, `ci.env` `WEB_APP_ORIGINS`, the pw-web `baseURL`/`webServer.url` and the console job's `NEXT_PUBLIC_WP_WEB_APP_URL` (§4.2, §1, T1, T2). Rejected: `localhost` (may resolve to `::1` first under Node ≥ 17; two names for one server).
+- **C-4 Prod smoke vs prod deploy timing:** no skip in the smoke rows. New `deploy.yml` step 0 refuses a hosted deploy without `vars.WEB_APP_ORIGIN` / `secrets.VERCEL_WEB_APP_PROJECT_ID` (and the bypass on dev/staging) before changing anything, plus a release-checklist prerequisite (§4.5). R1 prod has not been deployed and ships with R1.1; the only earlier path is an owner-dispatched `deploy.yml` prod run from main, which step 0 guards.
 - **DEFAULTS (standing instruction 22 Dec 23:09):**
   - no `scanToSubmitMs` on web;
   - WebKit on every PR (moves to label + nightly only if the job breaks the 10-min target; that would be an owner call);
@@ -445,7 +486,7 @@ Everything in the intent's out-of-scope list (iOS native, store listings, PWA/of
 ## Test strategy inputs (for the tester; tester owns all tests)
 1. **CI job `web-app e2e` (every PR, ephemeral stack; new, single step, never batched: CI workflow change).**
    - Setup: `supabase start` + functions serve + seed, as `web e2e` does; then `pnpm build:web-app` with local `EXPO_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321` and the local anon key; then `pnpm serve:web-app &`.
-   - Run: Playwright projects `web-app-chromium` (Pixel 7 emulation), `web-app-webkit` (iPad (gen 7) emulation) and `web-app-desktop` (Desktop Chrome, smoke subset), with specs under `apps/web/e2e/web-app/**` and `baseURL: http://localhost:8081`.
+   - Run: Playwright projects `web-app-chromium` (Pixel 7 emulation), `web-app-webkit` (iPad (gen 7) emulation) and `web-app-desktop` (Desktop Chrome, smoke subset), with specs under `apps/web/e2e/web-app/**` and `baseURL: http://127.0.0.1:8081` (C-3).
    - The existing `web e2e` job excludes these projects.
    - Every web-app test listens for `securitypolicyviolation` and `pageerror` and fails on any (AC-8).
    - RNW maps `testID` → `data-testid`, so existing testIDs work [Likely].
@@ -476,7 +517,7 @@ Everything in the intent's out-of-scope list (iOS native, store listings, PWA/of
    | `checkin-ice.yaml` | ice choice at `e2e-center-ice` | 14-A |
    | `checkin-refusals.yaml`, `checkin-recovery.yaml` | refusals; network drop during submit → same key | 14-A |
    | `member-done-tea.yaml` | Done with tea | 14-A |
-   | `checkin-permission.yaml` | **no web counterpart** (no camera); web `/scan` static screen instead | 14-A |
+   | `checkin-permission.yaml` | **no web counterpart** (no camera); web `/scan` static screen instead (C-1) | 14-A |
    | `access-changed.yaml` | role revoked while signed in | 14-B |
    | `signin-staff.yaml`, `staff-center-chooser.yaml`, `staff-multi-center.yaml` | staff sign-in, chooser | 14-B |
    | `staff-queue.yaml`, `staff-counter-switch.yaml` + 11-B flows (Ready, Post-serve, FIFO, My queue/All, takeover) | staff queue R1.1 | 14-B (after 11-B; names fixed when 11-B merges) |
@@ -492,8 +533,8 @@ Tester, 23 Dec 2026, from the inputs above, ux.md (f15d68f) and the existing sui
 
 ### T1. Where the tests live (all inside architecture.md Test paths; no new path)
 - **pw-web:** `apps/web/e2e/web-app/**`, with its own config `apps/web/e2e/web-app/playwright.config.ts`, so the console config and its `globalSetup` stay as they are.
-  - `baseURL = WP_WEB_APP_URL ?? 'http://localhost:8081'`.
-  - Local `webServer`: `pnpm serve:web-app` (repo root), `url: http://localhost:8081`, `reuseExistingServer: true`.
+  - `baseURL = WP_WEB_APP_URL ?? 'http://127.0.0.1:8081'` (C-3).
+  - Local `webServer`: `pnpm serve:web-app` (repo root), `url: http://127.0.0.1:8081`, `reuseExistingServer: true`.
   - `globalTeardown: '../global-teardown.ts'` (reused unchanged: deletes this run's 5xxxx users, deactivates its `e2e-tmp-*` centres).
   - Reporter `junit-web-app-e2e.xml` (picked up by `regression-summary.ts`, which reads any `junit-*.xml`).
   - Traces `retain-on-failure` locally and `off` on hosted targets, and screenshots only on failure, as in the console config (hosted traces would record the fixture PIN and tokens).
@@ -526,12 +567,12 @@ Tester, 23 Dec 2026, from the inputs above, ux.md (f15d68f) and the existing sui
   9. `pnpm --filter @wp/web exec playwright test -c e2e/web-app/playwright.config.ts`. The config's `webServer` starts `serve:web-app`.
   10. Upload artifact `results-web-app-e2e`.
 - `summary.needs` gains `web-app-e2e`. The wiring test checks this; the existing §19 checks stay unedited and still pass.
-- **Origin alignment:** the server binds `127.0.0.1:8081` (§4.2), but the browser origin must be exactly `http://localhost:8081` (`ci.env`). The wiring test asserts that `ci.env`'s `WEB_APP_ORIGINS` value equals the pw-web config's default baseURL. The architect makes sure `localhost` reaches the server (bind both, or bind `localhost`); the tester does not choose.
+- **Origin alignment (resolved C-3, architect 23 Dec):** one host, `http://127.0.0.1:8081`: the server binds `127.0.0.1:8081` (§4.2) and `ci.env` `WEB_APP_ORIGINS` is exactly `http://127.0.0.1:8081`. The wiring test asserts that `ci.env`'s `WEB_APP_ORIGINS` value equals the pw-web config's default baseURL and the `web e2e` job's `NEXT_PUBLIC_WP_WEB_APP_URL`, and that none of them names `localhost`.
 - **Time:** the target is still ≤ 10 min wall clock for the PR, with this job running in parallel.
   - Expected cost: stack ≈ 2 min, export ≈ 1.5 min, Chromium + WebKit parity ≈ 4–5 min.
   - The first green run records the job time in plan.md.
   - If it is over the target, use the spec's fallback: WebKit on label `web-app-webkit` + nightly. That is an owner call, not a tester call.
-- **`web e2e` (console) job:** gains `NEXT_PUBLIC_WP_WEB_APP_URL=http://localhost:8081` in its build env (builder), so the `/c` link spec can assert the exact href. The wiring test pins this too.
+- **`web e2e` (console) job:** gains `NEXT_PUBLIC_WP_WEB_APP_URL=http://127.0.0.1:8081` in its build env (builder), so the `/c` link spec can assert the exact href. The wiring test pins this too.
 
 ### T3. CORS tests (AC-3, AC-4)
 - **dn pure, `cors.test.ts`** (imports `supabase/functions/_shared/cors.ts`; no stack needed, runs in the `functions` job):
@@ -553,7 +594,7 @@ Tester, 23 Dec 2026, from the inputs above, ux.md (f15d68f) and the existing sui
     - A handler that throws: the promise rejects (not caught, not turned into a CORS response).
     - With empty `WEB_APP_ORIGINS`, an `OPTIONS` with any origin reaches the handler (today's 405).
 - **dn through the gateway, `cors-functions.test.ts`** (`gatewayTest`; runs in the PR `functions` job and hosted in the nightly and staging regression; writes nothing):
-  - **Origin under test:** `WEB_APP_ORIGIN` env. On the local stack it defaults to `http://localhost:8081` (= `ci.env`). On a hosted target, if it is unset the test **fails** with a clear message. It never skips silently.
+  - **Origin under test:** `WEB_APP_ORIGIN` env. On the local stack it defaults to `http://127.0.0.1:8081` (= `ci.env`, C-3). On a hosted target, if it is unset the test **fails** with a clear message. It never skips silently.
   - **For each of `pin-login`, `pin-change`, `member-checkin`, `queue-action`:**
     - (a) `OPTIONS` + allowed origin gives 204 + exact ACAO + methods/headers/max-age + `Vary`, and no credentials header;
     - (b) `OPTIONS` + `https://example.invalid` gives 405 `method_not_allowed` and no `Access-Control-*`;
@@ -564,7 +605,7 @@ Tester, 23 Dec 2026, from the inputs above, ux.md (f15d68f) and the existing sui
 - **Existing no-`Origin` assertions stay unedited** and must stay green: `smoke.spec.ts:174/539`, `member-checkin.test.ts:189/255`, `queue-action.test.ts:212/269`, `console-admin.test.ts:430–442`. None of them sends an `Origin`, so `withCors` adds nothing.
 - **Spike A1 (R-1) decides the local branch of (a)–(c) before the tester's CORS commit.** The test is written once, for the recorded outcome, with no "either/or" assertion:
   - *A1 = the gateway passes the function's headers through unchanged:* (a)–(c) run on local and hosted.
-  - *A1 = the gateway adds its own `*` or duplicates ACAO:* the fallback is `ci.env` `WEB_APP_ORIGINS=''`, and (a)–(c) run **hosted only** (`if (!LOCAL)`, like today's assertions). On local the test then asserts the fallback itself: an `OPTIONS` with the origin never reaches the function as a 204 from `withCors` (no `Vary: Origin`). CORS logic is then proven by the pure tests, by pw-web in the browser (all of sign-in and check-in from `localhost:8081` to `127.0.0.1:54321` is cross-origin, so every pw-web test fails if the browser rejects CORS), and by the hosted nightly and staging regression.
+  - *A1 = the gateway adds its own `*` or duplicates ACAO:* the fallback is `ci.env` `WEB_APP_ORIGINS=''`, and (a)–(c) run **hosted only** (`if (!LOCAL)`, like today's assertions). On local the test then asserts the fallback itself: an `OPTIONS` with the origin never reaches the function as a 204 from `withCors` (no `Vary: Origin`). CORS logic is then proven by the pure tests, by pw-web in the browser (all of sign-in and check-in from `127.0.0.1:8081` to `127.0.0.1:54321` is cross-origin, the ports differ, so every pw-web test fails if the browser rejects CORS), and by the hosted nightly and staging regression.
   - Either way the browser-level proof on the PR is pw-web. A duplicate ACAO would fail every sign-in in Chromium and WebKit.
 
 ### T4. Native unchanged (AC-2, OD-3)
@@ -638,7 +679,7 @@ Tester, 23 Dec 2026, from the inputs above, ux.md (f15d68f) and the existing sui
     - (a) `page.route` aborts the entry bundle, and after 20 s on the clock `unsupported-browser` shows with the ux copy;
     - (b) an `addInitScript` deletes `crypto.randomUUID`: `unsupported-browser`.
     - Both with 0 CSP violations.
-  - **Conflict for the architect (blocks this case's red):** ux §3 asks for a 20 s watchdog "as the TV", but the TV's watchdog is an **inline** script, and spec §4.4 has `script-src 'self'` with no inline script. The watchdog must be a same-origin external non-module script (or a CSP hash). The test only requires the behaviour and 0 violations.
+  - **Resolved (C-2, architect 23 Dec):** the watchdog is the external classic script `/wp-watchdog.js` (§4.2a, AC-14; no inline script, no hash); its 20 s timer starts at window `load`, so case (a) fast-forwards 20 s after `load`; the app sets `window.__wpBooted`. The build/serve st tests also pin the `/wp-watchdog.js` `no-cache` route and the two `index.html` insertions; `build-output.spec.ts` "no inline script" allows no exception.
 - **jt `secureStorage.web.test.ts`:** the key transform equals native `safe()`; values round-trip; getItem/setItem/removeItem that throw resolve to `null`/`undefined` without rejecting; nothing is chunked.
 - **jt `useOnline.web.test.ts`:** `navigator.onLine` initial value; `offline`/`online` events flip the value; no `fetch` is called (no reachability probe, P10).
 - **jt `sentry.web.test.ts`:**
@@ -666,13 +707,13 @@ The spec's mapping table (Test strategy inputs §6) is the parity list. Files:
 | `staff-member-view`, `staff-checkin-member-view` | `staff-member-view.spec.ts` | 14-B |
 
 - **Android-only (no web counterpart, stays Maestro):**
-  - `checkin-permission` (camera permission): on web it is replaced by `deep-links.spec.ts`, where `/scan` shows not found (ux §3) and the wallet has no "Check in" or "Scan again" (W13);
+  - `checkin-permission` (camera permission): on web it is replaced by `deep-links.spec.ts`, where `/scan` shows the static no-camera screen with "Back to home" (AC-11, C-1; not the not-found screen) and the wallet has no "Check in" or "Scan again" (W13);
   - the `e2e-scan` scanned-URL path;
   - vibration;
   - `wellnesspass://` links;
   - the #44 cold-start settle;
   - TalkBack (manual).
-- **Conflict for the designer/architect:** spec AC-11 says web `/scan` renders a static screen from `scan.web.tsx`, but ux §3/§5/W13 say `/scan` shows not found. The tests follow whichever one the spec gate approves, and `scan-web.test.tsx` checks that same choice.
+- **Resolved (C-1, architect 23 Dec):** web `/scan` renders the static screen from `scan.web.tsx` (AC-11); ux §3/§5/W13 "not found" is superseded and the designer supplies the copy. `scan-web.test.tsx` and `deep-links.spec.ts` assert that screen.
 - **Tap counts (14-B):** each staff spec counts `click`/`press` calls between the same markers as `maestro-taps.test.sh` and asserts the same totals, using a helper that wraps `click`.
 
 ### T8. Hosted coverage and prod smoke
@@ -687,7 +728,7 @@ The spec's mapping table (Test strategy inputs §6) is the parity list. Files:
   - `OPTIONS` with `https://example.invalid`: no ACAO (405);
   - token-less `POST member-checkin` with the prod origin: 401 `unauthorized` + exact ACAO;
   - console `GET /c/smoke-check`: link href = prod origin + `/checkin/smoke-check` (`checkin-landing-web-app.spec.ts` @smoke).
-  - The first prod deploy after 14-A merges needs `vars.WEB_APP_ORIGIN` + the prod web-app project, or these rows fail. They fail loudly, never skip. **This matters for R1 prod if it deploys from a main that already holds 14-A.**
+  - The first prod deploy after 14-A merges needs `vars.WEB_APP_ORIGIN` + the prod web-app project, or these rows fail. They fail loudly, never skip. **Resolved (C-4):** `deploy.yml` step 0 refuses such a deploy before any change, and the R1.1 release checklist carries the prerequisite (§4.5). R1 prod has not been deployed and ships with R1.1.
 
 ### T9. Test-data hygiene (docs/test-data.md)
 - Writes (check-in, Done with tea, later the 14-B queue actions, guests, cancel/refund) go only through pool members `+91 90000 6xxxx–9xxxx`, via the existing `admin-db` `attachPoolMember` and `test-utils/checkin.ts` (H-1), at throwaway centres `e2e-tmp-<runId>-<n>`, which global-teardown deactivates.
@@ -702,7 +743,7 @@ The spec's mapping table (Test strategy inputs §6) is the parity list. Files:
 1. **`apps/web/lib/landing-no-db.test.ts:47`** `[/process\.env\b/, 'an environment read']` forbids any `process.env` in `app/c/[slug]/page.tsx` and its one-level local imports. Spec §4 reads `process.env.NEXT_PUBLIC_WP_WEB_APP_URL` in the page, so the test goes **red**, and moving the read into an imported module is caught too.
    - Proposed edit: allow exactly that one public, build-time-inlined variable, and keep every other `process.env` forbidden. The test's intent (no request-time data read, no oracle) is kept.
    - Alternative: the architect finds a design without `process.env` in the page.
-2. **`apps/web/e2e/checkin-landing.spec.ts:12–13`** (`BODY`, `CAMERA_NOTE`; used at :21–22, test title :35) and **`apps/web/e2e/smoke.spec.ts:68`**. Needed **only if** ux.md §1/Q-2 wins, i.e. the two sentences are replaced.
+2. **Withdrawn (OD-4, owner 23 Dec 12:40: keep both sentences).** `apps/web/e2e/checkin-landing.spec.ts:12–13` (`BODY`, `CAMERA_NOTE`; used at :21–22, test title :35) and **`apps/web/e2e/smoke.spec.ts:68`** stay unedited. Was needed **only if** ux.md §1/Q-2 won, i.e. the two sentences were replaced.
    - Spec OD-4 recommends keeping both sentences and adding the link, which needs no edit. ux.md and spec disagree, so the owner picks at the spec gate.
    - If the ux copy wins: `BODY` becomes "Using the Wellness Pass Android app? Open it and tap Check in.", the `CAMERA_NOTE` assertion becomes `toHaveCount(0)` (the sentence must be gone), and smoke :68 takes the new `BODY`.
 3. **`apps/web/playwright.config.ts:44`**: add `testIgnore: /\/web-app\//` to the `chromium` project, so the console run does not pick up `e2e/web-app/**`. This is additive: no existing spec lives there and no assertion changes.
@@ -726,13 +767,13 @@ The spec's mapping table (Test strategy inputs §6) is the parity list. Files:
 - **Storage/session and idle (PIN/auth/session: never batched):** each its own red run.
 
 ## Spike A1 (first 14-A step; builder, ≤ 0.5 day; result recorded in plan.md before anything else)
-1. Local gateway + function CORS through a real browser (R-1): one preflight + POST from `http://localhost:8081` to `member-checkin` with `WEB_APP_ORIGINS` set and unset; record the headers.
+1. Local gateway + function CORS through a real browser (R-1): one preflight + POST from `http://127.0.0.1:8081` (C-3) to `member-checkin` with `WEB_APP_ORIGINS` set and unset; record the headers.
 2. `scan.web.tsx` picked by Expo Router and no `expo-camera` web code in the bundle (R-3).
 3. `@sentry/react-native` init on web in Chromium + WebKit (R-2).
-4. The app boots under the exact CSP with 0 violations (style handling, async chunks).
+4. The app boots under the exact CSP with 0 violations (style handling, async chunks, `/wp-watchdog.js` + `__wpBooted`, C-2).
 
 ## 14-A / 14-B split
 - **14-A: web setup + member flow (beside 11-B; merge order 11-A → 14-A → 11-B → 14-B):** A1 spike; §3 shims; CORS (§1); build/serve scripts and headers (§4.2–4.4); `/c` link; Sign out + idle sign-out infrastructure (idle active for any staff role from day one, so a staff account opening the web app early is protected); member parity tests; CI job; `deploy.yml`/`regression.yml`; architecture.md D-71 at the lock. It touches no staff screen file (`src/components/queue/**`, `StaffHome`, `StaffCenterChooser`), so it does not collide with 11-B.
-  - *Files that change (hint):* `supabase/functions/_shared/cors.ts` (new), `_shared/http.ts`, `pin-login/index.ts`, `pin-change/index.ts`, `member-checkin/index.ts`, `queue-action/index.ts`, `supabase/functions/ci.env`; `apps/mobile/app.json`, `app.config.ts`, `package.json`, `src/app/_layout.tsx`, `src/app/scan.web.tsx` (new), `src/lib/{secureStorage,useOnline,sentry,webPlatform}.web.ts` (new), `src/lib/webPlatform.ts` (new), `src/components/SignInScreen.tsx`, `SetPinScreen.tsx` (web autofill props), member Sign out placement per the designer (`MemberWallet.tsx`/`HomeScreen.tsx`); `apps/web/app/c/[slug]/page.tsx`; `scripts/web-app-build.ts`, `scripts/web-app-serve.ts` (new); root `package.json`; `pnpm-lock.yaml`; `.github/workflows/{ci,deploy,regression}.yml`; tests (tester): `apps/web/e2e/web-app/**`, `apps/web/playwright.config.ts`, `supabase/tests/functions/cors.test.ts`, `scripts/tests/web-app-*.test.ts`, `apps/mobile/src/lib/*.web.test.ts`; `sdlc/product/architecture.md` (only under the lock).
+  - *Files that change (hint):* `supabase/functions/_shared/cors.ts` (new), `_shared/http.ts`, `pin-login/index.ts`, `pin-change/index.ts`, `member-checkin/index.ts`, `queue-action/index.ts`, `supabase/functions/ci.env`; `apps/mobile/app.json`, `app.config.ts`, `package.json`, `src/app/_layout.tsx`, `src/app/scan.web.tsx` (new), `src/lib/{secureStorage,useOnline,sentry,webPlatform}.web.ts` (new), `src/lib/webPlatform.ts` (new), `src/components/SignInScreen.tsx`, `SetPinScreen.tsx` (web autofill props), member Sign out placement per the designer (`MemberWallet.tsx`/`HomeScreen.tsx`); `apps/web/app/c/[slug]/page.tsx`; `scripts/web-app-build.ts`, `scripts/web-app-serve.ts`, `scripts/web-app/static/wp-watchdog.js` (new); root `package.json`, `eslint.config.mjs`, `.gitignore`; `pnpm-lock.yaml`; `.github/workflows/{ci,deploy,regression}.yml`; tests (tester): `apps/web/e2e/web-app/**`, `apps/web/playwright.config.ts`, `supabase/tests/functions/cors.test.ts`, `scripts/tests/web-app-*.test.ts`, `apps/mobile/src/lib/*.web.test.ts`; `sdlc/product/architecture.md` (only under the lock).
 - **14-B: staff flow (after 11-B merges):** staff screens on web (centred layout, keyboard/Enter on desktop, Sign out on the queue, optional wake lock per the designer), staff parity tests incl. 11-B flows and tap counts, tablet checks on staging (Android Chrome tablet + iPad Safari), the release checklist rows.
   - *Files that change (hint):* `src/components/queue/**` and `StaffHome.tsx`/`StaffCenterChooser.tsx` (web-only layout/keyboard props or `.web` siblings), `apps/web/e2e/web-app/staff-*.spec.ts` (tester), `sdlc/releases/R1.1.md` checklist rows. No functions, CI or config files beyond 14-A (if 14-B needs any, that is a spec change).
