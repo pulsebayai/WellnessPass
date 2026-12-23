@@ -22,11 +22,14 @@
 //   expect_visit  PHONE, CENTER, TOKEN, STATUS [, TEA, SHAKE, REFUNDED] → as the member: exactly one my_visits row at
 //                                         CENTER with that token today; its status (and tea_state / shake_state /
 //                                         refunded when given) must equal the inputs. Sets output.visitId.
-//   counts        CENTER                → the counts the Queue should show for CENTER today (active visits of the
-//                                         current IST service day, as staff_queue): output.teaCount (tea queued/
-//                                         preparing/served), output.shakeCount (shake queued/preparing),
-//                                         output.waitingCount (shake locked, tea open), output.waitingPart
-//                                         (", <n> waiting for tea" or "").
+//   counts        CENTER [, FILTER]     → the tab badges the Queue of the fixture staff of CENTER should show today
+//                                         (active visits of the current IST service day, as staff_queue; 11 B7, ux §2b
+//                                         as built in B2: QueueScreen `badge`): FILTER mine (default) or all.
+//                                         output.teaCount = teas queued + (mine: teas preparing/ready owned by the
+//                                         fixture staff | all: every tea preparing/ready); output.shakeCount = the
+//                                         same rule for shakes; output.postServeCount = served teas whose shake is
+//                                         still locked (no filter). (05–11-A waitingCount/waitingPart retired: the
+//                                         Shake tab no longer has a Waiting-for-tea section.)
 //   end           PHONE, CENTER         → clean-up: the pool member's active visits at CENTER are cancelled without
 //                                         refund (reason "Maestro clean-up"); none → nothing. Never fails on "none".
 // 07-B B10b (spec-07b Test strategy §8, UX-AC-B4/B12/B13; D-65). Guest visits have no account, so these three actions
@@ -73,7 +76,7 @@
 //                                         current owner (service role; the order must be preparing/ready with an
 //                                         owner that is not the pool staff), then queue-action {action:'takeover',
 //                                         orderId, expectedOwnerId: <that owner>}; must answer ok:true (not a noop).
-/* global http, output, SUPABASE_URL, SERVICE_ROLE_KEY, FIXTURE_PIN, ACTION, AS, PHONE, CENTER, TOKEN, STATUS, TEA, SHAKE, REFUNDED, END_REASON, KIND, EXPECTED */
+/* global http, output, SUPABASE_URL, SERVICE_ROLE_KEY, FIXTURE_PIN, ACTION, AS, PHONE, CENTER, TOKEN, STATUS, TEA, SHAKE, REFUNDED, END_REASON, KIND, EXPECTED, FILTER */
 if (typeof SUPABASE_URL === 'undefined' || typeof SERVICE_ROLE_KEY === 'undefined' || !SUPABASE_URL || !SERVICE_ROLE_KEY) {
   throw new Error('queue.js needs maestro -e SUPABASE_URL=... -e SERVICE_ROLE_KEY=... (android-e2e.yml)');
 }
@@ -304,31 +307,37 @@ if (ACTION === 'checkin') {
   output.visitId = row.visit_id;
 } else if (ACTION === 'counts') {
   var qcid = centerId();
+  var qfilter = typeof FILTER !== 'undefined' && FILTER ? String(FILTER) : 'mine';
+  if (qfilter !== 'mine' && qfilter !== 'all') throw new Error('queue.js: FILTER must be mine or all');
+  var qme = one('profiles?select=id&phone_e164=eq.' + encodeURIComponent(STAFF[centerSlug()]), 'fixture staff').id;
   var visits = rows('visits?select=id&status=eq.active&center_id=eq.' + qcid + '&service_day=eq.' + istToday(), 'active visits today');
   var tea = 0;
   var shake = 0;
-  var waiting = 0;
+  var postServe = 0;
   if (visits.length) {
     var ids = visits.map(function (v) { return v.id; }).join(',');
-    var orders = rows('orders?select=visit_id,kind,state&visit_id=in.(' + ids + ')', 'orders');
+    var orders = rows('orders?select=visit_id,kind,state,owner_id&visit_id=in.(' + ids + ')', 'orders');
     var byVisit = {};
     for (var o = 0; o < orders.length; o++) {
       byVisit[orders[o].visit_id] = byVisit[orders[o].visit_id] || {};
-      byVisit[orders[o].visit_id][orders[o].kind] = orders[o].state;
+      byVisit[orders[o].visit_id][orders[o].kind] = orders[o];
     }
+    var counted = function (ord) {
+      if (!ord) return false;
+      if (ord.state === 'queued') return true;
+      if (ord.state !== 'preparing' && ord.state !== 'ready') return false;
+      return qfilter === 'all' || ord.owner_id === qme;
+    };
     for (var k = 0; k < visits.length; k++) {
       var st = byVisit[visits[k].id] || {};
-      // 11 A8: `ready` is on both tabs (spec "11-A compatibility strings").
-      var teaOpen = st.tea === 'queued' || st.tea === 'preparing' || st.tea === 'ready' || st.tea === 'served';
-      if (teaOpen) tea++;
-      if (st.shake === 'queued' || st.shake === 'preparing' || st.shake === 'ready') shake++;
-      if (st.shake === 'locked' && teaOpen) waiting++;
+      if (counted(st.tea)) tea++;
+      if (counted(st.shake)) shake++;
+      if (st.tea && st.tea.state === 'served' && st.shake && st.shake.state === 'locked') postServe++;
     }
   }
   output.teaCount = String(tea);
   output.shakeCount = String(shake);
-  output.waitingCount = String(waiting);
-  output.waitingPart = waiting > 0 ? ', ' + waiting + ' waiting for tea' : '';
+  output.postServeCount = String(postServe);
 } else if (ACTION === 'end') {
   var xm = poolProfile();
   var xcid = centerId();
