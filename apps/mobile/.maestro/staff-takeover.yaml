@@ -81,6 +81,7 @@ onFlowComplete:
 - extendedWaitUntil:
     visible: { id: "queue-action-tea-${output.aToken}", text: "Mark served, token ${output.aTokenSpoken}", enabled: true }
     timeout: 10000
+- scrollUntilVisible: { element: { id: "queue-owner-tea-${output.aToken}" }, direction: UP, centerElement: true, timeout: 20000 }
 - assertVisible: { id: "queue-owner-tea-${output.aToken}", text: "You took this over" }
 - assertNotVisible: { id: "takeover-title" }
 - runScript: { file: scripts/queue.js, env: { ACTION: expect_visit, PHONE: "${output.aPhone}", CENTER: e2e-center, TOKEN: "${output.aToken}", STATUS: active, TEA: ready } }
@@ -115,4 +116,5 @@ onFlowComplete:
 - extendedWaitUntil:
     notVisible: { id: "queue-notice" }
     timeout: 10000
+- scrollUntilVisible: { element: { id: "queue-owner-tea-${output.bToken}" }, direction: UP, centerElement: true, timeout: 20000 }
 - assertVisible: { id: "queue-owner-tea-${output.bToken}", text: "With ${output.staffName}" }
