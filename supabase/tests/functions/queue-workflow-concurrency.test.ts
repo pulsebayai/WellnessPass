@@ -61,9 +61,13 @@ let pollP: Promise<Client> | null = null;
 const poller = () => (pollP ??= connect());
 
 const START_SQL = 'select public.queue_start_order($1::uuid, $2::uuid, $3::text, $4::uuid) as r';
-const STEP_SQL = 'select public.queue_advance_order($1::uuid, $2::uuid, $3::text, $4::uuid, $5::text) as r';
+const STEP_SQL = 'select public.queue_advance_order($1::uuid, $2::uuid, $3::text, $4::uuid, $5::public.order_state) as r';
 const CANCEL_SQL = "select public.queue_cancel_visit($1::uuid, $2::uuid, $3::text, $4::uuid, 'E2E 11 race', false) as r";
 const DEACTIVATE_SQL = "select public.admin_set_center_active($1::uuid, $2::uuid, $3::text, $4::uuid, false, 'E2E 11 race') as r";
+// R-7 teardown: an inactive centre grants nothing, so queue_cancel_visit answers `forbidden` for its staff (A5 fix:
+// the cleanup's endVisit failed on R-7's visit); the centre is reactivated, the visit ended by cleanup, which then
+// deactivates every centre of this run.
+const REACTIVATE_SQL = "select public.admin_set_center_active($1::uuid, $2::uuid, $3::text, $4::uuid, true, 'E2E 11 race teardown') as r";
 const CHECKIN_SQL =
   'select public.member_check_in($1::uuid, $2::uuid, $3::text, $4::text, $5::uuid, $6::boolean, $7::uuid, $8::uuid, $9::integer) as r';
 
@@ -472,6 +476,10 @@ Deno.test({
     } finally {
       await t1.close();
       await disconnect(c2);
+      const y = await call();
+      const re = await one(await poller(), REACTIVATE_SQL, pa.id, y.key, y.hash, c.id);
+      // no_change = the deactivation never committed (the case failed before T1's commit)
+      assert(re?.ok === true || re?.code === 'no_change', `R-7 teardown: reactivate (${JSON.stringify(re?.code ?? null)})`);
     }
   },
 });

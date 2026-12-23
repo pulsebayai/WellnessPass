@@ -332,8 +332,13 @@ select is(pg_temp.sp64('u70', 35, 'o:V4:tea', 'queued') || jsonb_build_object('s
 -- shake (2) and visit_not_active (1) -----------------------------------------------------------------------------------
 select is(pg_temp.st64('u70', 36, 'o:V1:shake'), pg_temp.ok64('o:V1:shake', false, 'preparing', 'active', 'completed', 'preparing', 'u70'),
   '0064 AC-6/AC-7: S1 (free again) starts V1''s shake while V4''s tea is queued → ok (another kind never blocks)');
-select is(format('%s %s | %s', pg_temp.sp64('u70', 37, 'o:V1:shake', 'preparing') ->> 'state',
-                 pg_temp.sp64('u70', 38, 'o:V1:shake', 'ready')::text, pg_temp.vs64('v:V1')),
+-- A5 fix: the writes run in their own statements and the reads (vs64, open64, the refund count: SQL STABLE, so they
+-- see the snapshot of the statement that calls them) run in later statements; w64 keeps each result by key
+create temp table w64 (k text primary key, r text);
+insert into pg_temp.w64 values ('37', pg_temp.sp64('u70', 37, 'o:V1:shake', 'preparing')::text);
+insert into pg_temp.w64 values ('38', pg_temp.sp64('u70', 38, 'o:V1:shake', 'ready')::text);
+select is(format('%s %s | %s', (select r from pg_temp.w64 where k = '37')::jsonb ->> 'state',
+                 (select r from pg_temp.w64 where k = '38')::jsonb::text, pg_temp.vs64('v:V1')),
   'ready ' || pg_temp.ok64('o:V1:shake', false, 'served', 'completed', 'completed', 'served', null)::text
   || ' | completed/served tea=completed shake=served',
   '0064 AC-12: S1 steps the shake preparing → ready → served; the served shake completes the visit (end_reason served)');
@@ -344,8 +349,11 @@ select is(pg_temp.st64('u71', 39, 'o:V1:tea'), jsonb_build_object('ok', false, '
 select is(format('%s | %s', pg_temp.sp64('u71', 40, 'o:V2:tea', 'preparing') ->> 'state', pg_temp.done64('u81', 41, 'v:V2')::text),
   'ready | ' || pg_temp.sc64('v:V2', 'ready', 'active')::text,
   '0064 AC-15: V2''s tea ready; the member''s Done with tea → state_changed {currentState ready} (tea_done stays from served only)');
-select is(format('%s | %s', pg_temp.sp64('u71', 42, 'o:V2:tea', 'ready') ->> 'state', pg_temp.vs64('v:V2')) || ' | '
-          || (pg_temp.done64('u81', 43, 'v:V2') ->> 'state') || ' ' || pg_temp.vs64('v:V2'),
+insert into pg_temp.w64 values ('42', pg_temp.sp64('u71', 42, 'o:V2:tea', 'ready')::text);
+insert into pg_temp.w64 values ('42vs', pg_temp.vs64('v:V2'));
+insert into pg_temp.w64 values ('43', pg_temp.done64('u81', 43, 'v:V2')::text);
+select is(format('%s | %s', (select r from pg_temp.w64 where k = '42')::jsonb ->> 'state', (select r from pg_temp.w64 where k = '42vs'))
+          || ' | ' || ((select r from pg_temp.w64 where k = '43')::jsonb ->> 'state') || ' ' || pg_temp.vs64('v:V2'),
   'served | active/null tea=served shake=locked | completed active/null tea=completed shake=queued',
   '0064 AC-15: after S2''s ready → served the member''s Done with tea completes the tea and unlocks the shake');
 
@@ -360,16 +368,22 @@ select pg_temp.ci64(83, 46, 'W', 'V5');  -- own statement: pg_temp.ck is STABLE 
 select is(format('%s | %s', pg_temp.tok64('v:V5'), pg_temp.st64('u71', 47, 'o:V5:tea') ->> 'ownerId'),
   '5 | ' || pg_temp.ck('u71')::text,
   '0064 AC-18: S2 starts the next token at once (V5) → ok, ownerId S2 (the owner was freed)');
+insert into pg_temp.w64 values ('48', pg_temp.st64('u70', 48, 'o:V2:shake')::text);
+insert into pg_temp.w64 values ('49', pg_temp.sp64('u70', 49, 'o:V2:shake', 'preparing')::text);
+insert into pg_temp.w64 values ('50', pg_temp.cancel64('u72', 50, 'v:V2', true)::text);
 select is(
-  format('%s %s %s', pg_temp.st64('u70', 48, 'o:V2:shake') ->> 'state', pg_temp.sp64('u70', 49, 'o:V2:shake', 'preparing') ->> 'state',
+  format('%s %s %s', (select r from pg_temp.w64 where k = '48')::jsonb ->> 'state',
+         (select r from pg_temp.w64 where k = '49')::jsonb ->> 'state',
          (select jsonb_build_object('ok', r ->> 'ok', 'shake', r ->> 'shakeState', 'refund', (r ->> 'refundEntryId') is not null)
-            from (select pg_temp.cancel64('u72', 50, 'v:V2', true) as r) x)::text)
+            from (select (select r from pg_temp.w64 where k = '50')::jsonb as r) x)::text)
   || format(' open=%s refunds=%s', pg_temp.open64('u70'),
             (select count(*) from public.credit_ledger e where e.visit_id = pg_temp.ck('v:V2') and e.entry_type = 'refund')),
   'preparing ready {"ok": "true", "shake": "cancelled", "refund": true} open=0 refunds=1',
   '0064 AC-18: S1 takes V2''s shake to ready; CA cancels V2 with refund → the ready shake is cancelled, one refund (D-55), S1 freed');
+insert into pg_temp.w64 values ('51', pg_temp.sp64('u73', 51, 'o:G3:tea', 'preparing')::text);
+insert into pg_temp.w64 values ('52', pg_temp.cancel64('u72', 52, 'v:G3', false)::text);
 select is(
-  format('%s %s', pg_temp.sp64('u73', 51, 'o:G3:tea', 'preparing') ->> 'state', pg_temp.cancel64('u72', 52, 'v:G3', false) ->> 'ok')
+  format('%s %s', (select r from pg_temp.w64 where k = '51')::jsonb ->> 'state', (select r from pg_temp.w64 where k = '52')::jsonb ->> 'ok')
   || ' ' || pg_temp.own64('o:G3:tea') || ' open=' || pg_temp.open64('u73'),
   'ready true cancelled|owner=u73|since=now|prep=now|ready=now open=0',
   '0064 AC-18: the guest''s tea taken to ready by S3; CA cancels the guest visit → the ready tea is cancelled and S3 freed');

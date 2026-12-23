@@ -19,8 +19,11 @@
 --       `select v.token_no …` to `limit 200` verbatim, 2-space indent as in the spec; prosrc = everything between the
 --       dollar quotes, so md5 covers newline + those 8 lines + newline, the same method that reproduces row 8's 06
 --       literal; A4 fix: the first literal omitted the two newlines; no served rows, no platform_settings read).
---       Rows 1 and 5 swap at A5: their new literals come from the diag line of the builder's A5 run (the bodies are
---       builder-written, not spec-verbatim), a Q-P1 value swap verified against md5 of the M2 body.
+--       Rows 1 and 5 (A5 fix): md5 of the 11-M2 bodies between the dollar quotes (same method; it reproduces the 05
+--       literals a3ad356e… and 7bbb6496… from 20261210000002). The spec gives these two as 05 body + listed edits, not
+--       verbatim, so each M2 body was diffed against its 05 body: close_visit = one edit (cancel set + 'ready', spec
+--       Part 5); queue_advance_order = exactly spec Part 5's edits (step (3) edges, not_owner after state_changed,
+--       audit after.owner_id, response ownerId). Computed locally, then matched to the A5 run's diag line.
 --       11 A5 (E-5, U-6): queued is left only through public.queue_start_order (pg_temp.st50; S becomes the owner) and the
 --       owner steps preparing → ready → served; responses gain ownerId (open states only) and order.advanced after gains
 --       owner_id (member_complete_tea unchanged); V1's walk is 7 transitions (plan 51 → 53), V2's tea passes ready.
@@ -673,7 +676,7 @@ select diag('char-07b md5(prosrc): ' || string_agg(f || '=' || coalesce(
 select is(pg_temp.fn50(f), want, format('char-07b: (2) md5+attributes+EXECUTE %s', f))
   from (values
     (1, 'public.queue_advance_order(uuid, uuid, text, uuid, public.order_state)',
-     'md5=a3ad356e5f60d881bcf1397e476cd2cf lang=plpgsql secdef=true vol=v retset=false ret=jsonb args=uuid,uuid,text,uuid,order_state out= cfg=search_path="" exec=pub:false,anon:false,auth:false,sr:true'),
+     'md5=dc23b2bc8821cf754fd66583322be9c3 lang=plpgsql secdef=true vol=v retset=false ret=jsonb args=uuid,uuid,text,uuid,order_state out= cfg=search_path="" exec=pub:false,anon:false,auth:false,sr:true'),
     (2, 'public.member_complete_tea(uuid, uuid, text, uuid)',
      'md5=15411e402e7536d0ad5152cb540fded6 lang=plpgsql secdef=true vol=v retset=false ret=jsonb args=uuid,uuid,text,uuid out= cfg=search_path="" exec=pub:false,anon:false,auth:false,sr:true'),
     (3, 'public.member_check_in(uuid, uuid, text, text, uuid, boolean, uuid, uuid, integer, uuid)',
@@ -681,7 +684,7 @@ select is(pg_temp.fn50(f), want, format('char-07b: (2) md5+attributes+EXECUTE %s
     (4, 'public.admin_adjust_credits(uuid, uuid, text, uuid, uuid, integer, text, uuid)',
      'md5=5dc4c2ed8eb5ebfc9199870457f700d6 lang=plpgsql secdef=true vol=v retset=false ret=jsonb args=uuid,uuid,text,uuid,uuid,int4,text,uuid out= cfg=search_path="" exec=pub:false,anon:false,auth:false,sr:true'),
     (5, 'private.close_visit(uuid, public.visit_end_reason)',
-     'md5=7bbb64968002ad31916294a41634f278 lang=plpgsql secdef=true vol=v retset=false ret=jsonb args=uuid,visit_end_reason out= cfg=search_path="" exec=pub:false,anon:false,auth:false,sr:false'),
+     'md5=508cb9b8545b097d3098977351277111 lang=plpgsql secdef=true vol=v retset=false ret=jsonb args=uuid,visit_end_reason out= cfg=search_path="" exec=pub:false,anon:false,auth:false,sr:false'),
     (6, 'private.day_close_visit(uuid, text)',
      'md5=c58b085181eb52c2314eed71783c2ac2 lang=plpgsql secdef=true vol=v retset=false ret=void args=uuid,text out= cfg=search_path="" exec=pub:false,anon:false,auth:false,sr:false'),
     (7, 'public.tv_board(text)',

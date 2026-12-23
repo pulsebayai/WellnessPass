@@ -390,7 +390,7 @@ select is(pg_temp.try63(pg_temp.base63(), pg_temp.up63('p3:t1', 'state = ''prepa
 select is(
   pg_temp.q63(pg_temp.base63(),
     pg_temp.ret63('p3:t1', format('state = ''preparing'', owner_id = %s, owner_since = %s', pg_temp.ox63('X'), pg_temp.y2k63()),
-      format('format(''%%s|%%s|%%s|%%s'', state, owner_id = %s, owner_since = now(), owner_since = preparing_at)', pg_temp.ox63('X')))),
+      format('format(''%%s|%%s|%%s|%%s'', state, (owner_id = %s)::text, (owner_since = now())::text, (owner_since = preparing_at)::text)', pg_temp.ox63('X')))),
   'preparing|true|true|true',
   '0063 A5 AC-3/AC-6: queued -> preparing with owner X → owner X, owner_since = now() = preparing_at (a supplied owner_since ignored)');
 select is(pg_temp.try63(pg_temp.base63(), pg_temp.up63('p3:s1', format('state = ''queued'', owner_id = %s', pg_temp.ox63('X')))),
@@ -401,14 +401,14 @@ select is(pg_temp.try63(pg_temp.base63(), pg_temp.up63('p3:s1', format('state = 
 select is(
   pg_temp.q63(pg_temp.plant63('preparing'),
     pg_temp.ret63('p3:t1', format('owner_id = %s', pg_temp.ox63('Y')),
-      format('format(''%%s|%%s|%%s|%%s|%%s'', state, owner_id = %s, owner_since = now(), preparing_at = %s, state_changed_at = %s)',
+      format('format(''%%s|%%s|%%s|%%s|%%s'', state, (owner_id = %s)::text, (owner_since = now())::text, (preparing_at = %s)::text, (state_changed_at = %s)::text)',
              pg_temp.ox63('Y'), pg_temp.y2k63(), pg_temp.y2k63()))),
   'preparing|true|true|true|true',
   '0063 A5 AC-1/AC-16: takeover in preparing (X → Y): state kept, owner Y, owner_since = now(), preparing_at and state_changed_at kept');
 select is(
   pg_temp.q63(pg_temp.plant63('ready'),
     pg_temp.ret63('p3:t1', format('owner_id = %s', pg_temp.ox63('Y')),
-      format('format(''%%s|%%s|%%s|%%s|%%s'', state, owner_id = %s, owner_since = now(), ready_at = %s, state_changed_at = %s)',
+      format('format(''%%s|%%s|%%s|%%s|%%s'', state, (owner_id = %s)::text, (owner_since = now())::text, (ready_at = %s)::text, (state_changed_at = %s)::text)',
              pg_temp.ox63('Y'), pg_temp.y2k63(), pg_temp.y2k63()))),
   'ready|true|true|true|true',
   '0063 A5 AC-1/AC-16: takeover in ready (X → Y): state kept, owner Y, owner_since = now(), ready_at and state_changed_at kept');
@@ -432,13 +432,13 @@ select is(pg_temp.try63(pg_temp.plant63('preparing'), pg_temp.up63('p3:t1', 'sta
 select is(
   pg_temp.q63(pg_temp.plant63('ready'),
     pg_temp.ret63('p3:t1', 'state = ''served''',
-      format('format(''%%s|%%s|%%s'', state, owner_id = %s, owner_since = %s)', pg_temp.ox63('X'), pg_temp.y2k63()))),
+      format('format(''%%s|%%s|%%s'', state, (owner_id = %s)::text, (owner_since = %s)::text)', pg_temp.ox63('X'), pg_temp.y2k63()))),
   'served|true|true',
   '0063 A5 AC-3: ready -> served keeps owner X and owner_since on the row (history)');
 select is(
   pg_temp.q63(pg_temp.plant63('preparing'),
     pg_temp.ret63('p3:t1', 'state = ''cancelled''',
-      format('format(''%%s|%%s|%%s'', state, owner_id = %s, owner_since = %s)', pg_temp.ox63('X'), pg_temp.y2k63()))),
+      format('format(''%%s|%%s|%%s'', state, (owner_id = %s)::text, (owner_since = %s)::text)', pg_temp.ox63('X'), pg_temp.y2k63()))),
   'cancelled|true|true',
   '0063 A5 AC-3/AC-18: preparing -> cancelled keeps owner X as history (the index no longer counts it)');
 
@@ -446,19 +446,19 @@ select is(
 select is(
   pg_temp.q63(pg_temp.plant63('preparing'),
     pg_temp.ret63('p3:t1', format('state = ''ready'', ready_at = %s, owner_since = now()', pg_temp.y2k63()),
-      format('format(''%%s|%%s|%%s|%%s|%%s'', state, ready_at = now(), preparing_at = %s, owner_since = %s, state_changed_at = now())',
+      format('format(''%%s|%%s|%%s|%%s|%%s'', state, (ready_at = now())::text, (preparing_at = %s)::text, (owner_since = %s)::text, (state_changed_at = now())::text)',
              pg_temp.y2k63(), pg_temp.y2k63()))),
   'ready|true|true|true|true',
   '0063 A5 AC-2: preparing -> ready sets ready_at = now() (a supplied value overwritten); preparing_at and owner_since kept; state_changed_at = now()');
 select is(
   pg_temp.q63(pg_temp.plant63('ready'),
     pg_temp.ret63('p3:t1', 'state = ''served'', ready_at = now()',
-      format('format(''%%s|%%s|%%s'', state, ready_at = %s, served_at = now())', pg_temp.y2k63()))),
+      format('format(''%%s|%%s|%%s'', state, (ready_at = %s)::text, (served_at = now())::text)', pg_temp.y2k63()))),
   'served|true|true',
   '0063 A5 AC-2: ready -> served keeps the earlier ready_at even when the UPDATE supplies one; served_at = now()');
 select is(
   pg_temp.q63(pg_temp.plant63('preparing'),
-    pg_temp.ret63('p3:t1', 'state = ''cancelled''', 'format(''%s|%s'', state, ready_at is null)')),
+    pg_temp.ret63('p3:t1', 'state = ''cancelled''', 'format(''%s|%s'', state, (ready_at is null)::text)')),
   'cancelled|true',
   '0063 A5 AC-2: preparing -> cancelled leaves ready_at null (only entering ready sets it)');
 select is(

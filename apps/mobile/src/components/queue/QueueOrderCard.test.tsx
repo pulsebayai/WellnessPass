@@ -423,7 +423,8 @@ describe('QueueOrderCard — action, beat, no answer, state_changed (UX-AC-4, 5,
     await press(tryAgain);
     expect(requests()).toBe(2);
     expect(bodyOf(1)).toEqual(first);
-    expect(bodyOf(1)).toMatchObject({ orderId: TEA_1, expectedState: 'queued', idempotencyKey: first.idempotencyKey });
+    // Spec API: the start body is exactly {action, idempotencyKey, orderId}; the retry repeats it (same key).
+    expect(bodyOf(1)).toEqual({ action: 'start', orderId: TEA_1, idempotencyKey: first.idempotencyKey });
   });
 
   it('refresh shows target → error cleared, no vibration', async () => {

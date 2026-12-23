@@ -655,7 +655,7 @@ select is(pg_temp.row35('v35:N4') || ' ' || pg_temp.idem35('S', array[401]),
 select is(
   format('%s %s %s', pg_temp.s35('CA', 501, 'o35:N4:tea') ->> 'state',
                      pg_temp.a35('CA', 502, 'o35:N4:tea', 'preparing') ->> 'state',
-                     pg_temp.a35('CA', 503, 'o35:N4:tea', 'ready') ->> 'state'),
+                     pg_temp.a35('CA', 520, 'o35:N4:tea', 'ready') ->> 'state'),  -- own key (A5 fix: 503 is N4's tea_done key, read by au35)
   'preparing ready served',
   'AC-8 setup: CA walks N4''s tea queued → preparing → ready → served (start, then two owner steps)');
 select is(pg_temp.d35('N4', 503, 'v35:N4'),

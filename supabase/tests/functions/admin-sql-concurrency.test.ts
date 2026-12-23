@@ -2286,11 +2286,13 @@ Deno.test({
     for (let i = 0; i < L; i++) {
       const label = `${race} sampled iteration ${i}`;
       const q = await qCenter();
+      // 11 A5 fix (strict FIFO, AC-7): v3 is checked in and walked first, so its start is FIFO-first; v1's tea is then
+      // the FIFO-first queued tea when the race starts it (order swap only; same visits, same race)
+      const v3 = await qVisit(pa, q); // tea_done (tea served)
+      await walk(q.s1, v3, 'served');
       const v1 = await qVisit(pa, q); // advance tea queued
       const v2 = await qVisit(pa, q); // refund (staff-cancelled)
       await setupCancel(q.s1, v2);
-      const v3 = await qVisit(pa, q); // tea_done (tea served)
-      await walk(q.s1, v3, 'served');
       const v5 = await qVisit(pa, q); // cancel
       const m4 = await qMember(pa, q, 1); // check-in
       const actors = [q.s1, q.s2, v3.userId];
@@ -4253,15 +4255,20 @@ Deno.test({
     const race = '(h) mixed';
     const q = await qbCenter({ ca: true });
     const ca = q.ca!;
-    // A and B check in during the race; C checks in during setup (its tea is advanced in the race) and gets a +1
+    // A and B check in during the race; C checks in during setup (its order is started in the race) and gets a +1
     // adjustment in the race (same membership: serialised on the membership row); G0 is a guest created in setup.
+    // 11 A5 fix (strict FIFO, AC-7): two starts at once on the same counter would make the later token not_next, so the
+    // race starts the FIFO-first tea (G0's, guest path) and the FIFO-first shake (C's, member path: membership lock) at
+    // once: still two starts on two different visits by two staff, one guest and one member, beside every other writer.
+    // C checks in first and s2 walks its tea to completed in setup (shake unlocked: queued), then G0 is created.
     const [mA, mBb, mC] = [await mB(pa, q, L), await mB(pa, q, L), await mB(pa, q, 1)];
     const actors = [q.s1, q.s2, ca, mA.userId, mBb.userId];
     for (let i = 0; i < L; i++) {
       const label = `${race} sampled iteration ${i}`;
-      const g0 = await gB(q.s1, q);
       const v0b = okBody(await checkInB(await ciArgs(mC.userId, q.c)), 'setup check-in C');
       accept(q, v0b, 'member');
+      for (const e of ['queued', 'preparing', 'ready', 'served']) await rpcAdvance(aB, q.s2, v0b.tea.orderId, e);
+      const g0 = await gB(q.s1, q);
       const before = await snapB(q.c.id, actors);
       const job = await connB();
       // deno-lint-ignore no-explicit-any
@@ -4272,7 +4279,7 @@ Deno.test({
         checkInB(await ciArgs(mA.userId, q.c)),
         checkInB(await ciArgs(mBb.userId, q.c)),
         viaB(await adv16(q.s1, g0.teaId, 'queued')),
-        viaB(await adv16(q.s2, v0b.tea.orderId, 'queued')),
+        viaB(await adv16(q.s2, v0b.shake.orderId, 'queued')),
         viaB(await adj07(ca, q.c.id, mC.membershipId, 1, null)),
         closeStale(job).then((n) => { jobResult = n; return { data: n, error: null } as Rpc; },
           // deno-lint-ignore no-explicit-any
@@ -4284,7 +4291,7 @@ Deno.test({
       guestOk(g2, q, `${label} guest s2`);
       assertEquals([ciA.ok, ciB.ok], [true, true], `${label}: both check-ins accepted`);
       assertEquals(advG, advOk(g0, 'tea', 'preparing', false, 'active', 'preparing', 'locked', q.s1), `${label}: guest start ok`);
-      assertEquals(advM, { ok: true, noop: false, orderId: v0b.tea.orderId, kind: 'tea', state: 'preparing', visitId: v0b.visitId, visitStatus: 'active', tokenNo: v0b.tokenNo, teaState: 'preparing', shakeState: 'locked', ownerId: q.s2 }, `${label}: member start ok`);
+      assertEquals(advM, { ok: true, noop: false, orderId: v0b.shake.orderId, kind: 'shake', state: 'preparing', visitId: v0b.visitId, visitStatus: 'active', tokenNo: v0b.tokenNo, teaState: 'completed', shakeState: 'preparing', ownerId: q.s2 }, `${label}: member start ok`);
       assertEquals(adj, adjOk(adj.entryId, adj.balance, null), `${label}: adjustment ok`);
       assert(Number.isInteger(jobResult) && jobResult >= 0, `${label}: close_stale_visits ran without error (${jobResult}); nothing at this center is stale (dayClosed delta 0)`);
       for (const b of [g1, g2]) accept(q, b, 'guest');
