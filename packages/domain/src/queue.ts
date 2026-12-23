@@ -74,8 +74,8 @@ export function fifoFirst<T extends { state: QueueOrderState; queuedAt: string; 
 export const VISIT_END_REASONS = ['served', 'staff_cancelled', 'day_closed'] as const;
 export type VisitEndReason = (typeof VISIT_END_REASONS)[number];
 
-/** 11 (AR-5): `advance` is retired (a pre-11 body is invalid_request); `takeover` joins in A6. */
-export const QUEUE_ACTIONS = ['start', 'step', 'tea_done', 'cancel', 'refund', 'guest'] as const;
+/** 11 (AR-5): `advance` is retired (a pre-11 body is invalid_request); `takeover` in spec position 3 (A6). */
+export const QUEUE_ACTIONS = ['start', 'step', 'takeover', 'tea_done', 'cancel', 'refund', 'guest'] as const;
 export type QueueAction = (typeof QUEUE_ACTIONS)[number];
 
 /** Client time limit for one queue-action call. */
@@ -163,6 +163,7 @@ export type StaffQueueColumn = (typeof STAFF_QUEUE_COLUMNS)[number];
 export type QueueRequest =
   | { action: 'start'; idempotencyKey: string; orderId: string }
   | { action: 'step'; idempotencyKey: string; orderId: string; expectedState: QueueOrderState }
+  | { action: 'takeover'; idempotencyKey: string; orderId: string; expectedOwnerId: string }
   | { action: 'tea_done'; idempotencyKey: string; visitId: string }
   | { action: 'cancel'; idempotencyKey: string; visitId: string; reason: string; refund: boolean }
   | { action: 'refund'; idempotencyKey: string; visitId: string; reason: string }
@@ -187,6 +188,7 @@ const isUuid = (v: unknown): boolean => typeof v === 'string' && UUID_RE.test(v)
 const KEYS: Record<QueueAction, readonly string[]> = {
   start: ['action', 'idempotencyKey', 'orderId'],
   step: ['action', 'idempotencyKey', 'orderId', 'expectedState'],
+  takeover: ['action', 'idempotencyKey', 'orderId', 'expectedOwnerId'],
   tea_done: ['action', 'idempotencyKey', 'visitId'],
   cancel: ['action', 'idempotencyKey', 'visitId', 'reason', 'refund'],
   refund: ['action', 'idempotencyKey', 'visitId', 'reason'],
@@ -219,6 +221,12 @@ export function validateQueueRequest(
 
   if (action === 'start') {
     if (!isUuid(b.orderId)) return bad;
+    return { ok: true, value: b as QueueRequest };
+  }
+
+  if (action === 'takeover') {
+    // 11 (AC-16): shape only; the owner compare-and-set is SQL's.
+    if (!isUuid(b.orderId) || !isUuid(b.expectedOwnerId)) return bad;
     return { ok: true, value: b as QueueRequest };
   }
 

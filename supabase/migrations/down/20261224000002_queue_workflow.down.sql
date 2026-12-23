@@ -3,7 +3,7 @@
 -- refuses (55000) and the fix is forward. Grows with M2 (plan AR-3): A3 reverses Parts 1, 3 (subset) and 4
 -- (orders_before_insert); A4 reverses Part 6 (staff_queue) and Part 5 (queue_staff_names, tv_board); A5 reverses Part 5
 -- (queue_start_order, queue_advance_order, close_visit), Part 4 (orders_before_update, visit_state_check) and Part 3
--- (orders_owner_shape). Never deletes a row; the Part 2 backfill values go with the dropped columns.
+-- (orders_owner_shape); A6 drops Part 5 queue_take_over_order. Never deletes a row; the Part 2 backfill values go with the dropped columns.
 
 -- 1. guard
 do $$ begin
@@ -68,6 +68,7 @@ grant execute on function public.tv_board(text) to anon, service_role;
 -- 2d. A5 (cut-over): drop queue_start_order; queue_advance_order, close_visit and visit_state_check → 05 bodies verbatim
 -- (20261210000002, 20261210000001), orders_before_update → 10's body verbatim (20261222000002 Part 3; spec erratum F-3:
 -- 10's, not 05's). ACLs restated as in their sources. orders_owner_shape is dropped in step 3.
+drop function public.queue_take_over_order(uuid, uuid, text, uuid, uuid);  -- A6
 drop function public.queue_start_order(uuid, uuid, text, uuid);
 
 create or replace function public.queue_advance_order(p_actor uuid, p_request_id uuid, p_request_hash text, p_order_id uuid,

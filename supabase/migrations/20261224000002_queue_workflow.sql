@@ -3,7 +3,7 @@
 -- A3: Part 1 columns, Part 2 pre-check + backfill (fail closed, AC-24), Part 3 without orders_owner_shape, Part 4
 -- orders_before_insert. A4: Part 5 tv_board + queue_staff_names, Part 6 staff_queue. A5 (cut-over): Part 3
 -- orders_owner_shape, Part 4 orders_before_update + visit_state_check, Part 5 close_visit, queue_advance_order,
--- queue_start_order. Every body below is the named source text verbatim plus only the edits the spec lists ([rebase]
+-- queue_start_order. A6: Part 5 queue_take_over_order. Every body below is the named source text verbatim plus only the edits the spec lists ([rebase]
 -- R-1/R-2/R-4: 10's 20261222000002_shake_ice_orders.sql).
 -- No sequence (A-37: nothing to revoke), no table/policy/column-grant change, no new advisory class.
 
@@ -212,8 +212,8 @@ $$;
 revoke execute on function private.visit_state_check() from public, anon, authenticated, service_role;
 
 -- Part 5 — functions (definer, search_path '') ------------------------------------------------------------------------
--- A5: close_visit, queue_advance_order, queue_start_order; A4: tv_board (new body) and private.queue_staff_names (new
--- D-24 helper). queue_take_over_order (A6) is inserted after queue_start_order when it lands (spec order).
+-- A5: close_visit, queue_advance_order, queue_start_order; A6: queue_take_over_order (after queue_start_order, spec
+-- order); A4: tv_board (new body) and private.queue_staff_names (new D-24 helper).
 -- private.close_visit: 05 body (20261210000002) with ready in the cancel set (a preparing/ready order is cancelled and
 -- keeps its owner as history, which frees the person: orders_one_open_per_owner covers open states only). Callers
 -- unchanged. Grants restated (none).
@@ -534,6 +534,137 @@ end;
 $$;
 revoke execute on function public.queue_start_order(uuid, uuid, text, uuid) from public, anon, authenticated;
 grant execute on function public.queue_start_order(uuid, uuid, text, uuid) to service_role;
+
+-- public.queue_take_over_order ('takeover' in queue-action; idempotency action order.takeover): steps (0)–(4) as start
+-- (a null p_expected_owner → invalid_request). Stored codes after the claim, in this order: center_inactive;
+-- visit_not_active; X not preparing/ready → state_changed; X owned by the actor → ok noop:true; owner ≠
+-- p_expected_owner → owner_changed {tokenNo, currentState}; the actor's other open order → open_token_exists. Then
+-- owner → actor (state and timestamps unchanged; owner_since by the trigger); a concurrent open order of the same
+-- actor (orders_one_open_per_owner, unique_violation) → open_token_exists. One order.taken_over audit row (ids only,
+-- reason null). Lock order as start: idempotency key → membership FOR UPDATE (member visit only) → centre FOR SHARE →
+-- visit FOR UPDATE → orders FOR UPDATE (tea, shake); the open-order read takes no lock; no advisory lock.
+create function public.queue_take_over_order(p_actor uuid, p_request_id uuid, p_request_hash text, p_order_id uuid,
+                                             p_expected_owner uuid)
+returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_resp jsonb;
+  v_order public.orders%rowtype;
+  v_membership uuid;
+  v_active boolean;
+  v_visit public.visits%rowtype;
+  v_state public.order_state;
+  v_owner uuid;
+  v_o_token integer;
+  v_o_kind public.order_kind;
+  v_o_id uuid;
+  v_o_center uuid;
+  v_o_name text;
+  v_role text;
+begin
+  -- (0) request shape (not stored)
+  if p_actor is null or p_request_id is null or p_request_hash is null or p_request_hash !~ '^[0-9a-f]{64}$'
+     or p_order_id is null or p_expected_owner is null then
+    return jsonb_build_object('ok', false, 'code', 'invalid_request');
+  end if;
+
+  -- (1) replay
+  v_resp := public.idempotent_response(p_actor, p_request_id, p_request_hash);
+  if v_resp is not null then
+    return v_resp;
+  end if;
+
+  -- (2) PIN change pending (not stored)
+  if private.user_pin_pending(p_actor) then
+    return jsonb_build_object('ok', false, 'code', 'pin_change_required');
+  end if;
+
+  -- (3) order (no lock), authZ (not stored)
+  select * into v_order from public.orders o where o.id = p_order_id;
+  if not found then
+    return jsonb_build_object('ok', false, 'code', 'not_found');
+  end if;
+  if v_order.center_id not in (select private.user_center_ids(p_actor, '{staff,center_admin}')) then
+    return jsonb_build_object('ok', false, 'code', 'forbidden');
+  end if;
+
+  -- (4) claim
+  v_resp := private.idem_claim(p_actor, p_request_id, 'order.takeover', p_request_hash);
+  if v_resp is not null then
+    return v_resp;
+  end if;
+
+  -- (5) locks (membership → center → visit → orders), state-dependent codes (stored), mutation
+  select v.membership_id into v_membership from public.visits v where v.id = v_order.visit_id;  -- immutable; null for a guest
+  perform 1 from public.center_memberships m where m.id = v_membership for update;
+  select c.is_active into v_active from public.centers c where c.id = v_order.center_id for share;
+  select * into v_visit from public.visits v where v.id = v_order.visit_id for update;
+  perform 1 from public.orders o where o.visit_id = v_order.visit_id order by o.kind for update;
+  select o.state, o.owner_id into v_state, v_owner from public.orders o where o.id = p_order_id;
+
+  if not coalesce(v_active, false) then
+    v_resp := jsonb_build_object('ok', false, 'code', 'center_inactive');
+  elsif v_visit.status <> 'active' then
+    v_resp := jsonb_build_object('ok', false, 'code', 'visit_not_active', 'visitStatus', v_visit.status,
+                                 'endReason', v_visit.end_reason);
+  elsif v_state not in ('preparing', 'ready') then
+    v_resp := jsonb_build_object('ok', false, 'code', 'state_changed', 'currentState', v_state,
+                                 'tokenNo', v_visit.token_no, 'visitStatus', v_visit.status);
+  elsif v_owner = p_actor then
+    v_resp := jsonb_build_object('ok', true, 'noop', true, 'orderId', p_order_id, 'kind', v_order.kind,
+                                 'state', v_state, 'visitId', v_order.visit_id, 'tokenNo', v_visit.token_no,
+                                 'ownerId', v_owner);
+  elsif v_owner is distinct from p_expected_owner then
+    v_resp := jsonb_build_object('ok', false, 'code', 'owner_changed', 'tokenNo', v_visit.token_no,
+                                 'currentState', v_state);
+  else
+    select v.token_no, o.kind, o.id, c.id, c.name into v_o_token, v_o_kind, v_o_id, v_o_center, v_o_name
+      from public.orders o join public.visits v on v.id = o.visit_id join public.centers c on c.id = o.center_id
+     where o.owner_id = p_actor and o.state in ('preparing', 'ready') and o.id <> p_order_id limit 1;
+    if found then
+      v_resp := jsonb_build_object('ok', false, 'code', 'open_token_exists', 'tokenNo', v_o_token, 'kind', v_o_kind,
+                                   'orderId', v_o_id, 'centerId', v_o_center, 'centerName', v_o_name);
+    end if;
+  end if;
+  if v_resp is null then
+    begin
+      update public.orders set owner_id = p_actor where id = p_order_id;
+    exception when unique_violation then
+      -- the caller's open order (the five keys null if it is not yet visible to this snapshot)
+      select v.token_no, o.kind, o.id, c.id, c.name into v_o_token, v_o_kind, v_o_id, v_o_center, v_o_name
+        from public.orders o join public.visits v on v.id = o.visit_id join public.centers c on c.id = o.center_id
+       where o.owner_id = p_actor and o.state in ('preparing', 'ready') limit 1;
+      v_resp := jsonb_build_object('ok', false, 'code', 'open_token_exists', 'tokenNo', v_o_token, 'kind', v_o_kind,
+                                   'orderId', v_o_id, 'centerId', v_o_center, 'centerName', v_o_name);
+    end;
+  end if;
+  if v_resp is not null then
+    perform private.idem_complete(p_actor, p_request_id, v_resp);
+    return v_resp;
+  end if;
+
+  -- (6) audit: the actor's one active role at this center; ids only, no reason
+  select ra.role::text into v_role from public.role_assignments ra
+   where ra.user_id = p_actor and ra.center_id = v_order.center_id and ra.revoked_at is null
+     and ra.role in ('staff', 'center_admin');
+  insert into public.audit_events (actor_id, actor_role, action, object_type, object_id, center_id, reason,
+                                   before, after, request_id)
+  values (p_actor, v_role, 'order.taken_over', 'order', p_order_id, v_order.center_id, null,
+          jsonb_build_object('owner_id', v_owner, 'state', v_state),
+          jsonb_build_object('owner_id', p_actor, 'state', v_state, 'kind', v_order.kind, 'visit_id', v_order.visit_id,
+                             'token_no', v_visit.token_no),
+          p_request_id);
+
+  -- (7) complete
+  v_resp := jsonb_build_object('ok', true, 'noop', false, 'orderId', p_order_id, 'kind', v_order.kind,
+                               'state', v_state, 'visitId', v_order.visit_id, 'tokenNo', v_visit.token_no,
+                               'ownerId', p_actor);
+  perform private.idem_complete(p_actor, p_request_id, v_resp);
+  return v_resp;
+end;
+$$;
+revoke execute on function public.queue_take_over_order(uuid, uuid, text, uuid, uuid) from public, anon, authenticated;
+grant execute on function public.queue_take_over_order(uuid, uuid, text, uuid, uuid) to service_role;
 
 -- public.tv_board: same signature and return columns; open orders only (queued/preparing/ready), ready rows first; no
 -- served rows, so it no longer reads platform_settings. ACL restated exactly as 06 M1 (20261211000002).
