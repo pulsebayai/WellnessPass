@@ -2,14 +2,20 @@
 # 05 B8 — static tap count for the staff queue Maestro flows (AC-33, UX-AC-3; intent metric 1; spec Test strategy §5,
 # UX §2d). Green on arrival (Owner decision 4): it reads the tester's own flows and fails if a later edit adds a tap,
 # removes a wait or changes what is tapped. No device, no network, no secret.
-#   1. staff-queue.yaml: exactly one `# taps:start` and one `# taps:end` (start first); between them exactly 8 `tapOn`,
-#      in this order: queue-action-tea-${output.token} ×4, queue-tab-shake, queue-action-shake-${output.token} ×3
-#      (7 state changes + 1 counter switch; 11 A8 compat: Start preparing → Mark ready → Mark served per drink, + Tea
-#      done); the flow prints "taps per visit: 7 staff + 1 switch" (evalScript).
-#   2. member-done-tea.yaml: same markers; exactly 7 `tapOn`: queue-action-tea ×3, queue-tab-shake,
-#      queue-action-shake ×3 (6 state changes + 1 switch; 11 A8 compat); the member's tea_done is a runScript of scripts/queue.js
-#      (0 staff taps) between the markers, and the wait for the poll after it is ≤ 6000 ms.
-#   3. staff-cancel-refund.yaml (designer B8, optional, taken): same markers; exactly 5 `tapOn` (cancel + refund, UX §2d):
+#   1. staff-queue.yaml (11 B7, E-17, UX-AC-5; spec Test strategy §5): exactly one `# taps:start` and one `# taps:end`
+#      (start first); between them exactly 9 `tapOn`, in this order: queue-action-tea-${output.token} ×3 (Start
+#      preparing, Mark ready, Mark served), queue-tab-postserve, postserve-action-${output.token} (Tea done),
+#      queue-tab-shake, queue-action-shake-${output.token} ×3 (7 state changes + 2 tab switches); the flow prints
+#      "taps per visit: 7 staff + 2 switch" (evalScript).
+#   2. member-done-tea.yaml (11 B7, E-17, UX-AC-4): same markers; exactly 7 `tapOn`: queue-action-tea ×3,
+#      queue-tab-shake, queue-action-shake ×3 (6 state changes + 1 switch); the flow prints "taps per visit: 6 staff
+#      + 1 switch"; the member's tea_done is a runScript of scripts/queue.js (0 staff taps) between the markers, and
+#      the first wait after it is the poll on the Post-serve tab badge (`queue-tab-postserve`, "Post-serve, 0 …"),
+#      ≤ 6000 ms.
+#   2b. (11 B7, ux §2b: a served tea leaves the Tea tab for Post-serve) In staff-queue.yaml and member-done-tea.yaml
+#      no command waits for or asserts "Tea done" on a Tea-tab primary (`queue-action-tea-…`), and after the tea's
+#      Mark served tap the next command waits for its Tea card to leave (`notVisible` `queue-card-tea-${output.token}`).
+#   3. staff-cancel-refund.yaml (designer B8, optional, taken; 11 E-17: unchanged): same markers; exactly 5 `tapOn` (cancel + refund, UX §2d):
 #      queue-more-tea-${output.v1Token}, "Cancel visit…", "Member left", the Refund checkbox, "Cancel visit and refund
 #      1 credit".
 #   4. In each of the three flows, between the markers: every `tapOn` is followed (next command, comments ignored)
@@ -87,15 +93,20 @@ check_flow() { # $1 name, $2 file, $3 expected targets (newline-separated)
 TEA='id:queue-action-tea-${output.token}'
 SHAKE='id:queue-action-shake-${output.token}'
 TAB='id:queue-tab-shake'
+PSTAB='id:queue-tab-postserve'
+PSDONE='id:postserve-action-${output.token}'
 
-# 1.
-check_flow 'staff-queue' "$M/staff-queue.yaml" "$(printf '%s\n' "$TEA" "$TEA" "$TEA" "$TEA" "$TAB" "$SHAKE" "$SHAKE" "$SHAKE")"
-if grep -Eq "^- evalScript: \"?.*console\.log\('taps per visit: 7 staff \+ 1 switch'\)" "$M/staff-queue.yaml" 2>/dev/null; then
-  ok 'staff-queue: prints "taps per visit: 7 staff + 1 switch"'
-else bad 'staff-queue: prints "taps per visit: 7 staff + 1 switch"'; fi
+# 1. (11 B7, E-17: 8 → 9)
+check_flow 'staff-queue' "$M/staff-queue.yaml" "$(printf '%s\n' "$TEA" "$TEA" "$TEA" "$PSTAB" "$PSDONE" "$TAB" "$SHAKE" "$SHAKE" "$SHAKE")"
+if grep -Eq "^- evalScript: \"?.*console\.log\('taps per visit: 7 staff \+ 2 switch'\)" "$M/staff-queue.yaml" 2>/dev/null; then
+  ok 'staff-queue: prints "taps per visit: 7 staff + 2 switch"'
+else bad 'staff-queue: prints "taps per visit: 7 staff + 2 switch"'; fi
 
-# 2.
+# 2. (11 B7, E-17: 7 taps)
 check_flow 'member-done-tea' "$M/member-done-tea.yaml" "$(printf '%s\n' "$TEA" "$TEA" "$TEA" "$TAB" "$SHAKE" "$SHAKE" "$SHAKE")"
+if grep -Eq "^- evalScript: \"?.*console\.log\('taps per visit: 6 staff \+ 1 switch" "$M/member-done-tea.yaml" 2>/dev/null; then
+  ok 'member-done-tea: prints "taps per visit: 6 staff + 1 switch"'
+else bad 'member-done-tea: prints "taps per visit: 6 staff + 1 switch"'; fi
 c2() {
   local f="$M/member-done-tea.yaml" b ln to
   [ -f "$f" ] || { echo "missing"; return 1; }
@@ -105,9 +116,39 @@ c2() {
   # The first extendedWaitUntil after the tea_done line, and its timeout.
   to="$(awk -v s="$ln" 'NR > s && /^- extendedWaitUntil:/ { w = 1; next } w && /^[[:space:]]+timeout:/ { gsub(/[^0-9]/, ""); print; exit }' "$f")"
   [ -n "$to" ] && [ "$to" -le 6000 ] || { echo "poll wait after tea_done is '${to:-none}' ms (want ≤ 6000)"; return 1; }
+  # 11 B7: that first wait is on the Post-serve tab badge reaching 0 (the served tea is on Post-serve, not on Tea).
+  awk -v s="$ln" 'NR > s && /^- extendedWaitUntil:/ { w = 1; next } w { print; if (/timeout:/) exit }' "$f" \
+    | grep -Eq 'visible: *\{ *id: *"queue-tab-postserve", *text: *"Post-serve, 0 ' \
+    || { echo "first wait after tea_done is not the Post-serve badge \"Post-serve, 0 …\""; return 1; }
 }
-if r="$(c2)"; then ok 'member-done-tea: member tea_done by script between the markers, poll wait ≤ 6000 ms'
-else bad 'member-done-tea: member tea_done by script between the markers, poll wait ≤ 6000 ms' "$r"; fi
+if r="$(c2)"; then ok 'member-done-tea: member tea_done by script between the markers, poll wait on the Post-serve badge ≤ 6000 ms'
+else bad 'member-done-tea: member tea_done by script between the markers, poll wait on the Post-serve badge ≤ 6000 ms' "$r"; fi
+
+# 2b. (11 B7, ux §2b)
+c2b() {
+  local fl file why="" served nxt
+  for fl in staff-queue member-done-tea; do
+    file="$M/$fl.yaml"
+    [ -f "$file" ] || { why="$why [$fl.yaml missing]"; continue; }
+    grep -Eq 'id: *"queue-action-tea-[^"]*", *text: *"Tea done' "$file" && why="$why [$fl: Tea done on a Tea-tab primary]"
+    # The wait for the tea's "Mark served", the first tea tapOn after it (the Mark served tap), then the next command:
+    # a wait whose block holds `notVisible: { id: "queue-card-tea-${output.token}" }`.
+    served="$(grep -nE 'visible: *\{ *id: *"queue-action-tea-\$\{output\.token\}", *text: *"Mark served, token' "$file" | head -1 | cut -d: -f1)"
+    [ -n "$served" ] || { why="$why [$fl: no wait for the tea's Mark served]"; continue; }
+    nxt="$(awk -v s="$served" -v tap='- tapOn: { id: "queue-action-tea-${output.token}" }' '
+      NR > s && !t && $0 == tap { t = 1; next }
+      t && !w && /^- / { if ($0 != "- extendedWaitUntil:") { print "NOWAIT"; exit } w = 1; next }
+      w && /^- / { exit }
+      w { print }
+      END { if (!t) print "NOTAP" }
+    ' "$file")"
+    printf '%s\n' "$nxt" | grep -Eq 'notVisible: *\{ *id: *"queue-card-tea-\$\{output\.token\}" *\}' \
+      || why="$why [$fl: the tea's Mark served tap is not followed by a wait for its Tea card to leave]"
+  done
+  [ -z "$why" ] || { echo "$why"; return 1; }
+}
+if r="$(c2b)"; then ok 'staff-queue + member-done-tea: no Tea done on the Tea tab; the served tea leaves the Tea tab'
+else bad 'staff-queue + member-done-tea: no Tea done on the Tea tab; the served tea leaves the Tea tab' "$r"; fi
 
 # 3.
 check_flow 'staff-cancel-refund' "$M/staff-cancel-refund.yaml" "$(printf '%s\n' \
@@ -294,6 +335,65 @@ c10() {
 }
 if r="$(c10)"; then ok 'staff-fifo + queue.js staff actions: guard first, drain hooks, one UI Start after the colleague, waits'
 else bad 'staff-fifo + queue.js staff actions: guard first, drain hooks, one UI Start after the colleague, waits' "$r"; fi
+
+# 11. (11 B7; spec Test strategy §5 staff-takeover, UX-AC-8 "takeover = 2 taps with confirm", AC-31)
+#   staff-takeover.yaml: settles before launch (`- clearState` → `- runScript: scripts/settle.js` → `- launchApp` before
+#   the first `extendedWaitUntil`, after `---`); queue.js drain at e2e-center in onFlowStart and onFlowComplete and
+#   staff_create in onFlowStart; from the sign-in tap on, every `tapOn` is followed (next command) by
+#   `extendedWaitUntil`; exactly one marker pair with exactly 2 `tapOn` between them, in this order:
+#   queue-takeover-tea-${output.aToken}, takeover-confirm; every wait for "Mark ready" / "Mark served" requires
+#   `enabled: true`; the reverse takeover is the colleague's queue.js takeover_as on b. queue.js takeover_as: branch
+#   after the localhost guard, first statement `guestCenterId()` (E2E Center only).
+c11() {
+  local f="$M/scripts/queue.js" file="$M/staff-takeover.yaml" why="" guard start stmt r sep cs rs la ew hook got want
+  [ -f "$f" ] || { echo "queue.js missing"; return 1; }
+  guard="$(grep -n 'test(SUPABASE_URL)' "$f" | head -1 | cut -d: -f1)"
+  start="$(grep -nE "^\} else if \(ACTION === 'takeover_as'\) \{" "$f" | head -1 | cut -d: -f1)"
+  if [ -z "$start" ]; then why="$why [takeover_as: no branch]"
+  else
+    [ -n "$guard" ] && [ "$guard" -lt "$start" ] || why="$why [takeover_as: before the localhost guard]"
+    stmt="$(awk -v s="$start" 'NR > s && $0 !~ /^[[:space:]]*(\/\/.*)?$/ { print; exit }' "$f")"
+    printf '%s' "$stmt" | grep -q 'guestCenterId()' || why="$why [takeover_as: first statement is not guestCenterId()]"
+  fi
+  if [ ! -f "$file" ]; then echo "$why [staff-takeover.yaml missing]"; return 1; fi
+  sep="$(grep -n '^---[[:space:]]*$' "$file" | head -1 | cut -d: -f1)"
+  if [ -z "$sep" ]; then why="$why [staff-takeover: no ---]"
+  else
+    cs="$(ln_after "$file" "$sep" '^- clearState[[:space:]]*$')"
+    rs="$(ln_after "$file" "$sep" '^- runScript:[[:space:]]*scripts/settle\.js')"
+    la="$(ln_after "$file" "$sep" '^- launchApp')"
+    ew="$(ln_after "$file" "$sep" '^- extendedWaitUntil')"
+    { [ -n "$cs" ] && [ -n "$rs" ] && [ -n "$la" ] && [ -n "$ew" ] && [ "$cs" -lt "$rs" ] && [ "$rs" -lt "$la" ] && [ "$la" -lt "$ew" ]; } \
+      || why="$why [staff-takeover: clearState=${cs:-none} settle=${rs:-none} launchApp=${la:-none} extendedWaitUntil=${ew:-none}]"
+  fi
+  for hook in onFlowStart onFlowComplete; do
+    awk -v h="$hook" '
+      $0 ~ "^" h ":" { on = 1; next }
+      on && /^[^[:space:]]/ { exit }
+      on && /runScript:.*scripts\/queue\.js.*ACTION: *drain.*CENTER: *e2e-center/ { found = 1 }
+      END { exit !found }
+    ' "$file" || why="$why [staff-takeover: no queue.js drain in $hook]"
+  done
+  awk '/^onFlowStart:/{on=1;next} on && /^[^[:space:]]/{exit} on && /scripts\/queue\.js.*ACTION: *staff_create/{f=1} END{exit !f}' "$file" \
+    || why="$why [staff-takeover: no queue.js staff_create in onFlowStart]"
+  r="$(after_signin "$file" | awk -F'\t' '
+    prev_tap && $2 !~ /^- extendedWaitUntil:/ { print "line " prevln " tapOn not followed by extendedWaitUntil"; bad = 1 }
+    { prev_tap = ($2 ~ /^- tapOn:/); prevln = $1 }
+    END { if (prev_tap) { print "line " prevln " last tapOn has no wait"; bad = 1 } exit bad }
+  ')" || why="$why [staff-takeover: $r]"
+  if markers_ok "$file"; then
+    got="$(targets "$file")"
+    want="$(printf '%s\n' 'id:queue-takeover-tea-${output.aToken}' 'id:takeover-confirm')"
+    [ "$got" = "$want" ] || why="$why [staff-takeover: want exactly 2 taps (Take over, confirm), got $(printf '%s\n' "$got" | grep -c .): $(printf '%s' "$got" | tr '\n' '|')]"
+  else why="$why [staff-takeover: need exactly one # taps:start before one # taps:end]"; fi
+  grep -E 'visible: .*text: "Mark (ready|served), token' "$file" | grep -vq 'enabled: true' \
+    && why="$why [staff-takeover: a Mark ready/served wait without enabled: true]"
+  grep -Eq '^- runScript:.*scripts/queue\.js.*ACTION: *takeover_as.*TOKEN: *"\$\{output\.bToken\}"' "$file" \
+    || why="$why [staff-takeover: no colleague takeover_as on b]"
+  [ -z "$why" ] || { echo "$why"; return 1; }
+}
+if r="$(c11)"; then ok 'staff-takeover: exactly 2 taps (Take over, confirm), wait after every tap, drain hooks, settle order'
+else bad 'staff-takeover: exactly 2 taps (Take over, confirm), wait after every tap, drain hooks, settle order' "$r"; fi
 
 # 12. (11 A8; spec Test strategy §5 "FIFO and one-open hygiene"; cases 10–11 are reserved for 11-B's new flows)
 #   queue.js `drain`: its branch exists after the localhost guard, its first statement is `guestCenterId()` (E2E Center
