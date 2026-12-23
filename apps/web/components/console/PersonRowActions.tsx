@@ -2,12 +2,13 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { isRedirectError } from 'next/dist/client/components/redirect-error';
-import { errorCopy, isValidPin, suggestPin, type ErrorCopyContext } from '@wp/domain';
-import { removeRole, resetPin } from '@/app/console/actions';
+import { errorCopy, isValidPin, suggestPin, type ErrorCode, type ErrorCopyContext } from '@wp/domain';
+import { removeRole, resetPin, resetPlatformAdminPin, type PlatformAdminActionResult } from '@/app/console/actions';
 import { ConfirmWithReasonDialog, type ConfirmOutcome } from '@/components/ui/ConfirmWithReasonDialog';
 import { FieldError, inputClass, Modal, nextKey, primaryButtonClass, secondaryButtonClass } from '@/components/ui/Modal';
 import { useOnline } from '@/components/ui/OfflineBanner';
 import { useToast } from '@/components/ui/Toast';
+import { platformAdminErrorCopy, type PlatformAdminLocalCode } from '@/lib/platform-admins';
 import { OneTimePinPanel } from './OneTimePinPanel';
 
 // Row actions "Reset PIN" and "Remove" (spec UX §4b, §3c). Only shown where the viewer may act; the server
@@ -21,12 +22,15 @@ import { OneTimePinPanel } from './OneTimePinPanel';
 /** spec UX §12 (02 staff consequence + 03 `reset.staff.generic`, `reset.member`). */
 const RESET_STAFF = 'Their current PIN stops working and they are signed out. They sign in with a new temporary PIN and must change it.';
 const RESET_STAFF_GENERIC = 'If they are also a member somewhere, this PIN is used there too.';
+/** 12 ux §4b S-2 (`pinScope="platform_admin"`). */
+const RESET_PLATFORM_ADMIN =
+  'Their current PIN stops working and they are signed out everywhere. They sign in with this temporary PIN and must change it. The same PIN is used at any center where they are staff or a member.';
 const RESET_MEMBER =
   'Their current PIN stops working and they are signed out. They use one PIN at all their centers, so the new temporary PIN works everywhere they sign in. They must change it at first sign-in.';
 
-const ROW_BUTTON =
+export const ROW_BUTTON =
   'h-12 rounded-xl border border-line px-4 text-sm font-medium text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-green disabled:opacity-50';
-const ROW_DANGER =
+export const ROW_DANGER =
   'h-12 rounded-xl bg-[#f7e8df] px-4 text-sm font-semibold text-danger focus:outline-none focus-visible:ring-2 focus-visible:ring-green disabled:opacity-50';
 
 export type PersonRef = { assignmentId: string; userId: string; name: string; maskedPhone: string };
@@ -118,9 +122,15 @@ export function PersonRowActions({
 
 type Field = 'reason' | 'pin';
 
+/** 12 (ux §4b): another platform admin's PIN, network-wide: no center is sent, the masked phone is shown under the
+ * title and the platform consequence (S-2) replaces the center copy. */
+type PlatformResetProps = { pinScope: 'platform_admin'; centerName?: undefined; centerId?: undefined };
+type CenterResetProps = { pinScope?: PinScope; centerName: string; centerId: string };
+
 /**
  * Reset PIN (spec UX §4b, 03 §8): consequence + Reason + Temporary PIN (as §4a), then the one-time PIN panel.
  * `pinScope` picks the consequence copy only (default staff); `centerId` is the center the dialog was opened for (D-30).
+ * 12: `pinScope="platform_admin"` resets another platform admin (`resetPlatformAdminPin`, no center).
  */
 export function ResetPinDialog({
   person,
@@ -131,12 +141,10 @@ export function ResetPinDialog({
   onReload,
 }: {
   person: ResetTarget;
-  centerName: string;
-  centerId: string;
-  pinScope?: PinScope;
   onClose: () => void;
   onReload: () => void;
-}) {
+} & (CenterResetProps | PlatformResetProps)) {
+  const platform = pinScope === 'platform_admin';
   const id = useId();
   const router = useRouter();
   const online = useOnline();
@@ -152,6 +160,10 @@ export function ResetPinDialog({
   const [shownPin, setShownPin] = useState<string | null>(null);
   const ctx: ErrorCopyContext = { surface: pinScope === 'member' ? 'member' : 'person', name: person.name, center: centerName };
   const titleId = `${id}-title`;
+  // 12: platform admin copy (ux §4b) for the platform variant; the center variants keep errorCopy unchanged.
+  const msg = (code: ErrorCode | PlatformAdminLocalCode): string =>
+    platform ? platformAdminErrorCopy(code, { name: person.name }) : errorCopy(code as ErrorCode, ctx);
+  const last4 = person.maskedPhone.startsWith('+91') ? person.maskedPhone.slice(-4) : '';
 
   const focusNext = useRef<Field | null>(null);
 
@@ -178,12 +190,17 @@ export function ResetPinDialog({
     showErrors(local);
     if (Object.keys(local).length > 0) return;
 
-    const values = { userId: person.userId, centerId, tempPin: pin, reason: trimmed };
     inFlight.current = true;
     setBusy(true);
-    let r: Awaited<ReturnType<typeof resetPin>>;
+    let r: Awaited<ReturnType<typeof resetPin>> | PlatformAdminActionResult;
     try {
-      r = await resetPin({ ...values, idempotencyKey: nextKey(keyState.current, values) });
+      if (platform) {
+        const values = { userId: person.userId, tempPin: pin, reason: trimmed };
+        r = await resetPlatformAdminPin({ ...values, idempotencyKey: nextKey(keyState.current, values) });
+      } else {
+        const values = { userId: person.userId, centerId: centerId as string, tempPin: pin, reason: trimmed };
+        r = await resetPin({ ...values, idempotencyKey: nextKey(keyState.current, values) });
+      }
     } catch (e) {
       // Access lost: the action redirects to /console/access-changed; Next's redirect must propagate.
       if (isRedirectError(e)) throw e;
@@ -200,29 +217,30 @@ export function ResetPinDialog({
     }
     switch (r.code) {
       case 'reason_required':
-        showErrors({ reason: errorCopy('reason_required', ctx) });
+        showErrors({ reason: msg('reason_required') });
         return;
       case 'weak_pin':
-        showErrors({ pin: errorCopy('weak_pin', ctx) });
+        showErrors({ pin: msg('weak_pin') });
         return;
       case 'not_found':
         showErrors({});
         router.refresh();
-        setAlert({ text: errorCopy('not_found', ctx), reload: false });
+        setAlert({ text: msg('not_found'), reload: false });
         return;
       case 'forbidden':
         showErrors({});
-        setAlert({ text: errorCopy('forbidden', ctx), reload: true });
+        setAlert({ text: msg('forbidden'), reload: true });
         return;
+      case 'cannot_reset_self':
       case 'rate_limited':
       case 'idempotency_conflict':
       case 'invalid_request':
         showErrors({});
-        setAlert({ text: errorCopy(r.code, ctx), reload: false });
+        setAlert({ text: msg(r.code), reload: false });
         return;
       default:
         showErrors({});
-        setAlert({ text: errorCopy('error', ctx), reload: false });
+        setAlert({ text: msg('error'), reload: false });
     }
   };
 
@@ -256,7 +274,23 @@ export function ResetPinDialog({
             {`Fix ${errorCount} field${errorCount === 1 ? '' : 's'} to continue.`}
           </p>
         )}
-        <p className="mt-2 text-sm">{pinScope === 'member' ? RESET_MEMBER : `${RESET_STAFF} ${RESET_STAFF_GENERIC}`}</p>
+        {platform && (
+          <p className="mt-2 text-sm text-muted">
+            {last4 ? (
+              <>
+                <span aria-hidden="true" className="whitespace-nowrap">
+                  {person.maskedPhone}
+                </span>
+                <span className="sr-only">phone ending {last4.split('').join(' ')}</span>
+              </>
+            ) : (
+              <span className="whitespace-nowrap">{person.maskedPhone}</span>
+            )}
+          </p>
+        )}
+        <p className="mt-2 text-sm">
+          {platform ? RESET_PLATFORM_ADMIN : pinScope === 'member' ? RESET_MEMBER : `${RESET_STAFF} ${RESET_STAFF_GENERIC}`}
+        </p>
 
         <label htmlFor={`${id}-reason`} className="mt-4 block text-sm font-medium">
           Reason

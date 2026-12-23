@@ -774,3 +774,121 @@ describe('07-B guest rows (UX §B8.1)', () => {
     }
   });
 });
+
+// 12 S5 (batch W-LIB; plan S5; spec API §5, Test strategy §6, AC-20 vt half; ux.md §5 / §6 L-1..L-4). The four audit
+// actions written by 12-M1 (supabase/migrations/20261223000001_platform_admins.sql, the shapes below copied from its
+// inserts): labels exact; Details read only the allow-listed keys `after.existing_account`, `after.must_change_pin`,
+// `before.locked` (so the same row stripped to those keys gives the same Details), never fall through to the raw action
+// code, and stay clean under the fuzz; category through the view expression = `role` → "Staff and accounts".
+// The 07 fixture and its length check (l.410) are unchanged: these rows are an addition. Red at the test commit:
+// labels fall back to "Other change" and Details to the action code.
+describe('12 platform admin audit rows (ux §5, L-1..L-4)', () => {
+  const PA_USER = UUID_A;
+  const PA_SHAPES: Array<{
+    action: string;
+    before: Record<string, unknown> | null;
+    after: Record<string, unknown> | null;
+    label: string;
+  }> = [
+    {
+      action: 'account.platform_admin_created',
+      before: null,
+      after: { user_id: PA_USER, role: 'platform_admin', center_id: null, must_change_pin: true },
+      label: 'Platform admin added (new account)',
+    },
+    {
+      action: 'role.platform_admin_added',
+      before: null,
+      after: { user_id: PA_USER, role: 'platform_admin', center_id: null, existing_account: true },
+      label: 'Platform admin added (existing account)',
+    },
+    {
+      action: 'role.platform_admin_removed',
+      before: { user_id: PA_USER, role: 'platform_admin', center_id: null, revoked: false },
+      after: { revoked: true },
+      label: 'Platform admin removed',
+    },
+    {
+      action: 'account.platform_admin_pin_reset',
+      before: { must_change_pin: false, locked: true },
+      after: { must_change_pin: true, locked: false },
+      label: 'Platform admin PIN reset',
+    },
+    {
+      action: 'account.platform_admin_pin_reset',
+      before: { must_change_pin: true, locked: false },
+      after: { must_change_pin: true, locked: false },
+      label: 'Platform admin PIN reset',
+    },
+  ];
+
+  const ALLOWED_AFTER = ['existing_account', 'must_change_pin'];
+  const ALLOWED_BEFORE = ['locked'];
+  function only(o: Record<string, unknown> | null, keys: string[]): Record<string, unknown> | null {
+    if (o === null) return null;
+    return Object.fromEntries(Object.entries(o).filter(([k]) => keys.includes(k)));
+  }
+
+  for (const s of PA_SHAPES) {
+    const tag = `${s.action} (before ${JSON.stringify(s.before)})`;
+
+    it(`${tag}: label "${s.label}"`, async () => {
+      const { auditActionLabel } = await load();
+      expect(auditActionLabel(s.action, s.after)).toBe(s.label);
+      expect(auditActionLabel(s.action, fuzz(s.after))).toBe(s.label);
+    });
+
+    it(`${tag}: Details has its own case (never the raw action code) and reads only the allow-listed keys`, async () => {
+      const { auditSummary } = await load();
+      const full = auditSummary({ action: s.action, before: s.before, after: s.after, token_no: null });
+      expect(full).not.toBe(s.action);
+      expect(full).not.toContain(s.action);
+      const stripped = auditSummary({
+        action: s.action,
+        before: only(s.before, ALLOWED_BEFORE),
+        after: only(s.after, ALLOWED_AFTER),
+        token_no: null,
+      });
+      expect(full, 'same Details from the allow-listed keys alone').toBe(stripped);
+      const swapped = auditSummary({
+        action: s.action,
+        before: s.before === null ? null : { ...s.before, user_id: UUID_C, role: 'staff', center_id: UUID_B, revoked: true },
+        after: s.after === null ? null : { ...s.after, user_id: UUID_C, role: 'center_admin', center_id: UUID_B, revoked: false },
+        token_no: 12,
+      });
+      expect(swapped, 'other keys and token_no do not change Details').toBe(full);
+    });
+
+    it(`${tag}: label and Details clean under the fuzz (no phone, name, id, key name or JSON)`, async () => {
+      const { auditActionLabel, auditSummary } = await load();
+      const label = auditActionLabel(s.action, fuzz(s.after));
+      const details = auditSummary({ action: s.action, before: fuzz(s.before), after: fuzz(s.after), token_no: null });
+      expect(details).toBe(auditSummary({ action: s.action, before: s.before, after: s.after, token_no: null }));
+      assertClean(label, `${s.action} label`);
+      assertClean(details, `${s.action} details`);
+      for (const banned of [PA_USER, UUID_B, UUID_C, 'platform_admin', 'existing_account', 'must_change_pin', 'locked', 'revoked']) {
+        expect(details.includes(banned), `${s.action} details contains ${banned}`).toBe(false);
+      }
+    });
+  }
+
+  it('all four actions: category "role" through the view expression → "Staff and accounts"', async () => {
+    const { auditCategoryLabel } = await load();
+    for (const action of [
+      'role.platform_admin_added',
+      'account.platform_admin_created',
+      'role.platform_admin_removed',
+      'account.platform_admin_pin_reset',
+    ]) {
+      expect(sqlCategory(action), action).toBe('role');
+      expect(auditCategoryLabel(sqlCategory(action)), action).toBe('Staff and accounts');
+    }
+  });
+
+  it('look-alike action codes still fall back to "Other change" (exact match only)', async () => {
+    const { auditActionLabel } = await load();
+    for (const action of ['role.platform_admin_add', 'account.platform_admin_pin_resets', 'Role.platform_admin_removed']) {
+      expect(auditActionLabel(action, null), action).toBe('Other change');
+    }
+  });
+});

@@ -2,8 +2,12 @@
 // two transactions racing on the same center go through PostgREST (each RPC runs on its own pooled connection).
 // Local stack only (ci.yml functions job); not in the hosted regression list. Service key; no pin-login calls.
 // Data: throwaway centers e2e-tmp-<runId>-<n> inserted by the service role, left deactivated, never deleted.
-// Actor: the existing active platform admin if any (must not have a pending PIN change), else a throwaway one
-// (+91 90000 5xxxx, "E2E Tmp PA <runId>") whose assignment is revoked in finally and whose user is then deleted.
+// Actor (deterministic, 12 spec R-4): the fixture platform admin +91 90000 00004 when it is active and not pending a
+// PIN change, else (this file runs on the local stack only, LOCAL; architect N-1) the oldest active non-pending
+// platform admin (role row created_at, id); withPlatformAdmin() refuses off the local stack. Several may be active:
+// the partial unique index role_assignments_one_active_platform is per user, not global. If none qualifies, a
+// throwaway one (+91 90000 5xxxx, "E2E Tmp PA <runId>") whose assignment is revoked in finally and whose user is
+// then deleted.
 import { assert, assertEquals } from 'jsr:@std/assert@1';
 import { createClient, type SupabaseClient } from 'npm:@supabase/supabase-js@2.119.2';
 
@@ -32,15 +36,26 @@ async function newCenter(admin: SupabaseClient): Promise<string> {
 }
 
 async function withPlatformAdmin(admin: SupabaseClient, fn: (actor: string) => Promise<void>): Promise<void> {
+  if (!LOCAL) throw new Error('withPlatformAdmin: local stack only (fixture-or-oldest fallback, architect N-1)');
   const existing = await admin.from('role_assignments').select('user_id')
-    .eq('role', 'platform_admin').is('revoked_at', null).limit(1);
+    .eq('role', 'platform_admin').is('revoked_at', null)
+    .order('created_at', { ascending: true }).order('id', { ascending: true });
   if (existing.error) throw existing.error;
-  if (existing.data.length === 1) {
-    const actor = existing.data[0].user_id as string;
-    const pin = await admin.from('auth_pins').select('must_change_pin').eq('user_id', actor).maybeSingle();
-    if (pin.error) throw pin.error;
-    assert(pin.data?.must_change_pin !== true, 'the active platform admin has a pending PIN change; cannot act');
-    return fn(actor);
+  const ids = existing.data.map((r) => r.user_id as string);
+  if (ids.length > 0) {
+    const pins = await admin.from('auth_pins').select('user_id, must_change_pin').in('user_id', ids);
+    if (pins.error) throw pins.error;
+    const pending = new Set(pins.data.filter((p) => p.must_change_pin === true).map((p) => p.user_id as string));
+    const ready = ids.filter((id) => !pending.has(id));
+    if (ready.length > 0) {
+      const fx = await admin.from('profiles').select('id').in('id', ready).eq('phone_e164', '+919000000004');
+      if (fx.error) throw fx.error;
+      const actor = (fx.data[0]?.id as string | undefined) ?? ready[0];
+      const pin = await admin.from('auth_pins').select('must_change_pin').eq('user_id', actor).maybeSingle();
+      if (pin.error) throw pin.error;
+      assert(pin.data?.must_change_pin !== true, 'the active platform admin has a pending PIN change; cannot act');
+      return fn(actor);
+    }
   }
   // throwaway platform admin
   let created: { id: string; phone: string } | null = null;
