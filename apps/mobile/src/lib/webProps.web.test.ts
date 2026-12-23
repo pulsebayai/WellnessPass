@@ -163,3 +163,25 @@ describe('14 S6 webCaps.web and NativeOnly.web (W-3, W-1)', () => {
     await view.unmount();
   });
 });
+
+// 14 S11 addendum (rulings R10, R12; spec §3.12): web values of the heading and hidden helpers.
+//   webHeadingProps(level) = { role: 'heading', 'aria-level': level }   (react-native-web renders <h1>/<h2>)
+//   webHiddenProps()       = one module-level frozen { 'aria-hidden': true }
+describe('14 S11 webProps.web — webHeadingProps / webHiddenProps (R10, R12)', () => {
+  type Mod11 = { webHeadingProps: (level: 1 | 2) => Record<string, unknown>; webHiddenProps: () => Record<string, unknown> };
+  const load11 = () => load<Mod11>('./webProps.web');
+
+  it("webHeadingProps(1) / (2) are exactly { role: 'heading', 'aria-level': level }", () => {
+    const m = load11();
+    expect(m.webHeadingProps(1)).toStrictEqual({ role: 'heading', 'aria-level': 1 });
+    expect(m.webHeadingProps(2)).toStrictEqual({ role: 'heading', 'aria-level': 2 });
+  });
+
+  it("webHiddenProps() is exactly { 'aria-hidden': true }, frozen, the same object on every call", () => {
+    const m = load11();
+    const a = m.webHiddenProps();
+    expect(a).toStrictEqual({ 'aria-hidden': true });
+    expect(Object.isFrozen(a)).toBe(true);
+    expect(m.webHiddenProps()).toBe(a);
+  });
+});

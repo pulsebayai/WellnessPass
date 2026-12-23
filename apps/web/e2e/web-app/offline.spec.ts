@@ -5,12 +5,13 @@
 // itself (reconnect = one re-read, D-53/A-48). Not tested on web: a cold start while offline (no service worker, ux §1:
 // the browser's own error page shows).
 // Data (spec T9): the fixture member (…0001) signs in and reads only. pin-login paced per IP (pinLoginBudget).
+// S11 addendum (R12): offline, the "No connection" banner's "!" sits under aria-hidden="true" (red until R12).
 // Expected at the test commit: these cases may already pass (the shim exists since S6); they pin the member half of
 // AC-12/§0.8 for the batch. The web Refresh button must not bring numbers back while offline (asserted only if shown).
 import { test, expect } from './test-utils/guard';
 import { pinLoginBudget } from '../test-utils/admin-db';
 import { signOutButton } from './test-utils/signin';
-import { TITLES, hero, refreshButton, signInFixtureMember } from './test-utils/member';
+import { TITLES, glyphProbe, hero, refreshButton, signInFixtureMember } from './test-utils/member';
 
 const OFFLINE_CARD = "You're offline. Your credits at E2E Center show again when you're back online.";
 
@@ -32,6 +33,10 @@ test.describe('web offline (S11; Maestro member-wallet-offline, offline; ux §0.
     await expect(page.getByText('History at E2E Center', { exact: true })).toHaveCount(0);
     await expect(page.getByText(/^Carried over from your old card/)).toHaveCount(0);
     await expect(page).toHaveTitle(TITLES.home);
+    // R12 (S11 addendum): the banner's "!" (and every other glyph shown offline) is hidden from assistive tech.
+    const g = await glyphProbe(page);
+    expect(g.exposed, 'offline wallet: glyphs exposed (R12)').toEqual([]);
+    expect(g.hidden.some((h) => h.startsWith('!')), 'non-vacuity: the banner "!"').toBe(true);
 
     // A web Refresh while offline (if the button is shown) must not bring old numbers back.
     if (await refreshButton(page).isVisible()) {

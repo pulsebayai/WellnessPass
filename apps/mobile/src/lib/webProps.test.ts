@@ -81,3 +81,28 @@ describe('14 S6 NativeOnly (native renders its children, W-1)', () => {
     await view.unmount();
   });
 });
+
+// 14 S11 addendum (rulings R10, R12; spec §3.12, T10 "S11 rulings tests"): the two new helpers return the very same
+// frozen empty object on native, so a spread on a shared native element adds no prop (no `role`, `aria-level` or
+// `aria-hidden`, which RN 0.88 would honour on Android).
+describe('14 S11 webProps (native) — webHeadingProps / webHiddenProps (R10, R12)', () => {
+  type Mod11 = Mod & { webHeadingProps: (level: 1 | 2) => object; webHiddenProps: () => object };
+
+  it('webHeadingProps(1), webHeadingProps(2) and webHiddenProps() are the same frozen {} as the S6 helpers', () => {
+    const m = load<Mod11>('./webProps');
+    expect(typeof m.webHeadingProps).toBe('function');
+    expect(typeof m.webHiddenProps).toBe('function');
+    const base = m.webTextInputProps('pin');
+    for (const p of [m.webHeadingProps(1), m.webHeadingProps(2), m.webHiddenProps(), m.webHiddenProps()]) {
+      expect(p).toBe(base);
+      expect(Object.isFrozen(p)).toBe(true);
+      expect(Object.keys(p)).toHaveLength(0);
+    }
+  });
+
+  it('spreading them adds no prop', () => {
+    const m = load<Mod11>('./webProps');
+    const props = { accessibilityRole: 'header', ...m.webHeadingProps(2), ...m.webHiddenProps() };
+    expect(props).toEqual({ accessibilityRole: 'header' });
+  });
+});

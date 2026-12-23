@@ -154,3 +154,36 @@ export async function reflowProblems(page: Page): Promise<string[]> {
     return out;
   });
 }
+
+/** Decorative glyphs used by the S11 screens (StatusBadge, OrderStatePill, ErrorLine, OfflineBanner, notices, row chevron). */
+export const GLYPHS = ['●', '○', '◐', '✓', '✕', '‖', '!', 'i', '›'] as const;
+
+/**
+ * R12 (spec §3.12, ux W4): every visible leaf element whose whole text is one decorative glyph must sit under
+ * `aria-hidden="true"` (itself or an ancestor). Returns the exposed ones (glyph + nearest text around it) and how many
+ * hidden ones were seen (non-vacuity).
+ */
+export async function glyphProbe(page: Page): Promise<{ exposed: string[]; hidden: string[] }> {
+  return page.evaluate((glyphs: string[]) => {
+    const exposed: string[] = [];
+    const hidden: string[] = [];
+    for (const el of Array.from(document.body.querySelectorAll<HTMLElement>('*'))) {
+      if (el.children.length > 0) continue;
+      const t = (el.textContent ?? '').trim();
+      if (!glyphs.includes(t)) continue;
+      const st = getComputedStyle(el);
+      const r = el.getBoundingClientRect();
+      if (st.display === 'none' || st.visibility === 'hidden' || r.width === 0 || r.height === 0) continue;
+      const context = (el.parentElement?.textContent ?? '').trim().slice(0, 40);
+      (el.closest('[aria-hidden="true"]') ? hidden : exposed).push(`${t} in "${context}"`);
+    }
+    return { exposed, hidden };
+  }, [...GLYPHS]);
+}
+
+/** True when the element (by test id) sits under `aria-hidden="true"` and is visible. */
+export async function hiddenFromAt(page: Page, testId: string): Promise<boolean> {
+  const el = page.getByTestId(testId);
+  await expect(el).toBeVisible();
+  return el.evaluate((n) => !!n.closest('[aria-hidden="true"]'));
+}

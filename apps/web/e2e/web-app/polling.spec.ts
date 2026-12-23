@@ -9,6 +9,8 @@
 // 2 credits at a throwaway centre e2e-tmp-<runId>-<n> with the test-owned menu, checked in once through the real
 // `member-checkin` (test-utils/checkin.ts, H-1/H-2/H-3); the centre is deactivated in afterAll / global-teardown.
 // Never a fixture wallet. Service key only (local stack and hosted dev); skipped elsewhere.
+// S11 addendum (R12): the §7d notice "i" (`/visit?centerId=<id>&notice=1`, shown from the screen's own read), the
+// state-pill glyphs and the ticking clocks sit under aria-hidden="true".
 // Red at the test commit: no `web-refresh-button` on the status screen, title not "Your visit · Wellness Pass".
 // The hidden/visible pause itself is expected green on arrival (S6 shims + react-native-web AppState).
 import type { Page } from '@playwright/test';
@@ -20,6 +22,8 @@ import {
   REFRESH_TEXT,
   TITLES,
   VISIT_REFRESH_LABEL,
+  glyphProbe,
+  hiddenFromAt,
   isRest,
   isStatusRead,
   record,
@@ -47,7 +51,7 @@ test.describe('web visit status (S11; AC-12, D-57; ux §0.4, §0.7, §0.9)', () 
 
   test.beforeAll(async () => {
     if (!hasServiceKey()) return;
-    await pinLoginBudget.prepare(3);
+    await pinLoginBudget.prepare(4);
     const actorId = await fixtureUserId(PHONES.platformAdmin);
     const center = await checkinCenter();
     member = await freshCheckInMember({ center, actorId, credits: 2 });
@@ -124,5 +128,16 @@ test.describe('web visit status (S11; AC-12, D-57; ux §0.4, §0.7, §0.9)', () 
     await expect(page).toHaveURL(/\/$/, { timeout: 20_000 });
     await expect(page.getByText(`Hello, ${member!.user.name}`, { exact: true })).toBeVisible();
     await expect(page).toHaveTitle(TITLES.home);
+  });
+
+  test('R12: with the notice flag the "i" notice, the pill glyphs and the clocks are hidden from assistive tech', async ({ page }) => {
+    test.skip(!hasServiceKey(), NEEDS_KEY);
+    await openStatus(page);
+    await page.goto(`/visit?centerId=${member!.center.id}&notice=1`);
+    await expect(page.getByText(/^You're already checked in at .+, token \d{3,4}\.$/)).toBeVisible({ timeout: 20_000 });
+    expect(await hiddenFromAt(page, 'visit-card-clock-tea'), 'tea clock hidden (R12)').toBe(true);
+    const g = await glyphProbe(page);
+    expect(g.exposed, 'visit status with notice: glyphs exposed (R12)').toEqual([]);
+    expect(g.hidden.some((h) => h.startsWith('i')), 'non-vacuity: the notice "i"').toBe(true);
   });
 });

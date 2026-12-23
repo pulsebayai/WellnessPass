@@ -9,6 +9,11 @@
 //     (@desktop, Chromium: WebKit skips buttons on Tab by default).
 // Data (spec T9): the fixture member (…0001) signs in and reads only; the visit status uses one pool member checked in
 // once at a throwaway centre (test-utils/checkin.ts; service key: local stack and hosted dev only, skipped elsewhere).
+// S11 addendum (rulings R10, R12; spec §3.12): decorative glyphs (●, ○, ◐, ✓, ✕, ‖, !, i, ›) and the visit clock
+// "Now …" sit under aria-hidden="true" wherever the screens show them; with the centre switcher open the page keeps one
+// h1 ("Hello, …") and the sheet title "Choose a center" is an h2; "History at …" is an h2; the switcher's radio dots
+// are hidden. Red at the addendum commit: every glyph exposed (react-native-web drops accessibilityElementsHidden),
+// "History at …"/"Choose a center" render as h1.
 // Red at the test commit: page titles (wallet, visit, not found, /scan), one h1 (wallet has two: "Hello, …" and
 // "History at …"; not found and /scan have none), the wallet's Refresh/hint missing. Copy typed from ux.md.
 import AxeBuilder from '@axe-core/playwright';
@@ -16,13 +21,15 @@ import type { Page } from '@playwright/test';
 import { test, expect } from './test-utils/guard';
 import { deactivateThrowawayCenters, fixtureUserId, hasServiceKey, pinLoginBudget } from '../test-utils/admin-db';
 import { checkIn, checkinCenter, freshCheckInMember, type CheckInMember } from '../test-utils/checkin';
-import { PHONES, RING, focusRing, phoneInput } from './test-utils/signin';
+import { PHONES, RING, countPosts, focusRing, phoneInput, pinInput, signInButton } from './test-utils/signin';
 import {
   TITLES,
   hero,
   hint,
   reflowProblems,
   refreshButton,
+  glyphProbe,
+  hiddenFromAt,
   signInToVisit,
   signInFixtureMember,
   smallTargets,
@@ -55,8 +62,8 @@ async function checkReflow(page: Page, screen: string): Promise<void> {
 
 test.describe('web accessibility, member read screens (S11; AC-13; UX-AC-W4, W5, W6)', () => {
   test.beforeAll(async () => {
-    // Per project: wallet 2 + visit 1 (+ desktop focus 1).
-    await pinLoginBudget.prepare(4);
+    // Per project: wallet 2 + visit 1 + R10/R12 wallet 1 + R12 visit 1 (+ desktop focus 1).
+    await pinLoginBudget.prepare(6);
   });
 
   test.afterAll(async () => {
@@ -127,5 +134,72 @@ test.describe('web accessibility, member read screens (S11; AC-13; UX-AC-W4, W5,
     }
     expect(back, 'Tab reaches "Back to home" on /scan').toBe(true);
     expect(await focusRing(page), '/scan Back to home: visible focus ring').toEqual(RING);
+  });
+
+  test('R12 Sign in: the error "!" (malformed phone, no pin-login request) and the /checkin info "i" are hidden', async ({ page }) => {
+    const posts = countPosts(page, 'pin-login');
+    await page.goto('/');
+    await expect(phoneInput(page)).toBeVisible({ timeout: 20_000 });
+    await phoneInput(page).fill('1234567890'); // ten digits, not an Indian mobile: refused on the client
+    await pinInput(page).fill('123456');
+    await signInButton(page).click();
+    await expect(page.getByText('Phone or PIN is incorrect.', { exact: true })).toBeVisible();
+    expect(posts.n, 'no pin-login request for a malformed phone').toBe(0);
+    let g = await glyphProbe(page);
+    expect(g.exposed, 'Sign in: decorative glyphs exposed to assistive tech (R12)').toEqual([]);
+    expect(g.hidden.length, 'non-vacuity: the error "!" was seen').toBeGreaterThanOrEqual(1);
+
+    await page.goto('/checkin/e2e-center');
+    await expect(page.getByTestId('signin-info')).toHaveText('Sign in to check in.', { timeout: 20_000 });
+    g = await glyphProbe(page);
+    expect(g.exposed, 'Sign in (/checkin): glyphs exposed (R12)').toEqual([]);
+    expect(g.hidden.length, 'non-vacuity: the info "i" was seen').toBeGreaterThanOrEqual(1);
+  });
+
+  test('R10/R12 wallet: glyphs hidden; "History at …" is h2; switcher open → one h1, "Choose a center" h2, radio dots hidden', async ({ page }) => {
+    await signInFixtureMember(page);
+    let g = await glyphProbe(page);
+    expect(g.exposed, 'wallet: glyphs exposed (R12)').toEqual([]);
+    expect(g.hidden.length, 'non-vacuity: status "●" and the hint "i"').toBeGreaterThanOrEqual(2);
+    await expect(page.locator('h2:visible', { hasText: 'History at E2E Center' }), '"History at …" is an h2 (R10)').toHaveCount(1);
+    await expect(page.locator('h1:visible', { hasText: 'History at' })).toHaveCount(0);
+
+    await page.getByRole('button', { name: 'Change center, current E2E Center', exact: true }).click();
+    await expect(page.getByText('Choose a center', { exact: true })).toBeVisible();
+    expect(await visibleH1Count(page), 'switcher open: still exactly one h1 (R10)').toBe(1);
+    await expect(page.locator('h2:visible', { hasText: 'Choose a center' }), 'the sheet title is an h2 (R10)').toHaveCount(1);
+    const radios = page.getByRole('radio');
+    expect(await radios.count(), 'two centres').toBe(2);
+    for (let i = 0; i < 2; i++) {
+      const dotHidden = await radios.nth(i).evaluate((el) => {
+        const dot = el.firstElementChild;
+        return !!dot && !!dot.closest('[aria-hidden="true"]');
+      });
+      expect(dotHidden, `radio ${i}: its dot is hidden from assistive tech (R12)`).toBe(true);
+    }
+    g = await glyphProbe(page);
+    expect(g.exposed, 'switcher: glyphs exposed (R12)').toEqual([]);
+  });
+
+  test('R12 visit status: state-pill glyphs and the ticking clock hidden; back on the wallet the row chevron "›" hidden', async ({ page }) => {
+    test.skip(!hasServiceKey(), NEEDS_KEY);
+    const actorId = await fixtureUserId(PHONES.platformAdmin);
+    const center = await checkinCenter();
+    const member: CheckInMember = await freshCheckInMember({ center, actorId, credits: 2 });
+    await checkIn(member);
+    await page.goto('/');
+    await signInToVisit(page, member.user.local, center.id);
+    await expect(page.getByText(`YOUR VISIT AT ${center.name.toUpperCase()}`)).toBeVisible({ timeout: 20_000 });
+    expect(await hiddenFromAt(page, 'visit-card-clock-tea'), 'the tea card clock "Now …" is hidden (R12)').toBe(true);
+    expect(await hiddenFromAt(page, 'visit-card-clock-shake'), 'the shake card clock "Now …" is hidden (R12)').toBe(true);
+    let g = await glyphProbe(page);
+    expect(g.exposed, 'visit status: glyphs exposed (R12)').toEqual([]);
+    expect(g.hidden.length, 'non-vacuity: the two state pills').toBeGreaterThanOrEqual(2);
+
+    await page.getByRole('button', { name: 'Back to home' }).click();
+    await expect(page.getByRole('button', { name: /^View your order, token / })).toBeVisible({ timeout: 20_000 });
+    g = await glyphProbe(page);
+    expect(g.exposed, 'wallet with an active visit: glyphs exposed (R12)').toEqual([]);
+    expect(g.hidden.some((h) => h.startsWith('›')), 'non-vacuity: the row chevron "›"').toBe(true);
   });
 });

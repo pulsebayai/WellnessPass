@@ -151,7 +151,7 @@ test('export names of the S6 shims match their contracts', () => {
     'lib/useOnline.web.ts': ['useOnline'],
     'lib/sentry.web.ts': ['Sentry', 'initSentry'],
     'lib/webCaps.web.ts': ['IS_WEB'],
-    'lib/webProps.web.ts': ['webRadioProps', 'webSubmitProps', 'webTextInputProps'],
+    'lib/webProps.web.ts': ['webHeadingProps', 'webHiddenProps', 'webRadioProps', 'webSubmitProps', 'webTextInputProps'],
     'components/web/NativeOnly.web.tsx': ['NativeOnly'],
     'components/web/WebShell.web.tsx': ['WebShell'],
     'app/scan.web.tsx': ['default'],
@@ -429,4 +429,85 @@ test('R2: metro.config.js = main + exactly the spec §3.6 block, after the block
   assert.ok(exportsAt > at, 'before module.exports');
   const without = normText(text.slice(0, at) + text.slice(at + block.length));
   assert.equal(createHash('sha256').update(without).digest('hex'), METRO_MAIN_NORM_SHA, 'nothing else in metro.config.js changed');
+});
+
+// ---------- (8) 14 S11 rulings R10/R12 (spec §3.12, T10 "S11 rulings tests") ----------
+// (a) `role`/`aria-*` values for web reach native files only through `webProps` spreads: no `aria-level=` or
+//     `aria-hidden=` written inline in non-`.web` components/** and app/** files (RN 0.88 honours `aria-hidden` on
+//     Android). A list of its own; WEB_ONLY_PROPS above is unchanged.
+const WEB_ONLY_ARIA = ['aria-level', 'aria-hidden'];
+test('R10/R12: no aria-level= or aria-hidden= written inline in non-.web components/** and app/** files', () => {
+  const hits: string[] = [];
+  for (const f of sourceFiles) {
+    const r = rel(f);
+    if (!(r.startsWith('components/') || r.startsWith('app/')) || isWebFile(r)) continue;
+    const code = stripComments(read(f));
+    for (const p of WEB_ONLY_ARIA) if (new RegExp(`(?<![\\w$.-])${p}\\s*=`).test(code)) hits.push(`${r}: ${p}=`);
+  }
+  assert.deepEqual(hits, []);
+});
+
+// (b) R12: in each listed file, every JSX opening element that carries `accessibilityElementsHidden` also spreads
+//     `webHiddenProps()` in the same opening tag (TypeScript AST, per element). S12 and 14-B append their files.
+const R12_FILES = [
+  'components/SignInScreen.tsx',
+  'components/SetPinScreen.tsx',
+  'components/MemberWallet.tsx',
+  'components/StatusBadge.tsx',
+  'components/OfflineBanner.tsx',
+  'components/ErrorLine.tsx',
+  'components/ActiveVisitRow.tsx',
+  'components/OrderStatePill.tsx',
+  'components/CenterSwitcher.tsx',
+  'components/VisitStatusScreen.tsx',
+];
+
+type HiddenSite = { line: number; spread: boolean };
+function hiddenSites(file: string): HiddenSite[] {
+  const sf = ts.createSourceFile(file, read(file), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const out: HiddenSite[] = [];
+  const visit = (n: ts.Node) => {
+    if (ts.isJsxOpeningElement(n) || ts.isJsxSelfClosingElement(n)) {
+      const props = n.attributes.properties;
+      const hidden = props.some((p) => ts.isJsxAttribute(p) && p.name.getText(sf) === 'accessibilityElementsHidden');
+      if (hidden) {
+        const spread = props.some(
+          (p) =>
+            ts.isJsxSpreadAttribute(p) &&
+            ts.isCallExpression(p.expression) &&
+            ts.isIdentifier(p.expression.expression) &&
+            p.expression.expression.text === 'webHiddenProps' &&
+            p.expression.arguments.length === 0,
+        );
+        out.push({ line: sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1, spread });
+      }
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return out;
+}
+
+test('R12: every accessibilityElementsHidden element in the R12 files also spreads {...webHiddenProps()}', () => {
+  const missing: string[] = [];
+  let sites = 0;
+  for (const r of R12_FILES) {
+    const f = path.join(src, r);
+    assert.ok(fs.existsSync(f), `${r} missing`);
+    const found = hiddenSites(f);
+    assert.ok(found.length > 0, `${r}: no accessibilityElementsHidden element (list out of date)`);
+    sites += found.length;
+    for (const s of found) if (!s.spread) missing.push(`${r}:${s.line}`);
+  }
+  assert.ok(sites >= R12_FILES.length, 'non-vacuity: hidden glyph sites found');
+  assert.deepEqual(missing, []);
+});
+
+test('R12: each R12 file imports webHiddenProps from the webProps module (one source, W-2)', () => {
+  const bad: string[] = [];
+  for (const r of R12_FILES) {
+    const code = stripComments(read(path.join(src, r)));
+    if (!/import\s*\{[^}]*\bwebHiddenProps\b[^}]*\}\s*from\s*['"](\.\.\/lib|\.\.\/\.\.\/lib|\.)\/webProps['"]/.test(code)) bad.push(r);
+  }
+  assert.deepEqual(bad, []);
 });
