@@ -221,3 +221,22 @@ describe('fetchVisitById — later status reads by visit_id (05 B6, #10)', () =>
     await expect(fetchVisitById(VISIT_ID)).rejects.toBeDefined();
   });
 });
+
+// 10 S10 (W-CARDS; spec AC-22): `my_visits` gains `ice_label` (18th column). The reads keep `select=*` (or the exact
+// column list, which then must name `ice_label`) and return the column as read. Green on arrival when the read is
+// `select=*` (pinned as a guard for S10).
+describe('10 S10: my_visits ice_label (AC-22)', () => {
+  it('fetchActiveVisit and fetchVisitById return ice_label as read (value or null); select=* or a list naming ice_label', async () => {
+    for (const ice of ['With ice', null]) {
+      mockState.calls = [];
+      mockState.rows = [{ ...VISIT, ice_label: ice }];
+      await expect(fetchActiveVisit(CENTER_A)).resolves.toEqual({ ...VISIT, ice_label: ice });
+      const sel = String(opsNamed(onlyCall(), 'select')[0]![0]).trim();
+      if (sel !== '*') expect(columns(sel)).toContain('ice_label');
+      mockState.calls = [];
+      await expect(fetchVisitById(VISIT.visit_id)).resolves.toEqual({ ...VISIT, ice_label: ice });
+      const sel2 = String(opsNamed(onlyCall(), 'select')[0]![0]).trim();
+      if (sel2 !== '*') expect(columns(sel2)).toContain('ice_label');
+    }
+  });
+});

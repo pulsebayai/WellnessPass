@@ -5,7 +5,7 @@ import type { StaffQueueRow } from '../../lib/supabase';
 import { colors, radius } from '../../lib/theme';
 import type { QueueActions } from '../../lib/useQueueAction';
 import { GUEST_SUMMARY_WORD, GUEST_TEA_HINT, GuestTag } from './GuestTag';
-import { CardLine, MoreButton, QueuePrimary, tokenDigits, useCardAction } from './QueueOrderCard';
+import { CardLine, MoreButton, QueuePrimary, shakeDrinks, spokenShakeDrinks, tokenDigits, useCardAction } from './QueueOrderCard';
 
 // Shake tab "Waiting for tea" card (05 UX §2c section, §0 3–5): one compact card per visit whose shake is `locked`.
 // "Tea done" (staff `advance` of the tea from `served`) only when tea is served; same busy, beat, vibration,
@@ -68,7 +68,7 @@ export function WaitingForTeaCard({
   const infoLeaving = card.beat !== null && card.beat.label === null;
   // 07-B (UX §B5.2): the visit kind decides, never a null name.
   const isGuest = row.visit_kind === 'guest';
-  const summary = `${[`Token ${digits}`, isGuest ? GUEST_SUMMARY_WORD : row.member_name, row.shake_label, teaText.toLowerCase()].filter(Boolean).join(', ')}.`;
+  const summary = `${[`Token ${digits}`, isGuest ? GUEST_SUMMARY_WORD : row.member_name, spokenShakeDrinks(row), teaText.toLowerCase()].filter(Boolean).join(', ')}.`;
 
   return (
     <View testID={`waiting-card-${token}`} style={s.card}>
@@ -77,7 +77,7 @@ export function WaitingForTeaCard({
           {token}
         </Text>
         {isGuest ? <GuestTag /> : row.member_name ? <Text style={s.name}>{row.member_name}</Text> : null}
-        <Text style={s.drinks}>{row.shake_label}</Text>
+        <Text style={s.drinks}>{shakeDrinks(row)}</Text>
         <Text style={s.drinks}>{teaText}</Text>
       </View>
       <View style={s.actions}>

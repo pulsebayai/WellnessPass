@@ -67,6 +67,8 @@ export type CheckInPayload = {
   surprise: boolean;
   temperatureId: string;
   shakeId: string;
+  /** 10 (D-68, AC-21): the chosen ice item, or null when the centre offers none; the screens always send it. */
+  iceId?: string | null;
   scanToSubmitMs?: number;
 };
 
@@ -101,6 +103,7 @@ type CheckInBody = {
   surprise: boolean;
   temperatureId: string;
   shakeId: string;
+  iceId?: string | null;
   scanToSubmitMs?: number;
 };
 
@@ -118,6 +121,7 @@ function buildBody(key: string, p: CheckInPayload): Readonly<CheckInBody> {
     temperatureId: p.temperatureId,
     shakeId: p.shakeId,
   };
+  if (p.iceId !== undefined) body.iceId = p.iceId;
   if (typeof p.scanToSubmitMs === 'number') body.scanToSubmitMs = p.scanToSubmitMs;
   return Object.freeze(body);
 }

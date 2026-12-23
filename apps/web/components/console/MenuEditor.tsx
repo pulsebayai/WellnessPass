@@ -14,7 +14,7 @@ import { MenuItemDialog, MenuWriteContext, type MenuWriteOutcome, type MenuWrite
 import type { ConsoleRole } from './nav';
 
 // Drinks menu editor (08-B B8/B9; spec-08b API §4–§5 (R-B7A: `MenuActionResult` + `menuErrorCopy`); ux-08b.md §0, §2,
-// §3, §3d). Three sections in kind order; active items in an <ol> with Move up / Move down / Rename /
+// §3, §3d; 10 ux §5: a fourth, optional section "Shake ice"). Sections in kind order; active items in an <ol> with Move up / Move down / Rename /
 // Deactivate, inactive items in a <ul> sorted by `compareInactive`. Every write names `centerId` explicitly (D-30), one
 // write in flight per page (synchronous ref; every write control aria-disabled meanwhile, never native disabled), one
 // fresh idempotency key per send attempt (D-48: a move or reactivate is never retried with its key; after no answer the
@@ -38,7 +38,12 @@ const HELP: Record<Kind, string> = {
   tea_flavor: 'Members choose one flavor. They can also pick “Surprise me”, which chooses one of the active flavors.',
   tea_temperature: 'Members choose one temperature for their tea. With one active temperature it is chosen for them.',
   shake: 'Members choose one shake. With one active shake it is chosen for them.',
+  shake_ice:
+    'Optional. While at least one is active, members and staff choose one with every shake; with one active option it is chosen for them. With none active, nobody is asked about ice.',
 };
+
+/** 10 (D-68): ice is optional, so it has no last-active rule, no missing-kinds entry and a non-warning empty card. */
+const OPTIONAL_KIND: Kind = 'shake_ice';
 
 const focusRing = 'focus:outline-none focus-visible:ring-2 focus-visible:ring-green focus-visible:ring-offset-2';
 const disabledLook = 'aria-disabled:cursor-not-allowed aria-disabled:bg-line aria-disabled:text-ink';
@@ -230,7 +235,7 @@ export function MenuEditor({
     router.refresh();
   };
 
-  const missing = MENU_ITEM_KINDS.filter((k) => !rows.some((r) => r.kind === k && r.isActive));
+  const missing = MENU_ITEM_KINDS.filter((k) => k !== OPTIONAL_KIND && !rows.some((r) => r.kind === k && r.isActive));
 
   return (
     <div className="mt-4">
@@ -312,7 +317,7 @@ export function MenuEditor({
                 {active.map((item, i) => {
                   const first = i === 0;
                   const last = i === active.length - 1;
-                  const only = active.length === 1;
+                  const only = active.length === 1 && kind !== OPTIONAL_KIND;
                   return (
                     <li key={item.id} className="pl-1">
                       <div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
@@ -374,9 +379,13 @@ export function MenuEditor({
                 data-testid={`menu-empty-${kind}`}
                 className="mt-4 rounded-2xl border border-dashed border-line p-6 text-center text-sm"
               >
-                {kindRows.length === 0
-                  ? `No ${words.plural} yet. Add one so members can order.`
-                  : `No active ${words.plural}. Reactivate one or add a new one so members can order.`}
+                {kind === OPTIONAL_KIND
+                  ? kindRows.length === 0
+                    ? "No ice options — members won't be asked."
+                    : "No active ice options — members won't be asked. Reactivate one to ask them again."
+                  : kindRows.length === 0
+                    ? `No ${words.plural} yet. Add one so members can order.`
+                    : `No active ${words.plural}. Reactivate one or add a new one so members can order.`}
               </p>
             )}
 
@@ -454,7 +463,17 @@ export function MenuEditor({
           />
         )}
         {dialog?.type === 'deactivate' && (
-          <DeactivateMenuItemDialog centerId={centerId} centerName={centerName} item={dialog.item} onClose={() => setDialog(null)} />
+          <DeactivateMenuItemDialog
+            centerId={centerId}
+            centerName={centerName}
+            item={dialog.item}
+            lastIce={
+              dialog.item.kind === OPTIONAL_KIND &&
+              rows.filter((r) => r.kind === OPTIONAL_KIND && r.isActive).length === 1 &&
+              dialog.item.isActive
+            }
+            onClose={() => setDialog(null)}
+          />
         )}
       </MenuWriteContext.Provider>
     </div>

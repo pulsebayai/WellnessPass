@@ -49,10 +49,10 @@ select is(
                  (select count(*) from pg_proc p
                    where p.pronamespace = 'public'::regnamespace and p.proname = 'queue_create_guest_visit'),
                  coalesce((select p.prosecdef::text from pg_proc p
-                            where p.oid = to_regprocedure('public.queue_create_guest_visit(uuid, uuid, text, uuid, uuid, boolean, uuid, uuid)')), 'missing'),
+                            where p.oid = to_regprocedure('public.queue_create_guest_visit(uuid, uuid, text, uuid, uuid, boolean, uuid, uuid, uuid)')), 'missing'),
                  coalesce((select p.proconfig::text from pg_proc p
-                            where p.oid = to_regprocedure('public.queue_create_guest_visit(uuid, uuid, text, uuid, uuid, boolean, uuid, uuid)')), 'missing'),
-                 pg_temp.exec52('public.queue_create_guest_visit(uuid, uuid, text, uuid, uuid, boolean, uuid, uuid)'))),
+                            where p.oid = to_regprocedure('public.queue_create_guest_visit(uuid, uuid, text, uuid, uuid, boolean, uuid, uuid, uuid)')), 'missing'),
+                 pg_temp.exec52('public.queue_create_guest_visit(uuid, uuid, text, uuid, uuid, boolean, uuid, uuid, uuid)'))),
   'overloads=1 definer=true config={"search_path=\"\""} execute={service_role}',
   '0052: queue_create_guest_visit: one overload, definer, search_path '''', EXECUTE service_role only');
 
@@ -89,8 +89,8 @@ select is(
               from pg_attribute a
              where a.attrelid = to_regclass('public.' || x.v) and a.attname = 'visit_kind' and not a.attisdropped),
            '<no column>'),
-  format('attnum=%s last=true type=visit_kind', x.n),
-  format('0052: %s.visit_kind has type visit_kind (column %s, the last)', x.v, x.n))
+  format('attnum=%s last=%s type=visit_kind', x.n, (x.v = 'console_audit_events')::text),
+  format('0052: %s.visit_kind has type visit_kind (column %s%s)', x.v, x.n, case when x.v = 'console_audit_events' then ', the last' else ', 10 appends ice_label after it' end))
   from (values (1, 'staff_queue', 24), (2, 'staff_unserved_visits', 24), (3, 'console_audit_events', 19)) as x(i, v, n)
  order by x.i;
 

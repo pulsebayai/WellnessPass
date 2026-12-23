@@ -7,7 +7,8 @@
 //     host mounts it). It reads the menu through the REAL `lib/menu` `fetchMenu(centerId)` (here: the `menu_items`
 //     double of `lib/supabase`) and sends through the REAL `useQueueAction` → `lib/queue` `invokeQueueAction` (here:
 //     `supabase.functions.invoke` double), key from `expo` `uuid.v4()` made on the press.
-//   - Request body keys exactly `action, idempotencyKey, centerId, teaFlavorId, surprise, temperatureId, shakeId`,
+//   - Request body keys exactly `action, idempotencyKey, centerId, teaFlavorId, surprise, temperatureId, shakeId, iceId`
+//     (10 O-2 (a): `iceId` always sent, null when the centre offers no ice),
 //     `action:'guest'`, `centerId` = the prop (never a param: the sheet reads no route params, D-51), `teaFlavorId`
 //     sent as null (never omitted) with "Surprise me".
 //   - Keys (D-48, Q-B2 (a)): no answer → "Try again" re-sends the SAME key and body; "Change drinks", any definite
@@ -172,7 +173,7 @@ const RATE = 'Too many changes in a short time. Wait a minute and try again.';
 const GENERIC = "We couldn't add the guest visit. Try again.";
 const NO_MENU = "E2E Center hasn't set up its drink menu yet. Ask your center admin.";
 const MENU_FAILED = "We couldn't load the menu.";
-const BODY_KEYS = ['action', 'idempotencyKey', 'centerId', 'teaFlavorId', 'surprise', 'temperatureId', 'shakeId'];
+const BODY_KEYS = ['action', 'idempotencyKey', 'centerId', 'teaFlavorId', 'surprise', 'temperatureId', 'shakeId', 'iceId'];
 
 // ---------- answers (supabase-js shapes) ----------
 const okGuest = (
@@ -629,6 +630,7 @@ describe('GuestVisitSheet — UX-AC-B6 single request and busy', () => {
       surprise: false,
       temperatureId: HOT.id,
       shakeId: VANILLA.id,
+      iceId: null,
     });
 
     const busy = submitButton();
@@ -1035,5 +1037,224 @@ describe('GuestVisitSheet — UX-AC-B20/B21 styles', () => {
     expect(digits.props.maxFontSizeMultiplier).toBe(1.5);
     expect(digits.props.numberOfLines).toBeUndefined();
     expect(ancestors(screen.getByTestId('guest-token')).some((n) => n.type === 'RCTScrollView')).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// 10 S9 (W-ORDER) — Shake ice in "Add a guest" (10 ux.md §2, §6 I1, I5–I8; spec AC-21, O-2 (a); UX-AC-11, 12, 13;
+// D-68). Additions only (approved edits above: l.10 comment, BODY_KEYS + 'iceId', the exact body + `iceId: null`).
+// Contract (tester, S9):
+//   - Offered = the sheet's own menu read holds ≥ 1 `shake_ice` item → `ChoiceGroup label="Shake ice"` directly under
+//     Shake (testID `guest-ice-group` on the group); one item → preselected when the menu first loads only.
+//   - Summary: "{shake} · {ice} — shake" (I5); incomplete: tea/shake → temperature → "Choose ice for the shake to see
+//     the order." (I6); "Add guest visit" with ice missing → "! Choose ice for the shake." (I7, Text with testID
+//     `guest-ice-error`, not live), focus to the ice group (order tea → temperature → shake → ice), nothing sent.
+//   - Body always carries `iceId` (the chosen id, or null); "Try again" resends the same body.
+//   - Result order line (I8) adds " · {ice}" from the 200's `shake.iceLabel` only; no `iceLabel` → unchanged.
+// Red before S9's code: no "Shake ice" radiogroup / `guest-ice-group`; the body lacks `iceId`.
+// ---------------------------------------------------------------------------------------------
+import * as IceRN from 'react-native';
+
+describe('GuestVisitSheet — 10 S9 shake ice (UX-AC-11, 12, 13; AC-21)', () => {
+  const ICE_W = { id: itemId(31), kind: 'shake_ice', code: 'with-ice', label: 'With ice' };
+  const ICE_WO = { id: itemId(32), kind: 'shake_ice', code: 'without-ice', label: 'Without ice' };
+  const ICE2 = [...MENU2, ICE_W, ICE_WO];
+  const ICE1 = [...MENU2, ICE_WO];
+  const I1 = 'Shake ice';
+  const I6 = 'Choose ice for the shake to see the order.';
+  const I7 = 'Choose ice for the shake.';
+  const okWithIce = (iceId: string | null, iceLabel: string | null, over: Parameters<typeof okGuest>[0] = {}): Answer => {
+    const a = okGuest(over);
+    const data = a.data as { shake: Record<string, unknown> };
+    if (iceId !== null) data.shake = { ...data.shake, iceId, iceLabel };
+    return a;
+  };
+  const iceRadioLabels = () => within(group(I1)).getAllByRole('radio').map((r) => r.props.accessibilityLabel);
+
+  it('UX-AC-11: two ice items → "Shake ice" group (testID guest-ice-group) right under Shake, tiles in menu order, nothing selected', async () => {
+    mockDb.menu = ICE2;
+    await openSheet();
+    expect(group(I1)).toBeOnTheScreen();
+    expect(screen.getByText(I1)).toBeOnTheScreen();
+    expect(iceRadioLabels()).toEqual(['With ice', 'Without ice']);
+    for (const name of ['With ice', 'Without ice']) expect(checkedOf(radio(name))).toBe(false);
+    const byId = screen.getByTestId('guest-ice-group');
+    expect(within(byId).getAllByRole('radio').map((r) => r.props.accessibilityLabel)).toEqual(['With ice', 'Without ice']);
+    ascending(sheetModal(), [group('Shake'), group(I1), screen.getByText(NEED_BOTH), submitButton()]);
+    expect(mockDb.menuReads).toBe(1);
+  });
+
+  it('UX-AC-11: one ice item → preselected when the menu first loads', async () => {
+    mockDb.menu = ICE1;
+    await openSheet();
+    expect(iceRadioLabels()).toEqual(['Without ice']);
+    expect(checkedOf(radio('Without ice'))).toBe(true);
+    await choose('Ginger', 'Hot', 'Vanilla');
+    expect(screen.getByText('Vanilla · Without ice — shake')).toBeOnTheScreen();
+  });
+
+  it('UX-AC-11: no ice item → no "Shake ice" group or text; the sheet is unchanged ("Vanilla — shake"); body iceId: null', async () => {
+    mockDb.menu = MENU2;
+    await openSheet();
+    expect(screen.queryByRole('radiogroup', { name: I1 })).toBeNull();
+    expect(screen.queryByTestId('guest-ice-group', HIDDEN_OK)).toBeNull();
+    expect(screen.queryByText(/ice/i, HIDDEN_OK)).toBeNull();
+    await choose('Ginger', 'Hot', 'Vanilla');
+    expect(screen.getByText('Vanilla — shake')).toBeOnTheScreen();
+    answerNext(okGuest());
+    await submit();
+    expect(requests()).toBe(1);
+    expect(Object.prototype.hasOwnProperty.call(bodyOf(0), 'iceId')).toBe(true);
+    expect(bodyOf(0).iceId).toBeNull();
+  });
+
+  it('UX-AC-12: ice missing → summary I6; "Add guest visit" → "! Choose ice for the shake." (guest-ice-error) under the group, not live; focus on "Shake ice"; nothing sent; picking clears it', async () => {
+    mockDb.menu = ICE2;
+    await openSheet();
+    await choose('Ginger', 'Hot', 'Vanilla');
+    expect(screen.getByText(I6)).toBeOnTheScreen();
+    expect(screen.queryByText(NEED_TEMP_SUMMARY)).toBeNull();
+    expect(screen.queryByText('Vanilla — shake')).toBeNull();
+    await advance(300);
+    sendEvent.mockClear();
+    setFocus.mockClear();
+    await submit();
+    await advance(300);
+    expect(requests()).toBe(0);
+    const err = screen.getByTestId('guest-ice-error');
+    expect(textOf(err)).toBe(I7);
+    expect(inLiveRegion(err)).toBe(false);
+    ascending(sheetModal(), [group(I1), err, submitButton()]);
+    expect(group(I1).props.accessibilityHint).toBe(I7);
+    const nodes = focusNodes();
+    expect(nodes.length).toBeGreaterThanOrEqual(1);
+    expect(nodeLabel(nodes[0])).toBe(I1);
+    expect(announced()).toEqual([]);
+    for (const other of ['Choose a tea flavor.', 'Choose a tea temperature.', 'Choose a shake.']) expect(screen.queryByText(other)).toBeNull();
+    await choose('With ice');
+    expect(screen.queryByTestId('guest-ice-error')).toBeNull();
+    expect(screen.getByText('Vanilla · With ice — shake')).toBeOnTheScreen();
+  });
+
+  it('UX-AC-12: nothing chosen at Ice-2 → four errors in visual order, focus on Tea flavor first', async () => {
+    mockDb.menu = ICE2;
+    await openSheet();
+    await advance(300);
+    sendEvent.mockClear();
+    setFocus.mockClear();
+    await submit();
+    await advance(300);
+    expect(requests()).toBe(0);
+    ascending(sheetModal(), [
+      group('Tea flavor'),
+      screen.getByText('Choose a tea flavor.'),
+      group('Tea temperature'),
+      screen.getByText('Choose a tea temperature.'),
+      group('Shake'),
+      screen.getByText('Choose a shake.'),
+      group(I1),
+      screen.getByTestId('guest-ice-error'),
+      submitButton(),
+    ]);
+    expect(nodeLabel(focusNodes()[0])).toBe('Tea flavor');
+  });
+
+  it('UX-AC-13 / AC-21: "With ice" → summary "Vanilla · With ice — shake"; exact body with iceId; 200 → result line "Ginger · Hot · Vanilla · With ice"', async () => {
+    mockDb.menu = ICE2;
+    await openSheet();
+    await choose('Ginger', 'Hot', 'Vanilla', 'With ice');
+    expect(screen.getByText('Ginger · Hot — tea')).toBeOnTheScreen();
+    expect(screen.getByText('Vanilla · With ice — shake')).toBeOnTheScreen();
+    expect(screen.getByText(PAYS)).toBeOnTheScreen();
+    answerNext(okWithIce(ICE_W.id, 'With ice'));
+    await submit();
+    expect(requests()).toBe(1);
+    expect(Object.keys(bodyOf(0)).sort()).toEqual([...BODY_KEYS].sort());
+    expect(bodyOf(0)).toEqual({
+      action: 'guest',
+      idempotencyKey: '99999999-0000-4000-8000-000000000001',
+      centerId: CENTER,
+      teaFlavorId: GINGER.id,
+      surprise: false,
+      temperatureId: HOT.id,
+      shakeId: VANILLA.id,
+      iceId: ICE_W.id,
+    });
+    expect(screen.getByTestId('guest-token')).toBeOnTheScreen();
+    expect(screen.getByText('Ginger · Hot · Vanilla · With ice')).toBeOnTheScreen();
+  });
+
+  it('I8 from the 200 only: surprise + ice → "Ginger (surprise) · Warm · Vanilla · Without ice"; a 200 without iceLabel adds nothing', async () => {
+    mockDb.menu = [GINGER, LEMON, WARM, VANILLA, MANGO, ICE_WO];
+    await openSheet();
+    await choose(SURPRISE_LABEL, 'Vanilla');
+    answerNext(okWithIce(ICE_WO.id, 'Without ice', { label: 'Ginger', temperatureLabel: 'Warm', surprise: true }));
+    await submit();
+    expect(screen.getByText('Ginger (surprise) · Warm · Vanilla · Without ice')).toBeOnTheScreen();
+    await screen.unmount();
+
+    jest.clearAllMocks();
+    mockInvoke.mockReset();
+    mockUuidN = 0;
+    mockDb.menu = ICE2;
+    await openSheet();
+    await choose('Ginger', 'Hot', 'Vanilla', 'With ice');
+    answerNext(okGuest()); // e.g. an old function: no shake.iceLabel
+    await submit();
+    expect(screen.getByText('Ginger · Hot · Vanilla')).toBeOnTheScreen();
+    expect(screen.queryByText(/With ice/, HIDDEN_OK)).toBeNull();
+  });
+
+  it('AC-21: no answer → "Try again" resends the same key and body (iceId included); ice tiles locked until Change drinks', async () => {
+    mockDb.menu = ICE2;
+    await openSheet();
+    await choose('Ginger', 'Hot', 'Vanilla', 'Without ice');
+    answerNext(network());
+    await submit();
+    await advance(300);
+    expectAlertLine(NO_ANSWER);
+    expect(bodyOf(0).iceId).toBe(ICE_WO.id);
+    for (const name of ['With ice', 'Without ice']) expect(disabledOf(radio(name))).toBe(true);
+    await press(radio('With ice'));
+    expect(checkedOf(radio('Without ice'))).toBe(true);
+    answerNext(network());
+    await press(screen.getByRole('button', { name: 'Try again' }));
+    expect(requests()).toBe(2);
+    expect(bodyOf(1)).toEqual(bodyOf(0));
+    await press(screen.getByTestId('guest-change-drinks'));
+    for (const name of ['With ice', 'Without ice']) expect(disabledOf(radio(name))).toBe(false);
+  });
+
+  it('ux §2: menu_item_unavailable → one re-read; the chosen ice item gone → nothing selected (no preselect after a re-read); ice still required', async () => {
+    mockDb.menu = ICE2;
+    await openSheet();
+    await choose('Ginger', 'Hot', 'Vanilla', 'With ice');
+    mockDb.menu = ICE1; // With ice turned off meanwhile
+    answerNext(refusal(409, 'menu_item_unavailable'));
+    await submit();
+    await advance(300);
+    expectAlertLine(UNAVAILABLE);
+    expect(mockDb.menuReads).toBe(2);
+    expect(screen.queryByRole('radio', { name: 'With ice' })).toBeNull();
+    expect(checkedOf(radio('Without ice'))).toBe(false);
+    expect(checkedOf(radio('Vanilla'))).toBe(true);
+    await submit();
+    await advance(300);
+    expect(textOf(screen.getByTestId('guest-ice-error'))).toBe(I7);
+    expect(requests()).toBe(1);
+  });
+
+  it('UX-AC-23 (guest half): 320 dp × 200 % → ice tiles full width, no numberOfLines', async () => {
+    jest
+      .spyOn(IceRN as unknown as Record<string, unknown>, 'useWindowDimensions', 'get')
+      .mockReturnValue((() => ({ width: 320, height: 640, scale: 2, fontScale: 2 })) as never);
+    mockDb.menu = ICE2;
+    await openSheet();
+    for (const name of ['With ice', 'Without ice']) {
+      const st = flat(radio(name));
+      expect(st.flexBasis === '100%' || st.width === '100%' || st.alignSelf === 'stretch').toBe(true);
+      expect(minH(radio(name))).toBeGreaterThanOrEqual(48);
+      expect(within(radio(name)).getByText(name).props.numberOfLines).toBeUndefined();
+    }
   });
 });

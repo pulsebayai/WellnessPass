@@ -1,0 +1,102 @@
+# 10 S12 — shake ice on a real build (spec Test strategy §6; ux UX-AC-1, UX-AC-5 (I4), UX-AC-7, UX-AC-16).
+# Ephemeral CI stack only (scripts/checkin.js refuses anything but localhost). A NEW never-deleted pool member
+# "E2E Tmp Maestro Member <n>" (+91 90000 6xxxx–9xxxx, fixture PIN) attached and granted 2 credits at E2E Center Ice
+# (fixture centre: MENU_DEFAULT + shake_ice "With ice" / "Without ice"; actor platform admin …0004). No fixture wallet
+# is touched; E2E Center / E2E Center B stay No-ice and are not used here.
+# Entry: the check-in deep link wellnesspass://checkin/e2e-center-ice (D-51: opens Confirm; the screen reads the centre).
+appId: com.pulsebay.wellnesspass
+name: Check-in with shake ice
+onFlowStart:
+  - setAirplaneMode: disabled
+  - runScript: { file: scripts/checkin.js, env: { ACTION: create_pool, AS: m } }
+  - runScript: { file: scripts/checkin.js, env: { ACTION: attach, PHONE: "${output.mPhone}", CENTER: e2e-center-ice } }
+  - runScript: { file: scripts/checkin.js, env: { ACTION: grant, PHONE: "${output.mPhone}", CENTER: e2e-center-ice, CREDITS: "2" } }
+onFlowComplete:
+  - setAirplaneMode: disabled
+---
+- clearState
+- runScript: scripts/settle.js
+- launchApp
+# Cold start (#28, #33): 60 s, as the other flows.
+- extendedWaitUntil:
+    visible: { id: "phone-input" }
+    timeout: 60000
+- tapOn: { id: "phone-input" }
+- inputText: ${output.mLocal}
+- tapOn: { id: "pin-input" }
+- inputText: ${FIXTURE_PIN}
+- hideKeyboard
+- tapOn: { id: "signin-button" }
+- extendedWaitUntil:
+    visible: "Hello, ${output.mName}"
+    timeout: 20000
+- extendedWaitUntil:
+    visible: "2 shakes left at E2E Center Ice"
+    timeout: 20000
+- runScript: { file: scripts/checkin.js, env: { ACTION: assert_no_active, PHONE: "${output.mPhone}" } }
+
+# Deep link → Confirm at E2E Center Ice → Continue → Order.
+- openLink: "wellnesspass://checkin/e2e-center-ice"
+- extendedWaitUntil:
+    visible: { id: "confirm-price-line", text: "Tea \\+ Shake Combo - 1 Credit" }
+    timeout: 20000
+- assertVisible: "CHECK IN AT"
+- assertVisible: "E2E Center Ice"
+- tapOn: "Continue"
+- extendedWaitUntil:
+    visible: "Choose your tea and shake"
+    timeout: 10000
+- assertVisible: "YOUR ORDER AT E2E CENTER ICE"
+
+# UX-AC-1: the Shake ice group is offered (two options, none preselected).
+- scrollUntilVisible: { element: { id: "order-ice-group" }, direction: DOWN, timeout: 10000 }
+- assertVisible: "Shake ice"
+- assertVisible: { text: "With ice", checked: false }
+- assertVisible: { text: "Without ice", checked: false }
+
+# Tea, temperature, shake (centerElement + checked, as checkin.yaml B10d).
+- scrollUntilVisible: { element: "Ginger", direction: UP, centerElement: true, timeout: 10000 }
+- tapOn: "Ginger"
+- assertVisible: { text: "Ginger", checked: true }
+- scrollUntilVisible: { element: "Hot", direction: DOWN, centerElement: true, timeout: 10000 }
+- tapOn: "Hot"
+- assertVisible: { text: "Hot", checked: true }
+- scrollUntilVisible: { element: "Vanilla", direction: DOWN, centerElement: true, timeout: 10000 }
+- tapOn: "Vanilla"
+- assertVisible: { text: "Vanilla", checked: true }
+# I3: ice still missing, so the summary names it.
+- scrollUntilVisible: { element: "Choose ice for your shake to see the total\\.", direction: DOWN, timeout: 10000 }
+
+# UX-AC-5 (I4): Place order without ice → the group error, nothing sent.
+- scrollUntilVisible: { element: "Place order", direction: DOWN, timeout: 10000 }
+- tapOn: "Place order"
+- scrollUntilVisible: { element: { id: "order-ice-error", text: "Choose ice for your shake\\." }, direction: UP, timeout: 10000 }
+- assertVisible: { id: "order-ice-error", text: "Choose ice for your shake\\." }
+- runScript: { file: scripts/checkin.js, env: { ACTION: expect_visits, PHONE: "${output.mPhone}", CENTER: e2e-center-ice, COUNT: "0" } }
+
+# Choose With ice → the error goes; UX-AC-7 summary "Vanilla · With ice".
+- scrollUntilVisible: { element: "With ice", direction: DOWN, centerElement: true, timeout: 10000 }
+- tapOn: "With ice"
+- assertVisible: { text: "With ice", checked: true }
+- assertVisible: { text: "Without ice", checked: false }
+- assertNotVisible: { id: "order-ice-error" }
+- scrollUntilVisible: { element: { id: "order-summary-tea", text: "Ginger · Hot" }, direction: DOWN, timeout: 10000 }
+- scrollUntilVisible: { element: { id: "order-summary-shake", text: "Vanilla · With ice" }, direction: DOWN, timeout: 10000 }
+- assertVisible: { id: "order-summary-shake", text: "Vanilla · With ice" }
+- scrollUntilVisible: { element: "Shakes left after: 1", direction: DOWN, timeout: 10000 }
+
+# Place the order → status screen.
+- runScript: { file: scripts/checkin.js, env: { ACTION: assert_no_active, PHONE: "${output.mPhone}" } }
+- scrollUntilVisible: { element: "Place order", direction: DOWN, timeout: 10000 }
+- tapOn: "Place order"
+- extendedWaitUntil:
+    visible: "Order placed\\.( Your token is \\d \\d \\d\\.)?"
+    timeout: 20000
+- runScript: { file: scripts/checkin.js, env: { ACTION: expect_visits, PHONE: "${output.mPhone}", CENTER: e2e-center-ice, COUNT: "1" } }
+- assertVisible: "YOUR VISIT AT E2E CENTER ICE"
+- assertVisible: "Your token is ${output.tokenSpoken} at E2E Center Ice"
+
+# UX-AC-16: the member Shake card shows the snapshotted ice (I11 text, or the card's I12 spoken label).
+- scrollUntilVisible: { element: "Shake, Vanilla, with ice, waiting for tea\\..*", direction: DOWN, timeout: 10000 }
+- assertVisible: "(Vanilla · With ice|Shake, Vanilla, with ice, waiting for tea\\..*)"
+- assertNotVisible: "Choose your tea and shake"

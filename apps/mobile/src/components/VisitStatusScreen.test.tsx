@@ -2282,3 +2282,64 @@ describe('VisitStatusScreen — check-in time + live clock (09 S7)', () => {
     }
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// 10 S10 (W-CARDS) — shake ice on the member's Shake card (10 ux.md §4, §6 I11, I12; spec AC-22; UX-AC-16, 17, 24, 26;
+// D-68). `my_visits` (select=*) returns `ice_label` (the order's snapshot) or null; the card shows
+// "{shake_label} · {ice_label}" and reads "Shake, {shake_label}, {ice_label lower-cased}, {state}." (+ helper); null /
+// absent / empty → byte-identical to today. The Tea card, token block and 09 time row are unchanged.
+// Red before S10's code: the Shake card shows "Vanilla" and reads "Shake, Vanilla, waiting for tea. …".
+// ---------------------------------------------------------------------------------------------
+describe('VisitStatusScreen — 10 S10 shake ice (UX-AC-16, 17, 24, 26)', () => {
+  const withIce = (v: MyVisit, ice: unknown): MyVisit => ({ ...v, ice_label: ice }) as MyVisit;
+  const ICE_LOCKED = 'Shake, Vanilla, with ice, waiting for tea. Your shake is ordered. It joins the shake queue when your tea is done.';
+
+  it('UX-AC-16: ice "With ice" → Shake card line exactly "Vanilla · With ice"; TalkBack "Shake, Vanilla, with ice, waiting for tea. …"; Tea card unchanged', async () => {
+    mockFetch.mockResolvedValue(withIce(VISIT_A, 'With ice'));
+    await renderStatus();
+    expect(within(shakeCard()).getByText('Vanilla · With ice')).toBeOnTheScreen();
+    expect(within(shakeCard()).queryByText('Vanilla')).toBeNull();
+    expect(shakeCard().props.accessibilityLabel).toBe(ICE_LOCKED);
+    expect(teaCard().props.accessibilityLabel).toBe(B9_TEA_QUEUED);
+    expect(within(teaCard()).queryByText(/ice/i, { includeHiddenElements: true })).toBeNull();
+  });
+
+  it('UX-AC-16: a queued shake with ice → "Shake, Vanilla, without ice, …" keeps the state part of the label', async () => {
+    mockFetch.mockResolvedValue(withIce(visit({ tea_state: 'completed', shake_state: 'queued' }), 'Without ice'));
+    await renderStatus();
+    expect(within(shakeCard()).getByText('Vanilla · Without ice')).toBeOnTheScreen();
+    expect(String(shakeCard().props.accessibilityLabel)).toMatch(/^Shake, Vanilla, without ice, /);
+  });
+
+  it('UX-AC-17 (render half): the card shows the snapshot label from the read as stored, across reads', async () => {
+    mockFetch.mockResolvedValue(withIce(VISIT_A, 'With ice'));
+    await renderStatus();
+    expect(within(shakeCard()).getByText('Vanilla · With ice')).toBeOnTheScreen();
+    await advance(REFRESH_MS);
+    expect(reads()).toBe(2);
+    expect(within(shakeCard()).getByText('Vanilla · With ice')).toBeOnTheScreen();
+  });
+
+  it('UX-AC-15 (member half): ice_label null, empty or absent → "Vanilla" and the label exactly as today', async () => {
+    for (const v of [withIce(VISIT_A, null), withIce(VISIT_A, ''), VISIT_A]) {
+      mockFetch.mockResolvedValue(v);
+      const { view } = await renderStatus();
+      expect(within(shakeCard()).getByText('Vanilla')).toBeOnTheScreen();
+      expect(shakeCard().props.accessibilityLabel).toBe(B9_SHAKE_LOCKED);
+      expect(within(shakeCard()).queryByText(/ice/i, { includeHiddenElements: true })).toBeNull();
+      await view.unmount();
+    }
+  });
+
+  it('UX-AC-24 / 26: the ice item line keeps the plain line style (ink), wraps (no numberOfLines), no icon', async () => {
+    const { view } = await renderStatus();
+    const plain = StyleSheet.flatten(within(shakeCard()).getByText('Vanilla').props.style as never);
+    await view.unmount();
+    mockFetch.mockResolvedValue(withIce(VISIT_A, 'With ice'));
+    await renderStatus();
+    const line = within(shakeCard()).getByText('Vanilla · With ice');
+    expect(StyleSheet.flatten(line.props.style as never)).toEqual(plain);
+    expect(line.props.numberOfLines).toBeUndefined();
+    expect(within(shakeCard()).queryByText(/[❄❅❆🧊]/u, { includeHiddenElements: true })).toBeNull();
+  });
+});

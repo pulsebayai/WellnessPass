@@ -11,15 +11,17 @@ type Props = {
   live?: boolean;
   /** The message Text, for a focus move to it. */
   textRef?: Ref<ComponentRef<typeof Text>>;
+  /** testID of the message Text (10: a test handle only). */
+  testID?: string;
 };
 
 // Error line: "!" glyph (hidden from TalkBack) + danger text, announced politely (02/03 UX §0). Moved unchanged from
 // MemberWallet.tsx (04 UX §13); 04 B9 adds the `live` opt-out and `textRef`, defaults unchanged.
-export function ErrorLine({ text, live = true, textRef }: Props) {
+export function ErrorLine({ text, live = true, textRef, testID }: Props) {
   return (
     <View style={s.errorRow} accessibilityLiveRegion={live ? 'polite' : undefined}>
       <Text style={s.errorIcon} importantForAccessibility="no" accessibilityElementsHidden>!</Text>
-      <Text ref={textRef} style={s.errorText}>{text}</Text>
+      <Text ref={textRef} style={s.errorText} testID={testID}>{text}</Text>
     </View>
   );
 }

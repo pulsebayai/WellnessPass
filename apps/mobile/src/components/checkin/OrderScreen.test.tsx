@@ -24,7 +24,8 @@
 //     Tea group. Offline → "Place order" disabled + "Connect to the internet to place your order.", no request.
 //   - Submit through `lib/checkin` `createCheckInAttempt()` (the `member-checkin` double below is
 //     `supabase.functions.invoke`): payload `{ centerSlug, teaFlavorId (null with Surprise), surprise, temperatureId,
-//     shakeId, scanToSubmitMs = normalizeScanToSubmitMs(Date.now() − scannedAt) }` (omitted when null). `submit` is
+//     shakeId, iceId (10, AC-21: the chosen ice item, or null when the centre offers no ice; always sent),
+//     scanToSubmitMs = normalizeScanToSubmitMs(Date.now() − scannedAt) }` (scanToSubmitMs omitted when null). `submit` is
 //     called inside try/await (uuid.v4 can throw synchronously: then nothing was sent, the screen is not left busy).
 //     Busy: "Placing order…", every choice and "Back" disabled; a double tap sends one request.
 //   - Outcomes: accepted → `useMemberCenter(...).select(centerId)` once, then
@@ -277,6 +278,7 @@ type SentBody = {
   surprise: boolean;
   temperatureId: string;
   shakeId: string;
+  iceId?: string | null;
   scanToSubmitMs?: number;
 };
 const sent = (i: number): SentBody => {
@@ -529,6 +531,7 @@ describe('OrderScreen (UX §5, §6)', () => {
       surprise: true,
       temperatureId: WARM,
       shakeId: VANILLA,
+      iceId: null,
       scanToSubmitMs: expect.any(Number),
     });
     expect(Object.prototype.hasOwnProperty.call(body, 'teaFlavorId')).toBe(true);
@@ -567,6 +570,7 @@ describe('OrderScreen (UX §5, §6)', () => {
       surprise: false,
       temperatureId: HOT,
       shakeId: VANILLA,
+      iceId: null,
       scanToSubmitMs: expect.any(Number),
     });
     expect(Number.isInteger(body.scanToSubmitMs)).toBe(true);
@@ -1902,5 +1906,365 @@ describe('OrderScreen — "Place order" above the Android navigation bar (owner 
   it('gesture navigation (insets.bottom = 0): no gap beyond the design (≤ base)', async () => {
     const place = await renderInset(0);
     expect(b9gClearance(place, 0)).toBeLessThanOrEqual(PLACE_BASE);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// 10 S9 (W-ORDER) — Shake ice on the Order screen (10 ux.md §1, §6 I1–I4; spec AC-21; UX-AC-1..10, 22, 23, 26; D-68).
+// Additions only (the approved edits above are l.26 contract comment, `SentBody.iceId`, and `iceId: null` in the two
+// exact bodies). Contract (tester, S9):
+//   - "Offered" = the menu (Confirm's prefetch, or the re-read after `menu_item_unavailable`) holds ≥ 1 `shake_ice`
+//     item. Offered → `ChoiceGroup label="Shake ice" layout="row"` directly after the Shake group, options = the ice
+//     items in menu order, label as stored, no "Surprise me"; testID `order-ice-group` on the group (radiogroup or the
+//     element holding its radios); not offered → no group and no "Shake ice" text anywhere.
+//   - Preselect: exactly one ice item when the screen opens → selected; never after a re-read.
+//   - Summary: complete = tea, temperature, shake and (if offered) ice; `order-summary-shake` = "{shake} · {ice}" (I2)
+//     or "{shake}" with no ice offered; incomplete lines in order: tea/shake missing → temperature missing → ice
+//     missing "Choose ice for your shake to see the total." (I3); the price line only when complete.
+//   - Place order with ice missing (offered) → "! Choose ice for your shake." (I4) under the group, Text with testID
+//     `order-ice-error`, not a live region; the ice radiogroup's hint carries it; focus to the first incomplete group in
+//     visual order tea → temperature → shake → ice; nothing sent.
+//   - Body always carries `iceId` (chosen id, or null when not offered); "Try again" resends the same body.
+//   - Ice tiles lock with the others while submitting and during the no-answer alert.
+// Red before S9's code: no "Shake ice" radiogroup / `order-ice-group`; bodies lack `iceId`.
+// ---------------------------------------------------------------------------------------------
+describe('OrderScreen — 10 S9 shake ice (UX-AC-1..10, 22, 23, 26; AC-21)', () => {
+  const ICE_W_ID = id(7);
+  const ICE_WO_ID = id(8);
+  const ICE_W = { id: ICE_W_ID, kind: 'shake_ice', code: 'with-ice', label: 'With ice' } as unknown as MenuItem;
+  const ICE_WO = { id: ICE_WO_ID, kind: 'shake_ice', code: 'without-ice', label: 'Without ice' } as unknown as MenuItem;
+  const ICE2: MenuItem[] = [...FULL_MENU, ICE_W, ICE_WO];
+  const ICE1: MenuItem[] = [...FULL_MENU, ICE_WO];
+  const I1 = 'Shake ice';
+  const I3 = 'Choose ice for your shake to see the total.';
+  const I4 = 'Choose ice for your shake.';
+  const NEED_TEMP_TOTAL = 'Choose a tea temperature to see the total.';
+  const iceGroup = () => screen.getByRole('radiogroup', { name: I1 });
+  const iceRadios = () => within(iceGroup()).getAllByRole('radio');
+  const labelsOf = (els: Array<{ props: Record<string, unknown> }>) => els.map((r) => r.props.accessibilityLabel);
+  let a11y: ReturnType<typeof b9SpyA11y>;
+  beforeEach(() => {
+    a11y = b9SpyA11y();
+  });
+  const wait = async (ms: number) => {
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, ms));
+    });
+  };
+  /** Accessible radiogroups in tree (= TalkBack) order, by name. */
+  const groupOrder = () =>
+    b9Walk()
+      .filter((e) => e.node.props.accessibilityRole === 'radiogroup')
+      .map((e) => e.node.props.accessibilityLabel as string);
+
+  it('UX-AC-1: two ice items → "Shake ice" group (heading + radiogroup, testID order-ice-group) directly after Shake, tiles in menu order, nothing selected', async () => {
+    await renderOrder({ menu: ICE2 });
+    expect(iceGroup()).toBeOnTheScreen();
+    expect(screen.getByText(I1)).toBeOnTheScreen(); // the visible heading
+    expect(labelsOf(iceRadios())).toEqual(['With ice', 'Without ice']);
+    for (const r of iceRadios()) expect(r).not.toBeChecked();
+    expect(within(iceGroup()).queryByRole('radio', { name: /Surprise/ })).toBeNull();
+    // testID on the group (Maestro): it holds exactly the ice radios.
+    const byId = screen.getByTestId('order-ice-group');
+    expect(labelsOf(within(byId).getAllByRole('radio'))).toEqual(['With ice', 'Without ice']);
+    // Directly after Shake, before the summary (visual = TalkBack order).
+    expect(groupOrder()).toEqual(['Tea flavor', 'Tea temperature', 'Shake', I1]);
+    const text = renderedText();
+    expect(text.indexOf(I1)).toBeGreaterThan(text.indexOf('Mango'));
+    expect(text.indexOf(I1)).toBeLessThan(text.indexOf(NEED_BOTH));
+    expect(text.indexOf('With ice')).toBeLessThan(text.indexOf('Without ice'));
+  });
+
+  it('UX-AC-2: one ice item at open → it is preselected (checked, ✓); the group is still shown', async () => {
+    await renderOrder({ menu: ICE1 });
+    expect(labelsOf(iceRadios())).toEqual(['Without ice']);
+    expect(within(iceGroup()).getByRole('radio', { name: 'Without ice' })).toBeChecked();
+    expect(within(iceGroup()).getAllByText('✓', { includeHiddenElements: true })).toHaveLength(1);
+    // Complete after tea, temperature and shake only.
+    await chooseAll();
+    expect(summaryShake()).toHaveTextContent('Vanilla · Without ice', { exact: true });
+    expectPriceLine();
+    answerLater();
+    await press(PLACE);
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledTimes(1));
+    expect(sent(0).iceId).toBe(ICE_WO_ID);
+  });
+
+  it('UX-AC-3 / AC-21: no ice item → no "Shake ice" text or group anywhere; summary "Vanilla"; body carries iceId: null (present)', async () => {
+    await renderOrder({ menu: FULL_MENU });
+    expect(screen.queryByRole('radiogroup', { name: I1 })).toBeNull();
+    expect(screen.queryByTestId('order-ice-group', { includeHiddenElements: true })).toBeNull();
+    expect(renderedText()).not.toMatch(/ice/i);
+    expect(groupOrder()).toEqual(['Tea flavor', 'Tea temperature', 'Shake']);
+    await chooseAll();
+    expect(summaryShake()).toHaveTextContent('Vanilla', { exact: true });
+    expectPriceLine();
+    answerLater();
+    await press(PLACE);
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledTimes(1));
+    const body = sent(0);
+    expect(Object.prototype.hasOwnProperty.call(body, 'iceId')).toBe(true);
+    expect(body.iceId).toBeNull();
+  });
+
+  it('UX-AC-4: ice offered, everything but ice chosen → summary "Choose ice for your shake to see the total.", no price line; the earlier lines win when they apply', async () => {
+    await renderOrder({ menu: ICE2 });
+    await pick(teaGroup, 'Ginger');
+    await pick(shakeGroup, 'Vanilla');
+    // Temperature and ice missing → the temperature line (second rule) first.
+    expect(shows(NEED_TEMP_TOTAL)).toBe(true);
+    expect(shows(I3)).toBe(false);
+    await pick(tempGroup, 'Hot');
+    expect(shows(I3)).toBe(true);
+    expect(shows(NEED_BOTH)).toBe(false);
+    expect(shows(NEED_TEMP_TOTAL)).toBe(false);
+    expect(screen.queryByTestId('order-price-line', { includeHiddenElements: true })).toBeNull();
+    expect(screen.queryByTestId('order-summary-shake')).toBeNull();
+    // Tea missing but ice chosen → the first rule.
+    await screen.unmount();
+    await renderOrder({ menu: ICE2 });
+    await pick(iceGroup, 'With ice');
+    await pick(shakeGroup, 'Vanilla');
+    expect(shows(NEED_BOTH)).toBe(true);
+    expect(shows(I3)).toBe(false);
+  });
+
+  it('UX-AC-5: Place order with ice missing → "! Choose ice for your shake." (order-ice-error) under the ice group, not live; hint on the group; focus once on "Shake ice"; nothing sent; picking clears it', async () => {
+    await renderOrder({ menu: ICE2 });
+    await chooseAll();
+    await wait(300);
+    a11y.clear();
+    await press(PLACE);
+    const err = await screen.findByTestId('order-ice-error');
+    expect(err).toHaveTextContent(I4, { exact: true });
+    expect(screen.getAllByText('!', { includeHiddenElements: true }).length).toBeGreaterThanOrEqual(1);
+    await wait(400);
+    expect(mockInvoke).not.toHaveBeenCalled();
+    const entries = b9TextEntries(I4);
+    expect(entries.length).toBeGreaterThan(0);
+    expect(entries.some(b9InLiveRegion)).toBe(false); // focus-only, not a live region
+    expect(iceGroup().props.accessibilityLabel).toBe(I1);
+    expect(iceGroup().props.accessibilityHint).toBe(I4);
+    expect(a11y.focused().filter((t) => t === I1)).toHaveLength(1);
+    expect(a11y.announced()).toEqual([]);
+    // Under the ice group: after the group's tiles, before the summary card.
+    const text = renderedText();
+    // (the first occurrence of I4 is the group's hint; the line is the last one)
+    expect(text.lastIndexOf(I4)).toBeGreaterThan(text.indexOf('Without ice'));
+    expect(text.lastIndexOf(I4)).toBeLessThan(text.indexOf(WILL_USE('E2E Center')));
+    // No other group error.
+    for (const other of [NEED_TEA, NEED_SHAKE, B8B_NEED_TEMP]) expect(screen.queryByText(other)).toBeNull();
+    await pick(iceGroup, 'With ice');
+    expect(screen.queryByTestId('order-ice-error')).toBeNull();
+    expect(screen.queryByText(I4)).toBeNull();
+    expect(iceGroup().props.accessibilityHint).toBeUndefined();
+  });
+
+  it('UX-AC-6: nothing chosen at Ice-2 → four errors under their groups in visual order, focus on Tea; shake + ice missing → focus on Shake', async () => {
+    await renderOrder({ menu: ICE2 });
+    await wait(300);
+    a11y.clear();
+    await press(PLACE);
+    expect(await screen.findByText(NEED_TEA)).toBeOnTheScreen();
+    expect(screen.getByText(B8B_NEED_TEMP)).toBeOnTheScreen();
+    expect(screen.getByText(NEED_SHAKE)).toBeOnTheScreen();
+    expect(screen.getByTestId('order-ice-error')).toHaveTextContent(I4, { exact: true });
+    const text = renderedText();
+    expect(text.indexOf(NEED_SHAKE)).toBeLessThan(text.lastIndexOf(I1));
+    expect(text.lastIndexOf(I1)).toBeLessThan(text.lastIndexOf(I4));
+    await wait(400);
+    expect(a11y.focused().filter((t) => t === 'Tea flavor')).toHaveLength(1);
+    expect(a11y.focused().filter((t) => t === I1)).toHaveLength(0);
+    expect(mockInvoke).not.toHaveBeenCalled();
+    await screen.unmount();
+
+    await renderOrder({ menu: ICE2 });
+    await pick(teaGroup, 'Ginger');
+    await pick(tempGroup, 'Hot');
+    await wait(300);
+    a11y.clear();
+    await press(PLACE);
+    expect(await screen.findByText(NEED_SHAKE)).toBeOnTheScreen();
+    expect(screen.getByTestId('order-ice-error')).toBeOnTheScreen();
+    await wait(400);
+    expect(a11y.focused().filter((t) => t === SHAKE_HEADING)).toHaveLength(1);
+    expect(a11y.focused().filter((t) => t === I1)).toHaveLength(0);
+    expect(mockInvoke).not.toHaveBeenCalled();
+  });
+
+  it('UX-AC-7 / AC-21: all chosen → order-summary-shake exactly "Vanilla · With ice", price line unchanged; the body carries the chosen iceId', async () => {
+    await renderOrder({ menu: ICE2 });
+    await chooseAll();
+    await pick(iceGroup, 'With ice');
+    expect(within(iceGroup()).getByRole('radio', { name: 'With ice' })).toBeChecked();
+    expect(within(iceGroup()).getByRole('radio', { name: 'Without ice' })).not.toBeChecked();
+    expect(summaryTea()).toHaveTextContent('Ginger · Hot', { exact: true });
+    expect(summaryShake()).toHaveTextContent('Vanilla · With ice', { exact: true });
+    expectPriceLine();
+    expect(shows(I3)).toBe(false);
+    answerLater();
+    await press(PLACE);
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledTimes(1));
+    expect(sent(0)).toEqual({
+      idempotencyKey: expect.stringMatching(UUID_V4),
+      centerSlug: 'e2e-center',
+      teaFlavorId: GINGER,
+      surprise: false,
+      temperatureId: HOT,
+      shakeId: VANILLA,
+      iceId: ICE_W_ID,
+      scanToSubmitMs: expect.any(Number),
+    });
+  });
+
+  it('AC-21: no answer → "Try again" resends the same key and body, iceId included; ice tiles locked meanwhile (UX-AC-10)', async () => {
+    await renderOrder({ menu: ICE2 });
+    await chooseAll();
+    await pick(iceGroup, 'Without ice');
+    answerNext(noAnswer());
+    await press(PLACE);
+    expect(await screen.findByText(NETWORK)).toBeOnTheScreen();
+    const first = sent(0);
+    expect(first.iceId).toBe(ICE_WO_ID);
+    for (const r of iceRadios()) expect(r).toBeDisabled();
+    await pick(iceGroup, 'With ice');
+    expect(within(iceGroup()).getByRole('radio', { name: 'Without ice' })).toBeChecked();
+    expect(within(iceGroup()).getByRole('radio', { name: 'With ice' })).not.toBeChecked();
+    answerNext(ok(accepted()));
+    await press(TRY_AGAIN);
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledTimes(2));
+    expect(sent(1)).toEqual(first);
+  });
+
+  it('UX-AC-10: while submitting, the ice tiles are disabled with the locked look (line fill, ink label, no opacity); the selected one keeps ✓', async () => {
+    await renderOrder({ menu: ICE2 });
+    await chooseAll();
+    await pick(iceGroup, 'With ice');
+    answerLater();
+    await press(PLACE);
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledTimes(1));
+    for (const r of iceRadios()) expect(r).toBeDisabled();
+    const unselected = within(iceGroup()).getByRole('radio', { name: 'Without ice' });
+    const look = b9Flat(unselected as never);
+    expect(look.backgroundColor).toBe(b9Colors.line);
+    expect(look.opacity === undefined || look.opacity === 1).toBe(true);
+    expect(b9Flat(within(unselected).getByText('Without ice') as never).color).toBe(b9Colors.ink);
+    await pick(iceGroup, 'Without ice');
+    expect(within(iceGroup()).getByRole('radio', { name: 'With ice' })).toBeChecked();
+  });
+
+  it('UX-AC-8: menu_item_unavailable with ice → the existing line, one re-read; the chosen ice item gone → nothing selected (no preselect after a re-read, even with one item left); ice still required', async () => {
+    await renderOrder({ menu: ICE2 });
+    await chooseAll();
+    await pick(iceGroup, 'With ice');
+    mockFetchMenu.mockImplementation(async () => [...FULL_MENU, ICE_WO]);
+    answerNext(refuse(409, { ok: false, code: 'menu_item_unavailable' }));
+    await press(PLACE);
+    expect(await screen.findByText(UNAVAILABLE)).toBeOnTheScreen();
+    await waitFor(() => expect(mockFetchMenu).toHaveBeenCalledWith(CENTER_A));
+    expect(mockFetchMenu).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(within(iceGroup()).queryByRole('radio', { name: 'With ice' })).toBeNull());
+    expect(labelsOf(iceRadios())).toEqual(['Without ice']);
+    expect(within(iceGroup()).getByRole('radio', { name: 'Without ice' })).not.toBeChecked();
+    expect(within(shakeGroup()).getByRole('radio', { name: 'Vanilla' })).toBeChecked();
+    expect(shows(I3)).toBe(true);
+    await press(PLACE);
+    expect(await screen.findByTestId('order-ice-error')).toHaveTextContent(I4, { exact: true });
+    expect(mockInvoke).toHaveBeenCalledTimes(1);
+    await pick(iceGroup, 'Without ice');
+    answerLater();
+    await press(PLACE);
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledTimes(2));
+    expect(sent(1).iceId).toBe(ICE_WO_ID);
+    expect(sent(1).idempotencyKey).not.toBe(sent(0).idempotencyKey);
+  });
+
+  it('UX-AC-9: a re-read with no ice item → the group disappears, ice no longer required; the order goes out with iceId: null', async () => {
+    await renderOrder({ menu: ICE2 });
+    await chooseAll();
+    await pick(iceGroup, 'With ice');
+    mockFetchMenu.mockImplementation(async () => FULL_MENU);
+    answerNext(refuse(409, { ok: false, code: 'menu_item_unavailable' }));
+    await press(PLACE);
+    expect(await screen.findByText(UNAVAILABLE)).toBeOnTheScreen();
+    await waitFor(() => expect(screen.queryByRole('radiogroup', { name: I1 })).toBeNull());
+    expect(screen.queryByTestId('order-ice-group', { includeHiddenElements: true })).toBeNull();
+    expect(summaryShake()).toHaveTextContent('Vanilla', { exact: true });
+    expectPriceLine();
+    answerLater();
+    await press(PLACE);
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledTimes(2));
+    expect(sent(1).iceId).toBeNull();
+    expect(screen.queryByTestId('order-ice-error')).toBeNull();
+  });
+
+  it('ux §1.3: a re-read that adds ice where there was none → the group appears with nothing selected (one item, no preselect) and ice becomes required', async () => {
+    await renderOrder({ menu: FULL_MENU });
+    await chooseAll();
+    mockFetchMenu.mockImplementation(async () => ICE1);
+    answerNext(refuse(409, { ok: false, code: 'menu_item_unavailable' }));
+    await press(PLACE);
+    expect(await screen.findByText(UNAVAILABLE)).toBeOnTheScreen();
+    await waitFor(() => expect(screen.getByRole('radiogroup', { name: I1 })).toBeOnTheScreen());
+    expect(within(iceGroup()).getByRole('radio', { name: 'Without ice' })).not.toBeChecked();
+    expect(shows(I3)).toBe(true);
+    await press(PLACE);
+    expect(await screen.findByTestId('order-ice-error')).toHaveTextContent(I4, { exact: true });
+    expect(mockInvoke).toHaveBeenCalledTimes(1);
+  });
+
+  it('UX-AC-22: TalkBack order Tea flavor → Tea temperature → Shake → Shake ice (each tile its own radio) → summary → Place order', async () => {
+    await renderOrder({ menu: ICE2 });
+    await chooseAll();
+    await pick(iceGroup, 'With ice');
+    const walk = b9Walk();
+    const at = (pred: (e: B9Entry) => boolean) => walk.findIndex(pred);
+    const iShakeGroup = at((e) => e.node.props.accessibilityRole === 'radiogroup' && e.node.props.accessibilityLabel === 'Shake');
+    const iIceGroup = at((e) => e.node.props.accessibilityRole === 'radiogroup' && e.node.props.accessibilityLabel === I1);
+    const iWith = at((e) => e.node.props.accessibilityRole === 'radio' && e.node.props.accessibilityLabel === 'With ice');
+    const iWithout = at((e) => e.node.props.accessibilityRole === 'radio' && e.node.props.accessibilityLabel === 'Without ice');
+    const iSummary = at((e) => e.node.props.testID === 'order-summary-shake');
+    const iPlace = at((e) => e.node.props.accessibilityRole === 'button' && e.node.props.accessibilityLabel === PLACE);
+    expect(iShakeGroup).toBeGreaterThanOrEqual(0);
+    expect(iIceGroup).toBeGreaterThan(iShakeGroup);
+    expect(iWith).toBeGreaterThan(iIceGroup);
+    expect(iWithout).toBeGreaterThan(iWith);
+    expect(iSummary).toBeGreaterThan(iWithout);
+    expect(iPlace).toBeGreaterThan(iSummary);
+    expect(within(iceGroup()).getByRole('radio', { name: 'With ice' }).props.accessibilityState).toEqual(
+      expect.objectContaining({ checked: true }),
+    );
+  });
+
+  it('UX-AC-23: 320 dp × 200 % → each ice tile full width, ≥ 48 dp, label never truncated; in the scroll flow', async () => {
+    b9SmallLargeFont();
+    await renderOrder({ menu: ICE2 });
+    for (const r of iceRadios()) {
+      const look = b9Flat(r as never);
+      expect(look.flexBasis === '100%' || look.width === '100%' || look.alignSelf === 'stretch').toBe(true);
+      expect(b9MinHeight(r as never)).toBeGreaterThanOrEqual(48);
+    }
+    for (const label of ['With ice', 'Without ice', I1]) {
+      const entry = b9TextEntries(label)[0];
+      expect(entry).toBeDefined();
+      expect(entry!.node.props.numberOfLines).toBeUndefined();
+      expect(b9InScroll(entry!)).toBe(true);
+    }
+  });
+
+  it('UX-AC-26: ice text is plain ink, never coloured or iconised (tile label, summary line); no ice glyph anywhere', async () => {
+    await renderOrder({ menu: ICE2 });
+    await chooseAll();
+    await pick(iceGroup, 'With ice');
+    expect(b9Flat(within(iceGroup()).getByText('Without ice') as never).color).toBe(b9Colors.ink);
+    expect(b9Flat(summaryShake() as never).color).toBe(b9Colors.ink);
+    expect(renderedText()).not.toMatch(/[❄❅❆🧊]/u);
+    // The only glyph in the ice group is the hidden ✓ of the selected tile.
+    const walk = b9Walk(); // one walk: ancestor identity holds within one toJSON()
+    const group = walk.find((e) => e.node.props.accessibilityRole === 'radiogroup' && e.node.props.accessibilityLabel === I1);
+    expect(group).toBeDefined();
+    const glyphs = walk.filter((e) => e.node.type === 'Text' && ['✓', '❄'].includes(b9OwnText(e.node)) && e.ancestors.includes(group!.node));
+    expect(glyphs.map((e) => b9OwnText(e.node))).toEqual(['✓']);
+    for (const g of glyphs) expect(b9Hidden(g)).toBe(true);
   });
 });

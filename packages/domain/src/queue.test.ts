@@ -151,10 +151,10 @@ describe('constants exact (timeouts, bounds, SETTINGS_REFRESH_MS, SERVED_LINGER_
   });
 });
 
-// 07-B B8, ruled #6 (owner 15 Dec 14:56; spec-07b §9): + 'visit_kind' last (D-56 amended, D-65). The view has 24
-// columns; the app selects these 21 (0038 keeps its 20-name subset check, N-1).
+// 07-B B8, ruled #6 (owner 15 Dec 14:56; spec-07b §9): + 'visit_kind' (D-56 amended, D-65).
+// 10 S6 (AC-20, D-68): + 'ice_label' after visit_kind. The view has 25 columns; the app selects these 22 (0038 keeps its 20-name subset check, N-1).
 describe('STAFF_QUEUE_COLUMNS exact list', () => {
-  it('STAFF_QUEUE_COLUMNS is exactly the 20 names + visit_kind last', () => {
+  it('STAFF_QUEUE_COLUMNS is exactly the 20 names + visit_kind + ice_label', () => {
     expect([...STAFF_QUEUE_COLUMNS]).toEqual([
       'visit_id',
       'center_id',
@@ -177,6 +177,7 @@ describe('STAFF_QUEUE_COLUMNS exact list', () => {
       'shake_state_changed_at',
       'refunded',
       'visit_kind',
+      'ice_label',
     ]);
   });
 });
@@ -458,6 +459,83 @@ describe('validateQueueRequest guest (07-B B3, AC-B3, FR-B5)', () => {
     it('action "Guest" / "guests" → invalid_request', () => {
       bad({ ...GUEST, action: 'Guest' });
       bad({ ...GUEST, action: 'guests' });
+    });
+  });
+});
+
+// 10 S6 (spec AC-18, API → queue-action guest; D-68): guest accepts an optional 8th key `iceId` (null or UUID;
+// anything else → invalid_request, key present with value undefined included); every other action keeps its exact
+// key set, so `iceId` there is an extra key; the 07-B extra-key refusals stay refused with `iceId` present.
+describe('validateQueueRequest guest iceId (10 S6, AC-18)', () => {
+  const CENTER = '5e1f0c2a-7b3d-4e9f-a1b2-c3d4e5f6a7b8';
+  const FLAVOR = '0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d';
+  const TEMP = '1b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e';
+  const SHAKE = '2c3d4e5f-6a7b-4c8d-8e9f-1a2b3c4d5e6f';
+  const ICE = '3d4e5f6a-7b8c-4d9e-9f0a-2b3c4d5e6f7a';
+  const GUEST = {
+    action: 'guest',
+    idempotencyKey: KEY,
+    centerId: CENTER,
+    teaFlavorId: FLAVOR,
+    surprise: false,
+    temperatureId: TEMP,
+    shakeId: SHAKE,
+  } as const;
+  const GUEST_ICE = { ...GUEST, iceId: ICE } as const;
+  const ok = (body: unknown) => expect(validateQueueRequest(body)).toEqual({ ok: true, value: body });
+  const bad = (body: unknown) => expect(validateQueueRequest(body)).toEqual({ ok: false, code: 'invalid_request' });
+
+  describe('8 keys with iceId null or a UUID → ok (value = the body)', () => {
+    it('7 keys (no iceId) still ok', () => ok({ ...GUEST }));
+    it('iceId a UUID', () => ok({ ...GUEST_ICE }));
+    it('iceId null', () => ok({ ...GUEST, iceId: null }));
+    it('iceId upper-case UUID', () => ok({ ...GUEST, iceId: ICE.toUpperCase() }));
+    it('surprise body with iceId', () => ok({ ...GUEST_ICE, teaFlavorId: null, surprise: true }));
+    it('shakeId null with iceId (shake_required is decided after validateQueueRequest)', () => ok({ ...GUEST_ICE, shakeId: null }));
+    it('key order does not matter', () =>
+      ok({ iceId: ICE, shakeId: SHAKE, temperatureId: TEMP, surprise: false, teaFlavorId: FLAVOR, centerId: CENTER, idempotencyKey: KEY, action: 'guest' }));
+  });
+
+  describe('iceId neither null nor a UUID → invalid_request', () => {
+    const BAD = ['', 'x', 1, 0, false, true, 'with-ice', [ICE], {}, `${ICE}x`, ` ${ICE}`, `{${ICE}}`, '3d4e5f6a7b8c4d9e9f0a2b3c4d5e6f7a'];
+    it.each(BAD)('iceId %j', (v) => bad({ ...GUEST, iceId: v }));
+    it('iceId undefined (key present, value undefined)', () => bad({ ...GUEST, iceId: undefined }));
+  });
+
+  describe('a required guest key missing is still refused when iceId is present', () => {
+    it.each(['idempotencyKey', 'centerId', 'teaFlavorId', 'surprise', 'temperatureId', 'shakeId'])('without %s', (k) =>
+      bad(without(GUEST_ICE, k)),
+    );
+  });
+
+  describe('07-B extra-key refusals unchanged with iceId present', () => {
+    it.each([
+      ['visitId', { ...GUEST_ICE, visitId: VISIT }],
+      ['orderId', { ...GUEST_ICE, orderId: ORDER }],
+      ['reason', { ...GUEST_ICE, reason: 'Member left' }],
+      ['refund', { ...GUEST_ICE, refund: false }],
+      ['centerSlug', { ...GUEST_ICE, centerSlug: 'e2e-center' }],
+      ['scanToSubmitMs', { ...GUEST_ICE, scanToSubmitMs: 1000 }],
+      ['name', { ...GUEST_ICE, name: 'Walk-in' }],
+      ['iceCode', { ...GUEST_ICE, iceCode: 'with_ice' }],
+    ])('+ %s', (_k, b) => bad(b));
+  });
+
+  describe('iceId on any other action → invalid_request (exact key sets unchanged)', () => {
+    it.each([
+      ['advance', ADVANCE],
+      ['tea_done', TEA_DONE],
+      ['cancel', CANCEL],
+      ['refund', REFUND],
+    ] as [string, Record<string, unknown>][])('%s + iceId (UUID and null)', (_a, body) => {
+      bad({ ...body, iceId: ICE });
+      bad({ ...body, iceId: null });
+    });
+    it('the same bodies without iceId still pass (guard)', () => {
+      ok({ ...ADVANCE });
+      ok({ ...TEA_DONE });
+      ok({ ...CANCEL });
+      ok({ ...REFUND });
     });
   });
 });

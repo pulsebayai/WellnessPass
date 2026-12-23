@@ -6,7 +6,8 @@
 // POST bodies (spec API, validateQueueRequest): {action:'advance', idempotencyKey, orderId, expectedState} ·
 // {action:'tea_done', idempotencyKey, visitId} · {action:'cancel', idempotencyKey, visitId, reason, refund} ·
 // {action:'refund', idempotencyKey, visitId, reason} · {action:'guest', idempotencyKey, centerId, teaFlavorId,
-// surprise, temperatureId, shakeId} (centerId is input, never authZ: SQL decides forbidden / center_inactive, A-6).
+// surprise, temperatureId, shakeId [, iceId]} (centerId is input, never authZ: SQL decides forbidden / center_inactive,
+// A-6; 10, D-68: iceId null or absent = no ice, a UUID is passed as p_ice_id and checked by SQL).
 // No CORS headers: only the native app calls it.
 // Never log request bodies, reasons, phones or names (D-32, AC-22): log lines carry fixed text, codes and statuses only.
 import { createClient } from 'npm:@supabase/supabase-js@2.119.2';
@@ -161,6 +162,7 @@ function callAction(actor: string, q: QueueRequest, hash: string): Promise<RpcRe
         p_surprise: q.surprise,
         p_temperature_id: q.temperatureId,
         p_shake_id: q.shakeId,
+        ...(q.iceId ? { p_ice_id: q.iceId } : {}),
       }) as unknown as Promise<RpcResult>;
   }
 }

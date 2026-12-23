@@ -821,3 +821,95 @@ describe('QueueOrderCard — 07-B guest rows (UX §B5.1)', () => {
     expect(size(primary('tea', '015'), 'Height')).toBeGreaterThanOrEqual(56);
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// 10 S10 (W-CARDS) — shake ice on the staff shake card (10 ux.md §3, §6 I9, I10; spec AC-22; UX-AC-14, 15, 24, 26;
+// D-68). Only the drinks line text changes (rule 0.5: no new element, style, icon or testID):
+//   - shown: "{shake_label} · {ice_label}" when `ice_label` is a non-empty string, else "{shake_label}" (byte-identical);
+//   - spoken (summary): the shake part becomes "{shake_label}, {ice_label lower-cased}", else unchanged;
+//   - the tea card never shows ice. Rows carry `ice_label` (staff_queue 25th column) or none (older rows).
+// Red before S10's code: the card shows "Vanilla" and says "Vanilla," without the ice.
+// ---------------------------------------------------------------------------------------------
+describe('QueueOrderCard — 10 S10 shake ice (UX-AC-14, 15, 24, 26)', () => {
+  const withIce = (r: StaffQueueRow, ice: unknown): StaffQueueRow => ({ ...r, ice_label: ice }) as StaffQueueRow;
+  const shakeRow = (over: Partial<StaffQueueRow> = {}) =>
+    row({ tea_state: 'completed', shake_state: 'queued', shake_queued_at: ago(2 * MIN + 5_000), ...over });
+  /** Own string children of every host Text under `el`, trimmed, empty dropped. */
+  const ownTexts = (el: unknown): string[] => {
+    const out: string[] = [];
+    const walk = (n: HostNode | string) => {
+      if (typeof n === 'string') return;
+      if (n.type === 'Text') {
+        const own = n.children.filter((c): c is string => typeof c === 'string').join('').trim();
+        if (own) out.push(own);
+      }
+      n.children.forEach(walk);
+    };
+    walk(el as HostNode);
+    return out;
+  };
+
+  it('UX-AC-14: shake card with ice "With ice" → drinks line exactly "Vanilla · With ice"; summary "…, Vanilla, with ice, in queue, waiting 2 minutes."', async () => {
+    await render(<Harness kind="shake" rows={[withIce(shakeRow(), 'With ice')]} />);
+    const c = card('shake');
+    const line = within(c).getByText('Vanilla · With ice');
+    expect(line).toBeOnTheScreen();
+    expect(within(c).queryByText('Vanilla')).toBeNull();
+    expect(screen.getByLabelText('Token 0 1 2, E2E Member, Vanilla, with ice, in queue, waiting 2 minutes.')).toBeOnTheScreen();
+    // The same Text element as without ice (no new element): one drinks line holds both labels.
+    expect(ownTexts(c).filter((t) => t.includes('Vanilla'))).toEqual(['Vanilla · With ice']);
+  });
+
+  it('UX-AC-14: the label is shown as stored (snapshot) and lower-cased only in the spoken summary; preparing state too', async () => {
+    await render(<Harness kind="shake" rows={[withIce(shakeRow({ shake_state: 'preparing' }), 'Without Ice')]} />);
+    expect(within(card('shake')).getByText('Vanilla · Without Ice')).toBeOnTheScreen();
+    const summary = String(
+      ancestors(within(card('shake')).getByText('Vanilla · Without Ice')).find((n) => n.props.accessible === true)?.props.accessibilityLabel,
+    );
+    expect(summary).toMatch(/^Token 0 1 2, E2E Member, Vanilla, without ice, /);
+  });
+
+  it('UX-AC-14: guest shake card with ice → "Vanilla · With ice" and "Token 0 1 5, guest, Vanilla, with ice, in queue, waiting 1 minute."', async () => {
+    await render(
+      <Harness
+        kind="shake"
+        rows={[withIce(row({ visit_kind: 'guest', member_name: null, token_no: 15, tea_state: 'completed', shake_state: 'queued', shake_queued_at: ago(MIN + 5_000) }), 'With ice')]}
+      />,
+    );
+    expect(within(card('shake', '015')).getByText('Vanilla · With ice')).toBeOnTheScreen();
+    expect(screen.getByLabelText('Token 0 1 5, guest, Vanilla, with ice, in queue, waiting 1 minute.')).toBeOnTheScreen();
+  });
+
+  it('UX-AC-15: ice_label null, empty or absent → text and summary byte-identical to today', async () => {
+    const view = await render(<Harness kind="shake" rows={[withIce(shakeRow(), null)]} />);
+    const same = async () => {
+      expect(ownTexts(card('shake')).filter((t) => t.includes('Vanilla'))).toEqual(['Vanilla']);
+      expect(screen.getByLabelText('Token 0 1 2, E2E Member, Vanilla, in queue, waiting 2 minutes.')).toBeOnTheScreen();
+      expect(within(card('shake')).queryByText(/ice/i, HIDDEN_OK)).toBeNull();
+    };
+    await same();
+    await view.rerender(<Harness kind="shake" rows={[withIce(shakeRow(), '')]} />);
+    await same();
+    await view.rerender(<Harness kind="shake" rows={[shakeRow()]} />);
+    await same();
+  });
+
+  it('tea card never shows ice (ux §3): "Ginger · Warm" and its summary unchanged with ice_label set', async () => {
+    await render(<Harness rows={[withIce(row(), 'With ice')]} />);
+    expect(within(card()).getByText('Ginger · Warm')).toBeOnTheScreen();
+    expect(within(card()).queryByText(/ice/i, HIDDEN_OK)).toBeNull();
+    expect(screen.getByLabelText('Token 0 1 2, E2E Member, Ginger, warm, in queue, waiting 4 minutes.')).toBeOnTheScreen();
+  });
+
+  it('UX-AC-24 / 26: the ice drinks line wraps (no numberOfLines, no font cap below 1.5), ink like the plain line, no icon', async () => {
+    const view = await render(<Harness kind="shake" rows={[shakeRow()]} />);
+    const plain = flat(within(card('shake')).getByText('Vanilla'));
+    await view.rerender(<Harness kind="shake" rows={[withIce(shakeRow(), 'Lots of crushed ice, please, extra cold')]} />);
+    const line = within(card('shake')).getByText('Vanilla · Lots of crushed ice, please, extra cold');
+    expect(line.props.numberOfLines).toBeUndefined();
+    expect(line.props.ellipsizeMode).toBeUndefined();
+    expect(line.props.maxFontSizeMultiplier === undefined || Number(line.props.maxFontSizeMultiplier) >= 1.5).toBe(true);
+    expect(flat(line)).toEqual(plain);
+    expect(within(card('shake')).queryByText(/[❄❅❆🧊]/u, HIDDEN_OK)).toBeNull();
+  });
+});

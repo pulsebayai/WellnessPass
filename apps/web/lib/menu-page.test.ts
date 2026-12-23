@@ -85,7 +85,7 @@ const COPY = {
   tryAgain: 'Try again',
   noCenter: 'No active centers yet. Create a center to set up its menu.',
   goToCenters: 'Go to Centers',
-  sections: ['Tea flavors', 'Tea temperatures', 'Shakes'],
+  sections: ['Tea flavors', 'Tea temperatures', 'Shakes', 'Shake ice'], // 10: + Shake ice (approved l.88 edit)
 };
 
 // ---- modules under test (non-literal specifiers: typecheck and build stay green before they exist) ----

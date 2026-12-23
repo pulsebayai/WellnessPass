@@ -13,7 +13,7 @@
 // "Cannot find module '@/lib/menu-copy'" from `load()` until B6's builder pass.
 import { describe, expect, it } from 'vitest';
 
-type MenuItemKind = 'tea_flavor' | 'tea_temperature' | 'shake';
+type MenuItemKind = 'tea_flavor' | 'tea_temperature' | 'shake' | 'shake_ice';
 type Role = 'center_admin' | 'platform_admin';
 type CopyModule = {
   MENU_KIND_WORDS: Record<MenuItemKind, { heading: string; singular: string; plural: string }>;
@@ -27,17 +27,18 @@ async function load(): Promise<CopyModule> {
   return (await import(/* @vite-ignore */ COPY_MODULE)) as CopyModule;
 }
 
-const KINDS: MenuItemKind[] = ['tea_flavor', 'tea_temperature', 'shake'];
+const KINDS: MenuItemKind[] = ['tea_flavor', 'tea_temperature', 'shake', 'shake_ice'];
 const WORDS: Record<MenuItemKind, { heading: string; singular: string; plural: string }> = {
   tea_flavor: { heading: 'Tea flavors', singular: 'tea flavor', plural: 'tea flavors' },
   tea_temperature: { heading: 'Tea temperatures', singular: 'tea temperature', plural: 'tea temperatures' },
   shake: { heading: 'Shakes', singular: 'shake', plural: 'shakes' },
+  shake_ice: { heading: 'Shake ice', singular: 'ice option', plural: 'ice options' }, // 10 ux §6 I15
 };
 const CENTER = 'E2E Center';
 const ctx = (kind: MenuItemKind, role: Role = 'center_admin') => ({ kind, centerName: CENTER, role });
 
 describe('kind words (§7 menu.kinds)', () => {
-  it('MENU_KIND_WORDS holds exactly the three kinds with heading / singular / plural', async () => {
+  it('MENU_KIND_WORDS holds exactly the four kinds with heading / singular / plural (10: + shake_ice, I15)', async () => {
     const { MENU_KIND_WORDS } = await load();
     expect(Object.keys(MENU_KIND_WORDS).sort()).toEqual([...KINDS].sort());
     for (const kind of KINDS) expect(MENU_KIND_WORDS[kind]).toEqual(WORDS[kind]);
@@ -79,12 +80,18 @@ describe('menuFullCopy: the full-kind sentence (§7 menu.full, UX-AC-B20, DB7)',
 });
 
 describe('nameTakenCopy: duplicate name copy (§3a; typed name, T-B11)', () => {
+  // 10 (orchestrator ruling, owner default 23 Dec): the article follows the word: "an ice option", "a" for the rest.
+  const ARTICLE: Record<MenuItemKind, string> = { tea_flavor: 'a', tea_temperature: 'a', shake: 'a', shake_ice: 'an' };
   for (const kind of KINDS) {
-    it(`${kind}, active clash → "There is already a ${WORDS[kind].singular} called {name}."`, async () => {
+    it(`${kind}, active clash → "There is already ${ARTICLE[kind]} ${WORDS[kind].singular} called {name}."`, async () => {
       const { nameTakenCopy } = await load();
-      expect(nameTakenCopy(kind, 'ginger', true)).toBe(`There is already a ${WORDS[kind].singular} called ginger.`);
+      expect(nameTakenCopy(kind, 'ginger', true)).toBe(`There is already ${ARTICLE[kind]} ${WORDS[kind].singular} called ginger.`);
     });
   }
+  it('shake_ice, active clash → exactly "There is already an ice option called With ice." (never "a ice")', async () => {
+    const { nameTakenCopy } = await load();
+    expect(nameTakenCopy('shake_ice', 'With ice', true)).toBe('There is already an ice option called With ice.');
+  });
   it('inactive clash → "{name} is already on the list but inactive. Reactivate it instead."', async () => {
     const { nameTakenCopy } = await load();
     expect(nameTakenCopy('tea_flavor', 'peach', false)).toBe('peach is already on the list but inactive. Reactivate it instead.');

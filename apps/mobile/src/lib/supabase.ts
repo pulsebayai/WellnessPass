@@ -70,6 +70,8 @@ export type MyVisit = {
   is_current_day?: boolean;
   /** A +1 refund exists for this visit. */
   refunded?: boolean;
+  /** 10 (D-68): the shake's ice label as snapshotted at the order (null = no ice). Optional (05 P-18 rule). */
+  ice_label?: string | null;
 };
 
 /** One active `menu_items` row of a member center, as the app reads it (04). */
@@ -140,6 +142,8 @@ export type StaffQueueRow = {
   ended_at?: string | null;
   /** 07-B (D-65): `guest` for a walk-in guest visit (no member, no credit). Optional (05 P-18 rule). */
   visit_kind?: 'member' | 'guest';
+  /** 10 (D-68): the shake's ice label as snapshotted at the order (null = no ice). Optional (05 P-18 rule). */
+  ice_label?: string | null;
 };
 
 /** The `platform_settings` values a staff client may read (05, D-59; column grant on these three only). */

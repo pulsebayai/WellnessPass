@@ -306,3 +306,49 @@ describe('WaitingForTeaCard — 07-B guest (UX §B5.2)', () => {
     expect(onRefusal).not.toHaveBeenCalled();
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// 10 S10 (W-CARDS) — shake ice on the waiting-for-tea card (10 ux.md §3, §6 I9, I10; UX-AC-14, 15; D-68): the shake
+// line "{shake_label} · {ice_label}" and the summary part "{shake_label}, {ice_label lower-cased}" when `ice_label` is a
+// non-empty string; otherwise byte-identical. No new element, style or testID.
+// Red before S10's code: the card shows "Vanilla" and says "Vanilla, tea …" without the ice.
+// ---------------------------------------------------------------------------------------------
+describe('WaitingForTeaCard — 10 S10 shake ice (UX-AC-14, 15)', () => {
+  const withIce = (r: StaffQueueRow, ice: unknown): StaffQueueRow => ({ ...r, ice_label: ice }) as StaffQueueRow;
+  const c = () => screen.getByTestId('waiting-card-012');
+
+  it('UX-AC-14: ice "With ice" → line "Vanilla · With ice", summary "Token 0 1 2, E2E Member, Vanilla, with ice, tea in queue."', async () => {
+    const view = await render(<Harness r={withIce(row({ tea_state: 'queued' }), 'With ice')} />);
+    expect(within(c()).getByText('Vanilla · With ice')).toBeOnTheScreen();
+    expect(within(c()).queryByText('Vanilla')).toBeNull();
+    expect(screen.getByLabelText('Token 0 1 2, E2E Member, Vanilla, with ice, tea in queue.')).toBeOnTheScreen();
+    await view.rerender(<Harness r={withIce(row(), 'Without ice')} />);
+    expect(within(c()).getByText('Vanilla · Without ice')).toBeOnTheScreen();
+    expect(screen.getByLabelText('Token 0 1 2, E2E Member, Vanilla, without ice, tea served.')).toBeOnTheScreen();
+  });
+
+  it('UX-AC-14: guest → "Token 0 1 5, guest, Vanilla, with ice, tea in queue."', async () => {
+    await render(<Harness r={withIce(row({ visit_kind: 'guest', member_name: null, token_no: 15, tea_state: 'queued' }), 'With ice')} />);
+    expect(within(screen.getByTestId('waiting-card-015')).getByText('Vanilla · With ice')).toBeOnTheScreen();
+    expect(screen.getByLabelText('Token 0 1 5, guest, Vanilla, with ice, tea in queue.')).toBeOnTheScreen();
+  });
+
+  it('UX-AC-15: ice_label null, empty or absent → "Vanilla" and the summary exactly as today', async () => {
+    for (const r of [withIce(row({ tea_state: 'queued' }), null), withIce(row({ tea_state: 'queued' }), ''), row({ tea_state: 'queued' })]) {
+      const view = await render(<Harness r={r} />);
+      expect(within(c()).getByText('Vanilla')).toBeOnTheScreen();
+      expect(screen.getByLabelText('Token 0 1 2, E2E Member, Vanilla, tea in queue.')).toBeOnTheScreen();
+      expect(within(c()).queryByText(/ice/i, { includeHiddenElements: true })).toBeNull();
+      await view.unmount();
+    }
+  });
+
+  it('UX-AC-24: the ice line keeps the plain line\'s style and wraps (no numberOfLines)', async () => {
+    const view = await render(<Harness r={row({ tea_state: 'queued' })} />);
+    const plain = StyleSheet.flatten(within(c()).getByText('Vanilla').props.style as never);
+    await view.rerender(<Harness r={withIce(row({ tea_state: 'queued' }), 'With ice')} />);
+    const line = within(c()).getByText('Vanilla · With ice');
+    expect(StyleSheet.flatten(line.props.style as never)).toEqual(plain);
+    expect(line.props.numberOfLines).toBeUndefined();
+  });
+});
