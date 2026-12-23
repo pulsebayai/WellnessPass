@@ -315,6 +315,7 @@ Checked against spec (approved), ux f15d68f, architecture.md, CLAUDE.md, and 11'
 (none yet; L-10: the role that adds a file outside "Files that change" records it here in the same push)
 - **S8 (tester):** `apps/web/e2e/web-app/bypass.setup.ts` (new, test path) — the T1 `web-app-setup` project needs a file to run: hosted only, writes the Vercel bypass cookie (`VERCEL_WEB_APP_BYPASS`) to `WP_WEB_APP_BYPASS_STORAGE` under `RUNNER_TEMP`; not loaded on the local/CI stack.
 - S17 (architect, L-10): `spec.md` §4.1 — Vercel project names follow their OD-1 domains (`wellnesspass-app-dev`, `wellnesspass-app-staging`, `wellness-pass-app`; were `wp-web-app-*`) + "No Git integration" bullet; orchestrator request after the owner's 23 Dec report that Vercel's dashboard asks for a GitHub link; domains, protection and prebuilt deploy unchanged.
+- **S9 (tester, L-10):** `apps/web/e2e/web-app/test-utils/signin.ts` (new, test path) — shared S9 helpers for the four S9 specs (locators, paced `submitSignIn`/`submitNewPin` over the existing `pinLoginBudget`/`pinChangeBudget`, session-key and cookie reads that never return values, the UX-AC-W9 flash probe, focus-ring read); S10–S12 specs may reuse it.
 
 ## Proposals for the orchestrator (roadmap, on main; not edited here)
 - Roadmap line 2 / row 14: "Architecture lock: 11 → **14 at 11-A's merge** (14-A S17 applies D-71); schema lock not needed by 14"; row 14 status "in-progress (spec approved 23 Dec; 14-A plan draft)".
