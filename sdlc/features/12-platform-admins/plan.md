@@ -463,3 +463,11 @@ None open. All gates use the approved spec decisions and the standing instructio
 #### verifier · S7 · 2026-12-23 (recorded by orchestrator)
 - PASS: red 51183115071 (26 new, 404/no redirect); page/table/dialogs per ux; redirect before read; masked phones; one testID; CenterPicker CSS only (owner default, 13 precedent); audit marker scoping stricter; UX-AC-19 own 2-admin block; diagnostic removed; green 51210334553 all jobs.
 - Nits for S11a reviewer: local MaskedPhoneText vs reused MaskedPhone (sr text on ••• fallback); pre-existing 320 px/200% overflow on other console pages → propose Later item.
+
+#### builder · S11a fixes · 2026-12-23
+- **Read:** CLAUDE.md, architecture.md (D-27), plan "Files that change" + "Deviations from plan", S11a reviewer findings (I-1, N-1, N-3) via orchestrator; `PlatformAdminsTable.tsx`, `AddPersonDialog.tsx`, `PersonRowActions.tsx`, `StaffTable.tsx` (`MaskedPhone`, read only), `components/ui/Modal.tsx` button classes.
+- **Produced:** 5502af5 `build: 12 S11a reviewer nits (N-1, N-3) + L-10 record`. N-1: `MaskedPhoneText` (PlatformAdminsTable), `PhoneLine` (AddPersonDialog) and the platform reset phone line (PersonRowActions) render the no-`+91` fallback (`'•••'`) without `aria-hidden` and without sr-only text, like StaffTable's `MaskedPhone`; real phones unchanged (aria-hidden masked text + "phone ending …"). No shared helper exported (optional; kept local, StaffTable untouched). N-3: `paPrimary`/`paSecondary` are literal class strings, checked equal to the old `.replace(...)` output by script (no visual change). I-1: "Deviations from plan" gains the L-10 line for `apps/web/e2e/test-utils/platform-admins.ts`; stray `(none)` removed.
+- **State:** local lint, typecheck, `@wp/web` unit (2198/2198) and build pass. CI **51214616293** (5502af5) full green: every job incl. `web e2e`, db, functions, scripts volume 1/2 + 2/2, evidence summary. No test path touched; no testID added.
+- **Deviations from plan:** none (files ⊆ "Files that change"; plan.md only Deviations + this entry).
+- **Assumptions:** [Certain] class strings byte-identical in content and order. [Likely] no test pins the fallback's accessibility tree (all unit and e2e green).
+- **Next:** sdlc-verifier / reviewer re-check S11a fixes (green 51214616293).
