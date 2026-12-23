@@ -37,6 +37,7 @@ import {
   addButton,
   AUDIT_HREF,
   auditBy,
+  auditMark,
   COPY,
   deleteLedgerOnlyUser,
   describedText,
@@ -70,7 +71,6 @@ import {
   UUID,
   type Viewer,
   watchActions,
-  windowStart,
 } from './test-utils/platform-admins';
 
 const NEEDS_KEY = 'needs a service key (local stack or hosted dev)';
@@ -226,7 +226,7 @@ test.describe('12 platform admins (L): throwaway platform admin viewer', () => {
 
   test.beforeAll(async ({ browser }) => {
     if (!isLocalStack() || !hasServiceKey()) return;
-    // V + V2 (forbidden) + V3 (access lost) + headroom for a worker restart.
+    // V + V2 (forbidden) + headroom for a worker restart (V3 moved to the access-lost block).
     await pinLoginBudget.prepare(5);
     await expectFixtureOnlyBaseline();
     viewer = await signedInThrowawayPa(browser);
@@ -260,7 +260,7 @@ test.describe('12 platform admins (L): throwaway platform admin viewer', () => {
       await openPage(page);
       await expect(main(page).getByText(COPY.count(2), { exact: true })).toBeVisible();
       const posts = watchActions(page);
-      const since = windowStart();
+      const since = await auditMark();
 
       // Step 1: focus, validation (UX-AC-8).
       await addButton(page).click();
@@ -356,7 +356,7 @@ test.describe('12 platform admins (L): throwaway platform admin viewer', () => {
     const page = await vPage();
     try {
       await openPage(page);
-      const since = windowStart();
+      const since = await auditMark();
       await addButton(page).click();
       const d = openDialog(page);
       const reason = paReason(`existing ${runId()}`);
@@ -394,7 +394,7 @@ test.describe('12 platform admins (L): throwaway platform admin viewer', () => {
     try {
       await openPage(page);
       const posts = watchActions(page);
-      const since = windowStart();
+      const since = await auditMark();
       await main(page).getByRole('button', { name: COPY.removeFor(t.name), exact: true }).click();
       const d = page.getByRole('dialog', { name: COPY.removeTitle(t.name), exact: true });
       await expect(d).toBeVisible();
@@ -436,7 +436,7 @@ test.describe('12 platform admins (L): throwaway platform admin viewer', () => {
     try {
       await openPage(page);
       const posts = watchActions(page);
-      const since = windowStart();
+      const since = await auditMark();
       const trigger = main(page).getByRole('button', { name: COPY.resetFor(t.name), exact: true });
       await trigger.click();
       const d = page.getByRole('dialog', { name: COPY.resetTitle(t.name), exact: true });
@@ -625,38 +625,6 @@ test.describe('12 platform admins (L): throwaway platform admin viewer', () => {
     }
   });
 
-  test('UX-AC-19: a throwaway platform admin (no other role) is removed by the viewer while its page is open → its next submit lands on sign-in with "Your access changed. Please sign in again."; nothing added', async ({ browser }) => {
-    skipUnlessLocal();
-    test.setTimeout(90_000);
-    const v3 = await signedInThrowawayPa(browser);
-    const p3 = await v3.context.newPage();
-    const page = await vPage();
-    try {
-      await openPage(p3);
-      await addButton(p3).click();
-      const phone = throwawayPhone();
-      await fillAddStep1(p3, { name: `E2E Tmp PA Lost ${runId()}`, local: phone.slice(3), reason: paReason('access lost') });
-      await openDialog(p3).getByRole('button', { name: COPY.continue, exact: true }).click();
-
-      // The viewer removes V3 through the page.
-      await openPage(page);
-      await main(page).getByRole('button', { name: COPY.removeFor(v3.user.name), exact: true }).click();
-      const d = page.getByRole('dialog', { name: COPY.removeTitle(v3.user.name), exact: true });
-      await d.getByLabel(COPY.reasonLabel, { exact: true }).fill(paReason('remove v3'));
-      await d.getByRole('button', { name: COPY.remove, exact: true }).click();
-      await expect(toast(page, COPY.removedToast(v3.user.name))).toBeVisible();
-
-      await openDialog(p3).getByRole('button', { name: COPY.make, exact: true }).click();
-      await expect(p3).toHaveURL((u) => u.pathname === '/login');
-      await expect(p3.getByRole('status').filter({ hasText: COPY.accessChanged })).toBeVisible();
-      await expect(p3.getByText(FIXTURE_PA_NAME)).toHaveCount(0);
-      expect(await profileIdByPhone(phone), 'nothing added by the removed admin').toBeNull();
-    } finally {
-      await page.close();
-      await v3.context.close();
-    }
-  });
-
   test('UX-AC-18: offline → Add aria-disabled with "Connect to the internet to make changes.", row actions disabled, an open confirm step keeps its values with "Make platform admin" disabled; online → all enabled without reload', async () => {
     skipUnlessLocal();
     const context: BrowserContext = v().context;
@@ -752,6 +720,65 @@ test.describe('12 platform admins (L): throwaway platform admin viewer', () => {
       expect(text.includes('platform_admin'), 'no raw role or action name').toBe(false);
     } finally {
       await page.close();
+    }
+  });
+});
+
+// =====================================================================================================================
+// L: access lost (UX-AC-19). Own block, 2-admin setup: V3 must open Add, which is aria-disabled at the cap (UX-AC-6),
+// so V3 opens its dialog while {…0004, V3} = 2 are active; only then does the viewer V4 sign in (3 active) and remove
+// V3 through the page (2 again), so V3's submit meets neither the client nor the server cap, only its lost role.
+// Baseline {…0004} before (expectFixtureOnlyBaseline) and after (restorePlatformAdmins).
+// =====================================================================================================================
+test.describe('12 platform admins (L): access lost (2-admin setup)', () => {
+  test.beforeAll(async () => {
+    if (!isLocalStack() || !hasServiceKey()) return;
+    // V3 + V4 + headroom for a worker restart.
+    await pinLoginBudget.prepare(3);
+    await expectFixtureOnlyBaseline();
+  });
+
+  test.afterAll(async () => {
+    if (!isLocalStack() || !hasServiceKey()) return;
+    await restorePlatformAdmins();
+    await deleteThrowawayUsers();
+  });
+
+  test('UX-AC-19: a throwaway platform admin (no other role) is removed by the viewer while its page is open → its next submit lands on sign-in with "Your access changed. Please sign in again."; nothing added', async ({ browser }) => {
+    skipUnlessLocal();
+    test.setTimeout(90_000);
+    const v3 = await signedInThrowawayPa(browser);
+    const p3 = await v3.context.newPage();
+    let v4: Viewer | null = null;
+    try {
+      await openPage(p3);
+      await expect(main(p3).getByText(COPY.count(2), { exact: true }), '2-admin setup: …0004 + V3').toBeVisible();
+      await expect(addButton(p3)).not.toHaveAttribute('aria-disabled', 'true');
+      await addButton(p3).click();
+      const phone = throwawayPhone();
+      await fillAddStep1(p3, { name: `E2E Tmp PA Lost ${runId()}`, local: phone.slice(3), reason: paReason('access lost') });
+      await openDialog(p3).getByRole('button', { name: COPY.continue, exact: true }).click();
+      await expect(openDialog(p3).getByRole('button', { name: COPY.make, exact: true })).toBeVisible();
+
+      // The viewer V4 removes V3 through the page.
+      v4 = await signedInThrowawayPa(browser);
+      const page = await v4.context.newPage();
+      await openPage(page);
+      await main(page).getByRole('button', { name: COPY.removeFor(v3.user.name), exact: true }).click();
+      const d = page.getByRole('dialog', { name: COPY.removeTitle(v3.user.name), exact: true });
+      await d.getByLabel(COPY.reasonLabel, { exact: true }).fill(paReason('remove v3'));
+      await d.getByRole('button', { name: COPY.remove, exact: true }).click();
+      await expect(toast(page, COPY.removedToast(v3.user.name))).toBeVisible();
+      expect((await activeAssignments(v3.user.id)).map((a) => a.role), 'V3 holds no role').toEqual([]);
+
+      await openDialog(p3).getByRole('button', { name: COPY.make, exact: true }).click();
+      await expect(p3).toHaveURL((u) => u.pathname === '/login');
+      await expect(p3.getByRole('status').filter({ hasText: COPY.accessChanged })).toBeVisible();
+      await expect(p3.getByText(FIXTURE_PA_NAME)).toHaveCount(0);
+      expect(await profileIdByPhone(phone), 'nothing added by the removed admin').toBeNull();
+    } finally {
+      await v4?.context.close();
+      await v3.context.close();
     }
   });
 });

@@ -25,6 +25,7 @@ import {
   main,
   openDialog,
   openPage,
+  overflowCulprits,
   PAGE,
   paReason,
   restorePlatformAdmins,
@@ -308,7 +309,7 @@ test.describe('12 platform admins a11y (L): throwaway platform admin viewer', ()
       await expectTarget(addButton(page), COPY.add);
 
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-      expect(overflow, 'no horizontal scroll').toBeLessThanOrEqual(0);
+      expect(overflow, `no horizontal scroll; overflowing: ${overflow > 0 ? await overflowCulprits(page) : ''}`).toBeLessThanOrEqual(0);
       const truncated = await main(page).locator('button').filter({ visible: true }).evaluateAll((bs) =>
         bs.filter((b) => b.scrollWidth > b.clientWidth + 1).map((b) => (b.textContent ?? '').trim()),
       );

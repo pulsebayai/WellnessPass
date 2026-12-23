@@ -284,18 +284,29 @@ export async function mustChangePinOf(userId: string): Promise<boolean> {
 export type PaAudit = { action: string; actor_id: string | null; actor_role: string; center_id: string | null; reason: string | null; object_id: string | null };
 
 /** Audit rows written by `actorId` since `sinceIso` (service role), oldest first. */
-export async function auditBy(actorId: string, sinceIso: string): Promise<PaAudit[]> {
+/**
+ * Audit watermark (S7 fix): the highest audit_events id that exists right now (0 if none). Taken at the start of a
+ * case, it bounds `auditBy` to the rows written after it, so a previous case's row by the same viewer (a time window
+ * caught AC-3's and AC-9's rows) never leaks in, while every row the actor writes during the case still counts.
+ * Workers: 1 and identity ids, so an id above the mark was written after the mark was taken.
+ */
+export async function auditMark(): Promise<number> {
+  const { data, error } = await adminDb().from('audit_events').select('id').order('id', { ascending: false }).limit(1);
+  if (error) throw new Error(`platform-admins: read audit watermark failed: ${error.message}`);
+  return data && data.length ? Number(data[0]!.id) : 0;
+}
+
+/** Every audit row by `actorId` with id above `mark` (from `auditMark()`), in id order. */
+export async function auditBy(actorId: string, mark: number): Promise<PaAudit[]> {
   const { data, error } = await adminDb()
     .from('audit_events')
     .select('action, actor_id, actor_role, center_id, reason, object_id')
     .eq('actor_id', actorId)
-    .gte('occurred_at', sinceIso)
+    .gt('id', mark)
     .order('id');
   if (error) throw new Error(`platform-admins: read audit_events failed: ${error.message}`);
   return (data ?? []) as PaAudit[];
 }
-
-export const windowStart = () => new Date(Date.now() - 5_000).toISOString();
 export const paReason = (what: string) => `E2E pa ${what}`;
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -386,4 +397,35 @@ export const sinceText = (iso: string) =>
 /** True when the focused element is `loc` or inside it. */
 export async function holdsFocus(loc: Locator): Promise<boolean> {
   return loc.evaluate((el) => el === document.activeElement || el.contains(document.activeElement));
+}
+
+/**
+ * Overflow diagnostic (S7 fix, UX-AC-17): the deepest visible elements whose right edge passes the viewport, each as
+ * `tag.classes right=… w=… text="…" in <ancestor path>`, for the "no horizontal scroll" failure message. Digit runs of
+ * 5+ are masked, so no phone can reach the log. Empty string when nothing overflows.
+ */
+export async function overflowCulprits(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const cw = document.documentElement.clientWidth;
+    const over = (el: Element) => {
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && r.right > cw + 0.5;
+    };
+    const label = (el: Element) => {
+      const role = el.getAttribute('role') ?? el.getAttribute('aria-label');
+      const cls = (el.getAttribute('class') ?? '').split(/\s+/).filter(Boolean).slice(0, 5).join('.');
+      return `${el.tagName.toLowerCase()}${role ? `[${role}]` : ''}${cls ? `.${cls}` : ''}`;
+    };
+    const out: string[] = [];
+    for (const el of Array.from(document.body.querySelectorAll('*'))) {
+      if (!over(el) || Array.from(el.children).some(over)) continue;
+      const r = el.getBoundingClientRect();
+      const path: string[] = [];
+      for (let a = el.parentElement; a && a !== document.body && path.length < 5; a = a.parentElement) path.push(label(a));
+      const text = (el.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 40).replace(/\d{5,}/g, '#');
+      out.push(`${label(el)} right=${Math.round(r.right)} w=${Math.round(r.width)} text="${text}" in ${path.join(' < ')}`);
+      if (out.length >= 8) break;
+    }
+    return out.join(' | ');
+  });
 }
