@@ -40,7 +40,7 @@
 -- line (42883, not 23514).
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(72);
+select plan(76);
 
 \ir test-utils/checkin_prelude_04.psql
 
@@ -586,6 +586,18 @@ begin
   perform pg_temp.ck_item('P', 'shake', 'shake',           'e2e-g49-vanilla', 'E2E G49 Vanilla P', true);
 end $$;
 insert into public.role_assignments (user_id, role, center_id) values (pg_temp.ck('u93'), 'staff', pg_temp.ck('P'));
+-- 11 A5 (E-5): FIFO (11 AC-7) — the part B3 guests' teas (v:k1–v:k50) stay queued at G, so no tea at G can be started;
+-- the edge walk (V60) and the ready-then-cancel guest (V62) live at a fresh centre Q, where S is staff and CA centre admin
+do $$
+begin
+  perform pg_temp.ck_center('Q', 'e2e-g49-q', 'E2E G49 Q', 'Pacific/Kiritimati', true);
+  perform pg_temp.ck_item('Q', 'tea',   'tea_flavor',      'e2e-g49-ginger',  'E2E G49 Ginger Q',  true);
+  perform pg_temp.ck_item('Q', 'hot',   'tea_temperature', 'e2e-g49-warm',    'E2E G49 Warm Q',    true);
+  perform pg_temp.ck_item('Q', 'shake', 'shake',           'e2e-g49-vanilla', 'E2E G49 Vanilla Q', true);
+end $$;
+insert into public.role_assignments (user_id, role, center_id) values
+  (pg_temp.ck('u93'), 'staff', pg_temp.ck('Q')),
+  (pg_temp.ck('u94'), 'center_admin', pg_temp.ck('Q'));
 
 -- B4 helpers ----------------------------------------------------------------------------------------------------------
 -- the order of kind p_kind of the visit under request key n (owner), or null
@@ -615,6 +627,10 @@ end $$;
 create function pg_temp.aq49(p_actor text, p_key int, p_vkey int, p_kind text, p_from text) returns text language sql as $$
   select format('select public.queue_advance_order(%L::uuid, %L::uuid, %L::text, %L::uuid, %L::public.order_state)',
                 pg_temp.fx49(p_actor), pg_temp.k49(p_key), pg_temp.h49(p_key), pg_temp.ord49(p_vkey, p_kind), p_from) $$;
+-- 11 A5: queued is left only through public.queue_start_order
+create function pg_temp.sq49(p_actor text, p_key int, p_vkey int, p_kind text) returns text language sql as $$
+  select format('select public.queue_start_order(%L::uuid, %L::uuid, %L::text, %L::uuid)',
+                pg_temp.fx49(p_actor), pg_temp.k49(p_key), pg_temp.h49(p_key), pg_temp.ord49(p_vkey, p_kind)) $$;
 create function pg_temp.tq49(p_actor text, p_key int, p_vkey int) returns text language sql as $$
   select format('select public.member_complete_tea(%L::uuid, %L::uuid, %L::text, %L::uuid)',
                 pg_temp.fx49(p_actor), pg_temp.k49(p_key), pg_temp.h49(p_key), pg_temp.vid49(p_vkey)) $$;
@@ -634,16 +650,19 @@ begin
 end $$;
 -- expected advance: the 05 ok body (ids and token from the rows; states pinned by p_rows and the edge), Δaudit +1 and
 -- Δidempotency +1 only, p_rows, exactly one order.advanced row (actor, role at the center, before/after exact)
+-- 11 A5 (U-6): + p_owner (label or null): the response's ownerId (open states only) and the audit after.owner_id (the
+-- order's owner at the time, historical for tea served → completed)
 create function pg_temp.eadv49(p_actor text, p_role text, p_key int, p_vkey int, p_kind text, p_from text, p_to text,
                                p_tea text, p_shake text, p_vstatus text, p_unlocked boolean, p_completed boolean,
-                               p_rows text) returns jsonb language plpgsql as $$
+                               p_rows text, p_owner text) returns jsonb language plpgsql as $$
 declare v_id uuid; v_center uuid; v_token int; v_o uuid := pg_temp.ord49(p_vkey, p_kind);
 begin
   perform pg_temp.ck_owner();
   select x.id, x.center_id, x.token_no into v_id, v_center, v_token from public.visits x where x.request_id = pg_temp.k49(p_vkey);
   return jsonb_build_object(
     'r', jsonb_build_object('ok', true, 'noop', false, 'orderId', v_o, 'kind', p_kind, 'state', p_to, 'visitId', v_id,
-                            'visitStatus', p_vstatus, 'tokenNo', v_token, 'teaState', p_tea, 'shakeState', p_shake),
+                            'visitStatus', p_vstatus, 'tokenNo', v_token, 'teaState', p_tea, 'shakeState', p_shake,
+                            'ownerId', case when p_to in ('preparing', 'ready') then pg_temp.fx49(p_owner) end),
     'd', '[0,0,0,0,1,1]'::jsonb,
     'rows', p_rows,
     'audit', jsonb_build_array(jsonb_build_object(
@@ -651,7 +670,8 @@ begin
       'object_id', v_o, 'center_id', v_center, 'reason', null, 'request_id', pg_temp.k49(p_key),
       'before', jsonb_build_object('state', p_from),
       'after', jsonb_build_object('state', p_to, 'kind', p_kind, 'visit_id', v_id, 'token_no', v_token,
-                                  'shake_unlocked', p_unlocked, 'visit_completed', p_completed))));
+                                  'owner_id', pg_temp.fx49(p_owner), 'shake_unlocked', p_unlocked,
+                                  'visit_completed', p_completed))));
 end $$;
 -- a refusal: the response, deltas, the idempotency row of (actor, key) and the visit's states after it
 create function pg_temp.ref49(p_name text, p_actor text, p_key int, p_vkey int) returns jsonb language plpgsql as $$
@@ -721,12 +741,14 @@ begin
   return coalesce(r, '"<no visit>"'::jsonb);
 end $$;
 
--- B4 setup through the functions: six guests as S (V60–V63 at G, V64–V65 at P); V65's tea advanced to served (keys 75, 76)
+-- B4 setup through the functions: six guests as S (V61, V63 at G; V60, V62 at Q; V65 then V64 at P, so V65 is
+-- FIFO-first there); V65's tea taken to served by S (11 A5: start, then owner steps through ready; keys 75, 76, 95)
 select pg_temp.save49('g' || n, pg_temp.g49('S', n, c, 'tea', false, 'hot', 'shake'))
-  from (values (60, 'G'), (61, 'G'), (62, 'G'), (63, 'G'), (64, 'P'), (65, 'P')) as x(n, c)
- order by n;
-select pg_temp.save49('g65a', pg_temp.aq49('S', 75, 65, 'tea', 'queued'));
+  from (values (1, 60, 'Q'), (2, 61, 'G'), (3, 62, 'Q'), (4, 63, 'G'), (5, 65, 'P'), (6, 64, 'P')) as x(i, n, c)
+ order by i;
+select pg_temp.save49('g65a', pg_temp.sq49('S', 75, 65, 'tea'));
 select pg_temp.save49('g65b', pg_temp.aq49('S', 76, 65, 'tea', 'preparing'));
+select pg_temp.save49('g65c', pg_temp.aq49('S', 95, 65, 'tea', 'ready'));
 select is(
   (select string_agg(format('g%s=%s/%s', n, coalesce(pg_temp.r49('g' || n) ->> 'ok', pg_temp.r49('g' || n) ->> 'raised'),
                             pg_temp.d49('g' || n)::text), ' ' order by n)
@@ -734,19 +756,25 @@ select is(
   || ' g65=' || pg_temp.vst49(65),
   (select string_agg(format('g%s=true/%s', n, pg_temp.accept49()::text), ' ' order by n) from generate_series(60, 65) as n)
   || ' g65=tea=served shake=locked visit=active/null ledger=0',
-  'AC-B5 0049: B4 setup — six guest visits created through queue_create_guest_visit by S (four at G, two at P), V65''s tea advanced to served by S');
+  'AC-B5 0049: B4 setup — six guest visits created through queue_create_guest_visit by S (two at G, two at Q, two at P), V65''s tea taken to served by S');
 
--- AC-B5 every 05 edge on a guest visit via queue_advance_order (5) + member_complete_tea → not_found (3) -------------------
-select pg_temp.save49('e1', pg_temp.aq49('S', 66, 60, 'tea', 'queued'));
+-- AC-B5 every edge on a guest visit (11 A5: start + queue_advance_order through ready) (7) + member_complete_tea →
+-- not_found (3) ----------------------------------------------------------------------------------------------------------
+select pg_temp.save49('e1', pg_temp.sq49('S', 66, 60, 'tea'));
 select is(pg_temp.got49('e1', 66, 60),
   pg_temp.eadv49('S', 'staff', 66, 60, 'tea', 'queued', 'preparing', 'preparing', 'locked', 'active', false, false,
-                 'tea=preparing shake=locked visit=active/null ledger=0'),
-  'AC-B5 0049: guest tea queued→preparing via queue_advance_order (S: the 05 ok body, one order.advanced row, actor_role staff, no ledger row)');
+                 'tea=preparing shake=locked visit=active/null ledger=0', 'S'),
+  'AC-B5 0049: guest tea queued→preparing via queue_start_order (S: the ok body with ownerId S, one order.advanced row, actor_role staff, no ledger row)');
 select pg_temp.save49('e2', pg_temp.aq49('S', 67, 60, 'tea', 'preparing'));
 select is(pg_temp.got49('e2', 67, 60),
-  pg_temp.eadv49('S', 'staff', 67, 60, 'tea', 'preparing', 'served', 'served', 'locked', 'active', false, false,
-                 'tea=served shake=locked visit=active/null ledger=0'),
-  'AC-B5 0049: guest tea preparing→served via queue_advance_order (S)');
+  pg_temp.eadv49('S', 'staff', 67, 60, 'tea', 'preparing', 'ready', 'ready', 'locked', 'active', false, false,
+                 'tea=ready shake=locked visit=active/null ledger=0', 'S'),
+  'AC-B5 0049: guest tea preparing→ready via queue_advance_order (S, the owner)');
+select pg_temp.save49('e2b', pg_temp.aq49('S', 96, 60, 'tea', 'ready'));
+select is(pg_temp.got49('e2b', 96, 60),
+  pg_temp.eadv49('S', 'staff', 96, 60, 'tea', 'ready', 'served', 'served', 'locked', 'active', false, false,
+                 'tea=served shake=locked visit=active/null ledger=0', 'S'),
+  'AC-B5 0049: guest tea ready→served via queue_advance_order (S, the owner; ownerId null once served)');
 
 select is(pg_temp.ns49('nf1', pg_temp.tq49('S', 84, 60)), pg_temp.ens49('not_found'),
   'AC-B5 0049: member_complete_tea on a guest by S → not_found (tea served; a guest has no user; nothing written, no idempotency row)');
@@ -758,18 +786,23 @@ select is(pg_temp.ns49('nf3', pg_temp.tq49('M', 86, 60)), pg_temp.ens49('not_fou
 select pg_temp.save49('e3', pg_temp.aq49('CA', 68, 60, 'tea', 'served'));
 select is(pg_temp.got49('e3', 68, 60),
   pg_temp.eadv49('CA', 'center_admin', 68, 60, 'tea', 'served', 'completed', 'completed', 'queued', 'active', true, false,
-                 'tea=completed shake=queued visit=active/null ledger=0'),
+                 'tea=completed shake=queued visit=active/null ledger=0', 'S'),
   'AC-B5 0049: guest tea served→completed via queue_advance_order (staff complete the tea, here CA: shake unlocked locked→queued in the same call)');
-select pg_temp.save49('e4', pg_temp.aq49('S', 69, 60, 'shake', 'queued'));
+select pg_temp.save49('e4', pg_temp.sq49('S', 69, 60, 'shake'));
 select is(pg_temp.got49('e4', 69, 60),
   pg_temp.eadv49('S', 'staff', 69, 60, 'shake', 'queued', 'preparing', 'completed', 'preparing', 'active', false, false,
-                 'tea=completed shake=preparing visit=active/null ledger=0'),
-  'AC-B5 0049: guest shake queued→preparing via queue_advance_order (S)');
+                 'tea=completed shake=preparing visit=active/null ledger=0', 'S'),
+  'AC-B5 0049: guest shake queued→preparing via queue_start_order (S)');
 select pg_temp.save49('e5', pg_temp.aq49('S', 70, 60, 'shake', 'preparing'));
 select is(pg_temp.got49('e5', 70, 60),
-  pg_temp.eadv49('S', 'staff', 70, 60, 'shake', 'preparing', 'served', 'completed', 'served', 'completed', false, true,
-                 'tea=completed shake=served visit=completed/served ledger=0'),
-  'AC-B5 0049: guest shake preparing→served via queue_advance_order (S: visit completed/served, still no ledger row)');
+  pg_temp.eadv49('S', 'staff', 70, 60, 'shake', 'preparing', 'ready', 'completed', 'ready', 'active', false, false,
+                 'tea=completed shake=ready visit=active/null ledger=0', 'S'),
+  'AC-B5 0049: guest shake preparing→ready via queue_advance_order (S, the owner)');
+select pg_temp.save49('e5b', pg_temp.aq49('S', 97, 60, 'shake', 'ready'));
+select is(pg_temp.got49('e5b', 97, 60),
+  pg_temp.eadv49('S', 'staff', 97, 60, 'shake', 'ready', 'served', 'completed', 'served', 'completed', false, true,
+                 'tea=completed shake=served visit=completed/served ledger=0', 'S'),
+  'AC-B5 0049: guest shake ready→served via queue_advance_order (S: visit completed/served, still no ledger row)');
 
 -- AC-B6 cancel refund:false on a guest = the 05 result (2) ---------------------------------------------------------------
 select pg_temp.save49('c61', pg_temp.cq49('S', 71, 61, 'E2E guest left 0049', false));
@@ -819,6 +852,13 @@ select is(pg_temp.ref49('rf61', 'S', 74, 61),
   pg_temp.eref49('tea=cancelled shake=cancelled visit=cancelled/staff_cancelled ledger=0'),
   'AC-B6 0049: refund on a cancelled guest → not_refundable {visitKind:guest}, not stored (no ledger row, no idempotency row)');
 
+-- 11 A5 AC-18 (guest ready → cancelled): S starts V62's tea at Q (FIFO-first there) and marks it ready (1)
+select pg_temp.save49('g62s', pg_temp.sq49('S', 98, 62, 'tea'));
+select pg_temp.save49('g62r', pg_temp.aq49('S', 99, 62, 'tea', 'preparing'));
+select is(format('%s %s %s', pg_temp.r49('g62s') ->> 'state', pg_temp.r49('g62r') ->> 'state', pg_temp.vst49(62)),
+  'preparing ready tea=ready shake=locked visit=active/null ledger=0',
+  'AC-18 0049 setup: V62''s guest tea started and marked ready by S (owner S)');
+
 -- AC-B6 not stored, proven: the same keys then carry a cancel refund:false (another body, so another hash) → ok (1)
 select pg_temp.save49('fu72', pg_temp.cq49('S', 72, 62, 'E2E guest left 0049', false, 172));
 select pg_temp.save49('fu73', pg_temp.cq49('S', 73, 63, 'E2E guest left 0049', false, 173));
@@ -831,6 +871,13 @@ select is(jsonb_build_object('k72', jsonb_build_object('ok', pg_temp.r49('fu72')
                      'k73', jsonb_build_object('ok', true, 'code', null, 'd', '[0,0,0,0,1,1]'::jsonb,
                                                'rows', 'tea=cancelled shake=cancelled visit=cancelled/staff_cancelled ledger=0')),
   'AC-B6 0049: same key, then cancel refund:false → ok (the keys of the cancel refund:true and the refund refusals were never stored: no replay, no idempotency_conflict; both guests ended)');
+select is(
+  (select format('tea=%s owner_is_S=%s ready_at_set=%s S_open=%s', o.state, (o.owner_id = pg_temp.fx49('S'))::text,
+                 (o.ready_at is not null)::text,
+                 (select count(*) from public.orders x where x.owner_id = pg_temp.fx49('S') and x.state in ('preparing', 'ready')))
+     from public.orders o where o.id = pg_temp.ord49(62, 'tea')),
+  'tea=cancelled owner_is_S=true ready_at_set=true S_open=0',
+  'AC-18 0049: the cancel moved V62''s ready guest tea to cancelled; S stays on the row as history and holds no open order');
 
 -- AC-B6 admin_adjust_credits naming a guest visit (1) ----------------------------------------------------------------------
 select is(pg_temp.ns49('aj1', format('select public.admin_adjust_credits(%L::uuid, %L::uuid, %L::text, %L::uuid, %L::uuid, 1, %L::text, %L::uuid)',
@@ -1006,7 +1053,7 @@ select is(pg_temp.cae49(x.action, x.obj),
   format('rows=%s visit_kind=guest token=%s subject_name=<null>', x.n, pg_temp.tok49(x.vis)),
   format('AC-B5 0049: console_audit_events guest %s: visit_kind guest, token_no set, subject_name null (as PA; %s)', x.action, x.what))
   from (values (1, 'visit.guest_created', pg_temp.vid49(60), 'v:k60', 1, 'v:k60''s create row'),
-               (2, 'order.advanced', pg_temp.ord49(60, 'tea'), 'v:k60', 3, 'the three tea advances of v:k60, object = the order'),
+               (2, 'order.advanced', pg_temp.ord49(60, 'tea'), 'v:k60', 4, 'the four tea transitions of v:k60 (start, ready, served, completed), object = the order'),
                (3, 'visit.cancelled', pg_temp.vid49(61), 'v:k61', 1, 'S''s cancel of v:k61'),
                (4, 'visit.day_closed', pg_temp.fx49('v:g64'), 'v:g64', 1, 'the system close of v:g64 at P')
        ) as x(i, action, obj, vis, n, what)

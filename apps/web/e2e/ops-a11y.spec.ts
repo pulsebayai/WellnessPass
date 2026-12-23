@@ -198,7 +198,8 @@ test.describe('08 ops a11y (L): Daily counts at throwaway centers', () => {
     const g = await createGuestVisit(c.id, staff.id);
     try {
       await advance(staff, g.visitId, 'tea', 'queued');
-      await advance(staff, g.visitId, 'tea', 'preparing'); // one tea wait sample; no shake sample → "—" cells
+      await advance(staff, g.visitId, 'tea', 'preparing');
+      await advance(staff, g.visitId, 'tea', 'ready'); // tea served (11 A5): one tea wait sample; no shake sample → "—" cells
       await setActiveCenter(context, c.id);
       await page.goto(COUNTS_PATH);
       await guardCounts(page);

@@ -431,9 +431,12 @@ select is(
   pg_temp.try24('owner',
     (select setup from pg_temp.t24_full)
     || array(select format('update public.orders set state = %L%s where id = %L', s,
-                           case when s = 'queued' then ', queued_at = now()' else '' end, pg_temp.fx(o))
-               from (values (1, 'o24:tea', 'preparing'), (2, 'o24:tea', 'served'), (3, 'o24:tea', 'completed'),
-                            (4, 'o24:shake', 'queued'), (5, 'o24:shake', 'preparing'), (6, 'o24:shake', 'served'))
+                           case when s = 'queued' then ', queued_at = now()'
+                                when s = 'preparing' then ', owner_id = gen_random_uuid()' else '' end, pg_temp.fx(o))
+               -- 11 A5 (E-2): the start names an owner (orders: owner required); preparing → ready → served
+               from (values (1, 'o24:tea', 'preparing'), (2, 'o24:tea', 'ready'), (3, 'o24:tea', 'served'),
+                            (4, 'o24:tea', 'completed'), (5, 'o24:shake', 'queued'), (6, 'o24:shake', 'preparing'),
+                            (7, 'o24:shake', 'ready'), (8, 'o24:shake', 'served'))
                     as w(i, o, s)
               order by i),
     format('update public.visits set status = ''completed'', ended_at = now(), end_reason = ''served'' where id = %L', pg_temp.fx('v24:1'))),

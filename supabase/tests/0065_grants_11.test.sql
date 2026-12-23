@@ -13,6 +13,15 @@
 --   no private function is EXECUTE for anon or PUBLIC (queue_staff_names included);
 --   staff_queue: SELECT for authenticated and service_role only (no INSERT/UPDATE/DELETE/TRUNCATE/REFERENCES/TRIGGER;
 --     anon nothing), security_invoker=true restated.
+-- Part 2 (A5; spec M2 Part 5 new queue_start_order and queue_advance_order "same signature, attributes, grants";
+--   AC-26; plan A5):
+--   public.queue_start_order(uuid, uuid, text, uuid): exactly one overload in public; plpgsql, SECURITY DEFINER,
+--     VOLATILE, returns jsonb, proconfig exactly {search_path=""}; EXECUTE service_role only (none for PUBLIC, anon,
+--     authenticated);
+--   public.queue_advance_order(uuid, uuid, text, uuid, public.order_state): still exactly one overload with the same
+--     attributes and EXECUTE service_role only (the new body keeps the 05 ACL).
+--   Red before 11-A5 (CI db): the three queue_start_order lines ('overloads=0' / 'missing').
+--   Guards (ok before and after A5): the two queue_advance_order lines.
 -- Catalog reads only (no row is written); every line reports 'missing' instead of failing on a missing object, so
 -- the file always runs to finish().
 -- Red before 11-M2 Part 5 (A4, CI db): the three queue_staff_names lines ('missing' / 'overloads=0').
@@ -21,7 +30,7 @@
 -- restatement would show here).
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(9);
+select plan(14);
 
 -- helpers -----------------------------------------------------------------------------------------------------------
 -- EXECUTE per role 'pub:… anon:… auth:… sr:…' for one signature, or 'missing' (0060 exec60)
@@ -105,6 +114,31 @@ select is(
 select ok(coalesce((select c.reloptions @> array['security_invoker=true'] from pg_class c
                      where c.oid = to_regclass('public.staff_queue')), false),
   '0065 AC-19: staff_queue keeps security_invoker=true (create or replace restates it)');
+
+-- =====================================================================================================================
+-- Part 2 — A5: queue_start_order grants and attributes; queue_advance_order keeps its ACL (5)
+
+select is(
+  format('overloads=%s sig=%s',
+         (select count(*) from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = 'queue_start_order'),
+         (to_regprocedure('public.queue_start_order(uuid, uuid, text, uuid)') is not null)::text),
+  'overloads=1 sig=true',
+  '0065 A5: public.queue_start_order has exactly one overload, (uuid, uuid, text, uuid)');
+select is(pg_temp.attr65('public.queue_start_order(uuid, uuid, text, uuid)'),
+  'lang=plpgsql secdef=true vol=v retset=false rows=0 nargs=4 cfg=search_path="" result=jsonb',
+  '0065 A5: queue_start_order: plpgsql, SECURITY DEFINER, VOLATILE, returns jsonb, search_path ''''');
+select is(pg_temp.exec65('public.queue_start_order(uuid, uuid, text, uuid)'),
+  'pub:false anon:false auth:false sr:true',
+  '0065 A5 AC-26: queue_start_order EXECUTE service_role only (none for PUBLIC, anon, authenticated)');
+select is(
+  format('overloads=%s %s',
+         (select count(*) from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = 'queue_advance_order'),
+         pg_temp.attr65('public.queue_advance_order(uuid, uuid, text, uuid, public.order_state)')),
+  'overloads=1 lang=plpgsql secdef=true vol=v retset=false rows=0 nargs=5 cfg=search_path="" result=jsonb',
+  '0065 A5 guard: queue_advance_order keeps one overload and its attributes (new body, same signature)');
+select is(pg_temp.exec65('public.queue_advance_order(uuid, uuid, text, uuid, public.order_state)'),
+  'pub:false anon:false auth:false sr:true',
+  '0065 A5 guard AC-26: queue_advance_order EXECUTE service_role only (ACL kept)');
 
 select * from finish();
 rollback;

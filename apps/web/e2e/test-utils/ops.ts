@@ -8,7 +8,7 @@
 //   every request and its `center` param. Fetch probe: start/answer times (page clock) and in-flight count of
 //   /console/queue/live fetches, so a test can step page.clock and wait for each read to finish (06 TvMock pattern).
 // - Table reader: rows by the spec §13 testIDs `queue-row-{kind}-{token}`; cells by the counter table's `scope` headers.
-// - Real-data fixture helpers (L): order ids, staff advances through `queue-action`, ending every visit in `finally`.
+// - Real-data fixture helpers (L): order ids, staff start/step through `queue-action` (11 A5), ending every visit in `finally`.
 // 11 E-13 (A9, 11-A part; spec "11-A compatibility strings" row "console monitor", ux §6): open orders are
 // queued|preparing|ready; counts {queued, preparing, ready}; count line "{n} open · {q} new · {p} preparing · {r} ready" /
 // "0 open"; states "○ New" / "◐ Preparing" / "● Ready"; announcement "Updated. Tea counter {n} open, shake counter {m} open.".
@@ -20,7 +20,7 @@ import { randomUUID } from 'node:crypto';
 import { adminDb, runId, type ThrowawayUser } from './admin-db';
 import { sessionTokenFor, type CheckInCenter, type CheckInMember } from './checkin';
 import { localSql } from './local-sql';
-import { postQueueAction } from './queue-action';
+import { freshPoolStaff, postQueueAction } from './queue-action';
 
 export const BASE_URL = process.env.WP_BASE_URL ?? 'http://localhost:3000';
 export const QUEUE_PATH = '/console/queue';
@@ -430,20 +430,49 @@ export async function orderIdOf(visitId: string, kind: Kind): Promise<string> {
   return String(data.id);
 }
 
-/** One staff advance through `queue-action` (expected state → next); throws unless applied. */
+// 11 A5 (E-13; spec AC-4, AC-6, AC-12, AC-13): `advance` is retired. `queued` is left by `start`, which takes a person
+// with no open (preparing/ready) order, so every start uses a fresh throwaway pool staff at the visit's centre ("one
+// throwaway staff per open order"); `preparing`/`ready` are left by `step` from that order's owner only; tea `served`
+// (Tea done) is a `step` by the caller's staff (any staff of the centre). Starts must follow FIFO (AC-7): callers start
+// the oldest queued token of a kind first.
+const opsOwners = new Map<string, ThrowawayUser>();
+
+async function visitCenter(visitId: string): Promise<{ id: string; slug: string; name: string }> {
+  const v = await adminDb().from('visits').select('center_id').eq('id', visitId).single();
+  if (v.error || !v.data) throw new Error(`ops: read the visit failed: ${v.error?.code ?? 'no row'}`);
+  const c = await adminDb().from('centers').select('id, slug, name').eq('id', String(v.data.center_id)).single();
+  if (c.error || !c.data) throw new Error(`ops: read the visit's centre failed: ${c.error?.code ?? 'no row'}`);
+  return { id: String(c.data.id), slug: String(c.data.slug), name: String(c.data.name) };
+}
+
+/**
+ * One staff transition through `queue-action` from `expectedState` to its next state (queued → preparing → ready →
+ * served → completed for tea; queued → preparing → ready → served for shake); throws unless applied. Returns the time
+ * the answer arrived.
+ */
 export async function advance(staff: ThrowawayUser, visitId: string, kind: Kind, expectedState: string): Promise<number> {
   const orderId = await orderIdOf(visitId, kind);
-  const a = await postQueueAction(staff, { action: 'advance', idempotencyKey: randomUUID(), orderId, expectedState });
+  let actor = staff;
+  let body: Record<string, unknown>;
+  if (expectedState === 'queued') {
+    actor = await freshPoolStaff(await visitCenter(visitId));
+    opsOwners.set(orderId, actor);
+    body = { action: 'start', idempotencyKey: randomUUID(), orderId };
+  } else {
+    if (expectedState === 'preparing' || expectedState === 'ready') actor = opsOwners.get(orderId) ?? staff;
+    body = { action: 'step', idempotencyKey: randomUUID(), orderId, expectedState };
+  }
+  const a = await postQueueAction(actor, body);
   const answeredAt = Date.now();
   if (a.status !== 200 || a.body?.ok !== true || a.body?.noop === true) {
-    throw new Error(`ops: advance ${kind} from ${expectedState} → ${a.status} ${String(a.body?.code ?? (a.body ? 'noop' : 'non-JSON'))}`);
+    throw new Error(`ops: ${String(body.action)} ${kind} from ${expectedState} → ${a.status} ${String(a.body?.code ?? (a.body ? 'noop' : 'non-JSON'))}`);
   }
   return answeredAt;
 }
 
-/** Tea queued → preparing → served → completed (unlocks the shake). */
+/** Tea queued → preparing → ready → served → completed (unlocks the shake). */
 export async function completeTea(staff: ThrowawayUser, visitId: string): Promise<void> {
-  for (const s of ['queued', 'preparing', 'served']) await advance(staff, visitId, 'tea', s);
+  for (const s of ['queued', 'preparing', 'ready', 'served']) await advance(staff, visitId, 'tea', s);
 }
 
 /** Ends every still-active visit (staff cancel, no refund, reason `E2E ops <runId>`). Safe in `finally`. */

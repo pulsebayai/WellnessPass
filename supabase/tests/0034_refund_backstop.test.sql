@@ -119,9 +119,11 @@ create function pg_temp.base34(p_v text default 'v34:1', p_m text default 'M@A',
      else '{}'::text[] end
 $$;
 
--- st34(order label, states[]): one UPDATE of the order's state per element, in order
+-- st34(order label, states[]): one UPDATE of the order's state per element, in order; a step into `preparing` is the
+-- start and sets a synthetic owner (11 A5, E-3: orders: owner required; walks go through `ready`)
 create function pg_temp.st34(p_o text, p_states text[]) returns text[] language sql stable as $$
-  select array(select format('update public.orders set state = %L where id = %L', s, pg_temp.fx(p_o))
+  select array(select format('update public.orders set state = %L%s where id = %L', s,
+                             case when s = 'preparing' then ', owner_id = gen_random_uuid()' else '' end, pg_temp.fx(p_o))
                  from unnest(p_states) with ordinality as x(s, i) order by i)
 $$;
 
@@ -305,7 +307,7 @@ select is(
                 pg_temp.c34('force_all')),
   'ok', 'AC-12: a day_closed visit (cancelled, shake cancelled) is refundable');
 select is(
-  pg_temp.try34(pg_temp.base34() || pg_temp.st34('v34:1:tea', '{preparing,served}')
+  pg_temp.try34(pg_temp.base34() || pg_temp.st34('v34:1:tea', '{preparing,ready,served}')
                 || pg_temp.st34('v34:1:shake', '{cancelled}') || pg_temp.vu34('v34:1', 'cancelled', 'staff_cancelled')
                 || array[pg_temp.rf34(), pg_temp.nt34(), pg_temp.au_refunded34()],
                 pg_temp.c34('force_all')),
@@ -322,8 +324,8 @@ select is(
   pg_temp.try34(pg_temp.base34(), pg_temp.rf34()),
   pg_temp.c34('reserved'), 'AC-12: refund +1 for an active visit (not cancelled) → 22023');
 select is(
-  pg_temp.try34(pg_temp.base34() || pg_temp.st34('v34:1:tea', '{preparing,served,completed}')
-                || pg_temp.st34('v34:1:shake', '{queued,preparing,served}') || pg_temp.vu34('v34:1', 'completed', 'served'),
+  pg_temp.try34(pg_temp.base34() || pg_temp.st34('v34:1:tea', '{preparing,ready,served,completed}')
+                || pg_temp.st34('v34:1:shake', '{queued,preparing,ready,served}') || pg_temp.vu34('v34:1', 'completed', 'served'),
                 pg_temp.rf34()),
   pg_temp.c34('reserved'), 'AC-12: refund +1 for a completed visit (shake served; 07 override) → 22023');
 select is(

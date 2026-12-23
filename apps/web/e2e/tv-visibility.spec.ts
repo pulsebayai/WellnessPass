@@ -13,7 +13,11 @@
 // 11 E-12 (A4; spec AC-21, owner O-1 (a)): tv_board returns no served row, so a served order leaves the board at once
 // (no 60 s linger): the two "preparing → served" samples are the time the row is first gone (`gone|<row>`), not the
 // time a served label is shown. Red before 11-M2 Part 5 (A4): the served row lingers 60 s, so `gone|…` is not seen
-// within 15 s on the tea "preparing → served" step. (The `advance` calls move to start/step at 11-A5.)
+// within 15 s on the tea "preparing → served" step.
+// 11 A5 (A4 tester note, E-12; spec AC-6, AC-12, AC-21, AC-30): `advance` is retired. Each check-in has its own pool
+// staff (one open token per person, AC-4); `start` leaves queued, `step` moves preparing → ready → served and tea
+// served → completed. 14 transitions (2 check-ins × 7): tea → preparing → ready ("Ready, Collect!!" shown) → served
+// (row leaves) → completed (shake joins) → shake preparing → ready → served (row leaves). Same gate (max ≤ 3000 ms).
 import { formatToken } from '@wp/domain';
 import { expect, test } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
@@ -31,7 +35,7 @@ test.afterAll(async () => {
   if (hasServiceKey()) await deactivateThrowawayCenters();
 });
 
-test('AC-12 CI visibility: 10 advances, every sample printed, max ≤ 3000 ms', async ({ page, request }) => {
+test('AC-12 CI visibility: 14 staff transitions, every sample printed, max ≤ 3000 ms', async ({ page, request }) => {
   test.skip(!LOCAL, 'AC-12 runs only against a localhost base URL (ephemeral stack, shared clock)');
   test.skip(!hasServiceKey(), 'needs a service key (local stack)');
   test.setTimeout(180_000);
@@ -44,7 +48,7 @@ test('AC-12 CI visibility: 10 advances, every sample printed, max ≤ 3000 ms', 
     const a = await checkIn(m);
     visits.push({ token: a.tokenNo, visitId: a.visitId });
   }
-  const staff = await freshPoolStaff(center);
+  const staffOf = [await freshPoolStaff(center), await freshPoolStaff(center)];
 
   // First DOM time of each "<row test id>|<status text>" and "gone|<row test id>" (page clock = host clock).
   await page.addInitScript(() => {
@@ -90,20 +94,26 @@ test('AC-12 CI visibility: 10 advances, every sample printed, max ≤ 3000 ms', 
   type Step = { kind: 'tea' | 'shake'; expected: string; key: (token: number) => string; label: string };
   const steps: Step[] = [
     { kind: 'tea', expected: 'queued', key: (t) => `${rowId('tea', t)}|${COPY.preparing}`, label: 'tea queued → preparing' },
-    { kind: 'tea', expected: 'preparing', key: (t) => `gone|${rowId('tea', t)}`, label: 'tea preparing → served (row leaves)' },
+    { kind: 'tea', expected: 'preparing', key: (t) => `${rowId('tea', t)}|${COPY.ready}`, label: 'tea preparing → ready' },
+    { kind: 'tea', expected: 'ready', key: (t) => `gone|${rowId('tea', t)}`, label: 'tea ready → served (row leaves)' },
     { kind: 'tea', expected: 'served', key: (t) => `${rowId('shake', t)}|${COPY.queued}`, label: 'tea served → completed (shake joins)' },
     { kind: 'shake', expected: 'queued', key: (t) => `${rowId('shake', t)}|${COPY.preparing}`, label: 'shake queued → preparing' },
-    { kind: 'shake', expected: 'preparing', key: (t) => `gone|${rowId('shake', t)}`, label: 'shake preparing → served (row leaves)' },
+    { kind: 'shake', expected: 'preparing', key: (t) => `${rowId('shake', t)}|${COPY.ready}`, label: 'shake preparing → ready' },
+    { kind: 'shake', expected: 'ready', key: (t) => `gone|${rowId('shake', t)}`, label: 'shake ready → served (row leaves)' },
   ];
 
   const samples: number[] = [];
   for (const st of steps) {
-    for (const v of visits) {
+    for (const [i, v] of visits.entries()) {
       const k = st.key(v.token);
       expect((await seen())[k], `precondition: ${k} not yet shown`).toBeUndefined();
       const orderId = await orderOf(v.visitId, st.kind);
       await page.waitForTimeout(Math.floor(Math.random() * 2000));
-      const a = await postQueueAction(staff, { action: 'advance', idempotencyKey: randomUUID(), orderId, expectedState: st.expected });
+      const body =
+        st.expected === 'queued'
+          ? { action: 'start', idempotencyKey: randomUUID(), orderId }
+          : { action: 'step', idempotencyKey: randomUUID(), orderId, expectedState: st.expected };
+      const a = await postQueueAction(staffOf[i]!, body);
       const answeredAt = Date.now();
       expect(a.status, `${st.label} (${formatToken(v.token)}): queue-action status`).toBe(200);
       expect(a.body?.ok === true && a.body?.noop !== true, `${st.label} (${formatToken(v.token)}): applied, not a noop`).toBe(true);
@@ -118,6 +128,6 @@ test('AC-12 CI visibility: 10 advances, every sample printed, max ≤ 3000 ms', 
   }
   const max = Math.max(...samples);
   console.log(`AC-12 samples (ms): ${samples.join(', ')} · max ${max} ms · gate ≤ ${GATE_MS} ms`);
-  expect(samples.length, '10 samples').toBe(10);
+  expect(samples.length, '14 samples').toBe(14);
   expect(max, 'AC-12 max (= p95 at n = 10) ≤ 3000 ms').toBeLessThanOrEqual(GATE_MS);
 });

@@ -640,7 +640,7 @@ describe('QueueScreen — polling (AC-19a, AC-28, UX-AC-15)', () => {
     mockDb.rows = [{ ...V14, tea_state: 'preparing' }];
     await press(primary('tea', '014'));
     expect(requests()).toBe(1);
-    expect(bodyOf(0)).toEqual({ action: 'advance', orderId: teaId(14), expectedState: 'queued', idempotencyKey: expect.any(String) });
+    expect(bodyOf(0)).toEqual({ action: 'start', orderId: teaId(14), idempotencyKey: expect.any(String) });
     expect(reads()).toBe(2);
     expect(vibrate).toHaveBeenCalledTimes(1);
   });

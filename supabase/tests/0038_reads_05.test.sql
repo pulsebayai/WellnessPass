@@ -486,14 +486,22 @@ begin
   select v_os, v_v, v_u, v_c, 'shake', 'locked', s.id, s.code, s.label
     from public.menu_items s
    where s.id = pg_temp.fx('mi4:' || v_ctr || ':shake');
+  -- 11 A5 (E-6): the start names an owner (orders: owner required) and walks pass `ready`; the pre-11 walk is taken
+  -- only while the A5 cut-over is absent (marker: CHECK orders_owner_shape), so this setup never aborts the file
   if p_shape in ('completed_served', 'cancelled_tea_served') then
-    update public.orders set state = 'preparing' where id = v_ot;
+    update public.orders set state = 'preparing', owner_id = gen_random_uuid() where id = v_ot;
+    if exists (select 1 from pg_constraint where conname = 'orders_owner_shape' and conrelid = 'public.orders'::regclass) then
+      update public.orders set state = 'ready' where id = v_ot;
+    end if;
     update public.orders set state = 'served'    where id = v_ot;
   end if;
   if p_shape = 'completed_served' then
     update public.orders set state = 'completed' where id = v_ot;
     update public.orders set state = 'queued'    where id = v_os;
-    update public.orders set state = 'preparing' where id = v_os;
+    update public.orders set state = 'preparing', owner_id = gen_random_uuid() where id = v_os;
+    if exists (select 1 from pg_constraint where conname = 'orders_owner_shape' and conrelid = 'public.orders'::regclass) then
+      update public.orders set state = 'ready' where id = v_os;
+    end if;
     update public.orders set state = 'served'    where id = v_os;
   elsif p_shape = 'cancelled_tea_served' then
     update public.orders set state = 'cancelled' where id = v_os;
@@ -687,7 +695,11 @@ begin
   select v_os, v_v, v_u, v_c, 'shake', 'locked', s.id, s.code, s.label
     from public.menu_items s
    where s.id = pg_temp.fx('mi4:' || v_ctr || ':shake');
-  update public.orders set state = 'preparing' where id = v_ot;
+  -- 11 A5 (E-6): owner at the start; `ready` once the A5 cut-over exists (marker as above)
+  update public.orders set state = 'preparing', owner_id = gen_random_uuid() where id = v_ot;
+  if exists (select 1 from pg_constraint where conname = 'orders_owner_shape' and conrelid = 'public.orders'::regclass) then
+    update public.orders set state = 'ready' where id = v_ot;
+  end if;
   update public.orders set state = 'served'    where id = v_ot;
   update public.orders set state = 'completed' where id = v_ot;
   update public.orders set state = 'queued'    where id = v_os;

@@ -30,7 +30,7 @@ import { Personas } from './test-utils/personas.ts';
 import { sessionFor, userClient } from './test-utils/session.ts';
 import { checkinCenter, type CheckinCenter, fixtureWallets } from './test-utils/checkin.ts';
 import {
-  type Actor, advanceBody, callQueue, checkInPoolMember, endVisit, ensureMembership, ensureRole, leftoverGuard,
+  type Actor, callQueue, startBody, stepBody, checkInPoolMember, endVisit, ensureMembership, ensureRole, leftoverGuard,
   poolUser, type QueueMember, type QVisit, reconcile05,
 } from './test-utils/queue.ts';
 
@@ -198,19 +198,21 @@ ltest('AC-19a CI visibility (local): B polls staff_queue (select = STAFF_QUEUE_C
     const [v1, v2, v3] = visits;
     // 10 staff edges over 3 visits; no shake preparing→served (that would complete the visit and drop it from B's
     // `visit_status=eq.active` read, so B could not see the state). Tea completed unlocks the shake (shake → queued).
+    // 11 A5 (owner default 22 Dec 23:09, value swap of the E-4 kind): A may hold one open token (11 AC-4) and starts in
+    // FIFO order (AC-7), so A takes each tea through start → ready → served before the next; then v1's Tea done.
     const steps: { orderId: string; label: string; from: string; to: string }[] = [
       { orderId: v1.teaId, label: 'v1 tea', from: 'queued', to: 'preparing' },
+      { orderId: v1.teaId, label: 'v1 tea', from: 'preparing', to: 'ready' },
+      { orderId: v1.teaId, label: 'v1 tea', from: 'ready', to: 'served' },
       { orderId: v2.teaId, label: 'v2 tea', from: 'queued', to: 'preparing' },
+      { orderId: v2.teaId, label: 'v2 tea', from: 'preparing', to: 'ready' },
+      { orderId: v2.teaId, label: 'v2 tea', from: 'ready', to: 'served' },
       { orderId: v3.teaId, label: 'v3 tea', from: 'queued', to: 'preparing' },
-      { orderId: v1.teaId, label: 'v1 tea', from: 'preparing', to: 'served' },
-      { orderId: v2.teaId, label: 'v2 tea', from: 'preparing', to: 'served' },
-      { orderId: v3.teaId, label: 'v3 tea', from: 'preparing', to: 'served' },
+      { orderId: v3.teaId, label: 'v3 tea', from: 'preparing', to: 'ready' },
+      { orderId: v3.teaId, label: 'v3 tea', from: 'ready', to: 'served' },
       { orderId: v1.teaId, label: 'v1 tea', from: 'served', to: 'completed' },
-      { orderId: v2.teaId, label: 'v2 tea', from: 'served', to: 'completed' },
-      { orderId: v1.shakeId, label: 'v1 shake', from: 'queued', to: 'preparing' },
-      { orderId: v2.shakeId, label: 'v2 shake', from: 'queued', to: 'preparing' },
     ];
-    assertEquals(steps.length, SAMPLES, 'exactly 10 advance calls');
+    assertEquals(steps.length, SAMPLES, 'exactly 10 start/step calls');
 
     const cols = [...STAFF_QUEUE_COLUMNS];
     // 11 E-6: the app's select list carries the 14 appended columns, last, in spec order (36 names, R-5).
@@ -244,7 +246,7 @@ ltest('AC-19a CI visibility (local): B polls staff_queue (select = STAFF_QUEUE_C
       const offset = randomInt(intervalMs);
       await sleep(offset);
       const tSent = now();
-      const r = await callQueue(a.s.accessToken, advanceBody(st.orderId, st.from));
+      const r = await callQueue(a.s.accessToken, st.from === 'queued' ? startBody(st.orderId) : stepBody(st.orderId, st.from));
       const tAnswer = now();
       assertEquals(r.status, 200, `sample ${i + 1} (${st.label}): status (body ${r.text.slice(0, 200)})`);
       assertEquals([r.body?.ok, r.body?.noop, r.body?.orderId, r.body?.state], [true, false, st.orderId, st.to], `sample ${i + 1}: A's answer`);

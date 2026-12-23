@@ -69,7 +69,14 @@ export async function callQueue(
   return { status: res.status, body: parsed, text, headers: res.headers };
 }
 
-export const advanceBody = (orderId: string, expectedState: string, key: string = crypto.randomUUID()) =>
+// 11 A5 (E-4, AC-22): `advance` is retired (a pre-11 body → 400 invalid_request before SQL); `start` leaves queued,
+// `step` moves preparing → ready → served and tea served → completed.
+export const startBody = (orderId: string, key: string = crypto.randomUUID()) =>
+  ({ action: 'start', idempotencyKey: key, orderId }) as Record<string, unknown>;
+export const stepBody = (orderId: string, expectedState: string, key: string = crypto.randomUUID()) =>
+  ({ action: 'step', idempotencyKey: key, orderId, expectedState }) as Record<string, unknown>;
+/** A pre-11 client's body (only for the AC-22 "advance → 400" cases). */
+export const legacyAdvanceBody = (orderId: string, expectedState: string, key: string = crypto.randomUUID()) =>
   ({ action: 'advance', idempotencyKey: key, orderId, expectedState }) as Record<string, unknown>;
 export const teaDoneBody = (visitId: string, key: string = crypto.randomUUID()) =>
   ({ action: 'tea_done', idempotencyKey: key, visitId }) as Record<string, unknown>;
@@ -239,28 +246,35 @@ export async function leftoverGuard(admin: SupabaseClient, staffId: string, cent
   return ids;
 }
 
-/** Setup walk through the real SQL writer (service role; not under test): advance `orderId` from `expected`. */
+/**
+ * Setup walk through the real SQL writers (service role; not under test). 11 A5 (E-4): from `queued` the order is
+ * started (`queue_start_order`, `staffId` becomes its owner, so it must hold no other open order and the order must be
+ * FIFO-first of its centre and kind); from preparing / ready / served it is stepped (`queue_advance_order`; preparing
+ * and ready by the owner only).
+ */
 export async function rpcAdvance(admin: SupabaseClient, staffId: string, orderId: string, expected: string): Promise<void> {
-  const r = await admin.rpc('queue_advance_order', {
-    p_actor: staffId, p_request_id: crypto.randomUUID(), p_request_hash: await sha256Hex(crypto.randomUUID()),
-    p_order_id: orderId, p_expected_state: expected,
-  });
+  const base = { p_actor: staffId, p_request_id: crypto.randomUUID(), p_request_hash: await sha256Hex(crypto.randomUUID()), p_order_id: orderId };
+  const r = expected === 'queued'
+    ? await admin.rpc('queue_start_order', base)
+    : await admin.rpc('queue_advance_order', { ...base, p_expected_state: expected });
   if (r.error || r.data?.ok !== true || r.data?.noop !== false) {
-    throw new Error(`queue.ts: setup advance failed: ${r.error?.code ?? JSON.stringify(r.data?.code ?? null)}`);
+    throw new Error(`queue.ts: setup ${expected === 'queued' ? 'start' : 'step'} failed: ${r.error?.code ?? JSON.stringify(r.data?.code ?? null)}`);
   }
 }
 
-/** Setup: walk a fresh visit's orders so that tea = `tea` (and the shake follows: queued once tea is completed). */
-export async function walkTea(admin: SupabaseClient, staffId: string, v: QVisit, tea: 'queued' | 'preparing' | 'served' | 'completed'): Promise<void> {
-  const path = ['queued', 'preparing', 'served', 'completed'];
+/** Setup: walk a fresh visit's orders so that tea = `tea` (and the shake follows: queued once tea is completed).
+ * 11 A5: the walk passes `ready`; a tea left in preparing/ready keeps `staffId` as its owner. */
+export async function walkTea(admin: SupabaseClient, staffId: string, v: QVisit, tea: 'queued' | 'preparing' | 'ready' | 'served' | 'completed'): Promise<void> {
+  const path = ['queued', 'preparing', 'ready', 'served', 'completed'];
   for (let i = 0; i < path.indexOf(tea); i++) await rpcAdvance(admin, staffId, v.teaId, path[i]);
 }
 
-/** Setup: walk a visit to completed (tea completed, shake served → visit completed / served). */
+/** Setup: walk a visit to completed (tea completed, shake served → visit completed / served); `staffId` is free after. */
 export async function serveVisit(admin: SupabaseClient, staffId: string, v: QVisit): Promise<void> {
   await walkTea(admin, staffId, v, 'completed');
   await rpcAdvance(admin, staffId, v.shakeId, 'queued');
   await rpcAdvance(admin, staffId, v.shakeId, 'preparing');
+  await rpcAdvance(admin, staffId, v.shakeId, 'ready');
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -373,7 +387,7 @@ export async function reconcile05(admin: SupabaseClient, centerIds: string[]): P
   }).map((r) => r.id);
   const refundCount = new Map<string, number>();
   for (const r of refunds) if (r.visit_id) refundCount.set(r.visit_id, (refundCount.get(r.visit_id) ?? 0) + 1);
-  const open = new Set(['locked', 'queued', 'preparing']);
+  const open = new Set(['locked', 'queued', 'preparing', 'ready']); // 11 A5 (AC-5): a cancelled visit never keeps a ready tea
   const inconsistentVisits = visits.filter((v) => {
     const os = ordersOf.get(v.id);
     if (!os || !os.tea || !os.shake) return true;

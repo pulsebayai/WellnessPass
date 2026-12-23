@@ -25,6 +25,19 @@
 --   supabase_migrations.schema_migrations holds version 20261224000001;
 --   a queued tea updated directly to 'ready' as the owner → '23514 orders: invalid transition' (queued → ready is not an
 --   edge before or after 11-A5, so this row is stable across 11; pinned by message, T-1).
+-- Part 3 (A5; 11-M2 Part 3 orders_owner_shape, Part 4 orders_before_update = 10's body + edits (1)–(5); spec AC-1
+--   takeover update, AC-2, AC-3; plan A5): with the trigger ENABLED. queued → preparing needs an owner (23514 'orders:
+--   owner required'); a same-state update passes only in preparing/ready with a non-null owner that changes (takeover:
+--   owner_since = now(), state, state_changed_at and every timestamp kept); any other owner change, a null owner
+--   included, → 23514 'orders: owner changes only at start or takeover'; the same state without an owner change → 23514
+--   'orders: invalid transition'; ready_at = now() on entering ready (a supplied value overwritten), then never changed;
+--   owner_since by the trigger only; the owner stays on the row after served/cancelled (history). orders_owner_shape
+--   exists and refuses an owner on locked/queued, no owner on preparing/ready, owner without owner_since otherwise.
+--   Older values are planted with orders_before_update disabled (2000-01-01), the pending orders_state_consistent event
+--   fired, and the trigger re-enabled inside the rolled-back case (0033 t33_plant precedent).
+-- Red before 11-A5 (CI db): part-3 rows against 10's trigger: the start without owner and the owner-change rows answer
+--   'ok' (no owner rule), the takeover rows '23514 orders: invalid transition' (same state), the ready rows
+--   '23514 orders: invalid transition' (no ready edge), owner_since stays null, and orders_owner_shape is 'missing'.
 -- Fixtures: test-utils/checkin_prelude_04.psql (helpers only). One fresh centre ("E2E O63 A", slug e2e-o63-a) with a
 -- tea flavour, a temperature and a shake (menu text, not person data). The probe writes a guest visit + one tea order
 -- (no membership, no user) as the owner in a subtransaction that is always rolled back; no fixture centre, menu or
@@ -37,7 +50,7 @@
 -- Guard (ok before and after): the USAGE line.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(24);
+select plan(44);
 
 -- helpers -----------------------------------------------------------------------------------------------------------
 -- 'present' / 'absent' for a migration version in the CLI's history table ('no migration table' if it is missing)
@@ -340,6 +353,143 @@ select is(
                 pg_temp.set63('p2:t2', 'preparing', 'X')),
   'ok',
   '0063 A3 AC-4 guard: a cancelled order keeps owner X as history and does not count; X may hold a new open order');
+
+-- =====================================================================================================================
+-- Part 3 — A5: the cut-over trigger rules and orders_owner_shape (20)
+
+-- part-3 helpers ------------------------------------------------------------------------------------------------------
+-- the guest visit p3:v1 at A with its queued tea p3:t1 and locked shake p3:s1 (trigger on)
+create function pg_temp.base63() returns text[] language sql stable as $$
+  select array[pg_temp.gv63b('p3:v1', 'A', 1), pg_temp.tea63b('p3:t1', 'p3:v1', 'A'), pg_temp.shake63b('p3:s1', 'p3:v1', 'A')] $$;
+-- plant63(state): base63 + the tea planted in `state` ('preparing' | 'ready') for owner X, every timestamp and owner_since
+-- = 2000-01-01, with the trigger off; then the pending consistency event fired and the trigger back ON
+create function pg_temp.plant63(p_s text) returns text[] language sql stable as $$
+  select pg_temp.base63() || array[
+    pg_temp.off63(),
+    format('update public.orders set state = %L, queued_at = %L, preparing_at = %L, ready_at = %s, state_changed_at = %L, '
+           'owner_id = %L, owner_since = %L where id = %L',
+           p_s, '2000-01-01T00:00:00Z', '2000-01-01T00:00:00Z',
+           case when p_s = 'ready' then quote_literal('2000-01-01T00:00:00Z') else 'null' end, '2000-01-01T00:00:00Z',
+           pg_temp.id63('owner:X'), '2000-01-01T00:00:00Z', pg_temp.id63('p3:t1')),
+    'set constraints public.orders_state_consistent immediate',
+    'alter table public.orders enable trigger orders_before_update',
+    'set constraints public.orders_state_consistent deferred'] $$;
+-- up63(order, set-clause): one owner UPDATE
+create function pg_temp.up63(p_o text, p_set text) returns text language sql stable as $$
+  select format('update public.orders set %s where id = %L', p_set, pg_temp.id63(p_o)) $$;
+-- ret63(order, set-clause, select-list): the UPDATE … RETURNING read as one text value
+create function pg_temp.ret63(p_o text, p_set text, p_sel text) returns text language sql stable as $$
+  select format('with u as (update public.orders set %s where id = %L returning *) select %s from u', p_set, pg_temp.id63(p_o), p_sel) $$;
+create function pg_temp.ox63(p text) returns text language sql stable as $$ select quote_literal(pg_temp.id63('owner:' || p)) $$;
+create function pg_temp.y2k63() returns text language sql immutable as $$ select '''2000-01-01T00:00:00Z''::timestamptz' $$;
+
+-- AC-3 start (3) --------------------------------------------------------------------------------------------------------
+select is(pg_temp.try63(pg_temp.base63(), pg_temp.up63('p3:t1', 'state = ''preparing''')),
+  '23514 orders: owner required',
+  '0063 A5 AC-3: queued -> preparing without an owner → 23514 orders: owner required');
+select is(
+  pg_temp.q63(pg_temp.base63(),
+    pg_temp.ret63('p3:t1', format('state = ''preparing'', owner_id = %s, owner_since = %s', pg_temp.ox63('X'), pg_temp.y2k63()),
+      format('format(''%%s|%%s|%%s|%%s'', state, owner_id = %s, owner_since = now(), owner_since = preparing_at)', pg_temp.ox63('X')))),
+  'preparing|true|true|true',
+  '0063 A5 AC-3/AC-6: queued -> preparing with owner X → owner X, owner_since = now() = preparing_at (a supplied owner_since ignored)');
+select is(pg_temp.try63(pg_temp.base63(), pg_temp.up63('p3:s1', format('state = ''queued'', owner_id = %s', pg_temp.ox63('X')))),
+  '23514 orders: owner changes only at start or takeover',
+  '0063 A5 AC-3: shake locked -> queued that sets an owner → 23514 owner changes only at start or takeover');
+
+-- AC-1 takeover update and same-state refusals (5) ----------------------------------------------------------------------
+select is(
+  pg_temp.q63(pg_temp.plant63('preparing'),
+    pg_temp.ret63('p3:t1', format('owner_id = %s', pg_temp.ox63('Y')),
+      format('format(''%%s|%%s|%%s|%%s|%%s'', state, owner_id = %s, owner_since = now(), preparing_at = %s, state_changed_at = %s)',
+             pg_temp.ox63('Y'), pg_temp.y2k63(), pg_temp.y2k63()))),
+  'preparing|true|true|true|true',
+  '0063 A5 AC-1/AC-16: takeover in preparing (X → Y): state kept, owner Y, owner_since = now(), preparing_at and state_changed_at kept');
+select is(
+  pg_temp.q63(pg_temp.plant63('ready'),
+    pg_temp.ret63('p3:t1', format('owner_id = %s', pg_temp.ox63('Y')),
+      format('format(''%%s|%%s|%%s|%%s|%%s'', state, owner_id = %s, owner_since = now(), ready_at = %s, state_changed_at = %s)',
+             pg_temp.ox63('Y'), pg_temp.y2k63(), pg_temp.y2k63()))),
+  'ready|true|true|true|true',
+  '0063 A5 AC-1/AC-16: takeover in ready (X → Y): state kept, owner Y, owner_since = now(), ready_at and state_changed_at kept');
+select is(pg_temp.try63(pg_temp.plant63('preparing'), pg_temp.up63('p3:t1', 'state = ''preparing''')),
+  '23514 orders: invalid transition',
+  '0063 A5 AC-1: same state (preparing) without an owner change → 23514 orders: invalid transition');
+select is(pg_temp.try63(pg_temp.plant63('ready'), pg_temp.up63('p3:t1', 'owner_id = null')),
+  '23514 orders: invalid transition',
+  '0063 A5 AC-1: same state (ready) with the owner set to null → 23514 orders: invalid transition (a takeover needs a new owner)');
+select is(pg_temp.try63(pg_temp.base63(), pg_temp.up63('p3:t1', format('owner_id = %s', pg_temp.ox63('X')))),
+  '23514 orders: invalid transition',
+  '0063 A5 AC-1: same state queued with an owner set → 23514 orders: invalid transition (no takeover outside preparing/ready)');
+
+-- AC-3 owner kept on every other state change (4) -----------------------------------------------------------------------
+select is(pg_temp.try63(pg_temp.plant63('preparing'), pg_temp.up63('p3:t1', format('state = ''ready'', owner_id = %s', pg_temp.ox63('Y')))),
+  '23514 orders: owner changes only at start or takeover',
+  '0063 A5 AC-3: preparing -> ready that changes the owner → 23514 owner changes only at start or takeover');
+select is(pg_temp.try63(pg_temp.plant63('preparing'), pg_temp.up63('p3:t1', 'state = ''cancelled'', owner_id = null')),
+  '23514 orders: owner changes only at start or takeover',
+  '0063 A5 AC-3: preparing -> cancelled that clears the owner → 23514 owner changes only at start or takeover');
+select is(
+  pg_temp.q63(pg_temp.plant63('ready'),
+    pg_temp.ret63('p3:t1', 'state = ''served''',
+      format('format(''%%s|%%s|%%s'', state, owner_id = %s, owner_since = %s)', pg_temp.ox63('X'), pg_temp.y2k63()))),
+  'served|true|true',
+  '0063 A5 AC-3: ready -> served keeps owner X and owner_since on the row (history)');
+select is(
+  pg_temp.q63(pg_temp.plant63('preparing'),
+    pg_temp.ret63('p3:t1', 'state = ''cancelled''',
+      format('format(''%%s|%%s|%%s'', state, owner_id = %s, owner_since = %s)', pg_temp.ox63('X'), pg_temp.y2k63()))),
+  'cancelled|true|true',
+  '0063 A5 AC-3/AC-18: preparing -> cancelled keeps owner X as history (the index no longer counts it)');
+
+-- AC-2 ready_at (3) and owner_since kept (1) -----------------------------------------------------------------------------
+select is(
+  pg_temp.q63(pg_temp.plant63('preparing'),
+    pg_temp.ret63('p3:t1', format('state = ''ready'', ready_at = %s, owner_since = now()', pg_temp.y2k63()),
+      format('format(''%%s|%%s|%%s|%%s|%%s'', state, ready_at = now(), preparing_at = %s, owner_since = %s, state_changed_at = now())',
+             pg_temp.y2k63(), pg_temp.y2k63()))),
+  'ready|true|true|true|true',
+  '0063 A5 AC-2: preparing -> ready sets ready_at = now() (a supplied value overwritten); preparing_at and owner_since kept; state_changed_at = now()');
+select is(
+  pg_temp.q63(pg_temp.plant63('ready'),
+    pg_temp.ret63('p3:t1', 'state = ''served'', ready_at = now()',
+      format('format(''%%s|%%s|%%s'', state, ready_at = %s, served_at = now())', pg_temp.y2k63()))),
+  'served|true|true',
+  '0063 A5 AC-2: ready -> served keeps the earlier ready_at even when the UPDATE supplies one; served_at = now()');
+select is(
+  pg_temp.q63(pg_temp.plant63('preparing'),
+    pg_temp.ret63('p3:t1', 'state = ''cancelled''', 'format(''%s|%s'', state, ready_at is null)')),
+  'cancelled|true',
+  '0063 A5 AC-2: preparing -> cancelled leaves ready_at null (only entering ready sets it)');
+select is(
+  pg_temp.q63(pg_temp.base63(),
+    format('with i as (select 1) select (select ready_at is null and owner_id is null and owner_since is null from public.orders where id = %L)::text',
+           pg_temp.id63('p3:s1'))),
+  'true',
+  '0063 A5 AC-2/AC-3 guard: a fresh locked shake has no ready_at, owner or owner_since');
+
+-- orders_owner_shape (4) --------------------------------------------------------------------------------------------------
+select is(
+  coalesce((select format('%s|validated=%s', c.contype, c.convalidated::text) from pg_constraint c
+             where c.conrelid = 'public.orders'::regclass and c.conname = 'orders_owner_shape'), 'missing'),
+  'c|validated=true',
+  '0063 A5: CHECK orders_owner_shape exists on public.orders (validated)');
+select is(
+  pg_temp.try63(array[pg_temp.gv63b('p3:v1', 'A', 1), pg_temp.tea63b('p3:t1', 'p3:v1', 'A'), pg_temp.off63()],
+                replace(replace(pg_temp.set63('p3:t1', 'preparing', 'X'), format('owner_id = %L', pg_temp.id63('owner:X')), 'owner_id = null'),
+                        'owner_since = now()', 'owner_since = null')),
+  '23514 new row for relation "orders" violates check constraint "orders_owner_shape"',
+  '0063 A5 AC-3: a preparing row without an owner (trigger off) → 23514 orders_owner_shape');
+select is(
+  pg_temp.try63(array[pg_temp.gv63b('p3:v1', 'A', 1), pg_temp.tea63b('p3:t1', 'p3:v1', 'A'), pg_temp.off63()],
+                pg_temp.up63('p3:t1', format('owner_id = %s, owner_since = now()', pg_temp.ox63('X')))),
+  '23514 new row for relation "orders" violates check constraint "orders_owner_shape"',
+  '0063 A5 AC-3: a queued row with an owner (trigger off) → 23514 orders_owner_shape');
+select is(
+  pg_temp.try63(array[pg_temp.gv63b('p3:v1', 'A', 1), pg_temp.tea63b('p3:t1', 'p3:v1', 'A'), pg_temp.off63()],
+                replace(pg_temp.set63('p3:t1', 'cancelled', 'X'), 'owner_since = now()', 'owner_since = null')),
+  '23514 new row for relation "orders" violates check constraint "orders_owner_shape"',
+  '0063 A5 AC-3: a cancelled row with an owner but no owner_since (trigger off) → 23514 orders_owner_shape');
 
 select * from finish();
 rollback;

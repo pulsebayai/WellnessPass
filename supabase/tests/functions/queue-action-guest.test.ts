@@ -34,7 +34,7 @@ import { sessionFor, type TestSession } from './test-utils/session.ts';
 import { ActorPacer, checkinCenter, type CheckinCenter, localDay, type Res, setCenterActive, sha256Hex } from './test-utils/checkin.ts';
 import { gatewayTest } from './test-utils/gateway.ts';
 import {
-  type Actor, advanceBody, callQueue, cancelBody, endVisit, ensureRole, poolUser, queueRequestHash, refundBody, teaDoneBody,
+  type Actor, callQueue, startBody, stepBody, cancelBody, endVisit, ensureRole, poolUser, queueRequestHash, refundBody, teaDoneBody,
   visitState,
 } from './test-utils/queue.ts';
 import {
@@ -631,29 +631,33 @@ const GUEST_REFUSAL = { ok: false, code: 'not_refundable', visitKind: 'guest' };
 /** Writes of a queue action that changes one visit: one audit row and the stored response. */
 const G_ACTION: GuestWrites = { visits: 0, orders: 0, ledger: 0, notes: 0, audit: 1, idem: 1 };
 
-wtest('queue-action guest: AC-B5 advance through every edge (L+N) — tea queued→preparing→served (Staff 1), served→completed (center admin: staff complete the tea; the shake unlocks), shake queued→preparing→served (Staff 1): each 200 with the 05 body, one order.advanced row and the stored response; the visit ends completed/served with no ledger row', async () => {
+// 11 A5 (U-9, owner default 22 Dec 23:09): the walk is start + step through ready (Staff 1 owns each order); the body
+// gains ownerId (open states only) and the audit after gains owner_id (Staff 1, historical for the centre admin's Tea done).
+wtest('queue-action guest: AC-B5 start/step through every edge (L+N) — tea start→preparing, step →ready→served (Staff 1), served→completed (center admin: staff complete the tea; the shake unlocks), shake start→preparing, step →ready→served (Staff 1): each 200 with the body + ownerId, one order.advanced row and the stored response; the visit ends completed/served with no ledger row', async () => {
   const c = await ctx();
   const g = await newGuest(c);
   try {
     const edges: [Actor, 'tea' | 'shake', string, string, string, string, string, string][] = [
       // actor, kind, from, to, tea after, shake after, visit after, role
       [c.staff1, 'tea', 'queued', 'preparing', 'preparing', 'locked', 'active', 'staff'],
-      [c.staff1, 'tea', 'preparing', 'served', 'served', 'locked', 'active', 'staff'],
+      [c.staff1, 'tea', 'preparing', 'ready', 'ready', 'locked', 'active', 'staff'],
+      [c.staff1, 'tea', 'ready', 'served', 'served', 'locked', 'active', 'staff'],
       [c.ca, 'tea', 'served', 'completed', 'completed', 'queued', 'active', 'center_admin'],
       [c.staff1, 'shake', 'queued', 'preparing', 'completed', 'preparing', 'active', 'staff'],
-      [c.staff1, 'shake', 'preparing', 'served', 'completed', 'served', 'completed', 'staff'],
+      [c.staff1, 'shake', 'preparing', 'ready', 'completed', 'ready', 'active', 'staff'],
+      [c.staff1, 'shake', 'ready', 'served', 'completed', 'served', 'completed', 'staff'],
     ];
     for (const [actor, kind, from, to, tea, shake, visit, role] of edges) {
       const label = `${kind} ${from}→${to}`;
       const orderId = kind === 'tea' ? g.teaId : g.shakeId;
-      const body = advanceBody(orderId, from);
+      const body = from === 'queued' ? startBody(orderId) : stepBody(orderId, from);
       let r = null as Res | null;
       const d = await delta(c.c.id, actor.id, async () => {
         r = await qa(actor, body);
       });
       assertCode(r!, 200, {
         ok: true, noop: false, orderId, kind, state: to, visitId: g.visitId, visitStatus: visit, tokenNo: g.tokenNo,
-        teaState: tea, shakeState: shake,
+        teaState: tea, shakeState: shake, ownerId: to === 'preparing' || to === 'ready' ? c.staff1.id : null,
       }, label);
       assertEquals(d, G_ACTION, `${label}: one audit row and the stored response, nothing else`);
       const a = await admin.from('audit_events').select('actor_id, actor_role, action, object_id, before, after')
@@ -661,7 +665,7 @@ wtest('queue-action guest: AC-B5 advance through every edge (L+N) — tea queued
       assertEquals(a.data, [{
         actor_id: actor.id, actor_role: role, action: 'order.advanced', object_id: orderId, before: { state: from },
         after: {
-          state: to, kind, visit_id: g.visitId, token_no: g.tokenNo, shake_unlocked: kind === 'tea' && to === 'completed',
+          state: to, kind, visit_id: g.visitId, token_no: g.tokenNo, owner_id: c.staff1.id, shake_unlocked: kind === 'tea' && to === 'completed',
           visit_completed: kind === 'shake' && to === 'served',
         },
       }], `${label}: exactly one order.advanced row`);
@@ -961,7 +965,8 @@ ltest('queue-action guest: 10 AC-18 malformed iceId and iceId on other actions �
         'bad iceId + shakeId null');
       for (const iceId of [t.ice.withIce, null]) {
         for (const [label, body] of [
-          ['advance', { ...advanceBody(ids.order, 'queued'), iceId }],
+          ['start', { ...startBody(ids.order), iceId }], // 11 A5: advance retired (value swap, owner default)
+          ['step', { ...stepBody(ids.order, 'preparing'), iceId }],
           ['tea_done', { ...teaDoneBody(ids.visit), iceId }],
           ['cancel', { ...cancelBody(ids.visit, REASON, false), iceId }],
           ['refund', { ...refundBody(ids.visit, REASON), iceId }],

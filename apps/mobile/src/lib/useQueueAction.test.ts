@@ -47,9 +47,10 @@ const { join } = jest.requireActual<{ join: (...parts: string[]) => string }>('p
 const ORDER_1 = '33333333-0000-4000-8000-000000000001';
 const ORDER_2 = '33333333-0000-4000-8000-000000000002';
 const VISIT_1 = '22222222-0000-4000-8000-000000000001';
-const ADVANCE_1 = { action: 'advance' as const, orderId: ORDER_1, expectedState: 'queued' as const };
-const ADVANCE_1B = { action: 'advance' as const, orderId: ORDER_1, expectedState: 'preparing' as const };
-const ADVANCE_2 = { action: 'advance' as const, orderId: ORDER_2, expectedState: 'queued' as const };
+// 11 A5 (E-16, AC-31): `advance` is retired; a queued order is started, a preparing one stepped.
+const ADVANCE_1 = { action: 'start' as const, orderId: ORDER_1 };
+const ADVANCE_1B = { action: 'step' as const, orderId: ORDER_1, expectedState: 'preparing' as const };
+const ADVANCE_2 = { action: 'start' as const, orderId: ORDER_2 };
 const TEA_DONE_1 = { action: 'tea_done' as const, visitId: VISIT_1 };
 const CARD_1 = `tea:${ORDER_1}`;
 const CARD_2 = `tea:${ORDER_2}`;
@@ -229,6 +230,20 @@ describe('useQueueAction (AC-29)', () => {
     for (const f of ['queue.ts', 'useQueueAction.ts']) {
       const src = readFileSync(join(__dirname, f), 'utf8');
       expect(src).not.toMatch(/['"`](cancel|refund)['"`]/);
+    }
+  });
+
+  // 11 A5 (AC-22/AC-31, P-5): no mobile source sends the retired `advance` action (a pre-11 body is a 400).
+  it('no queue source names the retired action advance (11 A5)', () => {
+    for (const f of [
+      'queue.ts',
+      'useQueueAction.ts',
+      '../components/queue/QueueOrderCard.tsx',
+      '../components/queue/WaitingForTeaCard.tsx',
+      '../components/queue/QueueScreen.tsx',
+    ]) {
+      const src = readFileSync(join(__dirname, f), 'utf8');
+      expect({ f, hit: /['"`]advance['"`]/.test(src) }).toEqual({ f, hit: false });
     }
   });
 });

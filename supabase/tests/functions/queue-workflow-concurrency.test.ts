@@ -1,0 +1,517 @@
+// 11 step A5 (spec Test strategy §2 R-1, R-2, R-2b, R-5, R-6, R-7, R-9 (start); plan A5). Real concurrency on
+// public.queue_start_order: two (or five) direct Postgres sessions call the SQL function the way queue-action does
+// (service-role definer, D-22). pgTAP runs in one session, so the races live here. A6 appends R-3, R-4, R-8 and R-9
+// (takeover); A10 appends the R-5 8c variant and the part 8 SQL proof (§4).
+// Forced cases: T1 = a transaction held open on its own connection; T2 is sent on another connection and is proven
+// blocked by T1 (pg_blocking_pids, a row-lock wait in a statement that names the function, after its idempotency
+// claim: granted RowExclusiveLock on idempotency_keys and an xid) before T1 commits; afterwards the stored idempotency
+// row's xmin must equal the blocked backend's xid, so the answer is the blocked execution's, not a second one.
+// Local stack only (ci.yml functions job): every case is ignored unless SUPABASE_URL and SUPABASE_DB_URL are local.
+// Data (docs/test-data.md, D-38): one throwaway centre e2e-tmp-<runId>-<n> per case (so FIFO sees only that case's
+// visits), deactivated by cleanup; staff and members are new member-pool users (+91 90000 6xxxx–9xxxx, "E2E Tmp Member
+// <runId> <n>"), never deleted; each member gets an own grant of the one credit it debits; every visit a case creates
+// is ended (queue_cancel_visit, refund false) in the finally block. Fixture wallets are never touched. No log line
+// carries a phone, name, PIN or token; ids only.
+// Expected RED before 11-A5 (CI functions): public.queue_start_order does not exist (42883 "function ... does not
+// exist") in every case; setup (centres, users, grants, check-ins, cancels) is green before A5.
+// Env: SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_DB_URL (default the local stack).
+import { assert, assertEquals } from 'jsr:@std/assert@1';
+import { Client } from 'jsr:@db/postgres@0.19.5';
+import { Personas, type Persona } from './test-utils/personas.ts';
+import { checkinBody, checkinCenter, type CheckinCenter, checkinRequestHash, sha256Hex } from './test-utils/checkin.ts';
+import { endVisit, ensureMembership, ensureRole, grant } from './test-utils/queue.ts';
+
+const URL_ = Deno.env.get('SUPABASE_URL') ?? '';
+const SERVICE = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
+const LOCAL = /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/.test(URL_) && SERVICE !== '';
+const DB_URL = Deno.env.get('SUPABASE_DB_URL') ?? 'postgresql://postgres:postgres@127.0.0.1:54322/postgres';
+const DB_LOCAL = /^postgres(ql)?:\/\/[^@/]*@(127\.0\.0\.1|localhost)(:\d+)?\//.test(DB_URL);
+const T = { ignore: !(LOCAL && DB_LOCAL), sanitizeOps: false, sanitizeResources: false };
+
+const personas = new Personas();
+const admin = personas.admin;
+const created: { visitId: string; staff: string }[] = [];
+
+// --- direct Postgres ----------------------------------------------------------------------------------------------
+const opened = new Set<Client>();
+async function connect(): Promise<Client> {
+  if (!DB_LOCAL) throw new Error('queue-workflow-concurrency runs only against the local stack');
+  const u = new URL(DB_URL);
+  const c = new Client({
+    hostname: u.hostname, port: Number(u.port || '5432'), user: decodeURIComponent(u.username),
+    password: decodeURIComponent(u.password), database: u.pathname.slice(1) || 'postgres', tls: { enabled: false },
+  });
+  await c.connect();
+  opened.add(c);
+  return c;
+}
+async function disconnect(c: Client): Promise<void> {
+  opened.delete(c);
+  await c.end().catch(() => {});
+}
+async function q<R>(c: Client, text: string, ...args: unknown[]): Promise<R[]> {
+  return (await c.queryObject<R>(text, args)).rows;
+}
+// deno-lint-ignore no-explicit-any
+async function one(c: Client, text: string, ...args: unknown[]): Promise<any> {
+  const [{ r }] = await q<{ r: unknown }>(c, text, ...args);
+  return typeof r === 'string' ? JSON.parse(r) : r;
+}
+let pollP: Promise<Client> | null = null;
+const poller = () => (pollP ??= connect());
+
+const START_SQL = 'select public.queue_start_order($1::uuid, $2::uuid, $3::text, $4::uuid) as r';
+const STEP_SQL = 'select public.queue_advance_order($1::uuid, $2::uuid, $3::text, $4::uuid, $5::text) as r';
+const CANCEL_SQL = "select public.queue_cancel_visit($1::uuid, $2::uuid, $3::text, $4::uuid, 'E2E 11 race', false) as r";
+const DEACTIVATE_SQL = "select public.admin_set_center_active($1::uuid, $2::uuid, $3::text, $4::uuid, false, 'E2E 11 race') as r";
+const CHECKIN_SQL =
+  'select public.member_check_in($1::uuid, $2::uuid, $3::text, $4::text, $5::uuid, $6::boolean, $7::uuid, $8::uuid, $9::integer) as r';
+
+type Call = { key: string; hash: string };
+async function call(): Promise<Call> {
+  return { key: crypto.randomUUID(), hash: await sha256Hex(crypto.randomUUID()) };
+}
+// deno-lint-ignore no-explicit-any
+async function start(c: Client, actor: string, orderId: string, k?: Call): Promise<any> {
+  const x = k ?? await call();
+  return one(c, START_SQL, actor, x.key, x.hash, orderId);
+}
+// deno-lint-ignore no-explicit-any
+async function step(c: Client, actor: string, orderId: string, expected: string): Promise<any> {
+  const x = await call();
+  return one(c, STEP_SQL, actor, x.key, x.hash, orderId, expected);
+}
+
+/** T1: a transaction held open on its own connection. */
+async function openT1() {
+  const conn = await connect();
+  await conn.queryArray('begin');
+  const [{ pid }] = await q<{ pid: number }>(conn, 'select pg_backend_pid() as pid');
+  let open = true;
+  return {
+    conn, pid,
+    async commit() { if (open) { open = false; await conn.queryArray('commit'); } },
+    async close() {
+      if (open) { open = false; await conn.queryArray('rollback').catch(() => {}); }
+      await disconnect(conn);
+    },
+  };
+}
+
+type Waiter = { pid: number; xid: string; waitEvent: string };
+const WAITER_SQL = `select a.pid, a.wait_event, a.backend_xid::text as xid
+     from pg_stat_activity a
+    where $1::int = any (pg_blocking_pids(a.pid))
+      and a.wait_event_type = 'Lock'
+      and a.wait_event in ('transactionid', 'tuple')
+      and a.pid not in ($1::int, pg_backend_pid())
+      and strpos(a.query, $2::text) > 0
+      and a.backend_xid is not null
+      and exists (select 1 from pg_locks l
+                   where l.pid = a.pid and l.locktype = 'relation'
+                     and l.relation = 'public.idempotency_keys'::regclass
+                     and l.mode = 'RowExclusiveLock' and l.granted)
+    order by a.pid`;
+
+/** Waits until a session running `fn` is blocked by T1 (`pid`) past its idempotency claim; fails if `pending`
+ * settles first or nothing is seen within 5 s. */
+async function waitBlocked(pid: number, pending: Promise<unknown>, fn: string, label: string): Promise<Waiter> {
+  const settled: { done: boolean; v?: unknown } = { done: false };
+  pending.then((v) => { settled.done = true; settled.v = v; }, (e) => { settled.done = true; settled.v = String(e); });
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
+    if (settled.done) throw new Error(`harness: ${label} never blocked on T1 (finished first: ${JSON.stringify(settled.v)?.slice(0, 200)})`);
+    const rows = await q<{ pid: number; wait_event: string; xid: string }>(await poller(), WAITER_SQL, pid, fn);
+    if (rows.length > 0) {
+      assertEquals(rows.length, 1, `${label}: exactly one session blocked by T1`);
+      console.log(`waitBlocked ${label} (${fn}): pid ${rows[0].pid} xid ${rows[0].xid} wait_event ${rows[0].wait_event}`);
+      return { pid: rows[0].pid, xid: rows[0].xid, waitEvent: rows[0].wait_event };
+    }
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  throw new Error(`harness: ${label} never blocked on T1 (no ${fn} session past its claim in a row-lock wait within 5 s)`);
+}
+
+/** The answer comes from the blocked execution: the stored idempotency row's xmin = the waiter's xid. */
+async function assertFromWaiter(w: Waiter, actor: string, key: string, label: string): Promise<void> {
+  const rows = await q<{ xmin: string }>(await poller(),
+    'select xmin::text as xmin from public.idempotency_keys where actor_id = $1::uuid and key = $2::uuid', actor, key);
+  assertEquals(rows[0]?.xmin ?? 'none', w.xid, `${label}: stored idempotency xmin = blocked backend xid`);
+}
+
+// --- data ---------------------------------------------------------------------------------------------------------
+type V = { visitId: string; teaId: string; shakeId: string; tokenNo: number; member: string };
+
+async function staffAt(...centers: CheckinCenter[]): Promise<Persona> {
+  const p = await personas.poolMember({ role: 'staff', centerId: centers[0].id });
+  for (const c of centers.slice(1)) await ensureRole(admin, p.id, 'staff', c.id);
+  return p;
+}
+
+/** A fresh pool member with one own credit at `c`, then a committed check-in (direct SQL, as member-checkin calls it). */
+async function checkIn(c: CheckinCenter, staffForCleanup: string, conn?: Client): Promise<V> {
+  const m = await personas.poolMember();
+  await grant(personas, await ensureMembership(personas, m, c.id), 1);
+  const r = await checkInOn(conn ?? await poller(), m.id, c);
+  if (r?.ok !== true) throw new Error(`setup: check-in refused (${JSON.stringify(r?.code ?? null)})`);
+  return await visitOf(r.visitId as string, m.id, staffForCleanup);
+}
+// deno-lint-ignore no-explicit-any
+async function checkInOn(conn: Client, member: string, c: CheckinCenter): Promise<any> {
+  const body = checkinBody(c);
+  const hash = await checkinRequestHash(body);
+  return one(conn, CHECKIN_SQL, member, body.idempotencyKey, hash, c.slug, body.teaFlavorId, body.surprise,
+    body.temperatureId, body.shakeId, null);
+}
+async function visitOf(visitId: string, member: string, staffForCleanup: string): Promise<V> {
+  created.push({ visitId, staff: staffForCleanup });
+  const rows = await q<{ id: string; kind: string; token_no: number }>(await poller(),
+    'select o.id::text as id, o.kind::text as kind, v.token_no from public.orders o join public.visits v on v.id = o.visit_id where o.visit_id = $1::uuid',
+    visitId);
+  const tea = rows.find((r) => r.kind === 'tea');
+  const shake = rows.find((r) => r.kind === 'shake');
+  if (!tea || !shake) throw new Error('setup: visit without tea and shake');
+  return { visitId, teaId: tea.id, shakeId: shake.id, tokenNo: Number(rows[0].token_no), member };
+}
+
+type OrderRow = { state: string; owner_id: string | null };
+async function orderRow(orderId: string): Promise<OrderRow> {
+  const [r] = await q<OrderRow>(await poller(), 'select state::text as state, owner_id::text as owner_id from public.orders where id = $1::uuid', orderId);
+  return r;
+}
+async function openOf(owner: string): Promise<number> {
+  const [r] = await q<{ n: number }>(await poller(),
+    "select count(*)::int as n from public.orders where owner_id = $1::uuid and state in ('preparing','ready')", owner);
+  return r.n;
+}
+async function auditFor(keys: string[]): Promise<{ action: string; object_id: string }[]> {
+  return await q(await poller(),
+    'select action, object_id::text as object_id from public.audit_events where request_id = any($1::uuid[])', keys);
+}
+async function idemFor(actor: string, keys: string[]) {
+  // deno-lint-ignore no-explicit-any
+  return await q<{ action: string; response: any }>(await poller(),
+    'select action, response from public.idempotency_keys where actor_id = $1::uuid and key = any($2::uuid[])', actor, keys);
+}
+/** Walks a tea queued → served (start, ready, served) by `s`; `s` holds no open order afterwards (served is not open). */
+async function serveTea(s: string, v: V): Promise<void> {
+  const c = await poller();
+  const r0 = await start(c, s, v.teaId);
+  assert(r0?.ok === true, `setup: start tea (${JSON.stringify(r0?.code ?? null)})`);
+  for (const e of ['preparing', 'ready']) {
+    const r = await step(c, s, v.teaId, e);
+    assert(r?.ok === true, `setup: step tea from ${e} (${JSON.stringify(r?.code ?? null)})`);
+  }
+}
+
+function settledCodes(rs: { ok?: boolean; code?: string }[]): string[] {
+  return rs.map((r) => (r?.ok === true ? 'ok' : String(r?.code))).sort();
+}
+
+// --- R-1 ----------------------------------------------------------------------------------------------------------
+Deno.test({
+  ...T,
+  name: 'R-1(a) two staff start the same FIFO-first token at once → one 200, one stored state_changed {preparing}; one owner, one audit row, 2 idempotency rows',
+  fn: async () => {
+    const c = await checkinCenter(personas);
+    const [s1, s2] = [await staffAt(c), await staffAt(c)];
+    const v = await checkIn(c, s1.id);
+    const [c1, c2] = [await connect(), await connect()];
+    try {
+      const [k1, k2] = [await call(), await call()];
+      const [r1, r2] = await Promise.all([start(c1, s1.id, v.teaId, k1), start(c2, s2.id, v.teaId, k2)]);
+      assertEquals(settledCodes([r1, r2]), ['ok', 'state_changed'], `answers ${JSON.stringify([r1?.code, r2?.code])}`);
+      const [win, lose, winKey, loseKey, loser] = r1.ok === true ? [s1, r2, k1, k2, s2] : [s2, r1, k2, k1, s1];
+      assertEquals(lose.currentState, 'preparing', 'loser: currentState preparing');
+      assertEquals(lose.tokenNo, v.tokenNo, 'loser: tokenNo');
+      assertEquals(await orderRow(v.teaId), { state: 'preparing', owner_id: win.id }, 'one owner = the winner');
+      const audit = await auditFor([k1.key, k2.key]);
+      assertEquals(audit.map((a) => [a.action, a.object_id]), [['order.advanced', v.teaId]], 'exactly one order.advanced row');
+      assertEquals((await idemFor(win.id, [winKey.key])).map((r) => r.action), ['order.start'], 'winner idempotency row');
+      const stored = await idemFor(loser.id, [loseKey.key]);
+      assertEquals(stored.length, 1, 'loser idempotency row stored');
+      assertEquals(stored[0].response, lose, 'the stored response = the loser answer');
+    } finally {
+      await disconnect(c1);
+      await disconnect(c2);
+    }
+  },
+});
+
+Deno.test({
+  ...T,
+  name: 'R-1(b) forced: T1 start uncommitted, T2 start of the same token blocks; T1 commits → T2 state_changed {preparing}',
+  fn: async () => {
+    const c = await checkinCenter(personas);
+    const [s1, s2] = [await staffAt(c), await staffAt(c)];
+    const v = await checkIn(c, s1.id);
+    const t1 = await openT1();
+    const c2 = await connect();
+    try {
+      const r1 = await start(t1.conn, s1.id, v.teaId);
+      assertEquals(r1?.ok, true, `T1 start (${JSON.stringify(r1?.code ?? null)})`);
+      const k2 = await call();
+      const pending = start(c2, s2.id, v.teaId, k2);
+      const w = await waitBlocked(t1.pid, pending, 'queue_start_order', 'R-1(b) T2');
+      await t1.commit();
+      const r2 = await pending;
+      assertEquals(r2?.code, 'state_changed', `T2 answer ${JSON.stringify(r2)}`);
+      assertEquals(r2.currentState, 'preparing', 'T2 currentState');
+      await assertFromWaiter(w, s2.id, k2.key, 'R-1(b)');
+      assertEquals(await orderRow(v.teaId), { state: 'preparing', owner_id: s1.id }, 'owner = T1 staff');
+    } finally {
+      await t1.close();
+      await disconnect(c2);
+    }
+  },
+});
+
+// --- R-2 / R-2b ---------------------------------------------------------------------------------------------------
+/** Two FIFO-first orders for one person: tea of V1 at `a` and shake of V2 at `b` (V2's tea completed by a helper). */
+async function pairR2(a: CheckinCenter, b: CheckinCenter, s: Persona): Promise<{ teaV1: string; shakeV2: string }> {
+  const helper = await staffAt(b);
+  const v2 = await checkIn(b, helper.id);
+  await serveTea(helper.id, v2);
+  const r = await step(await poller(), helper.id, v2.teaId, 'served');
+  assert(r?.ok === true, `setup: Tea done (${JSON.stringify(r?.code ?? null)})`);
+  assertEquals((await orderRow(v2.shakeId)).state, 'queued', 'setup: V2 shake unlocked');
+  const v1 = await checkIn(a, s.id);
+  return { teaV1: v1.teaId, shakeV2: v2.shakeId };
+}
+
+async function r2AtOnce(a: CheckinCenter, b: CheckinCenter, s: Persona, label: string) {
+  const p = await pairR2(a, b, s);
+  const [c1, c2] = [await connect(), await connect()];
+  try {
+    const [r1, r2] = await Promise.all([start(c1, s.id, p.teaV1), start(c2, s.id, p.shakeV2)]);
+    assertEquals(settledCodes([r1, r2]), ['ok', 'open_token_exists'], `${label}: answers ${JSON.stringify([r1?.code, r2?.code])}`);
+    const [win, lose] = r1.ok === true ? [r1, r2] : [r2, r1];
+    if (lose.orderId !== null) assertEquals(lose.orderId, win.orderId, `${label}: open_token_exists names the winner`);
+    assertEquals(await openOf(s.id), 1, `${label}: never two open orders for one person`);
+  } finally {
+    await disconnect(c1);
+    await disconnect(c2);
+  }
+}
+
+async function r2Forced(a: CheckinCenter, b: CheckinCenter, s: Persona, label: string) {
+  const p = await pairR2(a, b, s);
+  const t1 = await openT1();
+  const c2 = await connect();
+  try {
+    const r1 = await start(t1.conn, s.id, p.teaV1);
+    assertEquals(r1?.ok, true, `${label}: T1 start (${JSON.stringify(r1?.code ?? null)})`);
+    const k2 = await call();
+    const pending = start(c2, s.id, p.shakeV2, k2);
+    const w = await waitBlocked(t1.pid, pending, 'queue_start_order', `${label} T2`);
+    await t1.commit();
+    const r2 = await pending;
+    assertEquals(r2?.code, 'open_token_exists', `${label}: T2 answer ${JSON.stringify(r2)}`);
+    assert(r2.orderId === null || r2.orderId === p.teaV1, `${label}: open_token_exists names T1's order or is null (race path)`);
+    await assertFromWaiter(w, s.id, k2.key, label);
+    const stored = await idemFor(s.id, [k2.key]);
+    assertEquals(stored[0]?.response, r2, `${label}: open_token_exists stored`);
+    assertEquals(await orderRow(p.shakeV2), { state: 'queued', owner_id: null }, `${label}: T2 order unchanged`);
+    assertEquals(await openOf(s.id), 1, `${label}: never two open orders for one person`);
+  } finally {
+    await t1.close();
+    await disconnect(c2);
+  }
+}
+
+Deno.test({
+  ...T,
+  name: 'R-2 one person starts tea (V1) and shake (V2) at once from two sessions → one ok, one open_token_exists; never two open orders',
+  fn: async () => {
+    const c = await checkinCenter(personas);
+    await r2AtOnce(c, c, await staffAt(c), 'R-2(a)');
+  },
+});
+
+Deno.test({
+  ...T,
+  name: 'R-2 forced: T1 start uncommitted, T2 (same person, other order) waits on the one-open index entry → open_token_exists after T1 commits',
+  fn: async () => {
+    const c = await checkinCenter(personas);
+    await r2Forced(c, c, await staffAt(c), 'R-2(b)');
+  },
+});
+
+Deno.test({
+  ...T,
+  name: 'R-2b across two centres: one person staff at A and B starts at A and B at once and forced → one ok, one open_token_exists (P-2)',
+  fn: async () => {
+    const [a, b] = [await checkinCenter(personas), await checkinCenter(personas)];
+    await r2AtOnce(a, b, await staffAt(a, b), 'R-2b(a)');
+    const [a2, b2] = [await checkinCenter(personas), await checkinCenter(personas)];
+    await r2Forced(a2, b2, await staffAt(a2, b2), 'R-2b(b)');
+  },
+});
+
+// --- R-5 ----------------------------------------------------------------------------------------------------------
+Deno.test({
+  ...T,
+  name: 'R-5 start ∥ an uncommitted check-in at the centre: the start of a later-unlocked shake succeeds without waiting on T1 (lock_timeout 2 s); T1 commits',
+  fn: async () => {
+    const c = await checkinCenter(personas);
+    const [s0, s1] = [await staffAt(c), await staffAt(c)];
+    const v0 = await checkIn(c, s0.id);
+    await serveTea(s0.id, v0); // tea served, s0 free
+    const m1 = await personas.poolMember();
+    await grant(personas, await ensureMembership(personas, m1, c.id), 1);
+    const t1 = await openT1();
+    const c2 = await connect();
+    try {
+      const ci = await checkInOn(t1.conn, m1.id, c); // uncommitted: its tea queued_at = t0
+      assertEquals(ci?.ok, true, `T1 check-in (${JSON.stringify(ci?.code ?? null)})`);
+      const done = await step(await poller(), s0.id, v0.teaId, 'served'); // committed: V0 shake queued_at > t0
+      assertEquals(done?.ok, true, `Tea done (${JSON.stringify(done?.code ?? null)})`);
+      await c2.queryArray("set lock_timeout = '2s'");
+      const t0 = Date.now();
+      const r = await start(c2, s1.id, v0.shakeId);
+      const ms = Date.now() - t0;
+      assertEquals(r?.ok, true, `start while T1 is open: ${JSON.stringify(r)}`);
+      assert(ms < 2_000, `start did not wait on T1 (${ms} ms)`);
+      await t1.commit();
+      created.push({ visitId: ci.visitId as string, staff: s1.id });
+      assertEquals(await orderRow(v0.shakeId), { state: 'preparing', owner_id: s1.id }, 'shake started by s1');
+    } finally {
+      await t1.close();
+      await disconnect(c2);
+    }
+  },
+});
+
+// --- R-6 ----------------------------------------------------------------------------------------------------------
+Deno.test({
+  ...T,
+  name: 'R-6(i) forced: staff cancel uncommitted, start of the same visit blocks → visit_not_active after the cancel commits',
+  fn: async () => {
+    const c = await checkinCenter(personas);
+    const [s1, s2] = [await staffAt(c), await staffAt(c)];
+    const v = await checkIn(c, s1.id);
+    const t1 = await openT1();
+    const c2 = await connect();
+    try {
+      const x = await call();
+      const cr = await one(t1.conn, CANCEL_SQL, s1.id, x.key, x.hash, v.visitId);
+      assertEquals(cr?.ok, true, `T1 cancel (${JSON.stringify(cr?.code ?? null)})`);
+      const k2 = await call();
+      const pending = start(c2, s2.id, v.teaId, k2);
+      const w = await waitBlocked(t1.pid, pending, 'queue_start_order', 'R-6(i) start');
+      await t1.commit();
+      const r = await pending;
+      assertEquals(r?.code, 'visit_not_active', `start answer ${JSON.stringify(r)}`);
+      await assertFromWaiter(w, s2.id, k2.key, 'R-6(i)');
+      assertEquals(await orderRow(v.teaId), { state: 'cancelled', owner_id: null }, 'tea cancelled, no owner');
+      assertEquals(await openOf(s2.id), 0, 's2 holds no open order');
+    } finally {
+      await t1.close();
+      await disconnect(c2);
+    }
+  },
+});
+
+Deno.test({
+  ...T,
+  name: 'R-6(ii) forced: start uncommitted, staff cancel of the same visit blocks → cancel ok after the start commits; the owner is freed and starts the next token at once',
+  fn: async () => {
+    const c = await checkinCenter(personas);
+    const [s1, s2] = [await staffAt(c), await staffAt(c)];
+    const v = await checkIn(c, s1.id);
+    const next = await checkIn(c, s1.id);
+    const t1 = await openT1();
+    const c2 = await connect();
+    try {
+      const r1 = await start(t1.conn, s1.id, v.teaId);
+      assertEquals(r1?.ok, true, `T1 start (${JSON.stringify(r1?.code ?? null)})`);
+      const x = await call();
+      const pending = one(c2, CANCEL_SQL, s2.id, x.key, x.hash, v.visitId);
+      const w = await waitBlocked(t1.pid, pending, 'queue_cancel_visit', 'R-6(ii) cancel');
+      await t1.commit();
+      const cr = await pending;
+      assertEquals(cr?.ok, true, `cancel answer ${JSON.stringify(cr)}`);
+      await assertFromWaiter(w, s2.id, x.key, 'R-6(ii)');
+      assertEquals((await orderRow(v.teaId)).state, 'cancelled', 'started tea cancelled');
+      assertEquals(await openOf(s1.id), 0, 'the owner is freed by the cancel');
+      const r2 = await start(await poller(), s1.id, next.teaId);
+      assertEquals(r2?.ok, true, `the same staff starts the next token at once (${JSON.stringify(r2?.code ?? null)})`);
+    } finally {
+      await t1.close();
+      await disconnect(c2);
+    }
+  },
+});
+
+// --- R-7 ----------------------------------------------------------------------------------------------------------
+Deno.test({
+  ...T,
+  name: 'R-7 forced: centre deactivation uncommitted, start blocks on the centre → stored center_inactive, 0 writes besides the idempotency row',
+  fn: async () => {
+    const c = await checkinCenter(personas);
+    const s = await staffAt(c);
+    const v = await checkIn(c, s.id);
+    const pa = await personas.platformAdmin();
+    const t1 = await openT1();
+    const c2 = await connect();
+    try {
+      const x = await call();
+      const d = await one(t1.conn, DEACTIVATE_SQL, pa.id, x.key, x.hash, c.id);
+      assertEquals(d?.ok, true, `T1 deactivate (${JSON.stringify(d?.code ?? null)})`);
+      const k2 = await call();
+      const pending = start(c2, s.id, v.teaId, k2);
+      const w = await waitBlocked(t1.pid, pending, 'queue_start_order', 'R-7 start');
+      await t1.commit();
+      const r = await pending;
+      assertEquals(r?.code, 'center_inactive', `start answer ${JSON.stringify(r)}`);
+      await assertFromWaiter(w, s.id, k2.key, 'R-7');
+      const stored = await idemFor(s.id, [k2.key]);
+      assertEquals(stored[0]?.response, r, 'center_inactive stored');
+      assertEquals(await auditFor([k2.key]), [], 'no audit row');
+      assertEquals(await orderRow(v.teaId), { state: 'queued', owner_id: null }, 'order unchanged');
+    } finally {
+      await t1.close();
+      await disconnect(c2);
+    }
+  },
+});
+
+// --- R-9 (start) --------------------------------------------------------------------------------------------------
+Deno.test({
+  ...T,
+  name: 'R-9 same key ×5 for start at once → five identical bodies, one transition, one audit row',
+  fn: async () => {
+    const c = await checkinCenter(personas);
+    const s = await staffAt(c);
+    const v = await checkIn(c, s.id);
+    const conns = await Promise.all([0, 1, 2, 3, 4].map(() => connect()));
+    try {
+      const k = await call();
+      const rs = await Promise.all(conns.map((cn) => start(cn, s.id, v.teaId, k)));
+      for (let i = 1; i < 5; i++) assertEquals(rs[i], rs[0], `body ${i} = body 0`);
+      assertEquals(rs[0]?.ok, true, `answer ${JSON.stringify(rs[0])}`);
+      assertEquals(rs[0].noop, false, 'one transition (not a noop)');
+      assertEquals(rs[0].ownerId, s.id, 'ownerId');
+      assertEquals((await auditFor([k.key])).length, 1, 'one audit row');
+      assertEquals(await orderRow(v.teaId), { state: 'preparing', owner_id: s.id }, 'one transition');
+    } finally {
+      for (const cn of conns) await disconnect(cn);
+    }
+  },
+});
+
+// --- cleanup ------------------------------------------------------------------------------------------------------
+Deno.test({
+  ...T,
+  name: 'cleanup: every visit of this file ended (no refund), throwaway centres deactivated, connections closed',
+  fn: async () => {
+    try {
+      for (const v of created) await endVisit(admin, v.staff, v.visitId);
+      const problems = await personas.cleanup();
+      assertEquals(problems, [], 'cleanup problems');
+    } finally {
+      if (pollP) await disconnect(await pollP);
+      for (const c of [...opened]) await disconnect(c);
+    }
+  },
+});

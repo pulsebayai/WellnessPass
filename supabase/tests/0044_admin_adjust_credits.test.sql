@@ -268,6 +268,10 @@ create function pg_temp.adv44(p_n int, p_order text, p_expected text) returns js
   select pg_temp.svc44(format(
     'select public.queue_advance_order(%L::uuid, %L::uuid, %L::text, %L::uuid, %L::public.order_state)',
     pg_temp.id44('S'), pg_temp.k44(p_n), pg_temp.h44(p_n), pg_temp.id44(p_order), p_expected)) $$;
+-- 11 A5 (E-5): queued is left only through public.queue_start_order (S becomes the owner; S then steps through ready)
+create function pg_temp.st44(p_n int, p_order text) returns jsonb language sql as $$
+  select pg_temp.svc44(format('select public.queue_start_order(%L::uuid, %L::uuid, %L::text, %L::uuid)',
+    pg_temp.id44('S'), pg_temp.k44(p_n), pg_temp.h44(p_n), pg_temp.id44(p_order))) $$;
 create function pg_temp.cancel44(p_n int, p_visit text, p_refund boolean) returns jsonb language sql as $$
   select pg_temp.svc44(format(
     'select public.queue_cancel_visit(%L::uuid, %L::uuid, %L::text, %L::uuid, %L::text, %L::boolean)',
@@ -290,11 +294,13 @@ begin
   -- V3: served to the end (visit completed / served)
   r := pg_temp.ci44('N3', 903, 'A', 'v44:3');
   if not coalesce((r ->> 'ok')::boolean, false) then return 'check-in N3: ' || r::text; end if;
-  r := pg_temp.adv44(931, 'v44:3:tea', 'queued');    if r ->> 'ok' is distinct from 'true' then return 'adv 931: ' || r::text; end if;
+  r := pg_temp.st44(931, 'v44:3:tea');               if r ->> 'ok' is distinct from 'true' then return 'start 931: ' || r::text; end if;
   r := pg_temp.adv44(932, 'v44:3:tea', 'preparing'); if r ->> 'ok' is distinct from 'true' then return 'adv 932: ' || r::text; end if;
+  r := pg_temp.adv44(936, 'v44:3:tea', 'ready');     if r ->> 'ok' is distinct from 'true' then return 'adv 936: ' || r::text; end if;
   r := pg_temp.adv44(933, 'v44:3:tea', 'served');    if r ->> 'ok' is distinct from 'true' then return 'adv 933: ' || r::text; end if;
-  r := pg_temp.adv44(934, 'v44:3:shake', 'queued');  if r ->> 'ok' is distinct from 'true' then return 'adv 934: ' || r::text; end if;
+  r := pg_temp.st44(934, 'v44:3:shake');             if r ->> 'ok' is distinct from 'true' then return 'start 934: ' || r::text; end if;
   r := pg_temp.adv44(935, 'v44:3:shake', 'preparing'); if r ->> 'ok' is distinct from 'true' then return 'adv 935: ' || r::text; end if;
+  r := pg_temp.adv44(937, 'v44:3:shake', 'ready');   if r ->> 'ok' is distinct from 'true' then return 'adv 937: ' || r::text; end if;
   -- V4: staff cancel, no refund
   r := pg_temp.ci44('N4', 904, 'A', 'v44:4');
   if not coalesce((r ->> 'ok')::boolean, false) then return 'check-in N4: ' || r::text; end if;

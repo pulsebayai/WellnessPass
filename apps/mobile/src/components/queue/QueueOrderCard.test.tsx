@@ -7,8 +7,9 @@
 //     (lib/queue) replaced by a held jest double, so "requests" = calls of `invokeQueueAction` and "same key/body" is
 //     the body the double receives. [open→pinned] The card sends through `queueAction.send(cardKey, request)` /
 //     `queueAction.retry(cardKey)`; cardKey is the card's choice.
-//   - [open→pinned] Request per press: `{ action: 'advance', orderId: <row tea_order_id | shake_order_id>,
-//     expectedState: <row state of that kind> }` (staff "Tea done" is `advance` from `served`; `tea_done` is the
+//   - [open→pinned] Request per press: `{ action: 'step', orderId: <row tea_order_id | shake_order_id>,
+//     expectedState: <row state of that kind> }`, and from `queued` `{ action: 'start', orderId }` (11 A5, AC-31:
+//     `queueActionFor(state)`, never `advance`; staff "Tea done" is `step` from `served`; `tea_done` is the
 //     member's action, spec M2 `member_complete_tea`).
 //   - [open→pinned] After an ok answer the card shows the server state from the reply (`body.state`, the advance
 //     shape of spec M2 (7)) — "✓ <confirmed>" for 800 ms (button `accessibilityState.disabled`, presses send
@@ -317,9 +318,8 @@ describe('QueueOrderCard — action, beat, no answer, state_changed (UX-AC-4, 5,
     await press(primary());
     expect(requests()).toBe(1);
     expect(bodyOf(0)).toEqual({
-      action: 'advance',
+      action: 'start',
       orderId: TEA_1,
-      expectedState: 'queued',
       idempotencyKey: expect.stringMatching(/^[0-9a-f-]{36}$/),
     });
     // Busy: label, disabled, overflow disabled; nothing changes on screen until the answer.
@@ -335,7 +335,7 @@ describe('QueueOrderCard — action, beat, no answer, state_changed (UX-AC-4, 5,
     hold();
     await press(primary('tea', '013'));
     expect(requests()).toBe(2);
-    expect(bodyOf(1)).toMatchObject({ action: 'advance', orderId: TEA_2, expectedState: 'queued' });
+    expect(bodyOf(1)).toEqual({ action: 'start', orderId: TEA_2, idempotencyKey: expect.any(String) });
 
     held.resolve(okBody('tea', 'preparing'));
     await flush();
@@ -393,7 +393,7 @@ describe('QueueOrderCard — action, beat, no answer, state_changed (UX-AC-4, 5,
     hold();
     await press(primary());
     expect(requests()).toBe(2);
-    expect(bodyOf(1)).toMatchObject({ action: 'advance', orderId: TEA_1, expectedState: 'preparing' });
+    expect(bodyOf(1)).toMatchObject({ action: 'step', orderId: TEA_1, expectedState: 'preparing' });
     expect(bodyOf(1).idempotencyKey).not.toBe(bodyOf(0).idempotencyKey);
   });
 
@@ -505,7 +505,7 @@ describe('QueueOrderCard — action, beat, no answer, state_changed (UX-AC-4, 5,
     const first = await render(<Harness rows={[row({ tea_state: 'served' })]} />);
     expect(textOf(primary())).toBe('Tea done');
     await press(primary());
-    expect(bodyOf(0)).toMatchObject({ action: 'advance', orderId: TEA_1, expectedState: 'served' });
+    expect(bodyOf(0)).toMatchObject({ action: 'step', orderId: TEA_1, expectedState: 'served' });
     expect(textOf(primary())).toBe('Saving…');
     held.resolve(okBody('tea', 'completed'));
     await flush();
@@ -531,7 +531,7 @@ describe('QueueOrderCard — action, beat, no answer, state_changed (UX-AC-4, 5,
     );
     expect(textOf(primary('shake'))).toBe('Mark served');
     await press(primary('shake'));
-    expect(bodyOf(1)).toMatchObject({ action: 'advance', orderId: SHAKE_1, expectedState: 'preparing' });
+    expect(bodyOf(1)).toMatchObject({ action: 'step', orderId: SHAKE_1, expectedState: 'preparing' });
     expect(textOf(primary('shake'))).toBe('Marking served…');
     held.resolve(okBody('shake', 'served'));
     await flush();
@@ -756,7 +756,7 @@ describe('QueueOrderCard — 07-B guest rows (UX §B5.1)', () => {
     await press(p);
     expect(requests()).toBe(1);
     expect(bodyOf(0)).toEqual({
-      action: 'advance',
+      action: 'step',
       orderId: TEA_1,
       expectedState: 'served',
       idempotencyKey: expect.stringMatching(/^[0-9a-f-]{36}$/),
