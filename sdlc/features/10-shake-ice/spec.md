@@ -326,7 +326,7 @@ New files are marked **new**; "+" = new cases appended to an existing file (addi
 
 | AC | Type | File | What it proves | Smoke-safe |
 |---|---|---|---|---|
-| AC-1 enum | pgTAP | **new** `supabase/tests/0057_shake_ice_schema.test.sql` | `enum_range` = 4 values in order; USAGE authenticated + service_role only | no (CI) |
+| AC-1 enum | pgTAP | **new** `supabase/tests/0057_shake_ice_schema.test.sql` | `enum_range` = 4 values in order; USAGE for authenticated and service_role unchanged by M1 (PUBLIC USAGE, the Postgres default for types, is kept: M1 changes no grant, so anon also has USAGE through PUBLIC; reviewer N-2) | no (CI) |
 | AC-1 re-apply | script | **new** `supabase/tests/migrations/10_down.test.sh` | M1 re-applied over a type holding the value = no-op | no (local only) |
 | AC-2 columns, FK | pgTAP | 0057 | `ice_id/ice_code/ice_label` appended (attnum > every 09 column), nullable, types; `orders_ice_fk (ice_id, center_id) → menu_items(id, center_id)` ON DELETE RESTRICT; orders grants/policies/index set = 09 (by name); existing rows all-null | no |
 | AC-3 shape | pgTAP | 0057 | tea with any ice column → 23514; shake with 1 or 2 of 3 → 23514 (all 6 partial combinations); shake all-null / all-set → ok; 0024 l.238–266 unedited and green | no |
@@ -336,7 +336,7 @@ New files are marked **new**; "+" = new cases appended to an existing file (addi
 | AC-7 Ice-2 | pgTAP | 0058 | active ice → 200, order stores id/code/label; body `shake` = 09 keys + `iceId`, `iceLabel`; audit `after` = 09 keys + `ice_code` (no label); null / inactive / other-centre / tea-temperature / shake / random-uuid `p_ice_id` → stored `menu_item_unavailable`, Δ visits/orders/ledger/audit = 0 | no |
 | AC-8 Ice-1 | pgTAP | 0058 | single active item: chosen → 200; null → `menu_item_unavailable` (server never picks) | no |
 | AC-9 guest | pgTAP | 0058 | AC-6..AC-8 matrix repeated for `queue_create_guest_visit` (8-positional call; `visit.guest_created` audit gains `ice_code` only with ice; guest shake row user null + ice columns) | no |
-| AC-10 order of checks | pgTAP | 0058 | member: centre inactive / paused / active visit / 0 credits + bad ice → the state code wins (no ice code); guest: inactive centre + bad ice → `center_inactive`; ice refusal stored (same key replays it) | no |
+| AC-10 order of checks | pgTAP | 0058 | member: centre inactive / paused / active visit / 0 credits + bad ice → the state code wins (no ice code); guest: inactive centre + bad ice → `forbidden` (authorisation runs first: no active staff/center_admin role at an inactive centre, as 0049 fb4; reviewer N-2); ice refusal stored (same key replays it) | no |
 | AC-11 snapshot | pgTAP | 0058 | after `admin_rename_menu_item`, `admin_reorder_menu_items`, `admin_set_menu_item_active(false)` on the ice item: the order's `ice_code/ice_label` unchanged; `staff_queue`, `staff_unserved_visits` (cancelled member visit) and `my_visits` show the snapshot | no |
 | AC-12 last item | pgTAP | **new** `0059_admin_menu_ice.test.sql`; 0053/0054/0055 green unedited | deactivate the only active `shake_ice` → ok, 1 `menu.item_deactivated` row; other kinds still `last_active_item`; add/rename/reorder/reactivate/`menu_full` (51st)/`name_taken` (case fold)/`state_changed` on `shake_ice`; class-8 key per kind (`shake_ice` disjoint from `shake`) | no |
 | AC-13 views | pgTAP | 0059 (+ edited 0038, 0029, 0052, see §5) | 25 / 18 columns, `ice_label text` last; `security_invoker`; grants = 09; row sets unchanged for no-ice data | no |

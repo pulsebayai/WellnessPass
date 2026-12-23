@@ -1,5 +1,5 @@
 # UX: 10 shake ice ("With ice" / "Without ice")
-Status: **draft** (designer, 22 Dec 2026) · Feature: 10-shake-ice · Release: R1.1
+Status: **approved** with the 10 spec (owner 22 Dec 2026 18:26 IST; designer Q-1..Q-4 (a)) — was draft (designer, 22 Dec 2026) · Feature: 10-shake-ice · Release: R1.1
 Inputs: approved intent (owner 22 Dec 12:19 IST, Q-1..Q-8 as recommended: kind `shake_ice` "Shake ice"; own `ice_*` order columns; choice shown and required only while the centre has ≥ 1 active ice item; `shake_ice` exempt from `last_active_item`; no backfill; missing `iceId` = null), `sdlc/product/references/ui-reference.md`, 04 UX §5 (Order), 07-B UX §B2–§B5 (guest sheet, staff card), 08-B UX (Drinks menu), 09 `ux.md` (combo copy, visit-card time row), current code on `feat/10-shake-ice` with 09 merged (`OrderScreen.tsx` already shows `Tea + Shake Combo - 1 Credit`).
 This file is the UX section of the 10 spec. The architect copies or links it into `spec.md`; API names, codes and columns are the architect's (names used here, `ice_label`, `iceId`, `shake.iceLabel`, are placeholders until the spec fixes them).
 
@@ -145,6 +145,7 @@ Loading, error, offline, no-permission (staff/member → existing redirect), ina
 | I16 | Console empty, none | `No ice options — members won't be asked.` |
 | I17 | Console empty, inactive only | `No active ice options — members won't be asked. Reactivate one to ask them again.` |
 | I18 | Deactivate dialog, last active ice option, extra paragraph | `It is the last active ice option, so members and staff won't be asked about ice.` |
+| I19 | Console duplicate name (`name_taken`, active item), `shake_ice` | `There is already an ice option called {name}.` (owner default (standing instruction 22 Dec 23:09); other kinds keep "a") |
 `·` = U+00B7 with one space each side; `—` = U+2014 with one space each side (as the existing strings). Unchanged strings reused: `That choice isn't available now. Choose another.`, all 08-B dialog/alert copy with the I15 words.
 
 ## 7. UX acceptance criteria
