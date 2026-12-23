@@ -37,9 +37,6 @@
     "experiments": {
       "typedRoutes": true
     },
-    "platforms": [
-      "android"
-    ],
     "runtimeVersion": {
       "policy": "appVersion"
     },

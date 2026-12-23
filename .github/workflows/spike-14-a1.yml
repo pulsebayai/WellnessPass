@@ -1,0 +1,98 @@
+# SPIKE 14-A1 (feature 14 plan S1): throwaway, never merged. Ephemeral local stack only; no secrets.
+name: spike-14-a1
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  spike:
+    name: spike 14-A1
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: supabase/setup-cli@v1
+        with: { version: 3.4.0 }
+      - name: Start local Supabase (ephemeral ports below 54000, #24; retries once if runner ports collide)
+        run: sudo sysctl -qw net.ipv4.ip_local_port_range="32768 54000" && supabase start -x studio,imgproxy,vector,logflare,supavisor,postgres-meta,storage-api,realtime || { supabase stop --no-backup || true; sleep 10; supabase start -x studio,imgproxy,vector,logflare,supavisor,postgres-meta,storage-api,realtime; }
+      - name: Disable wp-* cron jobs (local stack only; 05 M3)
+        run: psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -v ON_ERROR_STOP=1 -c "do \$\$ begin if to_regclass('cron.job') is not null then perform cron.alter_job(jobid, active := false) from cron.job where jobname like 'wp-%'; end if; end \$\$;"
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - name: Export local keys
+        run: |
+          supabase status -o env > /tmp/st.env
+          set -a; . /tmp/st.env; set +a
+          {
+            echo "SUPABASE_URL=${API_URL}"
+            echo "SUPABASE_ANON_KEY=${ANON_KEY:-$PUBLISHABLE_KEY}"
+          } >> "$GITHUB_ENV"
+      - name: (1) CORS through the local gateway
+        run: |
+          probe() {
+            local label="$1" origin="$2"
+            echo "::group::$label"
+            echo "--- OPTIONS member-checkin (Origin: ${origin:-<none>})"
+            curl -s -D - -o /dev/null -X OPTIONS "$SUPABASE_URL/functions/v1/member-checkin" \
+              ${origin:+-H "Origin: $origin"} -H 'Access-Control-Request-Method: POST' \
+              -H 'Access-Control-Request-Headers: authorization, apikey, content-type, x-client-info, x-region' | tr -d '\r'
+            echo "--- token-less POST member-checkin (Origin: ${origin:-<none>})"
+            curl -s -D - -o /tmp/body -X POST "$SUPABASE_URL/functions/v1/member-checkin" \
+              ${origin:+-H "Origin: $origin"} -H "apikey: $SUPABASE_ANON_KEY" -H 'content-type: application/json' -d '{}' | tr -d '\r'
+            echo "body: $(cat /tmp/body)"
+            echo "::endgroup::"
+          }
+          serve() {
+            cp supabase/functions/ci.env /tmp/fn.env
+            echo "WEB_APP_ORIGINS=$1" >> /tmp/fn.env
+            nohup supabase functions serve --env-file /tmp/fn.env > "/tmp/functions-$2.log" 2>&1 &
+            for i in $(seq 1 60); do
+              code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$SUPABASE_URL/functions/v1/pin-login" -H "apikey: $SUPABASE_ANON_KEY" -H 'content-type: application/json' -d '{}') || true
+              [ "$code" = "400" ] && break; sleep 2
+            done
+            echo "functions ready ($2): pin-login POST {} -> $code"
+          }
+          stop_serve() {
+            pkill -f "supabase functions serve" || true; sleep 3
+            docker ps --format '{{.Names}}' | grep edge_runtime | xargs -r docker rm -f || true; sleep 2
+          }
+          serve "http://127.0.0.1:8081" set
+          probe "WEB_APP_ORIGINS=http://127.0.0.1:8081, allowed origin" "http://127.0.0.1:8081"
+          probe "WEB_APP_ORIGINS=http://127.0.0.1:8081, foreign origin" "https://example.invalid"
+          probe "WEB_APP_ORIGINS=http://127.0.0.1:8081, no Origin" ""
+          stop_serve
+          serve "" empty
+          probe "WEB_APP_ORIGINS empty, origin http://127.0.0.1:8081" "http://127.0.0.1:8081"
+          probe "WEB_APP_ORIGINS empty, foreign origin" "https://example.invalid"
+          stop_serve
+          # leave functions served with the list set for the browser steps
+          serve "http://127.0.0.1:8081" final
+      - name: (2) Web export + scan route + camera grep + size
+        env:
+          WP_WEB: '1'
+          EXPO_PUBLIC_WP_SCAN_HOOK: '0'
+          EXPO_PUBLIC_SENTRY_DSN: https://0123456789abcdef0123456789abcdef@o1.ingest.us.sentry.io/1
+          EXPO_PUBLIC_WP_ENV: ci
+        run: |
+          EXPO_PUBLIC_SUPABASE_URL="$SUPABASE_URL" EXPO_PUBLIC_SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY" \
+            pnpm --filter @wp/mobile exec expo export -p web --output-dir /tmp/web --clear > /tmp/export.log 2>&1 || { tail -50 /tmp/export.log; exit 1; }
+          grep -A20 'web bundles' /tmp/export.log
+          cd /tmp/web/_expo/static/js/web
+          echo "--- route context entries for scan:"; grep -o '"\./scan[^"]*"' entry-*.js | sort -u
+          for f in scan-*.js; do echo "--- $f ($(wc -c <"$f") B): web screen text=$(grep -c 'Scan with your phone camera' "$f") CameraView=$(grep -o CameraView "$f" | wc -l)"; done
+          echo "--- grep -c (lines) per pattern over all JS:"
+          for p in CameraView getUserMedia expo-camera; do echo "$p: $(cat *.js | grep -c "$p") (files: $(grep -l "$p" *.js | tr '\n' ' '))"; done
+          echo "e2e-scan chunk: $(ls | grep -c e2e-scan)"
+          echo "--- size"; du -sb /tmp/web
+          for f in __common-*.js entry-*.js; do echo "$f raw $(wc -c <"$f") gz $(gzip -9c "$f" | wc -c)"; done
+          echo "initial gz total: $(cat __common-*.js | gzip -9c | wc -c) + $(cat entry-*.js | gzip -9c | wc -c)"
+          echo "--- index.html"; cat /tmp/web/index.html
+      - name: (3)+(4) Chromium and WebKit under the CSP
+        run: |
+          nohup node scripts/spike-14-a1/serve.mjs /tmp/web "$SUPABASE_URL" 8081 > /tmp/serve.log 2>&1 &
+          sleep 2; curl -s -D - -o /dev/null http://127.0.0.1:8081/ | tr -d '\r'
+          cd apps/web
+          pnpm exec playwright install --with-deps chromium webkit > /tmp/pw-install.log 2>&1 || { tail -30 /tmp/pw-install.log; exit 1; }
+          node ../../scripts/spike-14-a1/print.mjs http://127.0.0.1:8081
+      - if: always()
+        run: tail -40 /tmp/functions-*.log /tmp/serve.log 2>/dev/null || true

@@ -7,6 +7,7 @@
 // Never log request bodies, phones or names (D-32): log lines carry fixed text, codes and statuses only.
 import { createClient } from 'npm:@supabase/supabase-js@2.119.2';
 import { normalizeScanToSubmitMs, validateOrderSelection } from '../_shared/checkin.ts';
+import { withCors } from '../_shared/cors.ts';
 import { json } from '../_shared/http.ts';
 import { isValidCenterSlug } from '../_shared/slug.ts';
 
@@ -134,7 +135,7 @@ function optUuid(v: unknown): string | null | undefined {
   return isUuid(v) ? v : undefined;
 }
 
-Deno.serve(async (req) => {
+Deno.serve(withCors(async (req) => {
   // Spec API sequence: method → Bearer shape → getUser → rate limit → body.
   if (req.method !== 'POST') return fail('method_not_allowed');
 
@@ -197,4 +198,4 @@ Deno.serve(async (req) => {
       ...(iceId !== null ? { p_ice_id: iceId } : {}),
     }),
   );
-});
+}));

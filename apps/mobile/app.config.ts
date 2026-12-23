@@ -4,10 +4,13 @@ import type { ConfigContext, ExpoConfig } from 'expo/config';
 // and turn EAS Update off (no update server in CI).
 export default ({ config }: ConfigContext): ExpoConfig => {
   const e2e = process.env.WP_E2E === '1';
+  const web = process.env.WP_WEB === '1';
   const projectId = (config.extra?.eas?.projectId as string | undefined) ?? '';
   const updatesReady = !e2e && !projectId.startsWith('REPLACE');
   return {
     ...(config as ExpoConfig),
+    platforms: web ? ['android', 'web'] : ['android'],
+    ...(web ? { web: { ...(config.web ?? {}), bundler: 'metro', output: 'single' } } : {}),
     updates: { ...(config.updates ?? {}), enabled: updatesReady },
     plugins: [...(config.plugins ?? []), ['expo-build-properties', { android: { usesCleartextTraffic: e2e } }]],
   };
