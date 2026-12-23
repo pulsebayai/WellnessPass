@@ -263,7 +263,7 @@ Result is filled by the verifier (run id + pass/fail), never by the author.
 
 ## Deviations from plan
 - A9 (owner default, standing instruction 22 Dec 23:09): `tv-header.spec.ts` l.474 mock also moves the ready rows to the front, matching the server order A4 introduced (ready rows first, 0038 t81). A value/order swap beyond U-4's wording, not a loosening.
-(none yet)
+- A9 (builder, L-10): `apps/web/app/tv/[center]/tv-board.tsx` changed beside the plan's TV files (row class `tv-row tv-ready` and the icon key `served` → `ready`; same SVG); needed by the renamed `TvIcon`, named in the tester's A9 handoff. The live route `app/console/queue/live/route.ts` needed no change (passes `open` through).
 
 ## Estimate
 **11-A: 17 checkboxes** = 2 batch loops (A8, A9) + 8 single loops (A2–A7, A10, A12) + merge (A14) + 6 trivial. Sizes: A0 0.3 · A1 0.3 · A2 0.3 · A3 0.6 · A4 1.0 · A5 2.0 · A6 0.8 · A7 0.6 · A8 0.6 · A9 0.5 · A10 0.7 · A11 0.1 · A12 0.6 · A13 0.4 · A14 0.2 · A15 0.2 · A16 0.1 = **9.3 step-days ≈ 6 working days** [Likely; 09 ran 5.4 step-days in ≈ 3 days, but 11-A has 8 single loops and one ≈ 2-day step] (spec: 5, range 4–6). Tripwire: A12 not green by working day 8 after A0 → planner proposes cuts.
@@ -510,3 +510,10 @@ Checked against architecture.md (main da660fa, incl. 09), the approved spec (dec
 - **testIDs:** none (existing `tv-row-*`, `tv-status*`, `queue-row-*`, `queue-count-*` are enough).
 - **Assumptions:** [Certain] each failure above is the pre-A9 web code (have/want read in the logs). [Likely] the builder keeps `staffOrderStateLabel` (domain) unchanged until A8/11-B, so the console needs its own "○ New"/"● Ready" mapping in 11-A (spec compat table: console final now, staff pill "In queue" until 11-B); the TV row class becomes `tv-row tv-ready` with `data-icon="ready"`. [Uncertain] none blocking.
 - **Next:** sdlc-builder A9 (`tv-labels.ts`, `tv-board-logic.ts`, `tv-board.tsx`, `queue-monitor-query.ts`, `queue-monitor-logic.ts`, live route, `QueueMonitor.tsx`, `QueueCounterTable.tsx`).
+
+#### builder · A9 · 2026-12-23
+- **Read:** CLAUDE.md, architecture.md D-60/D-61, spec "11-A compatibility strings", plan A9 + tester A9 handoff (red 51191187546), test commit 41cabb9.
+- **Produced:** commit `build: 11 A9 TV + console accept ready` (pushed with c9b3112): `tv-labels.ts` (`stateReady` "Ready, Collect!!", `TV_SERVED_TEA_LABEL`/served labels retired, icon `ready`, `.tv-ready` lime), `tv-board-logic.ts` (no served move, 06 overflow), `tv-board.tsx` (deviation, see above), `queue-monitor-query.ts`/`queue-monitor-logic.ts` (`ready` rows + counts, parse fails closed on missing/wrong ready), `QueueCounterTable.tsx` (console-only state map "○ New"/"◐ Preparing"/"● Ready", count line "{n} open · {q} new · {p} preparing · {r} ready"/"0 open"; `staffOrderStateLabel` untouched), `QueueMonitor.tsx` (announcement "… open"). No testIDs, no a11y props, TV select unchanged, 09 header untouched. Local lint, typecheck, `pnpm test:unit`, `pnpm --filter @wp/web test` (1887 pass), build: pass.
+- **State:** run 51202890975: every job green except `web e2e` (495 passed / 1 failed): `daily-counts.spec.ts:405` (AC-A13) expects the 08-A count line "1,200 waiting · 1,200 in queue · 0 preparing"; the page now shows the spec's "1,200 open · 1,200 new · 0 preparing · 0 ready". The test is an unlisted pin of the old copy (not in A9's E-13 list). **Blocked - needs tester:** update `daily-counts.spec.ts` l.405 (and its title l.385 "monitor \"1,200 waiting\"") to the 11-A count line; code unchanged. Attempts used: 1 of 3.
+- **Assumptions:** [Certain] the failure is the intended copy change (spec compat row "console monitor"). [Likely] no other e2e pins the old line (the run shows only this one). [Uncertain] none.
+- **Next:** sdlc-tester fixes the l.405 pin (owner default per E-13 mechanics), push, full green run → verifier A9.
