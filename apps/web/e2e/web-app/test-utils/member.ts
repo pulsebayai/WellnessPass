@@ -44,6 +44,18 @@ export async function signIn(page: Page, local: string, hello: string): Promise<
   await expect(page.getByText(hello, { exact: true })).toBeVisible({ timeout: 20_000 });
 }
 
+/**
+ * Signs in on `/` (already open) a member who has an active visit: the home route opens its status screen by itself
+ * (04 UX §9), so the wallet greeting may never be visible; waits for `/visit?centerId=<centerId>` instead.
+ */
+export async function signInToVisit(page: Page, local: string, centerId: string): Promise<void> {
+  await expect(phoneInput(page)).toBeVisible({ timeout: 20_000 });
+  const r = await submitSignIn(page, local, FIXTURE_PIN, 'click');
+  expect(r.status(), 'pin-login 200').toBe(200);
+  await expect(page).toHaveURL(/\/visit\?/, { timeout: 20_000 });
+  expect(new URL(page.url()).searchParams.get('centerId'), 'the status screen of the visit\'s centre').toBe(centerId);
+}
+
 /** The fixture member on `/`: wallet at E2E Center (10 shakes, fixture wallet: read only). */
 export async function signInFixtureMember(page: Page): Promise<void> {
   await page.goto('/');

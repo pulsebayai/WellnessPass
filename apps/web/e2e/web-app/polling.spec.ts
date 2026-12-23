@@ -25,7 +25,7 @@ import {
   record,
   refreshButton,
   setVisibility,
-  signIn,
+  signInToVisit,
 } from './test-utils/member';
 
 const NEEDS_KEY = 'needs a service key for a pool check-in (local stack and hosted dev only)';
@@ -38,9 +38,7 @@ let accepted: CheckInAccepted | null = null;
 async function openStatus(page: Page): Promise<void> {
   const m = member!;
   await page.goto('/');
-  await signIn(page, m.user.local, `Hello, ${m.user.name}`);
-  await expect(page).toHaveURL(/\/visit\?/, { timeout: 20_000 });
-  expect(new URL(page.url()).searchParams.get('centerId')).toBe(m.center.id);
+  await signInToVisit(page, m.user.local, m.center.id);
   await expect(page.getByText(`YOUR VISIT AT ${m.center.name.toUpperCase()}`)).toBeVisible({ timeout: 20_000 });
 }
 

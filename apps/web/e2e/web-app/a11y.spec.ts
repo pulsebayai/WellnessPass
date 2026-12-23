@@ -23,7 +23,7 @@ import {
   hint,
   reflowProblems,
   refreshButton,
-  signIn,
+  signInToVisit,
   signInFixtureMember,
   smallTargets,
   visibleH1Count,
@@ -86,8 +86,7 @@ test.describe('web accessibility, member read screens (S11; AC-13; UX-AC-W4, W5,
     const member: CheckInMember = await freshCheckInMember({ center, actorId, credits: 2 });
     await checkIn(member);
     await page.goto('/');
-    await signIn(page, member.user.local, `Hello, ${member.user.name}`);
-    await expect(page).toHaveURL(/\/visit\?/, { timeout: 20_000 });
+    await signInToVisit(page, member.user.local, center.id);
     await expect(page.getByText(`YOUR VISIT AT ${center.name.toUpperCase()}`)).toBeVisible({ timeout: 20_000 });
     await expect(refreshButton(page)).toBeVisible();
     await checkScreen(page, 'Visit status', TITLES.visit);
