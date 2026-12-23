@@ -98,7 +98,7 @@ onFlowComplete:
 - assertVisible: { id: "queue-card-tea-${output.gToken}" }
 - assertVisible: { id: "queue-action-tea-${output.gToken}", text: "Start preparing, token ${output.gTokenSpoken}" }
 # The name slot reads "guest" (no member name on a guest card).
-- assertVisible: "Token ${output.gTokenSpoken}, guest, Ginger, hot, in queue, waiting .+\\."
+- assertVisible: "Token ${output.gTokenSpoken}, guest, Ginger, hot, new, waiting .+\\."
 - assertNotVisible: ".*\\+91.*"
 
 # UX-AC-B12: serve to the end with the 05 cards; no member app step.
@@ -133,7 +133,7 @@ onFlowComplete:
 # pushed it above the fold).
 - scrollUntilVisible: { element: { id: "queue-action-shake-${output.gToken}" }, direction: UP, centerElement: true, timeout: 20000 }
 - assertVisible: { id: "queue-action-shake-${output.gToken}", text: "Start preparing, token ${output.gTokenSpoken}" }
-- assertVisible: "Token ${output.gTokenSpoken}, guest, Vanilla, in queue, waiting .+\\."
+- assertVisible: "Token ${output.gTokenSpoken}, guest, Vanilla, new, waiting .+\\."
 - tapOn: { id: "queue-action-shake-${output.gToken}" }
 - extendedWaitUntil:
     visible: { id: "queue-action-shake-${output.gToken}", text: "Mark ready, token ${output.gTokenSpoken}", enabled: true }

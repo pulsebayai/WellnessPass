@@ -508,7 +508,7 @@ describe('QueueScreen — lists, labels, privacy (UX-AC-2, 7 badges)', () => {
     expect(tab('tea').props.accessibilityState).toEqual(expect.objectContaining({ selected: true }));
     expect(cardOrder('tea')).toEqual(['014', '012', '013']);
     const expected: Array<[string, string, string]> = [
-      ['014', 'In queue', 'Start preparing'],
+      ['014', 'New', 'Start preparing'],
       ['012', 'Preparing', 'Mark ready'],
       ['013', 'Served, drinking', 'Tea done'],
     ];
@@ -536,7 +536,7 @@ describe('QueueScreen — lists, labels, privacy (UX-AC-2, 7 badges)', () => {
     expect(screen.queryByTestId('queue-action-shake-021')).toBeNull();
     expect(within(card('shake', '021')).getByText('Preparing')).toBeOnTheScreen();
     expect(textOf(primary('shake', '020'))).toBe('Start preparing');
-    expect(within(card('shake', '020')).getByText('In queue')).toBeOnTheScreen();
+    expect(within(card('shake', '020')).getByText('New')).toBeOnTheScreen();
     expect(within(card('shake', '020')).getByText('Vanilla')).toBeOnTheScreen();
     const shakeHeading = screen.getByLabelText('Shake queue, 2 orders');
     expect(shakeHeading.props.accessibilityRole).toBe('header');
@@ -1010,7 +1010,7 @@ describe('QueueScreen — offline (UX-AC-16)', () => {
       expect(screen.getByTestId(`queue-more-tea-${t}`)).toBeDisabled();
     }
     expect(screen.getAllByText(OFFLINE_REASON)).toHaveLength(3);
-    const pill = within(card('tea', '014')).getByText('In queue');
+    const pill = within(card('tea', '014')).getByText('New');
     expect(flat(pill).color).toBe(colors.muted);
     await press(primary('tea', '014'));
     expect(requests()).toBe(0);
@@ -1896,7 +1896,7 @@ describe('QueueScreen — 11 A8 compat: ready rows, own-token primaries, refusal
       ).toBe(true);
     }
     expect(within(card('tea', '032')).getByText('Preparing')).toBeOnTheScreen();
-    expect(within(card('tea', '034')).getByText('In queue')).toBeOnTheScreen();
+    expect(within(card('tea', '034')).getByText('New')).toBeOnTheScreen();
     // No 11-B UI in 11-A: no filters, no Post-serve tab, no takeover.
     expect(screen.queryByTestId('queue-filter-mine')).toBeNull();
     expect(screen.queryByTestId('queue-tab-postserve')).toBeNull();

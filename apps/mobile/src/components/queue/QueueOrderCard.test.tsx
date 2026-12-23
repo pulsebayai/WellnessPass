@@ -32,7 +32,7 @@
 //     min" below 1 minute; none on a tea `served` card.
 //   - Offline: pill fill removed (no mint ancestor up to the card), pill text `colors.muted`, glyph kept; primary and
 //     "⋯" disabled; "Connect to the internet to update orders." under the primary; presses send nothing.
-//   - a11y: one summary element with label "Token 0 1 2, E2E Member, Ginger, warm, in queue, waiting 4 minutes."
+//   - a11y: one summary element with label "Token 0 1 2, E2E Member, Ginger, warm, new, waiting 4 minutes."
 //     (surprise: "…, Mint, warm, surprise, …"); primary role button, label "<action>, token 0 1 2", minHeight ≥ 56;
 //     overflow role button, label "More for token 0 1 2", ≥ 48 × 48, calls `onMore(row, kind)`; token Text
 //     `maxFontSizeMultiplier` 1.5; glyphs hidden. Gap ≥ 24 dp: jest has no layout, so the test checks the structural
@@ -326,7 +326,7 @@ describe('QueueOrderCard — action, beat, no answer, state_changed (UX-AC-4, 5,
     expect(textOf(primary())).toBe('Starting…');
     expect(primary()).toBeDisabled();
     expect(more()).toBeDisabled();
-    expect(within(card()).getByText('In queue')).toBeOnTheScreen();
+    expect(within(card()).getByText('New')).toBeOnTheScreen();
     expect(within(card()).queryByText('Preparing')).toBeNull();
 
     // The other card stays usable (one in-flight action per order, not per screen).
@@ -416,7 +416,7 @@ describe('QueueOrderCard — action, beat, no answer, state_changed (UX-AC-4, 5,
     expect(onRefusal).not.toHaveBeenCalled();
     expect(onConfirmed).not.toHaveBeenCalled();
     // Nothing was confirmed: the state stays.
-    expect(within(card()).getByText('In queue')).toBeOnTheScreen();
+    expect(within(card()).getByText('New')).toBeOnTheScreen();
 
     const tryAgain = within(card()).getByRole('button', { name: 'Try again' });
     expect(size(tryAgain, 'Height')).toBeGreaterThanOrEqual(48);
@@ -575,14 +575,14 @@ describe('QueueOrderCard — content (§2c; owner Q-4)', () => {
 
     await view.rerender(<Harness rows={[row({ tea_label: 'Mint', surprise: true })]} />);
     expect(within(card()).getByText('Mint · Warm · surprise')).toBeOnTheScreen();
-    expect(screen.getByLabelText('Token 0 1 2, E2E Member, Mint, warm, surprise, in queue, waiting 4 minutes.')).toBeOnTheScreen();
+    expect(screen.getByLabelText('Token 0 1 2, E2E Member, Mint, warm, surprise, new, waiting 4 minutes.')).toBeOnTheScreen();
   });
 });
 
 describe('QueueOrderCard — offline (§2g; UX-AC-16 card part)', () => {
   it('offline: greyed pill, disabled + reason', async () => {
     await render(<Harness rows={[row()]} online={false} />);
-    const pill = within(card()).getByText('In queue');
+    const pill = within(card()).getByText('New');
     expect(flat(pill).color).toBe(colors.muted);
     const upToCard = [pill as unknown as HostNode, ...ancestors(pill)];
     const cardIdx = upToCard.indexOf(card() as unknown as HostNode);
@@ -606,7 +606,7 @@ describe('QueueOrderCard — accessibility (UX-AC-23, 24 card part)', () => {
   it('a11y summary label, primary ≥ 56 dp, overflow ≥ 48 dp and ≥ 24 dp away, onMore', async () => {
     await render(<Harness rows={[row()]} />);
     // One summary element.
-    expect(screen.getByLabelText('Token 0 1 2, E2E Member, Ginger, warm, in queue, waiting 4 minutes.')).toBeOnTheScreen();
+    expect(screen.getByLabelText('Token 0 1 2, E2E Member, Ginger, warm, new, waiting 4 minutes.')).toBeOnTheScreen();
     // Token: shown as 012, never wraps at large font.
     const token = within(card()).getByText('012');
     expect(token.props.maxFontSizeMultiplier).toBe(1.5);
@@ -651,7 +651,7 @@ describe('QueueOrderCard — accessibility (UX-AC-23, 24 card part)', () => {
 //     and the Text "Guest" (ink, 14). [open→pinned] glyph and word are sibling Texts directly in the chip View (the
 //     `StaffPill` pattern), so `getByText('Guest')` matches.
 //   - Summary label: the word "guest" in the name slot of the existing join, e.g.
-//     "Token 0 1 5, guest, Ginger, warm, in queue, waiting 2 minutes.".
+//     "Token 0 1 5, guest, Ginger, warm, new, waiting 2 minutes.".
 //   - Tea `served` on a guest card: primary "Tea done" unchanged, then a muted (14) Text "No app for guests: tap Tea
 //     done when they finish." after the primary in tree order and outside the summary element.
 //   - UX-AC-B20 (T-B8 style proxy, no layout engine): the chip is not inside the token row, is not absolutely
@@ -706,12 +706,12 @@ describe('QueueOrderCard — 07-B guest rows (UX §B5.1)', () => {
     expect(flat(word).fontSize).toBe(14);
 
     // One summary element; "guest" in the name slot.
-    const summary = screen.getByLabelText('Token 0 1 5, guest, Ginger, warm, in queue, waiting 2 minutes.');
+    const summary = screen.getByLabelText('Token 0 1 5, guest, Ginger, warm, new, waiting 2 minutes.');
     expect(summary.props.accessible).toBe(true);
     expect(isUnder(word, summary)).toBe(true);
 
     // No name line: the summary holds exactly token, pill, tag, drinks and the waiting line.
-    expect([...texts(summary)].sort()).toEqual(['015', '○', 'In queue', '◇', 'Guest', 'Ginger · Warm', 'Waiting 2 min'].sort());
+    expect([...texts(summary)].sort()).toEqual(['015', '○', 'New', '◇', 'Guest', 'Ginger · Warm', 'Waiting 2 min'].sort());
     const order = orderOf(ancestors(c).at(-1) ?? c);
     expect(order(word)).toBeGreaterThan(order(within(c).getByText('015')));
     expect(order(word)).toBeLessThan(order(within(c).getByText('Ginger · Warm')));
@@ -729,7 +729,7 @@ describe('QueueOrderCard — 07-B guest rows (UX §B5.1)', () => {
     const sc = card('shake', '015');
     expect(within(sc).getByText('Guest')).toBeOnTheScreen();
     expect(isHidden(within(sc).getByText('◇', HIDDEN_OK))).toBe(true);
-    expect(screen.getByLabelText('Token 0 1 5, guest, Vanilla, in queue, waiting 1 minute.')).toBeOnTheScreen();
+    expect(screen.getByLabelText('Token 0 1 5, guest, Vanilla, new, waiting 1 minute.')).toBeOnTheScreen();
     expect(within(sc).queryByText(GUEST_HINT)).toBeNull();
   });
 
@@ -773,7 +773,7 @@ describe('QueueOrderCard — 07-B guest rows (UX §B5.1)', () => {
   it('QueueOrderCard — UX-AC-B10 member row with member_name null: no Guest, no hint', async () => {
     // Green on arrival (listed): the kind decides, not the null name. 05 rows without `visit_kind` are members too.
     const view = await render(<Harness rows={[row({ visit_kind: 'member', member_name: null })]} />);
-    expect(screen.getByLabelText('Token 0 1 2, Ginger, warm, in queue, waiting 4 minutes.')).toBeOnTheScreen();
+    expect(screen.getByLabelText('Token 0 1 2, Ginger, warm, new, waiting 4 minutes.')).toBeOnTheScreen();
     expect(within(card()).queryByText('Guest')).toBeNull();
     expect(within(card()).queryByText('◇', HIDDEN_OK)).toBeNull();
     expect(within(card()).queryByText(/guest/i, HIDDEN_OK)).toBeNull();
@@ -853,13 +853,13 @@ describe('QueueOrderCard — 10 S10 shake ice (UX-AC-14, 15, 24, 26)', () => {
     return out;
   };
 
-  it('UX-AC-14: shake card with ice "With ice" → drinks line exactly "Vanilla · With ice"; summary "…, Vanilla, with ice, in queue, waiting 2 minutes."', async () => {
+  it('UX-AC-14: shake card with ice "With ice" → drinks line exactly "Vanilla · With ice"; summary "…, Vanilla, with ice, new, waiting 2 minutes."', async () => {
     await render(<Harness kind="shake" rows={[withIce(shakeRow(), 'With ice')]} />);
     const c = card('shake');
     const line = within(c).getByText('Vanilla · With ice');
     expect(line).toBeOnTheScreen();
     expect(within(c).queryByText('Vanilla')).toBeNull();
-    expect(screen.getByLabelText('Token 0 1 2, E2E Member, Vanilla, with ice, in queue, waiting 2 minutes.')).toBeOnTheScreen();
+    expect(screen.getByLabelText('Token 0 1 2, E2E Member, Vanilla, with ice, new, waiting 2 minutes.')).toBeOnTheScreen();
     // The same Text element as without ice (no new element): one drinks line holds both labels.
     expect(ownTexts(c).filter((t) => t.includes('Vanilla'))).toEqual(['Vanilla · With ice']);
   });
@@ -873,7 +873,7 @@ describe('QueueOrderCard — 10 S10 shake ice (UX-AC-14, 15, 24, 26)', () => {
     expect(summary).toMatch(/^Token 0 1 2, E2E Member, Vanilla, without ice, /);
   });
 
-  it('UX-AC-14: guest shake card with ice → "Vanilla · With ice" and "Token 0 1 5, guest, Vanilla, with ice, in queue, waiting 1 minute."', async () => {
+  it('UX-AC-14: guest shake card with ice → "Vanilla · With ice" and "Token 0 1 5, guest, Vanilla, with ice, new, waiting 1 minute."', async () => {
     await render(
       <Harness
         kind="shake"
@@ -881,14 +881,14 @@ describe('QueueOrderCard — 10 S10 shake ice (UX-AC-14, 15, 24, 26)', () => {
       />,
     );
     expect(within(card('shake', '015')).getByText('Vanilla · With ice')).toBeOnTheScreen();
-    expect(screen.getByLabelText('Token 0 1 5, guest, Vanilla, with ice, in queue, waiting 1 minute.')).toBeOnTheScreen();
+    expect(screen.getByLabelText('Token 0 1 5, guest, Vanilla, with ice, new, waiting 1 minute.')).toBeOnTheScreen();
   });
 
   it('UX-AC-15: ice_label null, empty or absent → text and summary byte-identical to today', async () => {
     const view = await render(<Harness kind="shake" rows={[withIce(shakeRow(), null)]} />);
     const same = async () => {
       expect(ownTexts(card('shake')).filter((t) => t.includes('Vanilla'))).toEqual(['Vanilla']);
-      expect(screen.getByLabelText('Token 0 1 2, E2E Member, Vanilla, in queue, waiting 2 minutes.')).toBeOnTheScreen();
+      expect(screen.getByLabelText('Token 0 1 2, E2E Member, Vanilla, new, waiting 2 minutes.')).toBeOnTheScreen();
       expect(within(card('shake')).queryByText(/ice/i, HIDDEN_OK)).toBeNull();
     };
     await same();
@@ -902,7 +902,7 @@ describe('QueueOrderCard — 10 S10 shake ice (UX-AC-14, 15, 24, 26)', () => {
     await render(<Harness rows={[withIce(row(), 'With ice')]} />);
     expect(within(card()).getByText('Ginger · Warm')).toBeOnTheScreen();
     expect(within(card()).queryByText(/ice/i, HIDDEN_OK)).toBeNull();
-    expect(screen.getByLabelText('Token 0 1 2, E2E Member, Ginger, warm, in queue, waiting 4 minutes.')).toBeOnTheScreen();
+    expect(screen.getByLabelText('Token 0 1 2, E2E Member, Ginger, warm, new, waiting 4 minutes.')).toBeOnTheScreen();
   });
 
   it('UX-AC-24 / 26: the ice drinks line wraps (no numberOfLines, no font cap below 1.5), ink like the plain line, no icon', async () => {

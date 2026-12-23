@@ -103,7 +103,7 @@ onFlowComplete:
 # Scroll to a tea far down the list (a4, last by queued_at): the Tea tab is now scrolled. a4 stays queued (11 A8).
 - scrollUntilVisible: { element: { id: "queue-action-tea-${output.a4Token}" }, direction: DOWN, centerElement: true, timeout: 20000 }
 - assertVisible: { id: "queue-action-tea-${output.a4Token}", text: "Start preparing, token ${output.a4TokenSpoken}" }
-- assertVisible: "Token ${output.a4TokenSpoken}, .+, Ginger, hot, in queue, waiting .+\\."
+- assertVisible: "Token ${output.a4TokenSpoken}, .+, Ginger, hot, new, waiting .+\\."
 - assertVisible:
     id: "queue-action-tea-${output.a4Token}"
     above: { id: "queue-tab-tea" }
@@ -134,7 +134,7 @@ onFlowComplete:
     timeout: 10000
 - assertVisible: { id: "queue-tab-tea", text: "Tea counter, ${output.teaCount} orders" }
 
-# Switch back: Tea still scrolled to a4 (no scroll command in between), a4 still "in queue" (server state).
+# Switch back: Tea still scrolled to a4 (no scroll command in between), a4 still "new" (server state; 11 B1 pill "New").
 - tapOn: { id: "queue-tab-tea" }
 - extendedWaitUntil:
     visible: { id: "queue-tab-tea", selected: true }
@@ -143,7 +143,7 @@ onFlowComplete:
     id: "queue-action-tea-${output.a4Token}"
     text: "Start preparing, token ${output.a4TokenSpoken}"
     above: { id: "queue-tab-tea" }
-- assertVisible: "Token ${output.a4TokenSpoken}, .+, Ginger, hot, in queue, waiting .+\\."
+- assertVisible: "Token ${output.a4TokenSpoken}, .+, Ginger, hot, new, waiting .+\\."
 # a1 still shows its server state after the switch back: "Served, drinking" with Tea done (scroll back up to it).
 - scrollUntilVisible: { element: { id: "queue-action-tea-${output.a1Token}" }, direction: UP, centerElement: true, timeout: 20000 }
 - assertVisible: { id: "queue-action-tea-${output.a1Token}", text: "Tea done, token ${output.a1TokenSpoken}" }

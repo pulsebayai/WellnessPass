@@ -45,7 +45,7 @@ onFlowComplete:
 # The member's tea card (FIFO: after any earlier visit of today), its one primary "Start preparing".
 - scrollUntilVisible: { element: { id: "queue-action-tea-${output.token}" }, direction: DOWN, centerElement: true, timeout: 20000 }
 - assertVisible: { id: "queue-action-tea-${output.token}", text: "Start preparing, token ${output.tokenSpoken}" }
-- assertVisible: "Token ${output.tokenSpoken}, .+, Ginger, hot, in queue, waiting .+\\."
+- assertVisible: "Token ${output.tokenSpoken}, .+, Ginger, hot, new, waiting .+\\."
 # No phone number or balance on the card (UX-AC-2).
 - assertNotVisible: ".*\\+91.*"
 - assertNotVisible: ".*shakes left.*"
@@ -76,7 +76,7 @@ onFlowComplete:
     timeout: 10000
 - scrollUntilVisible: { element: { id: "queue-action-shake-${output.token}" }, direction: DOWN, centerElement: true, timeout: 20000 }
 - assertVisible: { id: "queue-action-shake-${output.token}", text: "Start preparing, token ${output.tokenSpoken}" }
-- assertVisible: "Token ${output.tokenSpoken}, .+, Vanilla, in queue, waiting .+\\."
+- assertVisible: "Token ${output.tokenSpoken}, .+, Vanilla, new, waiting .+\\."
 - assertNotVisible: { id: "waiting-card-${output.token}" }
 - tapOn: { id: "queue-action-shake-${output.token}" }
 - extendedWaitUntil:
