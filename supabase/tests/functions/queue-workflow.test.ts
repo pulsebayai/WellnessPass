@@ -4,8 +4,11 @@
 //   queue_advance_order; a pre-11 `advance` body → 400 invalid_request before SQL (no idempotency row); step with
 //   expectedState queued → 400 invalid_transition before SQL; new codes not_next / open_token_exists / not_owner → 409;
 //   start/step answers carry ownerId; the replay / conflict rules of 05 hold for start (AC-23).
-// Targets: local stack (CI functions) and hosted dev (`regression.yml` nightly once A10 adds this file); any other
-// target: every case is ignored (writes nothing).
+// Targets: local stack (CI functions), hosted dev (`regression.yml` nightly; A10 adds this file to its Deno list) and,
+// from A10 (O-2 (a), owner 22 Dec 23:09), hosted staging (release regression 3(b)): there the cases run on a fresh
+// throwaway centre e2e-tmp-<runId>-<n> per run and two of this file's pool staff that hold no open order (read first;
+// fewer than two free → the setup fails with a named message), and nothing is ever drained. Any other target (prod):
+// every case is ignored (writes nothing).
 // Data (docs/test-data.md, D-38): L = a throwaway centre e2e-tmp-<runId>-<n>; hosted dev = the reusable `e2e-queue-n`
 // (reactivated at the start, deactivated at the end, as queue-action.test.ts). Actors are this file's own fixed pool
 // ("E2E Q11 Staff 1/2" staff at the centre, "E2E Q11 Pool 1/2" members with their own grant of what they debit),
@@ -41,7 +44,13 @@ const URL_ = Deno.env.get('SUPABASE_URL') ?? '';
 const SERVICE = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
 const LOCAL = /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/.test(URL_) && SERVICE !== '';
 const DEV_HOSTED = /^https:\/\/ywubiirafqprhipoihak\.supabase\.co\/?$/.test(URL_) && SERVICE !== '';
-const WRITES = LOCAL || DEV_HOSTED;
+/** Hosted staging (architecture.md → Environments: staging `kecrjqoafhwtnucyjzdq`); whole URL, anchored. */
+const STAGING_HOSTED = /^https:\/\/kecrjqoafhwtnucyjzdq\.supabase\.co\/?$/.test(URL_) && SERVICE !== '';
+/** C-9: the drain runs on the local stack and hosted dev only, never staging or prod. */
+const DRAIN = LOCAL || DEV_HOSTED;
+const WRITES = DRAIN || STAGING_HOSTED;
+/** O-2 (a): this file's staff pool; dev/local use the first two (drained), staging the first two that hold no open order. */
+const STAFF_POOL = ['E2E Q11 Staff 1', 'E2E Q11 Staff 2', 'E2E Q11 Staff 3', 'E2E Q11 Staff 4'];
 
 const STEP_KEYS = ['kind', 'noop', 'ok', 'orderId', 'ownerId', 'shakeState', 'state', 'teaState', 'tokenNo', 'visitId', 'visitStatus'];
 const OTE_KEYS = ['centerId', 'centerName', 'code', 'kind', 'ok', 'orderId', 'tokenNo'];
@@ -61,18 +70,29 @@ type Ctx = { a: CheckinCenter; s1: Actor; s2: Actor; p1: QueueMember; p2: QueueM
 let ctxP: Promise<Ctx> | null = null;
 function ctx(): Promise<Ctx> {
   ctxP ??= (async () => {
-    const a = await queueCenter(personas, { reusable: !LOCAL });
+    const a = await queueCenter(personas, { reusable: DEV_HOSTED });
     const actor = async (p: Persona): Promise<Actor> => ({ ...p, s: await sessionFor(p.id, admin) });
-    const [u1, u2, m1, m2] = [
-      await poolUser(admin, 'E2E Q11 Staff 1'), await poolUser(admin, 'E2E Q11 Staff 2'),
-      await poolUser(admin, 'E2E Q11 Pool 1'), await poolUser(admin, 'E2E Q11 Pool 2'),
-    ];
+    const [u1, u2] = DRAIN ? [await poolUser(admin, STAFF_POOL[0]), await poolUser(admin, STAFF_POOL[1])] : await freeStaff();
+    const [m1, m2] = [await poolUser(admin, 'E2E Q11 Pool 1'), await poolUser(admin, 'E2E Q11 Pool 2')];
     await ensureRole(admin, u1.id, 'staff', a.id);
     await ensureRole(admin, u2.id, 'staff', a.id);
     const mem = async (p: Persona): Promise<QueueMember> => ({ ...(await actor(p)), membershipId: await ensureMembership(personas, p, a.id) });
     return { a, s1: await actor(u1), s2: await actor(u2), p1: await mem(m1), p2: await mem(m2) };
   })();
   return ctxP;
+}
+
+/** O-2 (a), off dev: the first two pool staff with no open (preparing/ready) order anywhere, read before any write. */
+async function freeStaff(): Promise<[Persona, Persona]> {
+  const free: Persona[] = [];
+  for (const name of STAFF_POOL) {
+    const p = await poolUser(admin, name);
+    const open = await admin.from('orders').select('id').eq('owner_id', p.id).in('state', ['preparing', 'ready']);
+    assertEquals(open.error, null, 'free staff: open orders read');
+    if ((open.data as unknown[]).length === 0) free.push(p);
+    if (free.length === 2) return [free[0], free[1]];
+  }
+  throw new Error(`queue-workflow (off dev): fewer than 2 of this file's ${STAFF_POOL.length} pool staff are free of an open order; no drain off dev (C-9, O-2): wait for the day close`);
 }
 
 async function qa(actor: Actor, body: unknown): Promise<Res> {
@@ -106,6 +126,7 @@ async function visitIn(m: QueueMember, c: Ctx): Promise<QVisit> {
 
 /** C-9 drain: active visits at the centre, then any visit holding an open order of this file's staff (by its owner). */
 async function drain(c: Ctx): Promise<string[]> {
+  if (!DRAIN) throw new Error('queue-workflow: drain refused (local stack and hosted dev only, C-9)');
   const ended: string[] = [];
   const act = await admin.from('visits').select('id').eq('center_id', c.a.id).eq('status', 'active');
   assertEquals(act.error, null, 'drain: active visits read');
@@ -121,10 +142,11 @@ async function drain(c: Ctx): Promise<string[]> {
   return ended;
 }
 
-wtest('setup: fixture wallets snapshot; centre and this file\'s pool ready; C-9 drain (leftover active visits at the centre and open orders of this file\'s staff cancelled without refund, dev/local only)', async () => {
+wtest('setup: fixture wallets snapshot; centre and this file\'s pool ready; C-9 drain (leftover active visits at the centre and open orders of this file\'s staff cancelled without refund, dev/local only; off dev a fresh centre and free staff, no drain)', async () => {
   fixtureAtStart = await fixtureWallets(admin);
   const c = await ctx();
-  await drain(c);
+  if (DRAIN) await drain(c);
+  else console.log('[drain] not run off dev (O-2): fresh throwaway centre, staff chosen free of open orders');
   const act = await admin.from('visits').select('id').eq('center_id', c.a.id).eq('status', 'active');
   assertEquals(act.data, [], 'no active visit at the centre after the drain');
   const open = await admin.from('orders').select('id').in('owner_id', [c.s1.id, c.s2.id]).in('state', ['preparing', 'ready']);
@@ -309,6 +331,6 @@ wtest('no visit started by this file is left active; this file\'s staff hold no 
 
 wtest('cleanup: deactivate this run\'s e2e-tmp centres and (hosted) the reusable e2e-queue-n (pool users are never deleted, D-38)', async () => {
   const problems = await personas.cleanup();
-  if (!LOCAL) await deactivateReusableCenter(admin);
+  if (DEV_HOSTED) await deactivateReusableCenter(admin);
   assertEquals(problems, []);
 });

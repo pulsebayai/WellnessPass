@@ -1300,5 +1300,22 @@ else
     bash -c '[ -n "$2" ] && grep -Eq "$1" <<<"$2" && grep -Eq "^ +(- )?if: always\(\)" <<<"$2"' _ "$JUNIT11_RE" "$junit11_step"
 fi
 
+# regression.yml (11 step A10; 11 spec Test strategy §1 hosted column, C-9, O-1/O-2 (a); plan A10, A0 R-9) -----------------
+# New case only; 1-46 unchanged. 47. regression.yml: the hosted Deno functions step (the one running
+#     console-admin.test.ts) also runs supabase/tests/functions/queue-workflow.test.ts: not skipped on dev, gets the
+#     service key, swallows nothing; queue-action.test.ts and queue-action-guest.test.ts stay in that step (their C-9
+#     drain needs them on hosted dev). The file itself decides per target (dev: drain; staging: fresh centre, no drain;
+#     prod: the step is skipped by `env.TARGET != 'prod'`).
+echo "# 47. 11 A10: queue-workflow.test.ts joins the hosted Deno list"
+deno_step47="$(steps_matching 'deno[[:space:]]+test.*supabase/tests/functions/console-admin\.test\.ts')"
+check 'the hosted Deno functions step (the one running console-admin.test.ts) lists supabase/tests/functions/queue-workflow.test.ts' \
+  bash -c '[ -n "$1" ] && grep -Eq "deno[[:space:]]+test[^#]*[[:space:]]supabase/tests/functions/queue-workflow\.test\.ts([[:space:]]|$)" <<<"$1"' _ "$deno_step47"
+check 'that step (queue-workflow) is not skipped on dev, gets the service key and has no || true, || :, || exit 0, set +e or continue-on-error: true' \
+  bash -c '[ -n "$2" ] && ! grep -Eq "^ +if:.*TARGET *(!= *.dev.|== *.(staging|prod).)" <<<"$2" && grep -Eq "^[[:space:]]+SUPABASE_SERVICE_ROLE_KEY:" <<<"$2" && ! grep -Eq "$1" <<<"$2"' _ "$LOOSE_RE" "$deno_step47"
+check 'that step still lists queue-action.test.ts and queue-action-guest.test.ts and never the local-only queue-workflow-concurrency.test.ts' \
+  bash -c '[ -n "$1" ] && grep -Eq "[[:space:]]supabase/tests/functions/queue-action\.test\.ts([[:space:]]|$)" <<<"$1" && grep -Eq "[[:space:]]supabase/tests/functions/queue-action-guest\.test\.ts([[:space:]]|$)" <<<"$1" && ! grep -q "queue-workflow-concurrency" <<<"$1"' _ "$deno_step47"
+check 'regression.yml: exactly one step runs queue-workflow.test.ts' \
+  test "$(count_steps 'supabase/tests/functions/queue-workflow\.test\.ts')" = 1
+
 if [ "$fail" = 0 ]; then echo "regression-wiring: all cases pass"; else echo "regression-wiring: FAILURES"; fi
 exit "$fail"

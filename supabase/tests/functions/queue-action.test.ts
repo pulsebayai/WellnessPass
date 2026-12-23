@@ -44,7 +44,7 @@ import {
 import { gatewayTest, restartOnGateway, throwIfGateway } from './test-utils/gateway.ts';
 import {
   type Actor, balanceOfMembership, legacyAdvanceBody, callQueue, cancelBody, checkInPoolMember, deactivateReusableCenter, diffWrites,
-  endVisit, ensureMembership, ensureRole, grant, IDEM, leftoverGuard, NONE, poolUser, queueCenter, type QueueMember,
+  drainLeftovers, endVisit, ensureMembership, ensureRole, grant, IDEM, leftoverGuard, NONE, poolUser, queueCenter, type QueueMember,
   queueRequestHash, type QVisit, reconcile05, refundBody, rpcAdvance, serveVisit, startBody, stepBody, teaDoneBody, visitState, walkTea,
   type Writes, writes,
 } from './test-utils/queue.ts';
@@ -132,6 +132,9 @@ function ctx(): Promise<Ctx> {
     assertEquals(paRoles.data, [], 'precondition: the platform admin has no role at the queue center');
     const pa = { ...paP, s: await sessionFor(paP.id, admin) };
     await leftoverGuard(admin, staff1.id, a.id, [staff2.id, pool1.id, pool2.id]);
+    // 11 A10 (O-1 (a), owner 22 Dec 23:09; C-9): dev/local only — leftover active visits at this centre and visits
+    // holding an open order of this file's staff (FIFO / one-open rule since 11) are cancelled without refund.
+    await drainLeftovers(admin, { allowed: WRITES, centerId: a.id, actorAtCenter: staff1.id, staffIds: [staff1.id, staff2.id, ca.id], label: 'queue-action' });
     return { a, staff1, staff2, ca, pool1, pool2, pa };
   })();
   return ctxP;

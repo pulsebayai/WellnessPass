@@ -34,7 +34,7 @@ import { sessionFor, type TestSession } from './test-utils/session.ts';
 import { ActorPacer, checkinCenter, type CheckinCenter, localDay, type Res, setCenterActive, sha256Hex } from './test-utils/checkin.ts';
 import { gatewayTest } from './test-utils/gateway.ts';
 import {
-  type Actor, callQueue, startBody, stepBody, cancelBody, endVisit, ensureRole, poolUser, queueRequestHash, refundBody, teaDoneBody,
+  type Actor, callQueue, startBody, stepBody, cancelBody, drainLeftovers, endVisit, ensureRole, poolUser, queueRequestHash, refundBody, teaDoneBody,
   visitState,
 } from './test-utils/queue.ts';
 import {
@@ -105,6 +105,9 @@ function ctx(): Promise<Ctx> {
     assertEquals(paRoles.data, [], 'precondition: the platform admin has no role at the guest center');
     const pa = { ...paP, s: await sessionFor(paP.id, admin) };
     await guestLeftoverGuard(admin, staff1.id, c.id);
+    // 11 A10 (O-1 (a), owner 22 Dec 23:09; C-9): dev/local only — leftover active visits at this centre and visits
+    // holding an open order of this file's staff (FIFO / one-open rule since 11) are cancelled without refund.
+    await drainLeftovers(admin, { allowed: WRITES, centerId: c.id, actorAtCenter: staff1.id, staffIds: [staff1.id, staff2.id, ca.id], label: 'queue-action-guest' });
     return { c, tz: tzRow.data.timezone as string, staff1, staff2, ca, pa };
   })();
   return ctxP;

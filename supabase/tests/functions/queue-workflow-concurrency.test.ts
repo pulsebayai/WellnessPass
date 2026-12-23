@@ -19,6 +19,15 @@
 // in R-3, R-4, R-9 (takeover) and in R-8's takeover call (R-8 asserts that no call raised); setup is green before A6.
 // Expected RED before 11-A5 (CI functions): public.queue_start_order does not exist (42883 "function ... does not
 // exist") in every case; setup (centres, users, grants, check-ins, cancels) is green before A5.
+// A10 cases (spec Test strategy §2 R-5, §4 "Functional proof of the part 8 SQL"; plan A10): PART8_SQL below is the
+// CANONICAL reconciliation part 8 text (8a–8e). A10 tester B copies it verbatim into scripts/tests/volume-timing.test.sh
+// (psql step reconcile11, all of dev); the only allowed difference is the lines marked `-- per-center`, which the
+// all-of-dev copy drops (seed-volume-guard.test.ts checks the copy). Here it is scoped to one throwaway centre ($1):
+// 0 for every sub-part on good data (with non-vacuous counts); exactly 1 for each planted 8c / 8d / 8e violation
+// (owner session, `session_replication_role = replica`, rolled back); R-5's two shapes: a same-kind shake unlocked in
+// an uncommitted T1 that commits within 2 s → 8c 0, the same T1 held 3 s → 8c exactly 1. 8a/8b cannot be planted while
+// orders_one_open_per_owner and orders_owner_shape hold (pgTAP proves those exist); they are 0 on good data. Green on
+// arrival: the SQL under test is this file's own text over the A5/A6 schema (not red evidence; listed in the handoff).
 // Env: SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_DB_URL (default the local stack).
 import { assert, assertEquals } from 'jsr:@std/assert@1';
 import { Client } from 'jsr:@db/postgres@0.19.5';
@@ -737,6 +746,194 @@ Deno.test({
     } finally {
       for (const cn of conns) await disconnect(cn);
     }
+  },
+});
+
+// --- A10: reconciliation part 8 (canonical SQL + proof) and the R-5 8c variant ---------------------------------------
+/** Reconciliation part 8, one centre ($1), counts only, read-only. r8a = owners with > 1 order in preparing/ready;
+ * r8b = preparing/ready orders without an owner; r8c = pairs (o, p): o started by 11 (its order.advanced row to
+ * preparing has the key owner_id), p of the same centre, kind and visit service day, earlier in FIFO order, queued at
+ * least 2 s before o's start (Risk 3 tolerance) and still queued then; r8d = order.advanced rows to served with the key
+ * owner_id whose order is not preparing_at <= ready_at <= served_at; r8e = order.taken_over rows without two non-null,
+ * different owners or with a state other than preparing/ready. open_orders / started / served / takeovers = rows
+ * checked. */
+const PART8_SQL = `with s as (
+  select o.id, o.center_id, o.kind, o.queued_at, o.preparing_at, v.token_no, v.service_day
+    from public.orders o
+    join public.visits v on v.id = o.visit_id
+   where exists (select 1 from public.audit_events a
+                  where a.object_type = 'order' and a.object_id = o.id
+                    and a.action = 'order.advanced' and a.after ->> 'state' = 'preparing'
+                    and a.after ? 'owner_id')
+     and o.center_id = $1::uuid -- per-center
+), op as (
+  select o.id, o.owner_id
+    from public.orders o
+   where o.state in ('preparing', 'ready')
+     and o.center_id = $1::uuid -- per-center
+), sv as (
+  select a.object_type, a.object_id
+    from public.audit_events a
+   where a.action = 'order.advanced' and a.after ->> 'state' = 'served' and a.after ? 'owner_id'
+     and a.center_id = $1::uuid -- per-center
+), tk as (
+  select a.before, a.after
+    from public.audit_events a
+   where a.action = 'order.taken_over'
+     and a.center_id = $1::uuid -- per-center
+)
+select (select count(*) from (select op.owner_id from op where op.owner_id is not null
+                                group by op.owner_id having count(*) > 1) x)::int as r8a,
+       (select count(*) from op where op.owner_id is null)::int as r8b,
+       (select count(*) from s o
+          join public.orders p on p.center_id = o.center_id and p.kind = o.kind and p.id <> o.id
+          join public.visits pv on pv.id = p.visit_id and pv.service_day = o.service_day
+         where (p.queued_at, pv.token_no) < (o.queued_at, o.token_no)
+           and p.queued_at <= o.preparing_at - interval '2 seconds'
+           and coalesce(p.preparing_at, p.cancelled_at, 'infinity') > o.preparing_at)::int as r8c,
+       (select count(*) from sv
+         where not exists (select 1 from public.orders o
+                            where sv.object_type = 'order' and o.id = sv.object_id
+                              and o.preparing_at <= o.ready_at and o.ready_at <= o.served_at))::int as r8d,
+       (select count(*) from tk
+         where not coalesce(tk.before ->> 'owner_id' is not null and tk.after ->> 'owner_id' is not null
+                            and tk.before ->> 'owner_id' <> tk.after ->> 'owner_id'
+                            and tk.after ->> 'state' in ('preparing', 'ready'), false))::int as r8e,
+       (select count(*) from op)::int as open_orders,
+       (select count(*) from s)::int as started,
+       (select count(*) from sv)::int as served,
+       (select count(*) from tk)::int as takeovers`;
+
+type Part8 = { r8a: number; r8b: number; r8c: number; r8d: number; r8e: number; open_orders: number; started: number; served: number; takeovers: number };
+async function part8(conn: Client, centerId: string): Promise<Part8> {
+  const [r] = await q<Part8>(conn, PART8_SQL, centerId);
+  return r;
+}
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const START_AUDIT_SQL = `insert into public.audit_events (actor_id, actor_role, action, object_type, object_id, center_id, before, after)
+  values ($1::uuid, 'staff', 'order.advanced', 'order', $2::uuid, $3::uuid, jsonb_build_object('state', 'queued'),
+          jsonb_build_object('state', 'preparing', 'kind', 'tea', 'visit_id', $4::uuid, 'token_no', $5::int, 'owner_id', $1::uuid,
+                             'shake_unlocked', false, 'visit_completed', false))`;
+const TAKEOVER_AUDIT_SQL = `insert into public.audit_events (actor_id, actor_role, action, object_type, object_id, center_id, before, after)
+  values ($1::uuid, 'staff', 'order.taken_over', 'order', $2::uuid, $3::uuid, jsonb_build_object('owner_id', $1::uuid, 'state', 'preparing'),
+          jsonb_build_object('owner_id', $1::uuid, 'state', 'preparing', 'kind', 'tea', 'visit_id', $4::uuid, 'token_no', $5::int))`;
+
+Deno.test({
+  ...T,
+  name: 'A10 part 8 SQL proof: good data (start, takeover, ready, served by the new owner, next FIFO start) → 8a–8e all 0 over non-vacuous counts; a planted fake start row, a served order without ready_at and a same-owner takeover row each give exactly 1 (rolled back)',
+  fn: async (t) => {
+    const c = await checkinCenter(personas);
+    const [a, b, x] = [await staffAt(c), await staffAt(c), await staffAt(c)];
+    const v1 = await checkIn(c, a.id);
+    const v2 = await checkIn(c, a.id);
+    const pc = await poller();
+    const r1 = await start(pc, a.id, v1.teaId);
+    assertEquals(r1?.ok, true, `setup: A starts V1 tea (${JSON.stringify(r1?.code ?? null)})`);
+    const r2 = await takeover(pc, b.id, v1.teaId, a.id);
+    assertEquals(r2?.ok, true, `setup: B takes over V1 tea (${JSON.stringify(r2?.code ?? null)})`);
+    for (const e of ['preparing', 'ready']) {
+      const r = await step(pc, b.id, v1.teaId, e);
+      assertEquals(r?.ok, true, `setup: B steps V1 tea from ${e} (${JSON.stringify(r?.code ?? null)})`);
+    }
+    const r3 = await start(pc, a.id, v2.teaId);
+    assertEquals(r3?.ok, true, `setup: A starts V2 tea, now FIFO-first (${JSON.stringify(r3?.code ?? null)})`);
+    const good: Part8 = { r8a: 0, r8b: 0, r8c: 0, r8d: 0, r8e: 0, open_orders: 1, started: 2, served: 1, takeovers: 1 };
+    assertEquals(await part8(pc, c.id), good, 'good data: 8a–8e 0; 1 open order, 2 starts, 1 served row, 1 takeover');
+    // Two later queued teas, queued ≥ 2 s before the planting transaction starts (now() = its start time).
+    const v3 = await checkIn(c, a.id);
+    const v4 = await checkIn(c, a.id);
+    await sleep(2_200);
+    const conn = await connect();
+    const lines: string[] = [];
+    const planted = async (name: string, plant: () => Promise<void>, want: Partial<Part8>) => {
+      await conn.queryArray('savepoint plant');
+      await plant();
+      const got = await part8(conn, c.id);
+      for (const [k, v] of Object.entries(want)) assertEquals(got[k as keyof Part8], v, `${name}: ${k}`);
+      for (const k of ['r8a', 'r8b', 'r8c', 'r8d', 'r8e'] as const) {
+        if (!(k in want)) assertEquals(got[k], 0, `${name}: ${k} stays 0 (only the planted sub-part reports)`);
+      }
+      lines.push(`${name}: ${JSON.stringify(got)}`);
+      await conn.queryArray('rollback to savepoint plant');
+    };
+    try {
+      await conn.queryArray('begin');
+      await conn.queryArray('set local session_replication_role = replica');
+      const [{ role }] = await q<{ role: string }>(conn, "select current_setting('session_replication_role') as role");
+      assertEquals(role, 'replica', 'control: triggers are off for the planted rows');
+      assertEquals(await part8(conn, c.id), good, 'control: the transaction starts from the good data');
+      await planted('8c fake start row: V4 tea started while the earlier V3 tea is still queued', async () => {
+        await conn.queryObject(
+          `update public.orders set state = 'preparing', owner_id = $2::uuid, owner_since = now(), preparing_at = now(),
+                  state_changed_at = now() where id = $1::uuid and state = 'queued'`, [v4.teaId, x.id]);
+        await conn.queryObject(START_AUDIT_SQL, [x.id, v4.teaId, c.id, v4.visitId, v4.tokenNo]);
+      }, { r8c: 1, started: 3, open_orders: 2 });
+      await planted('8d served order without ready_at (V1 tea, served by its owner B)', async () => {
+        await conn.queryObject('update public.orders set ready_at = null where id = $1::uuid', [v1.teaId]);
+      }, { r8d: 1, served: 1 });
+      await planted('8e takeover row with the same owner before and after (V2 tea, owner A)', async () => {
+        await conn.queryObject(TAKEOVER_AUDIT_SQL, [a.id, v2.teaId, c.id, v2.visitId, v2.tokenNo]);
+      }, { r8e: 1, takeovers: 2 });
+    } finally {
+      await conn.queryArray('rollback').catch(() => {});
+      await disconnect(conn);
+    }
+    assertEquals(await part8(await poller(), c.id), good, 'control: everything planted was rolled back');
+    assertEquals((await orderRow(v3.teaId)).state, 'queued', 'control: V3 tea still queued');
+    assertEquals((await orderRow(v4.teaId)).state, 'queued', 'control: V4 tea still queued');
+    for (const l of lines) await t.step(`A10 part 8 planted: ${l}`, () => {});
+  },
+});
+
+/** R-5 shape for 8c: Vx's shake is unlocked inside an uncommitted T1 (queued_at = T1's start); after `holdMs`, V0's
+ * shake is unlocked and committed, then started by S1 (without waiting on T1); T1 commits; part 8 runs. */
+async function r5Shakes(holdMs: number, label: string): Promise<Part8> {
+  const c = await checkinCenter(personas);
+  const [s0, s1, sx] = [await staffAt(c), await staffAt(c), await staffAt(c)];
+  const vx = await checkIn(c, sx.id);
+  const v0 = await checkIn(c, s0.id);
+  await serveTea(sx.id, vx);
+  await serveTea(s0.id, v0);
+  const t1 = await openT1();
+  const c2 = await connect();
+  try {
+    const dx = await step(t1.conn, sx.id, vx.teaId, 'served'); // uncommitted: Vx shake queued_at = T1 start
+    assertEquals(dx?.ok, true, `${label}: Tea done of Vx inside T1 (${JSON.stringify(dx?.code ?? null)})`);
+    if (holdMs > 0) await sleep(holdMs);
+    const d0 = await step(await poller(), s0.id, v0.teaId, 'served'); // committed: V0 shake queued_at later
+    assertEquals(d0?.ok, true, `${label}: Tea done of V0 (${JSON.stringify(d0?.code ?? null)})`);
+    await c2.queryArray("set lock_timeout = '2s'");
+    const t0 = Date.now();
+    const r = await start(c2, s1.id, v0.shakeId);
+    const ms = Date.now() - t0;
+    assertEquals(r?.ok, true, `${label}: start of V0 shake while T1 is open: ${JSON.stringify(r)}`);
+    assert(ms < 2_000, `${label}: the start waited on T1 (${ms} ms)`);
+    await t1.commit();
+    assertEquals((await orderRow(vx.shakeId)).state, 'queued', `${label}: Vx shake queued after T1 commits`);
+    return await part8(await poller(), c.id);
+  } finally {
+    await t1.close();
+    await disconnect(c2);
+  }
+}
+
+Deno.test({
+  ...T,
+  name: 'A10 R-5 8c tolerance: a same-kind shake unlocked in an uncommitted T1 that commits within 2 s is not reported (8c 0; 8a, 8b, 8d, 8e 0)',
+  fn: async () => {
+    const p = await r5Shakes(0, 'R-5 8c within 2 s');
+    assertEquals([p.r8a, p.r8b, p.r8c, p.r8d, p.r8e], [0, 0, 0, 0, 0], `part 8 ${JSON.stringify(p)}`);
+    assertEquals([p.started, p.served], [3, 2], 'non-vacuous: three 11 starts (two teas, one shake) and two owner-served teas');
+  },
+});
+
+Deno.test({
+  ...T,
+  name: 'A10 R-5 8c variant: the same T1 held 3 s before the later shake is started → 8c reports exactly 1 (the 2 s tolerance is not vacuous)',
+  fn: async () => {
+    const p = await r5Shakes(3_000, 'R-5 8c held 3 s');
+    assertEquals(p.r8c, 1, `8c over the 3 s hold: ${JSON.stringify(p)}`);
+    assertEquals([p.r8a, p.r8b, p.r8d, p.r8e], [0, 0, 0, 0], `the other sub-parts stay 0: ${JSON.stringify(p)}`);
   },
 });
 

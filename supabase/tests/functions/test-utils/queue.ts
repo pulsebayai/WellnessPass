@@ -237,6 +237,36 @@ export async function endVisit(admin: SupabaseClient, staffId: string, visitId: 
   return 'ended';
 }
 
+/**
+ * C-9 drain (owner 22 Dec 12:18), extended by O-1 (a) (owner 22 Dec 23:09) to queue-action.test.ts and
+ * queue-action-guest.test.ts: local stack or hosted dev only (`allowed` = the caller's anchored target check; never
+ * staging or prod). Cancels without refund (queue_cancel_visit, refund false: no ledger row) every active visit at
+ * `centerId` (as `actorAtCenter`) and every visit holding an open (preparing/ready) order of `staffIds` (as that
+ * order's owner): a crashed earlier run would otherwise leave `not_next` (FIFO) or `open_token_exists` (one open
+ * order per person) for this run. Logs counts and visit ids only. Returns the ended visit ids.
+ */
+export async function drainLeftovers(
+  admin: SupabaseClient,
+  opts: { allowed: boolean; centerId: string; actorAtCenter: string; staffIds: string[]; label: string },
+): Promise<string[]> {
+  if (!opts.allowed) throw new Error(`queue.ts: drain refused for ${opts.label} (local stack and hosted dev only, C-9)`);
+  const ended: string[] = [];
+  const act = await admin.from('visits').select('id').eq('center_id', opts.centerId).eq('status', 'active');
+  if (act.error) throw new Error(`queue.ts: drain active-visit read failed: ${act.error.message}`);
+  for (const { id } of act.data as { id: string }[]) {
+    if (await endVisit(admin, opts.actorAtCenter, id) === 'ended') ended.push(id);
+  }
+  const atCenter = ended.length;
+  const open = await admin.from('orders').select('visit_id, owner_id').in('owner_id', opts.staffIds).in('state', ['preparing', 'ready']);
+  if (open.error) throw new Error(`queue.ts: drain open-order read failed: ${open.error.message}`);
+  for (const o of open.data as { visit_id: string; owner_id: string }[]) {
+    if (await endVisit(admin, o.owner_id, o.visit_id) === 'ended') ended.push(o.visit_id);
+  }
+  console.log(`[drain] ${opts.label}: ${ended.length} leftover visit(s) cancelled without refund (${atCenter} active at the centre, ${ended.length - atCenter} holding an open order of this file's staff)`);
+  for (const id of ended) console.log(`[drain] ${opts.label}: cancelled leftover visit ${id} (no refund)`);
+  return ended;
+}
+
 /** H-2: cancels (no refund) every active visit of `userIds` at `centerId`; returns the leftover visit ids (logged). */
 export async function leftoverGuard(admin: SupabaseClient, staffId: string, centerId: string, userIds: string[]): Promise<string[]> {
   const a = await admin.from('visits').select('id').eq('center_id', centerId).eq('status', 'active').in('user_id', userIds);
