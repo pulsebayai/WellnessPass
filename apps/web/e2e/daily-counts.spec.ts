@@ -382,7 +382,7 @@ test.describe('08 daily counts (L): fixture day D, every outcome, two snapshots'
 test.describe('08 daily counts (L): volume, empty day, isolation', () => {
   test.use({ storageState: storageFor('pa') });
 
-  test('AC-A13: 1,200 guest visits → guest total and active 1,200, "1,200 of 9,999", monitor "1,200 waiting"; all cancelled → staff-cancelled 1,200, active 0, "No tea orders waiting."', async ({ page, context }) => {
+  test('AC-A13: 1,200 guest visits → guest total and active 1,200, "1,200 of 9,999", monitor "1,200 open · 1,200 new · 0 preparing · 0 ready"; all cancelled → staff-cancelled 1,200, active 0, "No tea orders waiting."', async ({ page, context }) => {
     skipUnlessLocal();
     test.setTimeout(300_000);
     await openCounts(page); // page guard first: fail fast before 1,200 visits are written
@@ -402,7 +402,7 @@ test.describe('08 daily counts (L): volume, empty day, isolation', () => {
       ]);
       await page.goto(QUEUE_PATH);
       await guardQueue(page);
-      await expect(countLineOf(page, 'tea'), 'the monitor pages too').toHaveText('1,200 waiting · 1,200 in queue · 0 preparing');
+      await expect(countLineOf(page, 'tea'), 'the monitor pages too').toHaveText('1,200 open · 1,200 new · 0 preparing · 0 ready');
 
       cancelActiveVisitsSql({ centerId: e.id, centerSlug: e.slug, staffId: staff.id, reason });
       await openCounts(page);
