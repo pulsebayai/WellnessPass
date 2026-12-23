@@ -452,3 +452,10 @@ None open. All gates use the approved spec decisions and the standing instructio
 - **testIDs:** none new.
 - **Assumptions:** [Certain] audit ids are identity and the run is `workers: 1`, so `id > mark` = written during the case. [Likely] a picker fix in the shell also clears the 48 px on the other 6 pages that overflow only by the picker.
 - **Next:** planner/designer (or owner) ruling on the console header picker at 320 px / 200 %; then builder S7 (2 fix attempts left) if the shell joins S7's files; then sdlc-verifier S7.
+
+#### builder · S7 fix · 2026-12-23
+- **Read:** orchestrator ruling (owner default, standing instruction 22 Dec 23:09; 13 `ConsoleShell` precedent), tester S7 fix handoff (run 51206131636, picker 226 px, right edge 368 px), `CenterPicker.tsx`, `ConsoleShell.tsx` header.
+- **Produced:** a6744c9 `build: 12 S7 header centre picker fits 320 px` — `CenterPicker.tsx` CSS only: label `min-w-0 max-w-full flex-wrap gap-x-2 gap-y-1` (was `gap-2`), select `min-w-0 max-w-full`. Copy, accessible name, label association and behaviour unchanged; `ConsoleShell.tsx` unchanged. Deviation recorded (L-10) in the same push. No test path touched; no testID. Local: lint 0, typecheck 0, unit pass, build 0.
+- **State:** CI **51210334553** (a6744c9) full green: every job incl. `web e2e` (UX-AC-17 `platform-admins-a11y.spec.ts:272` passes). Fix attempts used: 2 of 3.
+- **Assumptions:** [Likely] the same change clears the picker's 48 px on the other console pages (pages' own table overflows untouched, out of scope). [Certain] no existing test edited.
+- **Next:** sdlc-verifier S7 (red 51183115071 / tester fix 51206131636, green 51210334553).
