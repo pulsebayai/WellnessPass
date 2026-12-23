@@ -39,3 +39,16 @@ export function webRadioProps(o: RadioOpts): {
     },
   };
 }
+
+// 14 S11 (ruling R10; spec §3.12): react-native-web renders `role: 'heading'` + `aria-level` as <h1>/<h2>.
+export function webHeadingProps(level: 1 | 2): { role: 'heading'; 'aria-level': 1 | 2 } {
+  return { role: 'heading', 'aria-level': level };
+}
+
+// 14 S11 (ruling R12; spec §3.12): react-native-web drops `accessibilityElementsHidden`; `aria-hidden` hides a
+// decorative glyph from screen readers (the text beside it carries the meaning). One frozen object for every call.
+const HIDDEN: Readonly<{ 'aria-hidden': true }> = Object.freeze({ 'aria-hidden': true });
+
+export function webHiddenProps(): Readonly<{ 'aria-hidden': true }> {
+  return HIDDEN;
+}

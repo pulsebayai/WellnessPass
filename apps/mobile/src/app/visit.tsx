@@ -8,6 +8,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, StyleSheet, View } from 'react-native';
 import { VisitStatusScreen } from '../components/VisitStatusScreen';
 import { colors } from '../lib/theme';
+import { useWebTitle } from '../lib/useWebTitle';
 
 /** A token number 1–9999 from the `placed` param, else undefined. */
 function parsePlaced(raw: string | string[] | undefined): number | undefined {
@@ -21,6 +22,7 @@ export default function VisitRoute() {
   const notice = typeof params.notice === 'string' && params.notice ? params.notice : undefined;
   const [placed] = useState(() => parsePlaced(params.placed));
   const hadPlaced = useRef(params.placed !== undefined);
+  useWebTitle('Your visit · Wellness Pass');
 
   // Clear `placed` once after mount (only when it was there), so it is never taken again.
   useEffect(() => {

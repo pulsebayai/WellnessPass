@@ -1,6 +1,7 @@
 import type { ComponentRef, Ref } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { colors } from '../lib/theme';
+import { webHiddenProps } from '../lib/webProps';
 
 type Props = {
   text: string;
@@ -20,7 +21,7 @@ type Props = {
 export function ErrorLine({ text, live = true, textRef, testID }: Props) {
   return (
     <View style={s.errorRow} accessibilityLiveRegion={live ? 'polite' : undefined}>
-      <Text style={s.errorIcon} importantForAccessibility="no" accessibilityElementsHidden>!</Text>
+      <Text style={s.errorIcon} importantForAccessibility="no" accessibilityElementsHidden {...webHiddenProps()}>!</Text>
       <Text ref={textRef} style={s.errorText} testID={testID}>{text}</Text>
     </View>
   );

@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, Text } from 'react-native';
 import { useNavGuard } from '../lib/navGuard';
 import type { MyVisit } from '../lib/supabase';
 import { colors, radius } from '../lib/theme';
+import { webHiddenProps } from '../lib/webProps';
 
 // Wallet "View your order" row (04 UX §1, R-4: one row, not a card; no order states on the wallet). Pushes the status
 // screen for the visit's center, so Back returns to the wallet.
@@ -19,7 +20,7 @@ export function ActiveVisitRow({ visit }: { visit: MyVisit }) {
       style={s.row}
     >
       <Text style={s.text}>{`View your order · Token ${formatToken(visit.token_no)}`}</Text>
-      <Text style={s.chevron} importantForAccessibility="no" accessibilityElementsHidden>›</Text>
+      <Text style={s.chevron} importantForAccessibility="no" accessibilityElementsHidden {...webHiddenProps()}>›</Text>
     </Pressable>
   );
 }

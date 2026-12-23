@@ -19,3 +19,13 @@ export function webRadioProps(_o: {
 }): Readonly<Record<string, never>> {
   return NONE;
 }
+
+// 14 S11 (rulings R10, R12; spec §3.12): web heading level and web-only hiding of decorative glyphs. Native: the same
+// frozen empty object (RN 0.88 honours `role` and `aria-hidden` on Android, so they must never reach a native element).
+export function webHeadingProps(_level: 1 | 2): Readonly<Record<string, never>> {
+  return NONE;
+}
+
+export function webHiddenProps(): Readonly<Record<string, never>> {
+  return NONE;
+}

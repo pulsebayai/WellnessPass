@@ -12,6 +12,7 @@ import { createNavGuard, NavGuardContext } from '../lib/navGuard';
 import { Sentry } from '../lib/sentry';
 import { useMemberCenter } from '../lib/useMemberCenter';
 import { useOnline } from '../lib/useOnline';
+import { useWebTitle } from '../lib/useWebTitle';
 import { fetchActiveVisits } from '../lib/visits';
 import { loadMemberships } from '../lib/wallet';
 import { takeSignOutReason } from '../lib/webPlatform';
@@ -76,6 +77,7 @@ export default function Index() {
   const signedIn = useRef(false);
   const appSignOut = useRef(false);
   const userId = session?.user.id ?? null;
+  useWebTitle(userId ? 'Wellness Pass' : null);
   // 04 UX §9: a start or foreground asks the next successful account read to open the active visit (once).
   const wantOpen = useRef(false);
   const openSeq = useRef(0);

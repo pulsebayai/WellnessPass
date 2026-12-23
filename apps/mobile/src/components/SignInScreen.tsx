@@ -2,7 +2,7 @@ import { errorCopy, normalizePhoneIN } from '@wp/domain';
 import { type ComponentRef, useCallback, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { colors, radius } from '../lib/theme';
-import { webSubmitProps, webTextInputProps } from '../lib/webProps';
+import { webHiddenProps, webSubmitProps, webTextInputProps } from '../lib/webProps';
 import { useWebRefocus } from '../lib/useWebRefocus';
 import { useWebTitle } from '../lib/useWebTitle';
 import { SetPinScreen, type ChangePin, type SetPinExit } from './SetPinScreen';
@@ -92,7 +92,7 @@ export function SignInScreen({ online, submit, changePin, info }: Props) {
       {!online && <OfflineBannerInline />}
       {infoLine && (
         <View style={s.info} accessibilityLiveRegion="polite">
-          <Text style={s.infoIcon} importantForAccessibility="no" accessibilityElementsHidden>i</Text>
+          <Text style={s.infoIcon} importantForAccessibility="no" accessibilityElementsHidden {...webHiddenProps()}>i</Text>
           <Text testID="signin-info" style={s.infoText}>{infoLine}</Text>
         </View>
       )}
@@ -111,7 +111,7 @@ export function SignInScreen({ online, submit, changePin, info }: Props) {
         {...webTextInputProps('pin')} {...webSubmitProps(onPress)} />
       {error && (
         <View style={s.errorRow}>
-          <Text style={s.errorIcon} importantForAccessibility="no" accessibilityElementsHidden>!</Text>
+          <Text style={s.errorIcon} importantForAccessibility="no" accessibilityElementsHidden {...webHiddenProps()}>!</Text>
           <Text style={s.error} accessibilityRole="alert" accessibilityLiveRegion="polite">{error}</Text>
         </View>
       )}

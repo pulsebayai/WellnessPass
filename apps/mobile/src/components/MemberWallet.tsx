@@ -4,6 +4,7 @@ import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, T
 import type { LedgerRow, MyMembership, MyVisit } from '../lib/supabase';
 import { useNavGuard } from '../lib/navGuard';
 import { colors, radius } from '../lib/theme';
+import { webHeadingProps, webHiddenProps } from '../lib/webProps';
 import { useMemberCenter } from '../lib/useMemberCenter';
 import { loadHistory } from '../lib/wallet';
 import { ActiveVisitRow } from './ActiveVisitRow';
@@ -13,6 +14,9 @@ import { LedgerList } from './LedgerList';
 import { OfflineBanner } from './OfflineBanner';
 import { StatusBadge } from './StatusBadge';
 import { TryAgain } from './TryAgain';
+import { NativeOnly } from './web/NativeOnly';
+import { WebCheckinHint } from './web/WebCheckinHint';
+import { WebRefreshButton } from './web/WebRefreshButton';
 
 type Props = {
   userId: string;
@@ -188,13 +192,14 @@ export function MemberWallet({
         <Pressable testID="signout-button" accessibilityRole="button" accessibilityLabel="Sign out" onPress={onSignOut} style={s.signOut}>
           <Text style={s.signOutText}>Sign out</Text>
         </Pressable>
+        <WebRefreshButton label="Refresh credits" onPress={() => void onRefresh()} />
       </View>
       <Text style={s.greeting} accessibilityRole="header">Hello, {displayName}</Text>
 
       {parentNotice ? (
         <View style={s.notice} accessibilityLiveRegion="polite">
           <View style={s.noticeRow}>
-            <Text style={s.noticeIcon} importantForAccessibility="no" accessibilityElementsHidden>i</Text>
+            <Text style={s.noticeIcon} importantForAccessibility="no" accessibilityElementsHidden {...webHiddenProps()}>i</Text>
             <Text style={s.noticeText}>{parentNotice}</Text>
           </View>
           <Pressable accessibilityRole="button" accessibilityLabel="Dismiss" onPress={onDismissNotice} style={s.dismiss}>
@@ -206,7 +211,7 @@ export function MemberWallet({
       {notice ? (
         <View style={s.notice} accessibilityLiveRegion="polite">
           <View style={s.noticeRow}>
-            <Text style={s.noticeIcon} importantForAccessibility="no" accessibilityElementsHidden>i</Text>
+            <Text style={s.noticeIcon} importantForAccessibility="no" accessibilityElementsHidden {...webHiddenProps()}>i</Text>
             <Text style={s.noticeText}>{notice}</Text>
           </View>
           <Pressable accessibilityRole="button" accessibilityLabel="Dismiss" onPress={() => setNotice(null)} style={s.dismiss}>
@@ -256,21 +261,24 @@ export function MemberWallet({
           </View>
 
           {activeVisit ? <ActiveVisitRow visit={activeVisit} /> : null}
-          <View style={s.checkIn}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Check in, scan the QR code at your center"
-              accessibilityState={{ disabled: !online }}
-              disabled={!online}
-              onPress={() => nav.push('/scan')}
-              style={[s.checkInButton, !online ? s.checkInDisabled : null]}
-            >
-              <Text style={[s.checkInText, !online ? s.checkInTextDisabled : null]}>Check in</Text>
-            </Pressable>
-            <Text style={online ? s.checkInSub : s.checkInReason}>
-              {online ? "Scan the QR code at your center's counter." : 'Connect to the internet to check in.'}
-            </Text>
-          </View>
+          <NativeOnly>
+            <View style={s.checkIn}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Check in, scan the QR code at your center"
+                accessibilityState={{ disabled: !online }}
+                disabled={!online}
+                onPress={() => nav.push('/scan')}
+                style={[s.checkInButton, !online ? s.checkInDisabled : null]}
+              >
+                <Text style={[s.checkInText, !online ? s.checkInTextDisabled : null]}>Check in</Text>
+              </Pressable>
+              <Text style={online ? s.checkInSub : s.checkInReason}>
+                {online ? "Scan the QR code at your center's counter." : 'Connect to the internet to check in.'}
+              </Text>
+            </View>
+          </NativeOnly>
+          <WebCheckinHint />
 
           {!online ? (
             <View style={s.card}>
@@ -315,7 +323,7 @@ export function MemberWallet({
                 )}
               </View>
 
-              <Text style={s.historyHeader} accessibilityRole="header">{`History at ${centerName}`}</Text>
+              <Text style={s.historyHeader} accessibilityRole="header" {...webHeadingProps(2)}>{`History at ${centerName}`}</Text>
               {history.rows.length === 0 ? (
                 <View style={s.dashed}>
                   <Text style={s.emptyBody}>

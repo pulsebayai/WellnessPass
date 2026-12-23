@@ -2,7 +2,7 @@ import { errorCopy, isValidPin } from '@wp/domain';
 import { type ComponentRef, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, BackHandler, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { colors, radius } from '../lib/theme';
-import { webSubmitProps, webTextInputProps } from '../lib/webProps';
+import { webHiddenProps, webSubmitProps, webTextInputProps } from '../lib/webProps';
 import { useWebTitle } from '../lib/useWebTitle';
 import { OfflineBanner } from './OfflineBanner';
 import type { SignInResult } from './SignInScreen';
@@ -159,7 +159,7 @@ export function SetPinScreen({ online, phoneE164, temporaryPin, changePin, onBac
 function FieldError({ message }: { message: string }) {
   return (
     <View style={s.errorRow}>
-      <Text style={s.errorIcon} importantForAccessibility="no" accessibilityElementsHidden>!</Text>
+      <Text style={s.errorIcon} importantForAccessibility="no" accessibilityElementsHidden {...webHiddenProps()}>!</Text>
       <Text style={s.error} accessibilityRole="alert" accessibilityLiveRegion="polite">{message}</Text>
     </View>
   );

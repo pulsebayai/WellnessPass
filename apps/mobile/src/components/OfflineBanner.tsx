@@ -1,11 +1,12 @@
 import { StyleSheet, Text, View } from 'react-native';
 import { colors } from '../lib/theme';
+import { webHiddenProps } from '../lib/webProps';
 
 // Shared "No connection" banner (UX §0): lime, text + icon, announced politely.
 export function OfflineBanner() {
   return (
     <View style={s.banner} accessibilityLiveRegion="polite">
-      <Text style={s.icon} importantForAccessibility="no" accessibilityElementsHidden>!</Text>
+      <Text style={s.icon} importantForAccessibility="no" accessibilityElementsHidden {...webHiddenProps()}>!</Text>
       <Text style={s.text}>No connection</Text>
     </View>
   );
