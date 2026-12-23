@@ -169,8 +169,10 @@ let centerSeq = 0;
  */
 export async function createThrowawayCenter(): Promise<ThrowawayCenter> {
   centerSeq += 1;
-  // Random part: the worker restarts after a failed test and its counter starts again at 1.
-  const n = `${Math.floor(Math.random() * 9000) + 1000}${centerSeq}`;
+  // Random part: the worker restarts after a failed test and its counter starts again at 1, so the random part alone
+  // must keep slugs apart within a run: 10 hex digits (≈ 1e12; was 4 decimal digits, which collided after a restart,
+  // 14 S11 verifier). Slug stays ≤ 40 chars: e2e-tmp- (8) + runId (≤ 10) + - (1) + 10 + seq.
+  const n = `${randomUUID().replace(/-/g, '').slice(0, 10)}${centerSeq}`;
   const slug = `e2e-tmp-${runId()}-${n}`;
   const name = `E2E Tmp ${runId()} ${n}`;
   const { data, error } = await adminDb().from('centers').insert({ slug, name, is_active: true }).select('id').single();
