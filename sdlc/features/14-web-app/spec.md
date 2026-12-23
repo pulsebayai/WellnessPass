@@ -70,6 +70,7 @@ A detached worktree at 0a3a743 with `pnpm install --frozen-lockfile --ignore-scr
 - **Egress:** web clients poll exactly like Android, so egress per device is unchanged (release checklist egress check covers it).
 
 ## UX flows & screens
+**See ux.md** (designer draft f15d68f: §0–§5 flows and states, §6 UX-AC-W1..W13, §7 testIDs); the orchestrator merges it here.
 **Placeholder: designer.** Inputs the designer needs from this spec:
 - web `/scan` copy (AC-11);
 - the `/c/<slug>` link text (AC-9, additive; no change to the two pinned sentences, see §2.4);
@@ -485,6 +486,244 @@ Everything in the intent's out-of-scope list (iOS native, store listings, PWA/of
 
    Tap counts: the staff flows in 14-B assert the same number of clicks as `maestro-taps.test.sh` pins after 11-B (intent metric 1).
 7. **Data hygiene:** pool members only for writes; the CORS and headers smoke is read-only and prod-safe; no real names or phones.
+
+## Test strategy
+Tester, 23 Dec 2026, from the inputs above, ux.md (f15d68f) and the existing suites. Levels: **vt** Vitest (`apps/web/lib`), **jt** jest-expo (`apps/mobile/src`), **st** scripts tests (`scripts/tests`, node:test or bash, `unit` job), **dn** Deno (`functions` job; hosted in the nightly/staging regression), **pw-con** Playwright on the console (existing config, `web e2e` job), **pw-web** Playwright on the web app (new config, new `web-app e2e` job), **pg** pgTAP, **manual** staging checklist. **pg: none.** There is no SQL change, so the existing pgTAP suites run unchanged and prove the database side (RLS, ledger, D-22) still holds for browser callers.
+
+### T1. Where the tests live (all inside architecture.md Test paths; no new path)
+- **pw-web:** `apps/web/e2e/web-app/**`, with its own config `apps/web/e2e/web-app/playwright.config.ts`, so the console config and its `globalSetup` stay as they are.
+  - `baseURL = WP_WEB_APP_URL ?? 'http://localhost:8081'`.
+  - Local `webServer`: `pnpm serve:web-app` (repo root), `url: http://localhost:8081`, `reuseExistingServer: true`.
+  - `globalTeardown: '../global-teardown.ts'` (reused unchanged: deletes this run's 5xxxx users, deactivates its `e2e-tmp-*` centres).
+  - Reporter `junit-web-app-e2e.xml` (picked up by `regression-summary.ts`, which reads any `junit-*.xml`).
+  - Traces `retain-on-failure` locally and `off` on hosted targets, and screenshots only on failure, as in the console config (hosted traces would record the fixture PIN and tokens).
+- **Projects:**
+  - `web-app-setup`: hosted only. It gets the Vercel bypass cookie for the web-app origin from `VERCEL_WEB_APP_BYPASS` into its own storage file under `RUNNER_TEMP`, never `test-results/`.
+  - `web-app-chromium`: `devices['Pixel 7']`, full parity.
+  - `web-app-webkit`: `devices['iPad (gen 7)']`, full parity (OD-5: both device classes count equally).
+  - `web-app-desktop`: `devices['Desktop Chrome']`. Runs only `@desktop` (keyboard, focus ring, 600 px column) and `@smoke`.
+- **Auto-fixture `test-utils/guard.ts`** (used by every pw-web spec):
+  - an `addInitScript` that pushes every `securitypolicyviolation` event to `window.__wpCsp`;
+  - `page.on('pageerror')` and console messages matching `Refused to`;
+  - the test fails at teardown if any were recorded (AC-8).
+  - It also fails on any request URL that contains `eyJ` (a JWT) or `access_token` (AC-5).
+- **pw-con** additions are new files in `apps/web/e2e/` (console config, `web e2e` job).
+- **dn:** `supabase/tests/functions/cors.test.ts` (pure) and `cors-functions.test.ts` (through the gateway). No existing function test is edited.
+- **st:** `scripts/tests/web-app-*.test.ts` / `.test.sh`, plus `scripts/tests/__fixtures__/web-app-output/` and `__fixtures__/app-json-14.json`.
+- **jt:** `apps/mobile/src/lib/*.web.test.ts`, `apps/mobile/src/lib/webPlatform.test.ts`, and the route test `apps/mobile/src/scan-web.test.tsx`. Route tests stay outside `src/app/` (`eas-scan-hook.test.sh` check 3). Browser globals are hand-written stubs in `apps/mobile/src/test-utils/webGlobals.ts` (`window`, `localStorage`, `document`, `navigator.onLine`, `addEventListener`). The jest environment stays the jest-expo default, so there is no new jest dependency.
+
+### T2. CI job `web-app e2e` (builder writes it; tester pins it in `scripts/tests/web-app-wiring.test.sh`)
+- **Job key `web-app-e2e`:** `needs: changes`, `if: needs.changes.outputs.code == 'true'`, ephemeral stack.
+- **Steps, in this order:**
+  1. `supabase start` (the same line and #24 retry as `web-e2e`).
+  2. The cron switch-off step, right after the start. `regression-wiring.test.sh` §12 already checks every ci.yml job that runs `supabase start`, so the new job is covered with no edit.
+  3. `pnpm install --frozen-lockfile`.
+  4. Export local keys.
+  5. `supabase functions serve --env-file supabase/functions/ci.env`, with the pin-login readiness loop.
+  6. `FIXTURE_PIN=482915 node scripts/seed-fixtures.ts`: fixture personas, `e2e-center`, `e2e-center-ice`.
+  7. `pnpm build:web-app` with `EXPO_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321`, the local anon key and `EXPO_PUBLIC_WP_ENV=ci`. **No workflow line names `WP_WEB` or `EXPO_PUBLIC_WP_SCAN_HOOK`:** the build script sets both itself. Otherwise `eas-scan-hook.test.sh` check 2 goes red, because it allows that variable only in two deploy.yml places and one android-e2e.yml place.
+  8. `pnpm --filter @wp/web exec playwright install --with-deps chromium webkit`.
+  9. `pnpm --filter @wp/web exec playwright test -c e2e/web-app/playwright.config.ts`. The config's `webServer` starts `serve:web-app`.
+  10. Upload artifact `results-web-app-e2e`.
+- `summary.needs` gains `web-app-e2e`. The wiring test checks this; the existing §19 checks stay unedited and still pass.
+- **Origin alignment:** the server binds `127.0.0.1:8081` (§4.2), but the browser origin must be exactly `http://localhost:8081` (`ci.env`). The wiring test asserts that `ci.env`'s `WEB_APP_ORIGINS` value equals the pw-web config's default baseURL. The architect makes sure `localhost` reaches the server (bind both, or bind `localhost`); the tester does not choose.
+- **Time:** the target is still ≤ 10 min wall clock for the PR, with this job running in parallel.
+  - Expected cost: stack ≈ 2 min, export ≈ 1.5 min, Chromium + WebKit parity ≈ 4–5 min.
+  - The first green run records the job time in plan.md.
+  - If it is over the target, use the spec's fallback: WebKit on label `web-app-webkit` + nightly. That is an owner call, not a tester call.
+- **`web e2e` (console) job:** gains `NEXT_PUBLIC_WP_WEB_APP_URL=http://localhost:8081` in its build env (builder), so the `/c` link spec can assert the exact href. The wiring test pins this too.
+
+### T3. CORS tests (AC-3, AC-4)
+- **dn pure, `cors.test.ts`** (imports `supabase/functions/_shared/cors.ts`; no stack needed, runs in the `functions` job):
+  - **`parseOrigins`:**
+    - keeps exact `https://a.b` and `http://localhost:8081` / `http://127.0.0.1:54321`;
+    - drops a trailing slash, a path, `*`, `https://*.x.app`, upper case, `null`, `http://example.com`, an empty entry and whitespace-only entries (trims);
+    - unset or `''` gives an empty set;
+    - an invalid entry logs exactly `cors: ignored invalid origin entry`, once per entry, and the value never appears in the log (`console.error` spy).
+  - **`corsHeaders`:**
+    - an allowed origin gives exactly `{Access-Control-Allow-Origin: <origin>, Vary: Origin}`;
+    - a foreign origin, `null`, a missing header, a case variant (`HTTPS://…`), a suffix look-alike (`https://a.b.evil.test`) and the origin with a trailing `/` all give `{}`.
+  - **`preflight`:**
+    - allowed `OPTIONS` gives 204 with an empty body and exactly the five AC-3 headers + `Vary`, and **no** `Access-Control-Allow-Credentials`;
+    - a foreign or missing origin gives `null`;
+    - a non-`OPTIONS` request gives `null`.
+  - **`withCors`** (dynamic import after `Deno.env.set('WEB_APP_ORIGINS', …)`, cache-busted per case):
+    - an allowed `OPTIONS` returns 204 and the **handler spy is never called**. Proof of "before any rate limit, `clientIp`, body read, GoTrue or DB": all of those live in the handler.
+    - The handler's 400/401/403/405/409/413/423/429/500 `json()` responses come back with the same status and byte-identical body, plus ACAO and `Vary` for an allowed origin. With no `Origin` the headers are unchanged (same header list as the handler's response).
+    - A handler that throws: the promise rejects (not caught, not turned into a CORS response).
+    - With empty `WEB_APP_ORIGINS`, an `OPTIONS` with any origin reaches the handler (today's 405).
+- **dn through the gateway, `cors-functions.test.ts`** (`gatewayTest`; runs in the PR `functions` job and hosted in the nightly and staging regression; writes nothing):
+  - **Origin under test:** `WEB_APP_ORIGIN` env. On the local stack it defaults to `http://localhost:8081` (= `ci.env`). On a hosted target, if it is unset the test **fails** with a clear message. It never skips silently.
+  - **For each of `pin-login`, `pin-change`, `member-checkin`, `queue-action`:**
+    - (a) `OPTIONS` + allowed origin gives 204 + exact ACAO + methods/headers/max-age + `Vary`, and no credentials header;
+    - (b) `OPTIONS` + `https://example.invalid` gives 405 `method_not_allowed` and no `Access-Control-*`;
+    - (c) a token-less or empty-body POST + allowed origin gives today's status and body (`pin-login`/`pin-change` 400 `invalid_request`, `member-checkin`/`queue-action` 401 `unauthorized`) + exact ACAO (error responses carry CORS);
+    - (d) the same POST with **no** `Origin` gives no ACAO (AC-4 parity, hosted).
+  - **Preflight has no side effect:** the count of `auth_rate_limits` rows/hits for the runner's key is the same before and after 5 allowed preflights to `pin-login` and to `pin-change` (service role; local and dev only, never staging or prod). The idempotency and audit row counts are also unchanged after preflights to `member-checkin` and `queue-action`.
+  - **`console-admin`:** `OPTIONS` + allowed origin gives no ACAO (hosted); it stays CORS-free.
+- **Existing no-`Origin` assertions stay unedited** and must stay green: `smoke.spec.ts:174/539`, `member-checkin.test.ts:189/255`, `queue-action.test.ts:212/269`, `console-admin.test.ts:430–442`. None of them sends an `Origin`, so `withCors` adds nothing.
+- **Spike A1 (R-1) decides the local branch of (a)–(c) before the tester's CORS commit.** The test is written once, for the recorded outcome, with no "either/or" assertion:
+  - *A1 = the gateway passes the function's headers through unchanged:* (a)–(c) run on local and hosted.
+  - *A1 = the gateway adds its own `*` or duplicates ACAO:* the fallback is `ci.env` `WEB_APP_ORIGINS=''`, and (a)–(c) run **hosted only** (`if (!LOCAL)`, like today's assertions). On local the test then asserts the fallback itself: an `OPTIONS` with the origin never reaches the function as a 204 from `withCors` (no `Vary: Origin`). CORS logic is then proven by the pure tests, by pw-web in the browser (all of sign-in and check-in from `localhost:8081` to `127.0.0.1:54321` is cross-origin, so every pw-web test fails if the browser rejects CORS), and by the hosted nightly and staging regression.
+  - Either way the browser-level proof on the PR is pw-web. A duplicate ACAO would fail every sign-in in Chromium and WebKit.
+
+### T4. Native unchanged (AC-2, OD-3)
+- **`mobile-native-unchanged.test.sh` and its fixtures** `__fixtures__/mobile-native-04.json`, `mobile-fingerprint-04.json`: unedited and green (P2, P4). This is a verifier check on the diff.
+- **st `web-app-config.test.ts`:**
+  - `apps/mobile/app.json` deep-equals the new fixture `__fixtures__/app-json-14.json` (= today's file minus exactly `expo.platforms`), so no other key can change (OD-3).
+  - `app.config.ts` default export called with that config: without `WP_WEB` gives `platforms: ['android']`, and `web.bundler`/`web.output` are absent; with `WP_WEB=1` gives `['android','web']` + `bundler: 'metro'`, `output: 'single'`. `updates` and `plugins` are identical in both.
+  - `apps/mobile/package.json` has exactly `react-dom: 19.3.0`, `react-native-web: ~0.21.4` and its `scripts` unchanged (fixture).
+  - **`WP_WEB` placement (R-6):** across tracked files except `sdlc/**`, `*.md` and test paths, `\bWP_WEB\b` appears only in `apps/mobile/app.config.ts` and `scripts/web-app-build.ts`. `eas.json` has none.
+- **st `web-app-source.test.ts`:**
+  - **§6.1:** non-test files in `apps/mobile/src` contain no `dangerouslySetInnerHTML`, `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write`, `eval(` or `new Function(`.
+  - **Export parity:** every `X.web.ts(x)` has a sibling `X.ts(x)` with the same export names (TypeScript AST).
+  - **No native imports in web files:** `.web` files import no `expo-secure-store`, `@react-native-community/netinfo`, `expo-camera` or `expo-updates`.
+  - **`_layout.tsx`** imports `installWebPlatform` from `../lib/webPlatform` and calls it once.
+  - Focus-ring contrast goes in jt `apps/mobile/src/lib/web-contrast.test.ts`.
+- **One cold E2E APK build:** the lockfile, `app.json`, `package.json` and the new `src/**/*.web.ts(x)` files are fingerprint inputs (`android-e2e-fingerprint.sh`). The first `mobile-e2e` run is therefore a cache miss and a cold build (R-9). That is expected, not a failure, and `android-e2e-fingerprint.test.ts` needs no edit.
+  - The 14-A PR carries the `mobile-e2e` label once, on its last code commit. All Maestro flows must be green there. This proves that the `_layout.tsx` hook and the no-op `installWebPlatform` do not change the APK's behaviour.
+  - The verifier records `E2E APK: cache miss` in that run as expected.
+- **jt `webPlatform.test.ts` (native file):** `installWebPlatform()` returns `undefined`, touches no `document`/`window` (stubs absent → no throw) and leaves `AccessibilityInfo.announceForAccessibility` the same function.
+- **Existing jest suites** (`SignInScreen`, `SetPinScreen`, `MemberWallet`, `HomeScreen`, …) stay unedited and green. They run as native (jest-expo default platform), so they prove that the web-only props and the web hint do not leak into Android.
+
+### T5. Build output, headers and CSP (AC-1, AC-7, AC-8, §4.4, §6.5)
+- **Testability request (builder adds, no logic change):**
+  - `scripts/web-app-build.ts` exports `checkEnv(env): string[]`, `checkExport(dir): string[]`, `cspFor(supabaseUrl): string` and `routesFor(supabaseUrl): object`, and runs `main()` only when executed directly.
+  - `scripts/web-app-serve.ts` accepts `--dir <output dir>` and `--port <n>` (defaults as in §4.2).
+  - Without these, AC-1/AC-7 can only be tested through a full `expo export`, which the `unit` job cannot afford.
+- **st `web-app-build.test.ts`:**
+  - **`checkEnv` refusals:** unset URL; `https://evil.supabase.co.example`; a 19- or 21-char ref; `http://` hosted; an `sb_secret_…` key; a JWT whose payload `role` is `service_role`. Accepted: `http://127.0.0.1:54321` and a 20-char ref URL. The CLI with a bad URL exits ≠ 0 **before** running `expo export` (stderr names the reason, never the key value).
+  - **`checkExport`** on fixture dirs refuses an `e2e-scan` chunk name, `sb_secret_`, a `service_role` JWT payload or `PIN_LOGIN_FORWARD_SECRET` anywhere in the output. A clean fixture passes.
+  - **`cspFor`** equals the §4.4 string exactly for a hosted URL. For a local URL the string is the same minus `upgrade-insecure-requests`, and the local routes have no HSTS. `connect-src` has no `'self'` and no `*`; `script-src` is exactly `'self'`.
+  - **`routesFor`** equals §4.3 in order: immutable cache first, security headers, `index.html` no-cache, filesystem, `/_expo` 404, SPA fallback. `metadata.json` is absent.
+- **st `web-app-serve.test.ts`:** starts the serve script on `__fixtures__/web-app-output/` on a free port and checks:
+  - `/` and `/checkin/e2e-center` give 200 `index.html` + `no-cache` + every §4.4 header exactly;
+  - `/_expo/static/js/web/x.js` (present) is immutable;
+  - `/_expo/static/js/web/missing.js` gives 404, not HTML;
+  - `/favicon.ico` is `max-age=3600`.
+- **pw-web `headers.spec.ts` (@smoke, all targets):** the same header contract on the real build (`request.get`), including CSP = `cspFor(EXPO_PUBLIC_SUPABASE_URL of the target)`, `X-Frame-Options: DENY`, `frame-ancestors 'none'`, COOP, `nosniff`, `no-referrer`, the Permissions-Policy, and HSTS on https targets only.
+  - **Framing:** in `web-app-chromium`, a page from another origin (`page.setContent` with `<iframe src=baseURL>`) does not render the app. The frame has no `phone-input` and Chromium reports the block.
+- **pw-web `build-output.spec.ts`:**
+  - **Bundle budget:** parse `index.html`; the `<script src>` files (entry + common) gzipped with `zlib` sum to ≤ 900 KB.
+  - **No scan hook:** the entry text has no `e2e-scan` and does contain `./index.tsx` (non-vacuity, as `eas-scan-hook.test.sh` check 4).
+  - **No camera:** no `getUserMedia` in the entry/common text (AC-11, R-3).
+  - **No inline script:** `index.html` has no `<script>` without `src`, apart from what T6 allows.
+- **AC-8 (0 CSP violations, 0 page errors):** enforced in **every** pw-web test by the guard fixture (T1), across sign-in, wallet, check-in, visit status and later the staff flow, in Chromium and WebKit. A dedicated `csp.spec.ts` also loads every route once (`/`, `/checkin/e2e-center`, `/visit`, `/scan`, `/_sitemap`, `/nope`) and waits for network idle, so lazy route chunks are covered.
+
+### T6. Idle sign-out, storage blocked, unsupported browser (AC-6, UX-AC-W10, W12; §6.3)
+- **jt `webPlatform.web.test.ts`** (jest modern fake timers + `jest.setSystemTime`; `webGlobals` stubs; `signOutLocal` and the role read mocked):
+  - `pointerdown`/`keydown`/`touchstart` write `wp_last_input_at` at most once per 15 s;
+  - the check runs every 30 s;
+  - a staff/center_admin session at 28 min fires the warning callback once, and at 30 min calls `signOutLocal` **once**;
+  - a member-only session never warns or signs out (OD-2 default; switches to option (b)/(c) before red if the owner picks it);
+  - a `storage` event with a newer `wp_last_input_at` from another tab resets the timer;
+  - `visibilitychange` to visible after 31 min signs out **before** the next poll tick: a poll spy registered on the same event is called after the sign-out spy;
+  - poll requests are not input;
+  - an in-flight queue action delays sign-out until it settles (ux §2);
+  - no session gives no sign-out call.
+  - **Live region:** exactly one `aria-live="polite"` `aria-atomic="true"` node; `announceForAccessibility('x')` clears it, then sets `x` on the next frame; the same text twice announces twice.
+- **pw-web `idle.spec.ts`** (`context.clock.install()`, so both tabs share the clock):
+  - a fixture staff account signs in (no wallet write);
+  - fast-forward 28 min: "Still there?" (`idle-warning`) shows with focus on its title;
+  - Esc or `idle-stay-button` resets the timer;
+  - fast-forward 30 min: Sign in with `signin-info` "You were signed out after 30 minutes without activity.", and the auth key is gone from localStorage;
+  - **second tab:** both tabs end on Sign in;
+  - **hidden tab returning after 31 min:** the sign-out happens with no `staff_queue`/`my_visits` request after the visibility event (request log);
+  - a member account at 31 min has no dialog and is still signed in.
+  - 14-A runs it on staff home (screens unchanged); 14-B adds it on the Queue screen.
+- **pw-web `browser-gate.spec.ts`:**
+  - **Storage blocked:** an `addInitScript` makes `window.localStorage` throw on get and set. Result: `storage-blocked` with the exact ux §3 copy, `storage-reload-button` focused, no `phone-input`, and 0 page errors (the adapter itself never throws; spec §3.1, jt `secureStorage.web.test.ts`).
+  - **JavaScript off** (`javaScriptEnabled: false`): the `<noscript>` text "Turn on JavaScript to use Wellness Pass." shows.
+  - **Unsupported:**
+    - (a) `page.route` aborts the entry bundle, and after 20 s on the clock `unsupported-browser` shows with the ux copy;
+    - (b) an `addInitScript` deletes `crypto.randomUUID`: `unsupported-browser`.
+    - Both with 0 CSP violations.
+  - **Conflict for the architect (blocks this case's red):** ux §3 asks for a 20 s watchdog "as the TV", but the TV's watchdog is an **inline** script, and spec §4.4 has `script-src 'self'` with no inline script. The watchdog must be a same-origin external non-module script (or a CSP hash). The test only requires the behaviour and 0 violations.
+- **jt `secureStorage.web.test.ts`:** the key transform equals native `safe()`; values round-trip; getItem/setItem/removeItem that throw resolve to `null`/`undefined` without rejecting; nothing is chunked.
+- **jt `useOnline.web.test.ts`:** `navigator.onLine` initial value; `offline`/`online` events flip the value; no `fetch` is called (no reachability probe, P10).
+- **jt `sentry.web.test.ts`:**
+  - init options: `dist: 'web'`, `sendDefaultPii: false`, `tracesSampleRate: 0`, `beforeSend === scrubEvent`;
+  - `beforeBreadcrumb` drops `ui.click`, `ui.input`, `ui.keypress` and `console`, and scrubs a breadcrumb that holds `+91 90000 01234` and a PIN;
+  - static: no `expo-updates` import.
+- **jt `scan-web.test.tsx`:** renders `./app/scan.web`; `jest.mock('expo-camera', () => { throw new Error('camera on web') })` proves it is never imported. Mocks `./lib/useOnline` and `@react-native-community/netinfo` (pitfall rule); `await unmount()`.
+
+### T7. Maestro → Playwright (intent metric 2)
+The spec's mapping table (Test strategy inputs §6) is the parity list. Files:
+
+| Maestro flow(s) | pw-web spec | Part |
+|---|---|---|
+| `signin-member` | `signin.spec.ts` | 14-A |
+| `pin-change` | `pin-change.spec.ts` (throwaway `5xxxx` with a temporary PIN) | 14-A |
+| `session-restore` | `session.spec.ts` (reload keeps the session, Sign out, two tabs, back after sign-out) | 14-A |
+| `member-wallet`, `member-wallet-states` | `wallet.spec.ts` (+ centre switch, `web-checkin-hint`, `web-refresh-button`) | 14-A |
+| `member-wallet-offline`, `offline` | `offline.spec.ts` (`context.setOffline`) | 14-A |
+| `checkin`, `checkin-ice`, `checkin-refusals`, `checkin-recovery` | `checkin.spec.ts`: `/checkin/<slug>` directly; recovery = `page.route` lets the first POST reach the server, then aborts its response; the retry carries the **same** `idempotencyKey` and exactly one visit exists (admin-db) | 14-A |
+| `member-done-tea` | `done-tea.spec.ts` | 14-A |
+| `access-changed` | `staff-access.spec.ts` | 14-B |
+| `signin-staff`, `staff-center-chooser`, `staff-multi-center` | `staff-signin.spec.ts` | 14-B |
+| `staff-queue`, `staff-counter-switch` + 11-B flows (Ready, Post-serve, FIFO, My queue/All, takeover) | `staff-queue.spec.ts`, `staff-post-serve.spec.ts`, `staff-takeover.spec.ts` (names fixed when 11-B merges) | 14-B |
+| `staff-guest`, `staff-guest-cancel`, `staff-cancel-refund` | `staff-guest.spec.ts`, `staff-cancel.spec.ts` (+ Not served) | 14-B |
+| `staff-member-view`, `staff-checkin-member-view` | `staff-member-view.spec.ts` | 14-B |
+
+- **Android-only (no web counterpart, stays Maestro):**
+  - `checkin-permission` (camera permission): on web it is replaced by `deep-links.spec.ts`, where `/scan` shows not found (ux §3) and the wallet has no "Check in" or "Scan again" (W13);
+  - the `e2e-scan` scanned-URL path;
+  - vibration;
+  - `wellnesspass://` links;
+  - the #44 cold-start settle;
+  - TalkBack (manual).
+- **Conflict for the designer/architect:** spec AC-11 says web `/scan` renders a static screen from `scan.web.tsx`, but ux §3/§5/W13 say `/scan` shows not found. The tests follow whichever one the spec gate approves, and `scan-web.test.tsx` checks that same choice.
+- **Tap counts (14-B):** each staff spec counts `click`/`press` calls between the same markers as `maestro-taps.test.sh` and asserts the same totals, using a helper that wraps `click`.
+
+### T8. Hosted coverage and prod smoke
+- **`regression.yml` (builder adds a second Playwright step per target, `-c e2e/web-app/playwright.config.ts`, with `WP_WEB_APP_URL`, `WEB_APP_ORIGIN`, `VERCEL_WEB_APP_BYPASS`):**
+  - **dev nightly:** `@hosted` = `headers`, `csp`, `build-output`, CORS (dn `cors-functions.test.ts` in the hosted functions run), sign-in with a pool member, wallet read, plus `@dev-write` check-in and Done with tea by a pool member at a fresh throwaway centre per run;
+  - **staging regression:** `@hosted` without `@dev-write` (read-only), so there is no staging cleanup;
+  - **prod:** `@smoke` only.
+- **Prod smoke rows (read-only, `--grep @smoke --no-deps`, all new files; existing rows unchanged):**
+  - web-app `GET /`: 200, exact CSP, `X-Frame-Options: DENY`, no personal data;
+  - `GET /_expo/static/js/web/does-not-exist.js`: 404;
+  - for each of the four functions, `OPTIONS` with the prod origin: 204 + exact ACAO;
+  - `OPTIONS` with `https://example.invalid`: no ACAO (405);
+  - token-less `POST member-checkin` with the prod origin: 401 `unauthorized` + exact ACAO;
+  - console `GET /c/smoke-check`: link href = prod origin + `/checkin/smoke-check` (`checkin-landing-web-app.spec.ts` @smoke).
+  - The first prod deploy after 14-A merges needs `vars.WEB_APP_ORIGIN` + the prod web-app project, or these rows fail. They fail loudly, never skip. **This matters for R1 prod if it deploys from a main that already holds 14-A.**
+
+### T9. Test-data hygiene (docs/test-data.md)
+- Writes (check-in, Done with tea, later the 14-B queue actions, guests, cancel/refund) go only through pool members `+91 90000 6xxxx–9xxxx`, via the existing `admin-db` `attachPoolMember` and `test-utils/checkin.ts` (H-1), at throwaway centres `e2e-tmp-<runId>-<n>`, which global-teardown deactivates.
+- `e2e-center-ice` is used by pool members only (10 O-6).
+- **Never a fixture wallet:** `fixture-wallets.test.ts` stays the guard.
+- Fixture accounts are used only to sign in and read: the fixture member's wallet read, and the fixture staff account for idle and staff home.
+- PIN-change tests use deletable `+91 90000 5xxxx` accounts with no membership.
+- No real names or phones in specs, screenshots or traces. Hosted traces are off (T1).
+- Smoke is read-only.
+
+### T10. L-1 sweep: existing tests that would need an edit (each needs owner approval before the tester commits it)
+1. **`apps/web/lib/landing-no-db.test.ts:47`** `[/process\.env\b/, 'an environment read']` forbids any `process.env` in `app/c/[slug]/page.tsx` and its one-level local imports. Spec §4 reads `process.env.NEXT_PUBLIC_WP_WEB_APP_URL` in the page, so the test goes **red**, and moving the read into an imported module is caught too.
+   - Proposed edit: allow exactly that one public, build-time-inlined variable, and keep every other `process.env` forbidden. The test's intent (no request-time data read, no oracle) is kept.
+   - Alternative: the architect finds a design without `process.env` in the page.
+2. **`apps/web/e2e/checkin-landing.spec.ts:12–13`** (`BODY`, `CAMERA_NOTE`; used at :21–22, test title :35) and **`apps/web/e2e/smoke.spec.ts:68`**. Needed **only if** ux.md §1/Q-2 wins, i.e. the two sentences are replaced.
+   - Spec OD-4 recommends keeping both sentences and adding the link, which needs no edit. ux.md and spec disagree, so the owner picks at the spec gate.
+   - If the ux copy wins: `BODY` becomes "Using the Wellness Pass Android app? Open it and tap Check in.", the `CAMERA_NOTE` assertion becomes `toHaveCount(0)` (the sentence must be gone), and smoke :68 takes the new `BODY`.
+3. **`apps/web/playwright.config.ts:44`**: add `testIgnore: /\/web-app\//` to the `chromium` project, so the console run does not pick up `e2e/web-app/**`. This is additive: no existing spec lives there and no assertion changes.
+   - Zero-edit alternative: name web-app specs `*.wa.ts` (not matched by the default `testMatch`) and set `testMatch` in the new config.
+- **Checked, no edit needed:**
+  - `mobile-native-unchanged.test.sh` + fixtures (P2/P4);
+  - `regression-wiring.test.sh` (§12 auto-covers the new job if it has one start + one cron step right after; §19 only requires `scripts-volume` and `unit` in summary needs);
+  - `eas-scan-hook.test.sh`, provided no workflow or `package.json` names `EXPO_PUBLIC_WP_SCAN_HOOK` (T2);
+  - `android-e2e-fingerprint.test.ts` (inputs unchanged; cache miss expected);
+  - `regression-summary.test.ts`;
+  - the no-`Origin` CORS assertions in `smoke.spec.ts` and the function tests, and `console-admin.test.ts:430` (console-admin not wrapped);
+  - `maestro-taps.test.sh` and `android-e2e-flows.test.ts` (no flow changes);
+  - `test-pitfalls.test.ts` (new mobile tests follow it).
+
+### T11. Red proof per step (fast lane)
+- **CI-job step (never batched):**
+  - Red = `web-app-wiring.test.sh`, `web-app-build.test.ts` and `web-app-serve.test.ts` in the `unit` job: missing job, missing scripts or exports (ENOENT / no export).
+  - `headers.spec.ts` and `build-output.spec.ts` ship in the same commit but cannot run until the builder creates the job. Their red is stood in for by the unit-level serve/build tests of the same contract, and the verifier checks that they assert the same values.
+- **Later 14-A steps:** red in the existing `web-app-e2e` job (read as soon as it finishes) for the stated reason: missing shim, testID or copy.
+- **CORS step (never batched):** red in `functions` (`cors.ts` missing; no ACAO).
+- **Storage/session and idle (PIN/auth/session: never batched):** each its own red run.
 
 ## Spike A1 (first 14-A step; builder, ≤ 0.5 day; result recorded in plan.md before anything else)
 1. Local gateway + function CORS through a real browser (R-1): one preflight + POST from `http://localhost:8081` to `member-checkin` with `WEB_APP_ORIGINS` set and unset; record the headers.
