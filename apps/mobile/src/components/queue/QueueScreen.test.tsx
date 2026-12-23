@@ -557,11 +557,14 @@ describe('QueueScreen — lists, labels, privacy (UX-AC-2, 7 badges)', () => {
     // Post-serve (with its "Tea done"); 014 and 012 (tea not served yet) are on the Tea tab only, never on Post-serve.
     expect(screen.queryByText(/^Waiting for tea/)).toBeNull();
     expect(screen.queryAllByTestId(/^waiting-/)).toHaveLength(0);
+    // Non-selected tab lists are hidden (B2, ux §2b): select Post-serve before checking its cards (B3 same-step fix).
+    await press(tab('postserve'));
     expect(screen.queryAllByTestId(/^postserve-card-/)).toHaveLength(1);
     expect(screen.getByTestId('postserve-card-013')).toBeOnTheScreen();
     expect(screen.getByTestId('postserve-action-013')).toBeOnTheScreen();
     expect(screen.queryByTestId('postserve-card-014')).toBeNull();
     expect(screen.queryByTestId('postserve-card-012')).toBeNull();
+    await press(tab('shake'));
 
     // All: 021 (another staff member's preparing shake) shows under "Being made", pill only.
     await press(screen.getByTestId('queue-filter-all'));
