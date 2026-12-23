@@ -1,0 +1,117 @@
+# 11 B4 — take over a colleague's token, and lose one's own token to a colleague (ux §0 3, §2d, §2e, §2h; UX-AC-7,
+# UX-AC-8, UX-AC-10; spec AC-16, AC-31 "takeover = 2 taps with confirm", Test strategy §5 staff-takeover).
+# Ephemeral CI stack only (scripts/checkin.js and scripts/queue.js refuse anything but localhost). Two NEW never-deleted
+# pool members "E2E Tmp Maestro Member <n>" (+91 90000 6xxxx–9xxxx, fixture PIN, 1 credit each at E2E Center) check in
+# by script in the order a, b; a pool staff member "E2E Tmp Maestro Staff <n>" (no membership, staff at E2E Center) is
+# the colleague and acts through queue.js with its own session. The emulator signs in the fixture staff …0002.
+#   1. The colleague starts a and marks it ready. All → a's card "With <colleague>" with "Take over"; Take over →
+#      sheet (title, consequence "…mark it served.") → Take over: 2 taps between `# taps:start` and `# taps:end`
+#      (counted statically by scripts/tests/maestro-taps.test.sh case 11, B7). Toast "Token <a> is yours now.", the
+#      card shows "You took this over" and "Mark served"; the server says a's tea is still ready; this phone serves it.
+#   2. Reverse: My queue, this phone starts b; the colleague takes b over by script → b leaves this phone's list and
+#      the sticky notice "Token <b> was taken over by <colleague>." shows; the next tap clears it.
+# Every tap is followed by a wait for the server-confirmed result. drain in onFlowStart / onFlowComplete cancels every
+# visit at E2E Center without refund (no fixture wallet is written).
+appId: com.pulsebay.wellnesspass
+name: Staff take over a token (2 taps) and lose a token to a colleague
+onFlowStart:
+  - setAirplaneMode: disabled
+  - runScript: { file: scripts/queue.js, env: { ACTION: drain, CENTER: e2e-center } }
+  - runScript: { file: scripts/checkin.js, env: { ACTION: create_pool, AS: a } }
+  - runScript: { file: scripts/checkin.js, env: { ACTION: attach, PHONE: "${output.aPhone}", CENTER: e2e-center } }
+  - runScript: { file: scripts/checkin.js, env: { ACTION: grant, PHONE: "${output.aPhone}", CENTER: e2e-center, CREDITS: "1" } }
+  - runScript: { file: scripts/checkin.js, env: { ACTION: create_pool, AS: b } }
+  - runScript: { file: scripts/checkin.js, env: { ACTION: attach, PHONE: "${output.bPhone}", CENTER: e2e-center } }
+  - runScript: { file: scripts/checkin.js, env: { ACTION: grant, PHONE: "${output.bPhone}", CENTER: e2e-center, CREDITS: "1" } }
+  - runScript: { file: scripts/checkin.js, env: { ACTION: create_pool, AS: s } }
+  - runScript: { file: scripts/queue.js, env: { ACTION: staff_create, PHONE: "${output.sPhone}", CENTER: e2e-center } }
+  - runScript: { file: scripts/queue.js, env: { ACTION: checkin, PHONE: "${output.aPhone}", CENTER: e2e-center, AS: a } }
+  - runScript: { file: scripts/queue.js, env: { ACTION: checkin, PHONE: "${output.bPhone}", CENTER: e2e-center, AS: b } }
+  # The colleague picks up a (FIFO-first) and marks it ready before the UI opens.
+  - runScript: { file: scripts/queue.js, env: { ACTION: start_as, PHONE: "${output.sPhone}", CENTER: e2e-center, TOKEN: "${output.aToken}", KIND: tea } }
+  - runScript: { file: scripts/queue.js, env: { ACTION: step_as, PHONE: "${output.sPhone}", CENTER: e2e-center, TOKEN: "${output.aToken}", KIND: tea, EXPECTED: preparing } }
+onFlowComplete:
+  - runScript: { file: scripts/queue.js, env: { ACTION: end, PHONE: "${output.aPhone}", CENTER: e2e-center } }
+  - runScript: { file: scripts/queue.js, env: { ACTION: end, PHONE: "${output.bPhone}", CENTER: e2e-center } }
+  - runScript: { file: scripts/queue.js, env: { ACTION: drain, CENTER: e2e-center } }
+---
+- clearState
+- runScript: scripts/settle.js
+- launchApp
+# Cold start (#28, #33): 60 s, as the other flows.
+- extendedWaitUntil:
+    visible: { id: "phone-input" }
+    timeout: 60000
+- tapOn: { id: "phone-input" }
+- inputText: "9000000002"
+- tapOn: { id: "pin-input" }
+- inputText: ${FIXTURE_PIN}
+- hideKeyboard
+- tapOn: { id: "signin-button" }
+- extendedWaitUntil:
+    visible: { id: "queue-tab-tea" }
+    timeout: 20000
+- assertVisible: { id: "queue-filter-mine", checked: true }
+# My queue: the colleague's a is not listed.
+- assertNotVisible: { id: "queue-card-tea-${output.aToken}" }
+
+# 1. All: a is "Being made", with the colleague, Ready, and "Take over" (UX-AC-7).
+- tapOn: { id: "queue-filter-all" }
+- extendedWaitUntil:
+    visible: { id: "queue-filter-all", checked: true }
+    timeout: 10000
+- scrollUntilVisible: { element: { id: "queue-takeover-tea-${output.aToken}" }, direction: DOWN, centerElement: true, timeout: 20000 }
+- assertVisible: { id: "queue-owner-tea-${output.aToken}", text: "With ${output.staffName}" }
+- assertVisible: { id: "queue-takeover-tea-${output.aToken}", text: "Take over token ${output.aTokenSpoken} from ${output.staffName}", enabled: true }
+- assertNotVisible: { id: "queue-action-tea-${output.aToken}" }
+
+# UX-AC-8: takeover = 2 taps (button + confirm).
+# taps:start
+- tapOn: { id: "queue-takeover-tea-${output.aToken}" }
+- extendedWaitUntil:
+    visible: { id: "takeover-title", text: "Take over token ${output.aToken} from ${output.staffName}\\?" }
+    timeout: 10000
+- assertVisible: "${output.staffName}'s phone will stop showing it\\. You will finish it: mark it served\\."
+- tapOn: { id: "takeover-confirm" }
+- extendedWaitUntil:
+    visible: "Token ${output.aToken} is yours now\\."
+    timeout: 15000
+# taps:end
+- extendedWaitUntil:
+    visible: { id: "queue-action-tea-${output.aToken}", text: "Mark served, token ${output.aTokenSpoken}", enabled: true }
+    timeout: 10000
+- assertVisible: { id: "queue-owner-tea-${output.aToken}", text: "You took this over" }
+- assertNotVisible: { id: "takeover-title" }
+- runScript: { file: scripts/queue.js, env: { ACTION: expect_visit, PHONE: "${output.aPhone}", CENTER: e2e-center, TOKEN: "${output.aToken}", STATUS: active, TEA: ready } }
+# Only the owner may serve: this phone now can (1 tap).
+- tapOn: { id: "queue-action-tea-${output.aToken}" }
+- extendedWaitUntil:
+    notVisible: { id: "queue-card-tea-${output.aToken}" }
+    timeout: 10000
+- runScript: { file: scripts/queue.js, env: { ACTION: expect_visit, PHONE: "${output.aPhone}", CENTER: e2e-center, TOKEN: "${output.aToken}", STATUS: active, TEA: served } }
+
+# 2. Reverse (UX-AC-10): this phone starts b, the colleague takes it over.
+- tapOn: { id: "queue-filter-mine" }
+- extendedWaitUntil:
+    visible: { id: "queue-filter-mine", checked: true }
+    timeout: 10000
+- scrollUntilVisible: { element: { id: "queue-action-tea-${output.bToken}" }, direction: DOWN, centerElement: true, timeout: 20000 }
+- extendedWaitUntil:
+    visible: { id: "queue-action-tea-${output.bToken}", text: "Start preparing, token ${output.bTokenSpoken}", enabled: true }
+    timeout: 10000
+- tapOn: { id: "queue-action-tea-${output.bToken}" }
+- extendedWaitUntil:
+    visible: { id: "queue-action-tea-${output.bToken}", text: "Mark ready, token ${output.bTokenSpoken}", enabled: true }
+    timeout: 10000
+- runScript: { file: scripts/queue.js, env: { ACTION: takeover_as, PHONE: "${output.sPhone}", CENTER: e2e-center, TOKEN: "${output.bToken}", KIND: tea } }
+- extendedWaitUntil:
+    visible: { id: "queue-notice", text: "Token ${output.bToken} was taken over by ${output.staffName}\\." }
+    timeout: 10000
+- assertNotVisible: { id: "queue-card-tea-${output.bToken}" }
+- runScript: { file: scripts/queue.js, env: { ACTION: expect_visit, PHONE: "${output.bPhone}", CENTER: e2e-center, TOKEN: "${output.bToken}", STATUS: active, TEA: preparing } }
+# The next tap anywhere on the Queue clears the sticky notice.
+- tapOn: { id: "queue-filter-all" }
+- extendedWaitUntil:
+    notVisible: { id: "queue-notice" }
+    timeout: 10000
+- assertVisible: { id: "queue-owner-tea-${output.bToken}", text: "With ${output.staffName}" }

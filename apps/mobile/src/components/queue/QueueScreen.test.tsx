@@ -2006,10 +2006,19 @@ describe('QueueScreen — 11 A8 compat: ready rows, own-token primaries, refusal
     }
     expect(within(card('tea', '032')).getByText('Preparing')).toBeOnTheScreen();
     expect(within(card('tea', '034')).getByText('New')).toBeOnTheScreen();
-    // 11-B (B2): the filter and the Post-serve tab exist; takeover UI is B4.
+    // 11-B (B2): the filter and the Post-serve tab exist. 11 B4 (E-16; ux §2d; L-1 aligned edit, owner default under the
+    // owner's 23 Dec rule): the colleagues' open tokens in All carry "Take over" (the 11-A "no takeover UI" check becomes
+    // its 11-B opposite, C-3); this phone holds ready 030, so both are disabled with "Finish token 030 first." under them;
+    // this phone's own 030 has none.
     expect(screen.getByTestId('queue-filter-mine')).toBeOnTheScreen();
     expect(screen.getByTestId('queue-tab-postserve')).toBeOnTheScreen();
-    expect(screen.queryByText('Take over')).toBeNull();
+    for (const t of ['031', '032']) {
+      const takeOver = screen.getByTestId(`queue-takeover-tea-${t}`);
+      expect(textOf(takeOver)).toBe('Take over');
+      expect(takeOver).toBeDisabled();
+      expect(within(card('tea', t)).getByText('Finish token 030 first.')).toBeOnTheScreen();
+    }
+    expect(screen.queryByTestId('queue-takeover-tea-030')).toBeNull();
 
     await press(tab('shake'));
     expect(cardOrder('shake')).toEqual(['033']);
@@ -2825,5 +2834,452 @@ describe('QueueScreen — 11 B3 Post-serve tab (UX-AC-13)', () => {
     expect(ord(screen.getByTestId('postserve-action-021'))).toBeLessThan(ord(line));
     expect(reads()).toBe(r + 1);
     expect(screen.queryByText(/ on the (tea|shake) counter: /)).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// 11 B4 (batch W-B-TAKEOVER) — takeover UI, background notices, refusals, cancel consequence (ux §0 3, §0 10, §2d "A
+// colleague's card", §2e, §2h, §2i, §2j, §2l, §7 queue.takeover / queue.notice / queue.refusal; UX-AC-7, -8, -9, -10,
+// -11, -14 (Queue part), -19 (Take over), -21, -22; spec AC-16, AC-22, AC-31 "takeover = 2 taps"; plan B4).
+// Contract (tester, B4; [open→pinned] = a detail ux/plan left open):
+//   - A colleague's open (preparing/ready) card in All carries a secondary "Take over" button, testID
+//     `queue-takeover-<kind>-<token>`, label "Take over token 0 1 5 from {name}" ("another staff member" without a
+//     name), ≥ 48 dp, outline (paper fill, green border) when usable; inside the card, in TalkBack order summary →
+//     Take over → "⋯". Never on this phone's own card, a New card or in My queue. Disabled ("line" fill) with the
+//     muted line "Finish token {mine} first." under it while this phone holds an open token; offline: disabled with
+//     "Connect to the internet to update orders.". A disabled button opens nothing and sends nothing.
+//   - Tap 1 opens `TakeOverSheet` (see TakeOverSheet.test.tsx; title testID `takeover-title`); tap 2
+//     (`takeover-confirm`) sends exactly one `{action:'takeover', orderId, expectedOwnerId: <kind>_owner_id}`. 200 →
+//     sheet closes; the card stays in place under "Being made" with the owner line `queue-owner-<kind>-<token>` "You
+//     took this over" and this phone's primary: beat "✓ Yours" for 800 ms, then "Mark ready" / "Mark served"; one
+//     vibration; toast "Token 015 is yours now." (polite); focus on the card's primary; one re-read. Keep / back closes
+//     the sheet and returns focus to the "Take over" button. A definite refusal in the sheet → one re-read.
+//   - Background notice in the notice slot (polite live region, never focused; the notice Text has testID
+//     `queue-notice`), seen by a read, never by this phone's own tap:
+//       · this phone's open token is open in the read but no longer this phone's → the card leaves WITHOUT a beat and
+//         "Token 015 was taken over by {owner name | another staff member}." shows; it is STICKY (no 8 s timer, stays
+//         across polls, shown once) until the next tap on the Queue (here: a tab press);
+//       · this phone's open token is gone from the read (cancelled by a colleague, day closed) → "Token 015 is no longer
+//         in the queue." for 8 s (05 rule);
+//       · nothing when this phone's own tap ended it (Mark served, own cancel: toast only).
+//     After a takeover notice the next New card arms (800 ms, ux §0 5) and can be started.
+//   - Stale tap (UX-AC-10 second half): Mark served answered `not_owner` → the card line `queue-card-line-<kind>-<token>`
+//     "Token 015 was taken over by {name from the re-read}." focused (no notice), and in My queue the card leaves after
+//     the 800 ms beat.
+//   - UX-AC-11 in My queue: Start answered `state_changed` (preparing) with a re-read naming the starter → "Already
+//     started by E2E Staff B." on the card, focused; the card leaves My queue after the beat; the next card arms.
+describe('QueueScreen — 11 B4 takeover, notices, refusals (UX-AC-7..-11, -14, -19, -22)', () => {
+  let restoreZone: () => void;
+  beforeAll(() => {
+    restoreZone = b2ForceZone();
+  });
+  afterAll(() => {
+    restoreZone();
+  });
+
+  const ME_ID = '88888888-0000-4000-8000-00000000000a';
+  const B_ID = '88888888-0000-4000-8000-00000000000b';
+  const A_ID = '88888888-0000-4000-8000-0000000000aa';
+  // T0 = 10:30 am IST. 015: E2E Staff B's ready tea (checked in 10:18 am, ready 9 min).
+  const C15 = row(15, {
+    tea_state: 'ready',
+    tea_queued_at: ago(12 * MIN),
+    tea_preparing_at: ago(11 * MIN),
+    tea_ready_at: ago(9 * MIN),
+    tea_state_changed_at: ago(9 * MIN),
+    tea_owner_id: B_ID,
+    tea_owner_name: 'E2E Staff B',
+    tea_is_mine: false,
+    tea_owner_since: ago(11 * MIN),
+  });
+  const N16 = row(16, { tea_queued_at: ago(5 * MIN) });
+  const N17 = row(17, { tea_queued_at: ago(4 * MIN) });
+  // This phone's preparing tea 011.
+  const M11 = row(11, {
+    tea_state: 'preparing',
+    tea_queued_at: ago(20 * MIN),
+    tea_preparing_at: ago(3 * MIN),
+    tea_state_changed_at: ago(3 * MIN),
+    tea_owner_id: ME_ID,
+    tea_owner_name: 'E2E Staff',
+    tea_is_mine: true,
+    tea_owner_since: ago(3 * MIN),
+  });
+  // This phone's ready tea 015 (the "Your token" of UX-AC-10).
+  const Y15 = { ...C15, tea_owner_id: ME_ID, tea_owner_name: 'E2E Staff', tea_is_mine: true };
+  const takenBy = (r: Record<string, unknown>, id: string, name: string | null) => ({
+    ...r,
+    tea_owner_id: id,
+    tea_owner_name: name,
+    tea_is_mine: false,
+    tea_owner_since: new Date(Date.now()).toISOString(),
+  });
+  const okTakeover = (token: number, state: string, over: Record<string, unknown> = {}): Answer => ({
+    data: { ok: true, noop: false, orderId: teaId(token), kind: 'tea', state, visitId: visitId(token), tokenNo: token, ownerId: ME_ID, ...over },
+    error: null,
+  });
+  const okCancelVisit = (token: number): Answer => ({
+    data: {
+      ok: true,
+      visitId: visitId(token),
+      tokenNo: token,
+      visitStatus: 'cancelled',
+      endReason: 'staff_cancelled',
+      teaState: 'cancelled',
+      shakeState: 'cancelled',
+      refundEntryId: null,
+    },
+    error: null,
+  });
+  const all = async () => press(screen.getByTestId('queue-filter-all'));
+  const takeOver = (kind: 'tea' | 'shake', token: string) => screen.getByTestId(`queue-takeover-${kind}-${token}`);
+  const isDisabled = (el: unknown) =>
+    Boolean(((el as HostNode).props.accessibilityState as { disabled?: boolean } | undefined)?.disabled) ||
+    Boolean((el as HostNode).props.disabled);
+  const notice = () => screen.queryByTestId('queue-notice');
+  const noticeAnnouncedTimes = (copy: string) => announced().filter((m) => m === copy).length;
+
+  it('UX-AC-7: All lists B\'s ready 015 under "Being made" with "With E2E Staff B", "Ready 9 min" and "Take over", no Mark served; My queue hides it', async () => {
+    mockDb.rows = [C15, N16];
+    await mount();
+    expect(screen.queryByTestId('queue-card-tea-015')).toBeNull();
+    expect(screen.queryByTestId('queue-takeover-tea-015')).toBeNull();
+
+    await all();
+    const made = screen.getByRole('header', { name: 'Being made, 1 token' });
+    const ord = orderOf(rootOf(made));
+    expect(ord(made)).toBeLessThan(ord(card('tea', '015')));
+    expect(textOf(screen.getByTestId('queue-owner-tea-015'))).toBe('With E2E Staff B');
+    expect(within(card('tea', '015')).getByText('Ready 9 min')).toBeOnTheScreen();
+    expect(screen.queryByTestId('queue-action-tea-015')).toBeNull();
+    expect(within(card('tea', '015')).queryByText(/^Mark (ready|served)$/)).toBeNull();
+    const summary = within(card('tea', '015')).getByLabelText(/^Token 0 1 5, /);
+    expect(summary.props.accessibilityLabel).toBe(
+      'Token 0 1 5, E2E Member 15, Ginger, warm, ready, with E2E Staff B, checked in 10:18 am, ready 9 minutes.',
+    );
+
+    const btn = takeOver('tea', '015');
+    expect(textOf(btn)).toBe('Take over');
+    expect(btn.props.accessibilityRole).toBe('button');
+    expect(btn.props.accessibilityLabel).toBe('Take over token 0 1 5 from E2E Staff B');
+    expect(isDisabled(btn)).toBe(false);
+    expect(size(btn, 'Height')).toBeGreaterThanOrEqual(48);
+    expect(flat(btn).backgroundColor).toBe(colors.paper);
+    expect(flat(btn).borderColor).toBe(colors.green);
+    expect(contains(card('tea', '015'), btn)).toBe(true);
+    // TalkBack order inside the card: summary → Take over → "⋯".
+    const more = within(card('tea', '015')).getByLabelText('More for token 0 1 5');
+    expect(ord(summary)).toBeLessThan(ord(btn));
+    expect(ord(btn)).toBeLessThan(ord(more));
+    // A New card never carries Take over.
+    expect(screen.queryByTestId('queue-takeover-tea-016')).toBeNull();
+    expect(requests()).toBe(0);
+  });
+
+  it('UX-AC-7: a colleague without a visible name → label "… from another staff member"; a colleague\'s shake on the Shake tab', async () => {
+    const S20 = row(20, {
+      tea_state: 'completed',
+      tea_queued_at: ago(25 * MIN),
+      shake_state: 'preparing',
+      shake_queued_at: ago(6 * MIN),
+      shake_preparing_at: ago(4 * MIN),
+      shake_state_changed_at: ago(4 * MIN),
+      shake_owner_id: B_ID,
+      shake_owner_name: 'E2E Staff B',
+      shake_is_mine: false,
+      shake_owner_since: ago(4 * MIN),
+    });
+    mockDb.rows = [{ ...C15, tea_owner_name: null }, S20];
+    await mount();
+    await all();
+    expect(takeOver('tea', '015').props.accessibilityLabel).toBe('Take over token 0 1 5 from another staff member');
+    await press(tab('shake'));
+    const s = takeOver('shake', '020');
+    expect(s.props.accessibilityLabel).toBe('Take over token 0 2 0 from E2E Staff B');
+    expect(contains(card('shake', '020'), s)).toBe(true);
+    expect(screen.queryByTestId('queue-action-shake-020')).toBeNull();
+  });
+
+  it('UX-AC-8: Take over → sheet → Take over (2 taps, 1 request) → "✓ Yours", "You took this over", toast, one vibration, focus on the primary, then "Mark served"', async () => {
+    mockDb.rows = [C15, N16];
+    await mount();
+    await all();
+    await advance(100);
+    const r = reads();
+
+    await press(takeOver('tea', '015')); // tap 1
+    await advance(200);
+    expect(textOf(screen.getByTestId('takeover-title'))).toBe('Take over token 015 from E2E Staff B?');
+    expect(screen.getByText("E2E Staff B's phone will stop showing it. You will finish it: mark it served.")).toBeOnTheScreen();
+    expect(textOf(screen.getByTestId('takeover-keep'))).toBe('Keep with E2E Staff B');
+    expect(requests()).toBe(0);
+
+    answerNext(okTakeover(15, 'ready'));
+    mockDb.rows = [{ ...C15, tea_owner_id: ME_ID, tea_owner_name: 'E2E Staff', tea_is_mine: true, tea_owner_since: new Date(T0).toISOString() }, N16];
+    await press(screen.getByTestId('takeover-confirm')); // tap 2
+    expect(requests()).toBe(1);
+    expect(Object.keys(bodyOf(0)!).sort()).toEqual(['action', 'expectedOwnerId', 'idempotencyKey', 'orderId']);
+    expect(bodyOf(0)).toEqual({ action: 'takeover', orderId: teaId(15), expectedOwnerId: B_ID, idempotencyKey: expect.any(String) });
+    expect(reads()).toBe(r + 1);
+
+    // Sheet closed; the card stays in place under "Being made", now this phone's.
+    expect(screen.queryByTestId('takeover-title')).toBeNull();
+    expect(screen.getByRole('header', { name: 'Being made, 1 token' })).toBeOnTheScreen();
+    expect(cardOrder('tea')).toEqual(['015', '016']);
+    expect(textOf(screen.getByTestId('queue-owner-tea-015'))).toBe('You took this over');
+    expect(textOf(primary('tea', '015'))).toBe('✓ Yours');
+    expect(screen.queryByTestId('queue-takeover-tea-015')).toBeNull();
+    expect(vibrate).toHaveBeenCalledTimes(1);
+    const toast = screen.getByText('Token 015 is yours now.');
+    expect(inLiveRegion(toast) || announced().includes('Token 015 is yours now.')).toBe(true);
+    expect(focusNodes().some((n) => /^(Yours|Mark served), token 0 1 5$/.test(nodeLabel(n)))).toBe(true);
+
+    await advance(800);
+    expect(textOf(primary('tea', '015'))).toBe('Mark served');
+    expect(primary('tea', '015')).toBeEnabled();
+    expect(within(card('tea', '015')).getByText(/You took this over/)).toBeOnTheScreen();
+    // 016 is now held back by 015.
+    expect(textOf(primary('tea', '016'))).toBe('Finish token 015 first');
+    expect(vibrate).toHaveBeenCalledTimes(1);
+    expect(requests()).toBe(1);
+  });
+
+  it('UX-AC-22: the sheet traps focus; Keep and hardware back close it and focus returns to "Take over"; nothing sent', async () => {
+    mockDb.rows = [C15, N16];
+    await mount();
+    await all();
+    await press(takeOver('tea', '015'));
+    await advance(300);
+    const title = screen.getByTestId('takeover-title');
+    expect(ancestors(title).some((n) => n.props.accessibilityViewIsModal === true)).toBe(true);
+    expect(focused().some((t) => t.includes('Take over token 015 from E2E Staff B?'))).toBe(true);
+    sendEvent.mockClear();
+    setFocus.mockClear();
+    await press(screen.getByTestId('takeover-keep'));
+    await advance(300);
+    expect(screen.queryByTestId('takeover-title')).toBeNull();
+    expect(focusNodes().some((n) => nodeLabel(n) === 'Take over token 0 1 5 from E2E Staff B')).toBe(true);
+
+    await press(takeOver('tea', '015'));
+    await advance(300);
+    sendEvent.mockClear();
+    setFocus.mockClear();
+    const modal = ancestors(screen.getByTestId('takeover-title')).find((n) => n.type === 'Modal');
+    await act(async () => {
+      (modal!.props.onRequestClose as () => void)();
+    });
+    await advance(300);
+    expect(screen.queryByTestId('takeover-title')).toBeNull();
+    expect(focusNodes().some((n) => nodeLabel(n) === 'Take over token 0 1 5 from E2E Staff B')).toBe(true);
+    expect(requests()).toBe(0);
+    expect(announced()).toEqual([]);
+  });
+
+  it('UX-AC-9: holding 011, every Take over is disabled with "Finish token 011 first." and opens nothing; offline: disabled + offline line (UX-AC-19)', async () => {
+    mockDb.rows = [M11, C15, N16];
+    await mount();
+    await all();
+    const btn = takeOver('tea', '015');
+    expect(isDisabled(btn)).toBe(true);
+    expect(textOf(btn)).toBe('Take over');
+    expect(flat(btn).backgroundColor).toBe(colors.line);
+    expect(within(card('tea', '015')).getByText('Finish token 011 first.')).toBeOnTheScreen();
+    await press(btn);
+    await advance(300);
+    expect(screen.queryByTestId('takeover-title')).toBeNull();
+    expect(requests()).toBe(0);
+    await screen.unmount();
+
+    mockDb.rows = [C15, N16];
+    await mount();
+    await all();
+    await goOffline();
+    const off = takeOver('tea', '015');
+    expect(isDisabled(off)).toBe(true);
+    expect(within(card('tea', '015')).getByText(OFFLINE_REASON)).toBeOnTheScreen();
+    await press(off);
+    await advance(300);
+    expect(screen.queryByTestId('takeover-title')).toBeNull();
+    expect(requests()).toBe(0);
+  });
+
+  it('UX-AC-9: the double answers open_token_exists → "Finish token 011 first. Nothing was changed." in the sheet, focused; one re-read; Keep closes', async () => {
+    mockDb.rows = [C15, N16];
+    await mount();
+    await all();
+    await advance(100);
+    const r = reads();
+    await press(takeOver('tea', '015'));
+    await advance(200);
+    answerNext(refusal(409, 'open_token_exists', { tokenNo: 11, kind: 'tea', orderId: teaId(11), centerId: CENTER, centerName: 'E2E Center' }));
+    mockDb.rows = [M11, C15, N16];
+    await press(screen.getByTestId('takeover-confirm'));
+    const copy = 'Finish token 011 first. Nothing was changed.';
+    const line = screen.getByText(copy);
+    expect(inLiveRegion(line)).toBe(false);
+    expect(focused().some((t) => t.includes(copy))).toBe(true);
+    expect(announced()).toEqual([]);
+    expect(reads()).toBe(r + 1);
+    expect(vibrate).not.toHaveBeenCalled();
+    await press(screen.getByTestId('takeover-keep'));
+    await advance(300);
+    expect(screen.queryByTestId('takeover-title')).toBeNull();
+    expect(isDisabled(takeOver('tea', '015'))).toBe(true);
+    expect(within(card('tea', '015')).getByText('Finish token 011 first.')).toBeOnTheScreen();
+    expect(requests()).toBe(1);
+  });
+
+  it.each([
+    ['E2E Staff A', 'Token 015 was taken over by E2E Staff A.'],
+    [null, 'Token 015 was taken over by another staff member.'],
+  ] as const)(
+    'UX-AC-10: a read shows my 015 taken over (%s) → card leaves without a beat; sticky polite notice "%s"; the next New card arms',
+    async (name, copy) => {
+      mockDb.rows = [Y15, N16, N17];
+      await mount();
+      expect(screen.getByRole('header', { name: 'Your token' })).toBeOnTheScreen();
+      expect(textOf(primary('tea', '016'))).toBe('Finish token 015 first');
+      sendEvent.mockClear();
+      setFocus.mockClear();
+
+      mockDb.rows = [takenBy(Y15, A_ID, name), N16, N17];
+      await advance(2000);
+      // Gone at once, no "✓" beat, no vibration.
+      expect(screen.queryByTestId('queue-card-tea-015')).toBeNull();
+      expect(screen.queryByText(/^✓/, HIDDEN_OK)).toBeNull();
+      expect(vibrate).not.toHaveBeenCalled();
+      // The notice: polite, never focused.
+      const n = screen.getByTestId('queue-notice');
+      expect(textOf(n)).toBe(copy);
+      expect(inLiveRegion(n)).toBe(true);
+      expect(focused().some((t) => t.includes(copy))).toBe(false);
+      expect(noticeAnnouncedTimes(copy)).toBeLessThanOrEqual(1);
+      // The next New card arms: disabled for 800 ms, then "Start preparing".
+      expect(textOf(primary('tea', '016'))).toBe('Start preparing');
+      expect(isDisabled(primary('tea', '016'))).toBe(true);
+      await advance(850);
+      expect(isDisabled(primary('tea', '016'))).toBe(false);
+
+      // Sticky: no 8 s timer, stays across later polls, shown once.
+      await advance(12_000);
+      expect(screen.getAllByTestId('queue-notice')).toHaveLength(1);
+      expect(textOf(screen.getByTestId('queue-notice'))).toBe(copy);
+      expect(noticeAnnouncedTimes(copy)).toBeLessThanOrEqual(1);
+      expect(screen.queryByText('Token 015 is no longer in the queue.')).toBeNull();
+      // Until the next tap on the Queue.
+      await press(tab('shake'));
+      expect(notice()).toBeNull();
+      expect(screen.queryByText(copy)).toBeNull();
+      expect(requests()).toBe(0);
+    },
+  );
+
+  it('UX-AC-10 stale tap: Mark served answered not_owner → card line "Token 015 was taken over by E2E Staff A." focused, no notice; the card leaves My queue after the beat', async () => {
+    mockDb.rows = [Y15, N16];
+    await mount();
+    await advance(100);
+    const r = reads();
+    answerNext(refusal(409, 'not_owner', { tokenNo: 15 }));
+    mockDb.rows = [takenBy(Y15, A_ID, 'E2E Staff A'), N16];
+    await press(primary('tea', '015'));
+    expect(requests()).toBe(1);
+    expect(bodyOf(0)).toEqual({ action: 'step', orderId: teaId(15), expectedState: 'ready', idempotencyKey: expect.any(String) });
+    expect(reads()).toBe(r + 1);
+    const copy = 'Token 015 was taken over by E2E Staff A.';
+    const line = screen.getByTestId('queue-card-line-tea-015');
+    expect(textOf(line)).toBe(copy);
+    expect(screen.getAllByText(copy)).toHaveLength(1);
+    expect(inLiveRegion(line)).toBe(false);
+    expect(focused().some((t) => t.includes(copy))).toBe(true);
+    expect(notice()).toBeNull();
+    expect(vibrate).not.toHaveBeenCalled();
+    await advance(900);
+    expect(screen.queryByTestId('queue-card-tea-015')).toBeNull();
+    expect(notice()).toBeNull();
+    expect(screen.queryByText(copy)).toBeNull();
+  });
+
+  it('UX-AC-11 (My queue): Start answered state_changed, the re-read names the starter → "Already started by E2E Staff B." focused; the card leaves after the beat; 017 arms', async () => {
+    mockDb.rows = [N16, N17];
+    await mount();
+    await advance(100);
+    answerNext(refusal(409, 'state_changed', { currentState: 'preparing', tokenNo: 16, visitStatus: 'active' }));
+    mockDb.rows = [
+      { ...N16, tea_state: 'preparing', tea_preparing_at: new Date(T0).toISOString(), tea_owner_id: B_ID, tea_owner_name: 'E2E Staff B', tea_is_mine: false, tea_owner_since: new Date(T0).toISOString() },
+      N17,
+    ];
+    await press(primary('tea', '016'));
+    const copy = 'Already started by E2E Staff B.';
+    expect(within(card('tea', '016')).getByText(copy)).toBeOnTheScreen();
+    expect(screen.queryByText(/Already updated on another phone/)).toBeNull();
+    expect(focused().some((t) => t.includes(copy))).toBe(true);
+    expect(announced()).toEqual([]);
+    expect(vibrate).not.toHaveBeenCalled();
+    await advance(900);
+    expect(screen.queryByTestId('queue-card-tea-016')).toBeNull();
+    expect(textOf(primary('tea', '017'))).toBe('Start preparing');
+    expect(isDisabled(primary('tea', '017'))).toBe(false);
+    expect(notice()).toBeNull();
+  });
+
+  it('UX-AC-14: my open 015 leaves the read (a colleague cancelled it) → "Token 015 is no longer in the queue." (polite, not focused), gone after 8 s', async () => {
+    mockDb.rows = [{ ...Y15, tea_state: 'preparing', tea_ready_at: null }, N16];
+    await mount();
+    mockDb.rows = [N16];
+    await advance(2000);
+    expect(screen.queryByTestId('queue-card-tea-015')).toBeNull();
+    const copy = 'Token 015 is no longer in the queue.';
+    const n = screen.getByTestId('queue-notice');
+    expect(textOf(n)).toBe(copy);
+    expect(inLiveRegion(n)).toBe(true);
+    expect(focused().some((t) => t.includes(copy))).toBe(false);
+    expect(screen.queryByText(/was taken over/)).toBeNull();
+    await advance(7000);
+    expect(screen.getByText(copy)).toBeOnTheScreen();
+    await advance(1500);
+    expect(screen.queryByText(copy)).toBeNull();
+  });
+
+  it("no background notice when this phone's own tap ended its token: own Mark served on its shake, own cancel (toast only)", async () => {
+    const S20 = row(20, {
+      tea_state: 'completed',
+      tea_queued_at: ago(25 * MIN),
+      shake_state: 'ready',
+      shake_queued_at: ago(6 * MIN),
+      shake_preparing_at: ago(4 * MIN),
+      shake_ready_at: ago(MIN),
+      shake_state_changed_at: ago(MIN),
+      shake_owner_id: ME_ID,
+      shake_owner_name: 'E2E Staff',
+      shake_is_mine: true,
+      shake_owner_since: ago(4 * MIN),
+    });
+    mockDb.rows = [S20];
+    await mount();
+    await press(tab('shake'));
+    answerNext(okAdvance(20, 'shake', 'served'));
+    mockDb.rows = []; // the served shake ends the visit: it leaves staff_queue
+    await press(primary('shake', '020'));
+    await advance(5000);
+    expect(screen.queryByTestId('queue-card-shake-020')).toBeNull();
+    expect(notice()).toBeNull();
+    expect(screen.queryByText(/is no longer in the queue|was taken over/)).toBeNull();
+    await screen.unmount();
+
+    // Own cancel of this phone's open 015: toast "Token 015 cancelled.", no "no longer in the queue" notice.
+    mockDb.rows = [{ ...Y15, tea_state: 'preparing', tea_ready_at: null }, N16];
+    await mount();
+    await advance(100);
+    await press(screen.getByTestId('queue-more-tea-015'));
+    await press(screen.getByRole('button', { name: 'Cancel visit…' }));
+    await advance(200);
+    await press(screen.getByRole('radio', { name: 'Member left' }));
+    answerNext(okCancelVisit(15));
+    mockDb.rows = [N16];
+    await press(screen.getByRole('button', { name: 'Cancel visit' }));
+    expect(screen.getByText('Token 015 cancelled.')).toBeOnTheScreen();
+    await advance(3000);
+    expect(screen.queryByText('Token 015 is no longer in the queue.')).toBeNull();
+    expect(screen.queryByText(/was taken over/)).toBeNull();
   });
 });

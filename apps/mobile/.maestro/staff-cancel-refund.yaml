@@ -9,6 +9,10 @@
 # member then signs in: the wallet is back at 3 (3 − 1 + 1 − 1 + 1) and the history shows each "Refund · Token <t> +1"
 # above its "Shake · Token <t> −1". No fixture wallet is written (the staff's own wallet is never touched).
 # A history row is one element labelled "<Refund|Shake>, token 0 1 2, <date>, 1 credit <added|removed>" (LedgerList).
+# 11 B4 (E-16; ux §2j, UX-AC-14): the second visit is picked up and marked ready by a colleague (pool staff "E2E Tmp
+# Maestro Staff <n>", queue.js start_as / step_as with its own session); the fixture staff cancels it from the
+# colleague's card in All (no ownership check) and the sheet shows the Ready consequence. Taps between the markers
+# (the first visit) are unchanged: 5.
 appId: com.pulsebay.wellnesspass
 name: Staff cancel, refund and Not served
 onFlowStart:
@@ -18,6 +22,9 @@ onFlowStart:
   - runScript: { file: scripts/checkin.js, env: { ACTION: create_pool, AS: m } }
   - runScript: { file: scripts/checkin.js, env: { ACTION: attach, PHONE: "${output.mPhone}", CENTER: e2e-center } }
   - runScript: { file: scripts/checkin.js, env: { ACTION: grant, PHONE: "${output.mPhone}", CENTER: e2e-center, CREDITS: "3" } }
+  # 11 B4: the colleague who holds the second visit's tea.
+  - runScript: { file: scripts/checkin.js, env: { ACTION: create_pool, AS: s } }
+  - runScript: { file: scripts/queue.js, env: { ACTION: staff_create, PHONE: "${output.sPhone}", CENTER: e2e-center } }
   - runScript: { file: scripts/queue.js, env: { ACTION: checkin, PHONE: "${output.mPhone}", CENTER: e2e-center, AS: v1 } }
 onFlowComplete:
   - runScript: { file: scripts/queue.js, env: { ACTION: end, PHONE: "${output.mPhone}", CENTER: e2e-center } }
@@ -73,7 +80,15 @@ onFlowComplete:
 
 # Second visit, cancelled without refund (4 taps), then refunded from Not served (UX-AC-14).
 - runScript: { file: scripts/queue.js, env: { ACTION: checkin, PHONE: "${output.mPhone}", CENTER: e2e-center, AS: v2 } }
+# 11 B4 (UX-AC-14): a colleague picks up v2's tea and marks it ready; this phone cancels it from the colleague's card.
+- runScript: { file: scripts/queue.js, env: { ACTION: start_as, PHONE: "${output.sPhone}", CENTER: e2e-center, TOKEN: "${output.v2Token}", KIND: tea } }
+- runScript: { file: scripts/queue.js, env: { ACTION: step_as, PHONE: "${output.sPhone}", CENTER: e2e-center, TOKEN: "${output.v2Token}", KIND: tea, EXPECTED: preparing } }
+- tapOn: { id: "queue-filter-all" }
+- extendedWaitUntil:
+    visible: { id: "queue-filter-all", checked: true }
+    timeout: 10000
 - scrollUntilVisible: { element: { id: "queue-more-tea-${output.v2Token}" }, direction: DOWN, centerElement: true, timeout: 20000 }
+- assertVisible: { id: "queue-owner-tea-${output.v2Token}", text: "With ${output.staffName}" }
 - tapOn: { id: "queue-more-tea-${output.v2Token}" }
 - extendedWaitUntil:
     visible: "Cancel visit…"
@@ -82,6 +97,7 @@ onFlowComplete:
 - extendedWaitUntil:
     visible: "Cancel token ${output.v2Token}\\?"
     timeout: 10000
+- assertVisible: "Both drinks leave the queue, including a drink that is ready\\. The credit stays used unless you refund it\\."
 - assertVisible: "Refund 1 credit to .+"
 - tapOn: "Member left"
 - extendedWaitUntil:

@@ -68,6 +68,11 @@
 //                                         centre; must answer ok:true (not a noop).
 //   step_as       PHONE, CENTER, TOKEN, KIND, EXPECTED (preparing|ready|served) → as that staff member: queue-action
 //                                         {action:'step', orderId, expectedState: EXPECTED}; must answer ok:true.
+// 11 B4 (spec Test strategy §5 staff-takeover; ux §2e, §2h; UX-AC-10): the colleague takes over the UI user's token.
+//   takeover_as   PHONE, CENTER, TOKEN, KIND (tea|shake)              → as that pool staff member: reads the order's
+//                                         current owner (service role; the order must be preparing/ready with an
+//                                         owner that is not the pool staff), then queue-action {action:'takeover',
+//                                         orderId, expectedOwnerId: <that owner>}; must answer ok:true (not a noop).
 /* global http, output, SUPABASE_URL, SERVICE_ROLE_KEY, FIXTURE_PIN, ACTION, AS, PHONE, CENTER, TOKEN, STATUS, TEA, SHAKE, REFUNDED, END_REASON, KIND, EXPECTED */
 if (typeof SUPABASE_URL === 'undefined' || typeof SERVICE_ROLE_KEY === 'undefined' || !SUPABASE_URL || !SERVICE_ROLE_KEY) {
   throw new Error('queue.js needs maestro -e SUPABASE_URL=... -e SERVICE_ROLE_KEY=... (android-e2e.yml)');
@@ -497,7 +502,28 @@ if (ACTION === 'checkin') {
   });
   if (aAnswer.noop === true) throw new Error('queue.js: ' + ACTION + ' was a noop');
   output.acted = ACTION + ' ' + KIND + ' ' + tokenText(aTokenNo);
+} else if (ACTION === 'takeover_as') {
+  var tkCid = guestCenterId();
+  var xp = one('profiles?select=id,display_name&phone_e164=eq.' + encodeURIComponent(poolPhone()), 'pool staff profile');
+  if (String(xp.display_name).indexOf(STAFF_NAME_PREFIX) !== 0) throw new Error('queue.js: takeover_as acts only as a Maestro pool staff member');
+  if (rows('role_assignments?select=id&revoked_at=is.null&role=eq.staff&user_id=eq.' + xp.id + '&center_id=eq.' + tkCid, 'staff role').length !== 1) {
+    throw new Error('queue.js: takeover_as: the pool staff has no active staff role at the center');
+  }
+  if (KIND !== 'tea' && KIND !== 'shake') throw new Error('queue.js: KIND must be tea or shake');
+  var xTokenNo = parseInt(String(TOKEN), 10);
+  if (!(xTokenNo >= 1 && xTokenNo <= 9999)) throw new Error('queue.js: TOKEN must be 1–9999');
+  var xv = one('visits?select=id&status=eq.active&center_id=eq.' + tkCid + '&token_no=eq.' + xTokenNo +
+    '&service_day=eq.' + istToday(), 'active visit for the token');
+  var xo = one('orders?select=id,state,owner_id&visit_id=eq.' + xv.id + '&kind=eq.' + KIND, 'order of the visit');
+  if (xo.state !== 'preparing' && xo.state !== 'ready') throw new Error('queue.js: takeover_as: the order is not open');
+  if (typeof xo.owner_id !== 'string' || xo.owner_id === xp.id) throw new Error('queue.js: takeover_as: the order has no other owner');
+  var xbody = { action: 'takeover', idempotencyKey: uuid(), orderId: xo.id, expectedOwnerId: xo.owner_id };
+  var xAnswer = asMember(function (user) {
+    return accepted(http.post(functions + 'queue-action', { headers: user, body: JSON.stringify(xbody) }), 'queue-action takeover');
+  });
+  if (xAnswer.noop === true) throw new Error('queue.js: takeover_as was a noop');
+  output.acted = ACTION + ' ' + KIND + ' ' + tokenText(xTokenNo);
 } else {
-  throw new Error('queue.js: ACTION must be checkin, tea_done, expect_visit, counts, end, last_guest, expect_guest, end_guests, drain, staff_create, start_as or step_as');
+  throw new Error('queue.js: ACTION must be checkin, tea_done, expect_visit, counts, end, last_guest, expect_guest, end_guests, drain, staff_create, start_as, step_as or takeover_as');
 }
 output.queue = ACTION + ' ok';
