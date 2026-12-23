@@ -8,7 +8,7 @@
 # card changes only on the server's answer, after the 800 ms beat), so a tap can never double-advance. The visit
 # ends completed (read from my_visits as the member). No fixture wallet is written.
 # Cards are addressed only by the UX §2d testIDs: queue-action-<kind>-<token>, queue-card-<kind>-<token>,
-# waiting-card-<token>, queue-tab-*. A primary button is one element labelled "<action>, token 0 1 2"; a card summary
+# postserve-card-<token> (11 B3; was waiting-card-<token>), queue-tab-*. A primary button is one element labelled "<action>, token 0 1 2"; a card summary
 # is one element labelled "Token 0 1 2, <name>, <drinks>, <state>[, waiting …]." (UX §2c a11y).
 appId: com.pulsebay.wellnesspass
 name: Staff queue, 8 taps per visit
@@ -77,7 +77,7 @@ onFlowComplete:
 - scrollUntilVisible: { element: { id: "queue-action-shake-${output.token}" }, direction: DOWN, centerElement: true, timeout: 20000 }
 - assertVisible: { id: "queue-action-shake-${output.token}", text: "Start preparing, token ${output.tokenSpoken}" }
 - assertVisible: "Token ${output.tokenSpoken}, .+, Vanilla, new, waiting .+\\."
-- assertNotVisible: { id: "waiting-card-${output.token}" }
+- assertNotVisible: { id: "postserve-card-${output.token}" }
 - tapOn: { id: "queue-action-shake-${output.token}" }
 - extendedWaitUntil:
     visible: { id: "queue-action-shake-${output.token}", text: "Mark ready, token ${output.tokenSpoken}", enabled: true }
@@ -96,7 +96,7 @@ onFlowComplete:
 
 - evalScript: "${console.log('taps per visit: 7 staff + 1 switch')}"
 # The visit appears in neither tab, and the server says it is completed (tea completed, shake served).
-- assertNotVisible: { id: "waiting-card-${output.token}" }
+- assertNotVisible: { id: "postserve-card-${output.token}" }
 - tapOn: { id: "queue-tab-tea" }
 - extendedWaitUntil:
     visible: { id: "queue-tab-tea", selected: true }

@@ -69,7 +69,7 @@ onFlowComplete:
     timeout: 10000
 - scrollUntilVisible: { element: { id: "queue-action-shake-${output.token}" }, direction: DOWN, centerElement: true, timeout: 10000 }
 - assertVisible: { id: "queue-action-shake-${output.token}", text: "Start preparing, token ${output.tokenSpoken}" }
-- assertNotVisible: { id: "waiting-card-${output.token}" }
+- assertNotVisible: { id: "postserve-card-${output.token}" }
 - tapOn: { id: "queue-action-shake-${output.token}" }
 - extendedWaitUntil:
     visible: { id: "queue-action-shake-${output.token}", text: "Mark ready, token ${output.tokenSpoken}", enabled: true }

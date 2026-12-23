@@ -239,7 +239,8 @@ describe('useQueueAction (AC-29)', () => {
       'queue.ts',
       'useQueueAction.ts',
       '../components/queue/QueueOrderCard.tsx',
-      '../components/queue/WaitingForTeaCard.tsx',
+      // 11 B3 (E-16): `PostServeCard` replaces `WaitingForTeaCard` (deleted); the scan follows the replacement.
+      '../components/queue/PostServeCard.tsx',
       '../components/queue/QueueScreen.tsx',
     ]) {
       const src = readFileSync(join(__dirname, f), 'utf8');

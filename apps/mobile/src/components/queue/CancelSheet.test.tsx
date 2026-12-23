@@ -33,7 +33,7 @@
 //     the host closes the sheet. In the Queue: the card shows "✓ Cancelled" ("✓" hidden from TalkBack) for 800 ms in
 //     place, then collapses; focus goes to the next card summary, else the tab heading; toast "Token 012 cancelled." /
 //     "Token 012 cancelled. 1 credit refunded." (polite: in a polite live region or announced), gone after 4 s.
-//   - Entry (UX §4): a card's "⋯" (`queue-more-<kind>-<token>`) or the Waiting card's "⋯" (`waiting-more-<token>`,
+//   - Entry (UX §4): a card's "⋯" (`queue-more-<kind>-<token>`) or the Post-serve card's "⋯" (11 B3: `postserve-more-<token>`, was `waiting-more-<token>`,
 //     which calls `onMore(row, 'shake')` — B4a; the context names the VISIT, so the sheet and the body are the same
 //     as from the tea card) opens a one-row sheet titled "Token 012" with the button "Cancel visit…" (≥ 56 dp) and
 //     "Close"; pressing "Cancel visit…" opens the cancel sheet. Opening sends nothing.
@@ -741,7 +741,8 @@ const toastShown = (copy: string) => {
 };
 
 describe('CancelSheet in the Queue — entry, success, refusals (UX §4 Entry/Success; UX-AC-11, 12 jx, 13, 24, 25)', () => {
-  it('card "⋯" → one-row sheet "Cancel visit…" → cancel sheet; Waiting card "⋯" (onMore(row,"shake")) → the same sheet for that visit', async () => {
+  // 11 B3 (E-16; ux §2f, §2j): the 05 Waiting card is replaced by the Post-serve card; its "⋯" opens the same sheet.
+  it('card "⋯" → one-row sheet "Cancel visit…" → cancel sheet; Post-serve card "⋯" → the same sheet for that visit', async () => {
     const A = row(12, { tea_queued_at: ago(4 * MIN) });
     const B = row(13, { tea_state: 'served', tea_queued_at: ago(2 * MIN) });
     mockDb.rows = [A, B];
@@ -753,9 +754,9 @@ describe('CancelSheet in the Queue — entry, success, refusals (UX §4 Entry/Su
     expect(screen.queryByRole('header', { name: 'Cancel token 012?' })).toBeNull();
     expect(requests()).toBe(0);
 
-    // The Waiting card on the Shake tab: kind 'shake' context, same visit-level sheet and body.
-    await press(screen.getByTestId('queue-tab-shake'));
-    await openCancelFrom('waiting-more-013', '013');
+    // The Post-serve card (11 B3; was the Waiting card on the Shake tab): same visit-level sheet and body.
+    await press(screen.getByTestId('queue-tab-postserve'));
+    await openCancelFrom('postserve-more-013', '013');
     expect(screen.getByText('E2E Member 13 · Ginger · Warm · Vanilla')).toBeOnTheScreen();
     expect(screen.getByRole('checkbox').props.accessibilityState?.checked).toBe(false);
     await press(radio('Member left'));

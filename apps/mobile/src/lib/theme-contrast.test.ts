@@ -162,6 +162,8 @@ describe('theme contrast 11 (UX-AC-21)', () => {
       'queue/QueueScreen.tsx',
       'queue/QueueOrderCard.tsx',
       'queue/CounterTabBar.tsx',
+      // 11 B3 (additive): the Post-serve card.
+      'queue/PostServeCard.tsx',
     ];
     let objects = 0;
     for (const f of files) {

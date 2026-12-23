@@ -21,6 +21,8 @@
 //     `shake_queued_at`, then the "Waiting for tea · n" section (h3; label "Waiting for tea, n visit(s)") with the
 //     locked shakes by `tea_queued_at` (B4a `WaitingForTeaCard`). Badges: Tea = tea cards, Shake = shake cards
 //     (waiting excluded); Shake tab label "Shake counter, n orders, w waiting for tea" (B4a `waitingCount`).
+//     [11 B3 (E-16, ux §2b/§2f): the "Waiting for tea" section is retired; served teas with a locked shake are on the
+//     Post-serve tab (`PostServeCard`), see the "11 B3 Post-serve tab" block.]
 //   - Tab content heading (h2, role header): text "Tea queue" / "Shake queue", accessibilityLabel exactly
 //     "Tea queue, 3 orders" / "Shake queue, 2 orders". Every mount opens Tea.
 //   - Header: eyebrow "COUNTER", center name (role header), "Change" (label "Change center", only when canChange,
@@ -551,19 +553,15 @@ describe('QueueScreen — lists, labels, privacy (UX-AC-2, 7 badges)', () => {
     const shakeHeading = screen.getByLabelText(/^Shake queue, 1 tokens?$/);
     expect(shakeHeading.props.accessibilityRole).toBe('header');
     expect(textOf(shakeHeading)).toBe('Shake queue');
-    // 05 "Waiting for tea" section (B3 moves it to Post-serve): unchanged in B2.
-    const waitingHeading = screen.getByText('Waiting for tea · 3');
-    const wh = [waitingHeading as unknown as HostNode, ...ancestors(waitingHeading)].find((n) => n.props.accessibilityRole === 'header');
-    expect(wh).toBeDefined();
-    expect(String(wh!.props.accessibilityLabel ?? textOf(wh))).toMatch(/^Waiting for tea(, 3 visits| · 3)$/);
-    const ord = orderOf(rootOf(waitingHeading));
-    const waiting = ['014', '012', '013'].map((t) => screen.getByTestId(`waiting-card-${t}`));
-    expect(ord(card('shake', '020'))).toBeLessThan(ord(waitingHeading));
-    expect(ord(waitingHeading)).toBeLessThan(ord(waiting[0]));
-    expect(ord(waiting[0])).toBeLessThan(ord(waiting[1]));
-    expect(ord(waiting[1])).toBeLessThan(ord(waiting[2]));
-    expect(screen.getByTestId('waiting-action-013')).toBeOnTheScreen();
-    expect(screen.queryByTestId('waiting-action-014')).toBeNull();
+    // 11 B3 (E-16; ux §2b, §2f): the 05 "Waiting for tea" section is gone from the Shake tab; the served tea 013 is on
+    // Post-serve (with its "Tea done"); 014 and 012 (tea not served yet) are on the Tea tab only, never on Post-serve.
+    expect(screen.queryByText(/^Waiting for tea/)).toBeNull();
+    expect(screen.queryAllByTestId(/^waiting-/)).toHaveLength(0);
+    expect(screen.queryAllByTestId(/^postserve-card-/)).toHaveLength(1);
+    expect(screen.getByTestId('postserve-card-013')).toBeOnTheScreen();
+    expect(screen.getByTestId('postserve-action-013')).toBeOnTheScreen();
+    expect(screen.queryByTestId('postserve-card-014')).toBeNull();
+    expect(screen.queryByTestId('postserve-card-012')).toBeNull();
 
     // All: 021 (another staff member's preparing shake) shows under "Being made", pill only.
     await press(screen.getByTestId('queue-filter-all'));
@@ -1078,16 +1076,19 @@ describe('QueueScreen — empty, loading, first-load error (UX-AC-18, §2f)', ()
     expect(screen.queryByText(/orders right now/)).toBeNull();
   });
 
-  it('My queue empty copy above the Waiting section when only waiting visits exist ("No shakes to make yet." retired)', async () => {
+  // 11 B3 (E-16; ux §2b, §2f): a tea not served yet (shake locked) is on the Tea tab only: the Shake tab shows its empty
+  // copy and no "Waiting for tea" section; Post-serve shows its empty card.
+  it('a visit whose tea is not served yet: Shake empty copy, no Waiting section, Post-serve empty ("No shakes to make yet." retired)', async () => {
     mockDb.rows = [V14];
     await mount();
     await press(tab('shake'));
-    const empty = screen.getByText('No new shake tokens. A shake joins this queue when its tea is done.');
-    const heading = screen.getByText('Waiting for tea · 1');
-    const ord = orderOf(rootOf(empty));
-    expect(ord(empty)).toBeLessThan(ord(heading));
+    expect(screen.getByText('No new shake tokens. A shake joins this queue when its tea is done.')).toBeOnTheScreen();
+    expect(screen.queryByText(/^Waiting for tea/)).toBeNull();
     expect(screen.queryByText('No shakes to make yet.')).toBeNull();
-    expect(screen.getByTestId('waiting-card-014')).toBeOnTheScreen();
+    expect(screen.queryAllByTestId(/^waiting-/)).toHaveLength(0);
+    await press(tab('postserve'));
+    expect(screen.getByText('No teas waiting for Tea done. Members usually tap Done with tea themselves.')).toBeOnTheScreen();
+    expect(screen.queryByTestId('postserve-card-014')).toBeNull();
   });
 
   it('loading copy, then first-load error copy + Try again (focus to the message) → one read', async () => {
@@ -1370,7 +1371,7 @@ describe('QueueScreen — TalkBack element order (UX-AC-22)', () => {
     expect(tab('tea').props.accessibilityRole).toBe('tab');
     expect(tab('tea').props.accessibilityState).toEqual(expect.objectContaining({ selected: true }));
 
-    // Shake tab: filter → heading → New section → shake card → (05 Waiting section, retired in B3) → tab bar.
+    // Shake tab: filter → heading → New section → shake card → tab bar (11 B3: no Waiting section).
     await goOnline({ canChange: true });
     await press(tab('shake'));
     const o2 = orderOf(rootOf(tab('shake')));
@@ -1379,12 +1380,25 @@ describe('QueueScreen — TalkBack element order (UX-AC-22)', () => {
       screen.getByLabelText(/^Shake queue, 1 tokens?$/),
       screen.getByRole('header', { name: /^New, 1 tokens?$/ }),
       screen.getByLabelText(/^Token 0 2 0, /),
-      screen.getByText('Waiting for tea · 3'),
-      screen.getByTestId('waiting-card-014'),
       tab('tea'),
     ].map((e) => o2(e));
     expect(shakeSeq.every((i) => i >= 0)).toBe(true);
     expect([...shakeSeq].sort((a, b) => a - b)).toEqual(shakeSeq);
+    expect(screen.queryByText(/^Waiting for tea/)).toBeNull();
+
+    // 11 B3 (ux §2f): Post-serve: heading → card summary → "Tea done" → "⋯" → tab bar; no filter.
+    await press(tab('postserve'));
+    const o3 = orderOf(rootOf(tab('postserve')));
+    const postSeq = [
+      screen.getByLabelText(/^Post-serve, 1 teas?$/),
+      screen.getByLabelText(/^Token 0 1 3, E2E Member 13, tea served /),
+      screen.getByTestId('postserve-action-013'),
+      screen.getByTestId('postserve-more-013'),
+      tab('tea'),
+    ].map((e) => o3(e));
+    expect(postSeq.every((i) => i >= 0)).toBe(true);
+    expect([...postSeq].sort((a, b) => a - b)).toEqual(postSeq);
+    expect(screen.queryByRole('radiogroup')).toBeNull();
   });
 });
 
@@ -1968,7 +1982,7 @@ describe('QueueScreen — 11 A8 compat: ready rows, own-token primaries, refusal
   const Q34 = row(34, { tea_queued_at: ago(5 * MIN), tea_is_mine: false });
   const all = async () => press(screen.getByTestId('queue-filter-all'));
 
-  it('Tea and Shake tabs list `ready` (pill "Ready", hidden ●), FIFO, counts; Waiting for tea lists a ready tea', async () => {
+  it('Tea and Shake tabs list `ready` (pill "Ready", hidden ●), FIFO, counts; a ready tea is not on Post-serve (11 B3)', async () => {
     mockDb.rows = [Q34, R32, R31, R30, R33];
     await mount();
     // My queue: this phone's ready 030, then New 034; the colleague's 031/032 only in All.
@@ -1998,8 +2012,13 @@ describe('QueueScreen — 11 A8 compat: ready rows, own-token primaries, refusal
     expect(cardOrder('shake')).toEqual(['033']);
     expect(within(card('shake', '033')).getByText('Ready')).toBeOnTheScreen();
     expect(textOf(tab('shake'))).toBe('Shake · 1');
-    // The four teas above have locked shakes: all four wait for tea, the ready ones included (B2; B3 → Post-serve).
-    for (const t of ['030', '031', '032', '034']) expect(screen.getByTestId(`waiting-card-${t}`)).toBeOnTheScreen();
+    // 11 B3 (E-16; ux §2b, §2f): the four teas above are not served yet (ready ones included): no Waiting section on
+    // the Shake tab, and none of them on Post-serve.
+    expect(screen.queryAllByTestId(/^waiting-/)).toHaveLength(0);
+    expect(screen.queryByText(/^Waiting for tea/)).toBeNull();
+    await press(tab('postserve'));
+    for (const t of ['030', '031', '032', '034']) expect(screen.queryByTestId(`postserve-card-${t}`)).toBeNull();
+    expect(screen.getByText('No teas waiting for Tea done. Members usually tap Done with tea themselves.')).toBeOnTheScreen();
   });
 
   it("primaries: Start on the first New token when this phone holds none; Mark ready / Mark served only on own open orders; none on others'", async () => {
@@ -2597,5 +2616,211 @@ describe('QueueScreen — 11 B2 structure: filter, sections, FIFO gating, arming
     expect(cardOrder('tea')).toEqual(['011']);
     await advance(2000);
     expect(requests()).toBe(0);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// 11 B3 (batch W-B-POST) — Post-serve tab content (ux §2b, §2f, §2g, §2j, §2k, §7 queue.postserve; UX-AC-13 screen
+// part; spec FR-6, AC-31 [B]; E-16; plan B3).
+// Contract (tester, B3; [open→pinned] = a detail ux/plan left open):
+//   - Post-serve lists every row with tea `served` and shake `locked`, one `PostServeCard` each (testIDs
+//     `postserve-card-<token>`, `postserve-action-<token>`, `postserve-more-<token>`), ordered by `tea_served_at`,
+//     oldest first (not by check-in); the same list under My queue and All (no filter on this tab); such a row is on no
+//     other tab, and the Shake tab has no "Waiting for tea" section.
+//   - "Tea done" works whatever this phone holds (ownership does not apply): one press = `step` `served`, then one read;
+//     after the 800 ms beat the card leaves, the badge drops, and the read's shake shows at the end of Shake "New".
+//     [open→pinned, 05 §0 9] focus then goes to the next Post-serve card's summary.
+//   - Empty: "No teas waiting for Tea done. Members usually tap Done with tea themselves."
+//   - Refusals at a Post-serve card use the 05 mechanics (line at the card, one re-read).
+// Times: T0 = 05:00Z = 10:30 am IST.
+// ---------------------------------------------------------------------------------------------
+describe('QueueScreen — 11 B3 Post-serve tab (UX-AC-13)', () => {
+  let restoreZone: () => void;
+  beforeAll(() => {
+    restoreZone = b2ForceZone();
+  });
+  afterAll(() => {
+    restoreZone();
+  });
+
+  const EMPTY = 'No teas waiting for Tea done. Members usually tap Done with tea themselves.';
+  const GUEST_HINT = 'No app for guests: tap Tea done when they finish.';
+  const servedTea = (token: number, checkedInAgo: number, servedAgo: number, over: Record<string, unknown> = {}) =>
+    row(token, {
+      tea_state: 'served',
+      tea_queued_at: ago(checkedInAgo),
+      tea_preparing_at: ago(checkedInAgo - MIN),
+      tea_ready_at: ago(servedAgo + 30_000),
+      tea_served_at: ago(servedAgo),
+      tea_state_changed_at: ago(servedAgo),
+      tea_is_mine: false,
+      ...over,
+    });
+  // 021 checked in first but was served last; 022 served first → Post-serve order 022, 021, 023.
+  const P21 = servedTea(21, 12 * MIN, 3 * MIN);
+  const P22 = servedTea(22, 9 * MIN, 7 * MIN);
+  const P23 = servedTea(23, 8 * MIN, MIN, { visit_kind: 'guest', member_name: null });
+  const N14 = row(14, { tea_queued_at: ago(4 * MIN) });
+  // This phone's open shake (one open token per person): Tea done must still work.
+  const S20 = row(20, {
+    tea_state: 'completed',
+    tea_queued_at: ago(30 * MIN),
+    shake_state: 'preparing',
+    shake_queued_at: ago(6 * MIN),
+    shake_preparing_at: ago(5 * MIN),
+    shake_state_changed_at: ago(5 * MIN),
+    shake_is_mine: true,
+    shake_owner_name: 'E2E Staff',
+  });
+  const S24 = row(24, { tea_state: 'completed', tea_queued_at: ago(25 * MIN), shake_state: 'queued', shake_queued_at: ago(2 * MIN) });
+  const postOrder = () => {
+    const els = screen.queryAllByTestId(/^postserve-card-\d+$/);
+    if (els.length === 0) return [];
+    const ord = orderOf(rootOf(els[0]));
+    return [...els].sort((a, b) => ord(a) - ord(b)).map((e) => String((e as unknown as HostNode).props.testID).slice(-3));
+  };
+
+  it('UX-AC-13: served teas (shake locked) only on Post-serve, by served time; "Served, drinking", "Next: Vanilla", "Served n min ago", "Tea done"', async () => {
+    mockDb.rows = [P21, N14, P23, S20, P22, S24];
+    await mount();
+    expect(textOf(tab('postserve'))).toBe('Post-serve · 3');
+    // Not on the Tea or the Shake tab, in either filter; no 05 Waiting section anywhere.
+    for (const f of ['mine', 'all'] as const) {
+      await press(screen.getByTestId(`queue-filter-${f}`));
+      for (const t of ['021', '022', '023']) {
+        expect(screen.queryByTestId(`queue-card-tea-${t}`)).toBeNull();
+        expect(screen.queryByTestId(`queue-card-shake-${t}`)).toBeNull();
+      }
+      await press(tab('shake'));
+      for (const t of ['021', '022', '023']) expect(screen.queryByTestId(`queue-card-shake-${t}`)).toBeNull();
+      expect(screen.queryByText(/^Waiting for tea/)).toBeNull();
+      expect(screen.queryAllByTestId(/^waiting-/)).toHaveLength(0);
+      await press(tab('tea'));
+    }
+
+    await press(tab('postserve'));
+    expect(screen.getByLabelText('Post-serve, 3 teas')).toBeOnTheScreen();
+    expect(postOrder()).toEqual(['022', '021', '023']);
+    const c = screen.getByTestId('postserve-card-022');
+    expect(within(c).getByText('Served, drinking')).toBeOnTheScreen();
+    expect(within(c).getByText('E2E Member 22')).toBeOnTheScreen();
+    expect(within(c).getByText('Next: Vanilla')).toBeOnTheScreen();
+    expect(textOf(c)).toContain('Checked in 10:21 am · Served 7 min ago');
+    expect(textOf(screen.getByTestId('postserve-card-021'))).toContain('Checked in 10:18 am · Served 3 min ago');
+    expect(textOf(screen.getByTestId('postserve-action-022'))).toBe('Tea done');
+    expect(screen.getByTestId('postserve-action-022')).toBeEnabled();
+    // No preparation-list parts on Post-serve: no Start, owner line, section headings or empty copy.
+    expect(screen.queryAllByTestId(/^queue-card-(tea|shake)-02[123]$/)).toHaveLength(0);
+    expect(screen.queryByText(EMPTY)).toBeNull();
+    // The tea not served yet (014) is not on Post-serve.
+    expect(screen.queryByTestId('postserve-card-014')).toBeNull();
+  });
+
+  it('the same Post-serve list under My queue and All (no filter on the tab); a filter switch reads nothing', async () => {
+    mockDb.rows = [P21, P22, N14];
+    await mount();
+    await advance(100);
+    const r = reads();
+    await press(tab('postserve'));
+    expect(postOrder()).toEqual(['022', '021']);
+    expect(screen.queryByTestId('queue-filter-mine')).toBeNull();
+    await press(tab('tea'));
+    await press(screen.getByTestId('queue-filter-all'));
+    await press(tab('postserve'));
+    expect(postOrder()).toEqual(['022', '021']);
+    expect(textOf(tab('postserve'))).toBe('Post-serve · 2');
+    expect(reads()).toBe(r);
+  });
+
+  it('UX-AC-13: holding an open token, "Tea done" still sends step served; beat, card leaves, badge drops, shake at the end of Shake New, focus to the next card', async () => {
+    mockDb.rows = [P21, S20, P22, S24];
+    await mount();
+    await advance(100);
+    await press(tab('postserve'));
+    expect(screen.getByTestId('postserve-action-022')).toBeEnabled();
+    const r = reads();
+    const held = holdNext();
+    await press(screen.getByTestId('postserve-action-022'));
+    expect(requests()).toBe(1);
+    expect(bodyOf(0)).toEqual({ action: 'step', orderId: teaId(22), expectedState: 'served', idempotencyKey: expect.any(String) });
+    expect(textOf(screen.getByTestId('postserve-action-022'))).toBe('Saving…');
+    // The read after the answer: 022's tea completed, its shake queued now (the newest New shake).
+    mockDb.rows = [
+      P21,
+      S20,
+      { ...P22, tea_state: 'completed', tea_state_changed_at: new Date(T0).toISOString(), shake_state: 'queued', shake_queued_at: new Date(T0).toISOString() },
+      S24,
+    ];
+    await settle(held, okAdvance(22, 'tea', 'completed'));
+    expect(reads()).toBe(r + 1);
+    expect(textOf(screen.getByTestId('postserve-action-022'))).toBe('✓ Tea done');
+    expect(vibrate).toHaveBeenCalledTimes(1);
+    await advance(799);
+    expect(screen.getByTestId('postserve-card-022')).toBeOnTheScreen();
+    await advance(1);
+    expect(screen.queryByTestId('postserve-card-022')).toBeNull();
+    expect(postOrder()).toEqual(['021']);
+    expect(textOf(tab('postserve'))).toBe('Post-serve · 1');
+    const last = focusNodes().at(-1);
+    expect(last).toBeDefined();
+    expect(nodeLabel(last).startsWith('Token 0 2 1,') || nodeText(last).startsWith('021')).toBe(true);
+    // The shake joined the end of the Shake tab's New list (after 024); this phone's 020 stays "Your token".
+    await press(tab('shake'));
+    expect(cardOrder('shake')).toEqual(['020', '024', '022']);
+  });
+
+  it('UX-AC-13 guest: Guest tag and "No app for guests: tap Tea done when they finish." on the Post-serve card only', async () => {
+    const G16 = row(16, { tea_queued_at: ago(2 * MIN), visit_kind: 'guest', member_name: null });
+    mockDb.rows = [P23, P21, G16];
+    await mount();
+    // The guest's tea not served yet (016) is on the Tea tab without the hint.
+    expect(within(card('tea', '016')).queryByText(GUEST_HINT)).toBeNull();
+    await press(tab('postserve'));
+    const g = screen.getByTestId('postserve-card-023');
+    expect(within(g).getByText('Guest')).toBeOnTheScreen();
+    expect(within(g).getByText(GUEST_HINT)).toBeOnTheScreen();
+    expect(within(screen.getByTestId('postserve-card-021')).queryByText(GUEST_HINT)).toBeNull();
+    expect(screen.getAllByText(GUEST_HINT)).toHaveLength(1);
+  });
+
+  it('UX-AC-13 empty: "No teas waiting for Tea done. Members usually tap Done with tea themselves."; heading "Post-serve, 0 teas"', async () => {
+    mockDb.rows = [N14, S24];
+    await mount();
+    await press(tab('postserve'));
+    const empty = screen.getByText(EMPTY);
+    expect(empty.props.numberOfLines ?? 0).toBe(0);
+    expect(screen.getByLabelText(/^Post-serve, 0 teas$/)).toBeOnTheScreen();
+    expect(screen.queryAllByTestId(/^postserve-card-/)).toHaveLength(0);
+    // Not shown on the other tabs.
+    await press(tab('tea'));
+    expect(screen.queryByText(EMPTY)).toBeNull();
+  });
+
+  it('offline: "Tea done" and "⋯" disabled with "Connect to the internet to update orders."; nothing sent', async () => {
+    mockDb.rows = [P21];
+    await mount();
+    await goOffline();
+    await press(tab('postserve'));
+    const a = screen.getByTestId('postserve-action-021');
+    expect(a).toBeDisabled();
+    expect(within(screen.getByTestId('postserve-card-021')).getByText(OFFLINE_REASON)).toBeOnTheScreen();
+    expect(screen.getByTestId('postserve-more-021')).toBeDisabled();
+    await press(a);
+    expect(requests()).toBe(0);
+  });
+
+  it('refusal at a Post-serve card: not_found → "Token 021 isn\'t in the queue any more." at the card + one re-read', async () => {
+    mockDb.rows = [P21, P22];
+    await mount();
+    await advance(100);
+    await press(tab('postserve'));
+    const r = reads();
+    answerNext(refusal(404, 'not_found'));
+    await press(screen.getByTestId('postserve-action-021'));
+    const line = screen.getByText("Token 021 isn't in the queue any more.");
+    const ord = orderOf(rootOf(line));
+    expect(ord(screen.getByTestId('postserve-action-021'))).toBeLessThan(ord(line));
+    expect(reads()).toBe(r + 1);
+    expect(screen.queryByText(/ on the (tea|shake) counter: /)).toBeNull();
   });
 });
