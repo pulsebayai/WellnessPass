@@ -126,3 +126,55 @@ describe('theme contrast 05 (UX-AC-23)', () => {
     expect(contrast(colors.muted, colors.line)).toBeLessThan(4.5);
   });
 });
+
+// 11 B2 (batch W-B-QUEUE; ux §2a 5, §2c, §2d, §2l, UX-AC-21 "new pairs ≥ 4.5:1"; plan B2 "theme-contrast.test.ts
+// additive pairs"). No new token. Every 11 staff-Queue pair reuses a 04/05 token; the new and changed Queue files never
+// put `muted` text on a `line` fill (the disabled "Finish token {mine} first" is ink on line).
+describe('theme contrast 11 (UX-AC-21)', () => {
+  const PAIRS_11: Array<[Token, Token, string]> = [
+    ['paper', 'green', 'selected filter segment "My queue" / "All" (bold)'],
+    ['ink', 'paper', 'unselected filter segment (green border), elsewhere line, cards'],
+    ['green', 'paper', '"Go to Shake" text button on the elsewhere card'],
+    ['ink', 'line', 'disabled "Finish token {mine} first" and disabled "Start preparing" while arming'],
+    ['muted', 'paper', '"Checked in …", "In line. Start the oldest token first.", owner and age lines, helper line'],
+    ['muted', 'cream', 'header clock eyebrow "COUNTER · …", "{n} being made by others…"'],
+    ['ink', 'mint', 'Ready / Preparing / New pills'],
+  ];
+
+  it('every 11 pair ≥ 4.5:1; tokens unchanged', () => {
+    for (const [fg, bg, where] of PAIRS_11) {
+      const ratio = contrast(colors[fg], colors[bg]);
+      if (ratio < 4.5) throw new Error(`${fg} on ${bg} (${where}) is ${ratio.toFixed(2)}:1`);
+      expect(ratio).toBeGreaterThanOrEqual(4.5);
+    }
+    expect(colors).toMatchObject({
+      cream: '#f6f6ef', paper: '#fffefa', ink: '#173b32', green: '#245c48', lime: '#c8df85',
+      mint: '#dcebe1', muted: '#5c6e65', line: '#e3e8de', danger: '#9b2c1f', dangerSoft: '#f7e8df',
+    });
+  });
+
+  it('no 11 Queue component style puts `muted` on `line` (the new files exist and are scanned)', () => {
+    const root = join(__dirname, '..', 'components');
+    const files = [
+      'queue/QueueFilter.tsx',
+      'queue/ElsewhereLine.tsx',
+      'HeaderClock.tsx',
+      'queue/QueueScreen.tsx',
+      'queue/QueueOrderCard.tsx',
+      'queue/CounterTabBar.tsx',
+    ];
+    let objects = 0;
+    for (const f of files) {
+      const src = readFileSync(join(root, f), 'utf8');
+      for (const m of src.matchAll(/\{[^{}]*\}/g)) {
+        const body = m[0];
+        if (!/(backgroundColor|color)\s*:/.test(body)) continue;
+        objects += 1;
+        const lineFill = /backgroundColor\s*:\s*colors\.line\b/.test(body);
+        const mutedText = /(^|[^A-Za-z])color\s*:\s*colors\.muted\b/.test(body);
+        if (lineFill && mutedText) throw new Error(`${f}: muted text on a line fill in ${body}`);
+      }
+    }
+    expect(objects).toBeGreaterThan(30);
+  });
+});

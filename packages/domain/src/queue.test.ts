@@ -245,6 +245,37 @@ describe('fifoFirst (11 A5, AR-6)', () => {
     expect(fifoFirst(rows)).toBe(rows[1]);
     expect(rows).toEqual(copy);
   });
+
+  // 11 B2 — A13 reviewer nit N-4 (queue.ts:61): Postgres `timestamptz` has microseconds and the SQL FIFO compares them
+  // (spec Part 5 FIFO SQL: `queued_at`, then token, then order id). `staff_queue` returns PostgREST timestamps with up
+  // to 6 fraction digits ("…:00.000900+00:00"); `Date.parse` keeps only milliseconds, so two orders queued within one
+  // millisecond tie and the token decides, against the SQL. Contract: the comparison keeps every fraction digit the
+  // string carries (µs), compares instants (offsets honoured), and only an exact instant tie falls to tokenNo, orderId.
+  describe('sub-millisecond queuedAt (N-4)', () => {
+    it('same millisecond, earlier microsecond wins over a smaller token (the SQL order)', () => {
+      const late = r('late-us', 'queued', '2026-12-23T04:00:00.000900+00:00', 3, A);
+      const early = r('early-us', 'queued', '2026-12-23T04:00:00.000100+00:00', 5, B);
+      expect(fifoFirst([late, early])?.tag).toBe('early-us');
+      expect(fifoFirst([early, late])?.tag).toBe('early-us');
+    });
+    it('microseconds against a millisecond-only string: 04:00:00.0005 is after 04:00:00.000 and before 04:00:00.001', () => {
+      const ms0 = r('ms0', 'queued', '2026-12-23T04:00:00.000Z', 9, B);
+      const us500 = r('us500', 'queued', '2026-12-23T04:00:00.0005+00:00', 1, A);
+      const ms1 = r('ms1', 'queued', '2026-12-23T04:00:00.001Z', 1, A);
+      expect(fifoFirst([us500, ms0])?.tag).toBe('ms0');
+      expect(fifoFirst([ms1, us500])?.tag).toBe('us500');
+    });
+    it('instants compare across offsets with microseconds (10:30:00.000200+05:30 is after 05:00:00.000100Z)', () => {
+      const ist = r('ist', 'queued', '2026-12-23T10:30:00.000200+05:30', 1, A);
+      const utc = r('utc', 'queued', '2026-12-23T05:00:00.000100+00:00', 2, B);
+      expect(fifoFirst([ist, utc])?.tag).toBe('utc');
+    });
+    it('exact same instant written two ways ("…000100+00:00" and "…0001Z") is a tie → smaller tokenNo', () => {
+      const x = r('t4', 'queued', '2026-12-23T05:00:00.000100+00:00', 4, A);
+      const y = r('t2', 'queued', '2026-12-23T05:00:00.0001Z', 2, B);
+      expect(fifoFirst([x, y])?.tag).toBe('t2');
+    });
+  });
 });
 
 // 07-B B8, ruled #6 (owner 15 Dec 14:56; spec-07b §9): + 'visit_kind' (D-56 amended, D-65).

@@ -53,7 +53,22 @@
 //                                         step, never cancelled); then no open order (preparing/ready) may still be
 //                                         owned by the fixture staff, else it fails. A visit that ended meanwhile
 //                                         (visit_not_active) counts as drained. Sets output.drained.
-/* global http, output, SUPABASE_URL, SERVICE_ROLE_KEY, FIXTURE_PIN, ACTION, AS, PHONE, CENTER, TOKEN, STATUS, TEA, SHAKE, REFUNDED, END_REASON */
+// 11 B2 (spec Test strategy §5 "One emulator = one UI user", C-1; ux §9 fixtures): the colleague of the signed-in
+// fixture staff …0002 is a POOL staff member "E2E Tmp Maestro Staff <n>" (+91 90000 6xxxx–9xxxx, made by
+// checkin.js create_pool, fixture PIN, never a membership, never deleted) acting through queue-action with its OWN
+// session (pin-login + FIXTURE_PIN, signed out afterwards, scope local). E2E Center only (`guestCenterId()` first),
+// ephemeral stack only (guard above), prints nothing; a failure names the status and the code only.
+//   staff_create  PHONE, CENTER         → PHONE must be a fresh pool account ("E2E Tmp Maestro Member <n>" or already
+//                                         "E2E Tmp Maestro Staff <n>") with NO membership anywhere; renames it to
+//                                         "E2E Tmp Maestro Staff <n>" and gives it one active `staff` role at E2E
+//                                         Center (service role, as checkin.js staff_role). Sets output.staffName,
+//                                         output.staffPhone.
+//   start_as      PHONE, CENTER, TOKEN, KIND (tea|shake)              → as that staff member: queue-action
+//                                         {action:'start', orderId} for KIND of today's active visit TOKEN at the
+//                                         centre; must answer ok:true (not a noop).
+//   step_as       PHONE, CENTER, TOKEN, KIND, EXPECTED (preparing|ready|served) → as that staff member: queue-action
+//                                         {action:'step', orderId, expectedState: EXPECTED}; must answer ok:true.
+/* global http, output, SUPABASE_URL, SERVICE_ROLE_KEY, FIXTURE_PIN, ACTION, AS, PHONE, CENTER, TOKEN, STATUS, TEA, SHAKE, REFUNDED, END_REASON, KIND, EXPECTED */
 if (typeof SUPABASE_URL === 'undefined' || typeof SERVICE_ROLE_KEY === 'undefined' || !SUPABASE_URL || !SERVICE_ROLE_KEY) {
   throw new Error('queue.js needs maestro -e SUPABASE_URL=... -e SERVICE_ROLE_KEY=... (android-e2e.yml)');
 }
@@ -63,6 +78,8 @@ if (!/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(SUPABASE_URL)) {
 
 var POOL_PHONE = /^\+9190000[6-9]\d{4}$/;
 var POOL_NAME_PREFIX = 'E2E Tmp Maestro Member ';
+// 11 B2: pool staff (the colleague in staff-fifo / staff-takeover); never gets a membership.
+var STAFF_NAME_PREFIX = 'E2E Tmp Maestro Staff ';
 // Fixture staff per fixture center (docs/test-data.md): the actor of a clean-up cancel.
 var STAFF = { 'e2e-center': '+919000000002', 'e2e-center-b': '+919000000005' };
 // Fixture centers are Asia/Kolkata (UTC+05:30, no DST): the service day staff_queue shows.
@@ -423,7 +440,64 @@ if (ACTION === 'checkin') {
   var stillOpen = rows('orders?select=id&owner_id=eq.' + dActor + '&state=in.(preparing,ready)', 'open orders of the fixture staff');
   if (stillOpen.length !== 0) throw new Error('queue.js: drain left ' + stillOpen.length + ' open order(s) owned by the fixture staff');
   output.drained = String(drained);
+} else if (ACTION === 'staff_create') {
+  var sccid = guestCenterId();
+  var sp = one('profiles?select=id,display_name&phone_e164=eq.' + encodeURIComponent(poolPhone()), 'pool profile');
+  var sname = String(sp.display_name);
+  var sn = '';
+  if (sname.indexOf(POOL_NAME_PREFIX) === 0) sn = sname.slice(POOL_NAME_PREFIX.length);
+  else if (sname.indexOf(STAFF_NAME_PREFIX) === 0) sn = sname.slice(STAFF_NAME_PREFIX.length);
+  else throw new Error('queue.js: staff_create needs a Maestro pool account');
+  if (!/^\d{1,6}$/.test(sn)) throw new Error('queue.js: staff_create: unexpected pool name suffix');
+  // A staff pool account never holds a wallet (D-38: memberships are never deleted).
+  if (rows('center_memberships?select=id&user_id=eq.' + sp.id, 'memberships of the pool staff').length !== 0) {
+    throw new Error('queue.js: staff_create: the pool account already has a membership');
+  }
+  var staffName = STAFF_NAME_PREFIX + sn;
+  if (sname !== staffName) {
+    must(http.request(rest + 'profiles?id=eq.' + sp.id, {
+      method: 'PATCH',
+      headers: { apikey: SERVICE_ROLE_KEY, Authorization: 'Bearer ' + SERVICE_ROLE_KEY, 'Content-Type': 'application/json', Prefer: 'return=minimal' },
+      body: JSON.stringify({ display_name: staffName }),
+    }), [204], 'rename pool staff');
+  }
+  if (rows('role_assignments?select=id&revoked_at=is.null&user_id=eq.' + sp.id + '&center_id=eq.' + sccid, 'staff role').length === 0) {
+    must(http.post(rest + 'role_assignments', {
+      headers: { apikey: SERVICE_ROLE_KEY, Authorization: 'Bearer ' + SERVICE_ROLE_KEY, 'Content-Type': 'application/json', Prefer: 'return=minimal' },
+      body: JSON.stringify({ user_id: sp.id, role: 'staff', center_id: sccid }),
+    }), [201], 'insert pool staff role');
+  }
+  output.staffName = staffName;
+  output.staffPhone = poolPhone();
+} else if (ACTION === 'start_as' || ACTION === 'step_as') {
+  var acid = guestCenterId();
+  var ap = one('profiles?select=id,display_name&phone_e164=eq.' + encodeURIComponent(poolPhone()), 'pool staff profile');
+  if (String(ap.display_name).indexOf(STAFF_NAME_PREFIX) !== 0) throw new Error('queue.js: ' + ACTION + ' acts only as a Maestro pool staff member');
+  if (rows('role_assignments?select=id&revoked_at=is.null&role=eq.staff&user_id=eq.' + ap.id + '&center_id=eq.' + acid, 'staff role').length !== 1) {
+    throw new Error('queue.js: ' + ACTION + ': the pool staff has no active staff role at the center');
+  }
+  if (KIND !== 'tea' && KIND !== 'shake') throw new Error('queue.js: KIND must be tea or shake');
+  var aTokenNo = parseInt(String(TOKEN), 10);
+  if (!(aTokenNo >= 1 && aTokenNo <= 9999)) throw new Error('queue.js: TOKEN must be 1–9999');
+  var av = one('visits?select=id&status=eq.active&center_id=eq.' + acid + '&token_no=eq.' + aTokenNo +
+    '&service_day=eq.' + istToday(), 'active visit for the token');
+  var ao = one('orders?select=id&visit_id=eq.' + av.id + '&kind=eq.' + KIND, 'order of the visit');
+  var abody = { idempotencyKey: uuid(), orderId: ao.id };
+  if (ACTION === 'start_as') {
+    abody.action = 'start';
+  } else {
+    if (EXPECTED !== 'preparing' && EXPECTED !== 'ready' && EXPECTED !== 'served') {
+      throw new Error('queue.js: EXPECTED must be preparing, ready or served');
+    }
+    abody.action = 'step';
+    abody.expectedState = EXPECTED;
+  }
+  var aAnswer = asMember(function (user) {
+    return accepted(http.post(functions + 'queue-action', { headers: user, body: JSON.stringify(abody) }), 'queue-action ' + abody.action);
+  });
+  if (aAnswer.noop === true) throw new Error('queue.js: ' + ACTION + ' was a noop');
+  output.acted = ACTION + ' ' + KIND + ' ' + tokenText(aTokenNo);
 } else {
-  throw new Error('queue.js: ACTION must be checkin, tea_done, expect_visit, counts, end, last_guest, expect_guest, end_guests or drain');
+  throw new Error('queue.js: ACTION must be checkin, tea_done, expect_visit, counts, end, last_guest, expect_guest, end_guests, drain, staff_create, start_as or step_as');
 }
 output.queue = ACTION + ' ok';

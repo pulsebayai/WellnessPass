@@ -232,6 +232,69 @@ c9() {
 if r="$(c9)"; then ok 'queue.js guest actions: guard first, print nothing'
 else bad 'queue.js guest actions: guard first, print nothing' "$r"; fi
 
+# 10. (11 B2; spec Test strategy §5 staff-fifo, "One emulator = one UI user"; plan B2/B7 case 10)
+#   staff-fifo.yaml: settles before launch (`- clearState` → `- runScript: scripts/settle.js` → `- launchApp` before the
+#   first `extendedWaitUntil`, after `---`); queue.js drain at e2e-center in onFlowStart and onFlowComplete; from the
+#   sign-in tap on, every `tapOn` is followed (next command) by `extendedWaitUntil`; exactly one UI Start tap, on b's
+#   tea (`queue-action-tea-${output.bToken}`), after the colleague's `start_as` runScript for a; every wait for "Mark
+#   ready" / "Mark served" requires `enabled: true`; the colleague is made with queue.js staff_create.
+#   queue.js staff actions staff_create / start_as / step_as: each branch exists after the localhost guard and its
+#   first statement is `guestCenterId()` (E2E Center only); the staff name prefix is 'E2E Tmp Maestro Staff '; the
+#   file has no `console.log` and no thrown message holds a response body.
+c10() {
+  local f="$M/scripts/queue.js" file="$M/staff-fifo.yaml" why="" guard start stmt a r sep cs rs la ew hook sa ui uis
+  [ -f "$f" ] || { echo "queue.js missing"; return 1; }
+  guard="$(grep -n 'test(SUPABASE_URL)' "$f" | head -1 | cut -d: -f1)"
+  grep -Fq "var STAFF_NAME_PREFIX = 'E2E Tmp Maestro Staff ';" "$f" || why="$why [no STAFF_NAME_PREFIX]"
+  for a in staff_create start_as; do
+    start="$(grep -nE "^\} else if \(ACTION === '$a'( \|\| ACTION === 'step_as')?\) \{" "$f" | head -1 | cut -d: -f1)"
+    [ -n "$start" ] || { why="$why [$a: no branch]"; continue; }
+    [ -n "$guard" ] && [ "$guard" -lt "$start" ] || why="$why [$a: before the localhost guard]"
+    stmt="$(awk -v s="$start" 'NR > s && $0 !~ /^[[:space:]]*(\/\/.*)?$/ { print; exit }' "$f")"
+    printf '%s' "$stmt" | grep -q 'guestCenterId()' || why="$why [$a: first statement is not guestCenterId()]"
+  done
+  grep -Eq "ACTION === 'step_as'" "$f" || why="$why [step_as: no branch]"
+  grep -Eq '^[^/]*console\.log' "$f" && why="$why [console.log]"
+  grep -E 'throw new Error\(' "$f" | grep -Eq '\.body\b' && why="$why [a thrown message holds a response body]"
+  if [ ! -f "$file" ]; then echo "$why [staff-fifo.yaml missing]"; return 1; fi
+  sep="$(grep -n '^---[[:space:]]*$' "$file" | head -1 | cut -d: -f1)"
+  if [ -z "$sep" ]; then why="$why [staff-fifo: no ---]"
+  else
+    cs="$(ln_after "$file" "$sep" '^- clearState[[:space:]]*$')"
+    rs="$(ln_after "$file" "$sep" '^- runScript:[[:space:]]*scripts/settle\.js')"
+    la="$(ln_after "$file" "$sep" '^- launchApp')"
+    ew="$(ln_after "$file" "$sep" '^- extendedWaitUntil')"
+    { [ -n "$cs" ] && [ -n "$rs" ] && [ -n "$la" ] && [ -n "$ew" ] && [ "$cs" -lt "$rs" ] && [ "$rs" -lt "$la" ] && [ "$la" -lt "$ew" ]; } \
+      || why="$why [staff-fifo: clearState=${cs:-none} settle=${rs:-none} launchApp=${la:-none} extendedWaitUntil=${ew:-none}]"
+  fi
+  for hook in onFlowStart onFlowComplete; do
+    awk -v h="$hook" '
+      $0 ~ "^" h ":" { on = 1; next }
+      on && /^[^[:space:]]/ { exit }
+      on && /runScript:.*scripts\/queue\.js.*ACTION: *drain.*CENTER: *e2e-center/ { found = 1 }
+      END { exit !found }
+    ' "$file" || why="$why [staff-fifo: no queue.js drain in $hook]"
+  done
+  awk '/^onFlowStart:/{on=1;next} on && /^[^[:space:]]/{exit} on && /scripts\/queue\.js.*ACTION: *staff_create/{f=1} END{exit !f}' "$file" \
+    || why="$why [staff-fifo: no queue.js staff_create in onFlowStart]"
+  r="$(after_signin "$file" | awk -F'\t' '
+    prev_tap && $2 !~ /^- extendedWaitUntil:/ { print "line " prevln " tapOn not followed by extendedWaitUntil"; bad = 1 }
+    { prev_tap = ($2 ~ /^- tapOn:/); prevln = $1 }
+    END { if (prev_tap) { print "line " prevln " last tapOn has no wait"; bad = 1 } exit bad }
+  ')" || why="$why [staff-fifo: $r]"
+  uis="$(grep -nE '^- tapOn: \{ id: "queue-action-tea-' "$file")"
+  [ "$(printf '%s\n' "$uis" | grep -c .)" = 1 ] || why="$why [staff-fifo: want exactly one queue-action tap]"
+  printf '%s' "$uis" | grep -Fq 'queue-action-tea-${output.bToken}' || why="$why [staff-fifo: the UI Start tap is not on b]"
+  ui="$(printf '%s' "$uis" | head -1 | cut -d: -f1)"
+  sa="$(grep -nE '^- runScript:.*scripts/queue\.js.*ACTION: *start_as.*TOKEN: *"\$\{output\.aToken\}".*KIND: *tea' "$file" | head -1 | cut -d: -f1)"
+  { [ -n "$sa" ] && [ -n "$ui" ] && [ "$sa" -lt "$ui" ]; } || why="$why [staff-fifo: the colleague's start_as on a must come before the UI tap]"
+  grep -E 'visible: .*text: "Mark (ready|served), token' "$file" | grep -vq 'enabled: true' \
+    && why="$why [staff-fifo: a Mark ready/served wait without enabled: true]"
+  [ -z "$why" ] || { echo "$why"; return 1; }
+}
+if r="$(c10)"; then ok 'staff-fifo + queue.js staff actions: guard first, drain hooks, one UI Start after the colleague, waits'
+else bad 'staff-fifo + queue.js staff actions: guard first, drain hooks, one UI Start after the colleague, waits' "$r"; fi
+
 # 12. (11 A8; spec Test strategy §5 "FIFO and one-open hygiene"; cases 10–11 are reserved for 11-B's new flows)
 #   queue.js `drain`: its branch exists after the localhost guard, its first statement is `guestCenterId()` (E2E Center
 #   only), it cancels with `p_refund: false` and never `p_refund: true`; each of the six staff queue flows runs
