@@ -715,7 +715,10 @@ declare v_tea uuid := pg_temp.fx('o4:M2@A:tea');
 begin
   perform set_config('role', 'none', true);
   update public.orders set state = 'preparing', owner_id = gen_random_uuid() where id = v_tea;  -- 11 A5: start names an owner
-  update public.orders set state = 'ready' where id = v_tea;
+  -- 11 A5 marker: before the cut-over the old trigger refuses ready, so the setup walk skips it (no file abort)
+  if exists (select 1 from pg_constraint where conname = 'orders_owner_shape' and conrelid = 'public.orders'::regclass) then
+    update public.orders set state = 'ready' where id = v_tea;
+  end if;
   update public.orders set state = 'served' where id = v_tea;
 end $$;
 select pg_temp.walk_m2();

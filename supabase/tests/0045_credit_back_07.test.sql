@@ -127,12 +127,21 @@ declare r jsonb; v_shape text;
 begin
   r := pg_temp.cv45(1, 'v5:XA2@A:now', false);
   if r ->> 'ok' is distinct from 'true' then return 'cancel v5:XA2@A:now: ' || r::text; end if;
-  r := pg_temp.st45(2, 'o5:SM@A:now:shake');
-  if r ->> 'ok' is distinct from 'true' then return 'start SM shake: ' || r::text; end if;
-  r := pg_temp.adv45(3, 'o5:SM@A:now:shake', 'preparing');
-  if r ->> 'ok' is distinct from 'true' then return 'step SM shake preparing: ' || r::text; end if;
-  r := pg_temp.adv45(4, 'o5:SM@A:now:shake', 'ready');
-  if r ->> 'ok' is distinct from 'true' then return 'step SM shake ready: ' || r::text; end if;
+  -- 11 A5 marker: before the cut-over (no queue_start_order, no ready) the setup walks the 05 path, so later rows'
+  -- labels exist and the file never aborts on its setup
+  if exists (select 1 from pg_constraint where conname = 'orders_owner_shape' and conrelid = 'public.orders'::regclass) then
+    r := pg_temp.st45(2, 'o5:SM@A:now:shake');
+    if r ->> 'ok' is distinct from 'true' then return 'start SM shake: ' || r::text; end if;
+    r := pg_temp.adv45(3, 'o5:SM@A:now:shake', 'preparing');
+    if r ->> 'ok' is distinct from 'true' then return 'step SM shake preparing: ' || r::text; end if;
+    r := pg_temp.adv45(4, 'o5:SM@A:now:shake', 'ready');
+    if r ->> 'ok' is distinct from 'true' then return 'step SM shake ready: ' || r::text; end if;
+  else
+    r := pg_temp.adv45(2, 'o5:SM@A:now:shake', 'queued');
+    if r ->> 'ok' is distinct from 'true' then return 'pre-A5 advance SM shake queued: ' || r::text; end if;
+    r := pg_temp.adv45(3, 'o5:SM@A:now:shake', 'preparing');
+    if r ->> 'ok' is distinct from 'true' then return 'pre-A5 advance SM shake preparing: ' || r::text; end if;
+  end if;
   perform set_config('role', 'none', true);
   select string_agg(format('%s=%s/%s', x.label, v.status, coalesce(v.end_reason::text, '-')), ' ' order by x.label)
     into v_shape
