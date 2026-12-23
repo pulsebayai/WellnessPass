@@ -183,26 +183,16 @@ begin
       v_ot := pg_temp.fx('o4:' || r.m || ':tea');
       v_os := pg_temp.fx('o4:' || r.m || ':shake');
       -- 11 A5 (U-1, owner default 22 Dec 23:09): start sets an owner (orders: owner required) and the walk goes through
-      -- `ready` (11 edge table); one synthetic owner per open order (no FK; orders_one_open_per_owner). The pre-11 walk
-      -- (no `ready`) is kept only while the A5 cut-over is absent (marker: CHECK orders_owner_shape, which lands with the
-      -- 11 trigger), so A5's red run reports each including file's own rows instead of a setup abort.
-      if exists (select 1 from pg_constraint where conname = 'orders_owner_shape' and conrelid = 'public.orders'::regclass) then
-        update public.orders set state = 'preparing', owner_id = gen_random_uuid() where id = v_ot;
-        update public.orders set state = 'ready'     where id = v_ot;
-        update public.orders set state = 'served'    where id = v_ot;
-        update public.orders set state = 'completed' where id = v_ot;
-        update public.orders set state = 'queued', queued_at = now() where id = v_os;
-        update public.orders set state = 'preparing', owner_id = gen_random_uuid() where id = v_os;
-        update public.orders set state = 'ready'     where id = v_os;
-        update public.orders set state = 'served'    where id = v_os;
-      else
-        update public.orders set state = 'preparing' where id = v_ot;
-        update public.orders set state = 'served'    where id = v_ot;
-        update public.orders set state = 'completed' where id = v_ot;
-        update public.orders set state = 'queued', queued_at = now() where id = v_os;
-        update public.orders set state = 'preparing' where id = v_os;
-        update public.orders set state = 'served'    where id = v_os;
-      end if;
+      -- `ready` (11 edge table); one synthetic owner per open order (no FK; orders_one_open_per_owner). 11 A11: the
+      -- pre-A5 fallback walk was removed (strict path only; fails closed without the 11 cut-over).
+      update public.orders set state = 'preparing', owner_id = gen_random_uuid() where id = v_ot;
+      update public.orders set state = 'ready'     where id = v_ot;
+      update public.orders set state = 'served'    where id = v_ot;
+      update public.orders set state = 'completed' where id = v_ot;
+      update public.orders set state = 'queued', queued_at = now() where id = v_os;
+      update public.orders set state = 'preparing', owner_id = gen_random_uuid() where id = v_os;
+      update public.orders set state = 'ready'     where id = v_os;
+      update public.orders set state = 'served'    where id = v_os;
       update public.visits set status = 'completed', ended_at = now(), end_reason = 'served' where id = v_v;
     end if;
     insert into pg_temp.iso04_tokens (entry_id, token_no, null_id)

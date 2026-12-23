@@ -218,7 +218,7 @@ create function pg_temp.seed05() returns void language plpgsql as $$
 declare
   r record;
   v_m uuid; v_u uuid; v_c uuid; v_v uuid; v_ot uuid; v_os uuid; v_tea uuid; v_hot uuid; v_shake uuid;
-  v_ctr text; v_tz text; v_day date; v_e uuid; v_n uuid; v_11 boolean;
+  v_ctr text; v_tz text; v_day date; v_e uuid; v_n uuid;
 begin
   perform pg_temp.seed04();
   perform set_config('role', 'none', true);
@@ -272,15 +272,13 @@ begin
     values (v_e, v_m, v_u, v_c, 'debit', -1, v_v);
 
     -- 11 A5 (U-1, owner default 22 Dec 23:09): start sets an owner and walks go through `ready`; one synthetic owner
-    -- per open order (no FK; orders_one_open_per_owner). active_p stays `preparing` (owned). The `ready` step is taken
-    -- only once the A5 cut-over exists (marker: CHECK orders_owner_shape, landed with the 11 trigger), so A5's red run
-    -- reports each including file's own rows instead of a setup abort.
-    v_11 := exists (select 1 from pg_constraint where conname = 'orders_owner_shape' and conrelid = 'public.orders'::regclass);
+    -- per open order (no FK; orders_one_open_per_owner). active_p stays `preparing` (owned). 11 A11: the `ready` step
+    -- is unconditional (strict path only; fails closed without the 11 cut-over).
     if r.shape = 'active_p' then
       update public.orders set state = 'preparing', owner_id = gen_random_uuid() where id = v_ot;
     elsif r.shape = 'active_tc' then
       update public.orders set state = 'preparing', owner_id = gen_random_uuid() where id = v_ot;
-      if v_11 then update public.orders set state = 'ready' where id = v_ot; end if;
+      update public.orders set state = 'ready'     where id = v_ot;
       update public.orders set state = 'served'    where id = v_ot;
       update public.orders set state = 'completed' where id = v_ot;
       update public.orders set state = 'queued'    where id = v_os;
@@ -293,7 +291,7 @@ begin
        where id = v_v;
     elsif r.shape = 'cancel_ts' then
       update public.orders set state = 'preparing', owner_id = gen_random_uuid() where id = v_ot;
-      if v_11 then update public.orders set state = 'ready' where id = v_ot; end if;
+      update public.orders set state = 'ready'     where id = v_ot;
       update public.orders set state = 'served'    where id = v_ot;
       update public.orders set state = 'cancelled' where id = v_os;
       update public.visits set status = 'cancelled', end_reason = 'staff_cancelled' where id = v_v;

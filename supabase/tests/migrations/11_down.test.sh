@@ -367,10 +367,13 @@ want="$(q "select string_agg(x.s, ',' order by x.id) from (values ('$tea1'::uuid
 [ "$got" = "$want" ] || fail "$T18" "got '$got', want '$want'"
 pass "$T18"
 
-T19="every trigger on orders is enabled after the re-up (pg_trigger.tgenabled = 'O')"
+# 11 A11 (verifier A7 note): exact count. orders carries exactly 5 non-internal triggers (04: orders_append_only,
+# orders_no_truncate, orders_before_insert, orders_before_update; 05: constraint trigger orders_state_consistent);
+# 11 adds none.
+T19="every trigger on orders is enabled after the re-up (exactly 5, all pg_trigger.tgenabled = 'O')"
 got="$(q "select count(*) || ':' || count(*) filter (where tgenabled <> 'O') from pg_trigger
            where tgrelid = 'public.orders'::regclass and not tgisinternal")"
-case "$got" in 0:*|*:[1-9]*) fail "$T19" "triggers total:not-enabled = $got" ;; esac
+[ "$got" = "5:0" ] || fail "$T19" "triggers total:not-enabled = $got, want 5:0"
 pass "$T19"
 
 T20="after the backfill re-up catalog = F11; migration list holds $V1 and $V2"

@@ -74,6 +74,7 @@ Diff-scope boundary for the verifier. Anything outside is a deviation (logged wi
 | `supabase/tests/functions/queue-workflow.test.ts` | new | AC-4, AC-6..AC-17, AC-22, AC-23 (local + hosted, C-9 drain first) | A5, A6 |
 | `supabase/tests/functions/queue-workflow-concurrency.test.ts` | new | Test strategy §2 R-1..R-9; §4 part 8 SQL proof | A5, A6, A10 |
 | `supabase/tests/functions/queue-action.test.ts`, `queue-visibility.test.ts`, `admin-sql-concurrency.test.ts`, `functions/test-utils/queue.ts` | mod | E-4, E-6 | A4, A5 |
+| `supabase/tests/functions/queue-action-guest.test.ts` | mod | U-9 (advance walk → start/step, A5; owner default A0) + O-1 (a) dev-only leftover drain (A10); added here at A11 (verifier A10 to-do) | A5, A10 |
 | `supabase/tests/migrations/11_down.test.sh` | new | AC-24, AC-25 (Test strategy §3) | A7 |
 | `supabase/tests/migrations/05_down`…`10_down` | mod only if the red run says so | E-9 (conditional, additive) | A7 |
 | `scripts/tests/regression-wiring.test.sh` | mod | E-10: + `11_down` step (case 12 counts [rebase R-9]) + new cases (db step, TAP→JUnit, hosted Deno file) | A7, A10 |
@@ -86,6 +87,19 @@ Diff-scope boundary for the verifier. Anything outside is a deviation (logged wi
 | `web/lib/queue-monitor-logic.test.ts`, `queue-monitor-query.test.ts`, `queue-live-route.test.ts`, `ops-pages.test.ts`, `daily-counts.test.ts`; `web/e2e/queue-monitor.spec.ts`, `queue-monitor-states.spec.ts`, `ops-a11y.spec.ts`, `test-utils/ops.ts` | mod | E-13 (11-A part; the `advance` helper in `ops.ts` moves to start/step at A5) | A5, A9 |
 | `web/lib/audit-copy.test.ts` (+ fixture), `web/e2e/audit-log.spec.ts` | mod | E-14 | A6 |
 | `web/e2e/smoke.spec.ts` | append | AC-29 `@smoke` anon `rpc/queue_start_order`, `rpc/queue_take_over_order` refused | A6 |
+
+**Recorded at A11 (tester; files in the 11-A diff that the tables above did not name, each already approved where cited):**
+| Path | New/Mod | Approval | Step |
+|---|---|---|---|
+| `supabase/tests/test-utils/isolation_prelude_04.psql`, `isolation_prelude_05.psql` | mod | U-1 (orchestrator A0, owner default); A11 dead pre-A5 branch removed (strict path only) | A5, A11 |
+| `web/e2e/member-adjust.spec.ts` | mod | U-2 | A5 |
+| `mobile/src/lib/useStaffCenter.test.ts` | mod | U-3 | A5 |
+| `web/e2e/tv-header.spec.ts`, `web/e2e/test-utils/tv.ts` | mod | U-4, U-5 (+ Deviations A9: ready rows first) | A9 |
+| `web/e2e/daily-counts.spec.ts` | mod | E-13 (spec §6 names it); Deviations A9 L-1 miss (value swap) | A9 |
+| `web/lib/error-copy.test.ts` | mod | Deviations A8 L-1 miss (additive `SECTION_14`) | A8 |
+| `supabase/tests/0063_order_owner.test.sql` … `0066_isolation_11.test.sql`; `supabase/migrations/20261224000001_*`, `20261224000002_*` (+ downs) | new | = `<n1>`..`<n4>`, `<ts1>`/`<ts2>` above (AR-2) | A2–A6 |
+| `.github/workflows/ci.yml` (db job: 11 downs step, cron re-disable, TAP→JUnit), `.github/workflows/regression.yml` (l.70 + `queue-workflow.test.ts`) | mod | plan A7 / A10 builder lines; merge-main union (Deviations) | A7, A10 |
+| `web/app/tv/[center]/tv-board.tsx`, `mobile/src/components/queue/WaitingForTeaCard.tsx` (A8 part) | mod | Deviations A9 / A8 (builder, L-10) | A8, A9 |
 
 ### 11-B — source (builder)
 | Path | New/Mod | Why | Step |
@@ -218,39 +232,40 @@ jest-expo: new `QueueFilter.test.tsx`, `TakeOverSheet.test.tsx`, `PostServeCard.
 
 ## Proof of done (AC → test → result)
 Runs: 11-A PR CI (A12) — · android e2e (A12) — · nightly (A15) — · 11-B PR CI (B8) — · android e2e (B8) — · nightly (B11) — · reviewer (A13, B9) —
+Step runs 11-A (red → green, from the handoffs; draft A11): A2 51148144843 → 51148932595 · A3 51153539797 → 51155788741 · A4 51177965198 → 51186403440 · A5 51224167613 → 51232598348 · A6 51237285040 → 51241909716 · A7 51246625899 → 51247510267 · A8 51252828516 → 51255130889, 51258399450 · A9 51191187546 → 51205710783 · A10 51263296619 / 51269809622 → 51278368152.
 Result is filled by the verifier (run id + pass/fail), never by the author.
 | AC | Level | Test file(s) | Step | Result |
 |---|---|---|---|---|
-| AC-1 edges + takeover update | pg | `0033` (E-1), `<n1>` | A5 | |
-| AC-2 `ready_at` | pg | `<n1>` | A5 | |
-| AC-3 owner rules | pg | `<n1>` | A5 | |
-| AC-4 one open per owner | pg; dn | `<n1>` (index, A3), `<n2>`, `queue-workflow.test.ts` | A3, A5 | |
+| AC-1 edges + takeover update | pg | `0033` (E-1), `0063` part 3 | A5 | |
+| AC-2 `ready_at` | pg | `0063` (`orders_ready_time`, trigger-set `ready_at`) | A5 | |
+| AC-3 owner rules | pg | `0063` (owner required / start-or-takeover only, `orders_owner_shape` t41–44) | A5 | |
+| AC-4 one open per owner | pg; dn | `0063` (index `orders_one_open_per_owner`, A3), `0064`, `queue-workflow.test.ts`; concurrency R-5/R-6 | A3, A5 | |
 | AC-5 `visit_state_check` | pg | `0033` (E-1) | A5 | |
-| AC-6..AC-8 start, FIFO, open token | pg; dn | `<n2>`; `queue-workflow.test.ts` | A5 | |
-| AC-9, AC-10 races | dn | `queue-workflow-concurrency.test.ts` R-1, R-2, R-2b | A5 | |
-| AC-11 start noop | pg; dn | `<n2>`; `queue-workflow.test.ts` | A5 | |
-| AC-12, AC-13 step, Tea done | pg; dn | `<n2>`, `0035` (E-4); `queue-workflow.test.ts` | A5 | |
-| AC-14 `step queued` | vt; dn; pg | `queue.test.ts`; `queue-workflow.test.ts`; `<n2>` | A5 | |
-| AC-15 member `tea_done` from ready | pg; dn | `<n2>`; `queue-action.test.ts` | A5 | |
-| AC-16 takeover | pg; dn | `<n2>`; `queue-workflow.test.ts` | A6 | |
-| AC-17 takeover ∥ Ready | dn | concurrency R-3 | A6 | |
-| AC-18 cancel/day close free the owner | pg | `0036` (E-5), `<n2>`, `0049` | A5, A6 | |
-| AC-19 `staff_queue` 39 columns, null rules | pg; dn | `0038` (E-6), `<n4>`; `queue-visibility.test.ts` | A4 | |
-| AC-20 `queue_staff_names()` scope | pg | `<n4>` | A4 | |
-| AC-21 `tv_board` open rows only | pg | `0038`, `0040` (E-7), `<n2>` (linger) | A4, A5 | |
-| AC-22 action set, `advance` → 400 | dn; vt | `queue-workflow.test.ts`, `queue-action.test.ts`; `queue.test.ts` | A5, A6 | |
-| AC-23 idempotency | dn | `queue-workflow.test.ts`, concurrency R-9 | A5, A6 | |
-| AC-24 backfill fail-closed | sh | `11_down.test.sh` cases 2–4 | A7 | |
-| AC-25 downs | sh | `11_down.test.sh` cases 1, 5; `regression-wiring.test.sh` | A7 | |
-| AC-26 grants | pg | `<n3>`, E-8 files | A4, A5, A6 | |
-| AC-27 reconciliation part 8 | sh; dn; nightly | `volume-timing.test.sh`; concurrency part-8 proof; A15 | A10, A15 | |
-| AC-28 T10/T11/T12/T14/T16 | sh; nightly | `volume-timing.test.sh`, `seed-volume-guard.test.ts`; A15 | A10, A15 | |
-| AC-29 prod smoke rows | pw S | `smoke.spec.ts` | A6 | |
-| AC-30 TV | vt; pw; manual | `tv-labels`, `tv-board-logic`; `tv-board.spec.ts`; release | A9, B5, release | |
-| AC-31 Android staff | jt; mae | queue component tests; Maestro flows | A5, A8, B2–B4, B7 | |
-| AC-32 member Ready | jt; vt; mae | `VisitStatusScreen`, `visits`, `orderLabels`; `member-done-tea.yaml` | A8, B1 | |
-| AC-33 console | vt; pw | monitor/counts/settings tests | A9, B6 | |
-| AC-34 no native change | sh; CI | `mobile-native-unchanged`; android job log `E2E APK: built` once per milestone | A12, B8 | |
+| AC-6..AC-8 start, FIFO, open token | pg; dn | `0064` part 1; `queue-workflow.test.ts` (start, `not_next`, `open_token_exists`) | A5 | |
+| AC-9, AC-10 races | dn | `queue-workflow-concurrency.test.ts` R-1(a)/(b), R-2, R-2b; `queue-action.test.ts` AC-5 race (loser 409 `state_changed`) | A5 | |
+| AC-11 start noop | pg; dn | `0064`; `queue-workflow.test.ts` | A5 | |
+| AC-12, AC-13 step, Tea done | pg; dn | `0064`, `0035` (E-4); `queue-workflow.test.ts` | A5 | |
+| AC-14 `step queued` | vt; dn; pg | dom `queue.test.ts`; `queue-workflow.test.ts`; `0064` | A5 | |
+| AC-15 member `tea_done` from ready | pg; dn | `0064`; `queue-action.test.ts` | A5 | |
+| AC-16 takeover | pg; dn | `0064` part 2; `queue-workflow.test.ts` A6 case | A6 | |
+| AC-17 takeover ∥ Ready | dn; pg | concurrency R-3(i)/(ii) ×5, R-4 ×20, R-8 ×20; `0064` part 2 (i)/(ii) | A6 | |
+| AC-18 cancel/day close free the owner | pg | `0036` (E-5), `0064` (parts 1–2), `0049` | A5, A6 | |
+| AC-19 `staff_queue` 39 columns, null rules | pg; dn | `0038` (E-6, U-8), `0066`; `queue-visibility.test.ts` | A4 | |
+| AC-20 `queue_staff_names()` scope | pg | `0066`; `0065` part 1 (attributes, EXECUTE) | A4 | |
+| AC-21 `tv_board` open rows only | pg | `0038` part 3, `0040` (E-7), `0039` linger 600/0, `0049` AC-B5, `0050` row 7 md5 | A4, A5 | |
+| AC-22 action set, `advance` → 400 | dn; vt | `queue-workflow.test.ts`, `queue-action.test.ts` (`legacyAdvanceBody`, transport/shape cases); dom `queue.test.ts` (`QUEUE_ACTIONS` 7, `advance` refused) | A5, A6 | |
+| AC-23 idempotency | dn | `queue-workflow.test.ts`, concurrency R-9 (start, takeover) | A5, A6 | |
+| AC-24 backfill fail-closed | sh | `11_down.test.sh` case 2 (T14–T20, migration up over 2 preparing orders), case 4 (T21–T23), case 3 (T24–T26) | A7 | |
+| AC-25 downs | sh | `11_down.test.sh` case 5 (T7 guard), case 1, final reset (T27–T30); `regression-wiring.test.sh` cases 12, 45, 46 | A7 | |
+| AC-26 grants | pg | `0065` parts 1–3; E-8 `0009`, `0028`, `0037`, `0055`; anon set unchanged | A4, A5, A6 | |
+| AC-27 reconciliation part 8 | sh; dn; nightly | `volume-timing.test.sh` `reconcile11` + self-test; `seed-volume-guard.test.ts` 11 A10 block; concurrency part-8 proof (good data 0, planted 8c/8d/8e = 1 each, R-5 2 s tolerance); hosted at A15 | A10, A15 | |
+| AC-28 T10/T11/T12/T14/T16 | sh; nightly | `volume-timing.test.sh`, `seed-volume-guard.test.ts` (T10/T16 `t10|150|30|20|25`, T11 `queue_start_order`, T12 `step`); `regression-wiring.test.sh` case 47; hosted at A15 | A10, A15 | |
+| AC-29 prod smoke rows | pw S | `smoke.spec.ts` AC-29 (`rpc/queue_start_order`, `rpc/queue_take_over_order` refused) | A6 | |
+| AC-30 TV | vt; pw; manual | `tv-labels`, `tv-board-logic`; `tv-board.spec.ts`, `tv-real.spec.ts`, `tv-visibility.spec.ts`, `tv-header.spec.ts` (U-4); release | A4, A9, B5, release | |
+| AC-31 Android staff | jt; mae | `QueueOrderCard`, `QueueScreen`, `WaitingForTeaCard`, `useQueueAction`, `queue.test.ts`, `useStaffCenter` (U-3); Maestro `staff-queue`, `staff-counter-switch`, `staff-cancel-refund`, `staff-guest`, `staff-guest-cancel`; `maestro-taps.test.sh` 1, 2, 12 | A5, A8, A12, B2–B4, B7 | |
+| AC-32 member Ready | jt; vt; mae | `VisitStatusScreen`, `visits`, `ActiveVisitRow`; dom `orderLabels`; `member-done-tea.yaml` | A8, A12, B1 | |
+| AC-33 console | vt; pw | `queue-monitor-logic`, `queue-monitor-query`, `queue-live-route`, `ops-pages`; `queue-monitor.spec.ts`, `queue-monitor-states.spec.ts` (11 AC-33), `ops-a11y.spec.ts`, `daily-counts.spec.ts`; audit copy `audit-copy.test.ts`, `audit-log.spec.ts` (E-14) | A6, A9, B6 | |
+| AC-34 no native change | sh; CI | `mobile-native-unchanged.test.sh`; android job log `E2E APK: built` once per milestone | A12, B8 | |
 | UX-AC-1..UX-AC-24 | per spec Test strategy §1 | per spec Test strategy §1 | B1–B7 | |
 | Intent metrics 1, 2, 5; UX-AC-20/22/23 manual halves | manual | `sdlc/releases/R1.1.md` | release | |
 
@@ -719,3 +734,13 @@ Checked against architecture.md (main da660fa, incl. 09), the approved spec (dec
 - PASS: red 51263296619 right reasons; two-author rule kept; volume-timing guard first, rollback/read-only, D-62 kept, part 8 byte-equal to PART8_SQL; C-9 dev-only, refund:false, own pool only; E-10 stricter; merge 3adf5ff pure union (merge-tree rebuilt), case 12 = 12/13, cases 43–47 unique, 0046 k=34; regression.yml +1 filename; green 51278368152.
 - Proven only on dispatch/nightly (A15): real T10/T11/T12/T14/T16, reconcile11 8a–8e, hosted queue-workflow.test.ts, [drain] lines; staging mode at R1.1 staging regression.
 - A11 to-do: add queue-action-guest.test.ts to Files that change; optional tidy (dead else branches, 11_down T19/T23).
+
+#### tester · A11 · 2026-12-23
+- **Read:** CLAUDE.md, architecture.md (D-70, Test paths), plan (Files that change, Approved existing-test edits, Deviations, A0 U-1..U-9, verifier notes A5/A6/A7/A10), spec §6 E-1..E-17; head 2c37679 (main ea18c9f unmoved).
+- **L-1 re-sweep (head 2c37679):** everything that runs in PR CI is green on 51278368152, so a missed pin there would already be red; the sweep therefore targeted what PR CI does not run: (1) the 26 Maestro flows: only the 6 E-16 flows + `queue.js` touch queue states; `checkin*.yaml`, `staff-checkin-member-view`, `staff-multi-center`, `staff-member-view`, `staff-center-chooser`, `access-changed`, `checkin-ice` pin no order state, action label or tap count 11 changes (member "In queue" text unchanged in 11-A); (2) hosted-only Deno/Playwright: `console-admin-adjust.test.ts` uses E-4's `serveVisit` (start/step via `ready`; its `leftoverGuard` cancels the file's own active visits first, so FIFO/one-open hold at `e2e-adjust-n`), `console-admin.test.ts`/`console-settings.spec.ts` linger cases are E-15 (11-B, unchanged by 11-A, still valid: column/body kept); (3) `'advance'` literals left in test paths are all AC-22 refusal cases (`legacyAdvanceBody`, domain `OLD_ADVANCE`, `queue-action.test.ts` transport cases) or internal labels (`admin-sql-concurrency` race names). **No missed pin → no owner question.**
+- **E-rows / U-pins:** every modified existing test file in `git diff origin/main...HEAD` maps to E-1..E-14, E-16 (11-A part), Q-P1, U-1..U-9, C-9/O-1/O-2 or a recorded Deviation (A5, A8, A9 L-1 misses, merge main); E-9 unused (11_down green, no old down edited); E-15/E-17 not used (11-B). Unlisted 0030, 0032, 0039 (E-5/E-7 rows) needed no edit. Files that change: added `queue-action-guest.test.ts` (U-9 + O-1, verifier A10 to-do) and a "Recorded at A11" table naming the other diff files that the tables did not list (U-1..U-5, A8/A9 L-1 misses, the AR-2 numbered files, ci.yml/regression.yml, the two L-10 source deviations), each with its existing approval.
+- **Tidy (tightens only):** (a) `11_down.test.sh` T19 = exactly `5:0` (5 non-internal triggers on `orders`: 4 from 04 + constraint trigger `orders_state_consistent` from 05; 11 adds none; checked against every migration and that constraint triggers have `tgisinternal = false` on a scratch PG 16); (b) dead pre-A5 `else`/marker branches removed, strict path only: `isolation_prelude_04.psql`, `isolation_prelude_05.psql` (`v_11` gone), `0035` `walk_m2`, `0036` ×2, `0038` ×3, `0045` `setup45a`; no assertion, plan count or expected value changed; the 8 edited `pg_temp` functions compile on a scratch PG 16 (plpgsql validator). **Skipped:** T23/T26 anchoring `55000` to the message line: `supabase migration up` output layout is not visible in any passing log and cannot be run here (D-08), so it risks a wrong-reason red on the A12 run; both checks already require exit ≠ 0, the exact message and `55000`.
+- **Proof of done:** 11-A rows drafted with concrete files/cases (0063–0066, R-ids, 11_down case/T ranges, wiring cases) and the step red → green run ids; Result column left to the verifier.
+- **Local:** `run.sh fast` all pass; `bash -n 11_down.test.sh` clean.
+- **Assumptions:** [Certain] trigger count 5 (static, all migrations). [Likely] the A11 SQL tidy is behaviour-neutral at head (the strict branch was the one taken since A5; proven again by the A12 `db` job).
+- **Next:** tester A12 (label `mobile-e2e`, full suite on this head).

@@ -137,12 +137,10 @@ begin
   insert into public.credit_ledger (id, membership_id, user_id, center_id, entry_type, quantity, visit_id)
   values (v_e, v_m, v_u, v_c, 'debit', -1, v_v);
   if p_shape in ('tea_served', 'tea_done') then
-    -- 11 A5 (E-5): the start sets an owner (orders: owner required) and the tea passes `ready`; the pre-11 walk is
-    -- taken only while the A5 cut-over is absent (marker: CHECK orders_owner_shape), so the setup never aborts the file
+    -- 11 A5 (E-5): the start sets an owner (orders: owner required) and the tea passes `ready` (11 A11: strict path
+    -- only, the pre-A5 fallback was removed)
     update public.orders set state = 'preparing', owner_id = gen_random_uuid() where id = v_t;
-    if exists (select 1 from pg_constraint where conname = 'orders_owner_shape' and conrelid = 'public.orders'::regclass) then
-      update public.orders set state = 'ready' where id = v_t;
-    end if;
+    update public.orders set state = 'ready' where id = v_t;
     update public.orders set state = 'served' where id = v_t;
   end if;
   if p_shape = 'tea_done' then
@@ -535,12 +533,10 @@ begin
   insert into public.credit_ledger (id, membership_id, user_id, center_id, entry_type, quantity, visit_id)
   values (v_e, v_m, v_u, v_c, 'debit', -1, v_v);
   if p_shape in ('tea_served', 'tea_done') then
-    -- 11 A5 (E-5): the start sets an owner (orders: owner required) and the tea passes `ready`; the pre-11 walk is
-    -- taken only while the A5 cut-over is absent (marker: CHECK orders_owner_shape), so the setup never aborts the file
+    -- 11 A5 (E-5): the start sets an owner (orders: owner required) and the tea passes `ready` (11 A11: strict path
+    -- only, the pre-A5 fallback was removed)
     update public.orders set state = 'preparing', owner_id = gen_random_uuid() where id = v_t;
-    if exists (select 1 from pg_constraint where conname = 'orders_owner_shape' and conrelid = 'public.orders'::regclass) then
-      update public.orders set state = 'ready' where id = v_t;
-    end if;
+    update public.orders set state = 'ready' where id = v_t;
     update public.orders set state = 'served' where id = v_t;
   end if;
   if p_shape = 'tea_done' then
