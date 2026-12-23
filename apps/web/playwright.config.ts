@@ -38,7 +38,8 @@ export default defineConfig({
   projects: [
     // Signs in the fixture center admin and platform admin once (storageState files outside test-results/; T-2).
     { name: 'setup', testMatch: /auth\.setup\.ts$/, use: { ...devices['Desktop Chrome'] } },
-    { name: 'chromium', use: { ...devices['Desktop Chrome'] }, dependencies: ['setup'] },
+    // 14 S8 (approved L-1 #3): the web app's specs live in e2e/web-app/** under their own config and CI job.
+    { name: 'chromium', use: { ...devices['Desktop Chrome'] }, dependencies: ['setup'], testIgnore: /\/web-app\// },
   ],
   webServer: local
     ? { command: 'pnpm start', url: baseURL, reuseExistingServer: true, timeout: 120_000 }
