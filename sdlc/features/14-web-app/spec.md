@@ -65,7 +65,7 @@ A detached worktree at 0a3a743 with `pnpm install --frozen-lockfile --ignore-scr
 ## Non-functional requirements
 - **Check-in < 60 s on web** (product metric, intent metric 3).
   - Budget on a mid-range Android phone over 4G (a staging stopwatch, ≥ 10 samples): first load of `/checkin/<slug>` ≤ 5 s cold and ≤ 1.5 s warm (hashed bundles cached as immutable), sign-in ≤ 3 s when needed, and the same Confirm → Order → `member-checkin` path as Android (function p95 ≤ 1.5 s, T8).
-  - **Bundle budget (CI gate, `scripts/tests` test of the export):** initial JS (entry + common, gzip) ≤ 900 KB. It is 780 KB today (P6).
+  - **Bundle budget (CI gate, `scripts/tests` test of the export):** initial JS (entry + common, gzip) ≤ 900 KB = **921,600 B** (KiB, ruling R5), gzip = Node `zlib.gzipSync` default level. A1 measured **777,221 B** (`__common` 480,958 + `entry` 296,263; run 51276935746): headroom 144,379 B (≈ 15.7 %). The gate is `build-output.spec.ts` (pw-web, every PR `web-app e2e` and hosted); the test logs the measured value on every run, so growth is visible before it fails. A breach is never fixed by raising the budget or editing the test (owner ruling + cut list).
 - **`scanToSubmitMs` on web (DEFAULT):** web sends **no** `scanToSubmitMs`. There is no scan, and the column would mix web link-open times with native scan times, with no platform column to split them (no schema change). The request hash excludes the field (D-48), so this is safe. The web metric is the staging stopwatch. Alternative (a): send it measured from Confirm mount. Cost: polluted `visits.scan_to_submit_ms`.
 - **Polling:** D-57 unchanged on web (AC-12). Browsers throttle timers in hidden tabs, and polling is paused there anyway. The TV rule "ignore `navigator.onLine`" stays TV-only; the web app uses `useOnline.web.ts` (§3.4).
 - **Accessibility:** status uses text + icon, never colour alone (unchanged). The viewport meta allows zoom (no `user-scalable=no`; the current export is fine, P6). The layout works at 200 % browser zoom and at 320 CSS px. Focus order follows visual order, every action works with keyboard (Enter/Space), and focus is visible. Announcements go through the live-region shim (§3.5). The designer sets the copy and the desktop/tablet layout (intent O-6: phone layout, centred ≤ 600 px).
@@ -121,7 +121,7 @@ export function withCors(handler: (req: Request) => Promise<Response>): (req: Re
 
   | Env | `WEB_APP_ORIGINS` |
   |---|---|
-  | local / CI | `http://127.0.0.1:8081` (`supabase/functions/ci.env`; C-3: the same host as the serve bind); see the A1 fallback |
+  | local / CI | **empty** (`supabase/functions/ci.env` line `WEB_APP_ORIGINS=`; A1-dup, ruling R1): the local gateway's `*` serves the CI browser at `http://127.0.0.1:8081` (C-3) |
   | dev | `https://wellnesspass-app-dev.vercel.app` (OD-1, owner 23 Dec 12:40) |
   | staging | `https://wellnesspass-app-staging.vercel.app` (OD-1) |
   | prod | `https://wellness-pass-app.vercel.app` only (OD-1) |
@@ -131,7 +131,8 @@ export function withCors(handler: (req: Request) => Promise<Response>): (req: Re
   - (a) CI cannot prove the function's CORS through the gateway. CORS logic is then proven by Deno unit tests of `cors.ts` (pure) plus the hosted dev nightly and staging regression.
   - (b) If the gateway's `*` and the function's origin produce **two** `Access-Control-Allow-Origin` values, browsers reject the response. **Fallback:** `ci.env` leaves `WEB_APP_ORIGINS` empty, so the gateway's `*` alone serves the CI browser. The function's CORS is then proven only on hosted targets.
   - The builder records the A1 result in plan.md before any other 14 step.
-- **Hosted behaviour [Likely]:** the hosted gateway forwards `OPTIONS` to functions with `verify_jwt:false` (all four are deployed `--no-verify-jwt`) and adds no CORS header of its own [Evidence: hosted "no CORS header" assertions pass today].
+- **Spike A1 result (run 51276935746; ruling 23 Dec, plan "Architect rulings on spike A1" R1): A1-dup.** The local Kong 2.8.1 answers every `OPTIONS` itself (200, `Access-Control-Allow-Origin: *`, its own methods list, no `Vary`, no `Access-Control-Max-Age`; the function never sees it) and overwrites the function's ACAO on every other response with `*` (one value, never two; the function's `Vary: Origin` survives). Therefore: `ci.env` `WEB_APP_ORIGINS=` (empty); `cors-functions.test.ts` (a)–(d) run hosted only; on local the test asserts the fallback (T3); the CI browser runs on Kong's `*`.
+- **Hosted behaviour [Likely → Evidence, pre-merge]:** the hosted gateway forwards `OPTIONS` to functions with `verify_jwt:false` (all four are deployed `--no-verify-jwt`) and adds no CORS header of its own. Evidence: scheduled dev nightly 51218631159 (23 Dec, green) ran `console-admin.test.ts` "responses carry no permissive CORS (A-36)": an `OPTIONS` with `Origin: https://evil.example` and `Access-Control-Request-Method: POST` to a `--no-verify-jwt` function got a non-2xx answer **from the function** and no ACAO at all, and the 200/403/405 POST/GET answers carried no ACAO; `member-checkin.test.ts` l.189/255 and `queue-action.test.ts` l.212/269 assert the same on POST. The gateway cannot know `WEB_APP_ORIGINS`, so it behaves the same for an allowed origin [Likely]. **Definitive proof** is the hosted `cors-functions.test.ts` in the S21 dev dispatch (first run of the new functions on hosted), whose assertions are chosen so that only the function can satisfy them (**provenance markers**: status 204, not 200; `Access-Control-Allow-Methods` exactly `POST`; `Access-Control-Max-Age` exactly `600`; `Vary` contains `Origin`; `Access-Control-Allow-Origin` exactly equal to the origin, so a `*`, or a duplicate that `Headers.get` joins as `*, <origin>`, fails), plus (b) and (d) which fail on any gateway-added ACAO. **Stop condition:** if the hosted gateway serves `*`, two ACAO values or its own preflight, the exact-origin design (owner-accepted O-2) is not in force; 14-A stops at S21 (plan R1) and the owner decides; no test is relaxed to accept `*`.
 - **PostgREST and Auth from the browser:** `/rest/v1` and `/auth/v1` already answer CORS for any origin on hosted and local Supabase [Likely: platform default]. No change; RLS is the control, as for the APK.
 - **Prod smoke rows (new, read-only; existing rows unchanged):**
   - for each of the four functions: `OPTIONS` with the prod web-app `Origin` → 204 + exact ACAO;
@@ -211,7 +212,23 @@ Rule: **platform code lives in `*.web.ts(x)` siblings** (Metro resolves `.web` f
 
 ### 3.6 Camera and the scan routes on web
 - `src/app/scan.web.tsx` (new route sibling): static screen per AC-11 (C-1): designer copy (no camera in the browser; scan the printed QR at the counter with the phone camera) and one "Back to home" button (`router.replace('/')`), no param read, no Supabase call. It is **not** `NotFoundScreen`. It imports nothing from `expo-camera`, `CameraPermissionScreen` or `ScannerScreen` [Likely: Expo Router supports platform-extension route files when a non-platform sibling exists; spike A1 confirms that `scan` resolves to the `.web` file in the export and that no `expo-camera` web code is in the web bundle].
-- Fallback if Expo Router does not take the sibling: a Metro `resolver.resolveRequest` rule in `metro.config.js` maps `expo-camera` to an empty stub **only when `platform === 'web'`**, and `scan.tsx` branches on `Platform.OS`. This fallback edits a native file and is used only if A1 fails.
+- **A1 result (run 51276935746): A1-scan-fail on the bundle condition only.** At run time both browsers load only the `.web` chunk for `/scan` (the sibling wins), but the export still emits the native `scan` chunk (36,800 B, never requested), which holds all `CameraView` (3), `getUserMedia` (2) and `expo-camera` (2) hits, because Expo Router's route context lists every file under `src/app`.
+- **Ruling R2 (23 Dec, owner default under the standing instruction 22 Dec 23:09): web-only Metro stub, no `Platform.OS` branch.** `scan.tsx` is **unchanged** (A1 proves the `.web` sibling replaces it at run time; a `Platform.OS` branch would break the I-1 rule "no `Platform.OS` in non-test `src/**`" for no gain). `metro.config.js` gets exactly this block, after the existing `blockList` block and before `module.exports`:
+  ```js
+  // 14 A1 (R2): expo-camera never enters a web bundle. Web only; every other platform resolves exactly as before.
+  const upstreamResolveRequest = c.resolver.resolveRequest;
+  c.resolver.resolveRequest = (context, moduleName, platform) => {
+    if (platform === 'web' && (moduleName === 'expo-camera' || moduleName.startsWith('expo-camera/'))) {
+      return { type: 'empty' };
+    }
+    return upstreamResolveRequest
+      ? upstreamResolveRequest(context, moduleName, platform)
+      : context.resolveRequest(context, moduleName, platform);
+  };
+  ```
+  Nothing else in the file changes; no new file (Metro's built-in `empty` resolution, no stub module). Exact module names only: `expo-camera-x` and relative paths are delegated.
+- **Android unchanged:** for any `platform` other than `'web'` the function delegates with the same three arguments, so Android resolution and the Android bundle are byte-identical (proof S6: `expo export -p android` bundle sha256 with and without the block, same head, `WP_WEB` unset) [Likely → proven in S6]. `metro.config.js` is not an Expo fingerprint source (`mobile-fingerprint-04.json` lists no such file) [Evidence], so the native fingerprint is unchanged; `mobile-native-unchanged` stays green unedited. It is an input of `android-e2e-fingerprint.sh` (`apps/mobile`), already a cache miss in 14-A (R-9), so no new cost.
+- **Effect on web:** the native `scan` chunk is still emitted (route context), but holds no `expo-camera` code: `getUserMedia` = 0 in every emitted JS file (gate: S7 `checkExport`, S8 `build-output.spec`). `CameraView` may survive as a property name in `ScannerScreen`'s own compiled code (`_x.CameraView` on an empty module), so it is **not** a gated string. Were the chunk ever loaded, it renders nothing useful and cannot reach a camera (empty module + Permissions-Policy `camera=()`).
 - `e2e-scan.tsx` is excluded on web by the existing `blockList`, because the export pins `EXPO_PUBLIC_WP_SCAN_HOOK=0` [Evidence: P6]. AC-1 adds a build-time check.
 - Web Permissions-Policy forbids camera (§4.4), so even a regression cannot open it.
 
@@ -229,7 +246,7 @@ Rule: **platform code lives in `*.web.ts(x)` siblings** (Metro resolves `.web` f
 ### 3.9 Bundler and app config
 - **`app.json`:** delete exactly the `"platforms": ["android"]` key. **Nothing else changes** (`web.favicon` already exists).
 - **`app.config.ts`:** add `const web = process.env.WP_WEB === '1';` and the returned field `platforms: web ? ['android', 'web'] : ['android']`. When `web` is true, also add `web: { ...(config.web ?? {}), bundler: 'metro', output: 'single' }`. Without `WP_WEB` the resolved config equals today's (P4).
-- **`metro.config.js`:** unchanged. The `blockList` is platform-independent and already excludes `e2e-scan` (P6).
+- **`metro.config.js`:** the `blockList` is platform-independent and already excludes `e2e-scan` (P6) and stays unchanged; ruling R2 adds only the web-only `expo-camera` resolver block of §3.6 (Android resolution unchanged).
 - **`apps/mobile/package.json`:**
   - add `"react-dom": "19.3.0"` and `"react-native-web": "~0.21.4"` to `dependencies` (Expo 58 bundled versions; P2);
   - **add no `scripts` entry**, because `packageJson:scripts` is a fingerprint source [Evidence: fingerprint fixture sources]. The web scripts go in the root `package.json` (§4.2).
@@ -252,15 +269,15 @@ Rule: **platform code lives in `*.web.ts(x)` siblings** (Metro resolves `.web` f
 - **Root `package.json` scripts (new):**
   - `"build:web-app": "node scripts/web-app-build.ts"`. It sets `WP_WEB=1` and `EXPO_PUBLIC_WP_SCAN_HOOK=0`, runs `pnpm --filter @wp/mobile exec expo export -p web --output-dir dist-web --clear`, runs the AC-1 checks, then writes **`.vercel/output/`** (Build Output API v3): `static/` = the export, plus `config.json` with the routes in §4.3.
   - `"serve:web-app": "node scripts/web-app-serve.ts"`: a tiny Node `http` server that **listens on host `127.0.0.1`, port 8081** (defaults; `--port` overrides the port, the host is fixed) and reads `.vercel/output/config.json` and applies **the same headers and fallback** (CI and local only).
-  - **One host everywhere (C-3, DEFAULT):** the local/CI web-app origin is exactly `http://127.0.0.1:8081`: the serve bind, `ci.env` `WEB_APP_ORIGINS`, the pw-web `baseURL` default and `webServer.url`, and the console `web e2e` job's `NEXT_PUBLIC_WP_WEB_APP_URL`. `localhost` is not used: Node ≥ 17 may resolve it to `::1` first, which a `127.0.0.1` bind does not answer, and a `localhost` page would be a different origin from the CORS list. `http://127.0.0.1` is a secure context, so `crypto.randomUUID` and `navigator.locks` work; the page and the local Supabase (`127.0.0.1:54321`) differ by port, so every function call stays cross-origin and the browser still exercises CORS.
+  - **One host everywhere (C-3, DEFAULT):** the local/CI web-app origin is exactly `http://127.0.0.1:8081`: the serve bind, the pw-web `baseURL` default and `webServer.url`, and the console `web e2e` job's `NEXT_PUBLIC_WP_WEB_APP_URL`. `localhost` is not used: Node ≥ 17 may resolve it to `::1` first, which a `127.0.0.1` bind does not answer, and a `localhost` page would be a different origin from the CORS list. `http://127.0.0.1` is a secure context, so `crypto.randomUUID` and `navigator.locks` work; the page and the local Supabase (`127.0.0.1:54321`) differ by port, so every function call stays cross-origin and the browser still exercises CORS.
 - **Lint and git hygiene:** add `'**/dist-web/**'`, `'**/.vercel/**'` and `'scripts/web-app/static/**'` to the `ignores` of `eslint.config.mjs`, and `dist-web/` and `.vercel/` to `.gitignore` (build outputs; the watchdog is browser ES5 with DOM globals).
 
 ### 4.2a Start-up watchdog and `<noscript>` (C-2, DEFAULT: external file, no hash)
 Decision: keep a watchdog, as a **same-origin external classic script**, covered by `script-src 'self'` (no hash, no `'unsafe-inline'`). Dropping it was rejected: Expo's `output: single` `index.html` is an empty root plus `<script src>` bundle tags (P6), so a failed or unsupported bundle leaves a blank white page with no message (UX-AC-W12 needs one). A CSP hash was rejected: it ties the CSP to the exact inline bytes, so any copy edit silently breaks the page or the test.
 - **Source:** `scripts/web-app/static/wp-watchdog.js` (new, plain ES5, no module syntax, no `eval`, no `innerHTML`; < 2 KB). `web-app-build.ts` copies it to `static/wp-watchdog.js` and post-processes the exported `index.html`:
   - inserts `<script src="/wp-watchdog.js"></script>` as the **first** element of `<head>` (classic, not `defer`/`async`/`module`, so it runs before the bundle tags);
-  - inserts `<noscript>Turn on JavaScript to use Wellness Pass.</noscript>` (ux copy) as the first child of `<body>`;
-  - nothing else in `index.html` changes; `checkExport` refuses an `index.html` with any `<script>` lacking `src`.
+  - **replaces Expo's own `<noscript>`** (A1: the export already carries `<noscript> You need to enable JavaScript to run this app. </noscript>` in `<body>`; ruling R4): removes every existing `<noscript>…</noscript>` element from `index.html`, then inserts `<noscript>Turn on JavaScript to use Wellness Pass.</noscript>` (ux copy) as the first child of `<body>`. Result: **exactly one** `<noscript>` in the output, with the ux text (Expo's English is not ux copy, and two messages would show together with JavaScript off);
+  - nothing else in `index.html` changes; `checkExport` refuses an `index.html` with any `<script>` lacking `src`, with a `<noscript>` count other than 1, or whose `<noscript>` text is not the ux string.
 - **Behaviour:**
   1. On run, feature check: `window.crypto && crypto.randomUUID`, `window.AbortController`, `window.BroadcastChannel`, `navigator.locks`, `window.localStorage` *existence* (access may throw; a throwing storage is the app's "storage blocked" screen, not this one). Any missing → show the fallback at once (on `DOMContentLoaded`).
   2. Otherwise, on window `load` start a 20 s timer (from `load`, not navigation start, so a slow 4G download of the bundle never triggers it). When it fires, if `window.__wpBooted !== true`, show the fallback.
@@ -375,7 +392,8 @@ A counter tablet that sleeps hides the page, so polling pauses (correct, D-57). 
 | Area | File | Change |
 |---|---|---|
 | Functions | `_shared/cors.ts` (new), `_shared/http.ts` (comment only), `pin-login/index.ts`, `pin-change/index.ts`, `member-checkin/index.ts` (+ header comment "No CORS…"), `queue-action/index.ts` (+ header comment) | `Deno.serve(withCors(handler))` |
-| Functions config | `supabase/functions/ci.env` | `WEB_APP_ORIGINS` per A1 |
+| Functions config | `supabase/functions/ci.env` | `WEB_APP_ORIGINS=` (empty; A1-dup, ruling R1) |
+| Mobile bundler | `apps/mobile/metro.config.js` | web-only `expo-camera` → empty resolver block (§3.6, ruling R2); `scan.tsx` unchanged |
 | Mobile | `app.json` (delete `platforms` only), `app.config.ts`, `package.json` (2 deps), `src/app/_layout.tsx` (1 import + 1 call) | §3.9, §3.5 |
 | Mobile new | `src/lib/secureStorage.web.ts`, `useOnline.web.ts`, `webPlatform.ts`, `webPlatform.web.ts`, `sentry.web.ts`, `src/app/scan.web.tsx` | §3 |
 | Mobile (designer-dependent) | `SignInScreen.tsx`/`SetPinScreen.tsx` (web-only autofill props), Sign out placement, signed-out `/checkin/<slug>` | §2.5, §6.6 |
@@ -446,9 +464,9 @@ The `/c` sentence edits are no longer needed (OD-4 keeps both sentences). The A1
 ## Risks
 | # | Risk | Likelihood / impact | Control |
 |---|---|---|---|
-| R-1 | The local gateway's CORS collides with the function's (duplicate ACAO), so CI browser tests fail | Medium / blocks 14-A CI | Spike A1 day 1; fallback = empty `WEB_APP_ORIGINS` in `ci.env`, function CORS proven by Deno unit tests + hosted nightly/staging |
+| R-1 | The local gateway's CORS collides with the function's (duplicate ACAO), so CI browser tests fail | **Occurred locally (A1-dup)** / handled | `ci.env` empty; function CORS proven by Deno unit tests + hosted dispatch/nightly/staging with provenance markers (API §1). Residual: hosted gateway also forcing `*` — Low (evidence run 51218631159) / high (undoes O-2); stop condition at S21 |
 | R-2 | `@sentry/react-native` misbehaves on web | Medium / low | A1; fallback `@sentry/react` in `sentry.web.ts` only |
-| R-3 | Expo Router ignores `scan.web.tsx`, so camera code enters the web bundle | Low / low | A1 bundle check; Metro web-only stub fallback (§3.6) |
+| R-3 | Camera code enters the web bundle | **Occurred (A1-scan-fail: native chunk emitted, never loaded)** / low | Web-only Metro `expo-camera` stub (§3.6, R2); `checkExport` + `build-output.spec` refuse `getUserMedia` in any chunk |
 | R-4 | XSS on the web-app origin steals the refresh token or drives the four functions | Low / high | Owner-accepted (O-2, O-3); strict `script-src`, no HTML sinks (scripts test), D-34 revocation, per-actor limits, SQL authZ, audit |
 | R-5 | Shared tablet left signed in | Medium / medium | Idle sign-out (OD-2), visible Sign out, autofill off; owner-accepted residual |
 | R-6 | `WP_WEB` leaks into an Android/EAS build env, so the fingerprint changes and the APK builds with web in `platforms` | Low / medium (guard fails loudly) | Scripts test pins where `WP_WEB` may appear; guard check 3 |
@@ -569,7 +587,7 @@ Tester, 23 Dec 2026, from the inputs above, ux.md (f15d68f) and the existing sui
   9. `pnpm --filter @wp/web exec playwright test -c e2e/web-app/playwright.config.ts`. The config's `webServer` starts `serve:web-app`.
   10. Upload artifact `results-web-app-e2e`.
 - `summary.needs` gains `web-app-e2e`. The wiring test checks this; the existing §19 checks stay unedited and still pass.
-- **Origin alignment (resolved C-3, architect 23 Dec):** one host, `http://127.0.0.1:8081`: the server binds `127.0.0.1:8081` (§4.2) and `ci.env` `WEB_APP_ORIGINS` is exactly `http://127.0.0.1:8081`. The wiring test asserts that `ci.env`'s `WEB_APP_ORIGINS` value equals the pw-web config's default baseURL and the `web e2e` job's `NEXT_PUBLIC_WP_WEB_APP_URL`, and that none of them names `localhost`.
+- **Origin alignment (resolved C-3, architect 23 Dec):** one host, `http://127.0.0.1:8081`: the server binds `127.0.0.1:8081` (§4.2) and (A1-dup, ruling R1) `ci.env` has the line `WEB_APP_ORIGINS=` with an empty value. The wiring test asserts that line, that the pw-web config's default baseURL equals the `web e2e` job's `NEXT_PUBLIC_WP_WEB_APP_URL` = `http://127.0.0.1:8081`, and that none of them names `localhost`.
 - **Time:** the target is still ≤ 10 min wall clock for the PR, with this job running in parallel.
   - Expected cost: stack ≈ 2 min, export ≈ 1.5 min, Chromium + WebKit parity ≈ 4–5 min.
   - The first green run records the job time in plan.md.
@@ -596,7 +614,7 @@ Tester, 23 Dec 2026, from the inputs above, ux.md (f15d68f) and the existing sui
     - A handler that throws: the promise rejects (not caught, not turned into a CORS response).
     - With empty `WEB_APP_ORIGINS`, an `OPTIONS` with any origin reaches the handler (today's 405).
 - **dn through the gateway, `cors-functions.test.ts`** (`gatewayTest`; runs in the PR `functions` job and hosted in the nightly and staging regression; writes nothing):
-  - **Origin under test:** `WEB_APP_ORIGIN` env. On the local stack it defaults to `http://127.0.0.1:8081` (= `ci.env`, C-3). On a hosted target, if it is unset the test **fails** with a clear message. It never skips silently.
+  - **Origin under test:** `WEB_APP_ORIGIN` env. On the local stack it defaults to `http://127.0.0.1:8081` (C-3; used by the local fallback assertion; `ci.env` list is empty). On a hosted target, if it is unset the test **fails** with a clear message. It never skips silently.
   - **For each of `pin-login`, `pin-change`, `member-checkin`, `queue-action`:**
     - (a) `OPTIONS` + allowed origin gives 204 + exact ACAO + methods/headers/max-age + `Vary`, and no credentials header;
     - (b) `OPTIONS` + `https://example.invalid` gives 405 `method_not_allowed` and no `Access-Control-*`;
@@ -605,9 +623,9 @@ Tester, 23 Dec 2026, from the inputs above, ux.md (f15d68f) and the existing sui
   - **Preflight has no side effect:** the count of `auth_rate_limits` rows/hits for the runner's key is the same before and after 5 allowed preflights to `pin-login` and to `pin-change` (service role; local and dev only, never staging or prod). The idempotency and audit row counts are also unchanged after preflights to `member-checkin` and `queue-action`.
   - **`console-admin`:** `OPTIONS` + allowed origin gives no ACAO (hosted); it stays CORS-free.
 - **Existing no-`Origin` assertions stay unedited** and must stay green: `smoke.spec.ts:174/539`, `member-checkin.test.ts:189/255`, `queue-action.test.ts:212/269`, `console-admin.test.ts:430–442`. None of them sends an `Origin`, so `withCors` adds nothing.
-- **Spike A1 (R-1) decides the local branch of (a)–(c) before the tester's CORS commit.** The test is written once, for the recorded outcome, with no "either/or" assertion:
-  - *A1 = the gateway passes the function's headers through unchanged:* (a)–(c) run on local and hosted.
-  - *A1 = the gateway adds its own `*` or duplicates ACAO:* the fallback is `ci.env` `WEB_APP_ORIGINS=''`, and (a)–(c) run **hosted only** (`if (!LOCAL)`, like today's assertions). On local the test then asserts the fallback itself: an `OPTIONS` with the origin never reaches the function as a 204 from `withCors` (no `Vary: Origin`). CORS logic is then proven by the pure tests, by pw-web in the browser (all of sign-in and check-in from `127.0.0.1:8081` to `127.0.0.1:54321` is cross-origin, the ports differ, so every pw-web test fails if the browser rejects CORS), and by the hosted nightly and staging regression.
+- **Spike A1 recorded A1-dup (run 51276935746; ruling R1).** The test is written once, for that outcome, with no "either/or" assertion: `ci.env` `WEB_APP_ORIGINS=` (empty), and (a)–(d) run **hosted only** (`if (!LOCAL)`, like today's assertions), with the provenance markers of API §1 (204; methods exactly `POST`; max-age exactly `600`; `Vary` contains `Origin`; ACAO exactly the origin; (b)/(d) no `Access-Control-*` / no ACAO at all).
+  - **Local fallback assertion (exact, per function, `if (LOCAL)`):** `OPTIONS` with `Origin: http://127.0.0.1:8081` + `Access-Control-Request-Method: POST` → status 200, ACAO exactly `*`, no `Access-Control-Max-Age`, `Vary` absent or without `Origin` (Kong answered; `withCors` never ran); the token-less/empty POST of (c) with the same origin → today's status and body, ACAO exactly `*`, `Vary` without `Origin` (proves `ci.env` is empty: the function added nothing). A change of the CLI gateway fails this test loudly → architect (never edited to pass).
+  - CORS logic is then proven by the pure tests, by pw-web in the browser (all of sign-in and check-in from `127.0.0.1:8081` to `127.0.0.1:54321` is cross-origin, the ports differ, so every pw-web test fails if the browser rejects CORS), and by the hosted dev dispatch (S21), nightly and staging regression.
   - Either way the browser-level proof on the PR is pw-web. A duplicate ACAO would fail every sign-in in Chromium and WebKit.
 
 ### T4. Native unchanged (AC-2, OD-3)
@@ -636,7 +654,7 @@ Tester, 23 Dec 2026, from the inputs above, ux.md (f15d68f) and the existing sui
   - Without these, AC-1/AC-7 can only be tested through a full `expo export`, which the `unit` job cannot afford.
 - **st `web-app-build.test.ts`:**
   - **`checkEnv` refusals:** unset URL; `https://evil.supabase.co.example`; a 19- or 21-char ref; `http://` hosted; an `sb_secret_…` key; a JWT whose payload `role` is `service_role`. Accepted: `http://127.0.0.1:54321` and a 20-char ref URL. The CLI with a bad URL exits ≠ 0 **before** running `expo export` (stderr names the reason, never the key value).
-  - **`checkExport`** on fixture dirs refuses an `e2e-scan` chunk name, `sb_secret_`, a `service_role` JWT payload or `PIN_LOGIN_FORWARD_SECRET` anywhere in the output. A clean fixture passes.
+  - **`checkExport`** on fixture dirs refuses an `e2e-scan` chunk name, `sb_secret_`, a `service_role` JWT payload or `PIN_LOGIN_FORWARD_SECRET` anywhere in the output, **`getUserMedia` in any emitted `.js` file (ruling R2)**, and an `index.html` whose `<noscript>` count ≠ 1 or whose `<noscript>` text ≠ the ux string (ruling R4). A clean fixture passes; the post-processing test checks that a fixture `index.html` carrying Expo's `<noscript>` comes out with exactly one, ours, first in `<body>`.
   - **`cspFor`** equals the §4.4 string exactly for a hosted URL. For a local URL the string is the same minus `upgrade-insecure-requests`, and the local routes have no HSTS. `connect-src` has no `'self'` and no `*`; `script-src` is exactly `'self'`.
   - **`routesFor`** equals §4.3 in order: immutable cache first, security headers, `index.html` no-cache, filesystem, `/_expo` 404, SPA fallback. `metadata.json` is absent.
 - **st `web-app-serve.test.ts`:** starts the serve script on `__fixtures__/web-app-output/` on a free port and checks:
@@ -647,11 +665,11 @@ Tester, 23 Dec 2026, from the inputs above, ux.md (f15d68f) and the existing sui
 - **pw-web `headers.spec.ts` (@smoke, all targets):** the same header contract on the real build (`request.get`), including CSP = `cspFor(EXPO_PUBLIC_SUPABASE_URL of the target)`, `X-Frame-Options: DENY`, `frame-ancestors 'none'`, COOP, `nosniff`, `no-referrer`, the Permissions-Policy, and HSTS on https targets only.
   - **Framing:** in `web-app-chromium`, a page from another origin (`page.setContent` with `<iframe src=baseURL>`) does not render the app. The frame has no `phone-input` and Chromium reports the block.
 - **pw-web `build-output.spec.ts`:**
-  - **Bundle budget:** parse `index.html`; the `<script src>` files (entry + common) gzipped with `zlib` sum to ≤ 900 KB.
+  - **Bundle budget:** parse `index.html`; the `<script src>` files (entry + common) gzipped with `zlib.gzipSync` (default level) sum to ≤ 921,600 B; the measured sum is printed (`web-app initial JS gz: <n> B`).
   - **No scan hook:** the entry text has no `e2e-scan` and does contain `./index.tsx` (non-vacuity, as `eas-scan-hook.test.sh` check 4).
-  - **No camera:** no `getUserMedia` in the entry/common text (AC-11, R-3).
+  - **No camera (ruling R2):** no `getUserMedia` in **any** emitted `_expo/static/js/web/*.js` file (lazy chunks included, since the native `scan` chunk is still emitted); non-vacuity: the scan covers ≥ 2 files and the entry contains `./index.tsx` (AC-11, R-3).
   - **No inline script:** `index.html` has no `<script>` without `src`, apart from what T6 allows.
-- **AC-8 (0 CSP violations, 0 page errors):** enforced in **every** pw-web test by the guard fixture (T1), across sign-in, wallet, check-in, visit status and later the staff flow, in Chromium and WebKit. A dedicated `csp.spec.ts` also loads every route once (`/`, `/checkin/e2e-center`, `/visit`, `/scan`, `/_sitemap`, `/nope`) and waits for network idle, so lazy route chunks are covered.
+- **AC-8 (0 CSP violations, 0 page errors; ruling R3):** A1 saw 2 `connect-src` violations per browser on `/` and `/checkin/e2e-center` (NetInfo's reachability `fetch` to `/`, P10); `useOnline.web.ts` (S6) removes NetInfo from the web bundle (it is imported only by `src/lib/useOnline.ts`), so the expected count is 0. No allow-list, no `'self'` in `connect-src`, no CSP change: any violation of any directive on any route fails the test, in Chromium and WebKit. Enforced in **every** pw-web test by the guard fixture (T1), across sign-in, wallet, check-in, visit status and later the staff flow, in Chromium and WebKit. A dedicated `csp.spec.ts` also loads every route once (`/`, `/checkin/e2e-center`, `/visit`, `/scan`, `/_sitemap`, `/nope`) and waits for network idle, so lazy route chunks are covered.
 
 ### T6. Idle sign-out, storage blocked, unsupported browser (AC-6, UX-AC-W10, W12; §6.3)
 - **jt `webPlatform.web.test.ts`** (jest modern fake timers + `jest.setSystemTime`; `webGlobals` stubs; `signOutLocal` and the role read mocked):
