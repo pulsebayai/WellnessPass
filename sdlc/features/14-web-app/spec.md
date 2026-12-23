@@ -1,7 +1,9 @@
 # Spec: 14 web-app (Wellness Pass in the browser, Expo web)
-Status: **draft, ready for the spec gate** (technical sections, architect, 23 Dec 2026; spec/ux conflicts C-1..C-4 resolved and owner decisions OD-1..OD-4 of 23 Dec 12:40 recorded, see "Spec gate resolutions" and "Owner decisions") · Intent: approved (owner 23 Dec, `intent.md`) · Branch `feat/14-web-app` at 0a3a743 (main 0585d42 + intent) · Architecture lock: **held by 11** until 11-A merges, so every architecture.md change is listed under "Proposed architecture changes" only · Schema lock: not needed (no migration)
+Status: **approved** (owner 23 Dec ~13:00 IST), ready for the spec gate** (technical sections, architect, 23 Dec 2026; spec/ux conflicts C-1..C-4 resolved and owner decisions OD-1..OD-4 of 23 Dec 12:40 recorded, see "Spec gate resolutions" and "Owner decisions") · Intent: approved (owner 23 Dec, `intent.md`) · Branch `feat/14-web-app` at 0a3a743 (main 0585d42 + intent) · Architecture lock: **held by 11** until 11-A merges, so every architecture.md change is listed under "Proposed architecture changes" only · Schema lock: not needed (no migration)
 
 Evidence tags: **[Evidence: …]** = observed in this repo or in a probe run for this spec. **[Likely]** = from documentation or library source, not run here. **[Uncertain]** = needs the day-1 spike (A1). Owner decisions are marked **OWNER**; architect defaults (taken under the standing instruction of 22 Dec 23:09 unless the owner objects) are marked **DEFAULT**.
+
+> **Spec gate (owner 23 Dec):** spec approved; L-1 test edits approved: `apps/web/lib/landing-no-db.test.ts:47` allow exactly `process.env.NEXT_PUBLIC_WP_WEB_APP_URL`; `apps/web/playwright.config.ts:44` add `testIgnore: /\/web-app\//` to the console chromium project. OD-6 prod smoke + release-checklist rows approved. OD-5 counter device still open.
 
 ## Probe run for this spec (throwaway worktree, deleted; nothing committed)
 A detached worktree at 0a3a743 with `pnpm install --frozen-lockfile --ignore-scripts`:
