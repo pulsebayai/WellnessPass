@@ -78,8 +78,8 @@ No existing test changes (OD-4).
   - At **28 min**, a dialog (`BottomSheet` as dialog, focus on its title, announced once):
     - Title **"Still there?"** (NEW)
     - Body **"For safety on shared devices, you'll be signed out in {m:ss}."** (NEW; the countdown is visual and is not re-announced each second)
-    - Primary **"Stay signed in"** (NEW, default focus)
-    - Secondary "Sign out" (reused)
+    - Primary **"Stay signed in"** (NEW; the title takes focus on open, and Tab reaches "Stay signed in" first)
+    - Secondary "Sign out" (reused). Choosing it signs out like the visible Sign out (§2): local sign-out, then Sign in with **no** info line (not the idle line).
     - Esc = Stay signed in.
   - At 30 min, or on return to a tab past 30 min: local sign-out, then Sign in with the info line **"You were signed out after 30 minutes without activity."** (NEW, polite, not an error).
   - An in-flight queue action finishes first; the sign-out follows its answer.
@@ -204,6 +204,10 @@ Existing IDs reused: `phone-input`, `pin-input`, `signin-button`, `signout-butto
   - (1) Phone field: accept `type="text"` + `inputmode="numeric"`. Phones and tablets show the same numeric keypad. The counter device is a laptop (OD-5), where `type` changes nothing. `autocomplete="off"` is unchanged. §2 is restated. No test asserts `type`.
   - (2) Wrong PIN: the blur on Enter stays (the S6 `webSubmitProps` = `{ onSubmitEditing }` is unchanged). Instead, the sign-in screen moves focus back to the PIN field after it shows the wrong-PIN error. This is web only; the Android behaviour is unchanged. The error is still announced once through the live region, and the focus move adds no second announcement of the error text. The same rule applies to `invalid`, `locked` and `rate_limited` on Sign in. The PIN value is kept or cleared as the screen does today. W1 is restated.
   - Rejected: keeping the blur with focus on the page body. A keyboard user would have to Tab from the page start on every retry at the counter.
+  - No copy change.
+- **Designer S10 ruling, idle dialog (designer, 24 Dec; owner default (standing instruction 22 Dec 23:09)).** Raised by the tester in S10 (red run 51412087386).
+  - (1) Default focus: the dialog title "Still there?" takes focus on open, as spec T6, UX-AC-W3 and UX-AC-W10 say; Tab reaches "Stay signed in" first. §2 no longer says "Stay signed in" has default focus. Reason: the dialog opens without a user action, so a screen reader must hear the title first; Esc and one Tab still reach Stay signed in quickly. No accessibility reason found against it.
+  - (2) The dialog's own "Sign out": Sign in shows **no** info line (the user chose to sign out, same as the visible Sign out). The idle line "You were signed out after 30 minutes without activity." shows only after the automatic sign-out at 30 min. Never "Your access changed".
   - No copy change.
 
 ## Handoff
