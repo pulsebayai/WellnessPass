@@ -875,7 +875,9 @@ describe('DailyCountsView 11 B6: Made and collected (AC-33 [B], ux §6)', () => 
     expect(text.indexOf('Tea: made in'), 'tea before shake').toBeLessThan(text.indexOf('Shake: made in'));
     expect(sec, 'a description list (ux §6)').toContain('<dl');
     expect(text, 'the note (ux §6/§7)').toContain(NOTE);
-    expect(text, 'medians only: no p90 value in the lines').not.toMatch(/5 min|2 min/);
+    // p90s are tea made 300 000 → "5 min" and tea collected 120 000 → "2 min"; a digit before them is another value
+    // ("1 h 12 min" is the shake median), so each p90 string is matched only as a whole number.
+    expect(text, 'medians only: no p90 value in the lines').not.toMatch(/(?<!\d)(?:5|2) min/);
     expect(sec.match(UUID_G), 'no UUID').toBeNull();
   });
 
