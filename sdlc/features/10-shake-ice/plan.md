@@ -538,3 +538,10 @@ Checked against architecture.md (main da660fa), the approved spec.md (Data model
 #### verifier · S12 + S13 · 2026-12-23 (recorded by orchestrator; Proof of done filled from the verifier report)
 - PASS: checkin-ice.yaml per plan (pool phone, settle, no fixture wallet); owner-default test edits stricter; ci 51210215554 + android-e2e 51210277491 attempt 1 green on 9ad21b3 (24/24 FULL, #44 summary flows=24 failed=0 phone_input=0 crash_anr=0 relaunch=0 settle_timeout=0; cold APK); native unchanged; diff ⊆ Files that change + recorded deviations; .github = S4 three additions; no test weakened.
 - Next: S14 reviewer (running).
+
+#### architect · S14 nits · 2026-12-23
+- **Read:** CLAUDE.md, architecture.md, plan.md (S2, S17, Deviations), spec.md test map (AC-1, AC-10), ux.md §6, `supabase/tests/0049` fb4, `0057` USAGE row, `apps/web/lib/menu-copy.ts` `nameTakenCopy`.
+- **Produced:** 4d0e55b `arch: 10 S14 doc nits (N-1, N-2, N-4; N-3 recorded)`: N-2 spec AC-1 (USAGE unchanged; PUBLIC USAGE kept, M1 changes no grant) and AC-10 (guest inactive centre + bad ice → `forbidden`, authZ first, 0049 fb4), plan S2 same USAGE wording (orchestrator OK); N-1 ux.md §6 I19 `There is already an ice option called {name}.` (owner default (standing instruction 22 Dec 23:09)), ux header draft → approved with the spec; N-4 S17 note (`e2e-center-ice` is a fixture centre, not the staging test centre); N-3 recorded in Deviations (accepted for 10, revisit 11-B).
+- **State:** docs only; no code, test or architecture.md change. Pushed with the orchestrator's 4fbc799.
+- **Assumptions:** 0057 asserts USAGE for authenticated/service_role only, no anon/PUBLIC absence row [Certain: l.55–62]; I19 matches the built `nameTakenCopy` [Certain].
+- **Next:** orchestrator: S14 close (reviewer findings N-1..N-4 resolved in docs), then S15 merge checkpoint.
