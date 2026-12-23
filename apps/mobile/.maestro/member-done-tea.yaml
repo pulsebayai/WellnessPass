@@ -3,9 +3,10 @@
 # at E2E Center) checks in by script; fixture staff …0002 serves the tea; the MEMBER then marks the tea done through
 # scripts/queue.js tea_done with the member's own session (queue-action, 0 staff taps); the staff Queue picks that up
 # by polling (default 2 s: wait ≤ interval + 1 s + margin = 6 s) and the shake joins the shake queue. Between
-# `# taps:start` and `# taps:end`: exactly 7 taps (6 state changes + 1 counter switch; 11 A8 compat: Start preparing →
-# Mark ready → Mark served per drink), counted statically by
-# scripts/tests/maestro-taps.test.sh. The visit ends completed (read from my_visits as the member).
+# `# taps:start` and `# taps:end`: exactly 7 taps (6 state changes + 1 counter switch; 11 B7, E-17, UX-AC-4: Start
+# preparing → Mark ready → Mark served per drink; the served tea leaves the Tea tab for Post-serve, and the member's
+# Done with tea empties Post-serve by polling, so staff never tap Tea done), counted statically by
+# scripts/tests/maestro-taps.test.sh case 2. The visit ends completed (read from my_visits as the member).
 # The member-app "Done with tea" button itself is covered by jest-expo (VisitStatusScreen.test.tsx) and B9 (manual).
 appId: com.pulsebay.wellnesspass
 name: Member Done with tea, staff 6 taps
@@ -45,23 +46,26 @@ onFlowComplete:
 - extendedWaitUntil:
     visible: { id: "queue-action-tea-${output.token}", text: "Mark ready, token ${output.tokenSpoken}", enabled: true }
     timeout: 10000
-- assertVisible: "Token ${output.tokenSpoken}, .+, Ginger, hot, preparing, waiting .+\\."
+- assertVisible: "Token ${output.tokenSpoken}, .+, Ginger, hot, preparing, started by you, checked in .+\\."
 - tapOn: { id: "queue-action-tea-${output.token}" }
 - extendedWaitUntil:
     visible: { id: "queue-action-tea-${output.token}", text: "Mark served, token ${output.tokenSpoken}", enabled: true }
     timeout: 10000
 - assertVisible: "Token ${output.tokenSpoken}, .+, Ginger, hot, ready.*"
+# AC-32: the member's app reads Ready (server state), before the tea is served.
+- runScript: { file: scripts/queue.js, env: { ACTION: expect_visit, PHONE: "${output.mPhone}", CENTER: e2e-center, TOKEN: "${output.token}", STATUS: active, TEA: ready, SHAKE: locked } }
 - tapOn: { id: "queue-action-tea-${output.token}" }
+# 11 B7 (ux §2b): the served tea leaves the Tea tab (after the beat) and is counted on the Post-serve tab.
 - extendedWaitUntil:
-    visible: { id: "queue-action-tea-${output.token}", text: "Tea done, token ${output.tokenSpoken}" }
+    notVisible: { id: "queue-card-tea-${output.token}" }
     timeout: 10000
-- assertVisible: "Token ${output.tokenSpoken}, .+, Ginger, hot, served, drinking\\."
+- assertVisible: { id: "queue-tab-postserve", text: "Post-serve, 1 teas? waiting for Tea done" }
 # The member taps "Done with tea" on their own phone (0 staff taps).
 - runScript: { file: scripts/queue.js, env: { ACTION: tea_done, PHONE: "${output.mPhone}", CENTER: e2e-center } }
 - runScript: { file: scripts/queue.js, env: { ACTION: expect_visit, PHONE: "${output.mPhone}", CENTER: e2e-center, TOKEN: "${output.token}", STATUS: active, TEA: completed, SHAKE: queued } }
-# Polling (default 2 s): the tea card leaves within interval + 1 s + margin.
+# Polling (default 2 s): Post-serve empties within interval + 1 s + margin.
 - extendedWaitUntil:
-    notVisible: { id: "queue-card-tea-${output.token}" }
+    visible: { id: "queue-tab-postserve", text: "Post-serve, 0 teas? waiting for Tea done" }
     timeout: 6000
 - tapOn: { id: "queue-tab-shake" }
 - extendedWaitUntil:
@@ -74,7 +78,7 @@ onFlowComplete:
 - extendedWaitUntil:
     visible: { id: "queue-action-shake-${output.token}", text: "Mark ready, token ${output.tokenSpoken}", enabled: true }
     timeout: 10000
-- assertVisible: "Token ${output.tokenSpoken}, .+, Vanilla, preparing, waiting .+\\."
+- assertVisible: "Token ${output.tokenSpoken}, .+, Vanilla, preparing, started by you, checked in .+\\."
 - tapOn: { id: "queue-action-shake-${output.token}" }
 - extendedWaitUntil:
     visible: { id: "queue-action-shake-${output.token}", text: "Mark served, token ${output.tokenSpoken}", enabled: true }

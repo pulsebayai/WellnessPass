@@ -2,16 +2,16 @@
 # Ephemeral CI stack only (scripts/checkin.js and scripts/queue.js refuse anything but localhost). A NEW never-deleted
 # pool member "E2E Tmp Maestro Member <n>" (+91 90000 6xxxx–9xxxx, fixture PIN, 2 credits at E2E Center) checks in by
 # script (its own session); fixture staff …0002 E2E Staff (staff @ E2E Center, one center → Queue in place) serves it
-# with exactly 8 taps between `# taps:start` and `# taps:end` (7 state changes + 1 counter switch; 11 A8 compat: each
-# drink is Start preparing → Mark ready → Mark served, tea then Tea done on the Tea tab; counted statically
-# by scripts/tests/maestro-taps.test.sh). After every tap the flow waits for the server-confirmed next state (the
+# with exactly 9 taps between `# taps:start` and `# taps:end` (7 state changes + 2 tab switches; 11 B7, E-17, UX-AC-5:
+# each drink is Start preparing → Mark ready → Mark served; the served tea leaves the Tea tab for Post-serve, where staff
+# tap Tea done; counted statically by scripts/tests/maestro-taps.test.sh case 1). After every tap the flow waits for the server-confirmed next state (the
 # card changes only on the server's answer, after the 800 ms beat), so a tap can never double-advance. The visit
 # ends completed (read from my_visits as the member). No fixture wallet is written.
 # Cards are addressed only by the UX §2d testIDs: queue-action-<kind>-<token>, queue-card-<kind>-<token>,
 # postserve-card-<token> (11 B3; was waiting-card-<token>), queue-tab-*. A primary button is one element labelled "<action>, token 0 1 2"; a card summary
 # is one element labelled "Token 0 1 2, <name>, <drinks>, <state>[, waiting …]." (UX §2c a11y).
 appId: com.pulsebay.wellnesspass
-name: Staff queue, 8 taps per visit
+name: Staff queue, 9 taps per visit
 onFlowStart:
   - setAirplaneMode: disabled
   # 11 A8: FIFO and one-open hygiene (spec Test strategy §5): E2E Center starts with no active visit.
@@ -45,7 +45,7 @@ onFlowComplete:
 # The member's tea card (FIFO: after any earlier visit of today), its one primary "Start preparing".
 - scrollUntilVisible: { element: { id: "queue-action-tea-${output.token}" }, direction: DOWN, centerElement: true, timeout: 20000 }
 - assertVisible: { id: "queue-action-tea-${output.token}", text: "Start preparing, token ${output.tokenSpoken}" }
-- assertVisible: "Token ${output.tokenSpoken}, .+, Ginger, hot, new, waiting .+\\."
+- assertVisible: "Token ${output.tokenSpoken}, .+, Ginger, hot, new, checked in .+, waiting .+\\."
 # No phone number or balance on the card (UX-AC-2).
 - assertNotVisible: ".*\\+91.*"
 - assertNotVisible: ".*shakes left.*"
@@ -55,20 +55,29 @@ onFlowComplete:
 - extendedWaitUntil:
     visible: { id: "queue-action-tea-${output.token}", text: "Mark ready, token ${output.tokenSpoken}", enabled: true }
     timeout: 10000
-- assertVisible: "Token ${output.tokenSpoken}, .+, Ginger, hot, preparing, waiting .+\\."
+- assertVisible: "Token ${output.tokenSpoken}, .+, Ginger, hot, preparing, started by you, checked in .+\\."
 - tapOn: { id: "queue-action-tea-${output.token}" }
 - extendedWaitUntil:
     visible: { id: "queue-action-tea-${output.token}", text: "Mark served, token ${output.tokenSpoken}", enabled: true }
     timeout: 10000
 - assertVisible: "Token ${output.tokenSpoken}, .+, Ginger, hot, ready.*"
 - tapOn: { id: "queue-action-tea-${output.token}" }
-- extendedWaitUntil:
-    visible: { id: "queue-action-tea-${output.token}", text: "Tea done, token ${output.tokenSpoken}" }
-    timeout: 10000
-- assertVisible: "Token ${output.tokenSpoken}, .+, Ginger, hot, served, drinking\\."
-- tapOn: { id: "queue-action-tea-${output.token}" }
+# 11 B7 (ux §2b): the served tea leaves the Tea tab (after the beat) and is counted on the Post-serve tab.
 - extendedWaitUntil:
     notVisible: { id: "queue-card-tea-${output.token}" }
+    timeout: 10000
+- assertVisible: { id: "queue-tab-postserve", text: "Post-serve, 1 teas? waiting for Tea done" }
+- tapOn: { id: "queue-tab-postserve" }
+- extendedWaitUntil:
+    visible: { id: "queue-tab-postserve", selected: true }
+    timeout: 10000
+- scrollUntilVisible: { element: { id: "postserve-action-${output.token}" }, direction: DOWN, centerElement: true, timeout: 20000 }
+- assertVisible: { id: "postserve-card-${output.token}" }
+- assertVisible: "Token ${output.tokenSpoken}, .+, tea served .+ ago, next vanilla, checked in .+\\."
+- assertVisible: { id: "postserve-action-${output.token}", text: "Tea done, token ${output.tokenSpoken}" }
+- tapOn: { id: "postserve-action-${output.token}" }
+- extendedWaitUntil:
+    notVisible: { id: "postserve-card-${output.token}" }
     timeout: 10000
 - tapOn: { id: "queue-tab-shake" }
 - extendedWaitUntil:
@@ -76,13 +85,12 @@ onFlowComplete:
     timeout: 10000
 - scrollUntilVisible: { element: { id: "queue-action-shake-${output.token}" }, direction: DOWN, centerElement: true, timeout: 20000 }
 - assertVisible: { id: "queue-action-shake-${output.token}", text: "Start preparing, token ${output.tokenSpoken}" }
-- assertVisible: "Token ${output.tokenSpoken}, .+, Vanilla, new, waiting .+\\."
-- assertNotVisible: { id: "postserve-card-${output.token}" }
+- assertVisible: "Token ${output.tokenSpoken}, .+, Vanilla, new, checked in .+, waiting .+\\."
 - tapOn: { id: "queue-action-shake-${output.token}" }
 - extendedWaitUntil:
     visible: { id: "queue-action-shake-${output.token}", text: "Mark ready, token ${output.tokenSpoken}", enabled: true }
     timeout: 10000
-- assertVisible: "Token ${output.tokenSpoken}, .+, Vanilla, preparing, waiting .+\\."
+- assertVisible: "Token ${output.tokenSpoken}, .+, Vanilla, preparing, started by you, checked in .+\\."
 - tapOn: { id: "queue-action-shake-${output.token}" }
 - extendedWaitUntil:
     visible: { id: "queue-action-shake-${output.token}", text: "Mark served, token ${output.tokenSpoken}", enabled: true }
@@ -94,9 +102,9 @@ onFlowComplete:
     timeout: 10000
 # taps:end
 
-- evalScript: "${console.log('taps per visit: 7 staff + 1 switch')}"
-# The visit appears in neither tab, and the server says it is completed (tea completed, shake served).
-- assertNotVisible: { id: "postserve-card-${output.token}" }
+- evalScript: "${console.log('taps per visit: 7 staff + 2 switch')}"
+# The visit appears in no tab, and the server says it is completed (tea completed, shake served).
+- assertVisible: { id: "queue-tab-postserve", text: "Post-serve, 0 teas? waiting for Tea done" }
 - tapOn: { id: "queue-tab-tea" }
 - extendedWaitUntil:
     visible: { id: "queue-tab-tea", selected: true }
