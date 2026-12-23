@@ -4,7 +4,7 @@ import type { OrderKind, OrderState } from './checkin';
 export type OrderStateLabel = { label: string; glyph: string; helper: string | null; spoken?: string };
 
 const CANCELLED: OrderStateLabel = { label: 'Cancelled', glyph: '\u2715', helper: null };
-/** 11-A (spec "11-A compatibility strings", C-3): member `ready`; `spoken` = TalkBack label (only these rows). */
+/** Member `ready` (11-A C-3, final in 11 B1); `spoken` = TalkBack label and announcement (only these rows); "●" = Ready only. */
 const READY = { label: 'Ready, Collect!!', glyph: '●', spoken: 'Ready, collect' } as const;
 const UNKNOWN: OrderStateLabel = { label: 'Ask at the counter', glyph: 'i', helper: 'Please ask the staff at the counter.' };
 
@@ -26,7 +26,8 @@ export function orderStateLabel(kind: OrderKind, state: OrderState, token?: stri
       case 'ready':
         return { ...READY, helper: 'Collect your tea at the tea counter.' };
       case 'served':
-        return { label: 'Ready at the tea counter', glyph: '●', helper: 'Collect your tea at the tea counter.' };
+        // 11 B1 (ux §4): served = handed over; the "collect" moment is `ready`.
+        return { label: 'Enjoy your tea', glyph: '✓', helper: "Tap Done with tea when you've finished." };
       case 'completed':
         return { label: 'Done', glyph: '✓', helper: null };
       default:
@@ -78,14 +79,14 @@ export function staffOrderStateLabel(kind: OrderKind, state: OrderState): StaffO
   if (kind !== 'tea' && kind !== 'shake') return null;
   switch (state) {
     case 'queued':
-      return { label: 'In queue', glyph: '○', ...STAFF_START };
+      return { label: 'New', glyph: '○', ...STAFF_START };
     case 'preparing':
       return { label: 'Preparing', glyph: '◐', ...STAFF_READY };
     case 'ready':
       return { label: 'Ready', glyph: '●', ...STAFF_SERVE };
     case 'served':
       return kind === 'tea'
-        ? { label: 'Served, drinking', glyph: '●', action: 'Tea done', busy: 'Saving\u2026', confirmed: '\u2713 Tea done' }
+        ? { label: 'Served, drinking', glyph: '✓', action: 'Tea done', busy: 'Saving\u2026', confirmed: '\u2713 Tea done' }
         : null;
     case 'locked':
       return kind === 'shake' ? { label: 'Waiting for tea', glyph: '‖', action: null, busy: null, confirmed: null } : null;

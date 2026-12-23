@@ -12,8 +12,9 @@ import { fetchActiveVisit, fetchVisitById } from './visits';
 // 05 (C-1): the first read finds the active visit at the center; every later read reads that `visit_id` in any status,
 // so the screen can show completed and cancelled; polling stops once the visit is no longer active. An active visit of
 // an earlier service day (`is_current_day = false`) found by the first read is treated as ended (AC-32).
-// Member vibration (owner Q-2): one per read in which tea or shake turned `served`, compared with the previous read on
-// this screen while focused; never on the first read and never because of a route param (D-51).
+// Member vibration (owner Q-2; 11 B1, ux §4): one per read in which tea or shake turned `ready`, compared with the
+// previous read on this screen while focused; never on `served`, never on the first read and never because of a route
+// param (D-51).
 
 export type VisitStatus = {
   /** undefined = not read yet; null = no active visit at this center (ended or not found). */
@@ -41,7 +42,11 @@ const KIND_NAME: Record<OrderKind, string> = { tea: 'Tea', shake: 'Shake' };
 /** One foreground rule for the initializer and the listener (B10b N-2): only `background` stops polling. */
 const isForeground = (state: string | null | undefined) => state !== 'background';
 
-const changePart =(kind: OrderKind, state: OrderState) => `${KIND_NAME[kind]}: ${lowerFirst(orderStateLabel(kind, state).label)}.`;
+/** 11 B1: a label's `spoken` form wins ("Tea: ready, collect.", never "!!"). */
+const changePart = (kind: OrderKind, state: OrderState) => {
+  const l = orderStateLabel(kind, state);
+  return `${KIND_NAME[kind]}: ${lowerFirst(l.spoken ?? l.label)}.`;
+};
 
 export function useVisitStatus(centerId: string): VisitStatus {
   const focused = useIsFocused();
@@ -96,10 +101,10 @@ export function useVisitStatus(centerId: string): VisitStatus {
           if (parts.length > 0 && prev.status === 'active' && next.status === 'completed') parts.push('Visit complete.');
           if (parts.length > 0) AccessibilityInfo.announceForAccessibility(parts.join(' '));
         }
-        const servedNow =
-          (next.tea_state === 'served' && prev.tea !== 'served') ||
-          (next.shake_state === 'served' && prev.shake !== 'served');
-        if (servedNow && focusedRef.current) Vibration.vibrate();
+        const readyNow =
+          (next.tea_state === 'ready' && prev.tea !== 'ready') ||
+          (next.shake_state === 'ready' && prev.shake !== 'ready');
+        if (readyNow && focusedRef.current) Vibration.vibrate();
       }
       last.current = next ? { tea: next.tea_state, shake: next.shake_state, status: next.status } : null;
       setVisit(next);
