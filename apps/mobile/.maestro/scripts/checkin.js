@@ -8,7 +8,7 @@
 //     asserts the member has no active visit, so a leftover is never mistaken for `active_visit_exists`.
 // Membership and wallet writes go through the real SQL functions (admin_create_or_attach_member, admin_record_grant,
 // admin_set_membership_status), as member-wallet.js. Actor: fixture center admin …0003 at E2E Center, fixture
-// platform admin …0004 at E2E Center B. A script check-in goes through `pin-login` + `member-checkin` with the pool
+// platform admin …0004 at E2E Center B and (10 S12) E2E Center Ice. A script check-in goes through `pin-login` + `member-checkin` with the pool
 // member's OWN session (never the service key), and that session is signed out afterwards (scope local).
 // Inputs (runScript env): ACTION and
 //   create_pool   AS                    → pool account, 0 memberships, fixture PIN (…0001's seeded hash,
@@ -38,7 +38,10 @@ if (!/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(SUPABASE_URL)) {
 var POOL_PHONE = /^\+9190000[6-9]\d{4}$/;
 var POOL_NAME_PREFIX = 'E2E Tmp Maestro Member ';
 var MEMBER_FIXTURE = '+919000000001';
-var ACTORS = { 'e2e-center': '+919000000003', 'e2e-center-b': '+919000000004' };
+var ACTORS = { 'e2e-center': '+919000000003', 'e2e-center-b': '+919000000004', 'e2e-center-ice': '+919000000004' };
+// 10 S12 (O-6 (a), owner default 23 Dec): e2e-center-ice holds no fixture membership, so `attach` there reads the notice
+// version from …0001's e2e-center membership; the other centers read their own (unchanged).
+var NOTICE_FROM = { 'e2e-center-ice': 'e2e-center' };
 // Seeded placeholder menu (scripts/menu-default.ts) used by a script check-in.
 var ORDER_CODES = { tea_flavor: 'ginger', tea_temperature: 'hot', shake: 'vanilla' };
 
@@ -176,7 +179,10 @@ if (ACTION === 'create_pool') {
   var cid = centerId();
   // Same notice version the seed recorded on the fixture membership (PRIVACY_NOTICE_VERSION, D-42).
   var fixtureMember = one('profiles?select=id&phone_e164=eq.' + encodeURIComponent(MEMBER_FIXTURE), 'member fixture').id;
-  var notice = one('center_memberships?select=consent_notice_version&user_id=eq.' + fixtureMember + '&center_id=eq.' + cid,
+  var noticeCid = NOTICE_FROM[centerSlug()]
+    ? one('centers?select=id&slug=eq.' + encodeURIComponent(NOTICE_FROM[centerSlug()]), 'notice center').id
+    : cid;
+  var notice = one('center_memberships?select=consent_notice_version&user_id=eq.' + fixtureMember + '&center_id=eq.' + noticeCid,
     'fixture membership').consent_notice_version;
   var res = call('admin_create_or_attach_member', {
     p_center_id: cid,
