@@ -495,6 +495,32 @@ for (const path of ['/console/poster', `/console/poster/png?center=${POSTER_SMOK
   });
 }
 
+// 12 S2 (spec Test strategy §8; owner decision 8 (a); architecture.md Release policy 3, prod smoke from 12): anon RPC on
+// the four service-role-only platform-admin definers is refused and executes nothing. Read-only and prod-safe: no
+// sign-in, no service key; anon holds no EXECUTE (12-M1 revokes it; before 12-M1 the functions do not exist, PGRST202),
+// and the arguments are nil-style dummy UUIDs with a placeholder hash, so even a granted call would be refused before
+// any write. Refused = 401/403/404 with a PostgREST error body (42501 or PGRST202), never a 2xx and never rows. Green on
+// arrival by design (refused before and after 12-M1): listed in the S2 red run as pins, not as red tests.
+const PLATFORM_ADMIN_RPCS: ReadonlyArray<[string, Record<string, unknown>]> = [
+  ['admin_check_platform_admin_add', { p_actor: NIL(0) }],
+  ['admin_add_platform_admin', { p_actor: NIL(0), p_request_id: NIL(1), p_request_hash: '0'.repeat(64), p_reason: 'Smoke', p_display_name: 'Smoke', p_phone_e164: null, p_new_user_id: NIL(2), p_temp_pin_hash: null }],
+  ['admin_remove_platform_admin', { p_actor: NIL(0), p_request_id: NIL(1), p_request_hash: '0'.repeat(64), p_assignment_id: NIL(3), p_reason: 'Smoke' }],
+  ['admin_reset_platform_admin_pin', { p_actor: NIL(0), p_request_id: NIL(1), p_request_hash: '0'.repeat(64), p_user_id: NIL(2), p_temp_pin_hash: null, p_reason: 'Smoke' }],
+];
+for (const [fn, args] of PLATFORM_ADMIN_RPCS) {
+  test(`@smoke anon rpc/${fn} is refused, nothing executed`, async ({ request }) => {
+    const url = process.env.SUPABASE_URL;
+    const key = process.env.SUPABASE_ANON_KEY;
+    test.skip(!url || !key, 'SUPABASE_URL / SUPABASE_ANON_KEY not provided');
+    const res = await request.post(`${url}/rest/v1/rpc/${fn}`, { headers: { apikey: key!, 'content-type': 'application/json' }, data: args });
+    const parsed = parseJson(await res.text());
+    expect([401, 403, 404], `${fn}: refused (401/403/404, got ${res.status()})`).toContain(res.status());
+    expect(Array.isArray(parsed), `${fn}: no rows returned`).toBe(false);
+    expect((parsed as { ok?: unknown } | null)?.ok, `${fn}: no function body returned`).toBeUndefined();
+    expect(['42501', 'PGRST202'], `${fn}: permission denied`).toContain((parsed as { code?: string } | null)?.code);
+  });
+}
+
 // 11 A6 (spec AC-29, Test strategy "Smoke"; architecture.md Release policy 3, prod smoke from 11): anon RPC on the two
 // service-role-only queue writers 11 adds is refused and executes nothing. Read-only and prod-safe: no sign-in, no
 // service key; anon holds no EXECUTE (11-M2 revokes it), and the arguments are nil-style dummy UUIDs, so even a granted
@@ -519,3 +545,22 @@ for (const [fn, args] of QUEUE_11_RPCS) {
     expect(['42501', 'PGRST202'], `${fn}: permission denied`).toContain((parsed as { code?: string } | null)?.code);
   });
 }
+
+// 12 S2 (spec Test strategy §8, AC-18): a token-less console-admin `platform_admin.add` is refused at the Bearer shape
+// check before any GoTrue or DB call (A-35), so prod-safe; no CORS header on hosted targets. Green on arrival (the
+// Bearer check precedes the action lookup): a pin, not S2's red.
+test('@smoke POST console-admin platform_admin.add without bearer → 401 unauthorized', async ({ request }) => {
+  const url = process.env.SUPABASE_URL;
+  const key = process.env.SUPABASE_ANON_KEY;
+  test.skip(!url || !key, 'SUPABASE_URL / SUPABASE_ANON_KEY not provided');
+  const res = await request.post(`${url}/functions/v1/console-admin`, {
+    headers: { apikey: key!, 'content-type': 'application/json' },
+    data: { action: 'platform_admin.add' },
+  });
+  expect(res.status(), 'console-admin without Authorization: status').toBe(401);
+  expect(await res.json(), 'unauthorized body').toEqual({ ok: false, code: 'unauthorized' });
+  const localStack = /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/.test(url!);
+  if (!localStack) {
+    expect(res.headers()['access-control-allow-origin'], 'no CORS header').toBeUndefined();
+  }
+});

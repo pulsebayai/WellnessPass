@@ -4,6 +4,7 @@ import { cookies, headers } from 'next/headers';
 import { ERROR_CODES, type ErrorCode, type StaffRole } from '@wp/domain';
 import { isDeadSession } from './auth-errors';
 import { MENU_LOCAL_CODES, type MenuLocalCode } from './menu';
+import { PLATFORM_ADMIN_LOCAL_CODES, type PlatformAdminLocalCode } from './platform-admins';
 import { sessionCookieOptions } from './cookies';
 
 export const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL!;
@@ -143,14 +144,19 @@ export type ConsoleAction =
   | 'menu.rename'
   | 'menu.deactivate'
   | 'menu.reactivate'
-  | 'menu.reorder';
+  | 'menu.reorder'
+  // 12 (spec API §1, §2; D-22; no centerId, D-30 inverse)
+  | 'platform_admin.add'
+  | 'platform_admin.remove'
+  | 'platform_admin.reset_pin';
 
 /** Failure extras (03, API → Error codes): `membershipId` (already_member), `orderId` (order_id_taken), `balance`
  * (would_go_negative). 08-B: `code` may also be a web-local menu code (`MENU_LOCAL_CODES`, Q-1 (a)); `itemId` is the
- * clashing item of `name_taken` (spec-08b API §2), kept only when it is a UUID. */
+ * clashing item of `name_taken` (spec-08b API §2), kept only when it is a UUID. 12: `code` may also be a web-local
+ * platform admin code (`PLATFORM_ADMIN_LOCAL_CODES`, spec API §1); `call()` narrows which actions may show it. */
 export type ConsoleAdminFailure = {
   ok: false;
-  code: ErrorCode | MenuLocalCode;
+  code: ErrorCode | MenuLocalCode | PlatformAdminLocalCode;
   currentRole?: StaffRole;
   membershipId?: string;
   orderId?: string;
@@ -164,6 +170,8 @@ const isErrorCode = (v: unknown): v is ErrorCode => typeof v === 'string' && (ER
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const isMenuLocalCode = (v: unknown): v is MenuLocalCode =>
   typeof v === 'string' && (MENU_LOCAL_CODES as readonly string[]).includes(v);
+const isPlatformAdminLocalCode = (v: unknown): v is PlatformAdminLocalCode =>
+  typeof v === 'string' && (PLATFORM_ADMIN_LOCAL_CODES as readonly string[]).includes(v);
 
 /**
  * Calls console-admin with the signed-in user's access token from the cookie session (never the service key; the
@@ -191,7 +199,7 @@ export async function consoleAdmin(action: ConsoleAction, body: Record<string, u
     });
     const out = (await res.json().catch(() => null)) as Record<string, unknown> | null;
     if (out?.ok === true) return out as { ok: true } & Record<string, unknown>;
-    const code = isErrorCode(out?.code) || isMenuLocalCode(out?.code) ? out.code : 'error';
+    const code = isErrorCode(out?.code) || isMenuLocalCode(out?.code) || isPlatformAdminLocalCode(out?.code) ? out.code : 'error';
     const failure: ConsoleAdminFailure = { ok: false, code };
     const role = out?.currentRole;
     if (role === 'staff' || role === 'center_admin') failure.currentRole = role;
