@@ -106,6 +106,8 @@ function walk(dir: string, base = dir): string[] {
 }
 
 const TEXT_EXT = new Set(['.js', '.mjs', '.html', '.json', '.map', '.css', '.txt', '.svg']);
+/** R6: a key-shaped secret, not the bare prefix (supabase-js carries the literal `sb_secret_` in its own key check). */
+const SECRET_KEY_RE = /sb_secret_[A-Za-z0-9_-]{8,}/;
 const JWT_RE = /eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g;
 
 /** AC-1 / R2 / R4 / §4.2a checks on the static root (the dir holding index.html); [] = ok. Never echoes a value. */
@@ -116,7 +118,7 @@ export function checkExport(dir: string): string[] {
     if (f.includes('e2e-scan')) reasons.push(`${f}: e2e-scan route in the web export`);
     if (!TEXT_EXT.has(path.extname(f).toLowerCase())) continue;
     const text = fs.readFileSync(path.join(dir, f), 'utf8');
-    if (text.includes('sb_secret_')) reasons.push(`${f}: contains an sb_secret_ key`);
+    if (SECRET_KEY_RE.test(text)) reasons.push(`${f}: contains an sb_secret_ key`);
     if (text.includes('PIN_LOGIN_FORWARD_SECRET')) reasons.push(`${f}: contains PIN_LOGIN_FORWARD_SECRET`);
     for (const m of text.match(JWT_RE) ?? []) {
       if (jwtRole(m) === 'service_role') {
