@@ -86,7 +86,7 @@ test.describe('08-B menu (N): center admin, E2E Center (read-only)', () => {
     expect((await nav(page).getByRole('link').allInnerTexts()).map(norm), 'CA nav links in order').toEqual(['Staff', 'Members', 'Audit log', 'Queue', 'Drinks menu', 'Check-in poster']);
 
     await expect(main(page).getByText(MCOPY.intro('E2E Center'), { exact: true })).toBeVisible();
-    expect((await main(page).getByRole('heading', { level: 2 }).allInnerTexts()).map(norm)).toEqual(['Tea flavors', 'Tea temperatures', 'Shakes']);
+    expect((await main(page).getByRole('heading', { level: 2 }).allInnerTexts()).map(norm)).toEqual(['Tea flavors', 'Tea temperatures', 'Shakes', 'Shake ice']);
     for (const kind of KINDS) {
       await expect(region(page, kind), `${kind}: region named by its h2`).toBeVisible();
       await expect(region(page, kind).getByText(MCOPY.help[kind], { exact: true })).toBeVisible();
@@ -598,5 +598,142 @@ test.describe('08-B menu (L): dialogs and write states', () => {
     ]);
     const text = await main(page).innerText();
     expect(text, 'no code or id in the audit page').not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+  });
+});
+
+// =====================================================================================================================
+// 10 S8 (W-CONSOLE): the "Shake ice" section (10 ux.md §5, §6 I13–I18; spec AC-24; UX-AC-18, 19, 20, 21; D-68).
+// N = read-only at E2E Center (the fixture centre has no ice item and no test ever adds one there); L = writes at
+// throwaway centres on the ephemeral stack only, viewed by the fixture platform admin (as the 08-B L cases).
+// The shared helpers (test-utils/menu.ts, three kinds) are unchanged: the ice kind and its copy are typed here.
+// Red before S8's code: no "Shake ice" region / "Add ice option" button on the page.
+// =====================================================================================================================
+const ICE_KIND = 'shake_ice' as unknown as Kind;
+const ICE = {
+  heading: 'Shake ice',
+  help: 'Optional. While at least one is active, members and staff choose one with every shake; with one active option it is chosen for them. With none active, nobody is asked about ice.',
+  add: 'Add ice option',
+  activeList: 'Active ice options, in the order members see them',
+  inactiveH3: 'Inactive ice options',
+  emptyNone: "No ice options \u2014 members won't be asked.",
+  emptyInactive: "No active ice options \u2014 members won't be asked. Reactivate one to ask them again.",
+  lastNote: "It is the last active ice option, so members and staff won't be asked about ice.",
+  added: (n: string) => `${n} added to ice options.`,
+  kindWord: 'Shake ice',
+};
+const iceRegion = (page: Page) => main(page).getByRole('region', { name: ICE.heading, exact: true });
+const iceOl = (page: Page) => main(page).getByRole('list', { name: ICE.activeList, exact: true });
+/** The placeholder menu plus ice items (sort 0…n−1 in list order). */
+const withIce = (active: string[], inactive: string[] = []) => [
+  ...placeholderWith([]),
+  ...[...active, ...inactive].map((label, i) => ({ kind: ICE_KIND, label, active: active.includes(label), sort: i })),
+];
+
+test.describe('10 menu ice (N): center admin, E2E Center (read-only)', () => {
+  test.use({ storageState: storageFor('ca') });
+
+  test('UX-AC-18 / UX-AC-19: Shake ice is the fourth section, I14 help, "Add ice option" enabled; no ice items → I16 empty card; no notice', async ({ page }) => {
+    await openMenu(page);
+    const r = iceRegion(page);
+    await expect(r, 'region named "Shake ice"').toBeVisible();
+    await expect(r.getByRole('heading', { level: 2, name: ICE.heading, exact: true })).toBeVisible();
+    await expect(r.getByText(ICE.help, { exact: true })).toBeVisible();
+    const add = r.getByRole('button', { name: ICE.add, exact: true });
+    await expect(add).toBeVisible();
+    await expect(add).not.toHaveAttribute('aria-disabled', 'true');
+    await expect(page.getByTestId('menu-empty-shake_ice')).toHaveText(ICE.emptyNone);
+    await expect(iceOl(page)).toHaveCount(0);
+    await expect(page.getByTestId('menu-notice'), 'ice is optional: no notice').toHaveCount(0);
+    await expect(main(page).getByText(/must stay active/)).toHaveCount(0);
+  });
+});
+
+test.describe('10 menu ice (L): add, last item, audit', () => {
+  test.use({ storageState: storageFor('pa') });
+
+  test.afterAll(async () => {
+    if (isLocalStack() && hasServiceKey()) await deactivateThrowawayCenters();
+  });
+
+  test('UX-AC-21 (L): "Add ice option" → dialog "Add ice option" → "With ice" → toast "With ice added to ice options.", in the active list, focus back on the Add button; one menu.item_added row (kind shake_ice); audit Details "Shake ice · With ice"', async ({ page, context }) => {
+    localOnly();
+    const x = await menuCenter();
+    const since = windowStart();
+    await openMenuAt(page, context, x.id);
+    await expect(page.getByTestId('menu-empty-shake_ice')).toHaveText(ICE.emptyNone);
+    const posts = watchActions(page);
+    await pageBtn(page, ICE.add).click();
+    await expect(dialogNamed(page, ICE.add)).toBeVisible();
+    await expect(nameField(page, ICE.add)).toBeFocused();
+    await nameField(page, ICE.add).fill('With ice');
+    await dialogButton(page, ICE.add, MCOPY.addBtn).click();
+    await expect(toast(page, ICE.added('With ice'))).toBeVisible();
+    await expect(dialogNamed(page, ICE.add)).toHaveCount(0);
+    await expect(iceOl(page).locator(':scope > li')).toHaveCount(1);
+    await expect(iceOl(page).getByRole('button', { name: MCOPY.rename('With ice'), exact: true })).toHaveCount(1);
+    await expect(page.getByTestId('menu-empty-shake_ice')).toHaveCount(0);
+    await expect(pageBtn(page, ICE.add)).toBeFocused();
+    expect(posts, 'one server-action POST').toHaveLength(1);
+    await expect.poll(() => menuAuditRows(x.id, since).then((r) => r.map((a) => a.action))).toEqual(['menu.item_added']);
+    const row = (await menuAuditRows(x.id, since))[0]!;
+    expect((row.after as Record<string, unknown>).kind).toBe('shake_ice');
+    expect(row.actor_id).toBe(await paId());
+    expect((await menuRows(x.id)).filter((r) => (r.kind as string) === 'shake_ice').map((r) => [r.label, r.is_active])).toEqual([['With ice', true]]);
+    const entries = await menuAuditPage(page);
+    expect(entries.map((e) => [e.Action, e.About, e.Details])).toEqual([[MCOPY.audit.added, MCOPY.audit.about, `${ICE.kindWord} · With ice`]]);
+  });
+
+  test('UX-AC-20 (L): the only active ice option → "Deactivate Without ice" enabled, no reason line; the dialog adds I18; confirm → inactive, I17 card, no notice, one row "Shake ice · Without ice · Active → Inactive"', async ({ page, context }) => {
+    localOnly();
+    const x = await menuCenter(withIce(['Without ice']));
+    const since = windowStart();
+    await openMenuAt(page, context, x.id);
+    const b = pageBtn(page, MCOPY.deactivate('Without ice'));
+    await expect(b).not.toHaveAttribute('aria-disabled', 'true');
+    await expect(iceRegion(page).getByText(/must stay active/)).toHaveCount(0);
+    await b.click();
+    const title = MCOPY.deactivateTitle('Without ice');
+    const d = dialogNamed(page, title);
+    await expect(d).toBeVisible();
+    await expect(d.getByText(MCOPY.deactivateConsequence('Without ice', x.name), { exact: true })).toBeVisible();
+    await expect(d.getByTestId('menu-last-ice-note')).toHaveText(ICE.lastNote);
+    await dialogButton(page, title, MCOPY.deactivateBtn).click();
+    await expect(toast(page, MCOPY.deactivated('Without ice'))).toBeVisible();
+    await expect(d).toHaveCount(0);
+    await expect(page.getByTestId('menu-empty-shake_ice')).toHaveText(ICE.emptyInactive);
+    await expect(page.getByTestId('menu-inactive-shake_ice')).toContainText('Without ice');
+    await expect(iceRegion(page).getByRole('heading', { level: 3, name: ICE.inactiveH3, exact: true })).toBeVisible();
+    await expect(page.getByTestId('menu-notice'), 'ice not offered is not a missing kind').toHaveCount(0);
+    await expect.poll(() => menuAuditRows(x.id, since).then((r) => r.map((a) => a.action))).toEqual(['menu.item_deactivated']);
+    expect((await menuRows(x.id)).filter((r) => (r.kind as string) === 'shake_ice').map((r) => r.is_active)).toEqual([false]);
+    const entries = await menuAuditPage(page);
+    expect(entries.map((e) => [e.Action, e.Details])).toEqual([[MCOPY.audit.deactivated, `${ICE.kindWord} · Without ice · Active → Inactive`]]);
+  });
+
+  test('UX-AC-20 (L): two active ice options → the Deactivate dialog has no I18 note; Cancel sends nothing', async ({ page, context }) => {
+    localOnly();
+    const x = await menuCenter(withIce(['With ice', 'Without ice']));
+    await openMenuAt(page, context, x.id);
+    await expect(iceOl(page).locator(':scope > li')).toHaveCount(2);
+    const posts = watchActions(page);
+    await pageBtn(page, MCOPY.deactivate('With ice')).click();
+    const title = MCOPY.deactivateTitle('With ice');
+    await expect(dialogNamed(page, title)).toBeVisible();
+    await expect(page.getByTestId('menu-last-ice-note')).toHaveCount(0);
+    await dialogButton(page, title, MCOPY.cancel).click();
+    await expect(dialogNamed(page, title)).toHaveCount(0);
+    expect(posts).toHaveLength(0);
+  });
+
+  test('UX-AC-18 (L): "Move Without ice up" → Without ice, With ice; one menu.reordered row "Shake ice · Without ice · position 2 → 1"', async ({ page, context }) => {
+    localOnly();
+    const x = await menuCenter(withIce(['With ice', 'Without ice']));
+    const since = windowStart();
+    await openMenuAt(page, context, x.id);
+    await pageBtn(page, MCOPY.moveUp('Without ice')).click();
+    await expect(iceOl(page).locator(':scope > li').nth(0).getByRole('button', { name: MCOPY.rename('Without ice'), exact: true })).toHaveCount(1);
+    await expect.poll(() => menuAuditRows(x.id, since).then((r) => r.map((a) => a.action))).toEqual(['menu.reordered']);
+    const entries = await menuAuditPage(page);
+    expect(entries.map((e) => e.Details)).toEqual([`${ICE.kindWord} · Without ice · position 2 → 1`]);
   });
 });

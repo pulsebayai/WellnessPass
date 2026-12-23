@@ -6,6 +6,7 @@ export const MENU_KIND_WORDS: Record<MenuItemKind, { heading: string; singular: 
   tea_flavor: { heading: 'Tea flavors', singular: 'tea flavor', plural: 'tea flavors' },
   tea_temperature: { heading: 'Tea temperatures', singular: 'tea temperature', plural: 'tea temperatures' },
   shake: { heading: 'Shakes', singular: 'shake', plural: 'shakes' },
+  shake_ice: { heading: 'Shake ice', singular: 'ice option', plural: 'ice options' }, // 10 ux §6 I15
 };
 
 /** "A" / "A and B" / "A, B and C" (no serial comma); keeps the given order. */
@@ -22,7 +23,7 @@ export function menuFullCopy(kind: MenuItemKind): string {
 /** §3a duplicate-name copy, with the name as typed (T-B11). */
 export function nameTakenCopy(kind: MenuItemKind, name: string, isActive: boolean): string {
   return isActive
-    ? `There is already a ${MENU_KIND_WORDS[kind].singular} called ${name}.`
+    ? `There is already ${kind === 'shake_ice' ? 'an' : 'a'} ${MENU_KIND_WORDS[kind].singular} called ${name}.`
     : `${name} is already on the list but inactive. Reactivate it instead.`;
 }
 

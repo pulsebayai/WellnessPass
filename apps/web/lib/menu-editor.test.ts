@@ -18,6 +18,8 @@ import { getRedirectError } from 'next/dist/client/components/redirect';
 import {
   CENTER,
   EditorHarness,
+  dialogBtn,
+  dialogButtons,
   KINDS,
   MCOPY,
   UUID_ANY,
@@ -131,10 +133,10 @@ const alertText = (kind: Kind) => unBang(alertOf(kind)?.textContent ?? '');
 
 // =====================================================================================================================
 describe('MenuEditor: sections and active lists (UX §2a, §2b, UX-AC-B3, UX-AC-B17 vt half)', () => {
-  it('three sections in order, each a <section> labelled by its h2 (tabIndex -1): Tea flavors, Tea temperatures, Shakes', async () => {
+  it('four sections in order, each a <section> labelled by its h2 (tabIndex -1): Tea flavors, Tea temperatures, Shakes, Shake ice', async () => {
     await h.render({ rows: placeholder() });
     const h2s = Array.from(document.querySelectorAll('h2')).map((x) => norm(x.textContent));
-    expect(h2s).toEqual(['Tea flavors', 'Tea temperatures', 'Shakes']);
+    expect(h2s).toEqual(['Tea flavors', 'Tea temperatures', 'Shakes', 'Shake ice']);
     for (const kind of KINDS) {
       const s = section(kind);
       const h2 = h2Of(kind);
@@ -697,5 +699,209 @@ describe('MenuEditor: offline (UX §2a 4, §2c, UX-AC-B13 vt half)', () => {
     expect(bodyText()).not.toContain(MCOPY.offlineLine);
     expect(ariaDisabled(btn(MCOPY.moveUp('Lemon')))).toBe(false);
     expect(ariaDisabled(btn(MCOPY.add('tea_flavor')))).toBe(false);
+  });
+});
+
+// =====================================================================================================================
+// 10 S8 (W-CONSOLE): the fourth section "Shake ice" (10 ux.md §5, §6 I13–I18; spec AC-24; UX-AC-18, 19, 20; D-68).
+// Ice is optional: no last-active rule, never listed in the missing-kinds notice, its empty card is not a warning.
+// The shared harness (`test-utils/menu-dom.ts`, three kinds) is unchanged: the ice kind, its rows and copy live here.
+// Copy typed from ux.md §6 (never imported). testIDs (tester list for the builder): `menu-empty-shake_ice` (the dashed
+// empty card, existing `menu-empty-{kind}` pattern) and `menu-last-ice-note` (the I18 <p> in the Deactivate dialog).
+// Red before S8's code: no "Shake ice" h2 / section (MENU_ITEM_KINDS has three kinds).
+// =====================================================================================================================
+describe('10 S8 MenuEditor: Shake ice section (ux §5, UX-AC-18, 19, 20)', () => {
+  const ICE = 'shake_ice' as unknown as Kind;
+  const ICE_COPY = {
+    heading: 'Shake ice',
+    help: 'Optional. While at least one is active, members and staff choose one with every shake; with one active option it is chosen for them. With none active, nobody is asked about ice.',
+    add: 'Add ice option',
+    activeList: 'Active ice options, in the order members see them',
+    inactiveH3: 'Inactive ice options',
+    emptyNone: "No ice options \u2014 members won't be asked.",
+    emptyInactive: "No active ice options \u2014 members won't be asked. Reactivate one to ask them again.",
+    lastNote: "It is the last active ice option, so members and staff won't be asked about ice.",
+    mustStay: /must stay active/,
+    added: (n: string) => `${n} added to ice options.`,
+    deactivated: (n: string) => `${n} deactivated. Members can no longer choose it.`,
+  };
+  const iceRows = (labels: string[], inactive: string[] = []) => kindRows(ICE, labels, inactive);
+  const iceSection = (): HTMLElement => {
+    const h2 = Array.from(document.querySelectorAll('h2')).find((x) => !x.closest('dialog') && norm(x.textContent) === ICE_COPY.heading);
+    expect(h2, 'h2 "Shake ice"').toBeDefined();
+    const sec = h2!.closest('section');
+    expect(sec, 'h2 "Shake ice" sits in a <section>').not.toBeNull();
+    return sec as HTMLElement;
+  };
+  const iceList = () => document.querySelector(`ol[aria-label="${ICE_COPY.activeList}"]`) as HTMLOListElement | null;
+  const emptyCard = () => byTestId('menu-empty-shake_ice');
+
+  it('UX-AC-18: the fourth section after Shakes: <section> labelled by its h2 "Shake ice" (tabIndex -1), I14 help, "Add ice option" enabled', async () => {
+    await h.render({ rows: placeholder() });
+    const sections = Array.from(document.querySelectorAll('section')).filter((x) => !x.closest('dialog'));
+    expect(sections.map((x) => norm(x.querySelector('h2')?.textContent))).toEqual(['Tea flavors', 'Tea temperatures', 'Shakes', 'Shake ice']);
+    const sec = iceSection();
+    const h2 = sec.querySelector('h2')!;
+    expect(h2.id).not.toBe('');
+    expect(sec.getAttribute('aria-labelledby'), 'section aria-labelledby → its h2').toBe(h2.id);
+    expect(h2.getAttribute('tabindex')).toBe('-1');
+    expect(norm(sec.textContent)).toContain(ICE_COPY.help);
+    const add = btn(ICE_COPY.add);
+    expect(sec.contains(add), '"Add ice option" in the Shake ice section').toBe(true);
+    expect(ariaDisabled(add)).toBe(false);
+    // The section follows Shakes in the DOM (enum order).
+    expect(section('shake').compareDocumentPosition(sec) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('UX-AC-19: no ice items → menu-empty-shake_ice is exactly I16 (no "!", no lime), no <ol>; no missing-kinds notice (other kinds active)', async () => {
+    await h.render({ rows: placeholder() });
+    const card = emptyCard();
+    expect(card, 'menu-empty-shake_ice').not.toBeNull();
+    expect(iceSection().contains(card)).toBe(true);
+    expect(norm(card!.textContent)).toBe(ICE_COPY.emptyNone);
+    expect(card!.textContent ?? '').not.toContain('!');
+    expect(card!.className, 'not a warning: no lime fill').not.toMatch(/\blime\b|bg-lime/);
+    expect(card!.getAttribute('role'), 'not an alert').toBeNull();
+    expect(iceList(), 'no empty <ol> in place of the card').toBeNull();
+    expect(byTestId('menu-notice'), 'ice is optional: no notice').toBeNull();
+    expect(bodyText()).not.toMatch(ICE_COPY.mustStay);
+  });
+
+  it('UX-AC-19: only inactive ice items → I17 card; "Inactive ice options" list with Rename + Reactivate; still no notice', async () => {
+    const rows = [...placeholder(), ...iceRows(['With ice', 'Without ice'], ['With ice', 'Without ice'])];
+    await h.render({ rows });
+    expect(norm(emptyCard()?.textContent)).toBe(ICE_COPY.emptyInactive);
+    expect(emptyCard()!.textContent ?? '').not.toContain('!');
+    const sec = iceSection();
+    expect(Array.from(sec.querySelectorAll('h3')).map((x) => norm(x.textContent))).toEqual([ICE_COPY.inactiveH3]);
+    const ul = byTestId('menu-inactive-shake_ice');
+    expect(ul, 'menu-inactive-shake_ice').not.toBeNull();
+    expect(sec.contains(ul)).toBe(true);
+    expect(rowButtons(ul!.querySelectorAll('li')[0]!)).toEqual([MCOPY.rename('With ice'), MCOPY.reactivate('With ice')]);
+    expect(byTestId('menu-notice')).toBeNull();
+  });
+
+  it('UX-AC-19 / ux §5.3: a new center (no rows) → the notice lists only the three required kinds; the ice card shows I16', async () => {
+    await h.render({ rows: [] });
+    expect(unBang(byTestId('menu-notice')!.textContent ?? '')).toBe(MCOPY.notice(CENTER.name, 'Tea flavors, Tea temperatures and Shakes'));
+    expect(norm(emptyCard()?.textContent)).toBe(ICE_COPY.emptyNone);
+    expect(ariaDisabled(btn(ICE_COPY.add))).toBe(false);
+  });
+
+  it('ux §5.3: three required kinds active and every ice item inactive → no notice', async () => {
+    await h.render({ rows: [...placeholder(), ...iceRows(['With ice'], ['With ice'])] });
+    expect(byTestId('menu-notice')).toBeNull();
+  });
+
+  it('ux §5.1: active ice items in <ol aria-label="Active ice options, …">, rows Move up → Move down → Rename → Deactivate', async () => {
+    const rows = [...placeholder(), ...iceRows(['With ice', 'Without ice'])];
+    await h.render({ rows });
+    const ol = iceList();
+    expect(ol, `<ol aria-label="${ICE_COPY.activeList}">`).not.toBeNull();
+    expect(iceSection().contains(ol)).toBe(true);
+    const lis = Array.from(ol!.querySelectorAll(':scope > li'));
+    expect(lis).toHaveLength(2);
+    expect(rowButtons(lis[0]!)).toEqual([MCOPY.moveUpFirst('With ice'), MCOPY.moveDown('With ice'), MCOPY.rename('With ice'), MCOPY.deactivate('With ice')]);
+    expect(rowButtons(lis[1]!)).toEqual([MCOPY.moveUp('Without ice'), MCOPY.moveDownLast('Without ice'), MCOPY.rename('Without ice'), MCOPY.deactivate('Without ice')]);
+    expect(emptyCard(), 'no empty card while ice is active').toBeNull();
+  });
+
+  it('UX-AC-20: the only active ice item → "Deactivate Without ice" enabled (no aria-disabled, no aria-describedby), no "must stay active" line', async () => {
+    await h.render({ rows: [...placeholder(), ...iceRows(['Without ice'])] });
+    const b = btn(MCOPY.deactivate('Without ice'));
+    expect(ariaDisabled(b)).toBe(false);
+    expect(b.getAttribute('aria-describedby')).toBeNull();
+    expect(norm(iceSection().textContent)).not.toMatch(ICE_COPY.mustStay);
+    expect(bodyText()).not.toMatch(ICE_COPY.mustStay);
+    // The other kinds keep their rule (a one-item kind elsewhere is still aria-disabled).
+    await h.rerender([...placeholder({ inactive: ['Cold'] }), ...iceRows(['Without ice'])]);
+    expect(ariaDisabled(btn(MCOPY.deactivate('Hot')))).toBe(true);
+    expect(ariaDisabled(btn(MCOPY.deactivate('Without ice')))).toBe(false);
+  });
+
+  it('UX-AC-20 / I18: Deactivate on the only active ice item → the dialog adds <p data-testid="menu-last-ice-note"> I18 after the consequence; Cancel sends nothing', async () => {
+    await h.render({ rows: [...placeholder(), ...iceRows(['Without ice'])] });
+    await press(btn(MCOPY.deactivate('Without ice')));
+    const d = dialog();
+    expect(d, 'the Deactivate dialog opens (no last-active block for ice)').not.toBeNull();
+    expect(norm(d!.querySelector('h2')?.textContent)).toBe(MCOPY.deactivateTitle('Without ice'));
+    const consequence = MCOPY.deactivateConsequence('Without ice', CENTER.name);
+    expect(norm(d!.textContent)).toContain(consequence);
+    const note = byTestId('menu-last-ice-note');
+    expect(note, 'menu-last-ice-note').not.toBeNull();
+    expect(note!.tagName).toBe('P');
+    expect(d!.contains(note)).toBe(true);
+    expect(norm(note!.textContent)).toBe(ICE_COPY.lastNote);
+    const text = norm(d!.textContent);
+    expect(text.indexOf(ICE_COPY.lastNote), 'I18 follows the consequence').toBeGreaterThan(text.indexOf(consequence));
+    expect(note!.textContent ?? '').not.toContain('!');
+    expect(dialogButtons().map((x) => norm(x.textContent))).toEqual([MCOPY.deactivateBtn, MCOPY.cancel]);
+    await press(dialogBtn(MCOPY.cancel));
+    expect(dialog()).toBeNull();
+    expect(allCalls()).toBe(0);
+  });
+
+  it('I18 only for the last active ice option: two active ice items, or another kind → no menu-last-ice-note', async () => {
+    await h.render({ rows: [...placeholder(), ...iceRows(['With ice', 'Without ice'], [])] });
+    await press(btn(MCOPY.deactivate('With ice')));
+    expect(dialog()).not.toBeNull();
+    expect(byTestId('menu-last-ice-note')).toBeNull();
+    expect(norm(dialog()!.textContent)).not.toContain(ICE_COPY.lastNote);
+    await press(dialogBtn(MCOPY.cancel));
+    await press(btn(MCOPY.deactivate('Lemon')));
+    expect(dialog()).not.toBeNull();
+    expect(byTestId('menu-last-ice-note')).toBeNull();
+    await press(dialogBtn(MCOPY.cancel));
+    // One active + one inactive ice item: the active one is the last active → the note shows.
+    await h.rerender([...placeholder(), ...iceRows(['With ice', 'Without ice'], ['With ice'])]);
+    await press(btn(MCOPY.deactivate('Without ice')));
+    expect(norm(byTestId('menu-last-ice-note')?.textContent)).toBe(ICE_COPY.lastNote);
+    await press(dialogBtn(MCOPY.cancel));
+  });
+
+  it('UX-AC-20: confirming the last ice deactivate → setMenuItemActive({…, active:false}) at the page center; toast; the re-read shows I17 and "Inactive ice options"', async () => {
+    const rows = [...placeholder(), ...iceRows(['Without ice'])];
+    const ice = byLabel(rows, 'Without ice');
+    replies(setActive(), { ok: true });
+    await h.render({ rows });
+    await press(btn(MCOPY.deactivate('Without ice')));
+    await press(dialogBtn(MCOPY.deactivateBtn));
+    expect(setActive()).toHaveBeenCalledTimes(1);
+    const sent = activeSent()[0]!;
+    expect(sent).toEqual({ idempotencyKey: sent.idempotencyKey, centerId: CENTER.id, itemId: ice.id, active: false });
+    expect(sent.idempotencyKey).toMatch(UUID_RE);
+    expect(dialog()).toBeNull();
+    expect(withRole('status', ICE_COPY.deactivated('Without ice'))).not.toHaveLength(0);
+    await h.rerender(rows.map((r) => (r.id === ice.id ? { ...r, isActive: false } : r)));
+    await settle(20);
+    expect(norm(emptyCard()?.textContent)).toBe(ICE_COPY.emptyInactive);
+    expect(byTestId('menu-inactive-shake_ice')?.textContent ?? '').toContain('Without ice');
+    expect(byTestId('menu-notice')).toBeNull();
+  });
+
+  it('ux §5.1: "Move Without ice up" → one reorderMenuItems with kind "shake_ice" and only the ice ids', async () => {
+    const rows = [...placeholder(), ...iceRows(['With ice', 'Without ice'])];
+    const [w, wo] = [byLabel(rows, 'With ice'), byLabel(rows, 'Without ice')];
+    replies(reorder(), { ok: true });
+    await h.render({ rows });
+    await press(btn(MCOPY.moveUp('Without ice')));
+    expect(reorder()).toHaveBeenCalledTimes(1);
+    const sent = reorderSent()[0]!;
+    expect(sent).toEqual({
+      idempotencyKey: sent.idempotencyKey,
+      centerId: CENTER.id,
+      kind: 'shake_ice',
+      expectedItemIds: [w.id, wo.id],
+      itemIds: [wo.id, w.id],
+    });
+  });
+
+  it('UX-AC-26: no colour-only signal or glyph on the ice texts (no "!" or icon in the empty card, the note is plain text)', async () => {
+    await h.render({ rows: [...placeholder(), ...iceRows(['With ice'], ['With ice'])] });
+    expect(emptyCard(), 'menu-empty-shake_ice').not.toBeNull();
+    const card = emptyCard()!;
+    expect(norm(card.textContent)).toBe(ICE_COPY.emptyInactive);
+    expect(card.querySelectorAll('[aria-hidden="true"]'), 'no hidden glyph in the ice empty card').toHaveLength(0);
+    expect(card.querySelectorAll('svg, img')).toHaveLength(0);
   });
 });

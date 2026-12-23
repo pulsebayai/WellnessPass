@@ -283,3 +283,27 @@ describe('lib/queue invokeQueueAction (AC-29; D-48 applied to staff actions)', (
     expect(signal?.aborted).toBe(true);
   });
 });
+
+// 10 S10 (W-CARDS; spec AC-22, D-56 amended by D-68): the staff queue and Not served reads select
+// `STAFF_QUEUE_COLUMNS`, which holds `ice_label` since S6, and hand the row's `ice_label` (or null) to the cards
+// unchanged. Green on arrival (S6 shipped the column list); listed as a guard for S10.
+describe('10 S10: staff reads carry ice_label (AC-22)', () => {
+  it('fetchStaffQueue selects ice_label and returns it as read (value or null)', async () => {
+    const rows = [
+      { ...ROW, ice_label: 'With ice' },
+      { ...ROW, visit_id: '22222222-0000-4000-8000-000000000002', ice_label: null },
+    ];
+    mockResult.current = { data: rows, error: null };
+    await expect(fetchStaffQueue(CENTER_A)).resolves.toEqual(rows);
+    expect(columnsOf(callsOf('select')[0]![0])).toContain('ice_label');
+  });
+  it('fetchUnservedVisits reads ice_label too (select=* as today, or a list naming it) and returns it as read', async () => {
+    const rows = [{ ...ROW, ice_label: 'Without ice' }];
+    mockResult.current = { data: rows, error: null };
+    await expect(fetchUnservedVisits(CENTER_A, 0)).resolves.toEqual(rows);
+    const selects = callsOf('select');
+    expect(selects).toHaveLength(1);
+    const columns = columnsOf(selects[0]![0]);
+    if (columns.join(',') !== '*') expect(columns).toContain('ice_label');
+  });
+});

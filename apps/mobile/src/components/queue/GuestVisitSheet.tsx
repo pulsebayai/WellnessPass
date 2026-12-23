@@ -48,6 +48,8 @@ const NEED_TEMPERATURE = 'Choose a tea temperature.';
 const NEED_SHAKE = 'Choose a shake.';
 const NEED_BOTH_SUMMARY = 'Choose a tea and a shake to see the order.';
 const NEED_TEMPERATURE_SUMMARY = 'Choose a tea temperature to see the order.';
+const NEED_ICE = 'Choose ice for the shake.';
+const NEED_ICE_SUMMARY = 'Choose ice for the shake to see the order.';
 const PAYS = 'Guest pays in cash at the counter.';
 const LOADING = 'Loading the menu…';
 const MENU_FAILED = "We couldn't load the menu.";
@@ -65,7 +67,7 @@ type MenuState = { kind: 'idle' } | { kind: 'loading' } | { kind: 'failed'; n: n
 // (definite answer), so any resend would carry a new key: the sheet offers only the header Close.
 type Phase = 'choose' | 'sending' | 'no_answer' | 'unreadable' | 'result';
 type Result = { visitId: string; tokenNo: number; orderLine: string };
-type FocusGroup = 'tea' | 'temperature' | 'shake' | 'alert';
+type FocusGroup = 'tea' | 'temperature' | 'shake' | 'ice' | 'alert';
 
 /** The id of the only item of `kind`, else null. */
 function onlyId(items: readonly MenuItem[], kind: MenuItem['kind']): string | null {
@@ -82,7 +84,8 @@ function readResult(body: unknown): Result | null {
   const tea = isObject(body.tea) ? body.tea : {};
   const shake = isObject(body.shake) ? body.shake : {};
   const teaText = `${str(tea.label)}${tea.surprise === true ? ' (surprise)' : ''}`;
-  const orderLine = [teaText, str(tea.temperatureLabel), str(shake.label)].filter((t) => t !== '').join(' · ');
+  // 10 (I8): the ice label comes from the 200 only; none → the line is unchanged.
+  const orderLine = [teaText, str(tea.temperatureLabel), str(shake.label), str(shake.iceLabel)].filter((t) => t !== '').join(' · ');
   return { visitId: body.visitId, tokenNo: body.tokenNo, orderLine };
 }
 
@@ -105,10 +108,12 @@ export function GuestVisitSheet({ centerId, centerName, online, onCreated, onAdd
   const [flavor, setFlavor] = useState<string | null>(null); // menu id or SURPRISE
   const [temperature, setTemperature] = useState<string | null>(null);
   const [shake, setShake] = useState<string | null>(null);
+  const [ice, setIce] = useState<string | null>(null);
   const [phase, setPhase] = useState<Phase>('choose');
   const [teaError, setTeaError] = useState(false);
   const [temperatureError, setTemperatureError] = useState(false);
   const [shakeError, setShakeError] = useState(false);
+  const [iceError, setIceError] = useState(false);
   const [alert, setAlert] = useState<string | null>(null);
   const [result, setResult] = useState<Result | null>(null);
   const [focusTarget, setFocusTarget] = useState<{ group: FocusGroup; n: number } | null>(null);
@@ -124,6 +129,7 @@ export function GuestVisitSheet({ centerId, centerName, online, onCreated, onAdd
   const teaRef = useRef<ComponentRef<typeof View> | null>(null);
   const tempRef = useRef<ComponentRef<typeof View> | null>(null);
   const shakeRef = useRef<ComponentRef<typeof View> | null>(null);
+  const iceRef = useRef<ComponentRef<typeof View> | null>(null);
   const alertRef = useRef<ComponentRef<typeof Text> | null>(null);
   const callbacks = useRef({ onCreated, onAdded, onClose, onAccess });
   callbacks.current = { onCreated, onAdded, onClose, onAccess };
@@ -151,6 +157,7 @@ export function GuestVisitSheet({ centerId, centerName, online, onCreated, onAdd
         preselected.current = true;
         setTemperature(onlyId(items, 'tea_temperature'));
         setShake(onlyId(items, 'shake'));
+        setIce(onlyId(items, 'shake_ice'));
       }
       setMenu({ kind: 'ready', items });
     } catch {
@@ -167,7 +174,7 @@ export function GuestVisitSheet({ centerId, centerName, online, onCreated, onAdd
   useEffect(() => {
     if (!focusTarget) return;
     const t = setTimeout(() => {
-      const ref = { tea: teaRef, temperature: tempRef, shake: shakeRef, alert: alertRef }[focusTarget.group];
+      const ref = { tea: teaRef, temperature: tempRef, shake: shakeRef, ice: iceRef, alert: alertRef }[focusTarget.group];
       if (ref.current) AccessibilityInfo.sendAccessibilityEvent(ref.current, 'focus');
     }, FOCUS_DELAY_MS);
     return () => clearTimeout(t);
@@ -179,6 +186,9 @@ export function GuestVisitSheet({ centerId, centerName, online, onCreated, onAdd
   const flavors = useMemo(() => items.filter((m) => m.kind === 'tea_flavor'), [items]);
   const temperatures = useMemo(() => items.filter((m) => m.kind === 'tea_temperature'), [items]);
   const shakes = useMemo(() => items.filter((m) => m.kind === 'shake'), [items]);
+  // 10 (D-68): ice is offered while the menu holds an ice item; then a choice is required.
+  const ices = useMemo(() => items.filter((m) => m.kind === 'shake_ice'), [items]);
+  const iceOffered = ices.length > 0;
   const menuComplete = flavors.length > 0 && temperatures.length > 0 && shakes.length > 0;
 
   // Effective choices: a choice no longer on the menu drops out (04 `pickIn`).
@@ -188,7 +198,12 @@ export function GuestVisitSheet({ centerId, centerName, online, onCreated, onAdd
   const teaChoice = surprise ? SURPRISE : flavorId;
   const temperatureId = pickIn(temperatures, temperature);
   const shakeId = pickIn(shakes, shake);
-  const complete = teaChoice !== null && temperatureId !== null && shakeId !== null;
+  const iceId = pickIn(ices, ice);
+  const iceMissing = iceOffered && iceId === null;
+  const complete = teaChoice !== null && temperatureId !== null && shakeId !== null && !iceMissing;
+  /** First incomplete group in visual order: tea → temperature → shake → ice. */
+  const firstMissing = (): FocusGroup =>
+    teaChoice === null ? 'tea' : temperatureId === null ? 'temperature' : shakeId === null || !iceMissing ? 'shake' : 'ice';
   const busy = phase === 'sending';
   const locked = phase !== 'choose';
 
@@ -238,7 +253,7 @@ export function GuestVisitSheet({ centerId, centerName, online, onCreated, onAdd
     }
     setAlert(refusalText(code));
     if (code === 'invalid_order' && !complete) {
-      focus(teaChoice === null ? 'tea' : temperatureId === null ? 'temperature' : 'shake');
+      focus(firstMissing());
     } else {
       focus('alert');
     }
@@ -259,14 +274,23 @@ export function GuestVisitSheet({ centerId, centerName, online, onCreated, onAdd
     setTeaError(missingTea);
     setTemperatureError(temperatureId === null);
     setShakeError(shakeId === null);
+    setIceError(iceMissing);
     setAlert(null);
     const selection = { teaFlavorId: flavorId, surprise, temperatureId, shakeId };
-    if (missingTea || temperatureId === null || shakeId === null || validateOrderSelection(selection) !== null) {
-      focus(missingTea ? 'tea' : temperatureId === null ? 'temperature' : 'shake');
+    if (missingTea || temperatureId === null || shakeId === null || iceMissing || validateOrderSelection(selection) !== null) {
+      focus(firstMissing());
       return;
     }
     // Every key is always sent (D-48 hash rule); `teaFlavorId` is null with "Surprise me".
-    const request: QueueActionRequest = { action: 'guest', centerId, teaFlavorId: flavorId, surprise, temperatureId, shakeId };
+    const request: QueueActionRequest = {
+      action: 'guest',
+      centerId,
+      teaFlavorId: flavorId,
+      surprise,
+      temperatureId,
+      shakeId,
+      iceId: iceOffered ? iceId : null,
+    };
     lastRequest.current = request;
     answered.current = false;
     setPhaseBoth('sending');
@@ -330,6 +354,11 @@ export function GuestVisitSheet({ centerId, centerName, online, onCreated, onAdd
     setShake(id);
     setShakeError(false);
   };
+  const pickIce = (id: string) => {
+    if (locked) return;
+    setIce(id);
+    setIceError(false);
+  };
 
   let content;
   if (phase === 'result' && result) {
@@ -350,6 +379,7 @@ export function GuestVisitSheet({ centerId, centerName, online, onCreated, onAdd
       const teaName = surprise ? 'Surprise me' : (flavors.find((f) => f.id === flavorId)?.label ?? '');
       const tempName = temperatures.find((t) => t.id === temperatureId)?.label ?? '';
       const shakeName = shakes.find((m) => m.id === shakeId)?.label ?? '';
+      const iceName = ices.find((m) => m.id === iceId)?.label ?? '';
       body = (
         <>
           <ChoiceGroup
@@ -380,16 +410,36 @@ export function GuestVisitSheet({ centerId, centerName, online, onCreated, onAdd
             disabled={locked}
             error={shakeError ? NEED_SHAKE : null}
           />
+          {iceOffered ? (
+            <ChoiceGroup
+              ref={iceRef}
+              label="Shake ice"
+              options={ices.map((m) => ({ id: m.id, label: m.label }))}
+              selectedId={iceId}
+              onSelect={pickIce}
+              disabled={locked}
+              layout="row"
+              error={iceError ? NEED_ICE : null}
+              testID="guest-ice-group"
+              errorTestID="guest-ice-error"
+            />
+          ) : null}
           <View style={s.card}>
             {complete ? (
               <>
                 <Text style={s.summaryLine}>{`${teaName} · ${tempName} — tea`}</Text>
-                <Text style={s.summaryLine}>{`${shakeName} — shake`}</Text>
+                <Text style={s.summaryLine}>{iceOffered ? `${shakeName} · ${iceName} — shake` : `${shakeName} — shake`}</Text>
                 <View style={s.divider} />
                 <Text style={s.cardText}>{PAYS}</Text>
               </>
             ) : (
-              <Text style={s.summaryMuted}>{teaChoice !== null && shakeId !== null ? NEED_TEMPERATURE_SUMMARY : NEED_BOTH_SUMMARY}</Text>
+              <Text style={s.summaryMuted}>
+                {teaChoice === null || shakeId === null
+                  ? NEED_BOTH_SUMMARY
+                  : temperatureId === null
+                    ? NEED_TEMPERATURE_SUMMARY
+                    : NEED_ICE_SUMMARY}
+              </Text>
             )}
           </View>
           {phase === 'unreadable' ? (

@@ -21,11 +21,14 @@ export function DeactivateMenuItemDialog({
   centerId,
   centerName,
   item,
+  lastIce = false,
   onClose,
 }: {
   centerId: string;
   centerName: string;
   item: MenuRow;
+  /** 10 ux §5.4 (I18): the item is the only active ice option. */
+  lastIce?: boolean;
   onClose: () => void;
 }) {
   const id = useId();
@@ -108,6 +111,11 @@ export function DeactivateMenuItemDialog({
       <p className="mt-2 text-sm">
         {`Members and staff can no longer choose ${item.label} at ${centerName}. Orders already placed are not changed. You can reactivate it later.`}
       </p>
+      {lastIce && (
+        <p data-testid="menu-last-ice-note" className="mt-2 text-sm">
+          {"It is the last active ice option, so members and staff won't be asked about ice."}
+        </p>
+      )}
 
       {alert !== null && (
         <div ref={alertRef} role="alert" tabIndex={-1} className="mt-3 flex gap-1 text-sm font-medium text-danger focus:outline-none">
