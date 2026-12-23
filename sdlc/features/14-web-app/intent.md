@@ -1,8 +1,9 @@
 # Intent: Wellness Pass in the browser (Expo web)
-Author: Sid Krishnaraj (drafted by planner) · Status: **draft** · Date: 2026-12-23 · Facts read on `feat/14-web-app` at 0585d42 (= main, after 10 and 12 merged)
+Author: Sid Krishnaraj (drafted by planner) · Status: **approved** (owner 23 Dec 12:1x IST) · Date: 2026-12-23 · Facts read on `feat/14-web-app` at 0585d42 (= main, after 10 and 12 merged)
 Roadmap item: 14-web-app (new; roadmap row is a proposal for the orchestrator) · Release: R1.1 (owner 23 Dec 12:04 IST; owner accepts that the staging gate and go-live move) · Metric: Adoption + "Check-in → queue < 60 s" + "Staff taps per state change" (product.md)
 
 ## Owner decisions so far (23 Dec 12:04 IST)
+- **Intent gate (owner 23 Dec):** approved as proposed — split 14-A (web setup + member flow, alongside 11-B) then 14-B (staff flow, after 11-B); merge order 11-A → 14-A → 11-B → 14-B; staging gate moves ≈ 1–2 weeks. **Function access:** CORS with an exact web-app origin allow-list on `pin-login`, `pin-change`, `member-checkin`, `queue-action` (owner accepts the risk). **Session:** browser localStorage + strict CSP + idle sign-out + visible Sign out for shared tablets (owner accepts the XSS and shared-tablet risk). **Counter device:** not decided — test Android Chrome and iPad Safari equally (plus desktop Chrome/Edge).
 - Members **and** counter staff use the mobile flows in a browser. Main reason: **staff device choice** (tablets and laptops at the counter). Ships inside R1.1.
 
 ## Problem
