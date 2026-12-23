@@ -833,3 +833,34 @@ Checked against spec (approved), ux f15d68f, architecture.md, CLAUDE.md, and 11'
 - **State:** F-1/F-2/F-3 ruled; S9 has no open design call. Commit `arch: 14 S9 rulings R7 R8 R9` (local, not pushed).
 - **Assumptions:** [Certain] RNW 0.21.4 lacks `sendAccessibilityEvent` (source read). [Certain] the "a late boot wins" jt case stays green (no flag set there). [Likely] the hidden app on an unsupported browser raises no page error once R8 is in (tester saw none at `/` before R8). [Likely] React batches `setError`/`setPin`/`setPinErrorSeq`/`setBusy(false)` after the `await` into one commit, so the effect's frame runs with the error row rendered; focus works on RNW's readOnly input even if not. [Uncertain] whether `:focus-visible` shows a ring on script-focused headings after mouse input (browser heuristic; ux requires the ring for keyboard users only).
 - **Next:** sdlc-tester S9 addendum (cases above, push, record red), then sdlc-builder S9 (updated file list incl. `webPlatform.web.ts`, `wp-watchdog.js`, `useWebRefocus.*`), then the verifier (red runs 51376240746 + the addendum run).
+
+#### tester · step S9 addendum (R7 R8 R9) · 2026-12-23
+- **Read:** architect rulings R7–R9 (cc1739d), spec §3.5 (c)/(d), §3.11, §4.2a, T6; plan S9 (updated); ux §2 / W1 (F-3 ruling); `webPlatform.web.ts`, `wp-watchdog.js`, `test-utils/webGlobals.ts`, the existing `webPlatform.web.test.ts` / `web-app-build.test.ts` harnesses.
+- **Produced (8b51e32 `test: 14 S9 addendum (R7 R8 R9)`, carries cc1739d):** **cases added only, no existing assertion changed** (the one changed line is the pin-login pacer plan count in `signin.spec` beforeAll, 12 → 13).
+  - `apps/mobile/src/lib/webPlatform.web.test.ts` +2 describes. **R7**: with the flag `true`, `__wpBooted` is true and set first, `#wp-fallback` is kept, `#root` stays `display:none`, the live region announces and the shim is installed; the string `'true'` does not count (late boot wins as today). **R8**: `sendAccessibilityEvent` is a function after install; `'focus'` on a div or h1 without tabindex sets `tabindex="-1"` and focuses once; `tabindex="0"` keeps its attribute and is focused; an input gets no attribute and is focused; other event types do nothing; `null`/`undefined`/number/`{}`/`{focus:'x'}` do not throw; a throwing `focus()` is contained. Both describes delete the jest-preset native mock's `sendAccessibilityEvent` first (react-native-web 0.21.4 has none), so the cases are not vacuous.
+  - `scripts/tests/web-app-build.test.ts`, new describe (R7 flag). For each of the 5 missing features, `__wpUnsupported === true` immediately after the script runs (before `DOMContentLoaded`), still true after load + 30 s, fallback as before. The flag is never written (no own property) in three cases: all features present with boot, all present with the 20 s timer fallback, and storage that throws on access.
+  - **New** `apps/mobile/src/lib/useWebRefocus.test.ts` (R9). Native: `./useWebRefocus` resolves to the `.ts` file, the `.web.ts` sibling exists, and it never focuses or queues a frame. Web (explicit path, rAF from `webGlobals`): signal 0 → none; 1 → one focus on the next frame, not during render; a re-render with the same signal → none; 2 → second focus; unmount before the frame → none; null `ref.current` → no throw.
+  - `apps/web/e2e/web-app/signin.spec.ts`: the wrong-PIN case (Chromium + WebKit) now asserts `pin-input` `toBeFocused()` after the error. New `@desktop` case "UX-AC-W1 (R9)": a throwaway account goes Tab → phone → Tab → wrong PIN → Enter; checks the error, `pin-input` focused with the 2 px green ring, and the value cleared.
+- **Local (L-9):** lint 0, typecheck 0. `pnpm --filter @wp/mobile test`: 16 failed / 830 passed (only the new cases). `scripts/tests/run.sh fast`: only the 5 R7 flag cases fail (`actual: undefined, expected: true`); the 3 "never written" cases pass, as do all existing watchdog cases.
+- **Red run: ci 51390360375 on 8b51e32.**
+  - **`unit` (job 158783234917) → failure**, in `@wp/mobile` (16 cases; the job bails before scripts, so the 5 st reds are proven locally, see above):
+    - `useWebRefocus.test.ts` ×7: `Cannot find module './useWebRefocus'` / `'./useWebRefocus.web'`.
+    - `webPlatform.web.test.ts` R8 ×8: `sendAccessibilityEvent` undefined (`expected "function", received "undefined"` / `TypeError: ai.sendAccessibilityEvent is not a function`).
+    - R7 boot ×1: `#wp-fallback` removed (received null).
+  - **`web-app e2e` (job 158783235151) → failure: 28 failed / 6 skipped**, i.e. the 25 reds of ci 51376240746 for the same reasons, plus three more:
+    - wrong PIN (Chromium, WebKit): `pin-input` not focused ("Received: inactive"; the error shows). This case passed before the addendum; the new assertion is the only failure.
+    - `@desktop UX-AC-W1 (R9)`: Enter in the PIN field sends no pin-login (no `webSubmitProps` yet). The focus assertion comes after that.
+  - Browser-gate (b) and the W9 `sendAccessibilityEvent` page error are now covered by R7/R8 in the builder's files.
+- **Testability IDs for the builder (final list for S9):**
+
+  | ID | Element | Screen |
+  |---|---|---|
+  | `signin-info` | the info `Text` itself (not the wrapper View) | SignInScreen at `/` and `/checkin/<slug>` |
+  | `storage-blocked` | the h1 `Text` "This browser is blocking site storage" | BrowserGate.web storage screen |
+  | `storage-reload-button` | the "Reload" Pressable (visible text "Reload", focused on mount) | BrowserGate.web storage screen |
+
+  No new ID for R7–R9 (`pin-input` exists). Reused: `phone-input`, `pin-input`, `signin-button`, `signout-button`, `new-pin-input`, `confirm-pin-input`, `save-pin-button`; `unsupported-browser` is the watchdog's (S7).
+- **Files outside S9's row:** none new. `test-utils/signin.ts` is already recorded under Deviations.
+- **State:** S9 tests complete and red for the stated reasons; no open design call. No source touched.
+- **Assumptions:** [Likely] the builder's R9 refocus satisfies `toBeFocused` after the RNW Enter blur (rAF after the error commit; the blur is a `setTimeout(0)` issued before the answer). [Likely] `:focus-visible` matches a script focus after a keyboard Enter in Chromium (the desktop ring assertion); if the browser heuristic says otherwise, that goes to the architect, not a test change.
+- **Next:** sdlc-builder S9 (files per plan S9 incl. `useWebRefocus.*`, `webPlatform.web.ts` R7/R8, `wp-watchdog.js` R7, plus the 3 testIDs), then the verifier. Red runs: ci 51376240746 job 158758721755 (S9 specs) and ci 51390360375 jobs 158783234917 (`unit`) / 158783235151 (`web-app e2e`), with the st reds proven locally.
