@@ -129,9 +129,9 @@ Diff-scope boundary for the verifier. Anything outside is a deviation (record it
 
 - [x] **S11. Fixture centre `e2e-center-ice`** (**single**: script that receives a service key). — interface: `scripts/seed-fixtures.ts` centre list + `{ slug: 'e2e-center-ice', name: 'E2E Center Ice' }` (Asia/Kolkata, active); its menu = `MENU_DEFAULT` + `shake_ice` "With ice" and "Without ice" (sort 1, 2) through `ops_upsert_menu_item`; no membership, role, ledger or audit row; target guard (`assert-dev-ref.sh --fixtures`) unchanged and still first. — tests first: dn append `seed-fixtures.test.ts` (O-6 (a) cases: centre exists, active, timezone, menu = `MENU_DEFAULT` + the 2 ice items, re-seed idempotent, 0 audit/ledger/membership/role rows for it); L-1 sweep for tests that count fixture centres or list all active centres (console centres list, `dev growth report`, platform-admin pickers): any hit → owner ruling before the builder. **Red (CI `functions`):** new seed cases not ok (centre missing). — builder: `seed-fixtures.ts` only. — proof: full green run; existing seed-fixtures centre cases (slug-filtered) green unedited. — verifier (*script/CI*): target guard first; no secret in logs; `menu-default.ts` unchanged; no person data. — testIDs: none. Size 0.4.
 
-- [ ] **S12. Maestro `checkin-ice.yaml`** (tester only; no product code; proven in S13's labelled run; verifier check). — flow (spec Test strategy §6): settle before launch (`- clearState` → `- runScript: scripts/settle.js` → `- launchApp`); `checkin.js` `create_pool` → `attach` + `grant` at `e2e-center-ice` (actor `…0004`, `ACTORS` + the centre, additive) → sign in → `wellnesspass://checkin/e2e-center-ice` → Continue → assert `Shake ice` group (UX-AC-1) → choose Ginger/Hot/Vanilla → Place order → I4 under `order-ice-error` (UX-AC-5) → `With ice` → `order-summary-shake` = `Vanilla · With ice` (UX-AC-7) → place → visit Shake card `Vanilla · With ice` (UX-AC-16) → `expect_visits` 1. No regex quantifier on `${…}` lines; no fixture wallet write. L-1: `android-e2e-wiring.test.sh` / `maestro-taps.test.sh` rules that scan every flow — any new pin → owner ruling. — proof: S13 android e2e (cold E2E APK build). — verifier: pool phone only, guard unchanged in `checkin.js`, `ACTORS` change additive. Size 0.4.
+- [x] **S12. Maestro `checkin-ice.yaml`** (tester only; no product code; proven in S13's labelled run; verifier check). — flow (spec Test strategy §6): settle before launch (`- clearState` → `- runScript: scripts/settle.js` → `- launchApp`); `checkin.js` `create_pool` → `attach` + `grant` at `e2e-center-ice` (actor `…0004`, `ACTORS` + the centre, additive) → sign in → `wellnesspass://checkin/e2e-center-ice` → Continue → assert `Shake ice` group (UX-AC-1) → choose Ginger/Hot/Vanilla → Place order → I4 under `order-ice-error` (UX-AC-5) → `With ice` → `order-summary-shake` = `Vanilla · With ice` (UX-AC-7) → place → visit Shake card `Vanilla · With ice` (UX-AC-16) → `expect_visits` 1. No regex quantifier on `${…}` lines; no fixture wallet write. L-1: `android-e2e-wiring.test.sh` / `maestro-taps.test.sh` rules that scan every flow — any new pin → owner ruling. — proof: S13 android e2e (cold E2E APK build). — verifier: pool phone only, guard unchanged in `checkin.js`, `ACTORS` change additive. Size 0.4.
 
-- [ ] **S13. Full suite + labelled Android run** (single; AC non-regression). On the head after S12 (merge main first if it moved; never rebase): add label `mobile-e2e`; full PR suite green **on attempt 1** (L-3): lint, typecheck, unit, scripts volume 1/2 + 2/2, build, db, functions, web e2e, evidence summary, **android e2e (all flows incl. `checkin-ice`, not SUBSET; cold E2E APK build expected ≈ 40 min)**; `mobile-native-unchanged` green. Verifier: `git diff --name-only origin/main...HEAD` ⊆ Files that change (+ recorded deviations); `-- pnpm-lock.yaml apps/mobile/package.json apps/mobile/app.json eas.json` empty; `-- .github` = S4's three additions; existing tests changed = the approved list only; fills Proof of done. Size 0.6.
+- [x] **S13. Full suite + labelled Android run** (single; AC non-regression). On the head after S12 (merge main first if it moved; never rebase): add label `mobile-e2e`; full PR suite green **on attempt 1** (L-3): lint, typecheck, unit, scripts volume 1/2 + 2/2, build, db, functions, web e2e, evidence summary, **android e2e (all flows incl. `checkin-ice`, not SUBSET; cold E2E APK build expected ≈ 40 min)**; `mobile-native-unchanged` green. Verifier: `git diff --name-only origin/main...HEAD` ⊆ Files that change (+ recorded deviations); `-- pnpm-lock.yaml apps/mobile/package.json apps/mobile/app.json eas.json` empty; `-- .github` = S4's three additions; existing tests changed = the approved list only; fills Proof of done. Size 0.6.
 
 - [ ] **S14. Reviewer** (read-only). Whole diff vs spec + ux: M2 bodies vs their sources (only listed edits), "offered ⇒ required" under the centre `FOR SHARE` lock, refusal stored, no-ice answers byte-identical, grants and one overload each, down guard, function validation before SQL, no body in logs, copy exactness, a11y (no colour/icon, focus order), snapshot reads, test edits are value swaps. Findings → owning role through the normal loop; S13 re-runs on the new head. Size 0.4.
 
@@ -171,45 +171,45 @@ Diff-scope boundary for the verifier. Anything outside is a deviation (record it
 | 12 | **Red hidden by `pnpm -r test` bail** (L-9) [Certain mechanism] | a batch red looks smaller than it is | tester proves package reds locally and records them | n/a |
 
 ## Proof of done (AC → test → result)
-Runs: PR CI (S13) — · android e2e (S13) — · nightly (S16) — · verifier — · reviewer (S14) —
+Runs: PR CI (S13) 51210215554 attempt 1 green · android e2e (S13) 51210277491 attempt 1 green (24/24, cold APK) · nightly (S16) — · verifier S13 PASS 23 Dec · reviewer (S14) —
 Result is filled by the verifier (run id + pass/fail), never by the author.
 | AC | Level | Test file(s) | Step | Result |
 |---|---|---|---|---|
-| AC-1 enum | pg; sh | `0057`; `10_down.test.sh` (re-apply) | S2, S4 | |
-| AC-2 columns, FK | pg | `0057` | S3 | |
-| AC-3 shape | pg | `0057`; 0024 l.238–266 unedited | S3 | |
-| AC-4 kind | pg | `0057` | S3 | |
-| AC-5 frozen | pg | `0057` | S3 | |
-| AC-6 check-in No-ice | pg | `0058`; 0026, 0050 (1) unedited | S3 | |
-| AC-7 check-in Ice-2 | pg | `0058` | S3 | |
-| AC-8 check-in Ice-1 | pg | `0058` | S3 | |
-| AC-9 guest | pg | `0058` | S3 | |
-| AC-10 order of checks | pg | `0058` | S3 | |
-| AC-11 snapshot | pg | `0058` | S3 | |
-| AC-12 last item | pg; dn | `0059`; 0053–0055 unedited; `console-admin-menu.test.ts` | S3, S7 | |
-| AC-13 views | pg | `0059`; `0038`, `0029`, `0052` (edited) | S3 | |
-| AC-14 grants | pg | `0060`; `0028`, `0037`, `0052`, `0050` (edited) | S3 | |
-| AC-15 concurrency | dn | `menu-concurrency.test.ts` | S5, S6 | |
-| AC-16 down | sh | `10_down.test.sh`; `07b_down.test.sh` (edited); `regression-wiring.test.sh` | S3, S4 | |
-| AC-17 member-checkin | dn | `member-checkin.test.ts` | S5 | |
-| AC-18 queue-action guest | vt; dn | `queue.test.ts`; `queue-action-guest.test.ts` | S6 | |
-| AC-19 console-admin | dn; vt | `console-admin-menu.test.ts`; `console-actions-menu.test.ts` | S7, S8 | |
-| AC-20 domain | vt; sh | `checkin.test.ts`, `queue.test.ts`; `domain-sync.test.sh` | S6, S8 | |
-| AC-21 mobile requests | jt | `OrderScreen.test.tsx`, `GuestVisitSheet.test.tsx` | S9 | |
-| AC-22 mobile reads | jt | `lib/queue.test.ts`, `lib/visits.test.ts` | S10 | |
-| AC-23 no native change | sh; diff | `mobile-native-unchanged`; S13 diff | S13 | |
-| AC-24 console | vt; pw | `menu-editor`, `menu-copy`, `menu-page`, `audit-menu` tests; `menu.spec.ts` | S8 | |
-| AC-25 unchanged surfaces | pg; pw; nightly | 0050 (2) rows 7–8, 0056 unedited; tv/queue-monitor specs; reconciliation 1–7 | S13, S16 | |
-| UX-AC-1..10, 22, 23 | jt; mae | `OrderScreen.test.tsx`; `checkin-ice.yaml` (1, 5, 7) | S9, S13 | |
-| UX-AC-11..13 | jt; dn | `GuestVisitSheet.test.tsx`; `queue-action-guest.test.ts` | S9, S6 | |
-| UX-AC-14, 15, 24 | jt | `QueueOrderCard.test.tsx`, `WaitingForTeaCard.test.tsx` | S10 | |
-| UX-AC-16, 17 | jt; pg; mae | `VisitStatusScreen.test.tsx`; `0058` (AC-11); `checkin-ice.yaml` (16) | S10, S3, S13 | |
-| UX-AC-18..21, 25 | vt; pw | `menu-editor.test.ts`; `menu.spec.ts` (L); `menu-a11y.spec.ts` | S8 | |
-| UX-AC-26 | jt; vt | no-colour/no-icon assertions; `theme-contrast.test.ts` unedited | S9, S10 | |
-| UX-AC-22, 23, 24 manual half | manual | `sdlc/releases/R1.1.md` | release | |
-| Intent metric 1 (100 % shakes with ice at an ice centre) | pg; manual | `0058` matrix; staging count query | S3, release | |
-| Intent metric 3 (check-in < 60 s) | nightly; manual | T7/T8 (S16); staging stopwatch | S16, release | |
-| Intent metric 5 (no regression) | all | S13 full suite + S16 nightly | S13, S16 | |
+| AC-1 enum | pg; sh | `0057`; `10_down.test.sh` (re-apply) | S2, S4 || PASS: 51210215554 db (pgTAP PASS; 10_down 22/22) |
+| AC-2 columns, FK | pg | `0057` | S3 || PASS: 51210215554 db |
+| AC-3 shape | pg | `0057`; 0024 l.238–266 unedited | S3 || PASS: 51210215554 db; 0024 not in diff |
+| AC-4 kind | pg | `0057` | S3 || PASS: 51210215554 db |
+| AC-5 frozen | pg | `0057` | S3 || PASS: 51210215554 db |
+| AC-6 check-in No-ice | pg | `0058`; 0026, 0050 (1) unedited | S3 || PASS: 51210215554 db; 0026, 0050 (1) unedited |
+| AC-7 check-in Ice-2 | pg | `0058` | S3 || PASS: 51210215554 db |
+| AC-8 check-in Ice-1 | pg | `0058` | S3 || PASS: 51210215554 db |
+| AC-9 guest | pg | `0058` | S3 || PASS: 51210215554 db |
+| AC-10 order of checks | pg | `0058` | S3 || PASS: 51210215554 db |
+| AC-11 snapshot | pg | `0058` | S3 || PASS: 51210215554 db |
+| AC-12 last item | pg; dn | `0059`; 0053–0055 unedited; `console-admin-menu.test.ts` | S3, S7 || PASS: 51210215554 db + functions (27/27); 0053–0055 not in diff |
+| AC-13 views | pg | `0059`; `0038`, `0029`, `0052` (edited) | S3 || PASS: 51210215554 db |
+| AC-14 grants | pg | `0060`; `0028`, `0037`, `0052`, `0050` (edited) | S3 || PASS: 51210215554 db |
+| AC-15 concurrency | dn | `menu-concurrency.test.ts` | S5, S6 || PASS: 51210215554 functions (8/8) |
+| AC-16 down | sh | `10_down.test.sh`; `07b_down.test.sh` (edited); `regression-wiring.test.sh` | S3, S4 || PASS: 51210215554 db (migration tests) + unit (wiring) |
+| AC-17 member-checkin | dn | `member-checkin.test.ts` | S5 || PASS: 51210215554 functions (33/33) |
+| AC-18 queue-action guest | vt; dn | `queue.test.ts`; `queue-action-guest.test.ts` | S6 || PASS: 51210215554 unit + functions (34/34) |
+| AC-19 console-admin | dn; vt | `console-admin-menu.test.ts`; `console-actions-menu.test.ts` | S7, S8 || PASS: 51210215554 functions + unit |
+| AC-20 domain | vt; sh | `checkin.test.ts`, `queue.test.ts`; `domain-sync.test.sh` | S6, S8 || PASS: 51210215554 unit |
+| AC-21 mobile requests | jt | `OrderScreen.test.tsx`, `GuestVisitSheet.test.tsx` | S9 || PASS: 51210215554 unit (jest 697/697) |
+| AC-22 mobile reads | jt | `lib/queue.test.ts`, `lib/visits.test.ts` | S10 || PASS: 51210215554 unit |
+| AC-23 no native change | sh; diff | `mobile-native-unchanged`; S13 diff | S13 || PASS: 51210215554 unit (fingerprint = 04); lockfile/package/app.json/eas.json diff empty |
+| AC-24 console | vt; pw | `menu-editor`, `menu-copy`, `menu-page`, `audit-menu` tests; `menu.spec.ts` | S8 || PASS: 51210215554 unit + web e2e (502 passed) |
+| AC-25 unchanged surfaces | pg; pw; nightly | 0050 (2) rows 7–8, 0056 unedited; tv/queue-monitor specs; reconciliation 1–7 | S13, S16 || PASS (S13 half): 51210215554 db + web e2e; nightly half pending S16 |
+| UX-AC-1..10, 22, 23 | jt; mae | `OrderScreen.test.tsx`; `checkin-ice.yaml` (1, 5, 7) | S9, S13 || PASS: 51210215554 unit; 51210277491 "Check-in with shake ice" passed |
+| UX-AC-11..13 | jt; dn | `GuestVisitSheet.test.tsx`; `queue-action-guest.test.ts` | S9, S6 || PASS: 51210215554 unit + functions |
+| UX-AC-14, 15, 24 | jt | `QueueOrderCard.test.tsx`, `WaitingForTeaCard.test.tsx` | S10 || PASS: 51210215554 unit |
+| UX-AC-16, 17 | jt; pg; mae | `VisitStatusScreen.test.tsx`; `0058` (AC-11); `checkin-ice.yaml` (16) | S10, S3, S13 || PASS: 51210215554 unit + db; 51210277491 checkin-ice passed |
+| UX-AC-18..21, 25 | vt; pw | `menu-editor.test.ts`; `menu.spec.ts` (L); `menu-a11y.spec.ts` | S8 || PASS: 51210215554 unit + web e2e |
+| UX-AC-26 | jt; vt | no-colour/no-icon assertions; `theme-contrast.test.ts` unedited | S9, S10 || PASS: 51210215554 unit; theme-contrast not in diff |
+| UX-AC-22, 23, 24 manual half | manual | `sdlc/releases/R1.1.md` | release || pending (release) |
+| Intent metric 1 (100 % shakes with ice at an ice centre) | pg; manual | `0058` matrix; staging count query | S3, release || PASS (pg half): 51210215554 db; staging pending |
+| Intent metric 3 (check-in < 60 s) | nightly; manual | T7/T8 (S16); staging stopwatch | S16, release || pending (S16, release) |
+| Intent metric 5 (no regression) | all | S13 full suite + S16 nightly | S13, S16 || PASS (S13 half): 51210215554 + 51210277491 (24/24) attempt 1; S16 pending |
 
 ## Approved existing-test edits (owner: intent gate Q-7 22 Dec 12:19 and spec gate O-1 22 Dec 18:26; value swaps (V) or behaviour by design (B), never weaker)
 - **pgTAP:** `0028_grants_04.test.sql:181, 204` (10-arg signature) and `:197` (`proargnames` + `p_ice_id`) — V; `0037_grants_05.test.sql:393–397` (10-arg signature), `:403` (attribute guard by signature) — V; `0052_grants_07b.test.sql:52, 54, 55` (9-arg guest signature; expected string l.56 unchanged) and `:92–93` (`visit_kind` attnum 24 no longer last on the two staff views; `console_audit_events` row stays last; no "ice_label is last" pin, rule T-1) — V; `0050_characterization_07b.test.sql:642` (diag), `:654–655` (signature, `args=…,int4,uuid`, new `md5=` literal, P-4) — V; `0038_reads_05.test.sql:97` (`cols05` + `'ice_label:text'`), `:105`, `:107` (24 → 25) — V; `0029_menu_reads_04.test.sql:171–174` (`my_visits` array + `'ice_label:text'`, description) — V.
@@ -533,3 +533,7 @@ Checked against architecture.md (main da660fa), the approved spec.md (Data model
 - **State:** static checks run locally: `pnpm test:unit` exit 0 (fail 0), incl. `S4 the real flow set is 24 flows`, test-pitfalls (b) maestro real tree 0 findings, combo-copy UX-AC-2, maestro-taps all ok, wiring c14 (fixed 16-flow list, unaffected). `checkin.js` syntax-checked. No red expected: the flow is proven in S13's labelled run (the product code is already on the branch).
 - **Assumptions:** [Likely] Maestro `checked: false` matches the unselected ChoiceTiles (`accessibilityState.checked` false). [Likely] the deep link from the running wallet opens Confirm as the QR path does (D-51). [Certain] no regex quantifier on any `${…}` line; pool phone only; no fixture wallet write. testIDs needed: none new (`order-ice-group`, `order-ice-error` already added in S9).
 - **Next:** orchestrator S13 — label `mobile-e2e`, full suite + android e2e (all flows incl. `checkin-ice`, not SUBSET) on attempt 1; verifier checks S12 (pool phone only, `checkin.js` guard unchanged, `ACTORS` additive, the two recorded deviations).
+
+#### verifier · S12 + S13 · 2026-12-23 (recorded by orchestrator; Proof of done filled from the verifier report)
+- PASS: checkin-ice.yaml per plan (pool phone, settle, no fixture wallet); owner-default test edits stricter; ci 51210215554 + android-e2e 51210277491 attempt 1 green on 9ad21b3 (24/24 FULL, #44 summary flows=24 failed=0 phone_input=0 crash_anr=0 relaunch=0 settle_timeout=0; cold APK); native unchanged; diff ⊆ Files that change + recorded deviations; .github = S4 three additions; no test weakened.
+- Next: S14 reviewer (running).
