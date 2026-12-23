@@ -2,6 +2,7 @@ import {
   errorCopy,
   formatToken,
   nextStaffState,
+  queueActionFor,
   staffOrderStateLabel,
   type OrderState,
 } from '@wp/domain';
@@ -71,7 +72,8 @@ type CardActionArgs = {
 };
 
 /**
- * Per-card action state shared by `QueueOrderCard` and `WaitingForTeaCard`: sends `advance` from the shown state
+ * Per-card action state shared by `QueueOrderCard` and `WaitingForTeaCard`: sends `queueActionFor(state)` from the
+ * shown state (11: `start` for a queued order, `step` with the expected state otherwise)
  * through the screen's `useQueueAction`, keeps the server-confirmed state until the next read changes the row,
  * runs the beat and owns the card's error/info line and its focus move.
  */
@@ -179,13 +181,18 @@ export function useCardAction(args: CardActionArgs) {
   const run = useCallback(
     async (expected: OrderState, retry: boolean) => {
       if (!online || busyRef.current || beatRef.current || queueAction.pending(cardKey)) return;
+      const action = queueActionFor(expected);
+      if (!retry && action === null) return;
       busyRef.current = true;
       setSending(true);
       setLine(null);
       try {
         const outcome = retry
           ? await queueAction.retry(cardKey)
-          : await queueAction.send(cardKey, { action: 'advance', orderId, expectedState: expected });
+          : await queueAction.send(
+              cardKey,
+              action === 'start' ? { action: 'start', orderId } : { action: 'step', orderId, expectedState: expected },
+            );
         handle(outcome, expected);
       } finally {
         busyRef.current = false;

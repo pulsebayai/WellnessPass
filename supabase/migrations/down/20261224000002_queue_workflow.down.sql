@@ -1,8 +1,9 @@
 -- Rollback for 11-M2 20261224000002_queue_workflow (dev/staging only; never prod: not promoted). Run before
 -- 20261224000001.down. Spec 11 "Down scripts" M2.down. One-way once an environment holds 11 data (05 F1): the guard
 -- refuses (55000) and the fix is forward. Grows with M2 (plan AR-3): A3 reverses Parts 1, 3 (subset) and 4
--- (orders_before_insert); A4 reverses Part 6 (staff_queue) and Part 5 (queue_staff_names, tv_board). Never deletes a
--- row; the Part 2 backfill values go with the dropped columns.
+-- (orders_before_insert); A4 reverses Part 6 (staff_queue) and Part 5 (queue_staff_names, tv_board); A5 reverses Part 5
+-- (queue_start_order, queue_advance_order, close_visit), Part 4 (orders_before_update, visit_state_check) and Part 3
+-- (orders_owner_shape). Never deletes a row; the Part 2 backfill values go with the dropped columns.
 
 -- 1. guard
 do $$ begin
@@ -64,6 +65,239 @@ $$;
 revoke execute on function public.tv_board(text) from public, authenticated;
 grant execute on function public.tv_board(text) to anon, service_role;
 
+-- 2d. A5 (cut-over): drop queue_start_order; queue_advance_order, close_visit and visit_state_check → 05 bodies verbatim
+-- (20261210000002, 20261210000001), orders_before_update → 10's body verbatim (20261222000002 Part 3; spec erratum F-3:
+-- 10's, not 05's). ACLs restated as in their sources. orders_owner_shape is dropped in step 3.
+drop function public.queue_start_order(uuid, uuid, text, uuid);
+
+create or replace function public.queue_advance_order(p_actor uuid, p_request_id uuid, p_request_hash text, p_order_id uuid,
+                                           p_expected_state public.order_state)
+returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_resp jsonb;
+  v_order public.orders%rowtype;
+  v_membership uuid;
+  v_to public.order_state;
+  v_active boolean;
+  v_visit public.visits%rowtype;
+  v_state public.order_state;
+  v_tea public.order_state;
+  v_shake public.order_state;
+  v_unlocked boolean := false;
+  v_completed boolean := false;
+  v_role text;
+begin
+  -- (0) request shape (not stored)
+  if p_actor is null or p_request_id is null or p_request_hash is null or p_request_hash !~ '^[0-9a-f]{64}$'
+     or p_order_id is null or p_expected_state is null then
+    return jsonb_build_object('ok', false, 'code', 'invalid_request');
+  end if;
+
+  -- (1) replay
+  v_resp := public.idempotent_response(p_actor, p_request_id, p_request_hash);
+  if v_resp is not null then
+    return v_resp;
+  end if;
+
+  -- (2) PIN change pending (not stored)
+  if private.user_pin_pending(p_actor) then
+    return jsonb_build_object('ok', false, 'code', 'pin_change_required');
+  end if;
+
+  -- (3) order (no lock), authZ, edge (not stored)
+  select * into v_order from public.orders o where o.id = p_order_id;
+  if not found then
+    return jsonb_build_object('ok', false, 'code', 'not_found');
+  end if;
+  if v_order.center_id not in (select private.user_center_ids(p_actor, '{staff,center_admin}')) then
+    return jsonb_build_object('ok', false, 'code', 'forbidden');
+  end if;
+  v_to := case
+            when v_order.kind = 'tea' and p_expected_state = 'queued' then 'preparing'
+            when v_order.kind = 'tea' and p_expected_state = 'preparing' then 'served'
+            when v_order.kind = 'tea' and p_expected_state = 'served' then 'completed'
+            when v_order.kind = 'shake' and p_expected_state = 'queued' then 'preparing'
+            when v_order.kind = 'shake' and p_expected_state = 'preparing' then 'served'
+          end::public.order_state;
+  if v_to is null then
+    return jsonb_build_object('ok', false, 'code', 'invalid_transition');
+  end if;
+
+  -- (4) claim
+  v_resp := private.idem_claim(p_actor, p_request_id, 'order.advance', p_request_hash);
+  if v_resp is not null then
+    return v_resp;
+  end if;
+
+  -- (5) locks (membership → center → visit → orders), state-dependent codes (stored), mutation
+  select v.membership_id into v_membership from public.visits v where v.id = v_order.visit_id;  -- immutable
+  perform 1 from public.center_memberships m where m.id = v_membership for update;
+  select c.is_active into v_active from public.centers c where c.id = v_order.center_id for share;
+  select * into v_visit from public.visits v where v.id = v_order.visit_id for update;
+  perform 1 from public.orders o where o.visit_id = v_order.visit_id order by o.kind for update;
+  select o.state into v_state from public.orders o where o.id = p_order_id;
+
+  if not coalesce(v_active, false) then
+    v_resp := jsonb_build_object('ok', false, 'code', 'center_inactive');
+  elsif v_visit.status <> 'active' then
+    v_resp := jsonb_build_object('ok', false, 'code', 'visit_not_active', 'visitStatus', v_visit.status,
+                                 'endReason', v_visit.end_reason);
+  elsif v_state <> v_to and v_state <> p_expected_state then
+    v_resp := jsonb_build_object('ok', false, 'code', 'state_changed', 'currentState', v_state,
+                                 'tokenNo', v_visit.token_no, 'visitStatus', v_visit.status);
+  end if;
+  if v_resp is not null then
+    perform private.idem_complete(p_actor, p_request_id, v_resp);
+    return v_resp;
+  end if;
+
+  if v_state <> v_to then
+    update public.orders set state = v_to where id = p_order_id;
+    if v_order.kind = 'tea' and v_to = 'completed' then
+      update public.orders set state = 'queued' where visit_id = v_order.visit_id and kind = 'shake' and state = 'locked';
+      v_unlocked := found;
+    elsif v_order.kind = 'shake' and v_to = 'served' then
+      update public.visits set status = 'completed', end_reason = 'served' where id = v_order.visit_id;
+      v_completed := true;
+    end if;
+
+    -- (6) audit: the actor's one active role at this center
+    select ra.role::text into v_role from public.role_assignments ra
+     where ra.user_id = p_actor and ra.center_id = v_order.center_id and ra.revoked_at is null
+       and ra.role in ('staff', 'center_admin');
+    insert into public.audit_events (actor_id, actor_role, action, object_type, object_id, center_id, reason,
+                                     before, after, request_id)
+    values (p_actor, v_role, 'order.advanced', 'order', p_order_id, v_order.center_id, null,
+            jsonb_build_object('state', v_state),
+            jsonb_build_object('state', v_to, 'kind', v_order.kind, 'visit_id', v_order.visit_id,
+                               'token_no', v_visit.token_no, 'shake_unlocked', v_unlocked,
+                               'visit_completed', v_completed),
+            p_request_id);
+  end if;
+
+  -- (7) complete (current values after the write; a noop reports them unchanged)
+  select o.state into v_tea from public.orders o where o.visit_id = v_order.visit_id and o.kind = 'tea';
+  select o.state into v_shake from public.orders o where o.visit_id = v_order.visit_id and o.kind = 'shake';
+  select v.status into v_visit.status from public.visits v where v.id = v_order.visit_id;
+  v_resp := jsonb_build_object('ok', true, 'noop', v_state = v_to, 'orderId', p_order_id, 'kind', v_order.kind,
+                               'state', v_to, 'visitId', v_order.visit_id, 'visitStatus', v_visit.status,
+                               'tokenNo', v_visit.token_no, 'teaState', v_tea, 'shakeState', v_shake);
+  perform private.idem_complete(p_actor, p_request_id, v_resp);
+  return v_resp;
+end;
+$$;
+revoke execute on function public.queue_advance_order(uuid, uuid, text, uuid, public.order_state)
+  from public, anon, authenticated;
+grant execute on function public.queue_advance_order(uuid, uuid, text, uuid, public.order_state)
+  to service_role;
+
+create or replace function private.close_visit(p_visit_id uuid, p_reason public.visit_end_reason) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_visit public.visits%rowtype;
+  v_tea_before public.order_state;
+  v_shake_before public.order_state;
+  v_tea_after public.order_state;
+  v_shake_after public.order_state;
+begin
+  if p_reason is null or p_reason not in ('staff_cancelled', 'day_closed') then
+    raise exception 'close_visit: invalid reason';
+  end if;
+  select * into v_visit from public.visits v where v.id = p_visit_id for update;
+  if not found or v_visit.status <> 'active' then
+    raise exception 'close_visit: visit not active';
+  end if;
+  perform 1 from public.orders o where o.visit_id = p_visit_id order by o.kind for update;
+  select o.state into v_tea_before from public.orders o where o.visit_id = p_visit_id and o.kind = 'tea';
+  select o.state into v_shake_before from public.orders o where o.visit_id = p_visit_id and o.kind = 'shake';
+
+  update public.orders set state = 'cancelled'
+   where visit_id = p_visit_id and state in ('locked', 'queued', 'preparing');
+  update public.visits set status = 'cancelled', end_reason = p_reason where id = p_visit_id;
+
+  select o.state into v_tea_after from public.orders o where o.visit_id = p_visit_id and o.kind = 'tea';
+  select o.state into v_shake_after from public.orders o where o.visit_id = p_visit_id and o.kind = 'shake';
+  return jsonb_build_object('tea_before', v_tea_before, 'shake_before', v_shake_before,
+                            'tea_after', v_tea_after, 'shake_after', v_shake_after,
+                            'token_no', v_visit.token_no, 'service_day', v_visit.service_day,
+                            'center_id', v_visit.center_id);
+end;
+$$;
+revoke execute on function private.close_visit(uuid, public.visit_end_reason)
+  from public, anon, authenticated, service_role;
+
+create or replace function private.visit_state_check() returns trigger
+language plpgsql security invoker set search_path = '' as $$
+declare
+  v_id uuid;
+  v_status public.visit_status;
+  v_tea public.order_state;
+  v_shake public.order_state;
+begin
+  -- spec: v_id := case tg_table_name when 'orders' then new.visit_id else new.id end (as IF: a CASE expression
+  -- would resolve new.visit_id on a visits row too)
+  if tg_table_name = 'orders' then
+    v_id := new.visit_id;
+  else
+    v_id := new.id;
+  end if;
+  select v.status into v_status from public.visits v where v.id = v_id;
+  select o.state into v_tea from public.orders o where o.visit_id = v_id and o.kind = 'tea';
+  select o.state into v_shake from public.orders o where o.visit_id = v_id and o.kind = 'shake';
+  if not coalesce(case v_status
+       when 'active' then v_tea in ('queued', 'preparing', 'served', 'completed')
+                          and (v_tea <> 'completed' or v_shake in ('queued', 'preparing'))
+                          and (v_tea = 'completed' or v_shake = 'locked')
+       when 'completed' then v_tea = 'completed' and v_shake = 'served'
+       when 'cancelled' then v_tea in ('served', 'completed', 'cancelled') and v_shake = 'cancelled'
+     end, false) then
+    raise exception 'visits: state mismatch' using errcode = '23514';
+  end if;
+  return null;
+end;
+$$;
+revoke execute on function private.visit_state_check() from public, anon, authenticated, service_role;
+
+create or replace function private.orders_before_update() returns trigger
+language plpgsql security invoker set search_path = '' as $$
+begin
+  if (new.id, new.visit_id, new.user_id, new.center_id, new.kind, new.item_id, new.item_code, new.item_label,
+      new.temperature_id, new.temperature_code, new.temperature_label, new.ice_id, new.ice_code, new.ice_label,
+      new.surprise, new.created_at)
+     is distinct from
+     (old.id, old.visit_id, old.user_id, old.center_id, old.kind, old.item_id, old.item_code, old.item_label,
+      old.temperature_id, old.temperature_code, old.temperature_label, old.ice_id, old.ice_code, old.ice_label,
+      old.surprise, old.created_at) then
+    raise exception 'orders: only state, state_changed_at and queued_at may change' using errcode = '42501';
+  end if;
+  if not coalesce((old.kind::text, old.state::text, new.state::text) in (
+       ('tea', 'queued', 'preparing'), ('tea', 'preparing', 'served'), ('tea', 'served', 'completed'),
+       ('tea', 'queued', 'cancelled'), ('tea', 'preparing', 'cancelled'),
+       ('shake', 'locked', 'queued'), ('shake', 'queued', 'preparing'), ('shake', 'preparing', 'served'),
+       ('shake', 'locked', 'cancelled'), ('shake', 'queued', 'cancelled'), ('shake', 'preparing', 'cancelled')),
+     false) then
+    raise exception 'orders: invalid transition' using errcode = '23514';
+  end if;
+  new.queued_at := old.queued_at;
+  new.preparing_at := old.preparing_at;
+  new.served_at := old.served_at;
+  new.completed_at := old.completed_at;
+  new.cancelled_at := old.cancelled_at;
+  case new.state
+    when 'queued' then new.queued_at := pg_catalog.now();
+    when 'preparing' then new.preparing_at := pg_catalog.now();
+    when 'served' then new.served_at := pg_catalog.now();
+    when 'completed' then new.completed_at := pg_catalog.now();
+    when 'cancelled' then new.cancelled_at := pg_catalog.now();
+    else null;
+  end case;
+  new.state_changed_at := pg_catalog.now();
+  return new;
+end;
+$$;
+revoke execute on function private.orders_before_update() from public, anon, authenticated, service_role;
+
 -- 2. orders_before_insert (10 verbatim, from 20261222000002):
 create or replace function private.orders_before_insert() returns trigger
 language plpgsql security invoker set search_path = '' as $$
@@ -113,6 +347,7 @@ revoke execute on function private.orders_before_insert() from public, anon, aut
 -- 3. index and constraints; orders_preparing_time (05 text, from 20261210000001) and orders_shape (10 text, from
 -- 20261222000002) restored.
 drop index public.orders_one_open_per_owner;
+alter table public.orders drop constraint orders_owner_shape;
 alter table public.orders drop constraint orders_ready_time;
 alter table public.orders drop constraint orders_preparing_time,
   add constraint orders_preparing_time check (state not in ('preparing', 'served', 'completed') or preparing_at is not null);

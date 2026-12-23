@@ -5,14 +5,22 @@
 /** Order kind; structurally equal to checkin.ts `OrderKind`. */
 export type QueueOrderKind = 'tea' | 'shake';
 /** Order state; structurally equal to checkin.ts `OrderState`. */
-export type QueueOrderState = 'locked' | 'queued' | 'preparing' | 'served' | 'completed' | 'cancelled';
+export type QueueOrderState = 'locked' | 'queued' | 'preparing' | 'ready' | 'served' | 'completed' | 'cancelled';
 
-const ORDER_STATE_VALUES: readonly QueueOrderState[] = ['locked', 'queued', 'preparing', 'served', 'completed', 'cancelled'];
+const ORDER_STATE_VALUES: readonly QueueOrderState[] = [
+  'locked',
+  'queued',
+  'preparing',
+  'ready',
+  'served',
+  'completed',
+  'cancelled',
+];
 
-/** FR-9: the next state for the staff primary action per kind and state (no entry = no staff action). */
+/** FR-9 (11: + ready): the next state for the staff primary action per kind and state (no entry = no staff action). */
 export const STAFF_NEXT_STATE = {
-  tea: { queued: 'preparing', preparing: 'served', served: 'completed' },
-  shake: { queued: 'preparing', preparing: 'served' },
+  tea: { queued: 'preparing', preparing: 'ready', ready: 'served', served: 'completed' },
+  shake: { queued: 'preparing', preparing: 'ready', ready: 'served' },
 } as const;
 
 const hasOwn = (o: object, k: string): boolean => Object.prototype.hasOwnProperty.call(o, k);
@@ -24,10 +32,50 @@ export function nextStaffState(kind: QueueOrderKind, state: QueueOrderState): Qu
   return hasOwn(edges, state) ? (edges[state] ?? null) : null;
 }
 
+/** 11: an order is open (held by its owner, one per person) while preparing or ready. */
+export const OPEN_ORDER_STATES = ['preparing', 'ready'] as const;
+export type OpenOrderState = (typeof OPEN_ORDER_STATES)[number];
+
+export function isOpenOrderState(s: unknown): s is OpenOrderState {
+  return s === 'preparing' || s === 'ready';
+}
+
+/** 11: the queue-action a staff tap sends for an order in `state` ('start' picks up a queued order), or null. */
+export function queueActionFor(state: QueueOrderState): 'start' | 'step' | null {
+  if (state === 'queued') return 'start';
+  if (state === 'preparing' || state === 'ready' || state === 'served') return 'step';
+  return null;
+}
+
+/**
+ * 11 (AR-6): the FIFO-first row among `queued` rows, by (queuedAt, tokenNo, orderId) — the SQL order of
+ * queue_start_order. A client hint only: the server decides (not_next). Returns the row itself or null.
+ */
+export function fifoFirst<T extends { state: QueueOrderState; queuedAt: string; tokenNo: number; orderId: string }>(
+  rows: readonly T[],
+): T | null {
+  let best: T | null = null;
+  let bestAt = 0;
+  for (const r of rows) {
+    if (r.state !== 'queued') continue;
+    const at = Date.parse(r.queuedAt);
+    if (
+      best === null ||
+      at < bestAt ||
+      (at === bestAt && (r.tokenNo < best.tokenNo || (r.tokenNo === best.tokenNo && r.orderId < best.orderId)))
+    ) {
+      best = r;
+      bestAt = at;
+    }
+  }
+  return best;
+}
+
 export const VISIT_END_REASONS = ['served', 'staff_cancelled', 'day_closed'] as const;
 export type VisitEndReason = (typeof VISIT_END_REASONS)[number];
 
-export const QUEUE_ACTIONS = ['advance', 'tea_done', 'cancel', 'refund', 'guest'] as const;
+/** 11 (AR-5): `advance` is retired (a pre-11 body is invalid_request); `takeover` joins in A6. */
+export const QUEUE_ACTIONS = ['start', 'step', 'tea_done', 'cancel', 'refund', 'guest'] as const;
 export type QueueAction = (typeof QUEUE_ACTIONS)[number];
 
 /** Client time limit for one queue-action call. */
@@ -113,7 +161,8 @@ export type StaffQueueColumn = (typeof STAFF_QUEUE_COLUMNS)[number];
 
 /** queue-action request bodies (spec API, queue-action step 5). */
 export type QueueRequest =
-  | { action: 'advance'; idempotencyKey: string; orderId: string; expectedState: QueueOrderState }
+  | { action: 'start'; idempotencyKey: string; orderId: string }
+  | { action: 'step'; idempotencyKey: string; orderId: string; expectedState: QueueOrderState }
   | { action: 'tea_done'; idempotencyKey: string; visitId: string }
   | { action: 'cancel'; idempotencyKey: string; visitId: string; reason: string; refund: boolean }
   | { action: 'refund'; idempotencyKey: string; visitId: string; reason: string }
@@ -136,7 +185,8 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const isUuid = (v: unknown): boolean => typeof v === 'string' && UUID_RE.test(v);
 
 const KEYS: Record<QueueAction, readonly string[]> = {
-  advance: ['action', 'idempotencyKey', 'orderId', 'expectedState'],
+  start: ['action', 'idempotencyKey', 'orderId'],
+  step: ['action', 'idempotencyKey', 'orderId', 'expectedState'],
   tea_done: ['action', 'idempotencyKey', 'visitId'],
   cancel: ['action', 'idempotencyKey', 'visitId', 'reason', 'refund'],
   refund: ['action', 'idempotencyKey', 'visitId', 'reason'],
@@ -148,8 +198,8 @@ const OPTIONAL_KEYS: Partial<Record<QueueAction, readonly string[]>> = { guest: 
 
 /**
  * Checks a queue-action body. Order (P-5 / I-1): (1) invalid_request for any shape fault; (2) invalid_transition
- * for an expectedState with no staff edge for any kind (locked, completed, cancelled; the body has no kind, so
- * shake `served` is left to SQL); (3) reason_required when reason is null or trimmed outside 3–200.
+ * for a `step` expectedState with no step edge for any kind (locked, queued, completed, cancelled; the body has no
+ * kind, so shake `served` is left to SQL); (3) reason_required when reason is null or trimmed outside 3–200.
  */
 export function validateQueueRequest(
   body: unknown,
@@ -167,11 +217,16 @@ export function validateQueueRequest(
   if (!Object.keys(b).every((k) => expected.includes(k) || optional.includes(k))) return bad;
   if (!isUuid(b.idempotencyKey)) return bad;
 
-  if (action === 'advance') {
+  if (action === 'start') {
+    if (!isUuid(b.orderId)) return bad;
+    return { ok: true, value: b as QueueRequest };
+  }
+
+  if (action === 'step') {
     if (!isUuid(b.orderId)) return bad;
     const s = b.expectedState;
     if (typeof s !== 'string' || !(ORDER_STATE_VALUES as readonly string[]).includes(s)) return bad;
-    if (s !== 'queued' && s !== 'preparing' && s !== 'served') return { ok: false, code: 'invalid_transition' };
+    if (s !== 'preparing' && s !== 'ready' && s !== 'served') return { ok: false, code: 'invalid_transition' };
     return { ok: true, value: b as QueueRequest };
   }
 

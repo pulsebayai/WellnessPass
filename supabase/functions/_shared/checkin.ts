@@ -6,7 +6,7 @@ export const ORDER_KINDS = ['tea', 'shake'] as const;
 export type OrderKind = (typeof ORDER_KINDS)[number];
 
 /** M1 enum `order_state`, in enum order. 04 writes only queued (tea) and locked (shake); cancelled is reserved for 05. */
-export const ORDER_STATES = ['locked', 'queued', 'preparing', 'served', 'completed', 'cancelled'] as const;
+export const ORDER_STATES = ['locked', 'queued', 'preparing', 'ready', 'served', 'completed', 'cancelled'] as const;
 export type OrderState = (typeof ORDER_STATES)[number];
 
 /** M1 enum `visit_status`, in enum order. */
