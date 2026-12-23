@@ -236,7 +236,7 @@ None open. All gates use the approved spec decisions and the standing instructio
 - S5 (owner default, standing instruction 22 Dec 23:09): approved existing-test edit 5 (`menu.spec.ts` l.156–165, + 'Platform admins' after 'Check-in poster') landed in S5 (1323089), not S7, because the nav link lands in S5. S7 must not re-apply it. Same commit: S3 helper `revokePlatformRows` sets `revoked_at` = max(created_at, runner clock) — determinism fix, no assertion changed (flaky in 51165622142).
 - S4 (orchestrator, from verifier 23 Dec): the plan's "waits observed" log line per race is not in the functions log (the JUnit reporter drops console.log); the wait is a passing assertion instead (08-B menu-concurrency precedent). Races 5–7 set-up order adjusted so the races can run beside the active fixture admin; ACs unchanged (verifier PASS).
 - S7 fix 2 (L-10; orchestrator ruling, owner default, standing instruction 22 Dec 23:09; precedent 13's `ConsoleShell` fix): `apps/web/components/console/CenterPicker.tsx` (outside "Files that change") — CSS only: label row `min-w-0 max-w-full flex-wrap gap-x-2 gap-y-1`, select `min-w-0 max-w-full`, so the header "Active center" picker wraps/shrinks inside a 320 px viewport at 200 % text (UX-AC-17 measured 48 px overflow from it on every console page for a multi-center viewer, run 51206131636). No behaviour, copy, accessible name or label association change. `ConsoleShell.tsx` not needed, unchanged.
-(none)
+- S7 (L-10; recorded after the S11a review, I-1): `apps/web/e2e/test-utils/platform-admins.ts` is a new S7 e2e helper on a test path, written by the tester (60126b9, a93426f) and not listed in "Files that change".
 
 ## Session log
 

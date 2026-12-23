@@ -39,13 +39,15 @@ function MaskedPhoneText({ masked }: { masked: string }) {
   const last4 = masked.startsWith('+91') ? masked.slice(-4) : '';
   const tail = last4 ? masked.slice(-11) : masked;
   const head = last4 ? masked.slice(0, -11) : '';
+  // No phone ending (the '•••' fallback): read as is, like StaffTable's MaskedPhone.
+  if (!last4) return <span className="whitespace-nowrap">{tail}</span>;
   return (
     <>
       <span aria-hidden="true">
         {head}
         <span className="whitespace-nowrap">{tail}</span>
       </span>
-      {last4 && <span className="sr-only">phone ending {last4.split('').join(' ')}</span>}
+      <span className="sr-only">phone ending {last4.split('').join(' ')}</span>
     </>
   );
 }

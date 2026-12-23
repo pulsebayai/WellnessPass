@@ -382,8 +382,10 @@ const PA_CAP_REASON = `You can have up to ${PLATFORM_ADMINS_MAX} platform admins
 const PA_OFFLINE_REASON = 'Connect to the internet to make changes.';
 // Narrow widths at 200 % text (ux §2b): buttons grow in height and wrap instead of overflowing.
 const PA_WRAP = '[overflow-wrap:anywhere]';
-const paPrimary = `${primaryButtonClass.replace('h-12', 'min-h-12').replace('px-5', 'px-3 sm:px-5')} ${PA_WRAP}`;
-const paSecondary = `${secondaryButtonClass.replace('h-12', 'min-h-12').replace('px-5', 'px-3 sm:px-5')} ${PA_WRAP}`;
+const paPrimary =
+  'min-h-12 rounded-xl bg-green px-3 sm:px-5 font-semibold text-paper focus:outline-none focus-visible:ring-2 focus-visible:ring-green focus-visible:ring-offset-2 disabled:opacity-50 [overflow-wrap:anywhere]';
+const paSecondary =
+  'min-h-12 rounded-xl border border-line px-3 sm:px-5 font-medium text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-green disabled:opacity-50 [overflow-wrap:anywhere]';
 const PA_ADD_BASE =
   'min-h-12 w-full rounded-xl px-3 font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-green focus-visible:ring-offset-2 sm:px-5 md:w-auto';
 const PA_ADD_ENABLED = `${PA_ADD_BASE} bg-green text-paper ${PA_WRAP}`;
@@ -434,10 +436,16 @@ function PhoneLine({ masked }: { masked: string }) {
   const last4 = masked.startsWith('+91') ? masked.slice(-4) : '';
   return (
     <p className="mt-2 text-sm text-muted">
-      <span aria-hidden="true" className="whitespace-nowrap">
-        {masked}
-      </span>
-      {last4 && <span className="sr-only">phone ending {last4.split('').join(' ')}</span>}
+      {last4 ? (
+        <>
+          <span aria-hidden="true" className="whitespace-nowrap">
+            {masked}
+          </span>
+          <span className="sr-only">phone ending {last4.split('').join(' ')}</span>
+        </>
+      ) : (
+        <span className="whitespace-nowrap">{masked}</span>
+      )}
     </p>
   );
 }

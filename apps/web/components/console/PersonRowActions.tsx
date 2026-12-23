@@ -276,10 +276,16 @@ export function ResetPinDialog({
         )}
         {platform && (
           <p className="mt-2 text-sm text-muted">
-            <span aria-hidden="true" className="whitespace-nowrap">
-              {person.maskedPhone}
-            </span>
-            {last4 && <span className="sr-only">phone ending {last4.split('').join(' ')}</span>}
+            {last4 ? (
+              <>
+                <span aria-hidden="true" className="whitespace-nowrap">
+                  {person.maskedPhone}
+                </span>
+                <span className="sr-only">phone ending {last4.split('').join(' ')}</span>
+              </>
+            ) : (
+              <span className="whitespace-nowrap">{person.maskedPhone}</span>
+            )}
           </p>
         )}
         <p className="mt-2 text-sm">
