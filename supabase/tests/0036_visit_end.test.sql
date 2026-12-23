@@ -33,6 +33,8 @@
 -- check forced (`set constraints all immediate`) and deferred again, so a broken visit/order/debit shape fails on that
 -- line. Any error → {"raised": sqlstate, "message": …} with the call's effects rolled back: no case aborts the file
 -- (tester A-5), a missing function is a not-ok line.
+-- 11 A5 (E-5): the tea-served / tea-done walks set an owner at the start and pass `ready` (stale36, seed36); the
+-- AC-18 ready/owner cases of the closers are in 0064.
 -- Fixtures: test-utils/checkin_prelude_04.psql only (helpers; it writes nothing on load). pgTAP personas
 -- +91 90000 03060–03069 (ck_user 60–69), centers "E2E Vend G/H/P" (e2e-vend-*), menus "E2E Vend …"; in-transaction,
 -- rolled back (H-1). No fixture user, center or wallet is read or written.
@@ -135,7 +137,10 @@ begin
   insert into public.credit_ledger (id, membership_id, user_id, center_id, entry_type, quantity, visit_id)
   values (v_e, v_m, v_u, v_c, 'debit', -1, v_v);
   if p_shape in ('tea_served', 'tea_done') then
-    update public.orders set state = 'preparing' where id = v_t;
+    -- 11 A5 (E-5): the start sets an owner (orders: owner required) and the tea passes `ready` (11 A11: strict path
+    -- only, the pre-A5 fallback was removed)
+    update public.orders set state = 'preparing', owner_id = gen_random_uuid() where id = v_t;
+    update public.orders set state = 'ready' where id = v_t;
     update public.orders set state = 'served' where id = v_t;
   end if;
   if p_shape = 'tea_done' then
@@ -528,7 +533,10 @@ begin
   insert into public.credit_ledger (id, membership_id, user_id, center_id, entry_type, quantity, visit_id)
   values (v_e, v_m, v_u, v_c, 'debit', -1, v_v);
   if p_shape in ('tea_served', 'tea_done') then
-    update public.orders set state = 'preparing' where id = v_t;
+    -- 11 A5 (E-5): the start sets an owner (orders: owner required) and the tea passes `ready` (11 A11: strict path
+    -- only, the pre-A5 fallback was removed)
+    update public.orders set state = 'preparing', owner_id = gen_random_uuid() where id = v_t;
+    update public.orders set state = 'ready' where id = v_t;
     update public.orders set state = 'served' where id = v_t;
   end if;
   if p_shape = 'tea_done' then

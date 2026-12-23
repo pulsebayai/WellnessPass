@@ -206,7 +206,7 @@ function Row({ row }: { row: TvRow }): React.JSX.Element {
   const token = formatToken(row.token);
   const { label, icon } = tvStateDisplay(row.kind, row.state);
   return (
-    <li data-testid={`tv-row-${row.kind}-${token}`} className={icon === 'served' ? 'tv-row tv-served' : 'tv-row'}>
+    <li data-testid={`tv-row-${row.kind}-${token}`} className={icon === 'ready' ? 'tv-row tv-ready' : 'tv-row'}>
       <span className="tv-sr">{TV_COPY.srPrefix}</span>
       <span data-testid="tv-token" className="tv-token">
         {token}
@@ -231,8 +231,8 @@ const ICON_SHAPES: Record<TvIcon, React.JSX.Element> = {
       <path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor" />
     </>
   ),
-  // filled circle with a check cut out (even-odd hole)
-  served: (
+  // filled circle with a check cut out (even-odd hole); the 06 `served` icon, renamed `ready` in 11
+  ready: (
     <path
       d="M12 2a10 10 0 1 0 0 20a10 10 0 1 0 0-20zM6.5 12.6l1.8-1.8l2.2 2.2l5.2-5.2l1.8 1.8l-7 7z"
       fill="currentColor"

@@ -208,7 +208,8 @@ describe('lib/queue reads (AC-19a, AC-28, AC-31)', () => {
 });
 
 describe('lib/queue invokeQueueAction (AC-29; D-48 applied to staff actions)', () => {
-  const ADVANCE = { action: 'advance' as const, idempotencyKey: KEY_1, orderId: ORDER_1, expectedState: 'queued' as const };
+  // 11 A5 (E-16): `advance` retired; the action-agnostic transport is exercised with a `start` body.
+  const ADVANCE = { action: 'start' as const, idempotencyKey: KEY_1, orderId: ORDER_1 };
   const TEA_DONE = { action: 'tea_done' as const, idempotencyKey: KEY_1, visitId: VISIT_1 };
 
   afterEach(() => {

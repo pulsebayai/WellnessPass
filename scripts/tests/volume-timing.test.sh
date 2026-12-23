@@ -32,18 +32,22 @@
 #        count(debit) = count(visits), every visit exactly one −1 debit at its membership; 0 mismatches. From 07-B
 #        (O-10): member visits only, plus "no debit names a guest visit" (B6's PART1_MEMBER_SQL, all of dev).
 #     5d. 05 A19 (#8, AC-25) T10: psql step `T10`, ONE transaction as owner ending in its only rollback: member_check_in
-#        at vol-a for volume members 0032–0181, 50 teas → preparing and 25 other teas → completed via
-#        queue_advance_order (probe admin), a `t10|<active>|<preparing>|<completed>` line (must be t10|150|50|25), then
+#        at vol-a for volume members 0032–0181; 11 A10 (AC-28, spec NFR T10, ruled T-3): the queue is built by owner-role
+#        updates of public.orders (no queue function; the one-open-per-owner rule makes the 05 build impossible): 30 teas
+#        preparing + 20 ready, each with its own synthetic owner (gen_random_uuid()), 25 teas completed (their shakes
+#        queued); a `t10|<active>|<preparing>|<ready>|<completed>` line (must be t10|150|30|20|25), then
 #        3 warm-ups + 30 × (set local role authenticated; probe-admin claims; EXPLAIN ANALYZE staff_queue; reset role).
-#     5e. T11: psql step `T11`, 30 × `begin; <check-in member n>; t0; queue_advance_order(<its tea>, 'queued'); set
-#        constraints all immediate; t1` then `rollback;`, members 0182–0211; every call ok, p95 ≤ 50 ms.
-#     5f. T12: 20 × POST queue-action (probe admin, x-region ap-south-1, random orderId) → 404 not_found from
-#        ap-south-1 only; p95 ≤ 1.5 s, median reported.
+#     5e. T11 (11 A10): psql step `T11`, 30 × `begin; <check-in member n>; <FIFO-first queued tea at vol-a today: state
+#        'queued', current service_day, order by queued_at, token_no, id>; t0; queue_start_order(<probe admin>, …, <that
+#        order>); set constraints all immediate; t1` then `rollback;`, members 0182–0211; every call ok, p95 ≤ 50 ms.
+#     5f. T12: 20 × POST queue-action (probe admin, x-region ap-south-1, random orderId; 11 A10: body action `step`,
+#        expectedState `preparing`) → 404 not_found from ap-south-1 only; p95 ≤ 1.5 s, median reported.
 #     5g. T14: 20 × GET staff_queue?select=<STAFF_QUEUE_COLUMNS from packages/domain/src/queue.ts, read by node>&
 #        center_id=eq.<vol-a>&visit_status=eq.active → 200 + JSON array; p95 ≤ 1 s, median reported.
 #     5h. catalog: psql step `catalog` (read-only): wp-close-stale-visits present and every wp-* cron job active.
 #     5i. reconciliation parts 2–5: psql step `reconcile05` (read-only, all of dev): refunds, refunds per center,
-#        visit/order states, stale active visits (20-min grace after center-local midnight).
+#        visit/order states (11 A10: `ready` accepted exactly as visit_state_check, AC-5), stale active visits
+#        (20-min grace after center-local midnight).
 #     5j. maint nightly-green (owner decision 6, 11 Dec): the DB gates T1–T5, T7, T10 and T11 log their distribution
 #        (`distribution`) and are re-measured once on a breach (`confirm_on_breach`); a gate fails only if both p95s
 #        breach. No limit raised, no median gate; the HTTP gate T6 joins them (maint t6-confirm, see 5); the HTTP gates
@@ -53,7 +57,8 @@
 #        board request (headers apikey (anon key), Content-Type, Accept only; no Authorization, no sign-in), body
 #        {"p_center_slug":"vol-a"} → every reply 200 + a JSON array; p95 ≤ 1 s, median reported. HTTP gate: single-shot.
 #     5l. T16: psql step `T16`, ONE transaction as owner per measurement ending in its only rollback: T10's 150-visit
-#        queue at vol-a (members 0032–0181), a `t16|<active>` line (must be t16|150), then 3 warm-ups + 30 × (set local
+#        queue at vol-a (members 0032–0181; 11 A10: T10's owner-role build, ≥ 1 ready row), a `t16|<active>` line
+#        (must be t16|150), then 3 warm-ups + 30 × (set local
 #        role anon; EXPLAIN ANALYZE tv_board('vol-a'); reset role), no session claims; p95 ≤ 50 ms through db_gate
 #        (confirm-on-breach, as T10; a re-measure rebuilds the queue in a fresh transaction).
 #     5m. 07 A12 (AC-15; spec NFR T17, plan A-R6) T17, after T16: psql step `T17count` (read-only, audit rows at vol-a;
@@ -69,6 +74,11 @@
 #        reconcile07; B6's PART7_SQL): 7a guest visits with a ledger row, 7b without one tea + one shake (null user,
 #        the visit's center), 7c without exactly one matching visit.guest_created row, plus orphaned rows; one gate
 #        per sub-part; a missing or garbled line fails. Parts 3 and 6d count member visits only (B-4 (a)).
+#     5p. 11 A10 (AC-27): reconciliation part 8: psql step `reconcile11` (read-only, all of dev, after reconcile_guest;
+#        the canonical PART8_SQL of supabase/tests/functions/queue-workflow-concurrency.test.ts minus its per-centre
+#        lines): 8a one open order per owner, 8b every preparing/ready order has an owner, 8c FIFO at start (2 s
+#        tolerance), 8d owner-served orders have preparing_at ≤ ready_at ≤ served_at, 8e takeovers name two different
+#        owners in preparing/ready; one gate per sub-part; a missing or garbled line fails.
 #     6. Result lines in $TIMING_RESULTS_DIR/timing.txt (default <repo>/test-results/timing.txt). Any breach → exit 1.
 # Env (--full): DEV_DB_URL, SUPABASE_URL, SUPABASE_ANON_KEY, FIXTURE_PIN. No service key is used.
 # Never prints DEV_DB_URL (it holds the DB password), a PIN, a token, a phone or a name. psql output is never echoed
@@ -94,16 +104,19 @@ CHECKIN_HTTP_P95_LIMIT_MS=1500
 CHECKIN_DB_RUNS=30
 CHECKIN_HTTP_RUNS=20
 # 05 A19 (#8, AC-25; spec NFR Performance, Test strategy §7): T10 staff_queue DB (3 warm-ups + DB_RUNS EXPLAIN over a
-# 150-visit queue built and rolled back in the same transaction), T11 queue_advance_order DB, T12 queue-action HTTP
-# (refusal path, pinned), T14 staff_queue HTTP read (the read half of "interval + 1 s"); medians reported, not gated.
+# 150-visit queue built and rolled back in the same transaction), T11 queue_start_order DB (11 A10; was
+# queue_advance_order), T12 queue-action HTTP (refusal path, pinned), T14 staff_queue HTTP read (the read half of
+# "interval + 1 s"); medians reported, not gated.
 QUEUE_DB_P95_LIMIT_MS=50
 QUEUE_ACTION_HTTP_P95_LIMIT_MS=1500
 QUEUE_READ_HTTP_P95_LIMIT_MS=1000
-QUEUE_ADVANCE_DB_RUNS=30
+QUEUE_START_DB_RUNS=30
 QUEUE_ACTION_HTTP_RUNS=20
 QUEUE_READ_HTTP_RUNS=20
+# 11 A10 (spec NFR T10): 30 teas preparing + 20 ready (synthetic owners), 25 completed; the other 75 teas queued.
 T10_VISITS=150
-T10_PREPARING=50
+T10_PREPARING=30
+T10_READY=20
 T10_COMPLETED=25
 STALE_GRACE_MIN=20   # reconciliation part 5: 15-min job + 5 min grace after center-local midnight (D-54)
 MIN_LEDGER_ROWS=50000
@@ -271,14 +284,14 @@ self_test() {
   echo "# self-test verdict (05 A19, #8): T10/T11 p95 50.0 ms pass / 50.1 fail; T12 1500 ms pass / 1501 fail; T14 1000 ms pass / 1001 fail"
   got="$(verdict 50.0 "$QUEUE_DB_P95_LIMIT_MS")"; eq 'T10 staff_queue p95 50.0 ms → PASS' PASS "$got"
   got="$(verdict 50.1 "$QUEUE_DB_P95_LIMIT_MS")"; eq 'T10 staff_queue p95 50.1 ms → FAIL' FAIL "$got"
-  got="$(verdict 50.0 "$QUEUE_DB_P95_LIMIT_MS")"; eq 'T11 queue_advance_order p95 50.0 ms → PASS' PASS "$got"
-  got="$(verdict 50.1 "$QUEUE_DB_P95_LIMIT_MS")"; eq 'T11 queue_advance_order p95 50.1 ms → FAIL' FAIL "$got"
+  got="$(verdict 50.0 "$QUEUE_DB_P95_LIMIT_MS")"; eq 'T11 queue_start_order p95 50.0 ms → PASS' PASS "$got"
+  got="$(verdict 50.1 "$QUEUE_DB_P95_LIMIT_MS")"; eq 'T11 queue_start_order p95 50.1 ms → FAIL' FAIL "$got"
   got="$(verdict 1500 "$QUEUE_ACTION_HTTP_P95_LIMIT_MS")"; eq 'T12 queue-action p95 1500 ms → PASS' PASS "$got"
   got="$(verdict 1501 "$QUEUE_ACTION_HTTP_P95_LIMIT_MS")"; eq 'T12 queue-action p95 1501 ms → FAIL' FAIL "$got"
   got="$(verdict 1000 "$QUEUE_READ_HTTP_P95_LIMIT_MS")"; eq 'T14 staff_queue read p95 1000 ms → PASS' PASS "$got"
   got="$(verdict 1001 "$QUEUE_READ_HTTP_P95_LIMIT_MS")"; eq 'T14 staff_queue read p95 1001 ms → FAIL' FAIL "$got"
-  eq 'T10 queue 150 visits, 50 preparing, 25 completed; 3 + 30 EXPLAIN (AC-25)' '150 50 25 3 30' "$T10_VISITS $T10_PREPARING $T10_COMPLETED $WARMUPS $DB_RUNS"
-  eq 'T11 limit 50 ms, 30 calls (AC-25)' '50 30' "$QUEUE_DB_P95_LIMIT_MS $QUEUE_ADVANCE_DB_RUNS"
+  eq 'T10 queue 150 visits, 30 preparing, 20 ready, 25 completed; 3 + 30 EXPLAIN (AC-25; 11 A10)' '150 30 20 25 3 30' "$T10_VISITS $T10_PREPARING $T10_READY $T10_COMPLETED $WARMUPS $DB_RUNS"
+  eq 'T11 limit 50 ms, 30 calls (AC-25)' '50 30' "$QUEUE_DB_P95_LIMIT_MS $QUEUE_START_DB_RUNS"
   eq 'T12 limit 1500 ms, 20 calls (AC-25)' '1500 20' "$QUEUE_ACTION_HTTP_P95_LIMIT_MS $QUEUE_ACTION_HTTP_RUNS"
   eq 'T14 limit 1000 ms, 20 calls (AC-25)' '1000 20' "$QUEUE_READ_HTTP_P95_LIMIT_MS $QUEUE_READ_HTTP_RUNS"
   eq 'stale-visit grace 20 min after center-local midnight (D-54)' 20 "$STALE_GRACE_MIN"
@@ -313,6 +326,7 @@ self_test() {
   tv_board_self_test
   audit_read_self_test
   reconcile_guest_self_test
+  queue_workflow_self_test
 
   if [ "$fail" = 0 ]; then echo "volume-timing self-test: all cases pass"; else echo "volume-timing self-test: FAILURES"; fi
   return "$fail"
@@ -566,10 +580,10 @@ SQL
   checkin_db_time || fails=$((fails + 1))
   checkin_http_time || fails=$((fails + 1))
 
-  # 5d–5h. 05 A19 (#8, AC-25, AC-15 catalog): T10 staff_queue DB, T11 queue_advance_order DB (both rolled back),
+  # 5d–5h. 05 A19 (#8, AC-25, AC-15 catalog): T10 staff_queue DB, T11 queue_start_order DB (both rolled back),
   # T12 queue-action HTTP (refusal path, pinned), T14 staff_queue HTTP read, then the read-only job catalog check.
   queue_db_time || fails=$((fails + 1))
-  advance_db_time || fails=$((fails + 1))
+  start_db_time || fails=$((fails + 1))
   queue_action_http_time || fails=$((fails + 1))
   staff_queue_http_time || fails=$((fails + 1))
   catalog_check || fails=$((fails + 1))
@@ -592,6 +606,9 @@ SQL
   # 5o. 07-B B12 (AC-B11): reconciliation part 7 (guest visits; read-only, all of dev). One gate per failing sub-part.
   reconcile_guest
   fails=$((fails + RG_FAILS))
+  # 5p. 11 A10 (AC-27): reconciliation part 8 (queue workflow; read-only, all of dev). One gate per failing sub-part.
+  reconcile11
+  fails=$((fails + R11_FAILS))
 
   if [ "$fails" -eq 0 ]; then
     say "RESULT: PASS"
@@ -963,9 +980,36 @@ admin_sub() {
   fi
 }
 
-# queue_db_time: T10. One transaction as owner: 150 check-ins (members 0032–0181) at vol-a, 50 teas → preparing and
-# 25 other teas → completed via queue_advance_order (probe admin), the `t10|…` line, then 3 warm-ups + 30 EXPLAIN
-# ANALYZE of staff_queue as authenticated with the probe admin's claims; the single rollback comes last.
+# queue_build_sql <setting>: 11 A10 (spec NFR T10, ruled T-3). Prints the owner-role build of the T10/T16 queue over
+# the visits whose ids are in the transaction setting <setting> (comma-joined), teas in token order: the first
+# T10_PREPARING + T10_READY + T10_COMPLETED teas start (queued → preparing) with their own synthetic owner each
+# (owner_id = gen_random_uuid(); orders_before_update requires a non-null owner at the start and keeps it after), the
+# teas after the first T10_PREPARING go on to ready, the last T10_COMPLETED of them on to served and completed, and the
+# shakes of the completed teas unlock (locked → queued), so every visit keeps a consistent shape. No queue function
+# (the one-open-per-owner rule allows one open order per actor), no audit row; the caller's transaction rolls back.
+queue_build_sql() {
+  local ids="string_to_array(nullif(current_setting('$1'), ''), ',')::uuid[]"
+  local teas="select o.id from public.orders o join public.visits v on v.id = o.visit_id where o.kind = 'tea' and v.id = any ($ids) order by v.token_no"
+  cat <<SQL
+update public.orders t set state = 'preparing', owner_id = gen_random_uuid()
+ where t.id in ($teas limit $((T10_PREPARING + T10_READY + T10_COMPLETED)));
+update public.orders t set state = 'ready'
+ where t.id in ($teas offset $T10_PREPARING limit $((T10_READY + T10_COMPLETED)));
+update public.orders t set state = 'served'
+ where t.id in ($teas offset $((T10_PREPARING + T10_READY)) limit $T10_COMPLETED);
+update public.orders t set state = 'completed'
+ where t.id in ($teas offset $((T10_PREPARING + T10_READY)) limit $T10_COMPLETED);
+update public.orders s set state = 'queued'
+ where s.kind = 'shake' and s.state = 'locked'
+   and s.visit_id in (select o.visit_id from public.orders o
+                       where o.kind = 'tea' and o.state = 'completed' and o.visit_id = any ($ids));
+SQL
+}
+
+# queue_db_time: T10. One transaction as owner: 150 check-ins (members 0032–0181) at vol-a, the owner-role queue build
+# (queue_build_sql: 30 preparing + 20 ready teas with synthetic owners, 25 completed), the `t10|…` line, then 3
+# warm-ups + 30 EXPLAIN ANALYZE of staff_queue as authenticated with the probe admin's claims; the single rollback
+# comes last.
 queue_db_time() {
   db_gate T10 "staff_queue ($T10_VISITS-visit queue, rolled back)" "$QUEUE_DB_P95_LIMIT_MS" queue_db_measure
 }
@@ -1001,26 +1045,9 @@ begin
   perform set_config('wp.t10', array_to_string(ids, ','), true);
 end
 \$wp\$;
-do \$wp\$
-declare
-  o record;
-  i integer := 0;
-  a uuid := current_setting('wp.admin')::uuid;
-begin
-  for o in select t.id from public.orders t join public.visits v on v.id = t.visit_id
-            where t.kind = 'tea' and v.id = any (string_to_array(nullif(current_setting('wp.t10'), ''), ',')::uuid[])
-            order by v.token_no limit $((T10_PREPARING + T10_COMPLETED)) loop
-    i := i + 1;
-    perform public.queue_advance_order(a, gen_random_uuid(), repeat('0', 64), o.id, 'queued');
-    if i > $T10_PREPARING then
-      perform public.queue_advance_order(a, gen_random_uuid(), repeat('0', 64), o.id, 'preparing');
-      perform public.queue_advance_order(a, gen_random_uuid(), repeat('0', 64), o.id, 'served');
-    end if;
-  end loop;
-end
-\$wp\$;
+$(queue_build_sql wp.t10)
 select 't10|' || count(*) filter (where v.status = 'active') || '|' || count(*) filter (where t.state = 'preparing')
-       || '|' || count(*) filter (where t.state = 'completed')
+       || '|' || count(*) filter (where t.state = 'ready') || '|' || count(*) filter (where t.state = 'completed')
   from public.visits v join public.orders t on t.visit_id = v.id and t.kind = 'tea'
  where v.id = any (string_to_array(nullif(current_setting('wp.t10'), ''), ',')::uuid[]);
 SQL
@@ -1034,8 +1061,8 @@ SQL
   } > "$TMP/T10.sql"
   run_psql T10 "$TMP/T10.sql" -v "vol_a=$vol_a" -v "admin=$admin"
   line="$(grep -m 1 -E '^t10\|' "$TMP/T10.out" | tr -cd '0-9t|')"
-  if [ "$line" != "t10|$T10_VISITS|$T10_PREPARING|$T10_COMPLETED" ]; then
-    measure_fail T10 "T10 $label: FAIL (queue not built: want t10|$T10_VISITS|$T10_PREPARING|$T10_COMPLETED, got ${line:-no line})"
+  if [ "$line" != "t10|$T10_VISITS|$T10_PREPARING|$T10_READY|$T10_COMPLETED" ]; then
+    measure_fail T10 "T10 $label: FAIL (queue not built: want t10|$T10_VISITS|$T10_PREPARING|$T10_READY|$T10_COMPLETED, got ${line:-no line})"
     return 1
   fi
   if ! grep -oE '"Execution Time":[[:space:]]*[0-9.]+' "$TMP/T10.out" | awk '{ print $NF }' \
@@ -1047,26 +1074,28 @@ SQL
   p95 < "$TMP/T10.samples"
 }
 
-# advance_db_time: T11, 30 × (check-in of member n, then the timed queue_advance_order of its tea 'queued' →
-# preparing as the probe admin, deferred checks inside the window), each rolled back; members 0182–0211, as owner.
-advance_db_time() {
-  db_gate T11 "queue_advance_order (owner, $QUEUE_ADVANCE_DB_RUNS calls, rolled back)" "$QUEUE_DB_P95_LIMIT_MS" advance_db_measure
+# start_db_time: T11 (11 A10, spec NFR T11), 30 × (check-in of member n, then the FIFO-first queued tea at vol-a in
+# the current service day (state 'queued', order by queued_at, token_no, id: the function's own FIFO read) is picked
+# before the timed window, then the timed queue_start_order of that order as the probe admin, deferred checks inside
+# the window), each rolled back; members 0182–0211, as owner. Every call must answer ok.
+start_db_time() {
+  db_gate T11 "queue_start_order (owner, $QUEUE_START_DB_RUNS calls, rolled back)" "$QUEUE_DB_P95_LIMIT_MS" start_db_measure
 }
 
-advance_db_measure() {
-  local label="queue_advance_order (owner, $QUEUE_ADVANCE_DB_RUNS calls, rolled back)" admin n line code ms i=0
+start_db_measure() {
+  local label="queue_start_order (owner, $QUEUE_START_DB_RUNS calls, rolled back)" admin n line code ms i=0
   local -a lines
   admin="$(admin_sub)"
   if [ -z "$admin" ]; then measure_fail T11 "T11 $label: FAIL (probe admin sign-in has no user id)"; return 1; fi
   {
-    for n in $(seq 182 $((182 + QUEUE_ADVANCE_DB_RUNS - 1))); do
+    for n in $(seq 182 $((182 + QUEUE_START_DB_RUNS - 1))); do
       echo 'begin \;'
       printf "select set_config('wp.actor', coalesce((select m.user_id::text from public.center_memberships m join public.centers c on c.id = m.center_id where c.slug = 'vol-a' and m.phone_e164 = '+91900002%04d'), ''), true), set_config('wp.temp', %s, true), set_config('wp.shake', %s, true), set_config('wp.admin', :'admin', true) \\\\;\n" \
         $((n - 1)) "$(menu_id_sql tea_temperature)" "$(menu_id_sql shake)"
       echo "select set_config('wp.v', coalesce(public.member_check_in(nullif(current_setting('wp.actor'), '')::uuid, gen_random_uuid(), repeat('0', 64), 'vol-a', null, true, nullif(current_setting('wp.temp'), '')::uuid, nullif(current_setting('wp.shake'), '')::uuid, null) ->> 'visitId', ''), true) \\;"
-      echo "select set_config('wp.tea', coalesce((select o.id::text from public.orders o where o.visit_id = nullif(current_setting('wp.v'), '')::uuid and o.kind = 'tea'), ''), true) \\;"
+      echo "select set_config('wp.tea', coalesce((select o.id::text from public.orders o join public.visits v on v.id = o.visit_id join public.centers c on c.id = o.center_id where c.slug = 'vol-a' and o.kind = 'tea' and o.state = 'queued' and v.service_day = private.service_day(c.timezone, now()) order by o.queued_at, v.token_no, o.id limit 1), ''), true) \\;"
       echo "select set_config('wp.t0', clock_timestamp()::text, true) \\;"
-      echo "select set_config('wp.r', public.queue_advance_order(current_setting('wp.admin')::uuid, gen_random_uuid(), repeat('0', 64), nullif(current_setting('wp.tea'), '')::uuid, 'queued')::text, true) \\;"
+      echo "select set_config('wp.r', public.queue_start_order(current_setting('wp.admin')::uuid, gen_random_uuid(), repeat('0', 64), nullif(current_setting('wp.tea'), '')::uuid)::text, true) \\;"
       echo 'set constraints all immediate \;'
       echo "select 't11|' || case when x.r ->> 'ok' = 'true' then 'ok' else coalesce(x.r ->> 'code', 'unknown') end || '|' || round((extract(epoch from clock_timestamp() - current_setting('wp.t0')::timestamptz) * 1000)::numeric, 3) from (select nullif(current_setting('wp.r'), '')::jsonb as r) x;"
       echo 'rollback;'
@@ -1074,8 +1103,8 @@ advance_db_measure() {
   } > "$TMP/T11.sql"
   run_psql T11 "$TMP/T11.sql" -v "admin=$admin"
   mapfile -t lines < <(grep -E '^t11\|' "$TMP/T11.out")
-  if [ "${#lines[@]}" -ne "$QUEUE_ADVANCE_DB_RUNS" ]; then
-    measure_fail T11 "T11 $label: FAIL (expected $QUEUE_ADVANCE_DB_RUNS results, got ${#lines[@]})"
+  if [ "${#lines[@]}" -ne "$QUEUE_START_DB_RUNS" ]; then
+    measure_fail T11 "T11 $label: FAIL (expected $QUEUE_START_DB_RUNS results, got ${#lines[@]})"
     return 1
   fi
   : > "$TMP/T11.samples"
@@ -1102,13 +1131,14 @@ new_uuid() {
   cat /proc/sys/kernel/random/uuid 2>/dev/null || node -e 'console.log(crypto.randomUUID())'
 }
 
-# queue_action_http_time: T12, 20 × queue-action `advance` of a random (absent) order as the probe admin, pinned to
-# $PINNED_REGION. A reply counts only if it is 404 not_found from x-sb-edge-region $PINNED_REGION (nothing written).
+# queue_action_http_time: T12, 20 × queue-action `step` (expectedState preparing; 11 A10) of a random (absent) order
+# as the probe admin, pinned to $PINNED_REGION. A reply counts only if it is 404 not_found from x-sb-edge-region
+# $PINNED_REGION (nothing written).
 queue_action_http_time() {
   local label="queue-action" n res status p m region
   : > "$TMP/T12.samples"
   for n in $(seq 1 "$QUEUE_ACTION_HTTP_RUNS"); do
-    printf '{"action":"advance","idempotencyKey":"%s","orderId":"%s","expectedState":"queued"}' \
+    printf '{"action":"step","idempotencyKey":"%s","orderId":"%s","expectedState":"preparing"}' \
       "$(new_uuid)" "$(new_uuid)" > "$TMP/queue.json"
     rm -f "$TMP/queue.hdr"
     res="$(curl -sS -o "$TMP/queue.resp" -D "$TMP/queue.hdr" -w '%{http_code} %{time_total}' -X POST "$API/functions/v1/queue-action" \
@@ -1258,10 +1288,10 @@ select 'r3|' || count(*) filter (where coalesce(f.n, 0) > coalesce(cv.n, 0)) || 
   left join (select v.center_id, count(*) as n from public.visits v where v.status = 'cancelled' and v.kind = 'member' group by v.center_id) cv
          on cv.center_id = c.id;
 -- Part 4 (AC-13): every visit has exactly one tea and one shake order, and its status and their states form one of
--- the consistent shapes (the visit_state_check rule).
+-- the consistent shapes (the visit_state_check rule; 11 A10, AC-5: ready in the active branch).
 select 'r4|' || count(*) filter (where not coalesce(x.n = 2 and case x.status
-           when 'active' then x.tea in ('queued', 'preparing', 'served', 'completed')
-                              and (x.tea <> 'completed' or x.shake in ('queued', 'preparing'))
+           when 'active' then x.tea in ('queued', 'preparing', 'ready', 'served', 'completed')
+                              and (x.tea <> 'completed' or x.shake in ('queued', 'preparing', 'ready'))
                               and (x.tea = 'completed' or x.shake = 'locked')
            when 'completed' then x.tea = 'completed' and x.shake = 'served'
            when 'cancelled' then x.tea in ('served', 'completed', 'cancelled') and x.shake = 'cancelled'
@@ -1362,7 +1392,7 @@ tv_board_http_time() {
 }
 
 # tv_board_db_time: T16. One transaction as owner per measurement: T10's 150-visit queue (check-ins of members
-# 0032–0181 at vol-a, 50 teas → preparing and 25 other teas → completed via queue_advance_order as the probe admin),
+# 0032–0181 at vol-a, then queue_build_sql: 30 preparing + 20 ready teas with synthetic owners, 25 completed),
 # the `t16|<active visits>` line, then 3 warm-ups + 30 EXPLAIN ANALYZE of tv_board('vol-a') as anon (no claims); the
 # single rollback comes last. A confirm-on-breach re-measure rebuilds the queue in a fresh transaction.
 tv_board_db_time() {
@@ -1398,24 +1428,7 @@ begin
   perform set_config('wp.t16', array_to_string(ids, ','), true);
 end
 \$wp\$;
-do \$wp\$
-declare
-  o record;
-  i integer := 0;
-  a uuid := current_setting('wp.admin')::uuid;
-begin
-  for o in select t.id from public.orders t join public.visits v on v.id = t.visit_id
-            where t.kind = 'tea' and v.id = any (string_to_array(nullif(current_setting('wp.t16'), ''), ',')::uuid[])
-            order by v.token_no limit $((T10_PREPARING + T10_COMPLETED)) loop
-    i := i + 1;
-    perform public.queue_advance_order(a, gen_random_uuid(), repeat('0', 64), o.id, 'queued');
-    if i > $T10_PREPARING then
-      perform public.queue_advance_order(a, gen_random_uuid(), repeat('0', 64), o.id, 'preparing');
-      perform public.queue_advance_order(a, gen_random_uuid(), repeat('0', 64), o.id, 'served');
-    end if;
-  end loop;
-end
-\$wp\$;
+$(queue_build_sql wp.t16)
 select 't16|' || count(*) filter (where v.status = 'active')
   from public.visits v
  where v.id = any (string_to_array(nullif(current_setting('wp.t16'), ''), ',')::uuid[]);
@@ -1794,6 +1807,130 @@ SQL
     line="$(grep -m 1 -E "^r$part\\|" "$TMP/reconcile_guest.out")"
     say "$(rg_line "$part" "$line")" || true
     rg_line "$part" "$line" >/dev/null || RG_FAILS=$((RG_FAILS + 1))
+  done
+}
+
+# r11_line <part> <psql line>: the timing.txt line of reconciliation part <part> (8a–8e) from its `r<part>|<m>|<n>`
+# line; exit 0 when it passes (m = 0), 1 when m > 0 or the line is missing or garbled (`… no usable result FAIL`).
+r11_line() {
+  local part="$1" line="$2" what unit m n
+  case "$part" in
+    8a) what="reconciliation-8a (one open order per owner; all of dev, read-only)"; unit="open orders" ;;
+    8b) what="reconciliation-8b (every preparing/ready order has an owner)"; unit="open orders" ;;
+    8c) what="reconciliation-8c (FIFO at start, 2 s tolerance)"; unit="started orders" ;;
+    8d) what="reconciliation-8d (owner-served: preparing_at <= ready_at <= served_at)"; unit="served orders" ;;
+    8e) what="reconciliation-8e (takeovers: two different owners, state preparing or ready)"; unit="takeovers" ;;
+    *) return 1 ;;
+  esac
+  if ! [[ "$line" =~ ^r$part\|([0-9]+)\|([0-9]+)$ ]]; then
+    echo "$what: no usable result FAIL"
+    return 1
+  fi
+  m="$((10#${BASH_REMATCH[1]}))"; n="$((10#${BASH_REMATCH[2]}))"
+  if [ "$m" -eq 0 ]; then
+    echo "$what: 0 mismatches over $n $unit PASS"
+    return 0
+  fi
+  echo "$what: $m mismatches over $n $unit FAIL"
+  return 1
+}
+
+# reconcile11: reconciliation part 8 (11 A10, AC-27; spec Data model → Reconciliation part 8, Test strategy §4) over
+# every center of the target (read-only transaction, after reconcile_guest). The inner text is tester A's canonical
+# PART8_SQL (supabase/tests/functions/queue-workflow-concurrency.test.ts) verbatim, minus the lines carrying its
+# one-centre predicate (all of dev here); the outer select only turns its one row into the lines
+# `r8a|<m>|<open orders>`, `r8b|<m>|<open orders>`, `r8c|<m>|<started orders>`, `r8d|<m>|<served orders>`,
+# `r8e|<m>|<takeovers>`. 8c tolerates an enqueue still committing for 2 s (spec Risk 3). Prints only counts. Sets
+# R11_FAILS to the number of failing sub-parts (a missing or garbled line fails).
+reconcile11() {
+  local part line
+  R11_FAILS=0
+  cat > "$TMP/reconcile11.sql" <<'SQL'
+start transaction read only;
+with p as (
+with s as (
+  select o.id, o.center_id, o.kind, o.queued_at, o.preparing_at, v.token_no, v.service_day
+    from public.orders o
+    join public.visits v on v.id = o.visit_id
+   where exists (select 1 from public.audit_events a
+                  where a.object_type = 'order' and a.object_id = o.id
+                    and a.action = 'order.advanced' and a.after ->> 'state' = 'preparing'
+                    and a.after ? 'owner_id')
+), op as (
+  select o.id, o.owner_id
+    from public.orders o
+   where o.state in ('preparing', 'ready')
+), sv as (
+  select a.object_type, a.object_id
+    from public.audit_events a
+   where a.action = 'order.advanced' and a.after ->> 'state' = 'served' and a.after ? 'owner_id'
+), tk as (
+  select a.before, a.after
+    from public.audit_events a
+   where a.action = 'order.taken_over'
+)
+select (select count(*) from (select op.owner_id from op where op.owner_id is not null
+                                group by op.owner_id having count(*) > 1) x)::int as r8a,
+       (select count(*) from op where op.owner_id is null)::int as r8b,
+       (select count(*) from s o
+          join public.orders p on p.center_id = o.center_id and p.kind = o.kind and p.id <> o.id
+          join public.visits pv on pv.id = p.visit_id and pv.service_day = o.service_day
+         where (p.queued_at, pv.token_no) < (o.queued_at, o.token_no)
+           and p.queued_at <= o.preparing_at - interval '2 seconds'
+           and coalesce(p.preparing_at, p.cancelled_at, 'infinity') > o.preparing_at)::int as r8c,
+       (select count(*) from sv
+         where not exists (select 1 from public.orders o
+                            where sv.object_type = 'order' and o.id = sv.object_id
+                              and o.preparing_at <= o.ready_at and o.ready_at <= o.served_at))::int as r8d,
+       (select count(*) from tk
+         where not coalesce(tk.before ->> 'owner_id' is not null and tk.after ->> 'owner_id' is not null
+                            and tk.before ->> 'owner_id' <> tk.after ->> 'owner_id'
+                            and tk.after ->> 'state' in ('preparing', 'ready'), false))::int as r8e,
+       (select count(*) from op)::int as open_orders,
+       (select count(*) from s)::int as started,
+       (select count(*) from sv)::int as served,
+       (select count(*) from tk)::int as takeovers
+)
+select x.line
+  from p
+  cross join lateral (values (1, 'r8a|' || p.r8a || '|' || p.open_orders),
+                             (2, 'r8b|' || p.r8b || '|' || p.open_orders),
+                             (3, 'r8c|' || p.r8c || '|' || p.started),
+                             (4, 'r8d|' || p.r8d || '|' || p.served),
+                             (5, 'r8e|' || p.r8e || '|' || p.takeovers)) as x(n, line)
+ order by x.n;
+rollback;
+SQL
+  run_psql reconcile11 "$TMP/reconcile11.sql"
+  for part in 8a 8b 8c 8d 8e; do
+    line="$(grep -m 1 -E "^r$part\\|" "$TMP/reconcile11.out")"
+    say "$(r11_line "$part" "$line")" || true
+    r11_line "$part" "$line" >/dev/null || R11_FAILS=$((R11_FAILS + 1))
+  done
+}
+
+# 11 A10 self-test (called from self_test; dynamic scope: uses its `eq`, sets its `fail`). Pins the T10 fixture
+# (30 preparing + 20 ready + 25 completed of 150), the T11/T12 constants and the part 8 line parsing (8a–8e). No
+# connection.
+queue_workflow_self_test() {
+  local got rc f
+  echo "# self-test verdict (11 A10, AC-27/AC-28): T10 fixture t10|150|30|20|25, T11 queue_start_order 30 calls, T12 step 20 calls; reconcile11 8a–8e parsed, 0 → PASS, nonzero → FAIL, missing or garbled → no usable result FAIL"
+  eq 'T10 fixture 150 visits: 30 preparing + 20 ready (synthetic owners) + 25 completed' '150 30 20 25' "$T10_VISITS $T10_PREPARING $T10_READY $T10_COMPLETED"
+  eq 'T10 fixture fits in 150 visits (75 teas started, 75 queued)' yes "$([ $((T10_PREPARING + T10_READY + T10_COMPLETED)) -le "$T10_VISITS" ] && echo yes || echo no)"
+  eq 'T11 queue_start_order: limit 50 ms, 30 calls' '50 30' "$QUEUE_DB_P95_LIMIT_MS $QUEUE_START_DB_RUNS"
+  got="$(r11_line 8a 'r8a|0|3')"; rc=$?
+  eq 'reconcile11 8a clean → PASS' 'rc=0 reconciliation-8a (one open order per owner; all of dev, read-only): 0 mismatches over 3 open orders PASS' "rc=$rc $got"
+  got="$(r11_line 8b 'r8b|2|3')"; rc=$?
+  eq 'reconcile11 8b 2 mismatches → FAIL' 'rc=1 reconciliation-8b (every preparing/ready order has an owner): 2 mismatches over 3 open orders FAIL' "rc=$rc $got"
+  got="$(r11_line 8c 'r8c|1|5')"; rc=$?
+  eq 'reconcile11 8c 1 skipped order → FAIL' 'rc=1 reconciliation-8c (FIFO at start, 2 s tolerance): 1 mismatches over 5 started orders FAIL' "rc=$rc $got"
+  got="$(r11_line 8d 'r8d|0|4')"; rc=$?
+  eq 'reconcile11 8d clean → PASS' 'rc=0 reconciliation-8d (owner-served: preparing_at <= ready_at <= served_at): 0 mismatches over 4 served orders PASS' "rc=$rc $got"
+  got="$(r11_line 8e 'r8e|01|01')"; rc=$?
+  eq 'reconcile11 8e leading zeros read as decimal' 'rc=1 reconciliation-8e (takeovers: two different owners, state preparing or ready): 1 mismatches over 1 takeovers FAIL' "rc=$rc $got"
+  for f in '8a:' '8b:r8b|x|y' '8c:r8c|-1|5' '8d:r8d|0' '8e:r8e|0|1|2' '8e:r8d|0|4'; do
+    got="$(r11_line "${f%%:*}" "${f#*:}")"; rc=$?
+    eq "reconcile11 part ${f%%:*} line '${f#*:}' → no usable result FAIL" 'rc=1 yes' "rc=$rc $(grep -q ': no usable result FAIL$' <<<"$got" && echo yes || echo no)"
   done
 }
 

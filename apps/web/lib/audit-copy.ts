@@ -52,6 +52,7 @@ const ACTION_LABELS: Record<string, string> = {
   'visit.cancelled': 'Visit cancelled',
   'visit.day_closed': 'Visit ended at day close',
   'visit.guest_created': 'Guest visit added',
+  'order.taken_over': 'Took over',
   'menu.item_added': 'Menu item added',
   'menu.item_renamed': 'Menu item renamed',
   'menu.reordered': 'Menu order changed',
@@ -86,6 +87,7 @@ const STATE_WORDS: Record<string, string> = {
   locked: 'Waiting for tea',
   queued: 'In queue',
   preparing: 'Preparing',
+  ready: 'Ready',
   served: 'Served',
   completed: 'Done',
   cancelled: 'Cancelled',
@@ -148,6 +150,7 @@ export function auditActionLabel(action: string, after: unknown): string {
   if (action === 'order.advanced') {
     const a = obj(after);
     if (a.state === 'preparing') return 'Started preparing';
+    if (a.state === 'ready') return 'Marked ready';
     if (a.state === 'served') return 'Marked served';
     if (a.state === 'completed' && a.kind === 'tea') return 'Tea done';
     return OTHER_CHANGE;
@@ -347,6 +350,13 @@ export function auditSummary(row: Pick<AuditRow, 'action' | 'before' | 'after' |
         after.shake_unlocked === true ? 'shake unlocked' : undefined,
         after.visit_completed === true ? 'visit complete' : undefined,
       ]);
+    }
+    case 'order.taken_over': {
+      // 11 (C-3): "{Tea|Shake} · token {t} · {state}"; the owner ids never leave here.
+      const kind = own(KIND_WORDS, after.kind);
+      const state = own(STATE_WORDS, after.state);
+      if (!kind || !token || !state) return DASH;
+      return join([kind, `token ${token}`, state]);
     }
     case 'menu.item_added':
       return join([own(MENU_KIND_WORDS, after.kind), menuLabel(after.label)]);

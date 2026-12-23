@@ -305,17 +305,24 @@ async function queueAction(staff: ThrowawayUser, body: Record<string, unknown>, 
   }
 }
 
-/** Tea queued → preparing → served → completed, shake queued → preparing → served: the visit ends `completed`. */
+/**
+ * Tea queued → preparing → ready → served → completed, shake queued → preparing → ready → served: the visit ends
+ * `completed`. 11 A5 (U-2): `start` leaves queued, `step` the rest; one staff walks it (it holds one open token at a time).
+ */
 async function serveVisit(staff: ThrowawayUser, visitId: string) {
   const steps: ['tea' | 'shake', string][] = [
     ['tea', 'queued'],
     ['tea', 'preparing'],
+    ['tea', 'ready'],
     ['tea', 'served'],
     ['shake', 'queued'],
     ['shake', 'preparing'],
+    ['shake', 'ready'],
   ];
   for (const [kind, expectedState] of steps) {
-    await queueAction(staff, { action: 'advance', orderId: await orderOf(visitId, kind), expectedState }, `advance ${kind} from ${expectedState}`);
+    const orderId = await orderOf(visitId, kind);
+    const body = expectedState === 'queued' ? { action: 'start', orderId } : { action: 'step', orderId, expectedState };
+    await queueAction(staff, body, `${String(body.action)} ${kind} from ${expectedState}`);
   }
 }
 

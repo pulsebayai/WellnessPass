@@ -3,17 +3,17 @@ import { POSTGREST_MAX_ROWS } from '@/lib/member-roster-query';
 import { centerServiceDay, validTimezone } from '@/lib/service-day';
 
 // 08-A queue monitor read (spec API §1, §9 rulings 9, 10, 15, 16; FR-1, FR-2). Reads the active visits of the center's
-// current service day under the viewer's RLS and returns the open orders (queued|preparing) plus count lines. No ids,
+// current service day under the viewer's RLS and returns the open orders (queued|preparing|ready, 11) plus count lines. No ids,
 // names or phones are selected (AC-A2). Any error, null data, unreadable timezone or rejection → null (no partial rows).
 
-export type MonitorRow = { tokenNo: number; visitKind: 'member' | 'guest'; kind: 'tea' | 'shake'; state: 'queued' | 'preparing'; queuedAt: string };
+export type MonitorRow = { tokenNo: number; visitKind: 'member' | 'guest'; kind: 'tea' | 'shake'; state: 'queued' | 'preparing' | 'ready'; queuedAt: string };
 export type MonitorSnapshot = {
   serviceDay: string;
   serverNow: string;
   timezone: string;
   tea: MonitorRow[];
   shake: MonitorRow[];
-  open: { tea: { queued: number; preparing: number }; shake: { queued: number; preparing: number } };
+  open: { tea: { queued: number; preparing: number; ready: number }; shake: { queued: number; preparing: number; ready: number } };
   context: { teaServed: number; shakeLocked: number }; // count lines only (UX-3), never rows
 };
 
@@ -69,7 +69,7 @@ export async function loadQueueMonitor(centerId: string): Promise<MonitorSnapsho
       for (const o of v.orders ?? []) {
         if (o.kind === 'tea' && o.state === 'served') teaServed += 1;
         if (o.kind === 'shake' && o.state === 'locked') shakeLocked += 1;
-        if ((o.state === 'queued' || o.state === 'preparing') && (o.kind === 'tea' || o.kind === 'shake') && typeof o.queued_at === 'string') {
+        if ((o.state === 'queued' || o.state === 'preparing' || o.state === 'ready') && (o.kind === 'tea' || o.kind === 'shake') && typeof o.queued_at === 'string') {
           const row: MonitorRow = { tokenNo: v.token_no, visitKind, kind: o.kind, state: o.state, queuedAt: o.queued_at };
           (o.kind === 'tea' ? tea : shake).push(row);
         }
@@ -86,8 +86,8 @@ export async function loadQueueMonitor(centerId: string): Promise<MonitorSnapsho
       tea,
       shake,
       open: {
-        tea: { queued: count(tea, 'queued'), preparing: count(tea, 'preparing') },
-        shake: { queued: count(shake, 'queued'), preparing: count(shake, 'preparing') },
+        tea: { queued: count(tea, 'queued'), preparing: count(tea, 'preparing'), ready: count(tea, 'ready') },
+        shake: { queued: count(shake, 'queued'), preparing: count(shake, 'preparing'), ready: count(shake, 'ready') },
       },
       context: { teaServed, shakeLocked },
     };

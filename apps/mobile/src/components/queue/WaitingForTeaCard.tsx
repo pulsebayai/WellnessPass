@@ -8,7 +8,7 @@ import { GUEST_SUMMARY_WORD, GUEST_TEA_HINT, GuestTag } from './GuestTag';
 import { CardLine, MoreButton, QueuePrimary, shakeDrinks, spokenShakeDrinks, tokenDigits, useCardAction } from './QueueOrderCard';
 
 // Shake tab "Waiting for tea" card (05 UX §2c section, §0 3–5): one compact card per visit whose shake is `locked`.
-// "Tea done" (staff `advance` of the tea from `served`) only when tea is served; same busy, beat, vibration,
+// "Tea done" (staff `step` of the tea from `served`) only when tea is served; same busy, beat, vibration,
 // no-answer and state_changed rules as the order card. After the beat the card renders nothing; the screen's next
 // read moves the visit to the shake queue.
 
@@ -19,7 +19,8 @@ const TEA_TEXT: Partial<Record<OrderState, string>> = {
 };
 const OFFLINE_REASON = 'Connect to the internet to update orders.';
 
-const staysWaiting = (state: OrderState) => TEA_TEXT[state] !== undefined;
+// 11-A: a `ready` tea still waits (not served yet); no new copy here until 11-B replaces this card (C-3).
+const staysWaiting = (state: OrderState) => TEA_TEXT[state] !== undefined || state === 'ready';
 const teaLabel = (state: OrderState) => staffOrderStateLabel('tea', state)?.label;
 
 type Props = {

@@ -235,15 +235,16 @@ select distinct m[1] as action
 select diag('char-07 audit actions: '
             || (select string_agg(action, ',' order by action collate "C") from pg_temp.t42_actions));
 -- 08-B spec §9 #3 (R-B3A): M 1701 writes the five menu.* actions; current ⊆ recorded ∪ {07 and 08-B additions}
+-- 11 A6 (E-5): 11-M2 queue_take_over_order writes order.taken_over; added to the additions
 select is(
-  array(select action from pg_temp.t42_actions where action not in ('credit.adjusted', 'visit.guest_created', 'menu.item_added', 'menu.item_deactivated', 'menu.item_reactivated', 'menu.item_renamed', 'menu.reordered', 'role.platform_admin_added', 'account.platform_admin_created', 'role.platform_admin_removed', 'account.platform_admin_pin_reset')
+  array(select action from pg_temp.t42_actions where action not in ('credit.adjusted', 'visit.guest_created', 'menu.item_added', 'menu.item_deactivated', 'menu.item_reactivated', 'menu.item_renamed', 'menu.reordered', 'role.platform_admin_added', 'account.platform_admin_created', 'role.platform_admin_removed', 'account.platform_admin_pin_reset', 'order.taken_over')
          order by action collate "C"),
   array['account.created', 'account.pin_changed', 'account.pin_reset', 'center.created', 'center.deactivated',
         'center.reactivated', 'credit.granted', 'credit.opening_balance', 'credit.refunded', 'credit.voided',
         'member.attached', 'member.created', 'member.paused', 'member.renamed', 'member.resumed', 'order.advanced',
         'platform.settings_changed', 'role.assigned', 'role.removed', 'visit.cancelled', 'visit.checked_in',
         'visit.day_closed'],
-  'char-07: audit action literals — the 22 recorded 06 actions ⊆ current ⊆ recorded ∪ {credit.adjusted, visit.guest_created, menu.* (08-B: item_added, item_deactivated, item_reactivated, item_renamed, reordered), 12 platform-admin actions (role.platform_admin_added, account.platform_admin_created, role.platform_admin_removed, account.platform_admin_pin_reset)}');
+  'char-07: audit action literals — the 22 recorded 06 actions ⊆ current ⊆ recorded ∪ {credit.adjusted, visit.guest_created, menu.* (08-B: item_added, item_deactivated, item_reactivated, item_renamed, reordered), 12 platform-admin actions (role.platform_admin_added, account.platform_admin_created, role.platform_admin_removed, account.platform_admin_pin_reset), order.taken_over (11)}');
 
 select * from finish();
 rollback;

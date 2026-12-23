@@ -10,9 +10,12 @@ appId: com.pulsebay.wellnesspass
 name: Staff cancel a guest visit, no refund
 onFlowStart:
   - setAirplaneMode: disabled
+  # 11 A8: FIFO and one-open hygiene (spec Test strategy §5): E2E Center starts with no active visit.
+  - runScript: { file: scripts/queue.js, env: { ACTION: drain, CENTER: e2e-center } }
   - runScript: { file: scripts/queue.js, env: { ACTION: end_guests, CENTER: e2e-center } }
 onFlowComplete:
   - runScript: { file: scripts/queue.js, env: { ACTION: end_guests, CENTER: e2e-center } }
+  - runScript: { file: scripts/queue.js, env: { ACTION: drain, CENTER: e2e-center } }
 ---
 - clearState
 - runScript: scripts/settle.js

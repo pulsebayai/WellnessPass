@@ -74,6 +74,10 @@ create function pg_temp.adv45(p_n int, p_order text, p_expected text) returns js
   select pg_temp.call45(format(
     'select public.queue_advance_order(%L::uuid, %L::uuid, %L::text, %L::uuid, %L::public.order_state)',
     pg_temp.fx('S'), pg_temp.k45(p_n), pg_temp.h45(p_n), pg_temp.fx(p_order), p_expected)) $$;
+-- 11 A5 (E-5): queued is left only through public.queue_start_order (S becomes the owner, then steps through ready)
+create function pg_temp.st45(p_n int, p_order text) returns jsonb language sql as $$
+  select pg_temp.call45(format('select public.queue_start_order(%L::uuid, %L::uuid, %L::text, %L::uuid)',
+    pg_temp.fx('S'), pg_temp.k45(p_n), pg_temp.h45(p_n), pg_temp.fx(p_order))) $$;
 -- CA adjusts +1 linked to a visit (A3 writer)
 create function pg_temp.adj45(p_n int, p_m text, p_visit text, p_reason text) returns jsonb language sql as $$
   select pg_temp.call45(format(
@@ -123,10 +127,13 @@ declare r jsonb; v_shape text;
 begin
   r := pg_temp.cv45(1, 'v5:XA2@A:now', false);
   if r ->> 'ok' is distinct from 'true' then return 'cancel v5:XA2@A:now: ' || r::text; end if;
-  r := pg_temp.adv45(2, 'o5:SM@A:now:shake', 'queued');
-  if r ->> 'ok' is distinct from 'true' then return 'advance SM shake queued: ' || r::text; end if;
+  -- 11 A5: start, Ready, Served (11 A11: strict path only, the pre-A5 05 walk was removed)
+  r := pg_temp.st45(2, 'o5:SM@A:now:shake');
+  if r ->> 'ok' is distinct from 'true' then return 'start SM shake: ' || r::text; end if;
   r := pg_temp.adv45(3, 'o5:SM@A:now:shake', 'preparing');
-  if r ->> 'ok' is distinct from 'true' then return 'advance SM shake preparing: ' || r::text; end if;
+  if r ->> 'ok' is distinct from 'true' then return 'step SM shake preparing: ' || r::text; end if;
+  r := pg_temp.adv45(4, 'o5:SM@A:now:shake', 'ready');
+  if r ->> 'ok' is distinct from 'true' then return 'step SM shake ready: ' || r::text; end if;
   perform set_config('role', 'none', true);
   select string_agg(format('%s=%s/%s', x.label, v.status, coalesce(v.end_reason::text, '-')), ' ' order by x.label)
     into v_shape

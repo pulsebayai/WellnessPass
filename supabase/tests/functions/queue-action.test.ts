@@ -7,6 +7,11 @@
 // idempotencyKey) → rpc by action (advance → queue_advance_order, tea_done → member_complete_tea, cancel →
 // queue_cancel_visit, refund → queue_refund_visit) → map (ok 200; known code → its status, body verbatim; else 500).
 // No CORS headers.
+// 11 A5 (E-4, owner 21 Dec 18:59; spec AC-1/AC-6/AC-9/AC-12/AC-14/AC-15/AC-22): `advance` is retired (a pre-11 body →
+// 400 invalid_request before SQL); `start` → queue_start_order (idempotency action order.start), `step` →
+// queue_advance_order (preparing → ready → served by the owner; tea served → completed by any staff). Responses of
+// start/step gain ownerId; member tea_done is unchanged. Setup walks (test-utils rpcAdvance) start with the walking
+// staff as owner and pass ready. The AC-5 two-staff race now ends in one 200 and one 409 state_changed (AC-9).
 // Targets (H-5): every case that creates data runs only on the local stack or hosted dev (`WRITES`); on any other
 // target only the token-less parity case runs (writes nothing). Hosted dev = N (regression.yml nightly, once the
 // builder adds this file to its Deno list); `ignore: !LOCAL` = L only: expired token (forged with the local JWT secret),
@@ -38,9 +43,9 @@ import {
 } from './test-utils/checkin.ts';
 import { gatewayTest, restartOnGateway, throwIfGateway } from './test-utils/gateway.ts';
 import {
-  type Actor, advanceBody, balanceOfMembership, callQueue, cancelBody, checkInPoolMember, deactivateReusableCenter, diffWrites,
-  endVisit, ensureMembership, ensureRole, grant, IDEM, leftoverGuard, NONE, poolUser, queueCenter, type QueueMember,
-  queueRequestHash, type QVisit, reconcile05, refundBody, rpcAdvance, serveVisit, teaDoneBody, visitState, walkTea,
+  type Actor, balanceOfMembership, legacyAdvanceBody, callQueue, cancelBody, checkInPoolMember, deactivateReusableCenter, diffWrites,
+  drainLeftovers, endVisit, ensureMembership, ensureRole, grant, IDEM, leftoverGuard, NONE, poolUser, queueCenter, type QueueMember,
+  queueRequestHash, type QVisit, reconcile05, refundBody, rpcAdvance, serveVisit, startBody, stepBody, teaDoneBody, visitState, walkTea,
   type Writes, writes,
 } from './test-utils/queue.ts';
 
@@ -52,8 +57,10 @@ const LOCAL = /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/.test(URL_) && SE
 const DEV_HOSTED = /^https:\/\/ywubiirafqprhipoihak\.supabase\.co\/?$/.test(URL_) && SERVICE !== '';
 const WRITES = LOCAL || DEV_HOSTED;
 
-/** AC-1 response keys (spec AC-1; noop answers carry the same keys). */
+/** AC-1 response keys of member tea_done (unchanged by 11). */
 const ADVANCE_KEYS = ['kind', 'noop', 'ok', 'orderId', 'shakeState', 'state', 'teaState', 'tokenNo', 'visitId', 'visitStatus'];
+/** 11 AC-6/AC-12: start and step answers carry ownerId too. */
+const STEP_KEYS = ['kind', 'noop', 'ok', 'orderId', 'ownerId', 'shakeState', 'state', 'teaState', 'tokenNo', 'visitId', 'visitStatus'];
 /** AC-9 response keys (no balance, O-5). */
 const CANCEL_KEYS = ['endReason', 'ok', 'refundEntryId', 'shakeState', 'teaState', 'tokenNo', 'visitId', 'visitStatus'];
 /** AC-10 refund response keys (no balance, O-5). */
@@ -125,6 +132,9 @@ function ctx(): Promise<Ctx> {
     assertEquals(paRoles.data, [], 'precondition: the platform admin has no role at the queue center');
     const pa = { ...paP, s: await sessionFor(paP.id, admin) };
     await leftoverGuard(admin, staff1.id, a.id, [staff2.id, pool1.id, pool2.id]);
+    // 11 A10 (O-1 (a), owner 22 Dec 23:09; C-9): dev/local only — leftover active visits at this centre and visits
+    // holding an open order of this file's staff (FIFO / one-open rule since 11) are cancelled without refund.
+    await drainLeftovers(admin, { allowed: WRITES, centerId: a.id, actorAtCenter: staff1.id, staffIds: [staff1.id, staff2.id, ca.id], label: 'queue-action' });
     return { a, staff1, staff2, ca, pool1, pool2, pa };
   })();
   return ctxP;
@@ -161,7 +171,7 @@ function assertUnauthorized(r: Res, label: string) {
 
 async function orderRow(id: string) {
   const { data, error } = await admin.from('orders')
-    .select('state, state_changed_at, queued_at, preparing_at, served_at, completed_at, cancelled_at').eq('id', id).single();
+    .select('state, state_changed_at, queued_at, preparing_at, ready_at, served_at, completed_at, cancelled_at').eq('id', id).single();
   if (error) throw new Error(`order read: ${error.message}`);
   return data;
 }
@@ -206,7 +216,7 @@ gatewayTest('self-check (no network): request hash = SHA-256 of the canonical bo
 });
 
 gatewayTest('AC-7 token-less parity (any target, writes nothing; prod smoke row): POST without Authorization → 401 {ok:false, code:"unauthorized"}; GET and PUT without Authorization → 405 {ok:false, code:"method_not_allowed"}; no CORS header on hosted', async () => {
-  const body = advanceBody(crypto.randomUUID(), 'queued');
+  const body = startBody(crypto.randomUUID());
   const post = await callQueue(null, body);
   assertUnauthorized(post, 'POST without bearer');
   if (!LOCAL) assertEquals(post.headers.get('access-control-allow-origin'), null, 'no CORS header (hosted)');
@@ -227,30 +237,33 @@ wtest('setup: fixture wallets snapshot at file start (…0001 10 @ e2e-center, 5
 // AC-1, AC-3
 
 let ac1Token = 0;
-wtest('AC-1 every staff edge over HTTP (tea queued→preparing→served→completed, shake queued→preparing→served): 200 with exactly the AC-1 keys and values; order state + its <state>_at + state_changed_at set; tea completed unlocks the shake (AC-2); shake served completes the visit (AC-3: completed/served/ended_at); 1 order.advanced audit per call (actor_role staff, request_id = key); idempotency row action order.advance with the spec request hash', async () => {
+wtest('AC-1 every staff edge over HTTP (11: tea start→preparing, step →ready→served→completed, shake start→preparing, step →ready→served): 200 with exactly the AC-1 keys + ownerId and values; order state + its <state>_at + state_changed_at set; tea completed unlocks the shake (AC-2); shake served completes the visit (AC-3: completed/served/ended_at); 1 order.advanced audit per call (actor_role staff, request_id = key); idempotency row action order.start (start) / order.advance (step) with the spec request hash', async () => {
   const c = await ctx();
   await withVisit(c.pool1, async (v) => {
     ac1Token = v.tokenNo;
     const steps: [string, string, string, string, string, string][] = [
       // order, expected, to, teaState, shakeState, visitStatus
       [v.teaId, 'queued', 'preparing', 'preparing', 'locked', 'active'],
-      [v.teaId, 'preparing', 'served', 'served', 'locked', 'active'],
+      [v.teaId, 'preparing', 'ready', 'ready', 'locked', 'active'],
+      [v.teaId, 'ready', 'served', 'served', 'locked', 'active'],
       [v.teaId, 'served', 'completed', 'completed', 'queued', 'active'],
       [v.shakeId, 'queued', 'preparing', 'completed', 'preparing', 'active'],
-      [v.shakeId, 'preparing', 'served', 'completed', 'served', 'completed'],
+      [v.shakeId, 'preparing', 'ready', 'completed', 'ready', 'active'],
+      [v.shakeId, 'ready', 'served', 'completed', 'served', 'completed'],
     ];
     for (const [orderId, expected, to, tea, shake, visitStatus] of steps) {
       const kind = orderId === v.teaId ? 'tea' : 'shake';
       const label = `${kind} ${expected}→${to}`;
-      const body = advanceBody(orderId, expected);
+      const body = expected === 'queued' ? startBody(orderId) : stepBody(orderId, expected);
       let r = null as Res | null;
       const d = await delta(c, c.staff1.id, async () => {
         r = await qa(c.staff1, body);
       });
       assertEquals(r!.status, 200, `${label}: ${r!.text.slice(0, 300)}`);
-      assertEquals(Object.keys(r!.body).sort(), ADVANCE_KEYS, `${label}: keys exactly as spec`);
+      assertEquals(Object.keys(r!.body).sort(), STEP_KEYS, `${label}: keys exactly as spec`);
       assertEquals(r!.body, {
         ok: true, noop: false, orderId, kind, state: to, visitId: v.visitId, visitStatus, tokenNo: v.tokenNo, teaState: tea, shakeState: shake,
+        ownerId: to === 'preparing' || to === 'ready' ? c.staff1.id : null,
       }, label);
       assertEquals(d, { audit: 1, ledger: 0, notes: 0, idem: 1 }, `${label}: 1 audit row + 1 idempotency row, no ledger write`);
       const o = await orderRow(orderId);
@@ -263,7 +276,7 @@ wtest('AC-1 every staff edge over HTTP (tea queued→preparing→served→comple
         [[c.staff1.id, 'staff', 'order.advanced', 'order', orderId, c.a.id]], `${label}: one order.advanced audit row`);
       const idem = await idemRows(c.staff1.id, body.idempotencyKey as string);
       assertEquals(idem.length, 1, `${label}: one idempotency row`);
-      assertEquals(idem[0].action, 'order.advance');
+      assertEquals(idem[0].action, expected === 'queued' ? 'order.start' : 'order.advance');
       assertEquals(idem[0].request_hash, await queueRequestHash(body), `${label}: request_hash = SHA-256 of canonical body without idempotencyKey`);
       assertEquals(idem[0].response, r!.body, `${label}: stored response = body`);
       if (!LOCAL) assertEquals(r!.headers.get('access-control-allow-origin'), null, `${label}: no CORS header (hosted)`);
@@ -288,21 +301,22 @@ wtest('AC-3 the member whose visit was served checks in again at A → 200, a ne
   });
 });
 
-wtest('AC-1 non-edges → 400 invalid_transition, nothing written (no idempotency row): tea expectedState locked/completed/cancelled, shake locked/completed/cancelled/served; a non-enum expectedState → 400 invalid_request', async () => {
+wtest('AC-1 non-edges → 400 invalid_transition, nothing written (no idempotency row): step with tea expectedState locked/completed/cancelled/queued (11 AC-14), shake locked/completed/cancelled/queued/served; a non-enum expectedState → 400 invalid_request', async () => {
   const c = await ctx();
   await withVisit(c.pool2, async (v) => {
     const cases: [string, string, string][] = [
-      ['tea', v.teaId, 'locked'], ['tea', v.teaId, 'completed'], ['tea', v.teaId, 'cancelled'],
-      ['shake', v.shakeId, 'locked'], ['shake', v.shakeId, 'completed'], ['shake', v.shakeId, 'cancelled'], ['shake', v.shakeId, 'served'],
+      ['tea', v.teaId, 'locked'], ['tea', v.teaId, 'completed'], ['tea', v.teaId, 'cancelled'], ['tea', v.teaId, 'queued'],
+      ['shake', v.shakeId, 'locked'], ['shake', v.shakeId, 'completed'], ['shake', v.shakeId, 'cancelled'], ['shake', v.shakeId, 'queued'],
+      ['shake', v.shakeId, 'served'],
     ];
     for (const [kind, orderId, expected] of cases) {
       const d = await delta(c, c.staff1.id, async () => {
-        assertCode(await qa(c.staff1, advanceBody(orderId, expected)), 400, { ok: false, code: 'invalid_transition' }, `${kind} ${expected}`);
+        assertCode(await qa(c.staff1, stepBody(orderId, expected)), 400, { ok: false, code: 'invalid_transition' }, `${kind} ${expected}`);
       });
       assertEquals(d, NONE, `${kind} ${expected}: nothing written`);
     }
     const d = await delta(c, c.staff1.id, async () => {
-      assertCode(await qa(c.staff1, advanceBody(v.teaId, 'bogus')), 400, { ok: false, code: 'invalid_request' }, 'expectedState not an enum value');
+      assertCode(await qa(c.staff1, stepBody(v.teaId, 'bogus')), 400, { ok: false, code: 'invalid_request' }, 'expectedState not an enum value');
     });
     assertEquals(d, NONE, 'non-enum: nothing written');
     assertEquals(await visitState(admin, v.visitId), { status: 'active', endReason: null, tea: 'queued', shake: 'locked' }, 'visit untouched');
@@ -315,17 +329,17 @@ wtest('AC-1 non-edges → 400 invalid_transition, nothing written (no idempotenc
 wtest('AC-4 compare-and-set over HTTP: target already reached → 200 noop:true (AC-1 keys, current values), 0 audit; other state → 409 state_changed {currentState, tokenNo, visitStatus}; visit not active → 409 visit_not_active {visitStatus, endReason}; each stored (replay identical, only the idempotency row added)', async () => {
   const c = await ctx();
   await withVisit(c.pool1, async (v) => {
-    await rpcAdvance(admin, c.staff1.id, v.teaId, 'queued'); // tea preparing
-    const noopBody = advanceBody(v.teaId, 'queued');
+    await rpcAdvance(admin, c.staff1.id, v.teaId, 'queued'); // tea preparing, owner staff 1
+    const noopBody = startBody(v.teaId); // 11 AC-11: the owner re-sends start → noop
     let r = null as Res | null;
     assertEquals(await delta(c, c.staff1.id, async () => {
       r = await qa(c.staff1, noopBody);
     }), IDEM, 'noop: idempotency row only');
     assertCode(r!, 200, {
       ok: true, noop: true, orderId: v.teaId, kind: 'tea', state: 'preparing', visitId: v.visitId, visitStatus: 'active', tokenNo: v.tokenNo,
-      teaState: 'preparing', shakeState: 'locked',
+      teaState: 'preparing', shakeState: 'locked', ownerId: c.staff1.id,
     }, 'noop');
-    const scBody = advanceBody(v.teaId, 'served');
+    const scBody = stepBody(v.teaId, 'served');
     assertEquals(await delta(c, c.staff1.id, async () => {
       r = await qa(c.staff1, scBody);
     }), IDEM, 'state_changed: idempotency row only');
@@ -337,7 +351,7 @@ wtest('AC-4 compare-and-set over HTTP: target already reached → 200 noop:true 
       }), NONE, `${label} replay: nothing written`);
     }
     assertEquals(await endVisit(admin, c.staff1.id, v.visitId), 'ended');
-    const vnaBody = advanceBody(v.teaId, 'preparing');
+    const vnaBody = stepBody(v.teaId, 'preparing');
     assertEquals(await delta(c, c.staff1.id, async () => {
       r = await qa(c.staff1, vnaBody);
     }), IDEM, 'visit_not_active: idempotency row only');
@@ -348,10 +362,10 @@ wtest('AC-4 compare-and-set over HTTP: target already reached → 200 noop:true 
   });
 });
 
-wtest('AC-6 same key + body ×5 concurrent → 5 identical 200 bodies, 1 transition, 1 audit; same key + other body → 409 idempotency_conflict, nothing written; the same UUID used by two actors → two independent results (keys per actor, D-48)', async () => {
+wtest('AC-6 same key + start body ×5 concurrent → 5 identical 200 bodies, 1 transition, 1 audit; same key + other body (a step) → 409 idempotency_conflict, nothing written; the same UUID used by two actors → two independent results (keys per actor, D-48: staff 2\'s step is its own not_owner)', async () => {
   const c = await ctx();
   await withVisit(c.pool2, async (v) => {
-    const body = advanceBody(v.teaId, 'queued');
+    const body = startBody(v.teaId);
     let rs = [] as Res[];
     const d = await delta(c, c.staff1.id, async () => {
       rs = await Promise.all(Array.from({ length: 5 }, () => qa(c.staff1, body)));
@@ -362,14 +376,14 @@ wtest('AC-6 same key + body ×5 concurrent → 5 identical 200 bodies, 1 transit
     assertEquals(d, { audit: 1, ledger: 0, notes: 0, idem: 1 }, '1 audit, 1 idempotency row');
     assertEquals((await auditFor(body.idempotencyKey as string)).length, 1, '1 audit row for the key');
     assertEquals(await delta(c, c.staff1.id, async () => {
-      assertCode(await qa(c.staff1, { ...body, expectedState: 'preparing' }), 409, { ok: false, code: 'idempotency_conflict' }, 'same key, other body');
+      assertCode(await qa(c.staff1, stepBody(v.teaId, 'preparing', body.idempotencyKey as string)), 409, { ok: false, code: 'idempotency_conflict' }, 'same key, other body');
     }), NONE, 'conflict: nothing written');
     assertEquals((await visitState(admin, v.visitId)).tea, 'preparing', 'conflict did not advance');
     // the same UUID by another actor is another request
-    const r2 = await qa(c.staff2, advanceBody(v.teaId, 'preparing', body.idempotencyKey as string));
-    assertEquals(r2.status, 200, r2.text.slice(0, 200));
-    assertEquals([r2.body.noop, r2.body.state], [false, 'served'], 'staff 2 with the same UUID: its own transition');
-    assertEquals((await auditFor(body.idempotencyKey as string)).map((x) => x.actor_id).sort(), [c.staff1.id, c.staff2.id].sort(), 'one audit row per actor');
+    const r2 = await qa(c.staff2, stepBody(v.teaId, 'preparing', body.idempotencyKey as string));
+    assertCode(r2, 409, { ok: false, code: 'not_owner', tokenNo: v.tokenNo }, 'staff 2 with the same UUID: its own result (not a replay or conflict of staff 1\'s key)');
+    assertEquals((await idemRows(c.staff2.id, body.idempotencyKey as string)).map((x) => x.action), ['order.advance'], 'staff 2: its own stored row');
+    assertEquals((await auditFor(body.idempotencyKey as string)).map((x) => x.actor_id), [c.staff1.id], 'the only audit row under the key is staff 1\'s transition');
   });
 });
 
@@ -382,7 +396,7 @@ wtest('AC-7 no / malformed bearer → 401 unauthorized, nothing written — no A
     const seg = (n: number) => 'A'.repeat(n);
     const oversized = `${seg(1365)}.${seg(1365)}.${seg(1365)}`;
     const d = await delta(c, c.staff1.id, async () => {
-      assertUnauthorized(await callQueue(null, advanceBody(v.teaId, 'queued')), 'no Authorization header');
+      assertUnauthorized(await callQueue(null, startBody(v.teaId)), 'no Authorization header');
       for (const [label, authorization] of [
         ['garbage', 'Bearer not-a-jwt'],
         ['tampered signature', `Bearer ${tamper(c.staff1.s.accessToken)}`],
@@ -390,7 +404,7 @@ wtest('AC-7 no / malformed bearer → 401 unauthorized, nothing written — no A
         ['Authorization without "Bearer "', `Token ${c.staff1.s.accessToken}`],
         ['oversized token (4097 chars)', `Bearer ${oversized}`],
       ] as const) {
-        assertUnauthorized(await callQueue(null, advanceBody(v.teaId, 'queued'), { authorization }), label);
+        assertUnauthorized(await callQueue(null, startBody(v.teaId), { authorization }), label);
       }
     });
     assertEquals(d, NONE, 'nothing written');
@@ -440,7 +454,7 @@ ltest('AC-7 expired bearer → 401 unauthorized, nothing written (local only: re
     assertCode(await callQueue(control, { action: 'advance' }), 400, { ok: false, code: 'invalid_request' },
       'control: re-signed token with a future exp is accepted by getUser');
     const expired = await forge(header, { ...payload, iat: now - 7200, exp: now - 3600 }, secret);
-    assertUnauthorized(await callQueue(expired, advanceBody(crypto.randomUUID(), 'queued')), 'expired token');
+    assertUnauthorized(await callQueue(expired, startBody(crypto.randomUUID())), 'expired token');
   });
   assertEquals(d, NONE, 'nothing written');
 });
@@ -457,7 +471,7 @@ wtest('AC-7 signed-out bearer: a second session of pool 2 passes auth (400 inval
   assertEquals(d, NONE, 'nothing written');
 });
 
-wtest('AC-7 PIN change pending (session issued before the flag) → 403 pin_change_required for advance and tea_done, nothing written (not stored)', async () => {
+wtest('AC-7 PIN change pending (session issued before the flag) → 403 pin_change_required for start and tea_done, nothing written (not stored)', async () => {
   const c = await ctx();
   const u = await personas.user({ role: 'staff', centerId: c.a.id });
   const s = await sessionFor(u.id, admin);
@@ -465,7 +479,7 @@ wtest('AC-7 PIN change pending (session issued before the flag) → 403 pin_chan
   assertEquals(flag.error, null);
   await withVisit(c.pool1, async (v) => {
     const d = await delta(c, u.id, async () => {
-      assertCode(await callQueue(s.accessToken, advanceBody(v.teaId, 'queued')), 403, { ok: false, code: 'pin_change_required' }, 'advance');
+      assertCode(await callQueue(s.accessToken, startBody(v.teaId)), 403, { ok: false, code: 'pin_change_required' }, 'start');
       assertCode(await callQueue(s.accessToken, teaDoneBody(v.visitId)), 403, { ok: false, code: 'pin_change_required' }, 'tea_done');
     });
     assertEquals(d, NONE, 'nothing written, no idempotency row');
@@ -486,7 +500,7 @@ wtestOwnRestart('AC-7 rate limit: one fresh actor, calls 1–120 with invalid bo
       statuses.push(...rs.map((r) => r.status));
     }
     assertEquals(statuses, Array(120).fill(400), 'calls 1–120: 400 invalid_request, none limited');
-    const r121 = await callQueue(s.accessToken, advanceBody(crypto.randomUUID(), 'queued'));
+    const r121 = await callQueue(s.accessToken, startBody(crypto.randomUUID()));
     throwIfGateway([r121], 121);
     const elapsed = Date.now() - started;
     assert(elapsed < 55_000, `121 calls took ${elapsed} ms; the 60 s window may have rolled, so the case is inconclusive`);
@@ -500,13 +514,13 @@ wtest('transport: GET and PUT with a bearer → 405; non-JSON, JSON array / null
   const c = await ctx();
   const d = await delta(c, c.staff1.id, async () => {
     for (const method of ['GET', 'PUT']) {
-      assertCode(await qa(c.staff1, advanceBody(crypto.randomUUID(), 'queued'), { method }), 405, { ok: false, code: 'method_not_allowed' }, method);
+      assertCode(await qa(c.staff1, startBody(crypto.randomUUID()), { method }), 405, { ok: false, code: 'method_not_allowed' }, method);
     }
     for (const [label, raw] of [['not JSON', '{"action":'], ['JSON array', '[]'], ['JSON null', 'null'], ['JSON string', '"advance"'], ['JSON number', '1']] as const) {
       assertCode(await qa(c.staff1, null, { raw }), 400, { ok: false, code: 'invalid_request' }, label);
     }
     const pad = (n: number) => {
-      const json = JSON.stringify(advanceBody(crypto.randomUUID(), 'queued'));
+      const json = JSON.stringify(startBody(crypto.randomUUID()));
       return json + ' '.repeat(n - new TextEncoder().encode(json).length);
     };
     const big = pad(4097);
@@ -527,11 +541,14 @@ wtest('validateQueueRequest over HTTP (P-5, spec API step 5), on a real active v
     const cases: [string, Record<string, unknown>, string][] = [
       ['unknown action', { action: 'serve', idempotencyKey: k(), orderId: v.teaId, expectedState: 'queued' }, 'invalid_request'],
       ['no action', { idempotencyKey: k(), orderId: v.teaId, expectedState: 'queued' }, 'invalid_request'],
-      ['advance missing expectedState', { action: 'advance', idempotencyKey: k(), orderId: v.teaId }, 'invalid_request'],
-      ['advance extra key', { ...advanceBody(v.teaId, 'queued'), visitId: v.visitId }, 'invalid_request'],
-      ['advance non-uuid orderId', advanceBody('tea-1', 'queued'), 'invalid_request'],
-      ['missing idempotencyKey', { action: 'advance', orderId: v.teaId, expectedState: 'queued' }, 'invalid_request'],
-      ['non-uuid idempotencyKey', advanceBody(v.teaId, 'queued', 'abc'), 'invalid_request'],
+      ['retired action advance (pre-11 client, 11 AC-22)', legacyAdvanceBody(v.teaId, 'queued'), 'invalid_request'],
+      ['step missing expectedState', { action: 'step', idempotencyKey: k(), orderId: v.teaId }, 'invalid_request'],
+      ['step extra key', { ...stepBody(v.teaId, 'preparing'), visitId: v.visitId }, 'invalid_request'],
+      ['start extra expectedState', { ...startBody(v.teaId), expectedState: 'queued' }, 'invalid_request'],
+      ['start non-uuid orderId', startBody('tea-1'), 'invalid_request'],
+      ['missing idempotencyKey', { action: 'start', orderId: v.teaId }, 'invalid_request'],
+      ['non-uuid idempotencyKey', stepBody(v.teaId, 'preparing', 'abc'), 'invalid_request'],
+      ['step expectedState queued (11 AC-14)', stepBody(v.teaId, 'queued'), 'invalid_transition'],
       ['tea_done extra key', { ...teaDoneBody(v.visitId), reason: REASON }, 'invalid_request'],
       ['tea_done non-uuid visitId', teaDoneBody('v-1'), 'invalid_request'],
       ['cancel refund "yes"', cancelBody(v.visitId, REASON, 'yes'), 'invalid_request'],
@@ -555,11 +572,11 @@ wtest('validateQueueRequest over HTTP (P-5, spec API step 5), on a real active v
   });
 });
 
-wtest('AC-7 unknown ids → 404 not_found, nothing written: advance (random orderId), tea_done (random visitId; and another member\'s visit), cancel and refund (random visitId)', async () => {
+wtest('AC-7 unknown ids → 404 not_found, nothing written: start (random orderId), tea_done (random visitId; and another member\'s visit), cancel and refund (random visitId)', async () => {
   const c = await ctx();
   await withVisit(c.pool1, async (v) => {
     const d1 = await delta(c, c.staff1.id, async () => {
-      assertCode(await qa(c.staff1, advanceBody(crypto.randomUUID(), 'queued')), 404, { ok: false, code: 'not_found' }, 'advance unknown order');
+      assertCode(await qa(c.staff1, startBody(crypto.randomUUID())), 404, { ok: false, code: 'not_found' }, 'start unknown order');
       assertCode(await qa(c.staff1, cancelBody(crypto.randomUUID(), REASON, false)), 404, { ok: false, code: 'not_found' }, 'cancel unknown visit');
       assertCode(await qa(c.staff1, refundBody(crypto.randomUUID(), REASON)), 404, { ok: false, code: 'not_found' }, 'refund unknown visit');
     });
@@ -595,7 +612,7 @@ wtest('AC-7 forbidden: a member (no role at A) and the platform admin without a 
     }
     for (const [label, who] of callers) {
       const d = await delta(c, who.id, async () => {
-        assertCode(await qa(who, advanceBody(v.teaId, 'queued')), 403, { ok: false, code: 'forbidden' }, `${label}: advance`);
+        assertCode(await qa(who, startBody(v.teaId)), 403, { ok: false, code: 'forbidden' }, `${label}: start`);
         assertCode(await qa(who, cancelBody(v.visitId, REASON, false)), 403, { ok: false, code: 'forbidden' }, `${label}: cancel`);
         assertCode(await qa(who, refundBody(v.visitId, REASON)), 403, { ok: false, code: 'forbidden' }, `${label}: refund`);
       });
@@ -629,7 +646,7 @@ wtest('AC-7 / AC-8 inactive center: staff advance, cancel and refund → 403 for
     await setCenterActive(admin, c.a.id, false);
     try {
       const d1 = await delta(c, c.staff1.id, async () => {
-        assertCode(await qa(c.staff1, advanceBody(v.teaId, 'served')), 403, { ok: false, code: 'forbidden' }, 'advance');
+        assertCode(await qa(c.staff1, stepBody(v.teaId, 'served')), 403, { ok: false, code: 'forbidden' }, 'step');
         assertCode(await qa(c.staff1, cancelBody(v.visitId, REASON, true)), 403, { ok: false, code: 'forbidden' }, 'cancel');
         assertCode(await qa(c.staff1, refundBody(v.visitId, REASON)), 403, { ok: false, code: 'forbidden' }, 'refund');
       });
@@ -648,8 +665,8 @@ wtest('AC-7 / AC-8 inactive center: staff advance, cancel and refund → 403 for
 wtest('AC-7 / AC-11 own visit (staff 2 is also a member at A): advance own tea → 200; cancel own with refund:true → 403 forbidden, nothing written; cancel own with refund:false → 200; refund own cancelled visit → 403 forbidden, nothing written', async () => {
   const c = await ctx();
   await withVisit(c.staff2, async (v) => {
-    const r = await qa(c.staff2, advanceBody(v.teaId, 'queued'));
-    assertEquals([r.status, r.body?.noop, r.body?.state], [200, false, 'preparing'], `own advance: ${r.text.slice(0, 200)}`);
+    const r = await qa(c.staff2, startBody(v.teaId));
+    assertEquals([r.status, r.body?.noop, r.body?.state, r.body?.ownerId], [200, false, 'preparing', c.staff2.id], `own start: ${r.text.slice(0, 200)}`);
     assertEquals(await delta(c, c.staff2.id, async () => {
       assertCode(await qa(c.staff2, cancelBody(v.visitId, REASON, true)), 403, { ok: false, code: 'forbidden' }, 'cancel own + refund');
     }), NONE, 'cancel+refund own: nothing written');
@@ -674,7 +691,13 @@ wtest('AC-8 tea_done over HTTP, one pass per code: tea queued → 409 state_chan
       r = await qa(c.pool2, teaDoneBody(v.visitId));
     }), IDEM, 'state_changed: stored, idempotency row only');
     assertCode(r!, 409, { ok: false, code: 'state_changed', currentState: 'queued', tokenNo: v.tokenNo, visitStatus: 'active' }, 'tea queued');
-    await walkTea(admin, c.staff1.id, v, 'served');
+    // 11 AC-15: Done with tea stays from served only; from ready → state_changed {currentState ready}
+    await walkTea(admin, c.staff1.id, v, 'ready');
+    assertEquals(await delta(c, c.pool2.id, async () => {
+      r = await qa(c.pool2, teaDoneBody(v.visitId));
+    }), IDEM, 'ready: stored state_changed, idempotency row only');
+    assertCode(r!, 409, { ok: false, code: 'state_changed', currentState: 'ready', tokenNo: v.tokenNo, visitStatus: 'active' }, 'tea ready (11 AC-15)');
+    await rpcAdvance(admin, c.staff1.id, v.teaId, 'ready'); // the owner serves it
     const body = teaDoneBody(v.visitId);
     assertEquals(await delta(c, c.pool2.id, async () => {
       r = await qa(c.pool2, body);
@@ -790,7 +813,7 @@ wtest('AC-10 / AC-11 refund action: active visit → 409 not_refundable {visitSt
 // ---------------------------------------------------------------------------------------------------------------
 // AC-14 (L, timezone trick H-7)
 
-ltest('AC-14 lazy end over HTTP (local only; timezone trick on a throwaway center): pool member checks in at Pacific/Pago_Pago, the center moves to Pacific/Kiritimati → the next check-in closes V1 (cancelled/day_closed) and accepts V2; queue-action advance on V1 → 409 visit_not_active {cancelled, day_closed}; refund V1 → 200 (debit kept until the staff refund)', async () => {
+ltest('AC-14 lazy end over HTTP (local only; timezone trick on a throwaway center): pool member checks in at Pacific/Pago_Pago, the center moves to Pacific/Kiritimati → the next check-in closes V1 (cancelled/day_closed) and accepts V2; queue-action start on V1 → 409 visit_not_active {cancelled, day_closed}; refund V1 → 200 (debit kept until the staff refund)', async () => {
   const c = await ctx();
   const t = await checkinCenter(personas, true);
   fileCenters.push(t);
@@ -812,7 +835,7 @@ ltest('AC-14 lazy end over HTTP (local only; timezone trick on a throwaway cente
     v2 = r.body.visitId as string;
     startedVisits.add(v2);
     assertEquals(await visitState(admin, v1.visitId), { status: 'cancelled', endReason: 'day_closed', tea: 'cancelled', shake: 'cancelled' }, 'V1 day-closed');
-    assertCode(await qa(c.staff1, advanceBody(v1.teaId, 'queued')), 409, { ok: false, code: 'visit_not_active', visitStatus: 'cancelled', endReason: 'day_closed' }, 'advance on V1');
+    assertCode(await qa(c.staff1, startBody(v1.teaId)), 409, { ok: false, code: 'visit_not_active', visitStatus: 'cancelled', endReason: 'day_closed' }, 'start on V1');
     const bal = await balanceOfMembership(admin, m.membershipId);
     const ref = await qa(c.staff1, refundBody(v1.visitId, REASON));
     assertEquals([ref.status, ref.body?.visitId], [200, v1.visitId], `refund day-closed V1: ${ref.text.slice(0, 200)}`);
@@ -826,15 +849,19 @@ ltest('AC-14 lazy end over HTTP (local only; timezone trick on a throwaway cente
 // ---------------------------------------------------------------------------------------------------------------
 // §3 races over HTTP, N = 3 (a fresh visit per iteration, ended afterwards)
 
-wtest('AC-5 race: two staff, different keys, same (tea, queued) concurrently → one 200 noop:false and one 200 noop:true; tea preparing; exactly 1 order.advanced audit for the order (3 iterations)', async () => {
+wtest('AC-5 race (11 AC-9): two staff, different keys, start the same tea concurrently → one 200 noop:false and one 409 state_changed {currentState preparing}; tea preparing, one owner; exactly 1 order.advanced audit for the order (3 iterations)', async () => {
   const c = await ctx();
   for (let i = 0; i < 3; i++) {
     await withVisit(i % 2 ? c.pool2 : c.pool1, async (v) => {
-      const bodies = [advanceBody(v.teaId, 'queued'), advanceBody(v.teaId, 'queued')];
+      const bodies = [startBody(v.teaId), startBody(v.teaId)];
       const rs = await Promise.all([qa(c.staff1, bodies[0]), qa(c.staff2, bodies[1])]);
-      assertEquals(rs.map((r) => r.status), [200, 200], `iteration ${i}: ${rs.map((r) => r.text.slice(0, 80)).join(' | ')}`);
-      assertEquals(rs.map((r) => r.body.noop).sort(), [false, true], `iteration ${i}: one transition, one noop`);
-      assertEquals(rs.map((r) => r.body.state), ['preparing', 'preparing']);
+      assertEquals(rs.map((r) => r.status).sort(), [200, 409], `iteration ${i}: ${rs.map((r) => r.text.slice(0, 80)).join(' | ')}`);
+      const win = rs.find((r) => r.status === 200)!;
+      const lose = rs.find((r) => r.status === 409)!;
+      assertEquals([win.body.noop, win.body.state], [false, 'preparing'], `iteration ${i}: one transition`);
+      assertEquals(lose.body, { ok: false, code: 'state_changed', currentState: 'preparing', tokenNo: v.tokenNo, visitStatus: 'active' }, `iteration ${i}: the loser`);
+      const owner = await admin.from('orders').select('owner_id').eq('id', v.teaId).single();
+      assertEquals(owner.data?.owner_id, win.body.ownerId, `iteration ${i}: one owner = the winner`);
       assertEquals((await visitState(admin, v.visitId)).tea, 'preparing', `iteration ${i}: never a skipped edge`);
       const audits = await admin.from('audit_events').select('id').eq('object_id', v.teaId).eq('action', 'order.advanced');
       assertEquals(audits.data?.length, 1, `iteration ${i}: audit rows = transitions`);
@@ -842,18 +869,18 @@ wtest('AC-5 race: two staff, different keys, same (tea, queued) concurrently →
   }
 });
 
-wtest('AC-5 race: member tea_done ∥ staff advance served→completed → one write (one noop:false, one noop:true), shake queued once, 1 audit for the tea (3 iterations)', async () => {
+wtest('AC-5 race: member tea_done ∥ staff step served→completed → one write (one noop:false, one noop:true), shake queued once, 1 audit for the tea (3 iterations)', async () => {
   const c = await ctx();
   for (let i = 0; i < 3; i++) {
     const m = i % 2 ? c.pool2 : c.pool1;
     await withVisit(m, async (v) => {
       await walkTea(admin, c.staff1.id, v, 'served');
-      const rs = await Promise.all([qa(m, teaDoneBody(v.visitId)), qa(c.staff1, advanceBody(v.teaId, 'served'))]);
+      const rs = await Promise.all([qa(m, teaDoneBody(v.visitId)), qa(c.staff1, stepBody(v.teaId, 'served'))]);
       assertEquals(rs.map((r) => r.status), [200, 200], `iteration ${i}: ${rs.map((r) => r.text.slice(0, 80)).join(' | ')}`);
       assertEquals(rs.map((r) => r.body.noop).sort(), [false, true], `iteration ${i}: exactly one write`);
       assertEquals(await visitState(admin, v.visitId), { status: 'active', endReason: null, tea: 'completed', shake: 'queued' }, `iteration ${i}`);
       const audits = await admin.from('audit_events').select('id').eq('object_id', v.teaId).eq('action', 'order.advanced');
-      assertEquals(audits.data?.length, 3, `iteration ${i}: 2 setup walks + 1 completion audit`);
+      assertEquals(audits.data?.length, 4, `iteration ${i}: 3 setup walks (start, ready, served) + 1 completion audit`);
     });
   }
 });

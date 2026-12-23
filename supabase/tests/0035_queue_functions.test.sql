@@ -39,9 +39,20 @@
 -- the state/audit lines after an accept (nothing moved, 0 audit rows), AC-3's re-check-in (active_visit_exists: the
 -- first visit never completed) and the AC-21 aggregate lines (0 rows). Green before A8 (guards): the setup line (4
 -- check-ins accepted) and the "nothing written" lines after refusals.
+-- 11 A5 (E-4, owner 21 Dec 18:59; spec M2 Part 5 queue_advance_order new body + new queue_start_order, AC-6..AC-15,
+-- U-6): `queued` leaves only through public.queue_start_order (pg_temp.s35, idempotency action order.start); step =
+-- queue_advance_order with preparing → ready → served (owner only; not_owner stored) and tea served → completed (any
+-- staff); expectedState queued → invalid_transition (not stored); responses gain ownerId (open states only, else null);
+-- order.advanced after gains owner_id (member tea_done unchanged). FIFO per centre/kind (SM@A:now's older shake is
+-- started before N1's; part 2 checks P2–P4 in first) and one open token per person (S2, a second staff member at A, is
+-- added for part 2). Plan 213 → 230.
+-- Red before 11-A5 (CI db): every start line ({"raised":"42883", … queue_start_order … does not exist}) and the lines
+-- after it (nothing moved, audit 0), every step from preparing (10's body answers served, not ready; no ownerId),
+-- the not_owner / owner-noop lines, the expectedState queued lines (10 answers ok/noop, not invalid_transition), the
+-- owner_id audit lines and the S9 aggregates; part 2's walk (setup guard) and the audit counts that follow it.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(95 + 108 + 10);
+select plan(230);
 
 \ir test-utils/isolation_prelude_05.psql
 
@@ -141,6 +152,13 @@ create function pg_temp.a35(p_actor text, p_n int, p_order text, p_expected text
 create function pg_temp.d35(p_actor text, p_n int, p_visit text) returns jsonb language sql as $$
   select pg_temp.done(pg_temp.fx(p_actor), pg_temp.k35(p_n), pg_temp.h35(p_n), pg_temp.fx(p_visit)) $$;
 
+-- 11 A5: public.queue_start_order(p_actor, p_request_id, p_request_hash, p_order_id) through call35 (42883 → not-ok)
+create function pg_temp.start(p_actor uuid, p_key uuid, p_hash text, p_order uuid) returns jsonb language sql as $$
+  select pg_temp.call35(format('select public.queue_start_order(%L::uuid, %L::uuid, %L::text, %L::uuid)',
+                               p_actor, p_key, p_hash, p_order)) $$;
+create function pg_temp.s35(p_actor text, p_n int, p_order text) returns jsonb language sql as $$
+  select pg_temp.start(pg_temp.fx(p_actor), pg_temp.k35(p_n), pg_temp.h35(p_n), pg_temp.fx(p_order)) $$;
+
 -- check-in at A (member_check_in as service_role, H-4 forced); labels v35:<label>, o35:<label>:tea / :shake
 create function pg_temp.ci35(p_user text, p_n int, p_label text) returns jsonb language plpgsql as $$
 declare r jsonb;
@@ -170,6 +188,11 @@ begin
                             'visitId', r.visit_id, 'visitStatus', p_visit_status, 'tokenNo', r.token_no,
                             'teaState', p_tea, 'shakeState', p_shake);
 end $$;
+-- 11 A5: expected ok / noop of start and step = exp35 + ownerId (the order's owner while preparing/ready, else null)
+create function pg_temp.exp35o(p_order text, p_noop boolean, p_state text, p_visit_status text, p_tea text,
+                               p_shake text, p_owner text) returns jsonb language sql as $$
+  select pg_temp.exp35(p_order, p_noop, p_state, p_visit_status, p_tea, p_shake)
+         || jsonb_build_object('ownerId', case when p_owner is null then null else pg_temp.fx(p_owner) end) $$;
 -- expected state_changed for an order
 create function pg_temp.sc35(p_order text, p_current text, p_visit_status text) returns jsonb language plpgsql as $$
 declare v_id uuid := pg_temp.fx(p_order); v_token int;
@@ -247,12 +270,37 @@ begin
                                    'shake_unlocked', p_unlocked, 'visit_completed', p_completed)::text);
 end $$;
 
+-- 11 A5 (U-6): the expected audit text of a start/step: aux35 with after.owner_id = p_owner (label)
+create function pg_temp.aux35o(p_actor text, p_role text, p_order text, p_center text, p_before text, p_after text,
+                               p_unlocked boolean, p_completed boolean, p_owner text) returns text language plpgsql as $$
+declare v_id uuid := pg_temp.fx(p_order); r record;
+begin
+  perform set_config('role', 'none', true);
+  select o.kind::text as kind, o.visit_id, v.token_no into r
+    from public.orders o join public.visits v on v.id = o.visit_id where o.id = v_id;
+  return format('n=1 actor=%s role=%s type=order center=%s reason=null before=%s after=%s',
+                p_actor, p_role, p_center, jsonb_build_object('state', p_before)::text,
+                jsonb_build_object('state', p_after, 'kind', r.kind, 'visit_id', r.visit_id, 'token_no', r.token_no,
+                                   'owner_id', pg_temp.fx(p_owner), 'shake_unlocked', p_unlocked,
+                                   'visit_completed', p_completed)::text);
+end $$;
+-- 11 A5: an order's ready_at and owner (as the owner): 'ready_at=<tsn> owner=<label|-> since=<tsn>'
+create function pg_temp.ow35(p_order text) returns text language plpgsql as $$
+declare v text;
+begin
+  perform set_config('role', 'none', true);
+  select format('ready_at=%s owner=%s since=%s', pg_temp.tsn(o.ready_at),
+                case when o.owner_id is null then '-' else pg_temp.lbl(o.owner_id) end, pg_temp.tsn(o.owner_since))
+    into v from public.orders o where o.id = pg_temp.fx(p_order);
+  return coalesce(v, '<no order>');
+end $$;
+
 -- idempotency rows of one actor + keys (as the owner): count, actions, hash match, stored response
 create function pg_temp.idem35(p_actor text, p_ns int[]) returns text language plpgsql as $$
 declare v text;
 begin
   perform set_config('role', 'none', true);
-  select format('rows=%s actions=%s', count(*), coalesce(string_agg(distinct i.action, ','), 'none'))
+  select format('rows=%s actions=%s', count(*), coalesce(string_agg(distinct i.action, ',' order by i.action), 'none'))
     into v
     from public.idempotency_keys i
    where i.actor_id = pg_temp.fx(p_actor) and i.key in (select pg_temp.k35(n) from unnest(p_ns) n);
@@ -274,7 +322,7 @@ begin
   perform set_config('role', 'none', true);
   select format('audit=%s idem=%s',
                 (select count(*) from public.audit_events where action = 'order.advanced'),
-                (select count(*) from public.idempotency_keys where action in ('order.advance', 'order.tea_done')))
+                (select count(*) from public.idempotency_keys where action in ('order.start', 'order.advance', 'order.tea_done')))
     into v;
   return v;
 end $$;
@@ -356,12 +404,14 @@ select is(pg_temp.a35('PA', 25, 'o35:N1:tea', 'queued'), pg_temp.err35('forbidde
   '(3) PA (platform admin, no staff/center_admin role at A) → forbidden (D-56: no queue action without a center role)');
 select is(pg_temp.a35('SC', 26, 'o5:MC@C:now:tea', 'queued'), pg_temp.err35('forbidden'),
   '(3) SC (staff only at inactive C) on an order at C → forbidden before the claim (inactive centers grant nothing)');
--- non-edges (AC-1): tea completed / cancelled / locked; shake locked / served / completed / cancelled
+-- non-edges (AC-1; 11 AC-14: queued is no step edge for either kind): tea completed / cancelled / locked / queued;
+-- shake locked / served / completed / cancelled / queued
 select is(pg_temp.a35('S', 30 + i, o, e), pg_temp.err35('invalid_transition'),
           format('(3) S, %s with expectedState %s (not a staff edge) → invalid_transition', o, e))
   from (values (1, 'o35:N1:tea', 'completed'), (2, 'o35:N1:tea', 'cancelled'), (3, 'o35:N1:tea', 'locked'),
                (4, 'o35:N1:shake', 'locked'), (5, 'o35:N1:shake', 'served'), (6, 'o35:N1:shake', 'completed'),
-               (7, 'o35:N1:shake', 'cancelled')) as x(i, o, e)
+               (7, 'o35:N1:shake', 'cancelled'), (8, 'o35:N1:tea', 'queued'),
+               (9, 'o35:N1:shake', 'queued')) as x(i, o, e)
  order by i;
 -- precedence inside (3): not_found, then forbidden, then invalid_transition
 select is(pg_temp.a35('SB', 40, 'o35:N1:shake', 'locked'), pg_temp.err35('forbidden'),
@@ -374,69 +424,103 @@ select is(pg_temp.gw35() || ' ' || pg_temp.row35('v35:N1') || ' | ' || pg_temp.r
   '(2)/(3) refusals (guard): nothing written, nothing stored (no idempotency row for any of them)');
 
 -- =================================================================================================================
--- S4 AC-1 + AC-2 + AC-3: N1 walked through every staff edge by S and CA (15), stored (1), checks in again (2)
+-- S4 AC-1 + AC-2 + AC-3 (11 A5: start + step through ready, owner-only steps; staff Tea done by anyone; FIFO): N1
+-- walked by S (tea start/ready/served), CA (Tea done; the shake after SM's older shake) (25)
 -- =================================================================================================================
--- tea queued → preparing (S)
-select is(pg_temp.a35('S', 101, 'o35:N1:tea', 'queued'),
-  pg_temp.exp35('o35:N1:tea', false, 'preparing', 'active', 'preparing', 'locked'),
-  'AC-1 S tea queued → preparing: {ok, noop:false, orderId, kind tea, state preparing, visitId, visitStatus active, tokenNo, teaState preparing, shakeState locked}');
-select is(pg_temp.ts35('o35:N1:tea') || ' | ' || pg_temp.row35('v35:N1'),
-  'state=preparing queued_at=now preparing_at=now served_at=null completed_at=null cancelled_at=null changed=now queued_eq_changed=true | '
+-- tea queued → preparing (S, queue_start_order: the only way out of queued)
+select is(pg_temp.s35('S', 101, 'o35:N1:tea'),
+  pg_temp.exp35o('o35:N1:tea', false, 'preparing', 'active', 'preparing', 'locked', 'S'),
+  '11 AC-6 S starts N1''s tea (FIFO-first): {ok, noop:false, orderId, kind tea, state preparing, visitId, visitStatus active, tokenNo, teaState preparing, shakeState locked, ownerId S}');
+select is(pg_temp.ts35('o35:N1:tea') || ' ' || pg_temp.ow35('o35:N1:tea') || ' | ' || pg_temp.row35('v35:N1'),
+  'state=preparing queued_at=now preparing_at=now served_at=null completed_at=null cancelled_at=null changed=now queued_eq_changed=true ready_at=null owner=S since=now | '
   'tea=preparing shake=locked visit=active/null ended=null audit=1',
-  'AC-1 tea preparing: preparing_at = state_changed_at = now(); shake still locked; 1 order.advanced row');
+  '11 AC-6 tea preparing: preparing_at = state_changed_at = now(); owner S, owner_since now(); shake still locked; 1 order.advanced row');
 select is(pg_temp.au35('o35:N1:tea', 101),
-  pg_temp.aux35('S', 'staff', 'o35:N1:tea', 'A', 'queued', 'preparing', false, false),
-  'AC-21 audit: 1 order.advanced row (actor S, staff, object the tea order, center A, reason null, before {state}, after {state, kind, visit_id, token_no, shake_unlocked false, visit_completed false})');
--- tea preparing → served (CA)
-select is(pg_temp.a35('CA', 102, 'o35:N1:tea', 'preparing'),
-  pg_temp.exp35('o35:N1:tea', false, 'served', 'active', 'served', 'locked'),
-  'AC-1 CA tea preparing → served: response state served, teaState served, shakeState locked');
-select is(pg_temp.ts35('o35:N1:tea') || ' | ' || pg_temp.row35('v35:N1'),
-  'state=served queued_at=now preparing_at=now served_at=now completed_at=null cancelled_at=null changed=now queued_eq_changed=true | '
-  'tea=served shake=locked visit=active/null ended=null audit=2',
-  'AC-1 tea served: served_at = state_changed_at = now(); shake still locked; 2 order.advanced rows');
+  pg_temp.aux35o('S', 'staff', 'o35:N1:tea', 'A', 'queued', 'preparing', false, false, 'S'),
+  '11 AC-6/AC-21 audit: 1 order.advanced row (actor S, staff, before {state queued}, after {state preparing, kind, visit_id, token_no, owner_id S, shake_unlocked false, visit_completed false})');
+-- tea preparing → ready (S, the owner)
+select is(pg_temp.a35('S', 102, 'o35:N1:tea', 'preparing'),
+  pg_temp.exp35o('o35:N1:tea', false, 'ready', 'active', 'ready', 'locked', 'S'),
+  '11 AC-12 S (owner) tea preparing → ready: response state ready, teaState ready, ownerId S');
+select is(pg_temp.ts35('o35:N1:tea') || ' ' || pg_temp.ow35('o35:N1:tea') || ' | ' || pg_temp.row35('v35:N1'),
+  'state=ready queued_at=now preparing_at=now served_at=null completed_at=null cancelled_at=null changed=now queued_eq_changed=true ready_at=now owner=S since=now | '
+  'tea=ready shake=locked visit=active/null ended=null audit=2',
+  '11 AC-2 tea ready: ready_at = state_changed_at = now(); owner kept; 2 order.advanced rows');
 select is(pg_temp.au35('o35:N1:tea', 102),
-  pg_temp.aux35('CA', 'center_admin', 'o35:N1:tea', 'A', 'preparing', 'served', false, false),
-  'AC-21 audit: actor CA with actor_role center_admin (the actor''s role at that center)');
--- tea served → completed (S): AC-2 the shake unlocks in the same transaction
-select is(pg_temp.a35('S', 103, 'o35:N1:tea', 'served'),
-  pg_temp.exp35('o35:N1:tea', false, 'completed', 'active', 'completed', 'queued'),
-  'AC-1/AC-2 S tea served → completed: teaState completed, shakeState queued');
-select is(pg_temp.ts35('o35:N1:tea') || ' | ' || pg_temp.ts35('o35:N1:shake') || ' | ' || pg_temp.row35('v35:N1'),
-  'state=completed queued_at=now preparing_at=now served_at=now completed_at=now cancelled_at=null changed=now queued_eq_changed=true | '
-  'state=queued queued_at=now preparing_at=null served_at=null completed_at=null cancelled_at=null changed=now queued_eq_changed=true | '
-  'tea=completed shake=queued visit=active/null ended=null audit=3',
-  'AC-2 tea completed_at = now(); shake locked → queued with queued_at = state_changed_at = now(); 3 order.advanced rows (the unlock is not a separate audit row)');
+  pg_temp.aux35o('S', 'staff', 'o35:N1:tea', 'A', 'preparing', 'ready', false, false, 'S'),
+  '11 AC-21/U-6 audit: preparing → ready, after.owner_id S');
+-- tea ready → served (S, the owner)
+select is(pg_temp.a35('S', 103, 'o35:N1:tea', 'ready'),
+  pg_temp.exp35o('o35:N1:tea', false, 'served', 'active', 'served', 'locked', null),
+  '11 AC-12 S (owner) tea ready → served: teaState served, shake locked (Post-serve), ownerId null (served is not open)');
+select is(pg_temp.ts35('o35:N1:tea') || ' ' || pg_temp.ow35('o35:N1:tea') || ' | ' || pg_temp.row35('v35:N1'),
+  'state=served queued_at=now preparing_at=now served_at=now completed_at=null cancelled_at=null changed=now queued_eq_changed=true ready_at=now owner=S since=now | '
+  'tea=served shake=locked visit=active/null ended=null audit=3',
+  'AC-1 tea served: served_at = state_changed_at = now(); the owner stays on the row as history; shake still locked; 3 order.advanced rows');
 select is(pg_temp.au35('o35:N1:tea', 103),
-  pg_temp.aux35('S', 'staff', 'o35:N1:tea', 'A', 'served', 'completed', true, false),
-  'AC-21 audit: tea → completed has after.shake_unlocked true');
--- shake queued → preparing (S)
-select is(pg_temp.a35('S', 104, 'o35:N1:shake', 'queued'),
-  pg_temp.exp35('o35:N1:shake', false, 'preparing', 'active', 'completed', 'preparing'),
-  'AC-1 S shake queued → preparing: kind shake, state preparing, visitStatus active');
-select is(pg_temp.ts35('o35:N1:shake') || ' | ' || pg_temp.row35('v35:N1'),
-  'state=preparing queued_at=now preparing_at=now served_at=null completed_at=null cancelled_at=null changed=now queued_eq_changed=true | '
-  'tea=completed shake=preparing visit=active/null ended=null audit=4',
-  'AC-1 shake preparing: preparing_at = state_changed_at = now(); 4 order.advanced rows');
-select is(pg_temp.au35('o35:N1:shake', 104),
-  pg_temp.aux35('S', 'staff', 'o35:N1:shake', 'A', 'queued', 'preparing', false, false),
-  'AC-21 audit: shake queued → preparing');
--- shake preparing → served (CA): AC-3 the visit completes in the same transaction
-select is(pg_temp.a35('CA', 105, 'o35:N1:shake', 'preparing'),
-  pg_temp.exp35('o35:N1:shake', false, 'served', 'completed', 'completed', 'served'),
-  'AC-1/AC-3 CA shake preparing → served: visitStatus completed');
-select is(pg_temp.ts35('o35:N1:shake') || ' | ' || pg_temp.row35('v35:N1'),
-  'state=served queued_at=now preparing_at=now served_at=now completed_at=null cancelled_at=null changed=now queued_eq_changed=true | '
-  'tea=completed shake=served visit=completed/served ended=now audit=5',
-  'AC-3 shake served_at = now(); visit completed, end_reason served, ended_at = now(); 5 order.advanced rows (one per edge)');
-select is(pg_temp.au35('o35:N1:shake', 105),
-  pg_temp.aux35('CA', 'center_admin', 'o35:N1:shake', 'A', 'preparing', 'served', false, true),
-  'AC-21 audit: shake → served has after.visit_completed true');
+  pg_temp.aux35o('S', 'staff', 'o35:N1:tea', 'A', 'ready', 'served', false, false, 'S'),
+  '11 AC-21/U-6 audit: ready → served, after.owner_id S');
+-- tea served → completed (CA: staff Tea done by any staff/centre admin, 11 AC-13): AC-2 the shake unlocks
+select is(pg_temp.a35('CA', 104, 'o35:N1:tea', 'served'),
+  pg_temp.exp35o('o35:N1:tea', false, 'completed', 'active', 'completed', 'queued', null),
+  '11 AC-13 CA (not the owner) tea served → completed: teaState completed, shakeState queued, ownerId null');
+select is(pg_temp.ts35('o35:N1:tea') || ' | ' || pg_temp.ts35('o35:N1:shake') || ' ' || pg_temp.ow35('o35:N1:shake') || ' | ' || pg_temp.row35('v35:N1'),
+  'state=completed queued_at=now preparing_at=now served_at=now completed_at=now cancelled_at=null changed=now queued_eq_changed=true | '
+  'state=queued queued_at=now preparing_at=null served_at=null completed_at=null cancelled_at=null changed=now queued_eq_changed=true ready_at=null owner=- since=null | '
+  'tea=completed shake=queued visit=active/null ended=null audit=4',
+  'AC-2 tea completed_at = now(); shake locked → queued with queued_at = state_changed_at = now(), no owner; 4 order.advanced rows');
+select is(pg_temp.au35('o35:N1:tea', 104),
+  pg_temp.aux35o('CA', 'center_admin', 'o35:N1:tea', 'A', 'served', 'completed', true, false, 'S'),
+  '11 AC-13/U-6 audit: actor CA (center_admin), after.owner_id = the historical owner S, shake_unlocked true');
+-- shake: SM@A:now's shake (token 2, queued) is older than N1's (11 AC-7: FIFO per centre and kind)
+select is(pg_temp.s35('CA', 105, 'o35:N1:shake'),
+  jsonb_build_object('ok', false, 'code', 'not_next', 'tokenNo', (select token_no from public.visits where id = pg_temp.fx('v5:SM@A:now'))),
+  '11 AC-7 CA starts N1''s shake while SM''s older shake is queued → not_next {tokenNo of SM''s visit}');
+select is(pg_temp.s35('SM', 401, 'o5:SM@A:now:shake'),
+  pg_temp.exp35o('o5:SM@A:now:shake', false, 'preparing', 'active', 'completed', 'preparing', 'SM'),
+  'AC-7 (05) / 11 AC-6 SM starts the shake of their own visit (FIFO-first) → ok, ownerId SM');
+select is(pg_temp.au35('o5:SM@A:now:shake', 401),
+  pg_temp.aux35o('SM', 'staff', 'o5:SM@A:now:shake', 'A', 'queued', 'preparing', false, false, 'SM'),
+  'AC-7 own visit: 1 order.advanced row, actor SM as staff, after.owner_id SM');
+-- shake queued → preparing (CA), now FIFO-first
+select is(pg_temp.s35('CA', 106, 'o35:N1:shake'),
+  pg_temp.exp35o('o35:N1:shake', false, 'preparing', 'active', 'completed', 'preparing', 'CA'),
+  '11 AC-6 CA starts N1''s shake: kind shake, state preparing, ownerId CA');
+select is(pg_temp.ts35('o35:N1:shake') || ' ' || pg_temp.ow35('o35:N1:shake') || ' | ' || pg_temp.row35('v35:N1'),
+  'state=preparing queued_at=now preparing_at=now served_at=null completed_at=null cancelled_at=null changed=now queued_eq_changed=true ready_at=null owner=CA since=now | '
+  'tea=completed shake=preparing visit=active/null ended=null audit=5',
+  'AC-1 shake preparing: preparing_at = state_changed_at = now(); owner CA; 5 order.advanced rows (the not_next wrote none)');
+select is(pg_temp.au35('o35:N1:shake', 106),
+  pg_temp.aux35o('CA', 'center_admin', 'o35:N1:shake', 'A', 'queued', 'preparing', false, false, 'CA'),
+  '11 AC-21 audit: shake queued → preparing, actor_role center_admin, after.owner_id CA');
+-- shake preparing → ready (CA)
+select is(pg_temp.a35('CA', 107, 'o35:N1:shake', 'preparing'),
+  pg_temp.exp35o('o35:N1:shake', false, 'ready', 'active', 'completed', 'ready', 'CA'),
+  '11 AC-12 CA (owner) shake preparing → ready');
+select is(pg_temp.ts35('o35:N1:shake') || ' ' || pg_temp.ow35('o35:N1:shake') || ' | ' || pg_temp.row35('v35:N1'),
+  'state=ready queued_at=now preparing_at=now served_at=null completed_at=null cancelled_at=null changed=now queued_eq_changed=true ready_at=now owner=CA since=now | '
+  'tea=completed shake=ready visit=active/null ended=null audit=6',
+  '11 AC-2 shake ready_at = now(); 6 order.advanced rows');
+select is(pg_temp.au35('o35:N1:shake', 107),
+  pg_temp.aux35o('CA', 'center_admin', 'o35:N1:shake', 'A', 'preparing', 'ready', false, false, 'CA'),
+  '11 AC-21 audit: shake preparing → ready');
+-- shake ready → served (CA): AC-3 the visit completes in the same transaction
+select is(pg_temp.a35('CA', 108, 'o35:N1:shake', 'ready'),
+  pg_temp.exp35o('o35:N1:shake', false, 'served', 'completed', 'completed', 'served', null),
+  'AC-1/AC-3 CA shake ready → served: visitStatus completed, ownerId null');
+select is(pg_temp.ts35('o35:N1:shake') || ' ' || pg_temp.ow35('o35:N1:shake') || ' | ' || pg_temp.row35('v35:N1'),
+  'state=served queued_at=now preparing_at=now served_at=now completed_at=null cancelled_at=null changed=now queued_eq_changed=true ready_at=now owner=CA since=now | '
+  'tea=completed shake=served visit=completed/served ended=now audit=7',
+  'AC-3 shake served_at = now(); visit completed, end_reason served, ended_at = now(); 7 order.advanced rows (one per edge)');
+select is(pg_temp.au35('o35:N1:shake', 108),
+  pg_temp.aux35o('CA', 'center_admin', 'o35:N1:shake', 'A', 'ready', 'served', false, true, 'CA'),
+  'AC-21 audit: shake → served has after.visit_completed true and after.owner_id CA');
 -- stored (1)
-select is(pg_temp.idem35('S', array[101, 103, 104]) || ' ' || pg_temp.idem35('CA', array[102, 105]) || ' '
-          || coalesce((pg_temp.stored35('CA', 105) = pg_temp.exp35('o35:N1:shake', false, 'served', 'completed', 'completed', 'served'))::text, 'null'),
-  'rows=3 actions=order.advance rows=2 actions=order.advance true',
-  'AC-6 each accept stored under action order.advance with its hash; the stored response = the returned one');
+select is(pg_temp.idem35('S', array[101, 102, 103]) || ' ' || pg_temp.idem35('CA', array[104, 105, 106, 107, 108]) || ' '
+          || coalesce((pg_temp.stored35('CA', 108) = pg_temp.exp35o('o35:N1:shake', false, 'served', 'completed', 'completed', 'served', null))::text, 'null') || ' '
+          || coalesce((pg_temp.stored35('CA', 105) = jsonb_build_object('ok', false, 'code', 'not_next', 'tokenNo', (select token_no from public.visits where id = pg_temp.fx('v5:SM@A:now'))))::text, 'null'),
+  'rows=3 actions=order.advance,order.start rows=5 actions=order.advance,order.start true true',
+  'AC-6 each accept stored under order.start (start) / order.advance (step) with its hash; the stored response = the returned one; not_next stored');
 -- AC-3: N1 checks in again at A (new visit, new debit, the next token)
 create function pg_temp.recheck35() returns text language plpgsql as $$
 declare v_next int; r jsonb; v_old uuid := pg_temp.fx('v35:N1');
@@ -459,107 +543,128 @@ select is(
   'AC-3 N1 wallet: a second −1 debit (5 − 2 = 3), exactly one active visit');
 
 -- =================================================================================================================
--- S5 AC-4 compare-and-set + AC-5 sequential halves (15): N2 (tea queued, shake locked)
+-- S5 AC-4 compare-and-set + AC-5 sequential halves + 11 AC-11/AC-12 owner rules (20): N2 (tea queued, shake locked)
 -- =================================================================================================================
-select is(pg_temp.a35('S', 201, 'o35:N2:tea', 'queued'),
-  pg_temp.exp35('o35:N2:tea', false, 'preparing', 'active', 'preparing', 'locked'),
-  'AC-5 phone 1 (S) tea queued → preparing → ok');
-select is(pg_temp.a35('CA', 202, 'o35:N2:tea', 'queued'),
-  pg_temp.exp35('o35:N2:tea', true, 'preparing', 'active', 'preparing', 'locked'),
-  'AC-4/AC-5 phone 2 (CA, other key) same (order, queued) → target already reached → noop:true with the current values');
-select is(pg_temp.a35('CA', 203, 'o35:N2:tea', 'preparing'),
-  pg_temp.exp35('o35:N2:tea', false, 'served', 'active', 'served', 'locked'),
-  'AC-5 consecutive edge from phone 2 (preparing → served) → ok (never a skipped edge)');
-select is(pg_temp.a35('S', 204, 'o35:N2:tea', 'queued'),
+select is(pg_temp.s35('S', 201, 'o35:N2:tea'),
+  pg_temp.exp35o('o35:N2:tea', false, 'preparing', 'active', 'preparing', 'locked', 'S'),
+  '11 AC-6 phone 1 (S) starts N2''s tea → ok, owner S');
+select is(pg_temp.s35('CA', 202, 'o35:N2:tea'),
+  pg_temp.sc35('o35:N2:tea', 'preparing', 'active'),
+  '11 AC-11 phone 2 (CA, other key) starts the same token, owned by S → state_changed {currentState preparing}');
+select is(pg_temp.s35('S', 203, 'o35:N2:tea'),
+  pg_temp.exp35o('o35:N2:tea', true, 'preparing', 'active', 'preparing', 'locked', 'S'),
+  '11 AC-11 the owner (S) re-sends start with a new key → noop:true with the current values');
+select is(pg_temp.a35('CA', 204, 'o35:N2:tea', 'preparing'),
+  jsonb_build_object('ok', false, 'code', 'not_owner', 'tokenNo', (select token_no from public.visits where id = pg_temp.fx('v35:N2'))),
+  '11 AC-12 CA (not the owner) steps preparing → not_owner {tokenNo}');
+select is(pg_temp.a35('S', 205, 'o35:N2:tea', 'preparing'),
+  pg_temp.exp35o('o35:N2:tea', false, 'ready', 'active', 'ready', 'locked', 'S'),
+  'AC-5 the owner steps preparing → ready → ok (never a skipped edge)');
+select is(pg_temp.a35('CA', 206, 'o35:N2:tea', 'preparing'),
+  pg_temp.exp35o('o35:N2:tea', true, 'ready', 'active', 'ready', 'locked', 'S'),
+  'AC-4/AC-5 CA sends the same (order, preparing) after it moved: target already reached → noop:true (a noop needs no owner)');
+select is(pg_temp.a35('S', 207, 'o35:N2:tea', 'ready'),
+  pg_temp.exp35o('o35:N2:tea', false, 'served', 'active', 'served', 'locked', null),
+  'AC-5 consecutive edge (ready → served) by the owner → ok');
+select is(pg_temp.a35('S', 208, 'o35:N2:tea', 'preparing'),
   pg_temp.sc35('o35:N2:tea', 'served', 'active'),
-  'AC-4/AC-5 stale expected state (queued, now served) → state_changed {currentState served, tokenNo, visitStatus active}');
-select is(pg_temp.a35('S', 205, 'o35:N2:shake', 'queued'),
+  'AC-4/AC-5 stale expected state (preparing, now served) → state_changed {currentState served, tokenNo, visitStatus active}');
+select is(pg_temp.s35('S', 209, 'o35:N2:shake'),
   pg_temp.sc35('o35:N2:shake', 'locked', 'active'),
-  'AC-2/AC-4 shake still locked (tea not completed), expected queued → state_changed {currentState locked}; a shake never leaves locked this way');
-select is(pg_temp.row35('v35:N2') || ' ' || pg_temp.idem35('S', array[201, 204, 205]) || ' '
-          || pg_temp.idem35('CA', array[202, 203]),
-  'tea=served shake=locked visit=active/null ended=null audit=2 rows=3 actions=order.advance rows=2 actions=order.advance',
-  'AC-4/AC-5 audit rows = transitions (2); noop and state_changed write no audit row; all 5 responses stored');
-select is(pg_temp.a35('S', 204, 'o35:N2:tea', 'queued'), pg_temp.sc35('o35:N2:tea', 'served', 'active'),
+  'AC-2/11 AC-6 start of a still-locked shake (tea not completed) → state_changed {currentState locked}; a shake never leaves locked this way');
+select is(pg_temp.row35('v35:N2') || ' ' || pg_temp.idem35('S', array[201, 203, 205, 207, 208, 209]) || ' '
+          || pg_temp.idem35('CA', array[202, 204, 206]),
+  'tea=served shake=locked visit=active/null ended=null audit=3 rows=6 actions=order.advance,order.start rows=3 actions=order.advance,order.start',
+  'AC-4/AC-5 audit rows = transitions (3); noop, state_changed and not_owner write no audit row; all 9 responses stored');
+select is(pg_temp.a35('S', 208, 'o35:N2:tea', 'preparing'), pg_temp.sc35('o35:N2:tea', 'served', 'active'),
   'AC-4 replay (same key, same hash) of the state_changed → the identical response');
-select is(pg_temp.a35('CA', 202, 'o35:N2:tea', 'queued'),
-  pg_temp.exp35('o35:N2:tea', true, 'preparing', 'active', 'preparing', 'locked'),
-  'AC-4 replay of the noop → the identical (stored) response, though the tea has moved on since');
+select is(pg_temp.s35('S', 203, 'o35:N2:tea'),
+  pg_temp.exp35o('o35:N2:tea', true, 'preparing', 'active', 'preparing', 'locked', 'S'),
+  'AC-4 replay of the start noop → the identical (stored) response, though the tea has moved on since');
 select is(
-  format('noop=%s state_changed=%s',
-         coalesce((pg_temp.stored35('CA', 202) = pg_temp.exp35('o35:N2:tea', true, 'preparing', 'active', 'preparing', 'locked'))::text, 'null'),
-         coalesce((pg_temp.stored35('S', 204) = pg_temp.sc35('o35:N2:tea', 'served', 'active'))::text, 'null')),
-  'noop=true state_changed=true',
-  'AC-4 the noop and the state_changed are stored as their key''s response');
+  format('noop=%s not_owner=%s state_changed=%s',
+         coalesce((pg_temp.stored35('CA', 206) = pg_temp.exp35o('o35:N2:tea', true, 'ready', 'active', 'ready', 'locked', 'S'))::text, 'null'),
+         coalesce((pg_temp.stored35('CA', 204) = jsonb_build_object('ok', false, 'code', 'not_owner', 'tokenNo', (select token_no from public.visits where id = pg_temp.fx('v35:N2'))))::text, 'null'),
+         coalesce((pg_temp.stored35('CA', 202) = pg_temp.sc35('o35:N2:tea', 'preparing', 'active'))::text, 'null')),
+  'noop=true not_owner=true state_changed=true',
+  'AC-4/11 AC-12 the noop, the not_owner and the start state_changed are stored as their key''s response');
 -- visit not active: completed (N1's first visit), staff_cancelled (v5:XA2@A:r), day_closed (v4:SM@A)
-select is(pg_temp.a35('S', 206, 'o35:N1:tea', 'served'), pg_temp.vna35('completed', 'served'),
+select is(pg_temp.a35('S', 210, 'o35:N1:tea', 'served'), pg_temp.vna35('completed', 'served'),
   'AC-4 completed visit → visit_not_active {visitStatus completed, endReason served} (checked before the noop)');
-select is(pg_temp.a35('S', 207, 'o5:XA2@A:r:shake', 'queued'), pg_temp.vna35('cancelled', 'staff_cancelled'),
-  'AC-4 staff-cancelled visit → visit_not_active {visitStatus cancelled, endReason staff_cancelled}');
-select is(pg_temp.a35('CA', 208, 'o4:SM@A:tea', 'queued'), pg_temp.vna35('cancelled', 'day_closed'),
+select is(pg_temp.s35('S', 211, 'o5:XA2@A:r:shake'), pg_temp.vna35('cancelled', 'staff_cancelled'),
+  'AC-4/11 AC-6 start on a staff-cancelled visit → visit_not_active {visitStatus cancelled, endReason staff_cancelled}');
+select is(pg_temp.a35('CA', 212, 'o4:SM@A:tea', 'preparing'), pg_temp.vna35('cancelled', 'day_closed'),
   'AC-4 day-closed visit → visit_not_active {visitStatus cancelled, endReason day_closed}');
-select is(pg_temp.a35('S', 206, 'o35:N1:tea', 'served'), pg_temp.vna35('completed', 'served'),
+select is(pg_temp.a35('S', 210, 'o35:N1:tea', 'served'), pg_temp.vna35('completed', 'served'),
   'AC-4 replay of visit_not_active → the identical response');
 select is(pg_temp.row35('v35:N1') || ' | ' || pg_temp.row35('v5:XA2@A:r') || ' | ' || pg_temp.row35('v4:SM@A') || ' | '
-          || pg_temp.idem35('S', array[206, 207]) || ' ' || pg_temp.idem35('CA', array[208]),
-  'tea=completed shake=served visit=completed/served ended=now audit=5 | '
+          || pg_temp.idem35('S', array[210, 211]) || ' ' || pg_temp.idem35('CA', array[212]),
+  'tea=completed shake=served visit=completed/served ended=now audit=7 | '
   'tea=cancelled shake=cancelled visit=cancelled/staff_cancelled ended=now audit=0 | '
   'tea=cancelled shake=cancelled visit=cancelled/day_closed ended=now audit=0 | '
-  'rows=2 actions=order.advance rows=1 actions=order.advance',
+  'rows=2 actions=order.advance,order.start rows=1 actions=order.advance',
   'AC-4 visit_not_active: nothing written (no state, no audit row); only the idempotency rows added');
-select is(pg_temp.stored35('CA', 208), pg_temp.vna35('cancelled', 'day_closed'),
+select is(pg_temp.stored35('CA', 212), pg_temp.vna35('cancelled', 'day_closed'),
   'AC-4 visit_not_active is stored as the key''s response');
+select is(pg_temp.a35('S', 213, 'o35:N3:tea', 'queued'), pg_temp.err35('invalid_transition'),
+  '11 AC-14 step with expectedState queued (direct SQL) → invalid_transition (the only way out of queued is start)');
+select is(pg_temp.row35('v35:N3') || ' ' || pg_temp.idem35('S', array[213]),
+  'tea=queued shake=locked visit=active/null ended=null audit=0 rows=0 actions=none',
+  '11 AC-14 invalid_transition: nothing written, not stored');
 
 -- =================================================================================================================
--- S6 AC-6 idempotent (4): N3, same key + same body ×5 sequential; same key + other body
+-- S6 AC-6 idempotent (4): N3, start with the same key + same body ×5 sequential; same key + other body
 -- =================================================================================================================
 create function pg_temp.five35() returns jsonb language plpgsql as $$
 declare v jsonb := '[]'::jsonb;
 begin
   for i in 1 .. 5 loop
-    v := v || jsonb_build_array(pg_temp.a35('S', 301, 'o35:N3:tea', 'queued'));
+    v := v || jsonb_build_array(pg_temp.s35('S', 301, 'o35:N3:tea'));
   end loop;
   return (select jsonb_agg(distinct x) from jsonb_array_elements(v) x);
 end $$;
 select is(pg_temp.five35(),
-  jsonb_build_array(pg_temp.exp35('o35:N3:tea', false, 'preparing', 'active', 'preparing', 'locked')),
-  'AC-6 same key + same body ×5 (sequential) → 5 identical responses = the first ok (noop:false)');
+  jsonb_build_array(pg_temp.exp35o('o35:N3:tea', false, 'preparing', 'active', 'preparing', 'locked', 'S')),
+  'AC-6/11 AC-23 start with the same key + same body ×5 (sequential) → 5 identical responses = the first ok (noop:false)');
 select is(pg_temp.row35('v35:N3') || ' ' || pg_temp.idem35('S', array[301]),
-  'tea=preparing shake=locked visit=active/null ended=null audit=1 rows=1 actions=order.advance',
+  'tea=preparing shake=locked visit=active/null ended=null audit=1 rows=1 actions=order.start',
   'AC-6 ×5: 1 transition, 1 audit row, 1 idempotency row');
-select is(pg_temp.adv(pg_temp.fx('S'), pg_temp.k35(301), pg_temp.h35(302), pg_temp.fx('o35:N3:tea'), 'preparing'),
+select is(pg_temp.start(pg_temp.fx('S'), pg_temp.k35(301), pg_temp.h35(302), pg_temp.fx('o35:N3:tea')),
   pg_temp.err35('idempotency_conflict'),
   'AC-6 same key + other body (other hash) → idempotency_conflict');
 select is(pg_temp.row35('v35:N3') || ' ' || pg_temp.idem35('S', array[301]),
-  'tea=preparing shake=locked visit=active/null ended=null audit=1 rows=1 actions=order.advance',
+  'tea=preparing shake=locked visit=active/null ended=null audit=1 rows=1 actions=order.start',
   'AC-6 idempotency_conflict: nothing written (tea still preparing, still 1 audit row, 1 idempotency row)');
 
 -- =================================================================================================================
--- S7 AC-7 staff act on their own visit (2): SM (staff@A + member@A), own visit v5:SM@A:now, shake queued
+-- S7 11 AC-8 one open token per person (2): S holds N3's tea, so S cannot start N4's tea
 -- =================================================================================================================
-select is(pg_temp.a35('SM', 401, 'o5:SM@A:now:shake', 'queued'),
-  pg_temp.exp35('o5:SM@A:now:shake', false, 'preparing', 'active', 'completed', 'preparing'),
-  'AC-7 SM advances the shake of their own visit (queued → preparing) → ok');
-select is(pg_temp.au35('o5:SM@A:now:shake', 401),
-  pg_temp.aux35('SM', 'staff', 'o5:SM@A:now:shake', 'A', 'queued', 'preparing', false, false),
-  'AC-7 own visit: 1 order.advanced row, actor SM as staff');
+select is(pg_temp.s35('S', 401, 'o35:N4:tea'),
+  (select jsonb_build_object('ok', false, 'code', 'open_token_exists', 'tokenNo', v.token_no, 'kind', 'tea',
+                             'orderId', pg_temp.fx('o35:N3:tea'), 'centerId', pg_temp.fx('A'), 'centerName', c.name)
+     from public.visits v join public.centers c on c.id = v.center_id where v.id = pg_temp.fx('v35:N3')),
+  '11 AC-8 S (owner of N3''s tea) starts N4''s tea → open_token_exists {tokenNo, kind, orderId, centerId, centerName} of N3''s tea');
+select is(pg_temp.row35('v35:N4') || ' ' || pg_temp.idem35('S', array[401]),
+  'tea=queued shake=locked visit=active/null ended=null audit=0 rows=1 actions=order.start',
+  '11 AC-8 open_token_exists: nothing written, stored after the claim');
 
 -- =================================================================================================================
 -- S8 AC-8 member_complete_tea (20)
 -- =================================================================================================================
--- N4's tea to served by staff (setup, asserted)
+-- N4's tea to served by staff (setup, asserted; 11 A5: CA starts it, S holds N3's tea)
 select is(
-  format('%s %s', pg_temp.a35('S', 501, 'o35:N4:tea', 'queued') ->> 'state',
-                  pg_temp.a35('S', 502, 'o35:N4:tea', 'preparing') ->> 'state'),
-  'preparing served',
-  'AC-8 setup: S walks N4''s tea queued → preparing → served');
+  format('%s %s %s', pg_temp.s35('CA', 501, 'o35:N4:tea') ->> 'state',
+                     pg_temp.a35('CA', 502, 'o35:N4:tea', 'preparing') ->> 'state',
+                     pg_temp.a35('CA', 520, 'o35:N4:tea', 'ready') ->> 'state'),  -- own key (A5 fix: 503 is N4's tea_done key, read by au35)
+  'preparing ready served',
+  'AC-8 setup: CA walks N4''s tea queued → preparing → ready → served (start, then two owner steps)');
 select is(pg_temp.d35('N4', 503, 'v35:N4'),
   pg_temp.exp35('o35:N4:tea', false, 'completed', 'active', 'completed', 'queued'),
   'AC-8 N4 tea_done on own visit (tea served) → the AC-1 shape for the tea: state completed, shakeState queued');
 select is(pg_temp.ts35('o35:N4:tea') || ' | ' || pg_temp.ts35('o35:N4:shake') || ' | ' || pg_temp.row35('v35:N4'),
   'state=completed queued_at=now preparing_at=now served_at=now completed_at=now cancelled_at=null changed=now queued_eq_changed=true | '
   'state=queued queued_at=now preparing_at=null served_at=null completed_at=null cancelled_at=null changed=now queued_eq_changed=true | '
-  'tea=completed shake=queued visit=active/null ended=null audit=3',
+  'tea=completed shake=queued visit=active/null ended=null audit=4',
   'AC-2/AC-8 tea completed_at = now(); the shake unlocked in the same call (queued_at = state_changed_at = now())');
 select is(pg_temp.au35('o35:N4:tea', 503),
   pg_temp.aux35('N4', 'self', 'o35:N4:tea', 'A', 'served', 'completed', true, false),
@@ -568,7 +673,7 @@ select is(pg_temp.d35('N4', 504, 'v35:N4'),
   pg_temp.exp35('o35:N4:tea', true, 'completed', 'active', 'completed', 'queued'),
   'AC-8 tea already completed → noop:true with the current values');
 select is(pg_temp.row35('v35:N4') || ' ' || pg_temp.idem35('N4', array[503, 504]),
-  'tea=completed shake=queued visit=active/null ended=null audit=3 rows=2 actions=order.tea_done',
+  'tea=completed shake=queued visit=active/null ended=null audit=4 rows=2 actions=order.tea_done',
   'AC-8 noop: no audit row; both responses stored under action order.tea_done');
 select is(pg_temp.d35('N4', 503, 'v35:N4'),
   pg_temp.exp35('o35:N4:tea', false, 'completed', 'active', 'completed', 'queued'),
@@ -591,8 +696,8 @@ select is(pg_temp.d35('T', 512, 'v4:T@A'), pg_temp.err35('pin_change_required'),
 select is(pg_temp.row35('v35:N4') || ' | ' || pg_temp.row35('v35:N2') || ' | ' || pg_temp.row35('v4:T@A') || ' | '
           || pg_temp.idem35('M', array[507, 508]) || ' ' || pg_temp.idem35('S', array[509]) || ' '
           || pg_temp.idem35('T', array[512]),
-  'tea=completed shake=queued visit=active/null ended=null audit=3 | '
-  'tea=served shake=locked visit=active/null ended=null audit=2 | '
+  'tea=completed shake=queued visit=active/null ended=null audit=4 | '
+  'tea=served shake=locked visit=active/null ended=null audit=3 | '
   'tea=queued shake=locked visit=active/null ended=null audit=0 | '
   'rows=0 actions=none rows=0 actions=none rows=0 actions=none',
   'AC-8 not_found / pin_change_required: nothing written, nothing stored');
@@ -609,7 +714,8 @@ create function pg_temp.walk_m2() returns void language plpgsql as $$
 declare v_tea uuid := pg_temp.fx('o4:M2@A:tea');
 begin
   perform set_config('role', 'none', true);
-  update public.orders set state = 'preparing' where id = v_tea;
+  update public.orders set state = 'preparing', owner_id = gen_random_uuid() where id = v_tea;  -- 11 A5: start names an owner
+  update public.orders set state = 'ready' where id = v_tea;  -- 11 A11: strict path only (pre-A5 skip removed)
   update public.orders set state = 'served' where id = v_tea;
 end $$;
 select pg_temp.walk_m2();
@@ -630,8 +736,8 @@ select is(
      left join lateral (select string_agg(k, ',' order by k collate "C") as ks from jsonb_object_keys(a.before) k) kb on true
      left join lateral (select string_agg(k, ',' order by k collate "C") as ks from jsonb_object_keys(a.after) k) ka on true
     where a.action = 'order.advanced'),
-  'rows=13 before_keys=state after_keys=kind,shake_unlocked,state,token_no,visit_completed,visit_id',
-  'AC-21 all 13 order.advanced rows: before key set exactly {state}; after key set exactly {kind, shake_unlocked, state, token_no, visit_completed, visit_id}');
+  'rows=17 before_keys=state after_keys=kind,owner_id,shake_unlocked,state,token_no,visit_completed,visit_id;kind,shake_unlocked,state,token_no,visit_completed,visit_id',
+  'AC-21 all 17 order.advanced rows: before key set exactly {state}; after key set {kind, owner_id, shake_unlocked, state, token_no, visit_completed, visit_id} (start/step, 11 U-6) or without owner_id (member tea_done, unchanged)');
 select is(
   (select count(*)::int from public.audit_events a
     where a.action = 'order.advanced'
@@ -642,10 +748,10 @@ select is(
   (select format('audit=%s transitions=%s',
                  (select count(*) from public.audit_events where action = 'order.advanced'),
                  (select count(*) from public.idempotency_keys
-                   where action in ('order.advance', 'order.tea_done') and response ->> 'ok' = 'true'
+                   where action in ('order.start', 'order.advance', 'order.tea_done') and response ->> 'ok' = 'true'
                      and response ->> 'noop' = 'false'))),
-  'audit=13 transitions=13',
-  'AC-5/AC-21 audit rows = transitions: 13 order.advanced rows = 13 stored non-noop accepts (noops and refusals write none)');
+  'audit=17 transitions=17',
+  'AC-5/AC-21 audit rows = transitions: 17 order.advanced rows = 17 stored non-noop accepts (noops and refusals write none)');
 select is(
   (select format('roles=%s types=%s reasons_null=%s requests_set=%s centers_match=%s objects_are_orders=%s',
                  string_agg(distinct a.actor_role, ',' order by a.actor_role), string_agg(distinct a.object_type, ','),
@@ -797,6 +903,17 @@ select x.p || (n - 5), format('00000000-0000-4000-8000-00000003%s%s', x.h, lpad(
   from generate_series(6, 11) as g(n)
  cross join (values ('P', '50'), ('m:P', '51')) as x(p, h);
 update pg_temp.iso_fx set label = label || '@A' where label ~ '^m:P[0-9]+$';
+-- 11 A5: S2 = a second staff member at A (+91 90000 03512, created by CA), so the part 2 walks have a free owner while S
+-- holds N3's tea and CA holds P2's (one open token per person, 11 AC-4)
+insert into auth.users (id, instance_id, aud, role, email, phone) values
+  ('00000000-0000-4000-8000-000000035012', '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'u-3512@users.wellnesspass.invalid', '919000003512');
+insert into public.profiles (id, display_name, phone_e164) values
+  ('00000000-0000-4000-8000-000000035012', 'E2E Q35 Staff A2', '+919000003512');
+insert into public.auth_pins (user_id, pin_hash, must_change_pin) values ('00000000-0000-4000-8000-000000035012', 'x', false);
+insert into public.role_assignments (id, user_id, role, center_id, created_by) values
+  ('00000000-0000-4000-8000-0000000a3512', '00000000-0000-4000-8000-000000035012', 'staff',
+   '00000000-0000-4000-8000-0000000c3001', '00000000-0000-4000-8000-000000003006');
+insert into pg_temp.iso_fx (label, id) values ('S2', '00000000-0000-4000-8000-000000035012');
 
 -- helpers (part 2) ---------------------------------------------------------------------------------------------------
 create function pg_temp.cv(p_actor uuid, p_key uuid, p_hash text, p_visit uuid, p_reason text, p_refund boolean)
@@ -957,32 +1074,51 @@ begin
   return v;
 end $$;
 
--- P2.3 setup guard (1): P1–P6 check in at A; S walks the teas (A8): P2 preparing, P3 served, P4 completed --------
+-- P2.3 setup guard (1): P1–P6 check in at A; the teas are walked (A8): P2 preparing, P3 served, P4 completed --------
+-- 11 A5 (E-4): FIFO (AC-7) lets a token start only when no older one of its kind is queued, so P2, P3, P4 check in
+-- before P1, P5, P6 (P1 stays queued for the cancel cases); S2 first serves N1b's tea (part 1's re-check-in, older
+-- than every P tea); CA starts P2 (and holds it until its cancel), S2 walks P3 and P4 (start, then owner steps through
+-- ready; Tea done by S2).
 create temp table ci35b (n text primary key, r jsonb);
-insert into pg_temp.ci35b (n, r) select 'P' || i, pg_temp.ci35('P' || i, 600 + i, 'P' || i) from generate_series(1, 6) i;
+insert into pg_temp.ci35b (n, r) select 'P2', pg_temp.ci35('P2', 602, 'P2');
+insert into pg_temp.ci35b (n, r) select 'P3', pg_temp.ci35('P3', 603, 'P3');
+insert into pg_temp.ci35b (n, r) select 'P4', pg_temp.ci35('P4', 604, 'P4');
+insert into pg_temp.ci35b (n, r) select 'P1', pg_temp.ci35('P1', 601, 'P1');
+insert into pg_temp.ci35b (n, r) select 'P5', pg_temp.ci35('P5', 605, 'P5');
+insert into pg_temp.ci35b (n, r) select 'P6', pg_temp.ci35('P6', 606, 'P6');
 create function pg_temp.walk35() returns text language plpgsql as $$
 declare v text := '';
 begin
-  v := v || coalesce(pg_temp.a35('S', 611, 'o35:P2:tea', 'queued') ->> 'state', '?') || ' ';
-  v := v || coalesce(pg_temp.a35('S', 612, 'o35:P3:tea', 'queued') ->> 'state', '?') || ' ';
-  v := v || coalesce(pg_temp.a35('S', 613, 'o35:P3:tea', 'preparing') ->> 'state', '?') || ' ';
-  v := v || coalesce(pg_temp.a35('S', 614, 'o35:P4:tea', 'queued') ->> 'state', '?') || ' ';
-  v := v || coalesce(pg_temp.a35('S', 615, 'o35:P4:tea', 'preparing') ->> 'state', '?') || ' ';
-  v := v || coalesce(pg_temp.a35('S', 616, 'o35:P4:tea', 'served') ->> 'state', '?');
+  -- N1's second visit (N1b, part 1 AC-3) is the oldest queued tea at A: S2 serves it first (FIFO)
+  v := v || coalesce(pg_temp.s35('S2', 607, 'o35:N1b:tea') ->> 'state', '?') || ' ';
+  v := v || coalesce(pg_temp.a35('S2', 608, 'o35:N1b:tea', 'preparing') ->> 'state', '?') || ' ';
+  v := v || coalesce(pg_temp.a35('S2', 609, 'o35:N1b:tea', 'ready') ->> 'state', '?') || ' ';
+  v := v || coalesce(pg_temp.s35('CA', 611, 'o35:P2:tea') ->> 'state', '?') || ' ';
+  v := v || coalesce(pg_temp.s35('S2', 612, 'o35:P3:tea') ->> 'state', '?') || ' ';
+  v := v || coalesce(pg_temp.a35('S2', 613, 'o35:P3:tea', 'preparing') ->> 'state', '?') || ' ';
+  v := v || coalesce(pg_temp.a35('S2', 614, 'o35:P3:tea', 'ready') ->> 'state', '?') || ' ';
+  v := v || coalesce(pg_temp.s35('S2', 615, 'o35:P4:tea') ->> 'state', '?') || ' ';
+  v := v || coalesce(pg_temp.a35('S2', 616, 'o35:P4:tea', 'preparing') ->> 'state', '?') || ' ';
+  v := v || coalesce(pg_temp.a35('S2', 617, 'o35:P4:tea', 'ready') ->> 'state', '?') || ' ';
+  v := v || coalesce(pg_temp.a35('S2', 618, 'o35:P4:tea', 'served') ->> 'state', '?');
   return v;
+exception when others then
+  -- 11 A5: before the cut-over part 1 cannot finish (no queue_start_order), so N1b may be missing; the guard row then
+  -- fails with the reason instead of aborting the file
+  return v || 'setup failed: ' || sqlstate || ' ' || sqlerrm;
 end $$;
 select is(
   pg_temp.walk35() || ' | ' ||
   (select string_agg(c.n || '=' || coalesce(c.r ->> 'ok', c.r::text) || ':' ||
                      coalesce(pg_temp.row35('v35:' || c.n), '?'), '; ' order by c.n) from pg_temp.ci35b c),
-  'preparing preparing served preparing served completed | '
+  'preparing ready served preparing preparing ready served preparing ready served completed | '
   'P1=true:tea=queued shake=locked visit=active/null ended=null audit=0; '
   'P2=true:tea=preparing shake=locked visit=active/null ended=null audit=1; '
-  'P3=true:tea=served shake=locked visit=active/null ended=null audit=2; '
-  'P4=true:tea=completed shake=queued visit=active/null ended=null audit=3; '
+  'P3=true:tea=served shake=locked visit=active/null ended=null audit=3; '
+  'P4=true:tea=completed shake=queued visit=active/null ended=null audit=4; '
   'P5=true:tea=queued shake=locked visit=active/null ended=null audit=0; '
   'P6=true:tea=queued shake=locked visit=active/null ended=null audit=0',
-  'part 2 setup (guard): P1–P6 checked in at A; teas walked by S: P2 preparing, P3 served, P4 completed (shake queued)');
+  'part 2 setup (guard): P1–P6 checked in at A; teas walked (11: CA starts P2; S2 walks P3 and P4 through ready): P2 preparing, P3 served, P4 completed (shake queued)');
 select is(pg_temp.gw9(), 'cancel_audit=0 refund_audit=1 refunds=1 refund_notes=1 idem=0',
   'part 2 baseline (guard): only the seeded refund of v5:XA2@A:r (1 refund, 1 notes row, 1 credit.refunded row), no cancel');
 
@@ -1108,7 +1244,7 @@ select is(pg_temp.c35('S', 703, 'v35:P3', '  ' || rpad('E2E long reason ', 200, 
 select is(pg_temp.ts35('o35:P3:tea') || ' | ' || pg_temp.ts35('o35:P3:shake') || ' | ' || pg_temp.row35('v35:P3'),
   'state=served queued_at=now preparing_at=now served_at=now completed_at=null cancelled_at=null changed=now queued_eq_changed=true | '
   'state=cancelled queued_at=null preparing_at=null served_at=null completed_at=null cancelled_at=now changed=now queued_eq_changed=false | '
-  'tea=served shake=cancelled visit=cancelled/staff_cancelled ended=now audit=2',
+  'tea=served shake=cancelled visit=cancelled/staff_cancelled ended=now audit=3',
   'AC-9/R-7 P3: the served tea keeps its state (no cancelled_at); the locked shake → cancelled; visit cancelled/staff_cancelled');
 select is(pg_temp.vc35('v35:P3', 703),
   pg_temp.vcx35('S', 'staff', 'v35:P3', rpad('E2E long reason ', 200, 'z'), 'served', 'locked', 'served', 'cancelled', false),
@@ -1145,7 +1281,7 @@ select is(pg_temp.c35('S', 711, 'v35:P4', '  E2E shake not made  ', true),
 select is(pg_temp.ts35('o35:P4:tea') || ' | ' || pg_temp.ts35('o35:P4:shake') || ' | ' || pg_temp.row35('v35:P4'),
   'state=completed queued_at=now preparing_at=now served_at=now completed_at=now cancelled_at=null changed=now queued_eq_changed=true | '
   'state=cancelled queued_at=now preparing_at=null served_at=null completed_at=null cancelled_at=now changed=now queued_eq_changed=true | '
-  'tea=completed shake=cancelled visit=cancelled/staff_cancelled ended=now audit=3',
+  'tea=completed shake=cancelled visit=cancelled/staff_cancelled ended=now audit=4',
   'AC-10/R-7 P4: completed tea kept; queued shake → cancelled; visit cancelled/staff_cancelled');
 select is(pg_temp.lg35('v35:P4', 711),
   'refunds=1 rows=[qty=1 m=m:P4@A u=P4 c=A sub=null void=null ref=null] '

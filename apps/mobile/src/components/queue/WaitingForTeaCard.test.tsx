@@ -5,8 +5,8 @@
 //   - Content: token (`formatToken`), member name, shake label, tea state as text: "Tea in queue" / "Tea preparing" /
 //     "Tea served". testIDs `waiting-card-<token>`, `waiting-action-<token>` (token = "012").
 //   - Button "Tea done" (≥ 56 dp) ONLY when tea is `served`; otherwise no button and the line "Tea isn't served yet.".
-//   - [open→pinned] "Tea done" sends, through the passed real `useQueueAction()`, `{ action: 'advance', orderId:
-//     row.tea_order_id, expectedState: 'served' }` (staff advance; `tea_done` is the member's action). Busy label
+//   - [open→pinned] "Tea done" sends, through the passed real `useQueueAction()`, `{ action: 'step', orderId:
+//     row.tea_order_id, expectedState: 'served' }` (11 A5: staff `step`, F-4; `tea_done` is the member's action). Busy label
 //     "Saving…" (disabled). Ok answer (`body.state` 'completed') → "✓ Tea done" for 800 ms (disabled; presses send
 //     nothing), `Vibration.vibrate(40)` once, `onConfirmed()` once; after the beat the card renders nothing
 //     (no `waiting-card-012`) although the `row` prop is unchanged (the screen's next read moves it to the queue).
@@ -169,7 +169,7 @@ describe('WaitingForTeaCard (UX §2c, UX-AC-8)', () => {
     await press(action());
     expect(mockInvoke).toHaveBeenCalledTimes(1);
     expect(mockInvoke.mock.calls[0]![0]).toEqual({
-      action: 'advance',
+      action: 'step',
       orderId: TEA_1,
       expectedState: 'served',
       idempotencyKey: expect.stringMatching(/^[0-9a-f-]{36}$/),
@@ -243,7 +243,7 @@ describe('WaitingForTeaCard — 07-B guest (UX §B5.2)', () => {
     return (el: unknown) => order.get(el as HostNode) ?? -1;
   };
 
-  it('WaitingForTeaCard — UX-AC-B11 guest: tag, summary, Tea done sends advance', async () => {
+  it('WaitingForTeaCard — UX-AC-B11 guest: tag, summary, Tea done sends step', async () => {
     const view = await render(<Harness r={guest({ tea_state: 'queued' })} />);
     const c = () => screen.getByTestId('waiting-card-015');
     // Tag in place of the name line, whatever the tea state; no hint before the tea is served.
@@ -277,7 +277,7 @@ describe('WaitingForTeaCard — 07-B guest (UX §B5.2)', () => {
     await press(action());
     expect(mockInvoke).toHaveBeenCalledTimes(1);
     expect(mockInvoke.mock.calls[0]![0]).toEqual({
-      action: 'advance',
+      action: 'step',
       orderId: TEA_1,
       expectedState: 'served',
       idempotencyKey: expect.stringMatching(/^[0-9a-f-]{36}$/),

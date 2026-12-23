@@ -118,7 +118,8 @@ function OrderCard({ visit, kind, stale, lastUpdated, now }: CardProps) {
   const item = kind === 'tea' ? teaItem(visit, false) : shakeItem(visit, false);
   const spokenItem = kind === 'tea' ? teaItem(visit, true) : shakeItem(visit, true);
   const label =
-    `${title}, ${spokenItem}, ${spoken.label.toLowerCase()}.` +
+    // 11-A (C-3): `ready` carries its own TalkBack wording ("ready, collect"; the "!!" is never read).
+    `${title}, ${spokenItem}, ${(spoken.spoken ?? spoken.label).toLowerCase()}.` +
     (spoken.helper ? ` ${spoken.helper}` : '') +
     (stale && lastUpdated ? ` Last updated ${lastUpdated}.` : '');
   return (

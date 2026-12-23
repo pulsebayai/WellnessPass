@@ -15,6 +15,18 @@
 --       tv_board, tv_settings. md5 literals = md5 of each function's latest `create`/`create or replace` body between
 --       the dollar quotes in supabase/migrations (prosrc is that literal); the actual values are printed by one diag
 --       line, and pgTAP prints have/want on a mismatch.
+--       11 Q-P1 (value swap, A4): row 7 tv_board = md5 of the 11-M2 Part 5 body (spec "Part 5" code block, lines
+--       `select v.token_no …` to `limit 200` verbatim, 2-space indent as in the spec; prosrc = everything between the
+--       dollar quotes, so md5 covers newline + those 8 lines + newline, the same method that reproduces row 8's 06
+--       literal; A4 fix: the first literal omitted the two newlines; no served rows, no platform_settings read).
+--       Rows 1 and 5 (A5 fix): md5 of the 11-M2 bodies between the dollar quotes (same method; it reproduces the 05
+--       literals a3ad356e… and 7bbb6496… from 20261210000002). The spec gives these two as 05 body + listed edits, not
+--       verbatim, so each M2 body was diffed against its 05 body: close_visit = one edit (cancel set + 'ready', spec
+--       Part 5); queue_advance_order = exactly spec Part 5's edits (step (3) edges, not_owner after state_changed,
+--       audit after.owner_id, response ownerId). Computed locally, then matched to the A5 run's diag line.
+--       11 A5 (E-5, U-6): queued is left only through public.queue_start_order (pg_temp.st50; S becomes the owner) and the
+--       owner steps preparing → ready → served; responses gain ownerId (open states only) and order.advanced after gains
+--       owner_id (member_complete_tea unchanged); V1's walk is 7 transitions (plan 51 → 53), V2's tea passes ready.
 --   (3) the values of the 23 existing staff_queue / staff_unserved_visits columns for member rows, read BY NAME
 --       (to_jsonb of the row, never position), incl. is_own true/false and refunded false/true (refund and the 07-A
 --       visit-linked adjustment); timestamps compared with the base rows.
@@ -33,7 +45,7 @@
 -- aborted file.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(51);
+select plan(53);
 
 \ir test-utils/checkin_prelude_04.psql
 
@@ -115,6 +127,9 @@ language sql immutable as $$
 create function pg_temp.adv50(p_actor text, p_n int, p_order text, p_expected text) returns text language sql stable as $$
   select format('select public.queue_advance_order(%L::uuid, %L::uuid, %L::text, %L::uuid, %L::public.order_state)',
                 pg_temp.fx50(p_actor), pg_temp.k50(p_n), pg_temp.h50(p_n), pg_temp.fx50(p_order), p_expected) $$;
+create function pg_temp.st50(p_actor text, p_n int, p_order text) returns text language sql stable as $$
+  select format('select public.queue_start_order(%L::uuid, %L::uuid, %L::text, %L::uuid)',
+                pg_temp.fx50(p_actor), pg_temp.k50(p_n), pg_temp.h50(p_n), pg_temp.fx50(p_order)) $$;
 create function pg_temp.mct50(p_actor text, p_n int, p_visit text) returns text language sql stable as $$
   select format('select public.member_complete_tea(%L::uuid, %L::uuid, %L::text, %L::uuid)',
                 pg_temp.fx50(p_actor), pg_temp.k50(p_n), pg_temp.h50(p_n), pg_temp.fx50(p_visit)) $$;
@@ -410,51 +425,64 @@ select is(format('V3=%s/%s V4=%s/%s V5=%s/%s VP=%s/%s',
   'V3=3/[1, 2, 1, 1, 1] V4=4/[1, 2, 1, 1, 1] V5=5/[1, 2, 1, 1, 1] VP=1/[1, 2, 1, 1, 1]',
   'char-07b: (1) member_check_in body keys/values, token n+1, debit −1 — setup: V3, V4, V5 (SM, staff and member) at K tokens 3–5, VP at P token 1, each accepted');
 
--- (1) queue_advance_order over every edge of V1, by staff S (5) -------------------------------------------------------
--- expected {r, d, audit} of one staff advance
+-- (1) start + queue_advance_order over every edge of V1, by staff S (7) ------------------------------------------------
+-- expected {r, d, audit} of one staff start/step (11 A5: ownerId = the owner while preparing/ready, else null;
+-- after.owner_id = the order's owner at the time, S throughout)
 create function pg_temp.eadv50(p_n int, p_actor text, p_role text, p_order text, p_kind text, p_from text, p_to text,
                                p_visit text, p_token int, p_vstatus text, p_tea text, p_shake text, p_unlocked boolean,
                                p_completed boolean) returns jsonb language sql stable as $$
   select jsonb_build_object(
     'r', jsonb_build_object('ok', true, 'noop', false, 'orderId', pg_temp.fx50(p_order), 'kind', p_kind,
                             'state', p_to, 'visitId', pg_temp.fx50(p_visit), 'visitStatus', p_vstatus,
-                            'tokenNo', p_token, 'teaState', p_tea, 'shakeState', p_shake),
+                            'tokenNo', p_token, 'teaState', p_tea, 'shakeState', p_shake,
+                            'ownerId', case when p_to in ('preparing', 'ready') then pg_temp.fx50('u90') end),
     'd', '[0, 0, 0, 1, 1]'::jsonb,
     'audit', jsonb_build_array(pg_temp.ea50(pg_temp.fx50(p_actor), p_role, 'order.advanced', 'order',
       pg_temp.fx50(p_order), pg_temp.fx50('K'), null, pg_temp.k50(p_n), jsonb_build_object('state', p_from),
       jsonb_build_object('state', p_to, 'kind', p_kind, 'visit_id', pg_temp.fx50(p_visit), 'token_no', p_token,
-                         'shake_unlocked', p_unlocked, 'visit_completed', p_completed)))) $$;
+                         'owner_id', pg_temp.fx50('u90'), 'shake_unlocked', p_unlocked,
+                         'visit_completed', p_completed)))) $$;
 create function pg_temp.got50(p_name text, p_n int) returns jsonb language sql as $$
   select jsonb_build_object('r', pg_temp.r50(p_name), 'd', pg_temp.d50(p_name), 'audit', pg_temp.aud50(pg_temp.k50(p_n))) $$;
 
-select pg_temp.save50('e11', pg_temp.adv50('u90', 11, 'o:V1:tea', 'queued'));
+select pg_temp.save50('e11', pg_temp.st50('u90', 11, 'o:V1:tea'));
 select is(pg_temp.got50('e11', 11),
   pg_temp.eadv50(11, 'u90', 'staff', 'o:V1:tea', 'tea', 'queued', 'preparing', 'v:V1', 1, 'active', 'preparing', 'locked', false, false),
-  'char-07b: (1) queue_advance_order tea queued→preparing (response, Δ audit +1 idem +1, one order.advanced row exact)');
+  'char-07b: (1) queue_start_order tea queued→preparing (response with ownerId S, Δ audit +1 idem +1, one order.advanced row exact)');
 select pg_temp.save50('e12', pg_temp.adv50('u90', 12, 'o:V1:tea', 'preparing'));
 select is(pg_temp.got50('e12', 12),
-  pg_temp.eadv50(12, 'u90', 'staff', 'o:V1:tea', 'tea', 'preparing', 'served', 'v:V1', 1, 'active', 'served', 'locked', false, false),
-  'char-07b: (1) queue_advance_order tea preparing→served (response, Δ audit +1 idem +1, one order.advanced row exact)');
+  pg_temp.eadv50(12, 'u90', 'staff', 'o:V1:tea', 'tea', 'preparing', 'ready', 'v:V1', 1, 'active', 'ready', 'locked', false, false),
+  'char-07b: (1) queue_advance_order tea preparing→ready (response, Δ audit +1 idem +1, one order.advanced row exact)');
+select pg_temp.save50('e61', pg_temp.adv50('u90', 61, 'o:V1:tea', 'ready'));
+select is(pg_temp.got50('e61', 61),
+  pg_temp.eadv50(61, 'u90', 'staff', 'o:V1:tea', 'tea', 'ready', 'served', 'v:V1', 1, 'active', 'served', 'locked', false, false),
+  'char-07b: (1) queue_advance_order tea ready→served (response, Δ audit +1 idem +1, one order.advanced row exact)');
 select pg_temp.save50('e13', pg_temp.adv50('u90', 13, 'o:V1:tea', 'served'));
 select is(pg_temp.got50('e13', 13),
   pg_temp.eadv50(13, 'u90', 'staff', 'o:V1:tea', 'tea', 'served', 'completed', 'v:V1', 1, 'active', 'completed', 'queued', true, false),
   'char-07b: (1) queue_advance_order tea served→completed (shake unlocked locked→queued; one order.advanced row exact)');
-select pg_temp.save50('e14', pg_temp.adv50('u90', 14, 'o:V1:shake', 'queued'));
+select pg_temp.save50('e14', pg_temp.st50('u90', 14, 'o:V1:shake'));
 select is(pg_temp.got50('e14', 14),
   pg_temp.eadv50(14, 'u90', 'staff', 'o:V1:shake', 'shake', 'queued', 'preparing', 'v:V1', 1, 'active', 'completed', 'preparing', false, false),
-  'char-07b: (1) queue_advance_order shake queued→preparing (response, Δ audit +1 idem +1, one order.advanced row exact)');
+  'char-07b: (1) queue_start_order shake queued→preparing (response, Δ audit +1 idem +1, one order.advanced row exact)');
 select pg_temp.save50('e15', pg_temp.adv50('u90', 15, 'o:V1:shake', 'preparing'));
 select is(pg_temp.got50('e15', 15),
-  pg_temp.eadv50(15, 'u90', 'staff', 'o:V1:shake', 'shake', 'preparing', 'served', 'v:V1', 1, 'completed', 'completed', 'served', false, true),
-  'char-07b: (1) queue_advance_order shake preparing→served (visit completed/served; one order.advanced row exact)');
+  pg_temp.eadv50(15, 'u90', 'staff', 'o:V1:shake', 'shake', 'preparing', 'ready', 'v:V1', 1, 'active', 'completed', 'ready', false, false),
+  'char-07b: (1) queue_advance_order shake preparing→ready (response, Δ audit +1 idem +1, one order.advanced row exact)');
+select pg_temp.save50('e62', pg_temp.adv50('u90', 62, 'o:V1:shake', 'ready'));
+select is(pg_temp.got50('e62', 62),
+  pg_temp.eadv50(62, 'u90', 'staff', 'o:V1:shake', 'shake', 'ready', 'served', 'v:V1', 1, 'completed', 'completed', 'served', false, true),
+  'char-07b: (1) queue_advance_order shake ready→served (visit completed/served; one order.advanced row exact)');
 
 -- (1) member_complete_tea on V2 (3) ------------------------------------------------------------------------------------
-select pg_temp.save50('e16', pg_temp.adv50('u90', 16, 'o:V2:tea', 'queued'));
+select pg_temp.save50('e16', pg_temp.st50('u90', 16, 'o:V2:tea'));
 select pg_temp.save50('e17', pg_temp.adv50('u90', 17, 'o:V2:tea', 'preparing'));
-select is(format('%s/%s %s/%s', pg_temp.r50('e16') ->> 'ok', pg_temp.r50('e16') ->> 'state',
-                 pg_temp.r50('e17') ->> 'ok', pg_temp.r50('e17') ->> 'state'),
-  'true/preparing true/served',
-  'char-07b: (1) member_complete_tea own ok / staff → not_found — setup: S advances V2''s tea queued→preparing→served');
+select pg_temp.save50('e63', pg_temp.adv50('u90', 63, 'o:V2:tea', 'ready'));
+select is(format('%s/%s %s/%s %s/%s', pg_temp.r50('e16') ->> 'ok', pg_temp.r50('e16') ->> 'state',
+                 pg_temp.r50('e17') ->> 'ok', pg_temp.r50('e17') ->> 'state',
+                 pg_temp.r50('e63') ->> 'ok', pg_temp.r50('e63') ->> 'state'),
+  'true/preparing true/ready true/served',
+  'char-07b: (1) member_complete_tea own ok / staff → not_found — setup: S takes V2''s tea queued→preparing→ready→served (start, then owner steps)');
 select pg_temp.save50('t18', pg_temp.mct50('u90', 18, 'v:V2'));
 select is(jsonb_build_object('r', pg_temp.r50('t18'), 'd', pg_temp.d50('t18'), 'tea', pg_temp.vrow50('v:V2')),
   jsonb_build_object('r', jsonb_build_object('ok', false, 'code', 'not_found'), 'd', '[0, 0, 0, 0, 0]'::jsonb,
@@ -648,7 +676,7 @@ select diag('char-07b md5(prosrc): ' || string_agg(f || '=' || coalesce(
 select is(pg_temp.fn50(f), want, format('char-07b: (2) md5+attributes+EXECUTE %s', f))
   from (values
     (1, 'public.queue_advance_order(uuid, uuid, text, uuid, public.order_state)',
-     'md5=a3ad356e5f60d881bcf1397e476cd2cf lang=plpgsql secdef=true vol=v retset=false ret=jsonb args=uuid,uuid,text,uuid,order_state out= cfg=search_path="" exec=pub:false,anon:false,auth:false,sr:true'),
+     'md5=dc23b2bc8821cf754fd66583322be9c3 lang=plpgsql secdef=true vol=v retset=false ret=jsonb args=uuid,uuid,text,uuid,order_state out= cfg=search_path="" exec=pub:false,anon:false,auth:false,sr:true'),
     (2, 'public.member_complete_tea(uuid, uuid, text, uuid)',
      'md5=15411e402e7536d0ad5152cb540fded6 lang=plpgsql secdef=true vol=v retset=false ret=jsonb args=uuid,uuid,text,uuid out= cfg=search_path="" exec=pub:false,anon:false,auth:false,sr:true'),
     (3, 'public.member_check_in(uuid, uuid, text, text, uuid, boolean, uuid, uuid, integer, uuid)',
@@ -656,11 +684,11 @@ select is(pg_temp.fn50(f), want, format('char-07b: (2) md5+attributes+EXECUTE %s
     (4, 'public.admin_adjust_credits(uuid, uuid, text, uuid, uuid, integer, text, uuid)',
      'md5=5dc4c2ed8eb5ebfc9199870457f700d6 lang=plpgsql secdef=true vol=v retset=false ret=jsonb args=uuid,uuid,text,uuid,uuid,int4,text,uuid out= cfg=search_path="" exec=pub:false,anon:false,auth:false,sr:true'),
     (5, 'private.close_visit(uuid, public.visit_end_reason)',
-     'md5=7bbb64968002ad31916294a41634f278 lang=plpgsql secdef=true vol=v retset=false ret=jsonb args=uuid,visit_end_reason out= cfg=search_path="" exec=pub:false,anon:false,auth:false,sr:false'),
+     'md5=508cb9b8545b097d3098977351277111 lang=plpgsql secdef=true vol=v retset=false ret=jsonb args=uuid,visit_end_reason out= cfg=search_path="" exec=pub:false,anon:false,auth:false,sr:false'),
     (6, 'private.day_close_visit(uuid, text)',
      'md5=c58b085181eb52c2314eed71783c2ac2 lang=plpgsql secdef=true vol=v retset=false ret=void args=uuid,text out= cfg=search_path="" exec=pub:false,anon:false,auth:false,sr:false'),
     (7, 'public.tv_board(text)',
-     'md5=78f36e5083fc488368a1dfaaf1e4e337 lang=sql secdef=true vol=s retset=true ret=record args=text out=token_no:int4,kind:order_kind,state:order_state,queued_at:timestamptz,state_changed_at:timestamptz cfg=search_path="" exec=pub:false,anon:true,auth:false,sr:true'),
+     'md5=6be3310c55720040c282aeaf22b62e11 lang=sql secdef=true vol=s retset=true ret=record args=text out=token_no:int4,kind:order_kind,state:order_state,queued_at:timestamptz,state_changed_at:timestamptz cfg=search_path="" exec=pub:false,anon:true,auth:false,sr:true'),
     (8, 'public.tv_settings()',
      'md5=b136c91ca29d6d1b2dd4307e48e9776a lang=sql secdef=true vol=s retset=false ret=int4 args= out= cfg=search_path="" exec=pub:false,anon:true,auth:false,sr:true')
   ) as x(i, f, want)

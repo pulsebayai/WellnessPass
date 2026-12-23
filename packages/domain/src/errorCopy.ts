@@ -58,6 +58,11 @@ export const ERROR_CODES = [
   'not_refundable',
   'already_refunded',
   'invalid_value',
+  // 11 (spec API → queue-action "New error codes (409)")
+  'not_next',
+  'open_token_exists',
+  'not_owner',
+  'owner_changed',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
@@ -99,6 +104,10 @@ export type ErrorCopyContext = {
   token?: string;
   /** state_changed on queue: staffOrderStateLabel(kind, currentState).label; missing → "Already done…". */
   state?: string;
+  /** 11: not_owner (optional; missing → "another staff member") and state_changed on queue (present → "Already started by {name}."), from the re-read. */
+  ownerName?: string;
+  /** 11: open_token_exists: the refusal's centerName when its centerId is not this Queue's centre (wins over token). */
+  otherCenter?: string;
 };
 
 const GENERIC = 'Something went wrong. Try again.';
@@ -262,6 +271,7 @@ export function errorCopy(code: ErrorCode, ctx: ErrorCopyContext): string {
     // 05: queue-action codes have copy on the staff queue only; elsewhere (checkin re-reads silently, D-7) → generic.
     case 'state_changed':
       if (!queue) return GENERIC;
+      if (ctx.ownerName !== undefined) return `Already started by ${ctx.ownerName}.`;
       return ctx.state === undefined ? 'Already done on another phone.' : `Already updated on another phone. Now: ${ctx.state}.`;
     case 'visit_not_active':
       return queue ? 'This visit has already ended. Nothing was changed.' : GENERIC;
@@ -273,6 +283,19 @@ export function errorCopy(code: ErrorCode, ctx: ErrorCopyContext): string {
       return queue ? QUEUE_RETRY : GENERIC;
     // console-admin platform.settings; no 05 client copy (P-4, 08 edit form adds it).
     case 'invalid_value':
+      return GENERIC;
+    // 11-A (spec "11-A compatibility strings", C-3/C-4): staff queue only; owner_changed copy (takeover) is 11-B.
+    case 'not_next':
+      return queue ? `Token ${need(ctx.token, 'token', code)} is older. Start it first.` : GENERIC;
+    case 'open_token_exists':
+      if (!queue) return GENERIC;
+      if (ctx.otherCenter !== undefined) return `Finish your token at ${ctx.otherCenter} first.`;
+      if (ctx.token !== undefined) return `Finish token ${ctx.token} first.`;
+      return 'Finish your open token first.';
+    case 'not_owner':
+      if (!queue) return GENERIC;
+      return `Token ${need(ctx.token, 'token', code)} was taken over by ${ctx.ownerName ?? 'another staff member'}.`;
+    case 'owner_changed':
       return GENERIC;
   }
 }

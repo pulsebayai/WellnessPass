@@ -19,6 +19,10 @@
 // ended in a `finally` through the real SQL writer (test-utils endVisit, no refund). platform_settings is only read,
 // never written, so there is nothing to restore; it is checked unchanged after the loop. Fixture wallets unchanged and
 // the 05 reconciliation over this center close the file. Nothing logged here holds a phone, name, PIN or token.
+// 11 E-6 (A4; spec AC-19, R-5): STAFF_QUEUE_COLUMNS = 22 names (after 10) + the 14 appended 11 names = 36, the 14
+// last in spec order (literal below, never imported from the domain); B's PostgREST read of all 36 is accepted, and
+// on B's first read (every tea queued, every shake locked) the 11 owner/time columns are null and *_is_mine false.
+// Red before 11-M2 Part 6 + the domain sync (A4, CI functions): the list check (22 names, no 11 name).
 // Env: SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY.
 import { assert, assertEquals } from 'jsr:@std/assert@1';
 import { DEFAULT_POLL_INTERVAL_MS, STAFF_QUEUE_COLUMNS } from '../../functions/_shared/queue.ts';
@@ -26,7 +30,7 @@ import { Personas } from './test-utils/personas.ts';
 import { sessionFor, userClient } from './test-utils/session.ts';
 import { checkinCenter, type CheckinCenter, fixtureWallets } from './test-utils/checkin.ts';
 import {
-  type Actor, advanceBody, callQueue, checkInPoolMember, endVisit, ensureMembership, ensureRole, leftoverGuard,
+  type Actor, callQueue, startBody, stepBody, checkInPoolMember, endVisit, ensureMembership, ensureRole, leftoverGuard,
   poolUser, type QueueMember, type QVisit, reconcile05,
 } from './test-utils/queue.ts';
 
@@ -39,6 +43,12 @@ const LOCAL = /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/.test(URL_) && SE
 const SAMPLES = 10;
 /** Spec AC-19a: commit → visible ≤ interval + 1 s at the 2 s default. */
 const BOUND_MS = 3000;
+/** 11 (AC-19, spec Part 6 order): the 14 staff_queue columns appended after 10's ice_label. */
+const COLUMNS_11 = [
+  'tea_preparing_at', 'tea_ready_at', 'tea_served_at', 'tea_owner_id', 'tea_owner_name', 'tea_is_mine',
+  'tea_owner_since', 'shake_preparing_at', 'shake_ready_at', 'shake_served_at', 'shake_owner_id', 'shake_owner_name',
+  'shake_is_mine', 'shake_owner_since',
+] as const;
 /** A poller that has not shown a change this long after A's answer fails the sample (never skipped). */
 const SEE_TIMEOUT_MS = 10_000;
 
@@ -188,21 +198,25 @@ ltest('AC-19a CI visibility (local): B polls staff_queue (select = STAFF_QUEUE_C
     const [v1, v2, v3] = visits;
     // 10 staff edges over 3 visits; no shake preparing→served (that would complete the visit and drop it from B's
     // `visit_status=eq.active` read, so B could not see the state). Tea completed unlocks the shake (shake → queued).
+    // 11 A5 (owner default 22 Dec 23:09, value swap of the E-4 kind): A may hold one open token (11 AC-4) and starts in
+    // FIFO order (AC-7), so A takes each tea through start → ready → served before the next; then v1's Tea done.
     const steps: { orderId: string; label: string; from: string; to: string }[] = [
       { orderId: v1.teaId, label: 'v1 tea', from: 'queued', to: 'preparing' },
+      { orderId: v1.teaId, label: 'v1 tea', from: 'preparing', to: 'ready' },
+      { orderId: v1.teaId, label: 'v1 tea', from: 'ready', to: 'served' },
       { orderId: v2.teaId, label: 'v2 tea', from: 'queued', to: 'preparing' },
+      { orderId: v2.teaId, label: 'v2 tea', from: 'preparing', to: 'ready' },
+      { orderId: v2.teaId, label: 'v2 tea', from: 'ready', to: 'served' },
       { orderId: v3.teaId, label: 'v3 tea', from: 'queued', to: 'preparing' },
-      { orderId: v1.teaId, label: 'v1 tea', from: 'preparing', to: 'served' },
-      { orderId: v2.teaId, label: 'v2 tea', from: 'preparing', to: 'served' },
-      { orderId: v3.teaId, label: 'v3 tea', from: 'preparing', to: 'served' },
+      { orderId: v3.teaId, label: 'v3 tea', from: 'preparing', to: 'ready' },
+      { orderId: v3.teaId, label: 'v3 tea', from: 'ready', to: 'served' },
       { orderId: v1.teaId, label: 'v1 tea', from: 'served', to: 'completed' },
-      { orderId: v2.teaId, label: 'v2 tea', from: 'served', to: 'completed' },
-      { orderId: v1.shakeId, label: 'v1 shake', from: 'queued', to: 'preparing' },
-      { orderId: v2.shakeId, label: 'v2 shake', from: 'queued', to: 'preparing' },
     ];
-    assertEquals(steps.length, SAMPLES, 'exactly 10 advance calls');
+    assertEquals(steps.length, SAMPLES, 'exactly 10 start/step calls');
 
     const cols = [...STAFF_QUEUE_COLUMNS];
+    // 11 E-6: the app's select list carries the 14 appended columns, last, in spec order (36 names, R-5).
+    assertEquals([cols.length, cols.slice(-14)], [36, [...COLUMNS_11]], 'STAFF_QUEUE_COLUMNS = 22 + the 14 11 columns, last');
     const url = `${URL_}/rest/v1/staff_queue?select=${cols.join(',')}&center_id=eq.${c.id}&visit_status=eq.active`;
     poller = new Poller(url, b.s.accessToken, intervalMs);
     const t0 = now();
@@ -217,6 +231,11 @@ ltest('AC-19a CI visibility (local): B polls staff_queue (select = STAFF_QUEUE_C
     for (const v of visits) {
       assertEquals([first.states.get(v.teaId), first.states.get(v.shakeId)], ['queued', 'locked'], 'initial states');
     }
+    // 11 E-6 (AC-19 null rules over PostgREST): nothing started yet → no owner, no name, not mine, no 11 times.
+    for (const r of first.rows) {
+      assertEquals(COLUMNS_11.map((k) => [k, r[k]]), COLUMNS_11.map((k) => [k, k.endsWith('_is_mine') ? false : null]),
+        'queued/locked row: 11 owner and time columns null, *_is_mine false');
+    }
 
     const samples: number[] = [];
     for (let i = 0; i < steps.length; i++) {
@@ -227,7 +246,7 @@ ltest('AC-19a CI visibility (local): B polls staff_queue (select = STAFF_QUEUE_C
       const offset = randomInt(intervalMs);
       await sleep(offset);
       const tSent = now();
-      const r = await callQueue(a.s.accessToken, advanceBody(st.orderId, st.from));
+      const r = await callQueue(a.s.accessToken, st.from === 'queued' ? startBody(st.orderId) : stepBody(st.orderId, st.from));
       const tAnswer = now();
       assertEquals(r.status, 200, `sample ${i + 1} (${st.label}): status (body ${r.text.slice(0, 200)})`);
       assertEquals([r.body?.ok, r.body?.noop, r.body?.orderId, r.body?.state], [true, false, st.orderId, st.to], `sample ${i + 1}: A's answer`);

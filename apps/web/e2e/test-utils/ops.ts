@@ -8,7 +8,10 @@
 //   every request and its `center` param. Fetch probe: start/answer times (page clock) and in-flight count of
 //   /console/queue/live fetches, so a test can step page.clock and wait for each read to finish (06 TvMock pattern).
 // - Table reader: rows by the spec §13 testIDs `queue-row-{kind}-{token}`; cells by the counter table's `scope` headers.
-// - Real-data fixture helpers (L): order ids, staff advances through `queue-action`, ending every visit in `finally`.
+// - Real-data fixture helpers (L): order ids, staff start/step through `queue-action` (11 A5), ending every visit in `finally`.
+// 11 E-13 (A9, 11-A part; spec "11-A compatibility strings" row "console monitor", ux §6): open orders are
+// queued|preparing|ready; counts {queued, preparing, ready}; count line "{n} open · {q} new · {p} preparing · {r} ready" /
+// "0 open"; states "○ New" / "◐ Preparing" / "● Ready"; announcement "Updated. Tea counter {n} open, shake counter {m} open.".
 // Test data: mocked snapshots use test-made token numbers only; real data uses throwaway centers and pool accounts
 // (docs/test-data.md); no names, phones or ids are printed.
 import { formatToken } from '@wp/domain';
@@ -17,7 +20,7 @@ import { randomUUID } from 'node:crypto';
 import { adminDb, runId, type ThrowawayUser } from './admin-db';
 import { sessionTokenFor, type CheckInCenter, type CheckInMember } from './checkin';
 import { localSql } from './local-sql';
-import { postQueueAction } from './queue-action';
+import { freshPoolStaff, postQueueAction } from './queue-action';
 
 export const BASE_URL = process.env.WP_BASE_URL ?? 'http://localhost:3000';
 export const QUEUE_PATH = '/console/queue';
@@ -53,16 +56,16 @@ export const QCOPY = {
   noCenter: 'No active centers yet. Create a center to see its queue.',
   goToCenters: 'Go to Centers',
   announce: {
-    manual: (tea: number, shake: number) => `Updated. Tea counter ${tea} waiting, shake counter ${shake} waiting.`,
+    manual: (tea: number, shake: number) => `Updated. Tea counter ${tea} open, shake counter ${shake} open.`,
     failed: "Couldn't refresh the queue.",
     stale: 'The queue is not up to date.',
     recovered: 'The queue is up to date again.',
   },
 } as const;
 
-/** Count line: "{n} waiting · {q} in queue · {p} preparing"; zero: "0 waiting" (UX §1a 6). */
-export const countLine = (queued: number, preparing: number) =>
-  queued + preparing === 0 ? '0 waiting' : `${queued + preparing} waiting · ${queued} in queue · ${preparing} preparing`;
+/** Count line (11 ux §6): "{n} open · {q} new · {p} preparing · {r} ready", n = q + p + r; zero: "0 open". */
+export const countLine = (queued: number, preparing: number, ready = 0) =>
+  queued + preparing + ready === 0 ? '0 open' : `${queued + preparing + ready} open · ${queued} new · ${preparing} preparing · ${ready} ready`;
 /** Context lines (UX §1a 6, §7; singular for 1). */
 export const teaContext = (k: number) => (k === 1 ? 'Also 1 tea served, waiting for Tea done.' : `Also ${k} teas served, waiting for Tea done.`);
 export const shakeContext = (k: number) => (k === 1 ? 'Also 1 shake locked until its tea is done.' : `Also ${k} shakes locked until their tea is done.`);
@@ -74,7 +77,7 @@ const CLOCK_S = String.raw`(?:[1-9]|1[0-2]):[0-5]\d:[0-5]\d\s[ap]m`;
 const CLOCK_M = String.raw`(?:[1-9]|1[0-2]):[0-5]\d\s[ap]m`;
 /** Whole-element text with an optional leading aria-hidden glyph (e.g. "!", "○"). */
 export const glyphText = (glyph: string, text: string) => new RegExp(`^\\s*${esc(glyph)}\\s*${esc(text)}\\s*$`);
-export const STATE_TEXT = { queued: glyphText('○', 'In queue'), preparing: glyphText('◐', 'Preparing') } as const;
+export const STATE_TEXT = { queued: glyphText('○', 'New'), preparing: glyphText('◐', 'Preparing'), ready: glyphText('●', 'Ready') } as const;
 export const STATUS_LIVE = new RegExp(`^\\s*Updated ${CLOCK_S} · refreshes every 30 seconds\\s*$`);
 export const STATUS_STALE = new RegExp(`^\\s*Last updated ${CLOCK_S}\\s*$`);
 export const REFRESH_FAILED_LINE = glyphText('!', "Couldn't refresh. Trying again in 30 seconds.");
@@ -112,7 +115,7 @@ export const rowTestId = (kind: Kind, token: number) => `queue-row-${kind}-${for
 // ---------------------------------------------------------------------------------------------------------------
 // Live bodies (API §1a row 7)
 // ---------------------------------------------------------------------------------------------------------------
-export type MRow = { tokenNo: number; visitKind: 'member' | 'guest'; kind: Kind; state: 'queued' | 'preparing'; queuedAt: string };
+export type MRow = { tokenNo: number; visitKind: 'member' | 'guest'; kind: Kind; state: 'queued' | 'preparing' | 'ready'; queuedAt: string };
 export type SnapshotSpec = {
   serverNow: string;
   tea?: MRow[];
@@ -122,14 +125,18 @@ export type SnapshotSpec = {
   timezone?: string;
   serviceDay?: string;
 };
-export const mrow = (kind: Kind, tokenNo: number, state: 'queued' | 'preparing', queuedAt: string, visitKind: 'member' | 'guest' = 'member'): MRow => ({
+export const mrow = (kind: Kind, tokenNo: number, state: MRow['state'], queuedAt: string, visitKind: 'member' | 'guest' = 'member'): MRow => ({
   tokenNo,
   visitKind,
   kind,
   state,
   queuedAt,
 });
-const opens = (rows: MRow[]) => ({ queued: rows.filter((r) => r.state === 'queued').length, preparing: rows.filter((r) => r.state === 'preparing').length });
+const opens = (rows: MRow[]) => ({
+  queued: rows.filter((r) => r.state === 'queued').length,
+  preparing: rows.filter((r) => r.state === 'preparing').length,
+  ready: rows.filter((r) => r.state === 'ready').length,
+});
 
 /** A body `parseLiveBody` accepts for `centerId` (open counts derived from the rows). */
 export function liveBody(centerId: string, s: SnapshotSpec): Record<string, unknown> {
@@ -423,20 +430,49 @@ export async function orderIdOf(visitId: string, kind: Kind): Promise<string> {
   return String(data.id);
 }
 
-/** One staff advance through `queue-action` (expected state → next); throws unless applied. */
+// 11 A5 (E-13; spec AC-4, AC-6, AC-12, AC-13): `advance` is retired. `queued` is left by `start`, which takes a person
+// with no open (preparing/ready) order, so every start uses a fresh throwaway pool staff at the visit's centre ("one
+// throwaway staff per open order"); `preparing`/`ready` are left by `step` from that order's owner only; tea `served`
+// (Tea done) is a `step` by the caller's staff (any staff of the centre). Starts must follow FIFO (AC-7): callers start
+// the oldest queued token of a kind first.
+const opsOwners = new Map<string, ThrowawayUser>();
+
+async function visitCenter(visitId: string): Promise<{ id: string; slug: string; name: string }> {
+  const v = await adminDb().from('visits').select('center_id').eq('id', visitId).single();
+  if (v.error || !v.data) throw new Error(`ops: read the visit failed: ${v.error?.code ?? 'no row'}`);
+  const c = await adminDb().from('centers').select('id, slug, name').eq('id', String(v.data.center_id)).single();
+  if (c.error || !c.data) throw new Error(`ops: read the visit's centre failed: ${c.error?.code ?? 'no row'}`);
+  return { id: String(c.data.id), slug: String(c.data.slug), name: String(c.data.name) };
+}
+
+/**
+ * One staff transition through `queue-action` from `expectedState` to its next state (queued → preparing → ready →
+ * served → completed for tea; queued → preparing → ready → served for shake); throws unless applied. Returns the time
+ * the answer arrived.
+ */
 export async function advance(staff: ThrowawayUser, visitId: string, kind: Kind, expectedState: string): Promise<number> {
   const orderId = await orderIdOf(visitId, kind);
-  const a = await postQueueAction(staff, { action: 'advance', idempotencyKey: randomUUID(), orderId, expectedState });
+  let actor = staff;
+  let body: Record<string, unknown>;
+  if (expectedState === 'queued') {
+    actor = await freshPoolStaff(await visitCenter(visitId));
+    opsOwners.set(orderId, actor);
+    body = { action: 'start', idempotencyKey: randomUUID(), orderId };
+  } else {
+    if (expectedState === 'preparing' || expectedState === 'ready') actor = opsOwners.get(orderId) ?? staff;
+    body = { action: 'step', idempotencyKey: randomUUID(), orderId, expectedState };
+  }
+  const a = await postQueueAction(actor, body);
   const answeredAt = Date.now();
   if (a.status !== 200 || a.body?.ok !== true || a.body?.noop === true) {
-    throw new Error(`ops: advance ${kind} from ${expectedState} → ${a.status} ${String(a.body?.code ?? (a.body ? 'noop' : 'non-JSON'))}`);
+    throw new Error(`ops: ${String(body.action)} ${kind} from ${expectedState} → ${a.status} ${String(a.body?.code ?? (a.body ? 'noop' : 'non-JSON'))}`);
   }
   return answeredAt;
 }
 
-/** Tea queued → preparing → served → completed (unlocks the shake). */
+/** Tea queued → preparing → ready → served → completed (unlocks the shake). */
 export async function completeTea(staff: ThrowawayUser, visitId: string): Promise<void> {
-  for (const s of ['queued', 'preparing', 'served']) await advance(staff, visitId, 'tea', s);
+  for (const s of ['queued', 'preparing', 'ready', 'served']) await advance(staff, visitId, 'tea', s);
 }
 
 /** Ends every still-active visit (staff cancel, no refund, reason `E2E ops <runId>`). Safe in `finally`. */
@@ -460,7 +496,7 @@ export function serviceDayIn(tz: string, at = Date.now()): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(at));
 }
 
-/** Service-role read: row test ids of a center's open orders today (queued|preparing on active visits), per kind. */
+/** Service-role read: row test ids of a center's open orders today (queued|preparing|ready on active visits), per kind. */
 export async function openRowIds(centerId: string): Promise<Record<Kind, string[]>> {
   const c = await adminDb().from('centers').select('timezone').eq('id', centerId).single();
   if (c.error || !c.data) throw new Error(`ops: read center timezone failed: ${c.error?.code ?? 'no row'}`);
@@ -474,7 +510,7 @@ export async function openRowIds(centerId: string): Promise<Record<Kind, string[
   if (v.error) throw new Error(`ops: read visits failed: ${v.error.code ?? 'error'}`);
   const out: Record<Kind, string[]> = { tea: [], shake: [] };
   for (const row of (v.data ?? []) as { token_no: number; orders: { kind: Kind; state: string }[] }[]) {
-    for (const o of row.orders ?? []) if (o.state === 'queued' || o.state === 'preparing') out[o.kind].push(rowTestId(o.kind, row.token_no));
+    for (const o of row.orders ?? []) if (o.state === 'queued' || o.state === 'preparing' || o.state === 'ready') out[o.kind].push(rowTestId(o.kind, row.token_no));
   }
   return out;
 }

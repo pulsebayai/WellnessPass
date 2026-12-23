@@ -105,7 +105,8 @@ describe('CHECKIN_REFRESH_MS 10000, CHECKIN_TIMEOUT_MS 15000, enum arrays exact,
 
   it('arrays equal the M1 enums, in enum order', () => {
     expect([...ORDER_KINDS]).toEqual(['tea', 'shake']);
-    expect([...ORDER_STATES]).toEqual(['locked', 'queued', 'preparing', 'served', 'completed', 'cancelled']);
+    // 11 A5 (E-11, FR-1): + ready after preparing.
+    expect([...ORDER_STATES]).toEqual(['locked', 'queued', 'preparing', 'ready', 'served', 'completed', 'cancelled']);
     expect([...VISIT_STATUSES]).toEqual(['active', 'completed', 'cancelled']);
     expect([...MENU_ITEM_KINDS]).toEqual(['tea_flavor', 'tea_temperature', 'shake', 'shake_ice']);
   });

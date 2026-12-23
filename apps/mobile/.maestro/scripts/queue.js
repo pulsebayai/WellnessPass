@@ -43,6 +43,16 @@
 //                                         queue_cancel_visit, refund false (a guest is never refundable, D-55 amended),
 //                                         reason "Maestro clean-up", actor = the fixture staff; none → nothing. Sets
 //                                         output.endedGuests.
+// 11 A8 (spec Test strategy §5 "FIFO and one-open hygiene"; E-16 compat). Strict FIFO start and the one-open-token
+// rule (AC-4/AC-7) mean a queued order or an open token left by an earlier flow would block this flow's own tokens, so
+// every staff queue flow drains E2E Center in onFlowStart and onFlowComplete. Service role, ephemeral stack (guard
+// above), E2E Center only, actor = the fixture staff …0002, prints nothing.
+//   drain         CENTER                → every active visit at CENTER (any service day) is cancelled through
+//                                         queue_cancel_visit, refund false, reason "Maestro clean-up": guest visits
+//                                         and member-pool visits only (a visit of any other membership fails the
+//                                         step, never cancelled); then no open order (preparing/ready) may still be
+//                                         owned by the fixture staff, else it fails. A visit that ended meanwhile
+//                                         (visit_not_active) counts as drained. Sets output.drained.
 /* global http, output, SUPABASE_URL, SERVICE_ROLE_KEY, FIXTURE_PIN, ACTION, AS, PHONE, CENTER, TOKEN, STATUS, TEA, SHAKE, REFUNDED, END_REASON */
 if (typeof SUPABASE_URL === 'undefined' || typeof SERVICE_ROLE_KEY === 'undefined' || !SUPABASE_URL || !SERVICE_ROLE_KEY) {
   throw new Error('queue.js needs maestro -e SUPABASE_URL=... -e SERVICE_ROLE_KEY=... (android-e2e.yml)');
@@ -60,7 +70,7 @@ var IST_OFFSET_MS = 330 * 60 * 1000;
 // Seeded placeholder menu (scripts/menu-default.ts) used by a script check-in.
 var ORDER_CODES = { tea_flavor: 'ginger', tea_temperature: 'hot', shake: 'vanilla' };
 var VISIT_STATUSES = ['active', 'completed', 'cancelled'];
-var ORDER_STATES = ['locked', 'queued', 'preparing', 'served', 'completed', 'cancelled'];
+var ORDER_STATES = ['locked', 'queued', 'preparing', 'ready', 'served', 'completed', 'cancelled'];
 var END_REASONS = ['served', 'staff_cancelled', 'day_closed'];
 // 07-B: guest visits are made and ended only at E2E Center (spec-07b §B9 fixtures; docs/test-data.md).
 var GUEST_CENTER = 'e2e-center';
@@ -286,9 +296,10 @@ if (ACTION === 'checkin') {
     }
     for (var k = 0; k < visits.length; k++) {
       var st = byVisit[visits[k].id] || {};
-      var teaOpen = st.tea === 'queued' || st.tea === 'preparing' || st.tea === 'served';
+      // 11 A8: `ready` is on both tabs (spec "11-A compatibility strings").
+      var teaOpen = st.tea === 'queued' || st.tea === 'preparing' || st.tea === 'ready' || st.tea === 'served';
       if (teaOpen) tea++;
-      if (st.shake === 'queued' || st.shake === 'preparing') shake++;
+      if (st.shake === 'queued' || st.shake === 'preparing' || st.shake === 'ready') shake++;
       if (st.shake === 'locked' && teaOpen) waiting++;
     }
   }
@@ -383,7 +394,36 @@ if (ACTION === 'checkin') {
     }
   }
   output.endedGuests = String(gOpen.length);
+} else if (ACTION === 'drain') {
+  var dcid = guestCenterId();
+  var dActor = one('profiles?select=id&phone_e164=eq.' + encodeURIComponent(STAFF[GUEST_CENTER]), 'fixture staff').id;
+  var dOpen = rows('visits?select=id,kind,membership_id&status=eq.active&center_id=eq.' + dcid, 'active visits at the center');
+  var drained = 0;
+  for (var dx = 0; dx < dOpen.length; dx++) {
+    if (dOpen[dx].kind !== 'guest') {
+      var dm = one('center_memberships?select=phone_e164&id=eq.' + dOpen[dx].membership_id, 'membership of an active visit');
+      if (!POOL_PHONE.test(String(dm.phone_e164))) throw new Error('queue.js: drain found an active visit outside the member pool');
+    }
+    var dRes = parse(must(http.post(rest + 'rpc/queue_cancel_visit', {
+      headers: service,
+      body: JSON.stringify({
+        p_actor: dActor,
+        p_request_id: uuid(),
+        p_request_hash: hex(64),
+        p_visit_id: dOpen[dx].id,
+        p_reason: 'Maestro clean-up',
+        p_refund: false,
+      }),
+    }), [200], 'queue_cancel_visit (drain)'), 'queue_cancel_visit (drain)');
+    if (!dRes || (dRes.ok !== true && dRes.code !== 'visit_not_active')) {
+      throw new Error('queue.js: drain cancel refused' + (dRes && typeof dRes.code === 'string' ? ' ' + dRes.code : ''));
+    }
+    drained++;
+  }
+  var stillOpen = rows('orders?select=id&owner_id=eq.' + dActor + '&state=in.(preparing,ready)', 'open orders of the fixture staff');
+  if (stillOpen.length !== 0) throw new Error('queue.js: drain left ' + stillOpen.length + ' open order(s) owned by the fixture staff');
+  output.drained = String(drained);
 } else {
-  throw new Error('queue.js: ACTION must be checkin, tea_done, expect_visit, counts, end, last_guest, expect_guest or end_guests');
+  throw new Error('queue.js: ACTION must be checkin, tea_done, expect_visit, counts, end, last_guest, expect_guest, end_guests or drain');
 }
 output.queue = ACTION + ' ok';

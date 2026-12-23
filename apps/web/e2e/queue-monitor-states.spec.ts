@@ -10,6 +10,8 @@
 // First assertion of every test after the page opens: the guard "08 queue page not built" (h1 "Queue"); until A10's code
 // /console/queue is a 404, so every test is red on that guard.
 // Copy typed from ux-08a.md §1/§7 (test-utils/ops.ts QCOPY), never imported from the source.
+// 11 E-13 (A9, 11-A part): count line, state and announcement copy per 11 ux §6 (test-utils/ops.ts); the 11 AC-33 case
+// below adds a mocked `ready` row.
 import { expect, test, type Page } from '@playwright/test';
 import { storageFor } from './helpers';
 import { fixtureCenterId, hasServiceKey } from './test-utils/admin-db';
@@ -154,11 +156,53 @@ test.describe('08 queue monitor states (N): center admin', () => {
     const shake = await readCounter(page, 'shake');
     expect(shake.map((r) => [r.state, r.waiting, r.guest])).toEqual([[expect.stringMatching(STATE_TEXT.queued), 'Under 1 min', false]]);
     await expect(page.getByTestId('queue-row-tea-015')).toContainText(/◇\s*Guest/);
-    await expect(countLineOf(page, 'tea')).toHaveText('3 waiting · 2 in queue · 1 preparing');
+    await expect(countLineOf(page, 'tea')).toHaveText('3 open · 2 new · 1 preparing · 0 ready');
     await expect(countLineOf(page, 'shake')).toHaveText(countLine(1, 0));
     await expect(contextOf(page, 'tea')).toHaveText(teaContext(1));
     await expect(contextOf(page, 'shake')).toHaveText(shakeContext(1));
     for (const s of mock.seen) expect(s.center, 'every refresh names the same rendered center (D-30)').toBe(centerId);
+  });
+
+  // 11 AC-33 [A compat] (spec "11-A compatibility strings" row "console monitor", ux §6): the refresh body may hold
+  // `ready` rows (route and client in one deploy); they are listed and counted as open with "● Ready" (glyph
+  // aria-hidden), the count line and the manual announcement count them, and no owner name is shown (tokens only).
+  test('11 AC-33: a ready row (tea and shake) is listed as "● Ready", counted as open in the count line and the announcement', async ({ page }) => {
+    const s = NOW();
+    const board: SnapshotSpec = {
+      serverNow: s,
+      tea: [mrow('tea', 31, 'queued', isoShift(s, -5 * 60_000)), mrow('tea', 32, 'preparing', isoShift(s, -4 * 60_000)), mrow('tea', 33, 'ready', isoShift(s, -3 * 60_000), 'guest')],
+      shake: [mrow('shake', 34, 'ready', isoShift(s, -2 * 60_000))],
+      context: { teaServed: 0, shakeLocked: 0 },
+    };
+    const mock = new MonitorMock({ replies: [snapshot(board), snapshot(board)] });
+    await openMocked(page, mock);
+    await nextLiveRead(page, mock);
+    await expectRows(page, 'tea', ['queue-row-tea-031', 'queue-row-tea-032', 'queue-row-tea-033'], '11 AC-33 tea');
+    await expectRows(page, 'shake', ['queue-row-shake-034'], '11 AC-33 shake');
+    const tea = await readCounter(page, 'tea');
+    expect(tea.map((r) => r.state)).toEqual([expect.stringMatching(STATE_TEXT.queued), expect.stringMatching(STATE_TEXT.preparing), expect.stringMatching(STATE_TEXT.ready)]);
+    expect(tea.map((r) => r.waiting)).toEqual(['5 min', '4 min', '3 min']);
+    expect(tea.map((r) => r.guest)).toEqual([false, false, true]);
+    const shake = await readCounter(page, 'shake');
+    expect(shake.map((r) => r.state)).toEqual([expect.stringMatching(STATE_TEXT.ready)]);
+    await expect(countLineOf(page, 'tea')).toHaveText('3 open · 1 new · 1 preparing · 1 ready');
+    await expect(countLineOf(page, 'tea')).toHaveText(countLine(1, 1, 1));
+    await expect(countLineOf(page, 'shake')).toHaveText('1 open · 0 new · 0 preparing · 1 ready');
+    const hidden = await main(page).evaluate((root) => {
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      const out: boolean[] = [];
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+        if ((n.textContent ?? '').includes('●')) out.push(!!n.parentElement?.closest('[aria-hidden="true"]'));
+      }
+      return out;
+    });
+    expect(hidden.length, '● present').toBeGreaterThan(0);
+    expect(hidden.every(Boolean), '● is aria-hidden').toBe(true);
+    await refreshButton(page).click();
+    await settleLive(page, mock);
+    await expect(announcer(page)).toHaveText('Updated. Tea counter 3 open, shake counter 1 open.');
+    await expect(announcer(page)).toHaveText(QCOPY.announce.manual(3, 1));
+    expect(await main(page).textContent(), 'no "waiting"/"in queue" count wording left').not.toMatch(/\d+ waiting ·|in queue/);
   });
 
   test('AC-A1 (FR-4): waiting times do not tick locally; they change only when a new snapshot lands', async ({ page }) => {
@@ -404,14 +448,14 @@ test.describe('08 queue monitor states (N): center admin', () => {
     await expect(refreshButton(page)).toBeEnabled();
   });
 
-  test('UX-AC-A11: empty lists → both dashed cards and "0 waiting"; no context lines', async ({ page }) => {
+  test('UX-AC-A11: empty lists → both dashed cards and "0 open"; no context lines', async ({ page }) => {
     const mock = new MonitorMock({ replies: [snapshot({ serverNow: NOW() })] });
     await openMocked(page, mock);
     await nextLiveRead(page, mock);
     await expect(emptyOf(page, 'tea')).toHaveText(QCOPY.empty.tea);
     await expect(emptyOf(page, 'shake')).toHaveText(QCOPY.empty.shake);
-    await expect(countLineOf(page, 'tea')).toHaveText('0 waiting');
-    await expect(countLineOf(page, 'shake')).toHaveText('0 waiting');
+    await expect(countLineOf(page, 'tea')).toHaveText('0 open');
+    await expect(countLineOf(page, 'shake')).toHaveText('0 open');
     await expect(counterTable(page, 'tea')).toHaveCount(0);
     await expect(counterTable(page, 'shake')).toHaveCount(0);
     await expect(contextOf(page, 'tea')).toHaveCount(0);

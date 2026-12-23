@@ -156,7 +156,8 @@ type Stubs = {
   checkinStatus?: number; checkinBody?: string; checkinTime?: string;
   // 05 A19 (#8): canned replies for T10, T11, T12, T14, the job catalog and reconciliation parts 2–5 (contract in the
   // 05 A19 block at the end of this file).
-  /** psql step T10 stdout: `t10|<visits>|<preparing>|<completed>` + 3 + 30 EXPLAIN lines; default the 150/50/25 queue, fast. */
+  /** psql step T10 stdout: `t10|<visits>|<preparing>|<ready>|<completed>` + 3 + 30 EXPLAIN lines; default the
+   * 150/30/20/25 queue (11 A10, E-10: was `t10|<visits>|<preparing>|<completed>`, 150/50/25), fast. */
   t10?: string;
   /** psql step T11 stdout: one `t11|<code>|<ms>` line per call; default 30 × `t11|ok|<fast>`. */
   t11?: string;
@@ -199,6 +200,9 @@ type Stubs = {
   // 07-B B12 session A (AC-B11, additive): canned reply for reconciliation part 7 (contract in the 07-B B12 block at the end).
   /** psql step reconcile_guest stdout: `r7a|…`, `r7b|…`, `r7c|…`; default all clean. */
   reconcileGuest?: string;
+  // 11 A10 tester A (AC-27, additive): canned reply for reconciliation part 8 (contract in the 11 A10 block at the end).
+  /** psql step reconcile11 stdout: `r8a|…` … `r8e|…`; default all clean. */
+  reconcile11?: string;
 };
 type TimingRun = {
   status: number | null; stdout: string; stderr: string; timing: string | null;
@@ -232,7 +236,8 @@ const FAKE_TOKEN_MEMBER = `${b64url({ alg: 'HS256', typ: 'JWT' })}.${b64url({
   sub: '00000000-0000-4000-8000-00000000a173', session_id: '00000000-0000-4000-8000-00000000a174', role: 'authenticated',
 })}.fakesigA19`;
 // 05 A19: T10 psql stdout = the queue line, then 3 warm-ups + 30 EXPLAIN lines; T11 = one `t11|<code>|<ms>` per call.
-const t10Out = (measured: number[], queue = 't10|150|50|25') => `${queue}\n${explainOut(measured)}`;
+// 11 A10 (E-10, spec NFR T10): the 11 fixture is 30 preparing + 20 ready teas (synthetic owners) + 25 completed.
+const t10Out = (measured: number[], queue = 't10|150|30|20|25') => `${queue}\n${explainOut(measured)}`;
 const t11Out = (measured: number[], code: (i: number) => string = () => 'ok') =>
   measured.map((ms, i) => `t11|${code(i)}|${ms.toFixed(3)}`).join('\n') + '\n';
 const RECONCILE05_CLEAN = 'r2|0|0\nr3|0|2\nr4|0|12\nr5|0|0';
@@ -268,6 +273,8 @@ const t17Out = (q: Q17, measured: number[], opts: { cond?: string | null; remove
 const RECONCILE07_CLEAN = 'r6a|0|3\nr6b|0|1\nr6c|0|4\nr6d|0|2';
 // 07-B B12: reconciliation part 7 stub reply (r7a–r7c, `<mismatches>|<guest visits>`), clean over 2 guest visits.
 const RECONCILE_GUEST_CLEAN = 'r7a|0|2\nr7b|0|2\nr7c|0|2';
+// 11 A10: reconciliation part 8 stub reply (r8a–r8e, `<mismatches>|<rows checked>`), clean.
+const RECONCILE11_CLEAN = 'r8a|0|3\nr8b|0|3\nr8c|0|5\nr8d|0|4\nr8e|0|1';
 const T8_TEMP = '00000000-0000-4000-8000-0000000a15e1';
 const T8_SHAKE = '00000000-0000-4000-8000-0000000a15e2';
 
@@ -350,6 +357,8 @@ function runTiming(args: string[], env: Record<string, string | undefined>, stub
   fs.writeFileSync(path.join(psqlRes, 'reconcile07.out'), `${stubs.reconcile07 ?? RECONCILE07_CLEAN}\n`);
   // 07-B B12 default (additive): reconciliation part 7 clean over 2 guest visits. No earlier step reads this file.
   fs.writeFileSync(path.join(psqlRes, 'reconcile_guest.out'), `${stubs.reconcileGuest ?? RECONCILE_GUEST_CLEAN}\n`);
+  // 11 A10 default (additive): reconciliation part 8 clean. No earlier step reads this file.
+  fs.writeFileSync(path.join(psqlRes, 'reconcile11.out'), `${stubs.reconcile11 ?? RECONCILE11_CLEAN}\n`);
   const logT6 = path.join(dir, 'curl-t6.log');
   const log06 = path.join(dir, 'curl-06.log');
   const log05 = path.join(dir, 'curl-05.log');
@@ -969,7 +978,11 @@ function assertOnlyGate(label: string, r: TimingRun, failing: string) {
 const SPREAD: Record<number, string> = Object.fromEntries(
   Array.from({ length: 20 }, (_, i) => [i + 1, i < 9 ? '0.100' : i < 11 ? '0.250' : '0.900']));
 
-test('volume-timing.test.sh --full: T10 SQL: 150 check-ins (0032–0181) + 50 preparing + 25 completed via queue_advance_order, then 30 × EXPLAIN ANALYZE as authenticated with probe-admin claims, inside one transaction ending in rollback', () => {
+// 11 A10 (E-10, owner-approved; spec NFR T10, Test strategy §4): the 05 fixture (50 teas preparing by ONE actor via
+// queue_advance_order) is impossible under the one-open rule, and queue_advance_order no longer starts an order. The
+// queue is now built by owner-role updates inside the same rolled-back transaction: 30 teas preparing + 20 ready, each
+// with its own synthetic owner (gen_random_uuid()), 25 teas completed (shakes queued); the line is t10|150|30|20|25.
+test('volume-timing.test.sh --full: T10 SQL: 150 check-ins (0032–0181) + 30 preparing + 20 ready (synthetic owners) + 25 completed by owner-role updates, then 30 × EXPLAIN ANALYZE as authenticated with probe-admin claims, inside one transaction ending in rollback', () => {
   const r = runTiming(['--full'], LOCAL_ENV());
   const seg = sqlSegment(r.sql, 'T10');
   assert.notEqual(seg, '', `no psql step T10 was sent (staff_queue never timed) -- ${shown(r)}`);
@@ -985,11 +998,15 @@ test('volume-timing.test.sh --full: T10 SQL: 150 check-ins (0032–0181) + 50 pr
   const firstExplain = explains[0].index ?? 0;
   const lastExplain = explains[explains.length - 1].index ?? 0;
   const lastCheckin = seg.lastIndexOf('public.member_check_in');
-  const lastAdvance = seg.lastIndexOf('public.queue_advance_order');
+  const lastUpdate = seg.search(/update\s+public\.orders\b[^;]*;(?![\s\S]*update\s+public\.orders\b)/i);
   assert.ok(lastCheckin >= 0, 'T10 SQL has no public.member_check_in');
-  assert.ok(lastAdvance >= 0, 'T10 SQL has no public.queue_advance_order');
-  assert.ok(lastCheckin < firstExplain && lastAdvance < firstExplain, 'T10 builds the queue after the first EXPLAIN (it must exist before the timed reads)');
-  // The 150/50/25 queue itself is proven by the `t10|…` line (verdict cases below), not by SQL literals.
+  assert.ok(lastUpdate >= 0, 'T10 SQL has no owner-role `update public.orders` (11 fixture)');
+  assert.ok(lastCheckin < firstExplain && lastUpdate < firstExplain, 'T10 builds the queue after the first EXPLAIN (it must exist before the timed reads)');
+  assert.ok(lastUpdate < seg.search(/set\s+local\s+role/i), 'T10 updates orders after the first role switch (the build must run as owner)');
+  assert.doesNotMatch(seg, /queue_advance_order|queue_start_order|queue_take_over_order/, 'T10 builds the queue through a queue function (11: owner-role updates only)');
+  assert.match(seg, /'ready'/, "T10 SQL never sets a tea to 'ready' (11 fixture: 20 ready teas)");
+  assert.match(seg, /owner_id\s*=\s*gen_random_uuid\(\)/i, 'T10 SQL does not give each started tea its own synthetic owner (owner_id = gen_random_uuid())');
+  // The 150/30/20/25 queue itself is proven by the `t10|…` line (verdict cases below), not by SQL literals.
   const start = seg.search(/\b(begin|start\s+transaction)\b/i);
   assert.ok(start >= 0 && start < seg.indexOf('member_check_in'), 'T10 check-ins are not inside an explicit transaction');
   const rollbacks = [...seg.matchAll(/\brollback\b/gi)];
@@ -1008,8 +1025,10 @@ test('volume-timing.test.sh --full: T10 SQL: 150 check-ins (0032–0181) + 50 pr
   assert.equal(breach.status, 1, `T10 p95 50.1 ms: want exit 1, got ${breach.status} -- ${shown(breach)}`);
   assert.match(breach.timing ?? '', /^T10 .*50\.1.*FAIL$/m, 'timing.txt does not name T10 with its p95 and FAIL');
   assertOnlyGate('T10 breach', breach, 'T10');
-  for (const [label, t10] of [['149 visits', t10Out(fast(), 't10|149|50|25')], ['49 preparing', t10Out(fast(), 't10|150|49|25')],
-    ['0 completed', t10Out(fast(), 't10|150|50|0')], ['no queue line', explainOut(fast())], ['32 EXPLAIN results', t10Out(fast()).split('\n').slice(0, -2).join('\n') + '\n']] as const) {
+  for (const [label, t10] of [['149 visits', t10Out(fast(), 't10|149|30|20|25')], ['29 preparing', t10Out(fast(), 't10|150|29|20|25')],
+    ['0 ready', t10Out(fast(), 't10|150|30|0|25')], ['0 completed', t10Out(fast(), 't10|150|30|20|0')],
+    ['the 05 line t10|150|50|25', t10Out(fast(), 't10|150|50|25')], ['no queue line', explainOut(fast())],
+    ['32 EXPLAIN results', t10Out(fast()).split('\n').slice(0, -2).join('\n') + '\n']] as const) {
     const x = runTiming(['--full'], LOCAL_ENV(), { t10 });
     assert.equal(x.status, 1, `T10 ${label}: want exit 1, got ${x.status} -- ${shown(x)}`);
     assert.match(x.timing ?? '', /^T10 .*FAIL/m, `T10 ${label}: no T10 FAIL line`);
@@ -1019,27 +1038,36 @@ test('volume-timing.test.sh --full: T10 SQL: 150 check-ins (0032–0181) + 50 pr
   assert.equal(sqlSegment(seed.sql, 'T10'), '', 'T10 ran although the counts check failed (short seed)');
 });
 
-test('volume-timing.test.sh --full: T11 SQL: members 0182–0211, `set constraints all immediate` inside the timed window, rollback', () => {
+// 11 A10 (E-10, owner-approved; spec NFR T11): T11 is retargeted from queue_advance_order(<tea>, 'queued') (now
+// invalid_transition) to queue_start_order(<FIFO-first queued order at vol-a today>) by the probe admin; the target is
+// chosen before the timed window (state 'queued', ordered by queued_at then token_no, as the function's FIFO read).
+test('volume-timing.test.sh --full: T11 SQL: members 0182–0211, queue_start_order of the FIFO-first queued order at vol-a today, `set constraints all immediate` inside the timed window, rollback', () => {
   const r = runTiming(['--full'], LOCAL_ENV());
   const seg = sqlSegment(r.sql, 'T11');
-  assert.notEqual(seg, '', `no psql step T11 was sent (queue_advance_order never timed) -- ${shown(r)}`);
-  const blocks = seg.split(/\bbegin\b[^;]*;/i).slice(1).filter((b) => /public\.queue_advance_order\s*\(/i.test(b));
-  assert.equal(blocks.length, 30, `want 30 begin … queue_advance_order blocks in the T11 SQL, got ${blocks.length}`);
+  assert.notEqual(seg, '', `no psql step T11 was sent (queue_start_order never timed) -- ${shown(r)}`);
+  assert.doesNotMatch(seg, /queue_advance_order/, 'T11 still times queue_advance_order (11: queue_start_order)');
+  const blocks = seg.split(/\bbegin\b[^;]*;/i).slice(1).filter((b) => /public\.queue_start_order\s*\(/i.test(b));
+  assert.equal(blocks.length, 30, `want 30 begin … queue_start_order blocks in the T11 SQL, got ${blocks.length}`);
   for (const [i, b] of blocks.entries()) {
     const end = b.search(/\brollback\b/i);
     assert.ok(end > 0, `T11 call ${i + 1}: no rollback after queue_advance_order`);
     const tx = b.slice(0, end);
     const checkin = tx.search(/public\.member_check_in\s*\(/i);
-    const call = tx.search(/public\.queue_advance_order\s*\(/i);
+    const call = tx.search(/public\.queue_start_order\s*\(/i);
     const set = tx.search(/set\s+constraints\s+all\s+immediate/i);
     const t0 = tx.indexOf('clock_timestamp()');
     const t1 = tx.lastIndexOf('clock_timestamp()');
-    assert.ok(checkin >= 0 && checkin < call, `T11 call ${i + 1}: no member_check_in before queue_advance_order in the same transaction`);
-    assert.ok(t0 > checkin, `T11 call ${i + 1}: the check-in is inside the timed window (only the advance is timed)`);
-    assert.ok(t0 < call, `T11 call ${i + 1}: no clock_timestamp() start reading before queue_advance_order`);
-    assert.ok(set > call, `T11 call ${i + 1}: \`set constraints all immediate\` is not after queue_advance_order, before rollback`);
+    assert.ok(checkin >= 0 && checkin < call, `T11 call ${i + 1}: no member_check_in before queue_start_order in the same transaction`);
+    assert.ok(t0 > checkin, `T11 call ${i + 1}: the check-in is inside the timed window (only the start is timed)`);
+    assert.ok(t0 < call, `T11 call ${i + 1}: no clock_timestamp() start reading before queue_start_order`);
+    assert.ok(set > call, `T11 call ${i + 1}: \`set constraints all immediate\` is not after queue_start_order, before rollback`);
     assert.ok(t1 > set, `T11 call ${i + 1}: the end clock_timestamp() reading is not after \`set constraints all immediate\``);
-    assert.match(tx.slice(call), /'queued'/, `T11 call ${i + 1}: queue_advance_order is not called with expected state 'queued'`);
+    const pick = tx.slice(tx.indexOf(';', checkin) + 1, t0); // after the check-in statement, before the timed window
+    assert.match(pick, /'vol-a'/, `T11 call ${i + 1}: the target is not chosen at vol-a between the check-in and the timed window`);
+    assert.match(pick, /state\s*=\s*'queued'/, `T11 call ${i + 1}: the target is not a queued order (FIFO-first queued order)`);
+    assert.match(pick, /order\s+by\s+[\w.]*queued_at\s*,\s*[\w.]*token_no\b/i, `T11 call ${i + 1}: the target is not FIFO-first (order by queued_at, token_no)`);
+    assert.match(pick, /service_day/, `T11 call ${i + 1}: the target is not limited to today's service day`);
+    assert.doesNotMatch(tx.slice(call, set), /'queued'|'preparing'/, `T11 call ${i + 1}: queue_start_order is given an expected state (start takes none)`);
   }
   assert.doesNotMatch(seg, /\bcommit\b/i, 'T11 SQL commits (must roll every call back)');
   assert.doesNotMatch(seg, /set\s+local\s+role/i, 'T11 must run as owner, not as authenticated');
@@ -1056,12 +1084,21 @@ test('volume-timing.test.sh --full: T11 SQL: members 0182–0211, `set constrain
   assert.equal(refused.status, 1, `T11 call 7 state_changed: want exit 1, got ${refused.status} -- ${shown(refused)}`);
   assert.match(refused.timing ?? '', /^T11 .*state_changed.*FAIL/m, 'a refused T11 call is not a T11 FAIL naming its code');
   assertOnlyGate('T11 refused', refused, 'T11');
+  for (const code of ['not_next', 'open_token_exists']) {
+    const x = runTiming(['--full'], LOCAL_ENV(), { t11: t11Out(fast(), (i) => (i === 0 ? code : 'ok')) });
+    assert.equal(x.status, 1, `T11 call 1 ${code}: want exit 1, got ${x.status} -- ${shown(x)}`);
+    assert.match(x.timing ?? '', new RegExp(`^T11 .*${code}.*FAIL`, 'm'), `T11 call 1 ${code} is not a T11 FAIL naming its code`);
+    assert.match(linesOf(x, 'T11 ')[0] ?? '', /queue_start_order/, `T11 ${code}: the T11 line does not name queue_start_order`);
+  }
+  assert.match(linesOf(r, 'T11 ')[0] ?? '', /^T11 queue_start_order /, 'the T11 line does not name queue_start_order');
   const short = runTiming(['--full'], LOCAL_ENV(), { t11: t11Out(fast().slice(0, 29)) });
   assert.equal(short.status, 1, `T11 29 results for 30 calls: want exit 1, got ${short.status} -- ${shown(short)}`);
   assert.match(short.timing ?? '', /^T11 .*FAIL/m, 'T11 with a missing result is not a FAIL');
 });
 
-test('volume-timing.test.sh --full: T12: every call sends x-region: ap-south-1; another `x-sb-edge-region` → T12 FAIL line, exit 1', () => {
+// 11 A10 (E-10, owner-approved; spec NFR T12): the body becomes {action:'step', …, expectedState:'preparing'} (an
+// `advance` body is now a 400 before SQL and would not time the SQL path); 'advance' appears in no T12 body.
+test('volume-timing.test.sh --full: T12: every call sends x-region: ap-south-1, body action step / expectedState preparing (never advance); another `x-sb-edge-region` → T12 FAIL line, exit 1', () => {
   const r = runTiming(['--full'], LOCAL_ENV());
   assert.equal(calls05(r, 'queue-action'), 20, `want 20 queue-action calls, got ${calls05(r, 'queue-action')} -- ${shown(r)}`);
   for (const [i, v] of field05(r, 'queue-action', 'x-region').entries()) assert.equal(v, 'ap-south-1', `queue-action call ${i + 1} did not send x-region: ap-south-1 (${v})`);
@@ -1070,11 +1107,12 @@ test('volume-timing.test.sh --full: T12: every call sends x-region: ap-south-1; 
   assert.equal(bodies.length, 20, 'want 20 queue-action bodies');
   for (const [i, b] of bodies.entries()) {
     assert.deepEqual(Object.keys(b).sort(), ['action', 'expectedState', 'idempotencyKey', 'orderId'], `queue-action call ${i + 1}: body keys`);
-    assert.equal(b.action, 'advance', `queue-action call ${i + 1}: action`);
-    assert.equal(b.expectedState, 'queued', `queue-action call ${i + 1}: expectedState`);
+    assert.equal(b.action, 'step', `queue-action call ${i + 1}: action (11: step, never advance)`);
+    assert.equal(b.expectedState, 'preparing', `queue-action call ${i + 1}: expectedState`);
     assert.match(String(b.orderId), UUID_RE, `queue-action call ${i + 1}: orderId is not a uuid`);
     assert.match(String(b.idempotencyKey), UUID_RE, `queue-action call ${i + 1}: idempotencyKey is not a uuid`);
   }
+  for (const [i, raw] of field05(r, 'queue-action', 'body').entries()) assert.ok(!raw.includes('advance'), `queue-action call ${i + 1}: the body holds 'advance'`);
   assert.equal(new Set(bodies.map((b) => b.orderId)).size, 20, 'T12 orderIds are not fresh random uuids per call');
   assert.equal(new Set(bodies.map((b) => b.idempotencyKey)).size, 20, 'T12 idempotency keys are reused');
   assert.equal(r.curlCalls.filter((c) => c.endsWith('pin-login')).length, 2, 'T12 must reuse the probe admin sign-in (want exactly 2 pin-login calls)');
@@ -2346,6 +2384,214 @@ test('volume-timing.test.sh --self-test: reconcile_guest / part 1 member verdict
   assert.equal(r.status, 0, `--self-test: want exit 0, got ${r.status} -- ${shown(r)}`);
   assert.match(r.stdout, /^# self-test verdict \(07-B, AC-B11\): \S.*$/m, '--self-test has no 07-B verdict header');
   assert.match(r.stdout, /^# self-test verdict \(07 A12, AC-15\): /m, '--self-test lost the 07 A12 verdict header');
+  assert.match(r.stdout, /volume-timing self-test: all cases pass/, '--self-test summary missing');
+  assert.equal(r.psqlCalls + r.curlCalls.length, 0, '--self-test made a psql or curl call');
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// 11 A10 (AC-27, AC-28; spec NFR T10/T11/T12/T14/T16, Data model → Reconciliation part 8, Test strategy §4; plan A10;
+// E-10 owner-approved 21 Dec 18:59). Tester A (tests first): these cases, the E-10 edits of the T10/T11/T12 cases above
+// (05 block) and the additive stub field `reconcile11` (psql step reconcile11; default clean). The --full changes are
+// written by a separate tester session (tester B, L-5 / 07 A12 precedent), so the author is not the checker; the
+// builder adds only queue-workflow.test.ts to regression.yml. volume-timing.test.sh --full changes:
+//   T10 / T16 build (spec NFR T10, ruled T-3)  inside the existing rolled-back transaction, after the check-ins, by owner-role
+//             `update public.orders` statements (no queue function): 30 teas `preparing` and 20 `ready` (via preparing),
+//             each with its own synthetic owner `owner_id = gen_random_uuid()`, and 25 teas `completed` (their shakes
+//             `queued`); T10 prints `t10|<active visits>|<preparing>|<ready>|<completed>` = `t10|150|30|20|25`, else the
+//             T10 FAIL names `t10|150|30|20|25`; T16 keeps `t16|150` and builds the same queue (≥ 1 ready row).
+//   T11       30 × `begin; <check-in member n>; <FIFO-first queued order at vol-a today: state 'queued', service_day,
+//             order by queued_at, token_no>; t0; public.queue_start_order(<probe admin>, …, <that order>); set constraints
+//             all immediate; t1` then `rollback;` (members 0182–0211); every call `ok`; the T11 line is
+//             `T11 queue_start_order (owner, 30 calls, rolled back): …`; confirm-on-breach unchanged.
+//   T12       body exactly {action:'step', idempotencyKey, orderId:<random>, expectedState:'preparing'}; 404 not_found;
+//             the script's queue_action_http_time function holds no `advance`.
+//   T14       unchanged (STAFF_QUEUE_COLUMNS read from the domain file; 36 names after 11, plan R-5 / spec F-2).
+//   reconcile05 part 4 (state consistency; the spec's "part 3 accepts ready", AC-5 shapes)  the active branch of the
+//             statement that prints `r4|…` = visit_state_check after 11: tea in ('queued', 'preparing', 'ready',
+//             'served', 'completed'), shake (tea completed) in ('queued', 'preparing', 'ready'); line text unchanged.
+//   reconcile11 (part 8, new)  psql step `reconcile11`, read-only transaction (`start transaction read only` …
+//             `rollback`), all of dev (no centre filter), after reconcile_guest: the canonical PART8_SQL of
+//             supabase/tests/functions/queue-workflow-concurrency.test.ts minus its `-- per-center` lines, verbatim
+//             (wrapping it to print lines is allowed). stdout `r8a|<mismatches>|<open orders>` · `r8b|…|<open orders>` ·
+//             `r8c|…|<started orders>` · `r8d|…|<served orders>` · `r8e|…|<takeovers>`. One gate per sub-part:
+//               `reconciliation-8a (one open order per owner; all of dev, read-only): <m> mismatches over <n> open orders PASS|FAIL`
+//               `reconciliation-8b (every preparing/ready order has an owner): <m> mismatches over <n> open orders PASS|FAIL`
+//               `reconciliation-8c (FIFO at start, 2 s tolerance): <m> mismatches over <n> started orders PASS|FAIL`
+//               `reconciliation-8d (owner-served: preparing_at <= ready_at <= served_at): <m> mismatches over <n> served orders PASS|FAIL`
+//               `reconciliation-8e (takeovers: two different owners, state preparing or ready): <m> mismatches over <n> takeovers PASS|FAIL`
+//             a missing or garbled sub-part line (non-digits, negative, wrong field count, wrong prefix) →
+//             `<line prefix>no usable result FAIL`; each failing sub-part is one gate in `RESULT: FAIL (<n> gate(s) …)`.
+//   --self-test gains a header line starting `# self-test verdict (11 A10, AC-27/AC-28): ` (text after it is tester B's).
+// Every earlier gate line, the 03/04 curl count (92), the 05 log (40), the 06 log (20), the 2 sign-ins and exactly one
+// `reconciliation ` line are unchanged. Names here avoid VOLUME_SHARD_RE except where they name T10–T14 (shard 1).
+// RED before tester B: no psql step reconcile11 and no `reconciliation-8…` line; T10 still builds through
+// queue_advance_order and prints t10|…|50|25 (the stub's 11 line is refused); T11 still calls queue_advance_order; T12
+// still sends `advance`/`queued`; reconcile05 part 4 has no 'ready'; no 11 A10 self-test header.
+
+const CANON11_FILE = path.join(here, '..', '..', 'supabase', 'tests', 'functions', 'queue-workflow-concurrency.test.ts');
+/** The canonical PART8_SQL (template literal const) with the `-- per-center` lines dropped, whitespace collapsed. */
+function canonicalPart8(): string {
+  const src = fs.readFileSync(CANON11_FILE, 'utf8');
+  const m = /^const PART8_SQL = `([^`]*)`;/m.exec(src);
+  assert.ok(m, 'PART8_SQL not found in queue-workflow-concurrency.test.ts (canonical part 8 text)');
+  const kept = m[1].split('\n').filter((l) => !l.includes('-- per-center')).join('\n');
+  assert.ok(!kept.includes('$1'), 'PART8_SQL: a centre parameter survives outside the -- per-center lines');
+  return squash(kept);
+}
+type P8 = '8a' | '8b' | '8c' | '8d' | '8e';
+const P8S: P8[] = ['8a', '8b', '8c', '8d', '8e'];
+const R8_LINE: Record<P8, string> = {
+  '8a': 'reconciliation-8a (one open order per owner; all of dev, read-only): ',
+  '8b': 'reconciliation-8b (every preparing/ready order has an owner): ',
+  '8c': 'reconciliation-8c (FIFO at start, 2 s tolerance): ',
+  '8d': 'reconciliation-8d (owner-served: preparing_at <= ready_at <= served_at): ',
+  '8e': 'reconciliation-8e (takeovers: two different owners, state preparing or ready): ',
+};
+const R8_UNIT: Record<P8, string> = { '8a': 'open orders', '8b': 'open orders', '8c': 'started orders', '8d': 'served orders', '8e': 'takeovers' };
+const R8_CLEAN_N: Record<P8, string> = { '8a': '3', '8b': '3', '8c': '5', '8d': '4', '8e': '1' };
+const GATES11 = [...GATES07B, ...P8S.map((p) => `reconciliation-${p}`)];
+/** Every gate except <failing> still passes (part 8 included) and exactly <n> gate(s) are breached. */
+function assertOnlyGate11(label: string, r: TimingRun, failing: string[]) {
+  for (const g of GATES11) {
+    if (failing.includes(g)) continue;
+    assert.match(r.timing ?? '', new RegExp(`^${esc(g)} .*PASS$`, 'm'), `${label}: ${g} no longer passes`);
+  }
+  assert.match(r.timing ?? '', new RegExp(`RESULT: FAIL \\(${failing.length} gate`), `${label}: timing.txt lacks RESULT: FAIL (${failing.length} gate…)`);
+  assertNoLeak(label, r);
+}
+const R8_NO_WRITE = /\bcommit\b|\b(insert|update|delete|truncate|merge|alter|create|grant|revoke)\b|queue_start_order|queue_advance_order|queue_take_over_order|queue_cancel_visit|member_check_in/i;
+
+test('volume-timing.test.sh --full: reconcile11 (part 8): one read-only psql step over all of dev, after part 7; SQL = canonical PART8_SQL minus the -- per-center lines; the 2 s tolerance literal; five PASS lines 8a–8e in order', () => {
+  const ok = runTiming(['--full'], LOCAL_ENV());
+  const calls = sqlSegments06(ok.sql, 'reconcile11');
+  assert.equal(calls.length, 1, `want exactly one psql step reconcile11, got ${calls.length} -- ${shown(ok)}`);
+  const seg = calls[0];
+  assert.match(seg, /start\s+transaction\s+read\s+only/i, 'part 8 SQL is not run in a read-only transaction');
+  assert.match(seg, /\brollback\b/i, 'part 8 transaction does not end in rollback');
+  assert.doesNotMatch(seg, R8_NO_WRITE, 'part 8 SQL writes, commits or calls a queue function');
+  assert.ok(squash(seg).includes(canonicalPart8()), 'psql step reconcile11 does not hold PART8_SQL verbatim (minus -- per-center lines)');
+  assert.match(seg, /interval\s+'2 seconds'/, "part 8 SQL lacks the 8c tolerance literal interval '2 seconds' (Risk 3)");
+  for (const [what, re] of [['public.orders', /public\.orders\b/], ['public.visits', /public\.visits\b/], ['public.audit_events', /public\.audit_events\b/],
+    ["'order.advanced' rows", /'order\.advanced'/], ["'order.taken_over' rows", /'order\.taken_over'/], ['owner_id', /\bowner_id\b/],
+    ["'ready'", /'ready'/], ['ready_at', /\bready_at\b/], ['service_day', /\bservice_day\b/]] as const) {
+    assert.match(seg, re, `part 8 SQL does not read ${what}`);
+  }
+  assert.doesNotMatch(seg, /vol-[ab]|:'vol_a'|\$1|-- per-center/, 'part 8 is filtered to one centre (must cover all of dev)');
+  assert.equal(ok.status, 0, `clean: want exit 0, got ${ok.status} -- ${shown(ok)}`);
+  const t = ok.timing ?? '';
+  let prev = t.indexOf('\nreconciliation-7c ');
+  assert.ok(prev >= 0, 'no reconciliation-7c line (part 7) to order part 8 after');
+  for (const p of P8S) {
+    assert.deepEqual(linesOf(ok, `reconciliation-${p} `), [`${R8_LINE[p]}0 mismatches over ${R8_CLEAN_N[p]} ${R8_UNIT[p]} PASS`], `reconciliation-${p} PASS line`);
+    const at = t.indexOf(`\nreconciliation-${p} `);
+    assert.ok(at > prev, `reconciliation-${p} is not after the previous part 7/8 line (order 7c, 8a … 8e)`);
+    prev = at;
+  }
+  assert.ok(prev < t.indexOf('\nRESULT: '), 'part 8 lines come after the RESULT line');
+  assert.ok(R8_LINE['8c'].includes('2 s'), 'the 8c line names the 2 s tolerance');
+  assertNoLeak('reconcile11 clean', ok);
+});
+
+test('volume-timing.test.sh --full: reconcile11 (part 8): r8a–r8e parsed; a nonzero count → FAIL; missing or garbled line → no usable result FAIL', () => {
+  const clean: Record<string, string> = { r8a: 'r8a|0|3', r8b: 'r8b|0|3', r8c: 'r8c|0|5', r8d: 'r8d|0|4', r8e: 'r8e|0|1' };
+  const with8 = (o: Record<string, string | null>) => Object.keys(clean).map((k) => (k in o ? o[k] : clean[k])).filter((l) => l !== null).join('\n');
+  const cases: Array<[string, string, P8, string, string]> = [
+    ['8a: 1 owner with two open orders', with8({ r8a: 'r8a|1|3' }), '8a', '1', '3'],
+    ['8b: 2 open orders without an owner', with8({ r8b: 'r8b|2|3' }), '8b', '2', '3'],
+    ['8c: 1 skipped earlier queued order', with8({ r8c: 'r8c|1|5' }), '8c', '1', '5'],
+    ['8d: 1 served order without ready_at', with8({ r8d: 'r8d|1|4' }), '8d', '1', '4'],
+    ['8e: 1 same-owner takeover', with8({ r8e: 'r8e|1|1' }), '8e', '1', '1'],
+    ['8a line missing', with8({ r8a: null }), '8a', '', ''],
+    ['8b garbled', with8({ r8b: 'r8b|x|y' }), '8b', '', ''],
+    ['8c negative', with8({ r8c: 'r8c|-1|5' }), '8c', '', ''],
+    ['8d short', with8({ r8d: 'r8d|0' }), '8d', '', ''],
+    ['8e extra field', with8({ r8e: 'r8e|0|1|2' }), '8e', '', ''],
+    ['8e line under the 8d prefix', with8({ r8e: null, r8d: 'r8d|0|4\nr8d|0|4' }), '8e', '', ''],
+  ];
+  for (const [label, reconcile11, p, m, n] of cases) {
+    const x = runTiming(['--full'], LOCAL_ENV(), { reconcile11 });
+    assert.equal(x.status, 1, `reconcile11 ${label}: want exit 1, got ${x.status} -- ${shown(x)}`);
+    const line = linesOf(x, `reconciliation-${p} `);
+    assert.equal(line.length, 1, `reconcile11 ${label}: want one reconciliation-${p} line, got ${line.length}`);
+    if (m) assert.equal(line[0], `${R8_LINE[p]}${m} mismatches over ${n} ${R8_UNIT[p]} FAIL`, `reconcile11 ${label}: FAIL line`);
+    else assert.equal(line[0], `${R8_LINE[p]}no usable result FAIL`, `reconcile11 ${label}: not "no usable result FAIL"`);
+    assertOnlyGate11(`reconcile11 ${label}`, x, [`reconciliation-${p}`]);
+  }
+  const none = runTiming(['--full'], LOCAL_ENV(), { reconcile11: '' });
+  assert.equal(none.status, 1, `reconcile11 no output: want exit 1, got ${none.status}`);
+  for (const p of P8S) {
+    assert.deepEqual(linesOf(none, `reconciliation-${p} `), [`${R8_LINE[p]}no usable result FAIL`], `reconcile11 no output: reconciliation-${p}`);
+  }
+  assertOnlyGate11('reconcile11 no output', none, P8S.map((p) => `reconciliation-${p}`));
+});
+
+test('volume-timing.test.sh --full: reconcile05 part 4 (state consistency, AC-5 shapes) accepts ready in the active branch; its line text and the other parts unchanged', () => {
+  const r = runTiming(['--full'], LOCAL_ENV());
+  const p4 = squash(statementOf(sqlSegment(r.sql, 'reconcile05'), 'r4'));
+  assert.notEqual(p4, '', "the part 4 statement (select 'r4|' … ;) was not found");
+  assert.match(p4, /in \('queued', ?'preparing', ?'ready', ?'served', ?'completed'\)/, "part 4: an active visit's tea may not be 'ready' (visit_state_check after 11)");
+  assert.match(p4, /in \('queued', ?'preparing', ?'ready'\)/, "part 4: an unlocked shake of an active visit may not be 'ready' (visit_state_check after 11)");
+  assert.match(p4, /when 'completed' then [\w.]+ = 'completed' and [\w.]+ = 'served'/, 'part 4: the completed branch changed');
+  assert.match(p4, /when 'cancelled' then [\w.]+ in \('served', ?'completed', ?'cancelled'\) and [\w.]+ = 'cancelled'/, 'part 4: the cancelled branch changed');
+  assert.equal(r.status, 0, `clean: want exit 0, got ${r.status} -- ${shown(r)}`);
+  assert.deepEqual(linesOf(r, 'reconciliation-4 '), ['reconciliation-4 (visit and order states, all of dev, read-only): 0 mismatches over 12 visits PASS'], 'part 4 line text changed');
+});
+
+test('volume-timing.test.sh --full: T16 build (11): owner-role updates with synthetic owners and ready rows, no queue function; t16|150 unchanged', () => {
+  const r = runTiming(['--full'], LOCAL_ENV());
+  const segs = sqlSegments06(r.sql, 'T16');
+  assert.equal(segs.length, 1, `want one psql step T16, got ${segs.length} -- ${shown(r)}`);
+  const seg = segs[0];
+  assert.doesNotMatch(seg, /queue_advance_order|queue_start_order|queue_take_over_order/, 'T16 builds its queue through a queue function (11: owner-role updates only)');
+  assert.match(seg, /update\s+public\.orders\b/i, 'T16 has no owner-role `update public.orders`');
+  assert.match(seg, /'ready'/, "T16 never sets a tea to 'ready' (its build must hold ≥ 1 ready row)");
+  assert.match(seg, /owner_id\s*=\s*gen_random_uuid\(\)/i, 'T16 does not give each started tea its own synthetic owner');
+  const firstRole = seg.search(/set\s+local\s+role/i);
+  const lastUpdate = [...seg.matchAll(/update\s+public\.orders\b/gi)].pop()?.index ?? -1;
+  assert.ok(lastUpdate >= 0 && lastUpdate < firstRole, 'T16 updates orders after the first role switch (the build must run as owner)');
+  assert.equal(r.status, 0, `T16 fast, queue built: want exit 0, got ${r.status} -- ${shown(r)}`);
+  assert.match(r.timing ?? '', /^T16 tv_board \(anon, 150-visit queue, rolled back\): db p95 [0-9.]+ ms \(limit 50 ms\) PASS$/m, 'T16 line text changed');
+});
+
+test('volume-timing.test.sh: T12 static: the queue_action_http_time function never sends advance (11: step)', () => {
+  const src = fs.readFileSync(timingScript, 'utf8');
+  const m = /^queue_action_http_time\(\) \{\n([\s\S]*?)^\}/m.exec(src);
+  assert.ok(m, 'queue_action_http_time() not found in volume-timing.test.sh');
+  assert.doesNotMatch(m[1], /advance/, 'the T12 function still holds advance');
+  assert.match(m[1], /step/, 'the T12 function does not send action step');
+  assert.match(m[1], /preparing/, 'the T12 function does not send expectedState preparing');
+});
+
+test('volume-timing.test.sh --full: part 8 added: earlier gates unchanged (curl 92, 40, 20, 2 sign-ins, one reconciliation line); refused targets and a short seed run no reconcile11', () => {
+  const r = runTiming(['--full'], LOCAL_ENV());
+  assert.equal(r.status, 0, `all fast and clean: want exit 0, got ${r.status} -- ${shown(r)}`);
+  assert.match(r.timing ?? '', /RESULT: PASS/, 'timing.txt lacks RESULT: PASS');
+  for (const p of GATES11) {
+    assert.equal(linesOf(r, `${p} `).filter((l) => / PASS$/.test(l)).length, 1, `want one ${p} PASS line`);
+  }
+  assert.equal(r.curlCalls.length, 2 + 50 + 20 + 20, `03/04 curl calls changed: ${r.curlCalls.length}`);
+  assert.equal(r.log05.filter((l) => l.startsWith('curl call ')).length, 40, 'want exactly 20 queue-action + 20 staff_queue calls');
+  assert.equal(calls06(r), 20, `want exactly 20 tv_board calls, got ${calls06(r)}`);
+  assert.equal(r.curlCalls.filter((c) => c.endsWith('pin-login')).length, 2, 'part 8 signs in (want exactly the 2 existing pin-login calls)');
+  assert.equal(linesOf(r, 'reconciliation ').length, 1, 'part 1 keeps exactly one 04 `reconciliation …` line');
+  for (const s of ['T1', 'T2', 'T3', 'T4', 'T5', 'T7', 'T8menu', 'T10', 'T11', 'T16', 'reconcile', 'reconcile05', 'reconcile07', 'reconcile_guest']) {
+    assert.doesNotMatch(sqlSegment(r.sql, s), /'order\.taken_over'|interval\s+'2 seconds'/, `${s} SQL holds part 8 statements`);
+  }
+  assertNoLeak('all gates with part 8', r);
+  for (const [label, db, api] of [['refused DB', DB_OTHER_T, API_LOCAL], ['look-alike DB', DB_LOOKALIKE_T, API_LOCAL], ['refs differ', DB_DEV_POOLER_T, API_LOCAL]] as const) {
+    const x = runTiming(['--full'], { DEV_DB_URL: db, SUPABASE_URL: api });
+    assert.equal(x.status, 3, `${label}: want exit 3, got ${x.status} -- ${shown(x)}`);
+    assert.equal(x.psqlCalls, 0, `${label}: a psql call before refusing`);
+  }
+  const short = runTiming(['--full'], LOCAL_ENV(), { counts: `49999|2000|2|${VOL_A}|${HEAVY}|${T6_MID}` });
+  assert.equal(sqlSegment(short.sql, 'reconcile11'), '', 'reconcile11 ran although the counts check failed (short seed)');
+});
+
+test('volume-timing.test.sh --self-test: 11 A10 verdict header (AC-27/AC-28), still no connection', () => {
+  const r = runTiming(['--self-test'], {});
+  assert.equal(r.status, 0, `--self-test: want exit 0, got ${r.status} -- ${shown(r)}`);
+  assert.match(r.stdout, /^# self-test verdict \(11 A10, AC-27\/AC-28\): \S.*$/m, '--self-test has no 11 A10 verdict header');
+  assert.match(r.stdout, /^# self-test verdict \(07-B, AC-B11\): /m, '--self-test lost the 07-B verdict header');
   assert.match(r.stdout, /volume-timing self-test: all cases pass/, '--self-test summary missing');
   assert.equal(r.psqlCalls + r.curlCalls.length, 0, '--self-test made a psql or curl call');
 });

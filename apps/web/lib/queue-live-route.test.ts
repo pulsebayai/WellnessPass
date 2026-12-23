@@ -43,14 +43,14 @@ import { getConsoleAccess } from '@/lib/access';
 import { loadQueueMonitor } from '@/lib/queue-monitor-query';
 
 // ---- local copy of the API §1 / §1a contract (never imported) ----
-type MonitorRow = { tokenNo: number; visitKind: 'member' | 'guest'; kind: 'tea' | 'shake'; state: 'queued' | 'preparing'; queuedAt: string };
+type MonitorRow = { tokenNo: number; visitKind: 'member' | 'guest'; kind: 'tea' | 'shake'; state: 'queued' | 'preparing' | 'ready'; queuedAt: string };
 type MonitorSnapshot = {
   serviceDay: string;
   serverNow: string;
   timezone: string;
   tea: MonitorRow[];
   shake: MonitorRow[];
-  open: { tea: { queued: number; preparing: number }; shake: { queued: number; preparing: number } };
+  open: { tea: { queued: number; preparing: number; ready: number }; shake: { queued: number; preparing: number; ready: number } };
   context: { teaServed: number; shakeLocked: number };
 };
 type RouteModule = { GET(req: Request): Promise<Response> };
@@ -71,9 +71,11 @@ const SNAPSHOT: MonitorSnapshot = {
   tea: [
     { tokenNo: 15, visitKind: 'guest', kind: 'tea', state: 'queued', queuedAt: '2026-12-16T05:00:00.123456+00:00' },
     { tokenNo: 12, visitKind: 'member', kind: 'tea', state: 'preparing', queuedAt: '2026-12-16T05:01:00+00:00' },
+    // 11 E-13 (A9): a ready row passes through the route unchanged (route and client in one deploy)
+    { tokenNo: 14, visitKind: 'member', kind: 'tea', state: 'ready', queuedAt: '2026-12-16T05:02:00+00:00' },
   ],
   shake: [{ tokenNo: 10, visitKind: 'member', kind: 'shake', state: 'queued', queuedAt: '2026-12-16T05:05:00+00:00' }],
-  open: { tea: { queued: 1, preparing: 1 }, shake: { queued: 1, preparing: 0 } },
+  open: { tea: { queued: 1, preparing: 1, ready: 1 }, shake: { queued: 1, preparing: 0, ready: 0 } },
   context: { teaServed: 1, shakeLocked: 2 },
 };
 const SNAPSHOT_KEYS = ['context', 'open', 'serverNow', 'serviceDay', 'shake', 'tea', 'timezone'];

@@ -282,9 +282,14 @@ test.describe('08 daily counts (L): fixture day D, every outcome, two snapshots'
       await pause(1500);
       await advance(staff, m1.visitId, 'shake', 'queued');
       await advance(staff, m1.visitId, 'shake', 'preparing');
+      await advance(staff, m1.visitId, 'shake', 'ready'); // 11 A5 (E-13): preparing → ready → served
       await adjustPoolCredits({ membershipId: m1.m.membershipId, quantity: 1, reason: opsReason(), actorId: paId, visitId: m1.visitId });
       await adjustPoolCredits({ membershipId: m1.m.membershipId, quantity: 1, reason: opsReason(), actorId: paId }); // trap: unlinked
       await cancelWithRefund({ staff, visitId: m2.visitId, reason: opsReason() });
+      // 11 A5 (E-13, AC-7 FIFO): m3 and m4 stay active, but their queued teas would block the guests' starts, so they are
+      // started (preparing, fresh owners; no served_at, so no wait sample, and their outcomes are unchanged).
+      await advance(staff, m3.visitId, 'tea', 'queued');
+      await advance(staff, m4.visitId, 'tea', 'queued');
 
       // ---- guests on D ----
       const g1 = await createGuestVisit(d.id, staff.id); // served
@@ -301,10 +306,12 @@ test.describe('08 daily counts (L): fixture day D, every outcome, two snapshots'
       await pause(3000);
       await advance(staff, g1.visitId, 'shake', 'queued');
       await advance(staff, g1.visitId, 'shake', 'preparing');
+      await advance(staff, g1.visitId, 'shake', 'ready');
       await endGuestVisit({ visitId: g2.visitId, actorId: staff.id, reason: opsReason() });
       await pause(4000);
       await advance(staff, g3.visitId, 'tea', 'queued');
       await advance(staff, g3.visitId, 'tea', 'preparing');
+      await advance(staff, g3.visitId, 'tea', 'ready'); // tea served
 
       // ---- trap Y: another center's refund (never counted at D) ----
       const y1 = await freshCheckInMember({ center: y, actorId: paId, credits: 2 });
@@ -382,7 +389,7 @@ test.describe('08 daily counts (L): fixture day D, every outcome, two snapshots'
 test.describe('08 daily counts (L): volume, empty day, isolation', () => {
   test.use({ storageState: storageFor('pa') });
 
-  test('AC-A13: 1,200 guest visits → guest total and active 1,200, "1,200 of 9,999", monitor "1,200 waiting"; all cancelled → staff-cancelled 1,200, active 0, "No tea orders waiting."', async ({ page, context }) => {
+  test('AC-A13: 1,200 guest visits → guest total and active 1,200, "1,200 of 9,999", monitor "1,200 open · 1,200 new · 0 preparing · 0 ready"; all cancelled → staff-cancelled 1,200, active 0, "No tea orders waiting."', async ({ page, context }) => {
     skipUnlessLocal();
     test.setTimeout(300_000);
     await openCounts(page); // page guard first: fail fast before 1,200 visits are written
@@ -402,7 +409,7 @@ test.describe('08 daily counts (L): volume, empty day, isolation', () => {
       ]);
       await page.goto(QUEUE_PATH);
       await guardQueue(page);
-      await expect(countLineOf(page, 'tea'), 'the monitor pages too').toHaveText('1,200 waiting · 1,200 in queue · 0 preparing');
+      await expect(countLineOf(page, 'tea'), 'the monitor pages too').toHaveText('1,200 open · 1,200 new · 0 preparing · 0 ready');
 
       cancelActiveVisitsSql({ centerId: e.id, centerSlug: e.slug, staffId: staff.id, reason });
       await openCounts(page);

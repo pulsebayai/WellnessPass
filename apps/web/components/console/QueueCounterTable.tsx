@@ -1,4 +1,4 @@
-import { formatToken, staffOrderStateLabel } from '@wp/domain';
+import { formatToken } from '@wp/domain';
 import type { MonitorRow } from '@/lib/queue-monitor-query';
 import { waitingMs } from '@/lib/queue-monitor-logic';
 import { formatCount, formatMonitorWaiting } from '@/lib/ops-format';
@@ -17,10 +17,22 @@ const CAPTION: Record<Kind, string> = {
 };
 const EMPTY: Record<Kind, string> = { tea: 'No tea orders waiting.', shake: 'No shake orders waiting.' };
 
-/** "{n} waiting · {q} in queue · {p} preparing"; zero: "0 waiting". */
-function countLine(queued: number, preparing: number): string {
-  const n = queued + preparing;
-  return n === 0 ? '0 waiting' : `${formatCount(n)} waiting · ${formatCount(queued)} in queue · ${formatCount(preparing)} preparing`;
+/**
+ * Console-only state cell (11-A compat, spec "11-A compatibility strings" row "console monitor"): final wording now,
+ * while the staff app's `staffOrderStateLabel` keeps "In queue" until 11-B. Glyph hidden from screen readers.
+ */
+const STATE: Record<MonitorRow['state'], { glyph: string; label: string }> = {
+  queued: { glyph: '○', label: 'New' },
+  preparing: { glyph: '◐', label: 'Preparing' },
+  ready: { glyph: '●', label: 'Ready' },
+};
+
+/** "{n} open · {q} new · {p} preparing · {r} ready"; zero: "0 open". */
+function countLine(queued: number, preparing: number, ready: number): string {
+  const n = queued + preparing + ready;
+  return n === 0
+    ? '0 open'
+    : `${formatCount(n)} open · ${formatCount(queued)} new · ${formatCount(preparing)} preparing · ${formatCount(ready)} ready`;
 }
 
 /** Context line (UX-3 (a)), only when k > 0; singular for 1. */
@@ -39,14 +51,14 @@ export function QueueCounterTable({
   kind: Kind;
   rows: MonitorRow[];
   serverNow: string;
-  open: { queued: number; preparing: number };
+  open: { queued: number; preparing: number; ready: number };
   contextCount: number;
 }) {
   return (
     <div className="min-w-0 rounded-3xl border border-line bg-paper p-4 sm:p-6">
       <h2 className="text-lg font-semibold">{COUNTER[kind]}</h2>
       <p data-testid={`queue-count-${kind}`} className="mt-1 text-base text-ink">
-        {countLine(open.queued, open.preparing)}
+        {countLine(open.queued, open.preparing, open.ready)}
       </p>
 
       {rows.length === 0 ? (
@@ -73,7 +85,7 @@ export function QueueCounterTable({
             <tbody>
               {rows.map((row) => {
                 const token = formatToken(row.tokenNo);
-                const state = staffOrderStateLabel(row.kind, row.state);
+                const state = STATE[row.state];
                 return (
                   <tr key={`${row.kind}-${row.tokenNo}`} data-testid={`queue-row-${row.kind}-${token}`} className="border-b border-line last:border-b-0">
                     <th scope="row" className="px-2 py-2 text-left font-normal">

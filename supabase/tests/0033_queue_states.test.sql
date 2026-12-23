@@ -19,9 +19,15 @@
 -- (04 allows any state UPDATE, has no order timestamps and no deferred state check).
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(131);
+select plan(159);
 
 \ir test-utils/isolation_prelude_04.psql
+
+-- 11 A5 (E-1; spec M2 Part 4 orders_before_update, AC-1, AC-5): `ready` joins the edge table (tea and shake
+-- preparing → ready → served, ready → cancelled); `queued → preparing` (start) must set an owner (orders: owner
+-- required), so every walk and the queued → preparing probe set a synthetic owner (gen_random_uuid(), no FK); every
+-- other probe keeps the owner, so a same-state update stays refused (the takeover update is 0063's). Paths and the
+-- consistency matrix walk through `ready`; four `ready` shapes are added (AC-5). Plan 131 → 159 (+24 edges, +4 shapes).
 
 -- (1)–(2) schema: the new column and type (first lines of the file: before A4 these are the not-ok lines) -------
 select has_column('public', 'visits', 'end_reason', 'visits.end_reason exists (05 M1)');
@@ -107,9 +113,11 @@ returns text[] language sql stable as $$
            pg_temp.fx('m:' || p_m), pg_temp.fx(split_part(p_m, '@', 1)), pg_temp.fx('A'), pg_temp.fx(p_v))]
 $$;
 
--- st33(order label, states[]): one UPDATE of the order's state per element, in order ({} → no statement)
+-- st33(order label, states[]): one UPDATE of the order's state per element, in order ({} → no statement); a step
+-- into `preparing` is the start and sets a synthetic owner (11 A5)
 create function pg_temp.st33(p_o text, p_states text[]) returns text[] language sql stable as $$
-  select array(select format('update public.orders set state = %L where id = %L', s, pg_temp.fx(p_o))
+  select array(select format('update public.orders set state = %L%s where id = %L', s,
+                             case when s = 'preparing' then ', owner_id = gen_random_uuid()' else '' end, pg_temp.fx(p_o))
                  from unnest(p_states) with ordinality as x(s, i) order by i)
 $$;
 
@@ -138,21 +146,25 @@ create temp table t33_path (kind text, ord int, state text, path text[], primary
 insert into pg_temp.t33_path values
   ('tea',   1, 'queued',    '{}'),
   ('tea',   2, 'preparing', '{preparing}'),
-  ('tea',   3, 'served',    '{preparing,served}'),
-  ('tea',   4, 'completed', '{preparing,served,completed}'),
-  ('tea',   5, 'cancelled', '{cancelled}'),
+  ('tea',   3, 'ready',     '{preparing,ready}'),
+  ('tea',   4, 'served',    '{preparing,ready,served}'),
+  ('tea',   5, 'completed', '{preparing,ready,served,completed}'),
+  ('tea',   6, 'cancelled', '{cancelled}'),
   ('shake', 1, 'locked',    '{}'),
   ('shake', 2, 'queued',    '{queued}'),
   ('shake', 3, 'preparing', '{queued,preparing}'),
-  ('shake', 4, 'served',    '{queued,preparing,served}'),
-  ('shake', 5, 'cancelled', '{cancelled}');
--- the edge table (spec M1 orders_before_update (2)); anything else, the same state included, is refused
+  ('shake', 4, 'ready',     '{queued,preparing,ready}'),
+  ('shake', 5, 'served',    '{queued,preparing,ready,served}'),
+  ('shake', 6, 'cancelled', '{cancelled}');
+-- the edge table (11 spec M2 Part 4 orders_before_update (2)); anything else, the same state without an owner change
+-- included, is refused
 create temp table t33_allowed (kind text, src text, dst text, primary key (kind, src, dst));
 insert into pg_temp.t33_allowed values
-  ('tea', 'queued', 'preparing'), ('tea', 'preparing', 'served'), ('tea', 'served', 'completed'),
-  ('tea', 'queued', 'cancelled'), ('tea', 'preparing', 'cancelled'),
-  ('shake', 'locked', 'queued'), ('shake', 'queued', 'preparing'), ('shake', 'preparing', 'served'),
-  ('shake', 'locked', 'cancelled'), ('shake', 'queued', 'cancelled'), ('shake', 'preparing', 'cancelled');
+  ('tea', 'queued', 'preparing'), ('tea', 'preparing', 'ready'), ('tea', 'ready', 'served'), ('tea', 'served', 'completed'),
+  ('tea', 'queued', 'cancelled'), ('tea', 'preparing', 'cancelled'), ('tea', 'ready', 'cancelled'),
+  ('shake', 'locked', 'queued'), ('shake', 'queued', 'preparing'), ('shake', 'preparing', 'ready'), ('shake', 'ready', 'served'),
+  ('shake', 'locked', 'cancelled'), ('shake', 'queued', 'cancelled'), ('shake', 'preparing', 'cancelled'),
+  ('shake', 'ready', 'cancelled');
 
 -- (3)–(14) visits_end_reason CHECK on INSERT (12): status × end_reason; ended_at matches the status ---------------
 -- first end_reason reference: before A4 the file aborts here with 42703
@@ -184,19 +196,22 @@ select is(
   from (values (1, 'orders', 'orders_state_consistent'), (2, 'visits', 'visits_state_consistent')) as x(i, r, n)
  order by i;
 
--- (17)–(76) AC-13 order edges (60): every (kind, from, to) over the order_state enum. Allowed edges pass the row
--- trigger ('ok'); every other one, the same state included (e.g. served→preparing, tea queued→served, shake
--- locked→preparing, tea →locked, shake →completed), → 23514 'orders: invalid transition' -------------------------
+-- (17)–(100) AC-13 / 11 AC-1 order edges (84): every (kind, from, to) over the 7-value order_state enum. Allowed edges
+-- pass the row trigger ('ok'); every other one, the same state included (e.g. served→preparing, tea queued→served,
+-- queued→ready, preparing→served, shake locked→preparing, tea →locked, shake →completed), → 23514 'orders: invalid
+-- transition'. Only the queued → preparing probe (the start) sets an owner; every other probe keeps the owner.
 select is(
   pg_temp.try33(pg_temp.base33() || pg_temp.st33('v33:1:' || p.kind, p.path),
-                format('update public.orders set state = %L where id = %L', d.st, pg_temp.fx('v33:1:' || p.kind))),
+                format('update public.orders set state = %L%s where id = %L', d.st,
+                       case when p.state = 'queued' and d.st = 'preparing' then ', owner_id = gen_random_uuid()' else '' end,
+                       pg_temp.fx('v33:1:' || p.kind))),
   case when exists (select 1 from pg_temp.t33_allowed a where a.kind = p.kind and a.src = p.state and a.dst = d.st)
        then 'ok' else pg_temp.c33('edge') end,
   format('AC-13 %s %s → %s: %s', p.kind, p.state, d.st,
          case when exists (select 1 from pg_temp.t33_allowed a where a.kind = p.kind and a.src = p.state and a.dst = d.st)
               then 'allowed edge passes the row trigger' else '23514 orders: invalid transition' end))
   from pg_temp.t33_path p
- cross join unnest(array['locked', 'queued', 'preparing', 'served', 'completed', 'cancelled']) with ordinality as d(st, di)
+ cross join unnest(array['locked', 'queued', 'preparing', 'ready', 'served', 'completed', 'cancelled']) with ordinality as d(st, di)
  order by case p.kind when 'tea' then 1 else 2 end, p.ord, d.di;
 
 -- (77)–(95) visits_before_update + visits_end_reason on UPDATE (19) ------------------------------------------------
@@ -285,7 +300,7 @@ select is(
 -- values supplied in an UPDATE are overwritten (1)
 select is(
   pg_temp.try33(pg_temp.base33(),
-    format('with u as (update public.orders set state = ''preparing'', queued_at = ''2000-01-01T00:00:00Z'', '
+    format('with u as (update public.orders set state = ''preparing'', owner_id = gen_random_uuid(), queued_at = ''2000-01-01T00:00:00Z'', '
            'preparing_at = ''2000-01-01T00:00:00Z'', served_at = ''2000-01-01T00:00:00Z'', completed_at = ''2000-01-01T00:00:00Z'', '
            'cancelled_at = ''2000-01-01T00:00:00Z'', state_changed_at = ''2000-01-01T00:00:00Z'' where id = %L returning *) '
            'select format(''%%s|%%s|%%s|%%s|%%s|%%s'', queued_at = now(), preparing_at = now(), served_at is null, '
@@ -294,14 +309,14 @@ select is(
   'orders_before_update: supplied timestamps are overwritten (queued_at kept, preparing_at = now(), others null, state_changed_at = now())');
 -- each state sets its own column (4)
 select is(
-  pg_temp.try33(pg_temp.base33() || pg_temp.st33('v33:1:tea', '{preparing,served,completed}'),
+  pg_temp.try33(pg_temp.base33() || pg_temp.st33('v33:1:tea', '{preparing,ready,served,completed}'),
     format('select format(''%%s|%%s|%%s|%%s|%%s|%%s'', queued_at = now(), preparing_at = now(), served_at = now(), '
            'completed_at = now(), cancelled_at is null, state_changed_at = now()) from public.orders where id = %L',
            pg_temp.fx('v33:1:tea'))),
   't|t|t|t|t|t',
   'D-58 tea walked to completed: queued_at, preparing_at, served_at, completed_at = now(); cancelled_at null');
 select is(
-  pg_temp.try33(pg_temp.base33() || pg_temp.st33('v33:1:shake', '{queued,preparing,served}'),
+  pg_temp.try33(pg_temp.base33() || pg_temp.st33('v33:1:shake', '{queued,preparing,ready,served}'),
     format('select format(''%%s|%%s|%%s|%%s|%%s|%%s'', queued_at = now(), preparing_at = now(), served_at = now(), '
            'completed_at is null, cancelled_at is null, state_changed_at = now()) from public.orders where id = %L',
            pg_temp.fx('v33:1:shake'))),
@@ -326,17 +341,18 @@ create temp table t33_plant (setup text[] not null);
 insert into pg_temp.t33_plant
 select pg_temp.base33() || array[
   'alter table public.orders disable trigger orders_before_update',
-  format('update public.orders set state = ''preparing'', preparing_at = ''2000-01-01T00:00:00Z'', '
-         'state_changed_at = ''2000-01-01T00:00:00Z'' where id = %L', pg_temp.fx('v33:1:tea')),
+  format('update public.orders set state = ''preparing'', owner_id = gen_random_uuid(), owner_since = now(), '
+         'preparing_at = ''2000-01-01T00:00:00Z'', state_changed_at = ''2000-01-01T00:00:00Z'' where id = %L',
+         pg_temp.fx('v33:1:tea')),
   'set constraints public.orders_state_consistent immediate',
   'alter table public.orders enable trigger orders_before_update',
   'set constraints public.orders_state_consistent deferred'];
 select is(
   pg_temp.try33((select setup from pg_temp.t33_plant),
-    format('with u as (update public.orders set state = ''served'' where id = %L returning *) '
-           'select format(''%%s|%%s'', preparing_at = ''2000-01-01T00:00:00Z''::timestamptz, served_at = now()) from u',
+    format('with u as (update public.orders set state = ''ready'' where id = %L returning *) '
+           'select format(''%%s|%%s'', preparing_at = ''2000-01-01T00:00:00Z''::timestamptz, ready_at = now()) from u',
            pg_temp.fx('v33:1:tea'))),
-  't|t', 'D-58 a set timestamp never changes: preparing → served keeps the earlier preparing_at, sets served_at');
+  't|t', 'D-58 a set timestamp never changes: preparing → ready keeps the earlier preparing_at, sets ready_at (11 A5: served is reached through ready)');
 select is(
   pg_temp.try33((select setup from pg_temp.t33_plant),
     format('with u as (update public.orders set state = ''cancelled'', preparing_at = now() where id = %L returning *) '
@@ -344,7 +360,7 @@ select is(
            pg_temp.fx('v33:1:tea'))),
   't|t', 'D-58 a set timestamp never changes: preparing → cancelled keeps preparing_at even when the UPDATE supplies one');
 
--- (105)–(128) AC-13 deferred visit/order consistency (24): one case per shape, forced with set constraints ----------
+-- (129)–(156) AC-13 / 11 AC-5 deferred visit/order consistency (28): one case per shape, forced with set constraints ----------
 create temp table t33_shape (i int primary key, tea text[], shake text[], visit_status text, visit_reason text,
                              expect text not null, descr text not null);
 insert into pg_temp.t33_shape values
@@ -353,11 +369,11 @@ insert into pg_temp.t33_shape values
        'AC-2 backstop: active visit, raw shake locked → queued while tea is queued (not completed)'),
   (2,  '{preparing}',                   '{queued,preparing}',        null, null, 'mismatch',
        'active visit, tea preparing, shake preparing (shake out of locked, tea not completed)'),
-  (3,  '{preparing,served}',            '{queued}',                  null, null, 'mismatch',
+  (3,  '{preparing,ready,served}',          '{queued}',                  null, null, 'mismatch',
        'active visit, tea served, shake queued (tea not completed)'),
-  (4,  '{preparing,served,completed}',  '{}',                        null, null, 'mismatch',
+  (4,  '{preparing,ready,served,completed}',  '{}',                        null, null, 'mismatch',
        'active visit, tea completed, shake still locked (unlock missing)'),
-  (5,  '{preparing,served,completed}',  '{queued,preparing,served}', null, null, 'mismatch',
+  (5,  '{preparing,ready,served,completed}',  '{queued,preparing,ready,served}', null, null, 'mismatch',
        'active visit, tea completed, shake served (a served shake must complete the visit)'),
   (6,  '{cancelled}',                   '{}',                        null, null, 'mismatch',
        'active visit with a cancelled tea'),
@@ -365,9 +381,9 @@ insert into pg_temp.t33_shape values
        'active visit with a cancelled shake'),
   (8,  '{}',                            '{}',                        'completed', 'served', 'mismatch',
        'completed visit, tea queued, shake locked (the 04 prelude shape; visits trigger alone)'),
-  (9,  '{preparing,served,completed}',  '{queued,preparing}',        'completed', 'served', 'mismatch',
+  (9,  '{preparing,ready,served,completed}',  '{queued,preparing}',        'completed', 'served', 'mismatch',
        'completed visit, tea completed, shake preparing (shake not served)'),
-  (10, '{preparing,served}',            '{queued,preparing,served}', 'completed', 'served', 'mismatch',
+  (10, '{preparing,ready,served}',          '{queued,preparing,ready,served}', 'completed', 'served', 'mismatch',
        'completed visit, tea served (not completed), shake served'),
   (11, '{}',                            '{cancelled}',               'cancelled', 'staff_cancelled', 'mismatch',
        'cancelled visit with an open tea (queued), shake cancelled'),
@@ -375,29 +391,38 @@ insert into pg_temp.t33_shape values
        'cancelled visit with an open tea (preparing), shake cancelled'),
   (13, '{cancelled}',                   '{}',                        'cancelled', 'staff_cancelled', 'mismatch',
        'cancelled visit, tea cancelled, shake still locked (shake not cancelled)'),
-  (14, '{preparing,served,completed}',  '{queued}',                  'cancelled', 'day_closed', 'mismatch',
+  (14, '{preparing,ready,served,completed}',  '{queued}',                  'cancelled', 'day_closed', 'mismatch',
        'cancelled (day_closed) visit, tea completed, shake queued (shake not cancelled)'),
-  (15, '{preparing,served}',            '{queued,preparing,served}', 'cancelled', 'staff_cancelled', 'mismatch',
+  (15, '{preparing,ready,served}',          '{queued,preparing,ready,served}', 'cancelled', 'staff_cancelled', 'mismatch',
        'cancelled visit, tea served, shake served (shake not cancelled)'),
   -- consistent shapes (9) → ok
   (16, '{preparing}',                   '{}',                        null, null, 'ok',
        'active visit, tea preparing, shake locked'),
-  (17, '{preparing,served}',            '{}',                        null, null, 'ok',
+  (17, '{preparing,ready,served}',          '{}',                        null, null, 'ok',
        'active visit, tea served, shake locked'),
-  (18, '{preparing,served,completed}',  '{queued}',                  null, null, 'ok',
+  (18, '{preparing,ready,served,completed}',  '{queued}',                  null, null, 'ok',
        'AC-2: active visit, tea completed and shake unlocked (queued) together'),
-  (19, '{preparing,served,completed}',  '{queued,preparing}',        null, null, 'ok',
+  (19, '{preparing,ready,served,completed}',  '{queued,preparing}',        null, null, 'ok',
        'active visit, tea completed, shake preparing'),
-  (20, '{preparing,served,completed}',  '{queued,preparing,served}', 'completed', 'served', 'ok',
+  (20, '{preparing,ready,served,completed}',  '{queued,preparing,ready,served}', 'completed', 'served', 'ok',
        'completed visit (served), tea completed, shake served'),
   (21, '{cancelled}',                   '{cancelled}',               'cancelled', 'staff_cancelled', 'ok',
        'cancelled visit (staff_cancelled), tea and shake cancelled'),
-  (22, '{preparing,served}',            '{cancelled}',               'cancelled', 'staff_cancelled', 'ok',
+  (22, '{preparing,ready,served}',          '{cancelled}',               'cancelled', 'staff_cancelled', 'ok',
        'cancelled visit (staff_cancelled), served tea kept, shake cancelled (R-7)'),
-  (23, '{preparing,served,completed}',  '{queued,cancelled}',        'cancelled', 'day_closed', 'ok',
+  (23, '{preparing,ready,served,completed}',  '{queued,cancelled}',        'cancelled', 'day_closed', 'ok',
        'cancelled visit (day_closed), tea completed, shake cancelled from queued'),
-  (24, '{preparing,served,completed}',  '{queued,preparing,cancelled}', 'cancelled', 'staff_cancelled', 'ok',
-       'cancelled visit (staff_cancelled), tea completed, shake cancelled from preparing');
+  (24, '{preparing,ready,served,completed}',  '{queued,preparing,cancelled}', 'cancelled', 'staff_cancelled', 'ok',
+       'cancelled visit (staff_cancelled), tea completed, shake cancelled from preparing'),
+  -- 11 A5 (AC-5): `ready` shapes (4)
+  (25, '{preparing,ready}',             '{}',                        null, null, 'ok',
+       '11 AC-5: active visit, tea ready, shake locked'),
+  (26, '{preparing,ready,served,completed}', '{queued,preparing,ready}', null, null, 'ok',
+       '11 AC-5: active visit, tea completed, shake ready'),
+  (27, '{preparing,ready}',             '{cancelled}',               'cancelled', 'staff_cancelled', 'mismatch',
+       '11 AC-5: cancelled visit with an open tea (ready), shake cancelled'),
+  (28, '{preparing,ready,served,completed}', '{queued,preparing,ready}', 'completed', 'served', 'mismatch',
+       '11 AC-5: completed visit, tea completed, shake ready (shake not served)');
 select is(
   pg_temp.try33(pg_temp.base33() || pg_temp.st33('v33:1:tea', s.tea) || pg_temp.st33('v33:1:shake', s.shake)
                 || case when s.visit_status is null then '{}'::text[] else array[pg_temp.vu33(s.visit_status, s.visit_reason)] end,

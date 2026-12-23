@@ -2,6 +2,7 @@
 // `intervalMs` (the platform staff interval, D-59) while the screen is focused, the app is in the foreground and the
 // device is online; paused otherwise, with one read on return. At most one read in flight. A failed read keeps the
 // last rows. Reads only through lib/queue (shared timed client, D-53); the last rows live in memory only.
+// 11 A4: rows carry the 14 owner/time columns of STAFF_QUEUE_COLUMNS (selected by lib/queue); no behaviour change.
 import { pollIsStale } from '@wp/domain';
 import { useIsFocused } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
