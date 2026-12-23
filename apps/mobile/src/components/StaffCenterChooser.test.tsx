@@ -356,6 +356,10 @@ describe('StaffCenterChooser — in place on the staff home (HomeScreen; AC-27, 
     expect(jest.mocked(secureStorage.setItem).mock.calls.filter(([k]) => String(k).startsWith('wp_staff_center:'))).toEqual([]);
     expect(jest.mocked(secureStorage.getItem).mock.calls.filter(([k]) => String(k).startsWith('wp_staff_center:'))).toEqual([]);
     expect(routerCalls()).toEqual([]);
-    expect(screen.queryAllByRole('radio')).toHaveLength(0);
+    // 11 B2 (L-1 miss, owner default 23 Dec): the Queue now shows the ux §2a filter radios; no chooser radio may show,
+    // and the only radios on screen are the Queue's two filter segments (proves the Queue opened, not the chooser).
+    expect(screen.queryAllByRole('radio', { name: /, (Staff|Center admin)$/ })).toHaveLength(0);
+    expect(screen.queryAllByRole('radio').map((r) => r.props.testID)).toEqual(['queue-filter-mine', 'queue-filter-all']);
+    expect(screen.getByTestId('queue-filter-mine').props.accessibilityState).toEqual(expect.objectContaining({ checked: true }));
   });
 });

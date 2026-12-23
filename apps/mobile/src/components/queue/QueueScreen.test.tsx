@@ -841,7 +841,8 @@ describe('QueueScreen — announcements and notices (UX-AC-15, UX-AC-24)', () =>
     // Tree (TalkBack) order: status line → notice → tab heading.
     const ord = orderOf(rootOf(notice));
     expect(ord(screen.getByText(/^Live · updated /))).toBeLessThan(ord(notice));
-    expect(ord(notice)).toBeLessThan(ord(screen.getByLabelText(/^Post-serve, /)));
+    // 11 B2 (L-1 miss, owner default 23 Dec): the Post-serve tab label also starts "Post-serve, "; target the heading exactly.
+    expect(ord(notice)).toBeLessThan(ord(screen.getByLabelText(/^Post-serve, \d+ teas?$/)));
 
     // Gone after 8 s.
     await advance(7999);
