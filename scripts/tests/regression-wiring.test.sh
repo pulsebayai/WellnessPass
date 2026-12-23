@@ -205,7 +205,9 @@ check 'that step has no || true, || :, || exit 0, set +e or continue-on-error: t
 #     15 Dec 14:56: 07b_down added, 6 -> 7 migration-test steps and 7 -> 8 switch-offs;
 #     08-B spec §9 #2, owner ruling Q-P1 (a), 16 Dec: 08b_down added, 7 -> 8 migration-test steps and 8 -> 9 switch-offs;
 #     09 plan S3, owner OK Q-P1, 22 Dec 12:18: 09_down added, 8 -> 9 migration-test steps and 9 -> 10 switch-offs;
-#     10 plan S4, owner OK Q-P1, 22 Dec 23:02: 10_down added, 9 -> 10 migration-test steps and 10 -> 11 switch-offs);
+#     10 plan S4, owner OK Q-P1, 22 Dec 23:02: 10_down added, 9 -> 10 migration-test steps and 10 -> 11 switch-offs;
+#     11 plan A7 (E-10, R-9), owner OK Q-P1, 22 Dec 23:02: 11_down added, 10 -> 11 migration-test steps and 11 -> 12
+#     switch-offs; +1 more each when 12's 12_down merges first);
 #     every switch-off step passes all per-step checks above. Every other job keeps exactly one.
 echo "# 12. 05 A12: every ephemeral stack switches off the wp-* cron jobs right after supabase start (A21b #22: db again after each migration test)"
 AE="$(cd "$(dirname "$0")/../.." && pwd)/.github/workflows/android-e2e.yml"
@@ -254,11 +256,11 @@ cron_job_check() { # file label, file, job
   if [ "$n_cron" = 0 ]; then bad "regression-wiring: $fl job $j has no cron switch-off step"; return; fi
   if [ "$fl" = ci.yml ] && [ "$j" = db ]; then
     # Contract change #22 (05 A21b): db re-disables wp-* cron after each migration-test step.
-    check "$fl job $j: has the 10 migration-test steps 02_app_role, 03_down, 04_down, 05_down, 06_down, 07_down, 07b_down, 08b_down, 09_down, 10_down (the #22 check is not vacuous)" \
-      bash -c 'for m in 02_app_role 03_down 04_down 05_down 06_down 07_down 07b_down 08b_down 09_down 10_down; do grep -Eq "supabase/tests/migrations/${m}\.test\.sh" <<<"$1" || exit 1; done
-        test "$2" = 10' _ "$jt" "${#mig_is[@]}"
-    check "$fl job $j: exactly one step starts the stack and 1 + migration-test steps (= 11) switch off cron jobs (#22)" \
-      test "$n_start" = 1 -a "$n_cron" = "$((1 + ${#mig_is[@]}))" -a "$n_cron" = 11
+    check "$fl job $j: has the 11 migration-test steps 02_app_role, 03_down, 04_down, 05_down, 06_down, 07_down, 07b_down, 08b_down, 09_down, 10_down, 11_down (the #22 check is not vacuous)" \
+      bash -c 'for m in 02_app_role 03_down 04_down 05_down 06_down 07_down 07b_down 08b_down 09_down 10_down 11_down; do grep -Eq "supabase/tests/migrations/${m}\.test\.sh" <<<"$1" || exit 1; done
+        test "$2" = 11' _ "$jt" "${#mig_is[@]}"
+    check "$fl job $j: exactly one step starts the stack and 1 + migration-test steps (= 12) switch off cron jobs (#22)" \
+      test "$n_start" = 1 -a "$n_cron" = "$((1 + ${#mig_is[@]}))" -a "$n_cron" = 12
     check "$fl job $j: the first cron switch-off step is the step right after supabase start (before any test step)" \
       test "$start_i" -ge 0 -a "$first_cron" = "$((start_i + 1))"
     for i in "${mig_is[@]}"; do
@@ -1227,6 +1229,75 @@ else
     bash -c '[ -n "$2" ] && grep -Eq "$1" <<<"$2"' _ "$JUNIT10_RE" "$junit10_step"
   check 'ci.yml the TAP to JUnit step with the 10 line runs if: always()' \
     bash -c '[ -n "$2" ] && grep -Eq "$1" <<<"$2" && grep -Eq "^ +(- )?if: always\(\)" <<<"$2"' _ "$JUNIT10_RE" "$junit10_step"
+fi
+
+# ci.yml (11 step A7; 11 spec "Down scripts", Test strategy §3 cases 1-5 and 7, AC-24/AC-25; plan A7 E-10, R-9) ---------
+# New cases only; 1-42 unchanged except case 12 (R-9). `11_down` matches no older downs pattern (DOWN07_RE, DOWN07B_RE,
+# DOWN08B_RE, DOWN09_RE, DOWN10_RE, …), so cases 9-10, 13-14, 29-30, 32-33, 35-36, 39-40 and 41-42 stay as they are;
+# MIGTEST_RE counts it in case 12. Numbers 43-44 are 12's (merge order 10 -> 12 -> 11-A); 47 is 11's hosted Deno case
+# (A10). The step right before the 11 downs step is checked as "a cron re-disable step after a migration test" (not by
+# its exact name), and the 11 step must come after the 10 downs step, so 12's step landing between them needs no edit.
+# 45. the db job has exactly one step named "Migration test 11 downs" and exactly one step (in the whole workflow)
+#     running `bash supabase/tests/migrations/11_down.test.sh 2>&1 | tee test-results/db-migrations-11.tap;
+#     test ${PIPESTATUS[0]} -eq 0`; they are the same step, after the 10 downs step, right after a cron re-disable
+#     step, not skipped by an if:, with no failure swallowing; the step right after it is "Re-disable wp-* cron jobs
+#     after Migration test 11 downs (local stack only; 05 A21b)" (its content is checked by case 12).
+# 46. the db job's TAP to JUnit step (`if: always()`) converts test-results/db-migrations-11.tap to
+#     junit-db-migrations-11.xml.
+echo "# 45. 11 A7: ci.yml db job runs the 11 downs migration test"
+if [ ! -f "$CI" ]; then
+  bad 'ci.yml found'
+else
+  DBJOB11="$(mktemp)"; trap 'rm -f "${DBJOB5:-}" "${DBJOB:-}" "${DBJOB6:-}" "${DBJOB7:-}" "${DBJOB7B:-}" "${DBJOB8B:-}" "${DBJOB9:-}" "${DBJOB10:-}" "$DBJOB11"' EXIT
+  job_of "$CI" db > "$DBJOB11"
+  DOWN11_RE='bash[[:space:]]+supabase/tests/migrations/11_down\.test\.sh'
+  PIPE11_RE='bash[[:space:]]+supabase/tests/migrations/11_down\.test\.sh[[:space:]]+2>&1[[:space:]]*\|[[:space:]]*tee[[:space:]]+test-results/db-migrations-11\.tap[[:space:]]*;[[:space:]]*test[[:space:]]+\$\{PIPESTATUS\[0\]\}[[:space:]]+-eq[[:space:]]+0'
+  n_named11="$(grep -Ec '^ +(- )?name:[[:space:]]+Migration test 11 downs[[:space:]]*$' "$DBJOB11" || true)"
+  if [ "$n_named11" = 0 ]; then
+    bad 'regression-wiring: ci.yml db job has no "Migration test 11 downs" step'
+  else
+    down11_step="$(steps_matching "$DOWN11_RE" "$DBJOB11")"
+    check 'ci.yml db job: exactly one step named "Migration test 11 downs"' test "$n_named11" = 1
+    check 'ci.yml has a 11 downs step: exactly one db-job step runs bash supabase/tests/migrations/11_down.test.sh' \
+      test "$(count_steps "$DOWN11_RE" "$DBJOB11")" = 1
+    check 'ci.yml: no step outside the db job runs 11_down.test.sh (exactly one in the workflow)' \
+      test "$(count_steps "$DOWN11_RE" "$CI")" = 1
+    check 'ci.yml the step running 11_down.test.sh is the one named "Migration test 11 downs"' \
+      bash -c '[ -n "$1" ] && grep -Eq "^ +(- )?name:[[:space:]]+Migration test 11 downs[[:space:]]*$" <<<"$1"' _ "$down11_step"
+    check 'ci.yml 11 downs step tees into test-results/db-migrations-11.tap and checks ${PIPESTATUS[0]}' \
+      bash -c '[ -n "$2" ] && grep -Eq "$1" <<<"$2"' _ "$PIPE11_RE" "$down11_step"
+    check 'ci.yml 11 downs step: no || true, || :, || exit 0, set +e or continue-on-error: true' \
+      bash -c '[ -n "$2" ] && ! grep -Eq "$1" <<<"$2"' _ "$LOOSE_RE" "$down11_step"
+    check 'ci.yml 11 downs step is not skipped by an if: (runs whenever the earlier downs steps passed)' \
+      bash -c '[ -n "$1" ] && ! grep -Eq "^ +(- )?if:" <<<"$1"' _ "$down11_step"
+    d10_11_line="$(grep -En 'bash[[:space:]]+supabase/tests/migrations/10_down\.test\.sh' "$DBJOB11" | head -n 1 | cut -d: -f1)"
+    d11_line="$(grep -En "$DOWN11_RE" "$DBJOB11" | head -n 1 | cut -d: -f1)"
+    check 'ci.yml 11 downs step comes after the 10 downs step in the db job' \
+      test "${d10_11_line:-0}" -gt 0 -a "${d11_line:-0}" -gt "${d10_11_line:-0}"
+    mapfile -d $'\036' -t db11_steps < <(all_steps < "$DBJOB11")
+    prev11=''; next11=''
+    for i in "${!db11_steps[@]}"; do
+      if grep -Eq "$DOWN11_RE" <<<"${db11_steps[$i]}"; then
+        [ "$i" -gt 0 ] && prev11="${db11_steps[$((i - 1))]}"
+        next11="${db11_steps[$((i + 1))]:-}"
+        break
+      fi
+    done
+    check 'ci.yml the step right before the 11 downs step is a "Re-disable wp-* cron jobs after Migration test <n> downs (local stack only; 05 A21b)" step' \
+      bash -c '[ -n "$1" ] && grep -Exq "Re-disable wp-\* cron jobs after Migration test [0-9]+[A-Z-]* downs \(local stack only; 05 A21b\)" <<<"$2" && grep -Eq "$3" <<<"$1"' \
+      _ "$prev11" "$(step_name "$prev11")" "$CRON_STEP_RE"
+    check 'ci.yml the step right after the 11 downs step is "Re-disable wp-* cron jobs after Migration test 11 downs (local stack only; 05 A21b)"' \
+      bash -c '[ -n "$1" ] && grep -Fxq "Re-disable wp-* cron jobs after Migration test 11 downs (local stack only; 05 A21b)" <<<"$2" && grep -Eq "$3" <<<"$1"' \
+      _ "$next11" "$(step_name "$next11")" "$CRON_STEP_RE"
+  fi
+
+  echo "# 46. 11 A7: ci.yml db job converts the 11 downs TAP to JUnit"
+  JUNIT11_RE='tap-junit@[0-9.]+[[:space:]]+-i[[:space:]]+test-results/db-migrations-11\.tap[[:space:]]+-o[[:space:]]+test-results[[:space:]]+-n[[:space:]]+junit-db-migrations-11\.xml'
+  junit11_step="$(steps_matching 'tap-junit' "$DBJOB11")"
+  check 'ci.yml TAP to JUnit line: test-results/db-migrations-11.tap -> junit-db-migrations-11.xml (db job)' \
+    bash -c '[ -n "$2" ] && grep -Eq "$1" <<<"$2"' _ "$JUNIT11_RE" "$junit11_step"
+  check 'ci.yml the TAP to JUnit step with the 11 line runs if: always()' \
+    bash -c '[ -n "$2" ] && grep -Eq "$1" <<<"$2" && grep -Eq "^ +(- )?if: always\(\)" <<<"$2"' _ "$JUNIT11_RE" "$junit11_step"
 fi
 
 if [ "$fail" = 0 ]; then echo "regression-wiring: all cases pass"; else echo "regression-wiring: FAILURES"; fi
