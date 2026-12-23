@@ -67,7 +67,7 @@ No existing test changes (OD-4).
 
 ## 2. Sign-in, Sign out and idle sign-out on web [A]
 - **Sign-in and PIN change:** `SignInScreen` / `SetPinScreen` unchanged. Lockout and limits reuse `errorCopy('invalid' | 'locked' | 'rate_limited', {surface:'sign_in'})` verbatim; no new copy. Web inputs:
-  - Phone: `type="tel"`, `inputmode="numeric"`, `autocomplete="off"` (no list of earlier phones on a shared tablet).
+  - Phone: `type="text"` (react-native-web's output for `inputMode: 'numeric'`; F-3), `inputmode="numeric"`, `autocomplete="off"` (no list of earlier phones on a shared tablet).
   - PIN and new PIN: `type="password"`, `inputmode="numeric"`, `autocomplete="new-password"` (spec §6.6, P-6: the value browsers respect best for "do not fill a saved password"). If a browser offers a generated password, the digits-only filter and the 6-digit limit reject it.
   - A browser that still offers to save or fill a PIN is a staff-training item: tap "Never".
 - **Sign out (visible):** the existing "Sign out" stays in the wallet header, the staff centre chooser and the loading screen. **[B]** On web the Queue header also shows "Sign out" (≥ 48 px), not only inside "More", because tablets are shared.
@@ -114,7 +114,7 @@ No existing test changes (OD-4).
   - Given Sign in on desktop Chrome.
   - When the user presses Tab from the page start, types the phone, Tab, types the PIN and presses Enter.
   - Then focus visits Phone number → PIN → Sign in in that order, each with a visible 2 px green ring, and the sign-in submits.
-  - A wrong PIN shows the error with "!", announced once, and focus stays on the PIN field.
+  - A wrong PIN shows the error with "!", announced once, and after the error shows, focus returns to the PIN field (the screen refocuses it on web; F-3), with a visible ring, so the user can retype the PIN without pressing Tab from the page start.
 - **UX-AC-W2 ♿ Keyboard check-in.**
   - Given a signed-in fixture pool member at `/checkin/e2e-center`.
   - When they use only Tab, arrow keys, Enter and Space.
@@ -200,6 +200,11 @@ Existing IDs reused: `phone-input`, `pin-input`, `signin-button`, `signout-butto
 ## 9. Owner questions (decided)
 - **Q-1 Idle sign-out scope: decided (OD-2, owner 23 Dec 12:40).** 30 min for accounts with a `staff`, `center_admin` or `platform_admin` role; no idle sign-out for member-only accounts. §2 applies it.
 - **Q-2 `/c/<slug>` copy: decided (OD-4, owner 23 Dec 12:40).** Keep both current sentences word for word and add the link "Check in in your browser"; no test change. §1 applies it.
+- **Designer F-3 ruling (designer, 23 Dec; owner default (standing instruction 22 Dec 23:09)).** Raised by the tester in S9.
+  - (1) Phone field: accept `type="text"` + `inputmode="numeric"`. Phones and tablets show the same numeric keypad. The counter device is a laptop (OD-5), where `type` changes nothing. `autocomplete="off"` is unchanged. §2 is restated. No test asserts `type`.
+  - (2) Wrong PIN: the blur on Enter stays (the S6 `webSubmitProps` = `{ onSubmitEditing }` is unchanged). Instead, the sign-in screen moves focus back to the PIN field after it shows the wrong-PIN error. This is web only; the Android behaviour is unchanged. The error is still announced once through the live region, and the focus move adds no second announcement of the error text. The same rule applies to `invalid`, `locked` and `rate_limited` on Sign in. The PIN value is kept or cleared as the screen does today. W1 is restated.
+  - Rejected: keeping the blur with focus on the page body. A keyboard user would have to Tab from the page start on every retry at the counter.
+  - No copy change.
 
 ## Handoff
 Read: intent (approved), ui-reference, mobile SignIn/Confirm/CheckInBlocked/OfflineBanner/ConnectionStatusLine, `/c/[slug]`, 11 ux.md §2. Produced: this ux.md (draft). State: UX for 14-A complete; 14-B section is a delta to re-check after 11-B. Assumptions: centre-inactive on web = D-40 hidden membership [Certain]; `/c` cannot see the web app's session (separate origin, O-1 (a)) [Likely]; idle scope staff-only [Uncertain, Q-1]. Next: architect references §0–§5 in spec.md; tester takes §6–§7.

@@ -206,7 +206,12 @@ Rule: **platform code lives in `*.web.ts(x)` siblings** (Metro resolves `.web` f
 - `installWebPlatform()` on web:
   - (a) creates one visually hidden `<div aria-live="polite" aria-atomic="true">` and replaces RNW's no-op `AccessibilityInfo.announceForAccessibility` with a function that sets the div's `textContent` (clear, then set on the next frame, so repeated identical messages are announced);
   - (b) starts the idle sign-out watcher (§6.3);
-  - (c) first of all, sets `window.__wpBooted = true` and removes the watchdog fallback if it is showing (§4.2a, C-2).
+  - (c) first of all, sets `window.__wpBooted = true`; then, **only if `window.__wpUnsupported !== true`**, removes the watchdog fallback if it is showing and un-hides the root (§4.2a, C-2; ruling R7: an unsupported browser keeps the fallback even though the app boots). Everything else in `installWebPlatform()` ((a), (b), (d), the stylesheet) runs in both cases, so the hidden app raises no page error;
+  - (d) **`AccessibilityInfo.sendAccessibilityEvent` shim (ruling R8).** react-native-web 0.21.4 has no `sendAccessibilityEvent` (its `AccessibilityInfo` has `announceForAccessibility` and `setAccessibilityFocus` as no-ops, and no `sendAccessibilityEvent` at all), while ≈ 28 call sites in shared screens (e.g. `ConfirmCenterScreen` l.152, `CheckInBlocked` l.81, `BottomSheet` l.31, `QueueScreen`) call it with `(ref.current, 'focus')`, so on web each throws `TypeError` (page error). On web `installWebPlatform()` sets `AccessibilityInfo.sendAccessibilityEvent = (handle, eventType) => …` with exactly this behaviour, and never throws (body in `try { … } catch { /* ignore */ }`):
+    - `eventType !== 'focus'` → no-op;
+    - `handle` is not an object with a `focus` function (null, a number, a native tag) → no-op;
+    - otherwise `handle` is the host DOM element (RNW refs are DOM nodes): if it has **no** `tabindex` attribute **and** `handle.tabIndex < 0` (not natively focusable, e.g. an h1 `Text` or a `View`), set attribute `tabindex="-1"` (focusable by script, not added to the Tab order); a natively focusable element (`input`, `button`, `a[href]`, RNW `Pressable` with `tabindex="0"`) keeps its attribute untouched; then call `handle.focus()` (no options).
+    - `setAccessibilityFocus` is not shimmed (no caller in `src/**`). Native `AccessibilityInfo` is untouched (`.web` file only). Rejected: wrapping the 28 call sites (changes many native files, same reason as (a)); a no-op shim (silences the error but drops the ux §0 focus moves into sheet titles and the Confirm/error headings).
 - `src/app/_layout.tsx`: add `import { installWebPlatform } from '../lib/webPlatform'` and one call next to `initSentry()`. This is the **only** edit to an existing Android source file. It is JS-only: the APK's native side and fingerprint are unaffected, and the Android bundle gains a no-op.
 - Rejected alternative: wrapping every `announceForAccessibility` call site (≈ 15 files). That changes many native files for a web-only gap.
 
@@ -258,6 +263,20 @@ Rule: **platform code lives in `*.web.ts(x)` siblings** (Metro resolves `.web` f
 - **JS bundle:** the Android JS bundle changes, at least by embedded `.pnpm` asset paths (P11). It ships through the normal EAS Update at the next deploy, like any JS change. **No new APK build is needed** (runtime `appVersion` 1.1.0 unchanged).
 - **Verifier checklist note:** CLAUDE.md's mobile checklist says "no native dep or app.json change (AC-28)". Removing `platforms` from `app.json` is an `app.json` change. **This spec asks the owner to approve exactly that one deletion (OD-3)**, proven fingerprint-neutral. Nothing else in `app.json` may change.
 
+### 3.11 Web refocus after a sign-in error (ruling R9; ux §2 F-3, UX-AC-W1)
+- **Why:** react-native-web blurs a single-line `TextInput` on Enter when `onSubmitEditing` is set, and S6 pins `webSubmitProps` = `{ onSubmitEditing }`; ux (designer F-3) keeps that and asks the Sign in screen to move focus back to the PIN field after a wrong-PIN, locked or rate-limited error, on web only.
+- **New sibling pair** `src/lib/useWebRefocus.ts` / `useWebRefocus.web.ts` (same pattern as `useWebTitle`; not added to `webProps`, whose export names and frozen-`{}` rule are pinned by S6 tests):
+  - signature (both): `useWebRefocus(ref: RefObject<{ focus(): void } | null>, signal: number): void`;
+  - native: an empty function body (calls no React hook, does nothing);
+  - web: exactly `useEffect(() => { if (signal <= 0) return; const id = requestAnimationFrame(() => ref.current?.focus()); return () => cancelAnimationFrame(id); }, [ref, signal]);` (focus on the frame after the commit that shows the error, so the alert row is already rendered and announced once by its live region; the focus move adds no text).
+- **`SignInScreen.tsx` (shared; the only edits beyond S9's spreads/testID/title):**
+  - `const pinRef = useRef<TextInput>(null);` and `ref={pinRef}` on the PIN `TextInput` (`testID="pin-input"`);
+  - `const [pinErrorSeq, setPinErrorSeq] = useState(0);` declared with the other state;
+  - in `onPress`, in the existing `else if (!r.ok)` branch after `setError(message(r)); setPin('');`, add `if (r.code === 'invalid' || r.code === 'locked' || r.code === 'rate_limited') setPinErrorSeq((n) => n + 1);` (the PIN value is cleared as today; no other code refocuses: `error`, `network`, the local phone check and `backToSignIn` are unchanged);
+  - `useWebRefocus(pinRef, pinErrorSeq);` called once, after the state hooks and **before** the `if (pending && changePin)` early return (hook order stable).
+  - No `Platform.OS`, no `IS_WEB` (W-3: components may not read it), no inline web-only prop (W-2). `SetPinScreen` is unchanged by R9.
+- **Native output unchanged:** the native hook is empty; a `ref` and a counter add nothing to the rendered tree, and the counter changes in the same batched update as `setError`, so no extra render. `SignInScreen.test.tsx` stays green unedited.
+
 ## Hosting
 ### 4.1 Vercel project
 - One **new Vercel project per environment** (owner decision O-1 (a), approved): `wellnesspass-app-dev`, `wellnesspass-app-staging`, `wellness-pass-app` (named after their domains; owner 23 Dec, created with the Vercel CLI). Framework preset: "Other" (no build on Vercel; deploys are prebuilt from CI).
@@ -280,10 +299,11 @@ Decision: keep a watchdog, as a **same-origin external classic script**, covered
   - **replaces Expo's own `<noscript>`** (A1: the export already carries `<noscript> You need to enable JavaScript to run this app. </noscript>` in `<body>`; ruling R4): removes every existing `<noscript>…</noscript>` element from `index.html`, then inserts `<noscript>Turn on JavaScript to use Wellness Pass.</noscript>` (ux copy) as the first child of `<body>`. Result: **exactly one** `<noscript>` in the output, with the ux text (Expo's English is not ux copy, and two messages would show together with JavaScript off);
   - nothing else in `index.html` changes; `checkExport` refuses an `index.html` with any `<script>` lacking `src`, with a `<noscript>` count other than 1, or whose `<noscript>` text is not the ux string.
 - **Behaviour:**
-  1. On run, feature check: `window.crypto && crypto.randomUUID`, `window.AbortController`, `window.BroadcastChannel`, `navigator.locks`, `window.localStorage` *existence* (access may throw; a throwing storage is the app's "storage blocked" screen, not this one). Any missing → show the fallback at once (on `DOMContentLoaded`).
+  1. On run, feature check: `window.crypto && crypto.randomUUID`, `window.AbortController`, `window.BroadcastChannel`, `navigator.locks`, `window.localStorage` *existence* (access may throw; a throwing storage is the app's "storage blocked" screen, not this one). Any missing → **at once, synchronously when the script runs, set `window.__wpUnsupported = true`** (ruling R7), then show the fallback (on `DOMContentLoaded`; at once if the document is already past `loading`); no 20 s timer is started. When every feature is present (or the check itself throws), `__wpUnsupported` is never written. The fallback in this branch is **final**: the app may still boot (its bundle does not need these features at start; tester S9, F-1), and it then leaves the fallback in place (App side below).
   2. Otherwise, on window `load` start a 20 s timer (from `load`, not navigation start, so a slow 4G download of the bundle never triggers it). When it fires, if `window.__wpBooted !== true`, show the fallback.
   3. **Fallback:** a `<div id="wp-fallback" data-testid="unsupported-browser" role="alert">` built with `createElement`/`textContent` (inline `style` attribute only, allowed by `style-src 'unsafe-inline'`), with the ux h1 and body copy as fixed strings, appended to `<body>`; the app root is hidden (`style.display='none'`).
-- **App side:** `installWebPlatform()` (§3.5) sets `window.__wpBooted = true` first, and removes `#wp-fallback` and un-hides the root if they exist (a late boot wins).
+- **App side:** `installWebPlatform()` (§3.5) sets `window.__wpBooted = true` first. If `window.__wpUnsupported === true` it leaves `#wp-fallback` and the hidden root exactly as they are (a missing feature is final, R7); otherwise it removes `#wp-fallback` and un-hides the root if they exist (a late boot wins over the **timer** fallback only). Only the strict value `true` counts, as for `__wpBooted`.
+- **Ruling R7 (23 Dec, tester S9 F-1; owner default (standing instruction 22 Dec 23:09), no new security or privacy risk).** Contract chosen: a flag the watchdog sets, honoured by the boot. Rejected: (b) stop the bundle from executing (the watchdog runs before the bundle tags but under `script-src 'self'` cannot cancel them short of DOM surgery on `<script>` elements, which is brittle); (c) drop "late boot wins" altogether (a slow but supported device that boots 21 s after `load` would then stay on the fallback). Accepted: on an unsupported browser the hidden app still runs (renders under `display:none`; with no visible control it takes no user action, so it makes no write; a stored session may still poll reads until the tab closes); the user sees only the fallback.
 - **Caching:** `/wp-watchdog.js` is not hashed, so it is `Cache-Control: no-cache` (route in §4.3).
 - Copy lives in this file and in `index.html`, not in RN components; the designer owns the strings (ux §3) and the builder copies them exactly.
 - **Script guards:** both scripts read no secrets.
@@ -397,8 +417,8 @@ A counter tablet that sleeps hides the page, so polling pauses (correct, D-57). 
 | Functions config | `supabase/functions/ci.env` | `WEB_APP_ORIGINS=` (empty; A1-dup, ruling R1) |
 | Mobile bundler | `apps/mobile/metro.config.js` | web-only `expo-camera` → empty resolver block (§3.6, ruling R2); `scan.tsx` unchanged |
 | Mobile | `app.json` (delete `platforms` only), `app.config.ts`, `package.json` (2 deps), `src/app/_layout.tsx` (1 import + 1 call) | §3.9, §3.5 |
-| Mobile new | `src/lib/secureStorage.web.ts`, `useOnline.web.ts`, `webPlatform.ts`, `webPlatform.web.ts`, `sentry.web.ts`, `src/app/scan.web.tsx` | §3 |
-| Mobile (designer-dependent) | `SignInScreen.tsx`/`SetPinScreen.tsx` (web-only autofill props), Sign out placement, signed-out `/checkin/<slug>` | §2.5, §6.6 |
+| Mobile new | `src/lib/secureStorage.web.ts`, `useOnline.web.ts`, `webPlatform.ts`, `webPlatform.web.ts`, `sentry.web.ts`, `useWebRefocus.ts`/`useWebRefocus.web.ts` (R9), `src/app/scan.web.tsx` | §3, §3.11 |
+| Mobile (designer-dependent) | `SignInScreen.tsx`/`SetPinScreen.tsx` (web-only autofill props; `SignInScreen` also the R9 PIN ref, error counter and `useWebRefocus` call), Sign out placement, signed-out `/checkin/<slug>` | §2.5, §6.6 |
 | Console | `apps/web/app/c/[slug]/page.tsx` | link (AC-9) |
 | Scripts | `scripts/web-app-build.ts`, `scripts/web-app-serve.ts`, `scripts/web-app/static/wp-watchdog.js` (new), root `package.json` (2 scripts) | §4.2, §4.2a |
 | Repo config | `eslint.config.mjs` (3 ignore globs), `.gitignore` (`dist-web/`, `.vercel/`) | §4.2 |
@@ -686,6 +706,10 @@ Tester, 23 Dec 2026, from the inputs above, ux.md (f15d68f) and the existing sui
   - an in-flight queue action delays sign-out until it settles (ux §2);
   - no session gives no sign-out call.
   - **Live region:** exactly one `aria-live="polite"` `aria-atomic="true"` node; `announceForAccessibility('x')` clears it, then sets `x` on the next frame; the same text twice announces twice.
+  - **R7 (boot part):** with `window.__wpUnsupported = true`, a showing `#wp-fallback` and a hidden `#root`, `installWebPlatform()` sets `__wpBooted = true`, keeps `#wp-fallback`, leaves `#root` `display:none`, and still installs the live region and the R8 shim; `__wpUnsupported = 'true'` (string) does not count (fallback removed, as today).
+  - **R8 shim:** `sendAccessibilityEvent` is a function after install; `(el, 'focus')` on a `div` without `tabindex` sets `tabindex="-1"` and focuses it; on an element with `tabindex="0"` (or an `input`) leaves the attribute unchanged and focuses it; any other event type, `null`, a number or an object without `focus` → no call, no throw; a `focus()` that throws does not escape.
+- **jt `useWebRefocus.test.ts` (R9):** native `./useWebRefocus` resolves to the `.ts` file and never calls `focus`; the web file (explicit `.web` path, fake rAF): signal 0 → no focus; signal 1 → `focus` once on the next frame; a re-render with the same signal → no second call; signal 2 → a second call; unmount before the frame → no call.
+- **pw-web `signin.spec.ts` (R9, UX-AC-W1 amended):** after a wrong PIN (throwaway account) the error shows and `pin-input` is the focused element (`toBeFocused()`), in web-app-chromium and web-app-webkit, and in the @desktop W1 case (ring visible as today).
 - **pw-web `idle.spec.ts`** (`context.clock.install()`, so both tabs share the clock):
   - a fixture staff account signs in (no wallet write);
   - fast-forward 28 min: "Still there?" (`idle-warning`) shows with focus on its title;
@@ -700,7 +724,8 @@ Tester, 23 Dec 2026, from the inputs above, ux.md (f15d68f) and the existing sui
   - **JavaScript off** (`javaScriptEnabled: false`): the `<noscript>` text "Turn on JavaScript to use Wellness Pass." shows.
   - **Unsupported:**
     - (a) `page.route` aborts the entry bundle, and after 20 s on the clock `unsupported-browser` shows with the ux copy;
-    - (b) an `addInitScript` deletes `crypto.randomUUID`: `unsupported-browser`.
+    - (b) an `addInitScript` deletes `crypto.randomUUID`: `unsupported-browser`, and it stays (R7: the app boots, `__wpBooted` true, yet the fallback and the hidden root remain).
+    - st `web-app-build.test.ts` (R7): each missing feature sets `__wpUnsupported === true` synchronously when the script runs (before `DOMContentLoaded`); all features present, and storage that throws on access, never set it.
     - Both with 0 CSP violations.
   - **Resolved (C-2, architect 23 Dec):** the watchdog is the external classic script `/wp-watchdog.js` (§4.2a, AC-14; no inline script, no hash); its 20 s timer starts at window `load`, so case (a) fast-forwards 20 s after `load`; the app sets `window.__wpBooted`. The build/serve st tests also pin the `/wp-watchdog.js` `no-cache` route and the two `index.html` insertions; `build-output.spec.ts` "no inline script" allows no exception.
 - **jt `secureStorage.web.test.ts`:** the key transform equals native `safe()`; values round-trip; getItem/setItem/removeItem that throw resolve to `null`/`undefined` without rejecting; nothing is chunked.
