@@ -14,7 +14,7 @@ export const VISIT_STATUSES = ['active', 'completed', 'cancelled'] as const;
 export type VisitStatus = (typeof VISIT_STATUSES)[number];
 
 /** M1 enum `menu_item_kind`, in enum order. */
-export const MENU_ITEM_KINDS = ['tea_flavor', 'tea_temperature', 'shake'] as const;
+export const MENU_ITEM_KINDS = ['tea_flavor', 'tea_temperature', 'shake', 'shake_ice'] as const;
 export type MenuItemKind = (typeof MENU_ITEM_KINDS)[number];
 
 /** State each order is created in when the combined order is accepted (the shake unlocks when tea completes). */
@@ -36,6 +36,8 @@ export type OrderSelection = {
   surprise: boolean;
   temperatureId: string | null;
   shakeId: string | null;
+  /** 10 (D-68): the shake's ice item, or null. Not checked here: only SQL knows whether the centre offers ice. */
+  iceId?: string | null;
 };
 
 export type OrderSelectionError = 'shake_required' | 'invalid_order';

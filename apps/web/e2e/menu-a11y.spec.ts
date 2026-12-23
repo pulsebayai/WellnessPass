@@ -53,7 +53,7 @@ async function expectNoSeriousAxeViolations(page: Page, what: string) {
  * are never deleted (D-66) and a hosted environment may hold items an admin deactivated (staging 50314921472).
  * With no inactive items the list is exactly the placeholder-only list (owner 18 Dec, option B).
  */
-function expectedStops(inactive: Record<Kind, string[]>): string[] {
+function expectedStops(inactive: Record<Kind, string[]>, ice: IceOnPage): string[] {
   const stops: string[] = [];
   for (const kind of KINDS) {
     stops.push(MCOPY.add(kind));
@@ -65,7 +65,36 @@ function expectedStops(inactive: Record<Kind, string[]>): string[] {
     });
     for (const n of inactive[kind]) stops.push(MCOPY.rename(n), MCOPY.reactivate(n));
   }
+  // 10 S8 (approved edit, spec §5 item 18, B): the fourth section "Shake ice" after Shakes, same stops per row. Its
+  // active and inactive rows are read from the page (E2E Center has none; a hosted environment might).
+  stops.push(ICE_ADD);
+  ice.active.forEach((n, i) => {
+    stops.push(i === 0 ? MCOPY.moveUpFirst(n) : MCOPY.moveUp(n));
+    stops.push(i === ice.active.length - 1 ? MCOPY.moveDownLast(n) : MCOPY.moveDown(n));
+    stops.push(MCOPY.rename(n), MCOPY.deactivate(n));
+  });
+  for (const n of ice.inactive) stops.push(MCOPY.rename(n), MCOPY.reactivate(n));
   return stops;
+}
+
+// 10 S8: the Shake ice section's add button and lists (ux.md §5.1; typed here, the shared helpers keep three kinds).
+const ICE_ADD = 'Add ice option';
+const ICE_ACTIVE_LIST = 'Active ice options, in the order members see them';
+type IceOnPage = { active: string[]; inactive: string[] };
+/** Names of the Shake ice rows on the page (active list in order, then the inactive list), from their Rename buttons. */
+async function iceOnPage(page: Page): Promise<IceOnPage> {
+  const names = async (root: Locator) =>
+    (await root.count()) === 0
+      ? []
+      : root.evaluate((el) =>
+          Array.from(el.querySelectorAll(':scope > li')).map((li) =>
+            (li.querySelector('button[aria-label^="Rename "]')?.getAttribute('aria-label') ?? '').replace(/^Rename /, ''),
+          ),
+        );
+  const active = await names(main(page).getByRole('list', { name: ICE_ACTIVE_LIST, exact: true }));
+  const inactive = await names(page.getByTestId('menu-inactive-shake_ice'));
+  expect([...active, ...inactive].every((n) => n.length > 0), 'every ice row has a name').toBe(true);
+  return { active, inactive };
 }
 
 /**
@@ -110,7 +139,7 @@ test.describe('08-B menu a11y (N): center admin, E2E Center', () => {
 
   test('UX-AC-B16: TAB order per section (Add → Move up → Move down → Rename → Deactivate …) then the Audit log link; focus ring on every stop', async ({ page }) => {
     await openMenu(page);
-    const stops = expectedStops(await inactiveOnPage(page));
+    const stops = expectedStops(await inactiveOnPage(page), await iceOnPage(page));
     await pageBtn(page, stops[0]!).focus();
     // reach the first stop by keyboard too, so :focus-visible applies
     await page.keyboard.press('Shift+Tab');
@@ -318,5 +347,79 @@ test.describe('08-B menu a11y (N): dialogs, center admin, E2E Center', () => {
     for (const name of [MCOPY.addBtn, MCOPY.cancel]) expect((await box(d.getByRole('button', { name, exact: true }))).height, name).toBeGreaterThanOrEqual(48);
     await d.getByRole('button', { name: MCOPY.cancel, exact: true }).click();
     await expect(d).toHaveCount(0);
+  });
+});
+
+// =====================================================================================================================
+// 10 S8 (W-CONSOLE): Shake ice accessibility (10 ux.md §5, UX-AC-25, 26). L at throwaway centers (platform admin).
+// Red before S8's code: no "Add ice option" button / Shake ice section.
+// =====================================================================================================================
+test.describe('10 menu ice a11y (L): Shake ice section', () => {
+  test.use({ storageState: storageFor('pa') });
+
+  test.afterAll(async () => {
+    if (isLocalStack() && hasServiceKey()) await deactivateThrowawayCenters();
+  });
+
+  const ICE_KIND = 'shake_ice' as unknown as Kind;
+  const I17 = "No active ice options \u2014 members won't be asked. Reactivate one to ask them again.";
+  const I18 = "It is the last active ice option, so members and staff won't be asked about ice.";
+  const ice = (labels: string[], inactive: string[] = []) =>
+    labels.map((label, i) => ({ kind: ICE_KIND, label, active: !inactive.includes(label), sort: i }));
+
+  test('UX-AC-25 (L): keyboard from "Add shake"\'s section on: the Shake ice stops follow Shakes in visual order, each with a focus ring and ≥ 48 px; then the Audit log link', async ({ page, context }) => {
+    localOnly();
+    const x = await menuCenter([...placeholderWith([]), ...ice(['With ice', 'Without ice', 'Crushed ice'], ['Crushed ice'])]);
+    await openMenuAt(page, context, x.id);
+    const last = MCOPY.deactivate('Strawberry');
+    await pageBtn(page, last).focus();
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Tab');
+    await expect(pageBtn(page, last)).toBeFocused();
+    const stops = [
+      ICE_ADD,
+      MCOPY.moveUpFirst('With ice'),
+      MCOPY.moveDown('With ice'),
+      MCOPY.rename('With ice'),
+      MCOPY.deactivate('With ice'),
+      MCOPY.moveUp('Without ice'),
+      MCOPY.moveDownLast('Without ice'),
+      MCOPY.rename('Without ice'),
+      MCOPY.deactivate('Without ice'),
+      MCOPY.rename('Crushed ice'),
+      MCOPY.reactivate('Crushed ice'),
+    ];
+    const noRing: string[] = [];
+    const small: string[] = [];
+    for (const name of stops) {
+      await page.keyboard.press('Tab');
+      await expect(pageBtn(page, name), `TAB stop: ${name}`).toBeFocused();
+      if (!(await hasFocusRing(page))) noRing.push(name);
+      if ((await box(pageBtn(page, name))).height < 48) small.push(name);
+    }
+    await page.keyboard.press('Tab');
+    await expect(main(page).getByRole('link', { name: MCOPY.footer, exact: true }), 'then the Audit log link').toBeFocused();
+    expect(noRing, 'visible focus ring on every ice stop').toEqual([]);
+    expect(small, 'every ice control ≥ 48 px high').toEqual([]);
+  });
+
+  test('UX-AC-25 / 26 (L): axe 0 serious/critical with the I17 card, and with the I18 Deactivate dialog open; both read as plain text', async ({ page, context }) => {
+    localOnly();
+    const x = await menuCenter([...placeholderWith([]), ...ice(['Without ice'])]);
+    await openMenuAt(page, context, x.id);
+    await pageBtn(page, MCOPY.deactivate('Without ice')).click();
+    const d = page.getByRole('dialog', { name: MCOPY.deactivateTitle('Without ice'), exact: true });
+    await expect(d.getByTestId('menu-last-ice-note')).toHaveText(I18);
+    await expectNoSeriousAxeViolations(page, 'Deactivate dialog with the last-ice note');
+    await d.getByRole('button', { name: MCOPY.cancel, exact: true }).click();
+    await expect(d).toHaveCount(0);
+
+    const y = await menuCenter([...placeholderWith([]), ...ice(['Without ice'], ['Without ice'])]);
+    await openMenuAt(page, context, y.id);
+    const card = page.getByTestId('menu-empty-shake_ice');
+    await expect(card).toHaveText(I17);
+    await expect(card.locator('[aria-hidden="true"], svg, img'), 'no glyph or icon').toHaveCount(0);
+    await expect(card).not.toHaveAttribute('role', /alert|status/);
+    await expectNoSeriousAxeViolations(page, 'Shake ice empty (inactive only)');
   });
 });

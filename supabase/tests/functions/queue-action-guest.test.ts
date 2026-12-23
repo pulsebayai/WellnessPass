@@ -751,6 +751,241 @@ wtest('queue-action guest: AC-B6 cancel refund:false → 200, guest ended (L+N) 
 });
 
 // ---------------------------------------------------------------------------------------------------------------
+// 10 step S6: shake ice on the guest create (10 spec AC-18 "queue-action guest", AC-9, API → queue-action `guest`,
+// Test strategy §3/§4; D-68, D-48). The guest body accepts an optional 8th key `iceId`: absent | null → no ice; a UUID →
+// p_ice_id; anything else → 400 invalid_request before any SQL (validateQueueRequest, so before
+// validateOrderSelection). The 200 `shake` gains iceId/iceLabel and the visit.guest_created audit `after` gains
+// ice_code only when ice was chosen (O-3 (a)). Centres: throwaway e2e-tmp-<runId>-<n> (checkinCenter + shake_ice items
+// through ops_upsert_menu_item, like TEST_MENU): No-ice (0 shake_ice items), No-ice (only an inactive one), Ice-2 (two
+// active + one inactive). Actor: the fixed pool "E2E Guest Staff 1" with a staff role at each throwaway centre
+// (ensureRole; pool users are never deleted, D-38). Every guest created here is ended in a finally (endVisit) and
+// recorded for the final guard. Rule T-2 (plan A-5): these cases create centres and orders, so they run on the local
+// stack only (`ltest`), never on hosted dev.
+// Expected RED before S6's code (validateQueueRequest knows only the 7 guest keys, so every 8-key body answers 400
+// invalid_request): Ice-2 with ice (want 200 with shake.iceId/iceLabel), Ice-2 refusals with iceId null / inactive /
+// other centre's / own shake id (want 409 menu_item_unavailable), No-ice with iceId null (want 200), ice sent where none
+// is offered (want 409), valid iceId + shake null (want 400 shake_required). Green on arrival (guards, listed in the
+// S6 handoff): Ice-2 old 7-key body → 409 menu_item_unavailable (S3 SQL), No-ice 7-key body → 200 (09 contract),
+// malformed iceId and iceId on the other actions → 400 invalid_request.
+
+type GIceKey = 'withIce' | 'noIce' | 'oldIce';
+const G_ICE_MENU: readonly { key: GIceKey; code: string; label: string; sortOrder: number; active: boolean }[] = [
+  { key: 'withIce', code: 'with-ice', label: 'With ice', sortOrder: 10, active: true },
+  { key: 'noIce', code: 'no-ice', label: 'Without ice', sortOrder: 20, active: true },
+  { key: 'oldIce', code: 'old-ice', label: 'Old ice', sortOrder: 30, active: false },
+];
+const G_ICE2: GIceKey[] = ['withIce', 'noIce', 'oldIce'];
+type GIceCenter = CheckinCenter & { ice: Partial<Record<GIceKey, string>> };
+
+/** Throwaway centre with TEST_MENU plus the named shake_ice items; Staff 1 gets a staff role there. */
+async function guestIceCenter(c: Ctx, keys: GIceKey[]): Promise<GIceCenter> {
+  const t = await checkinCenter(personas, true);
+  const ice: Partial<Record<GIceKey, string>> = {};
+  for (const r of G_ICE_MENU.filter((x) => keys.includes(x.key))) {
+    const res = await admin.rpc('ops_upsert_menu_item', {
+      p_center_id: t.id, p_kind: 'shake_ice', p_code: r.code, p_label: r.label, p_sort_order: r.sortOrder, p_is_active: r.active,
+    });
+    if (res.error || typeof res.data !== 'string') throw new Error(`setup: shake_ice item ${r.key}: ${res.error?.code ?? 'no id'}`);
+    ice[r.key] = res.data;
+  }
+  await ensureRole(admin, c.staff1.id, 'staff', t.id);
+  return { ...t, ice };
+}
+
+/** Ends every guest visit written under `key` at `centerId` (Staff 1, refund false) and records it for the final guard. */
+async function endGuestsAt(c: Ctx, centerId: string, key: string): Promise<void> {
+  const v = await admin.from('visits').select('id').eq('center_id', centerId).eq('request_id', key);
+  if (v.error) throw new Error(`visit read failed: ${v.error.message}`);
+  for (const row of v.data as { id: string }[]) {
+    createdGuests.add(row.id);
+    await endVisit(admin, c.staff1.id, row.id);
+  }
+}
+
+async function guestOrderIce(visitId: string): Promise<[string, string | null, string | null, string | null][]> {
+  const { data, error } = await admin.from('orders').select('kind, ice_id, ice_code, ice_label').eq('visit_id', visitId);
+  if (error) throw new Error(`orders ice read: ${error.message}`);
+  return (data as { kind: string; ice_id: string | null; ice_code: string | null; ice_label: string | null }[])
+    .map((o) => [o.kind, o.ice_id, o.ice_code, o.ice_label] as [string, string | null, string | null, string | null])
+    .sort((a, b) => a[0].localeCompare(b[0]));
+}
+
+async function guestAuditAfter(key: string): Promise<Record<string, unknown>> {
+  const a = await admin.from('audit_events').select('after').eq('request_id', key).eq('action', 'visit.guest_created');
+  if (a.error) throw new Error(`audit read: ${a.error.message}`);
+  assertEquals(a.data.length, 1, 'one visit.guest_created audit row');
+  return a.data[0].after as Record<string, unknown>;
+}
+
+ltest('queue-action guest: 10 AC-18 Ice-2 centre, guest with ice (L) — iceId = active "With ice" → 200; top keys as AC-B1, shake = {orderId, state locked, shakeId, label, iceId, iceLabel "With ice"}; shake order stores ice_id/ice_code/ice_label, tea none; audit after = the 7 07-B keys + ice_code "with-ice" (no label); idempotency row hash over the 8-key body as sent; replay → identical 200, nothing written; same key with iceId absent / null / "Without ice" → 409 idempotency_conflict, nothing written; then a second guest with "Without ice" → 200 iceLabel "Without ice"; guests ended in finally', async () => {
+  const c = await ctx();
+  const t = await guestIceCenter(c, G_ICE2);
+  const body = guestBody(t, {}, { iceId: t.ice.withIce });
+  const body2 = guestBody(t, {}, { iceId: t.ice.noIce });
+  try {
+    let r = null as Res | null;
+    const d = await delta(t.id, c.staff1.id, async () => {
+      r = await qa(c.staff1, body);
+    });
+    assertEquals(r!.status, 200, `status (body ${r!.text.slice(0, 300)})`);
+    assertEquals(d, G_ACCEPTED, 'deltas: 1 visit, 2 orders, 0 ledger, 1 audit, 1 idempotency row');
+    assertEquals(Object.keys(r!.body).sort(), BODY_KEYS, 'top keys exactly as AC-B1');
+    assertEquals(Object.keys(r!.body.tea).sort(), TEA_KEYS, 'tea keys exactly as AC-B1');
+    const shakeRow = await admin.from('orders').select('id').eq('visit_id', r!.body.visitId).eq('kind', 'shake').single();
+    assertEquals(r!.body.shake, {
+      orderId: shakeRow.data?.id, state: 'locked', shakeId: t.items.vanilla, label: 'Vanilla', iceId: t.ice.withIce, iceLabel: 'With ice',
+    }, 'shake with the ice keys');
+    assertEquals(await guestOrderIce(r!.body.visitId), [['shake', t.ice.withIce!, 'with-ice', 'With ice'], ['tea', null, null, null]],
+      'ice snapshot on the shake order only');
+    const after = await guestAuditAfter(body.idempotencyKey as string);
+    assertEquals(Object.keys(after).sort(), [...AFTER_KEYS, 'ice_code'].sort(), 'audit after = 07-B keys + ice_code');
+    assertEquals(after.ice_code, 'with-ice', 'audit ice_code (code, no label)');
+    const i = await admin.from('idempotency_keys').select('action, request_hash, response').eq('actor_id', c.staff1.id)
+      .eq('key', body.idempotencyKey as string);
+    assertEquals(i.data, [{ action: 'visit.guest', request_hash: await queueRequestHash(body), response: r!.body }],
+      'idempotency row: visit.guest, hash over the body as sent (iceId included), response stored');
+
+    const { iceId: _i, ...noIceKey } = body;
+    const d2 = await delta(t.id, c.staff1.id, async () => {
+      const replay = await qa(c.staff1, { ...body });
+      assertEquals([replay.status, replay.body], [200, r!.body], 'replay: identical 200 body');
+      for (const [label, other] of [
+        ['iceId absent', noIceKey],
+        ['iceId null', { ...body, iceId: null }],
+        ['iceId "Without ice"', { ...body, iceId: t.ice.noIce }],
+      ] as [string, Record<string, unknown>][]) {
+        assertCode(await qa(c.staff1, other), 409, { ok: false, code: 'idempotency_conflict' }, `same key, ${label}`);
+      }
+    });
+    assertEquals(d2, G_NONE, 'replay and conflicts write nothing');
+
+    const r2 = await qa(c.staff1, body2);
+    assertEquals(r2.status, 200, `"Without ice": ${r2.text.slice(0, 300)}`);
+    assertEquals([r2.body.shake.iceId, r2.body.shake.iceLabel], [t.ice.noIce, 'Without ice'], 'shake without ice');
+    assertEquals(await guestOrderIce(r2.body.visitId), [['shake', t.ice.noIce!, 'no-ice', 'Without ice'], ['tea', null, null, null]],
+      'ice snapshot "Without ice"');
+    assertEquals((await guestAuditAfter(body2.idempotencyKey as string)).ice_code, 'no-ice', 'audit ice_code no-ice');
+  } finally {
+    await endGuestsAt(c, t.id, body.idempotencyKey as string);
+    await endGuestsAt(c, t.id, body2.idempotencyKey as string);
+  }
+});
+
+ltest('queue-action guest: 10 AC-18 / AC-9 / Q-6 Ice-2 centre, no valid ice (L) — iceId absent (old 7-key body), null, the centre\'s inactive ice item, another centre\'s active ice item, the centre\'s own shake id → 409 {ok:false, code:"menu_item_unavailable"}; each stored (idempotency row only; the same key replays the 409); no guest visit at the centre', async () => {
+  const c = await ctx();
+  const t = await guestIceCenter(c, G_ICE2);
+  const o = await guestIceCenter(c, ['withIce']);
+  const cases: [string, Record<string, unknown>][] = [
+    ['iceId absent (old body)', guestBody(t)],
+    ['iceId null', guestBody(t, {}, { iceId: null })],
+    ['inactive ice item of the centre', guestBody(t, {}, { iceId: t.ice.oldIce })],
+    ['another centre\'s active ice item', guestBody(t, {}, { iceId: o.ice.withIce })],
+    ['the centre\'s shake item as iceId', guestBody(t, {}, { iceId: t.items.mango })],
+  ];
+  for (const [label, body] of cases) {
+    const d = await delta(t.id, c.staff1.id, async () => {
+      assertCode(await qa(c.staff1, body), 409, { ok: false, code: 'menu_item_unavailable' }, label);
+    });
+    assertEquals(d, G_IDEM, `${label}: stored refusal only`);
+    const d2 = await delta(t.id, c.staff1.id, async () => {
+      assertCode(await qa(c.staff1, { ...body }), 409, { ok: false, code: 'menu_item_unavailable' }, `${label}: replay`);
+    });
+    assertEquals(d2, G_NONE, `${label}: replay writes nothing`);
+  }
+  const v = await admin.from('visits').select('id').eq('center_id', t.id);
+  assertEquals(v.data, [], 'no visit at the Ice-2 centre');
+});
+
+ltest('queue-action guest: 10 AC-18 No-ice centres, 07-B contract unchanged (L) — iceId absent and null at a centre with 0 shake_ice items, iceId null at a centre with only an inactive one → 200; shake keys exactly the 07-B four (no iceId/iceLabel), audit after exactly the 7 07-B keys (no ice_code), no ice stored; hash over the body as sent (iceId:null hashes differently from no key); ice sent where none is offered (another centre\'s ice item, the inactive item, a random UUID) → 409 menu_item_unavailable, stored, no visit; guests ended in finally', async () => {
+  const c = await ctx();
+  const n0 = await guestIceCenter(c, []);
+  const n1 = await guestIceCenter(c, ['oldIce']);
+  const o = await guestIceCenter(c, ['withIce']);
+  const oks: [string, GIceCenter, Record<string, unknown>][] = [
+    ['absent, 0 ice items', n0, guestBody(n0)],
+    ['null, 0 ice items', n0, guestBody(n0, {}, { iceId: null })],
+    ['null, only an inactive ice item', n1, guestBody(n1, {}, { iceId: null })],
+  ];
+  try {
+    for (const [label, at, body] of oks) {
+      let r = null as Res | null;
+      const d = await delta(at.id, c.staff1.id, async () => {
+        r = await qa(c.staff1, body);
+      });
+      assertEquals(r!.status, 200, `${label}: ${r!.text.slice(0, 300)}`);
+      assertEquals(d, G_ACCEPTED, `${label}: rows`);
+      assertEquals(Object.keys(r!.body).sort(), BODY_KEYS, `${label}: top keys`);
+      assertEquals(Object.keys(r!.body.shake).sort(), SHAKE_KEYS, `${label}: shake keys exactly as 07-B`);
+      assertEquals(Object.keys(await guestAuditAfter(body.idempotencyKey as string)).sort(), AFTER_KEYS, `${label}: audit after keys`);
+      assertEquals(await guestOrderIce(r!.body.visitId), [['shake', null, null, null], ['tea', null, null, null]], `${label}: no ice stored`);
+      const i = await admin.from('idempotency_keys').select('request_hash').eq('actor_id', c.staff1.id).eq('key', body.idempotencyKey as string);
+      assertEquals(i.data?.[0]?.request_hash, await queueRequestHash(body), `${label}: hash over the body as sent`);
+      await endGuestsAt(c, at.id, body.idempotencyKey as string);
+    }
+    const withNull = guestBody(n0, {}, { iceId: null });
+    const { iceId: _i, ...without } = withNull;
+    assert(await queueRequestHash(withNull) !== await queueRequestHash(without), 'self-check: iceId:null changes the hash');
+
+    for (const [label, at, body] of [
+      ['0 ice items, another centre\'s ice item', n0, guestBody(n0, {}, { iceId: o.ice.withIce })],
+      ['only an inactive ice item, that item', n1, guestBody(n1, {}, { iceId: n1.ice.oldIce })],
+      ['0 ice items, random UUID', n0, guestBody(n0, {}, { iceId: crypto.randomUUID() })],
+    ] as [string, GIceCenter, Record<string, unknown>][]) {
+      const d = await delta(at.id, c.staff1.id, async () => {
+        assertCode(await qa(c.staff1, body), 409, { ok: false, code: 'menu_item_unavailable' }, label);
+      });
+      assertEquals(d, G_IDEM, `${label}: stored refusal only`);
+    }
+  } finally {
+    for (const [, at, body] of oks) await endGuestsAt(c, at.id, body.idempotencyKey as string);
+  }
+});
+
+ltest('queue-action guest: 10 AC-18 malformed iceId and iceId on other actions → 400 invalid_request before any SQL (L) — guest iceId "x", "", 1, 0, true, false, {}, [], [uuid], a UUID with a suffix / braces / a leading space, at a No-ice and an Ice-2 centre; bad iceId + shakeId null → invalid_request (shape before shake_required); advance / tea_done / cancel / refund + iceId (UUID or null) → invalid_request; nothing written, no idempotency row', async () => {
+  const c = await ctx();
+  const n = await guestIceCenter(c, []);
+  const t = await guestIceCenter(c, G_ICE2);
+  const u = crypto.randomUUID();
+  const bad: [string, unknown][] = [
+    ['"x"', 'x'], ['""', ''], ['1', 1], ['0', 0], ['true', true], ['false', false], ['{}', {}], ['[]', []], ['[uuid]', [u]],
+    ['UUID + suffix', `${u}x`], ['{UUID}', `{${u}}`], ['" UUID"', ` ${u}`],
+  ];
+  const ids = { visit: crypto.randomUUID(), order: crypto.randomUUID() };
+  for (const at of [n, t]) {
+    const d = await delta(at.id, c.staff1.id, async () => {
+      for (const [label, iceId] of bad) {
+        assertCode(await qa(c.staff1, guestBody(at, {}, { iceId })), 400, { ok: false, code: 'invalid_request' },
+          `${at === n ? 'No-ice' : 'Ice-2'}: iceId ${label}`);
+      }
+      assertCode(await qa(c.staff1, guestBody(at, { shake: null }, { iceId: 'x' })), 400, { ok: false, code: 'invalid_request' },
+        'bad iceId + shakeId null');
+      for (const iceId of [t.ice.withIce, null]) {
+        for (const [label, body] of [
+          ['advance', { ...advanceBody(ids.order, 'queued'), iceId }],
+          ['tea_done', { ...teaDoneBody(ids.visit), iceId }],
+          ['cancel', { ...cancelBody(ids.visit, REASON, false), iceId }],
+          ['refund', { ...refundBody(ids.visit, REASON), iceId }],
+        ] as [string, Record<string, unknown>][]) {
+          assertCode(await qa(c.staff1, body), 400, { ok: false, code: 'invalid_request' }, `${label} + iceId ${iceId === null ? 'null' : 'UUID'}`);
+        }
+      }
+    });
+    assertEquals(d, G_NONE, 'nothing written, no idempotency row (SQL never called)');
+  }
+});
+
+ltest('queue-action guest: 10 AC-18 tea-only still refused at an Ice-2 centre (L) — shakeId null with a valid iceId → 400 shake_required; shakeId and temperatureId null with a valid iceId → 400 shake_required; nothing written', async () => {
+  const c = await ctx();
+  const t = await guestIceCenter(c, G_ICE2);
+  const d = await delta(t.id, c.staff1.id, async () => {
+    assertCode(await qa(c.staff1, guestBody(t, { shake: null }, { iceId: t.ice.withIce })), 400, { ok: false, code: 'shake_required' }, 'no shake, iceId');
+    assertCode(await qa(c.staff1, guestBody(t, { shake: null, temperature: null }, { iceId: t.ice.noIce })), 400,
+      { ok: false, code: 'shake_required' }, 'no shake, no temperature, iceId');
+  });
+  assertEquals(d, G_NONE, 'nothing written');
+});
+
+// ---------------------------------------------------------------------------------------------------------------
 // Guards and cleanup
 
 wtest('queue-action guest: no guest visit created by this file is left active (every guest ended in its test)', async () => {

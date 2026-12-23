@@ -102,6 +102,12 @@ function TimeRow({ acceptedAt, now, rowTestID, clockTestID }: TimeRowProps) {
   );
 }
 
+/** 10 (ux §4, I11/I12): the shake with its snapshotted ice label when the order has one, else unchanged. */
+function shakeItem(v: MyVisit, spoken: boolean): string {
+  if (typeof v.ice_label !== 'string' || v.ice_label === '') return v.shake_label;
+  return spoken ? `${v.shake_label}, ${v.ice_label.toLowerCase()}` : `${v.shake_label} · ${v.ice_label}`;
+}
+
 type CardProps = { visit: MyVisit; kind: 'tea' | 'shake'; stale: boolean; lastUpdated: string | null; now: number };
 
 function OrderCard({ visit, kind, stale, lastUpdated, now }: CardProps) {
@@ -109,8 +115,8 @@ function OrderCard({ visit, kind, stale, lastUpdated, now }: CardProps) {
   const shown = orderStateLabel(kind, state, formatToken(visit.token_no));
   const spoken = orderStateLabel(kind, state, spokenToken(visit.token_no));
   const title = kind === 'tea' ? 'Tea' : 'Shake';
-  const item = kind === 'tea' ? teaItem(visit, false) : visit.shake_label;
-  const spokenItem = kind === 'tea' ? teaItem(visit, true) : visit.shake_label;
+  const item = kind === 'tea' ? teaItem(visit, false) : shakeItem(visit, false);
+  const spokenItem = kind === 'tea' ? teaItem(visit, true) : shakeItem(visit, true);
   const label =
     `${title}, ${spokenItem}, ${spoken.label.toLowerCase()}.` +
     (spoken.helper ? ` ${spoken.helper}` : '') +

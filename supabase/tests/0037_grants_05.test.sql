@@ -390,17 +390,17 @@ select is(
 
 -- public.member_check_in (2, guards): grants and attributes unchanged by the A10 create or replace
 select ok(
-  to_regprocedure('public.member_check_in(uuid, uuid, text, text, uuid, boolean, uuid, uuid, integer)') is not null
-  and has_function_privilege('service_role', to_regprocedure('public.member_check_in(uuid, uuid, text, text, uuid, boolean, uuid, uuid, integer)'), 'EXECUTE')
-  and not pg_temp.public_execute(to_regprocedure('public.member_check_in(uuid, uuid, text, text, uuid, boolean, uuid, uuid, integer)'))
-  and not has_function_privilege('anon', to_regprocedure('public.member_check_in(uuid, uuid, text, text, uuid, boolean, uuid, uuid, integer)'), 'EXECUTE')
-  and not has_function_privilege('authenticated', to_regprocedure('public.member_check_in(uuid, uuid, text, text, uuid, boolean, uuid, uuid, integer)'), 'EXECUTE'),
+  to_regprocedure('public.member_check_in(uuid, uuid, text, text, uuid, boolean, uuid, uuid, integer, uuid)') is not null
+  and has_function_privilege('service_role', to_regprocedure('public.member_check_in(uuid, uuid, text, text, uuid, boolean, uuid, uuid, integer, uuid)'), 'EXECUTE')
+  and not pg_temp.public_execute(to_regprocedure('public.member_check_in(uuid, uuid, text, text, uuid, boolean, uuid, uuid, integer, uuid)'))
+  and not has_function_privilege('anon', to_regprocedure('public.member_check_in(uuid, uuid, text, text, uuid, boolean, uuid, uuid, integer, uuid)'), 'EXECUTE')
+  and not has_function_privilege('authenticated', to_regprocedure('public.member_check_in(uuid, uuid, text, text, uuid, boolean, uuid, uuid, integer, uuid)'), 'EXECUTE'),
   'guard: public.member_check_in keeps EXECUTE for service_role only (none for PUBLIC, anon, authenticated)');
 select is(
   (select format('returns=%s lang=%s secdef=%s search_path_empty=%s', p.prorettype::regtype, l.lanname, p.prosecdef,
                  coalesce(p.proconfig @> array['search_path=""'], false))
      from pg_proc p join pg_language l on l.oid = p.prolang
-    where p.oid = to_regprocedure('public.member_check_in(uuid, uuid, text, text, uuid, boolean, uuid, uuid, integer)')),
+    where p.oid = to_regprocedure('public.member_check_in(uuid, uuid, text, text, uuid, boolean, uuid, uuid, integer, uuid)')),
   'returns=jsonb lang=plpgsql secdef=t search_path_empty=t',
   'guard: public.member_check_in returns jsonb, plpgsql, SECURITY DEFINER, search_path ''''');
 

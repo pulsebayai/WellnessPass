@@ -98,6 +98,7 @@ const MENU_KIND_WORDS: Record<string, string> = {
   tea_flavor: 'Tea flavor',
   tea_temperature: 'Tea temperature',
   shake: 'Shake',
+  shake_ice: 'Shake ice',
 };
 
 const MENU_ABOUT = 'Drinks menu';

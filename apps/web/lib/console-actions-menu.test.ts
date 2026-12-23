@@ -465,3 +465,36 @@ describe('nothing logged (labels are menu text; the actions never log input)', (
     for (const s of spies) expect(s).not.toHaveBeenCalled();
   });
 });
+
+// 10 S8 (W-CONSOLE; spec AC-19 vt half, D-68, D-30). `actions.ts` is not edited (architect A-4): `isMenuKind` reads
+// `MENU_ITEM_KINDS`, so once `@wp/domain` lists 'shake_ice' the add and reorder actions forward it to `console-admin`
+// unchanged, at the argument's center. Spelling variants stay refused before any call. Red before S8: 'shake_ice' is
+// not in MENU_ITEM_KINDS → `{ok:false, code:'invalid_request'}`, 0 calls.
+describe('10 S8: kind "shake_ice" is forwarded by addMenuItem and reorderMenuItems (AC-19)', () => {
+  it('addMenuItem: kind "shake_ice" → exactly one menu.add with the exact body at the argument\'s centerId', async () => {
+    await expect(run('addMenuItem', { kind: 'shake_ice', label: 'With ice' })).resolves.toMatchObject({ ok: true });
+    expect(forwarded('menu.add')).toEqual({ idempotencyKey: KEY, centerId: OTHER.id, kind: 'shake_ice', label: 'With ice' });
+  });
+  it('reorderMenuItems: kind "shake_ice" → exactly one menu.reorder with the exact body', async () => {
+    const two = ids(2, 40);
+    await expect(run('reorderMenuItems', { kind: 'shake_ice', expectedItemIds: two, itemIds: [two[1]!, two[0]!] })).resolves.toMatchObject({ ok: true });
+    expect(forwarded('menu.reorder')).toEqual({
+      idempotencyKey: KEY,
+      centerId: OTHER.id,
+      kind: 'shake_ice',
+      expectedItemIds: two,
+      itemIds: [two[1]!, two[0]!],
+    });
+  });
+  it('the last ice item: setMenuItemActive(false) → one menu.deactivate (the action adds no last-active check)', async () => {
+    await expect(run('setMenuItemActive', { active: false })).resolves.toMatchObject({ ok: true });
+    expect(forwarded('menu.deactivate')).toEqual({ idempotencyKey: KEY, centerId: OTHER.id, itemId: ITEM });
+  });
+  for (const name of ['addMenuItem', 'reorderMenuItems'] as const) {
+    for (const value of ['SHAKE_ICE', 'Shake_ice', ' shake_ice', 'shake_ice ', 'shake-ice', 'shakeice', 'ice']) {
+      it(`${name}: kind ${JSON.stringify(value)} → invalid_request, 0 calls`, async () => {
+        await refusedNoCall(run(name, { kind: value }), 'invalid_request');
+      });
+    }
+  }
+});

@@ -120,8 +120,8 @@ const isInt4 = (v: unknown): v is number =>
   typeof v === 'number' && Number.isInteger(v) && v >= -2147483648 && v <= 2147483647;
 
 // 08-B (spec API §1): local copy of `@wp/domain` MENU_ITEM_KINDS and the public.menu_item_kind enum, so an unknown
-// string never reaches the enum cast (400, never 500).
-const MENU_KINDS: readonly string[] = ['tea_flavor', 'tea_temperature', 'shake'];
+// string never reaches the enum cast (400, never 500). 10: + 'shake_ice' (D-68).
+const MENU_KINDS: readonly string[] = ['tea_flavor', 'tea_temperature', 'shake', 'shake_ice'];
 const MENU_IDS_MAX = 50;
 const isMenuKind = (v: unknown): v is string => typeof v === 'string' && MENU_KINDS.includes(v);
 
