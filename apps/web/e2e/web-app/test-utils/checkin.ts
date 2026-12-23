@@ -199,17 +199,41 @@ export function recordPosts(page: Page, match: (r: Request) => boolean): { reado
     } catch {
       body = { __unparsable: true };
     }
-    const sent: SentPost = { t: Date.now(), body, origin: r.headers()['origin'] };
+    const sent: SentPost = { t: Date.now(), body, origin: undefined };
     byReq.set(r, sent);
     box.list.push(sent);
+    // Chromium leaves security headers (Origin) out of headers(); allHeaders() has them in every browser.
+    void r.allHeaders().then(
+      (h) => {
+        sent.origin = h['origin'];
+      },
+      () => undefined,
+    );
   });
   page.on('response', (res) => {
     const sent = byReq.get(res.request());
     if (!sent) return;
     sent.status = res.status();
-    sent.acao = res.headers()['access-control-allow-origin'] ?? null;
+    void res.allHeaders().then(
+      (h) => {
+        sent.acao = h['access-control-allow-origin'] ?? null;
+      },
+      () => undefined,
+    );
   });
   return box;
+}
+
+/**
+ * AC-3 browser proof for one recorded POST: it carried the web-app origin and its answer allowed it. Local/CI:
+ * `WEB_APP_ORIGINS` is empty and the local gateway answers `*` itself (D-71); hosted: the exact origin.
+ */
+export async function expectCors(sent: SentPost, page: Page): Promise<void> {
+  const origin = new URL(page.url()).origin;
+  await expect.poll(() => sent.origin, { message: 'Origin = the web-app origin', timeout: 5_000 }).toBe(origin);
+  await expect.poll(() => sent.acao !== undefined, { message: 'the answer\'s headers were read', timeout: 5_000 }).toBe(true);
+  if (isLocalStack()) expect([origin, '*'], 'ACAO on the answer').toContain(sent.acao);
+  else expect(sent.acao, 'ACAO = the exact web-app origin').toBe(origin);
 }
 
 /** The radio named `name` inside the radiogroup named `group` (react-native-web: role radio, aria-checked). */
@@ -235,6 +259,18 @@ export async function focused(page: Page): Promise<{ role: string | null; name: 
       checked: el.getAttribute('aria-checked'),
     };
   });
+}
+
+/**
+ * Focus is on the radio `name` (hard: S12's keyboard contract) and it is checked (soft: on web the checked state is
+ * exposed only as `aria-checked`; react-native-web 0.21 drops `accessibilityState` — design call F-1 of the S12 tester).
+ */
+export async function expectFocusedRadio(page: Page, name: string | RegExp, msg: string, checked = true): Promise<void> {
+  const f = await focused(page);
+  expect(f.role, `${msg}: a radio has focus`).toBe('radio');
+  if (typeof name === 'string') expect(f.name, `${msg}: focus on ${name}`).toBe(name);
+  else expect(f.name, `${msg}: focus on ${String(name)}`).toMatch(name);
+  if (checked) expect.soft(f.checked, `${msg}: aria-checked="true" (F-1)`).toBe('true');
 }
 
 /** Presses Tab until the focused element matches, at most `max` times; returns the names passed on the way. */

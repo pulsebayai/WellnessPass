@@ -20,6 +20,9 @@
 // Data (spec T9): fresh member-pool accounts (+91 90000 6xxxx–9xxxx, never deleted) at throwaway centres
 // e2e-tmp-<runId>-<n>; the ice case uses `e2e-center-ice` with a pool member on the local stack only (as Maestro
 // `checkin-ice`; 10 O-6). Never a fixture wallet. Service key only; skipped elsewhere. pin-login paced per IP.
+// Checked state: react-native-web 0.21 drops `accessibilityState`, so a radio's checked state reaches the DOM only as
+// `aria-checked`; those assertions are soft and wait for an architect ruling (tester S12 design call F-1); the order
+// summary lines and the request body prove the choice itself.
 // Red at the test commit: title "Check in · Wellness Pass" missing on Confirm/Order, "Not this center? Scan again" /
 // "Scan again" rendered on web, `scanToSubmitMs` in the body, arrow keys do nothing (all radios tabindex 0), the "✓"
 // and blocked "i" exposed (CheckInBlocked, ConfirmCenterScreen, OrderScreen, ChoiceTile not yet in R12).
@@ -50,6 +53,8 @@ import {
   PAUSED_H1,
   PLACED,
   WEB_CHECKIN_KEYS,
+  expectCors,
+  expectFocusedRadio,
   focused,
   groupTabIndexes,
   iceCenterMember,
@@ -84,15 +89,6 @@ function expectWebBody(sent: SentPost, slug: string): void {
   expect(typeof sent.body.idempotencyKey === 'string' && /^[0-9a-f-]{36}$/i.test(sent.body.idempotencyKey as string), 'a UUID key').toBe(true);
 }
 
-/** AC-3 browser proof: the POST carried the web-app origin and its answer allowed it. */
-function expectCors(sent: SentPost, page: Page): void {
-  const origin = new URL(page.url()).origin;
-  expect(sent.origin, 'Origin = the web-app origin').toBe(origin);
-  // Local/CI: WEB_APP_ORIGINS is empty and the local gateway answers `*` itself (D-71); hosted: the exact origin.
-  if (isLocalStack()) expect([origin, '*'], 'ACAO on the answer').toContain(sent.acao);
-  else expect(sent.acao, 'ACAO = the exact web-app origin').toBe(origin);
-}
-
 /** Confirm for `centerName`, then Continue → Order. */
 async function confirmAndContinue(page: Page, centerName: string): Promise<void> {
   await expect(page.getByText(CHECK_IN_AT, { exact: true })).toBeVisible({ timeout: 20_000 });
@@ -108,7 +104,8 @@ async function confirmAndContinue(page: Page, centerName: string): Promise<void>
 async function chooseByClick(page: Page): Promise<void> {
   for (const [group, name] of [['Tea flavor', 'Ginger'], ['Tea temperature', 'Hot'], ['Shake', 'Vanilla']] as const) {
     await radio(page, group, name).click();
-    await expect(radio(page, group, name)).toHaveAttribute('aria-checked', 'true');
+    // Checked state on web = aria-checked only (soft: design call F-1); the summary lines below prove the choice.
+    await expect.soft(radio(page, group, name), `${group}: ${name} aria-checked (F-1)`).toHaveAttribute('aria-checked', 'true');
   }
 }
 
@@ -169,7 +166,7 @@ test.describe('web check-in by link (S12; Maestro checkin*, spec T7; ux §0.3, �
     expect(sent.status, 'accepted').toBe(200);
     expectWebBody(sent, center.slug);
     expect(sent.body).toMatchObject({ teaFlavorId: center.labels.Ginger, temperatureId: center.labels.Hot, shakeId: center.labels.Vanilla, surprise: false, iceId: null });
-    expectCors(sent, page);
+    await expectCors(sent, page);
 
     const visits = await visitsAt(m.user.id, center.id);
     expect(visits.length, 'exactly one visit').toBe(1);
@@ -358,21 +355,22 @@ test.describe('web check-in by link (S12; Maestro checkin*, spec T7; ux §0.3, �
     await signInPool(page, m.user);
     await confirmAndContinue(page, m.center.name);
     await expect(page.getByTestId('order-ice-group')).toBeVisible();
-    await expect(radio(page, 'Shake ice', 'With ice')).toHaveAttribute('aria-checked', 'false');
-    await expect(radio(page, 'Shake ice', 'Without ice')).toHaveAttribute('aria-checked', 'false');
+    await expect.soft(radio(page, 'Shake ice', 'With ice'), 'none preselected (F-1)').toHaveAttribute('aria-checked', 'false');
+    await expect.soft(radio(page, 'Shake ice', 'Without ice'), 'none preselected (F-1)').toHaveAttribute('aria-checked', 'false');
     await chooseByClick(page);
     await expectRoving(page, [...GROUPS, 'Shake ice']);
 
     // Keyboard on the ice group (focus set by script: every project, WebKit's Tab preference aside).
     await radio(page, 'Shake ice', 'With ice').focus();
     await page.keyboard.press('ArrowRight');
-    await expect(radio(page, 'Shake ice', 'Without ice'), 'ArrowRight selects the next option').toHaveAttribute('aria-checked', 'true');
-    await expect(radio(page, 'Shake ice', 'Without ice'), 'and moves focus to it').toBeFocused();
+    await expect(radio(page, 'Shake ice', 'Without ice'), 'ArrowRight moves focus to the next option').toBeFocused();
+    await expect(page.getByTestId('order-summary-shake'), 'and selects it').toHaveText('Vanilla · Without ice');
+    await expectFocusedRadio(page, 'Without ice', 'ArrowRight');
     await page.keyboard.press('ArrowRight');
-    await expect(radio(page, 'Shake ice', 'With ice'), 'ArrowRight wraps to the first').toHaveAttribute('aria-checked', 'true');
-    await expect(radio(page, 'Shake ice', 'With ice')).toBeFocused();
-    await expect(radio(page, 'Shake ice', 'Without ice')).toHaveAttribute('aria-checked', 'false');
+    await expect(radio(page, 'Shake ice', 'With ice'), 'ArrowRight wraps to the first').toBeFocused();
     await expect(page.getByTestId('order-summary-shake')).toHaveText('Vanilla · With ice');
+    await expectFocusedRadio(page, 'With ice', 'ArrowRight wrap');
+    await expect.soft(radio(page, 'Shake ice', 'Without ice'), 'only one checked (F-1)').toHaveAttribute('aria-checked', 'false');
 
     const posts = recordPosts(page, isCheckinPost);
     await page.getByRole('button', { name: 'Place order', exact: true }).click();
@@ -404,42 +402,40 @@ test.describe('web check-in by link (S12; Maestro checkin*, spec T7; ux §0.3, �
     await expect(page.getByText(ORDER_H1, { exact: true })).toBeVisible({ timeout: 10_000 });
     await expectRoving(page, GROUPS);
 
+    // A key press, then focus (moved in the next animation frame) on the named radio, which is checked.
+    const press = async (key: string, name: string | RegExp, msg: string) => {
+      await page.keyboard.press(key);
+      await expect
+        .poll(async () => (await focused(page)).name, { message: `${msg}: focus moves`, timeout: 2_000 })
+        .toMatch(typeof name === 'string' ? new RegExp(`^${name}$`) : name);
+      await expectFocusedRadio(page, name, msg);
+    };
+
     // Into the tea group: the first option (none chosen yet).
     await tabUntil(page, (f) => f.role === 'radio');
-    expect(await focused(page)).toMatchObject({ role: 'radio', name: 'Ginger' });
+    await expectFocusedRadio(page, 'Ginger', 'first Tab into the tea group', false);
     expect(await focusRing(page), 'focus ring on a radio').toEqual(RING);
-    await page.keyboard.press('ArrowRight');
-    expect(await focused(page), 'ArrowRight: next option focused and selected').toMatchObject({ role: 'radio', name: 'Lemon', checked: 'true' });
-    await page.keyboard.press('ArrowDown');
-    expect(await focused(page), 'ArrowDown: Surprise me').toMatchObject({ role: 'radio', checked: 'true' });
-    expect((await focused(page)).name).toMatch(/^Surprise me/);
-    await page.keyboard.press('ArrowRight');
-    expect(await focused(page), 'ArrowRight wraps to the first').toMatchObject({ name: 'Ginger', checked: 'true' });
-    await page.keyboard.press('ArrowLeft');
-    expect((await focused(page)).name, 'ArrowLeft wraps to the last').toMatch(/^Surprise me/);
-    await page.keyboard.press('ArrowUp');
-    expect(await focused(page), 'ArrowUp: back to Lemon').toMatchObject({ name: 'Lemon', checked: 'true' });
-    await page.keyboard.press('ArrowLeft');
-    expect(await focused(page)).toMatchObject({ name: 'Ginger', checked: 'true' });
-    await expect(radio(page, 'Tea flavor', 'Lemon')).toHaveAttribute('aria-checked', 'false');
+    await press('ArrowRight', 'Lemon', 'ArrowRight: next option');
+    await press('ArrowDown', /^Surprise me/, 'ArrowDown: Surprise me');
+    await press('ArrowRight', 'Ginger', 'ArrowRight wraps to the first');
+    await press('ArrowLeft', /^Surprise me/, 'ArrowLeft wraps to the last');
+    await press('ArrowUp', 'Lemon', 'ArrowUp: back to Lemon');
+    await press('ArrowLeft', 'Ginger', 'ArrowLeft: Ginger');
+    await expect.soft(radio(page, 'Tea flavor', 'Lemon'), 'only one checked (F-1)').toHaveAttribute('aria-checked', 'false');
 
     // Tab leaves the group: next stop is the temperature group's one tab stop.
     await page.keyboard.press('Tab');
-    expect(await focused(page), 'Tab leaves the tea group to the temperature group').toMatchObject({ role: 'radio', name: 'Hot' });
-    await page.keyboard.press('ArrowRight');
-    expect(await focused(page)).toMatchObject({ name: 'Cold', checked: 'true' });
-    await page.keyboard.press('ArrowLeft');
-    expect(await focused(page)).toMatchObject({ name: 'Hot', checked: 'true' });
+    await expectFocusedRadio(page, 'Hot', 'Tab leaves the tea group to the temperature group', false);
+    await press('ArrowRight', 'Cold', 'temperature ArrowRight');
+    await press('ArrowLeft', 'Hot', 'temperature ArrowLeft');
     await page.keyboard.press('Tab');
-    expect(await focused(page), 'Tab to the shake group').toMatchObject({ role: 'radio', name: 'Vanilla' });
-    await page.keyboard.press('ArrowDown');
-    expect(await focused(page)).toMatchObject({ name: 'Chocolate', checked: 'true' });
-    await page.keyboard.press('ArrowUp');
-    expect(await focused(page)).toMatchObject({ name: 'Vanilla', checked: 'true' });
+    await expectFocusedRadio(page, 'Vanilla', 'Tab to the shake group', false);
+    await press('ArrowDown', 'Chocolate', 'shake ArrowDown');
+    await press('ArrowUp', 'Vanilla', 'shake ArrowUp');
     await page.keyboard.press('Tab');
     expect(await focused(page), 'Tab to Place order').toMatchObject({ role: 'button', name: 'Place order' });
     await page.keyboard.press('Shift+Tab');
-    expect(await focused(page), 'Shift+Tab returns to the chosen shake').toMatchObject({ role: 'radio', name: 'Vanilla', checked: 'true' });
+    await expectFocusedRadio(page, 'Vanilla', 'Shift+Tab returns to the chosen shake');
     await page.keyboard.press('Tab');
     expect(await focused(page), 'Tab back to Place order').toMatchObject({ role: 'button', name: 'Place order' });
     await expect(page.getByTestId('order-summary-tea')).toHaveText('Ginger · Hot');

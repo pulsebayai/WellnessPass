@@ -18,7 +18,7 @@ import { checkIn, checkinCenter, freshCheckInMember } from '../test-utils/checki
 import { freshPoolStaff, postQueueAction } from '../test-utils/queue-action';
 import { PHONES } from './test-utils/signin';
 import { TITLES, refreshButton, signInToVisit } from './test-utils/member';
-import { DONE_WITH_TEA, isLocalStack, isQueueActionPost, ordersOf, recordPosts } from './test-utils/checkin';
+import { DONE_WITH_TEA, expectCors, isQueueActionPost, ordersOf, recordPosts } from './test-utils/checkin';
 
 const NEEDS_KEY = 'needs a service key for a pool check-in and pool staff (local stack and hosted dev only)';
 const DONE_NAME = 'Done with tea, your shake then joins the shake queue';
@@ -80,10 +80,7 @@ test.describe('web Done with tea (S12; Maestro member-done-tea, spec T7; 05 UX Â
     expect(sent.body.visitId).toBe(accepted.visitId);
     expect(Object.keys(sent.body).sort()).toEqual(['action', 'idempotencyKey', 'visitId']);
     expect(sent.status).toBe(200);
-    const origin = new URL(page.url()).origin;
-    expect(sent.origin, 'Origin = the web-app origin').toBe(origin);
-    if (isLocalStack()) expect([origin, '*']).toContain(sent.acao);
-    else expect(sent.acao, 'ACAO = the exact web-app origin').toBe(origin);
+    await expectCors(sent, page);
 
     const orders = await ordersOf(accepted.visitId);
     expect(orders.find((o) => o.kind === 'tea')?.state, 'tea completed').toBe('completed');
