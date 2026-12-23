@@ -48,6 +48,39 @@ export function queueActionFor(state: QueueOrderState): 'start' | 'step' | null 
 }
 
 /**
+ * 11 B2 (N-4): an ISO-8601 instant as [epoch ms of the whole second, nanoseconds within the second], so Postgres
+ * microseconds survive (Date.parse drops everything below 1 ms). An unparsable string → [NaN, 0].
+ */
+const ISO_INSTANT = /^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}(?::?\d{2})?)?$/i;
+export function instantParts(iso: string): [number, number] {
+  const m = ISO_INSTANT.exec(iso.trim());
+  if (!m) return [Date.parse(iso), 0];
+  const zone = m[3] === undefined ? 'Z' : m[3].length === 3 ? `${m[3]}:00` : m[3];
+  const sec = Date.parse(`${m[1]!.replace(' ', 'T')}${zone}`);
+  const frac = (m[2] ?? '').slice(0, 9).padEnd(9, '0');
+  return [sec, Number(frac)];
+}
+
+/** 11 B2 (N-4): compares two ISO instants with sub-millisecond precision (negative = a first). */
+export function compareInstants(a: string, b: string): number {
+  const [as, an] = instantParts(a);
+  const [bs, bn] = instantParts(b);
+  if (as !== bs) return as < bs ? -1 : 1;
+  return an === bn ? 0 : an < bn ? -1 : 1;
+}
+
+/** 11 B2: the FIFO order of queued rows — (queuedAt to the microsecond, tokenNo, orderId), the SQL order. */
+export function compareFifo(
+  a: { queuedAt: string; tokenNo: number; orderId: string },
+  b: { queuedAt: string; tokenNo: number; orderId: string },
+): number {
+  const t = compareInstants(a.queuedAt, b.queuedAt);
+  if (t !== 0) return t;
+  if (a.tokenNo !== b.tokenNo) return a.tokenNo - b.tokenNo;
+  return a.orderId < b.orderId ? -1 : a.orderId > b.orderId ? 1 : 0;
+}
+
+/**
  * 11 (AR-6): the FIFO-first row among `queued` rows, by (queuedAt, tokenNo, orderId) — the SQL order of
  * queue_start_order. A client hint only: the server decides (not_next). Returns the row itself or null.
  */
@@ -55,18 +88,9 @@ export function fifoFirst<T extends { state: QueueOrderState; queuedAt: string; 
   rows: readonly T[],
 ): T | null {
   let best: T | null = null;
-  let bestAt = 0;
   for (const r of rows) {
     if (r.state !== 'queued') continue;
-    const at = Date.parse(r.queuedAt);
-    if (
-      best === null ||
-      at < bestAt ||
-      (at === bestAt && (r.tokenNo < best.tokenNo || (r.tokenNo === best.tokenNo && r.orderId < best.orderId)))
-    ) {
-      best = r;
-      bestAt = at;
-    }
+    if (best === null || compareFifo(r, best) < 0) best = r;
   }
   return best;
 }
