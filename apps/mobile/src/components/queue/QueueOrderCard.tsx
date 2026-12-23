@@ -668,10 +668,12 @@ export function QueueOrderCard({
         <Text style={s.drinks}>{drinks}</Text>
         {checkedIn ? (
           owner ? (
-            <Text style={s.muted}>
-              {`Checked in ${checkedIn} · `}
-              <Text testID={`queue-owner-${kind}-${token}`}>{owner.shown}</Text>
-            </Text>
+            <View style={s.ownerRow}>
+              <Text style={s.muted}>{`Checked in ${checkedIn} · `}</Text>
+              <Text testID={`queue-owner-${kind}-${token}`} style={s.muted}>
+                {owner.shown}
+              </Text>
+            </View>
           ) : (
             <Text style={s.muted}>{`Checked in ${checkedIn}`}</Text>
           )
@@ -730,6 +732,7 @@ const s = StyleSheet.create({
   name: { fontSize: 18, fontWeight: '600', color: colors.ink },
   drinks: { fontSize: 16, color: colors.ink },
   muted: { fontSize: 14, color: colors.muted },
+  ownerRow: { flexDirection: 'row', flexWrap: 'wrap' },
   actions: { gap: 8 },
   reason: { fontSize: 14, color: colors.muted },
   more: { position: 'absolute', top: 8, right: 8, minWidth: 48, minHeight: 48, alignItems: 'center', justifyContent: 'center' },
