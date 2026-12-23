@@ -44,7 +44,7 @@ const FORBIDDEN_CALLS: Array<[RegExp, string]> = [
   [/\bfetch\s*\(/, 'fetch()'],
   [/\bcreateClient\s*\(|\bcreateServerClient\s*\(|\bcreateBrowserClient\s*\(/, 'a Supabase client'],
   [/\.from\s*\(\s*['"]|\.rpc\s*\(/, 'a database query'],
-  [/process\.env\b/, 'an environment read'],
+  [/process\.env\b(?!\.NEXT_PUBLIC_WP_WEB_APP_URL\b)/, 'an environment read (only NEXT_PUBLIC_WP_WEB_APP_URL is allowed, 14 L-1 #1)'],
 ];
 
 describe('landing /c/[slug] reads no data (AC-19)', () => {
