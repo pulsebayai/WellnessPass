@@ -35,8 +35,8 @@ const wrongPin = (right: string) => (right === '135792' ? '246813' : '135792');
 
 test.describe('web sign-in (S9; Maestro signin-member; spec §6.2, §6.6; ux §0.3, §0.9, §1, §2)', () => {
   test.beforeAll(async () => {
-    // Per project: member 1 + enter cases 1 + wrong 1 + lockout 7 + checkin 1 + W1 1 (desktop only).
-    await pinLoginBudget.prepare(12);
+    // Per project: member 1 + enter cases 1 + wrong 1 + lockout 7 + checkin 1 + W1 2 (desktop only).
+    await pinLoginBudget.prepare(13);
   });
 
   test.afterAll(async () => {
@@ -110,6 +110,8 @@ test.describe('web sign-in (S9; Maestro signin-member; spec §6.2, §6.6; ux §0
     await expect(page.getByRole('alert').filter({ hasText: INCORRECT })).toBeVisible();
     await expect(page.getByText('!', { exact: true })).toBeAttached();
     await expect(pinInput(page)).toHaveValue('');
+    // R9 (spec §3.11, ux §2 W1 amended): focus goes back to the PIN field after the error.
+    await expect(pinInput(page)).toBeFocused();
     await expect(phoneInput(page)).toBeVisible();
     expect(await authKeys(page)).toEqual([]);
   });
@@ -181,5 +183,34 @@ test.describe('web sign-in (S9; Maestro signin-member; spec §6.2, §6.6; ux §0
     if (r.status() === 429) throw pinLoginBudget.rateLimited('W1 keyboard sign-in');
     await expect(page.getByText(MEMBER_HELLO, { exact: true })).toBeVisible({ timeout: 20_000 });
     expect((await page.evaluate(() => Object.keys(window.localStorage))).filter((k) => AUTH_KEY_RE.test(k))).toHaveLength(1);
+  });
+
+  test('@desktop UX-AC-W1 (R9): keyboard wrong PIN + Enter → error, focus back on PIN with the 2 px green ring', async ({ page }, info) => {
+    test.skip(info.project.name !== 'web-app-desktop', 'keyboard walk runs on the desktop project (spec T1)');
+    test.skip(!hasServiceKey(), NEEDS_KEY);
+    const user = await createThrowawayUser();
+    await page.goto('/');
+    await expect(phoneInput(page)).toBeVisible();
+    await page.keyboard.press('Tab');
+    await expect(phoneInput(page)).toBeFocused();
+    await page.keyboard.type(user.local);
+    await page.keyboard.press('Tab');
+    await expect(pinInput(page)).toBeFocused();
+    await page.keyboard.type(wrongPin(FIXTURE_PIN));
+    await pinLoginBudget.take();
+    const answer = page.waitForResponse(
+      (r) => r.request().method() === 'POST' && new URL(r.url()).pathname.endsWith('/functions/v1/pin-login'),
+      { timeout: 15_000 },
+    );
+    await page.keyboard.press('Enter');
+    const r = await answer.catch(() => {
+      throw new Error('Enter in the PIN field sent no pin-login request');
+    });
+    if (r.status() === 429) throw pinLoginBudget.rateLimited('W1 keyboard wrong PIN');
+    expect(r.status()).toBe(401);
+    await expect(page.getByRole('alert').filter({ hasText: INCORRECT })).toBeVisible();
+    await expect(pinInput(page)).toBeFocused();
+    expect(await focusRing(page), 'focus ring on PIN after the error').toEqual(RING);
+    await expect(pinInput(page)).toHaveValue('');
   });
 });

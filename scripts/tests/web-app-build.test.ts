@@ -782,6 +782,66 @@ describe('wp-watchdog.js (spec §4.2a, AC-14, ux §3)', () => {
   });
 });
 
+// R7 (S9 addendum; spec §4.2a behaviour 1, T6): a missing feature is final. The watchdog writes
+// window.__wpUnsupported = true synchronously when the script runs (before DOMContentLoaded), so the app boot keeps the
+// fallback; with every feature present (also storage that throws on access, or the 20 s timer fallback) it never
+// writes the flag. Added cases only; the cases above are unchanged.
+describe('wp-watchdog.js R7 flag window.__wpUnsupported (S9 addendum)', () => {
+  const MISSING: Array<{ label: string; f: Partial<Features> }> = [
+    { label: 'crypto.randomUUID', f: { randomUUID: false } },
+    { label: 'AbortController', f: { AbortController: false } },
+    { label: 'BroadcastChannel', f: { BroadcastChannel: false } },
+    { label: 'navigator.locks', f: { locks: false } },
+    { label: 'window.localStorage (absent)', f: { localStorage: 'missing' } },
+  ];
+  for (const m of MISSING) {
+    test(`missing ${m.label}: __wpUnsupported === true at once, before DOMContentLoaded; stays true; fallback as before`, () => {
+      const page = watchdogPage({ ...ALL, ...m.f });
+      assert.strictEqual(page.ctx.__wpUnsupported, true, 'set synchronously when the script runs');
+      assert.equal(page.fallbacks().length, 0, 'nothing shown before <body> exists');
+      page.domReady();
+      page.advance(0);
+      assertFallback(page, m.label);
+      page.load();
+      page.advance(30_000);
+      assert.strictEqual(page.ctx.__wpUnsupported, true);
+    });
+  }
+
+  const never = (page: ReturnType<typeof watchdogPage>, label: string) => {
+    assert.ok(!Object.prototype.hasOwnProperty.call(page.ctx, '__wpUnsupported'), `${label}: __wpUnsupported was written`);
+  };
+
+  test('all features present and the app boots: __wpUnsupported never written', () => {
+    const page = watchdogPage();
+    never(page, 'script run');
+    page.domReady();
+    page.load();
+    page.ctx.__wpBooted = true;
+    page.advance(60_000);
+    never(page, 'after boot');
+  });
+
+  test('all features present, app never boots (20 s timer fallback): __wpUnsupported never written', () => {
+    const page = watchdogPage();
+    page.domReady();
+    page.load();
+    page.advance(20_000);
+    assertFallback(page, 'timer fallback');
+    never(page, 'timer fallback');
+  });
+
+  test('localStorage access throws (storage blocked, not unsupported): __wpUnsupported never written', () => {
+    const page = watchdogPage({ ...ALL, localStorage: 'throws' });
+    never(page, 'script run');
+    page.domReady();
+    page.load();
+    page.ctx.__wpBooted = true;
+    page.advance(30_000);
+    never(page, 'after boot');
+  });
+});
+
 // ------------------------------------------------------------------------------------------------------------------
 // (7) repo wiring of S7 (plan Files that change)
 // ------------------------------------------------------------------------------------------------------------------

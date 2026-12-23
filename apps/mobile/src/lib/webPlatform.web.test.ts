@@ -228,3 +228,144 @@ describe('14 S6 webPlatform.web — idempotent', () => {
     expect(liveRegions()[0]!.textContent).toBe('Done with tea');
   });
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// 14 S9 addendum (architect rulings R7, R8; spec §3.5 (c)/(d), §4.2a, T6). Cases added only; the S6 cases above are
+// unchanged (their "a late boot wins" case sets no __wpUnsupported flag and still holds).
+// MiniElement has no `tabIndex` property, so each case sets the DOM value a browser would report (div/h1 −1,
+// input 0, an element with tabindex="0" → 0).
+// ---------------------------------------------------------------------------------------------------------------
+type Sendable = { sendAccessibilityEvent?: (handle: unknown, eventType: string) => void };
+const ai = AccessibilityInfo as unknown as Sendable;
+
+describe('14 S9 webPlatform.web — R7: a missing feature is final (window.__wpUnsupported === true)', () => {
+  let savedSend: Sendable['sendAccessibilityEvent'];
+  beforeEach(() => {
+    savedSend = ai.sendAccessibilityEvent;
+    delete ai.sendAccessibilityEvent; // as in react-native-web 0.21.4
+    delete g.__wpUnsupported;
+  });
+  afterEach(() => {
+    ai.sendAccessibilityEvent = savedSend;
+    delete g.__wpUnsupported;
+  });
+
+  it('flag true: __wpBooted true, #wp-fallback kept, #root stays hidden; live region and the R8 shim still installed', () => {
+    g.__wpUnsupported = true;
+    const { root, fallback } = addBootDom({ fallback: true, rootHidden: true });
+    expect(() => loadWeb().installWebPlatform()).not.toThrow();
+    expect(g.__wpBooted).toBe(true);
+    expect(doc.getElementById('wp-fallback') === fallback).toBe(true); // kept (not removed)
+    expect(fallback!.parentNode).toBe(doc.body);
+    expect(root.style.display).toBe('none');
+    expect(liveRegions()).toHaveLength(1);
+    expect(typeof ai.sendAccessibilityEvent).toBe('function');
+    AccessibilityInfo.announceForAccessibility('Still announced');
+    while (web.dom!.pendingFrames() > 0) web.dom!.flushFrames();
+    expect(liveRegions()[0]!.textContent).toBe('Still announced');
+  });
+
+  it('flag true still sets __wpBooted first (before any DOM work)', () => {
+    g.__wpUnsupported = true;
+    addBootDom({ fallback: true, rootHidden: true });
+    const seen: unknown[] = [];
+    const byId = doc.getElementById.bind(doc);
+    doc.getElementById = (id: string) => {
+      seen.push(g.__wpBooted);
+      return byId(id);
+    };
+    loadWeb().installWebPlatform();
+    expect(seen.every((v) => v === true)).toBe(true);
+  });
+
+  it("only the strict value true counts: __wpUnsupported = 'true' (string) → late boot wins as today", () => {
+    g.__wpUnsupported = 'true';
+    const { root } = addBootDom({ fallback: true, rootHidden: true });
+    loadWeb().installWebPlatform();
+    expect(doc.getElementById('wp-fallback')).toBeNull();
+    expect(root.style.display).not.toBe('none');
+  });
+});
+
+describe('14 S9 webPlatform.web — R8: AccessibilityInfo.sendAccessibilityEvent focus shim', () => {
+  let savedSend: Sendable['sendAccessibilityEvent'];
+  beforeEach(() => {
+    savedSend = ai.sendAccessibilityEvent;
+    // react-native-web 0.21.4 has no sendAccessibilityEvent; the jest preset's native mock has one, so remove it.
+    delete ai.sendAccessibilityEvent;
+  });
+  afterEach(() => {
+    ai.sendAccessibilityEvent = savedSend;
+  });
+
+  const el = (tag: string, tabIndex: number, attr?: string): MiniElement => {
+    const e = doc.createElement(tag);
+    if (attr !== undefined) e.setAttribute('tabindex', attr);
+    (e as unknown as { tabIndex: number }).tabIndex = tabIndex;
+    doc.body.appendChild(e);
+    return e;
+  };
+  const send = (handle: unknown, type: string) => ai.sendAccessibilityEvent!(handle, type);
+
+  it('is a function after installWebPlatform()', () => {
+    loadWeb().installWebPlatform();
+    expect(typeof ai.sendAccessibilityEvent).toBe('function');
+  });
+
+  it("'focus' on a div without tabindex (tabIndex −1): sets tabindex=\"-1\" and focuses it once", () => {
+    loadWeb().installWebPlatform();
+    const h = el('div', -1);
+    expect(() => send(h, 'focus')).not.toThrow();
+    expect(h.getAttribute('tabindex')).toBe('-1');
+    expect(h.focusCalls).toBe(1);
+    expect(doc.activeElement).toBe(h);
+  });
+
+  it("'focus' on an h1 Text without tabindex: tabindex=\"-1\" + focus", () => {
+    loadWeb().installWebPlatform();
+    const h = el('h1', -1);
+    send(h, 'focus');
+    expect(h.getAttribute('tabindex')).toBe('-1');
+    expect(h.focusCalls).toBe(1);
+  });
+
+  it("'focus' on an element with tabindex=\"0\" (RNW Pressable): attribute unchanged, focused", () => {
+    loadWeb().installWebPlatform();
+    const b = el('div', 0, '0');
+    send(b, 'focus');
+    expect(b.getAttribute('tabindex')).toBe('0');
+    expect(b.focusCalls).toBe(1);
+  });
+
+  it("'focus' on an input (natively focusable, no tabindex attribute): no attribute added, focused", () => {
+    loadWeb().installWebPlatform();
+    const i = el('input', 0);
+    send(i, 'focus');
+    expect(i.hasAttribute('tabindex')).toBe(false);
+    expect(i.focusCalls).toBe(1);
+  });
+
+  it('any other event type → no focus, no attribute, no throw', () => {
+    loadWeb().installWebPlatform();
+    const h = el('div', -1);
+    for (const t of ['click', 'viewHoverEnter', 'windowStateChange', '']) expect(() => send(h, t)).not.toThrow();
+    expect(h.focusCalls).toBe(0);
+    expect(h.hasAttribute('tabindex')).toBe(false);
+  });
+
+  it('null, undefined, a number (native tag) or an object without focus → no call, no throw', () => {
+    loadWeb().installWebPlatform();
+    for (const handle of [null, undefined, 42, {}, { focus: 'not a function' }]) {
+      expect(() => send(handle, 'focus')).not.toThrow();
+    }
+  });
+
+  it('a focus() that throws does not escape', () => {
+    loadWeb().installWebPlatform();
+    const h = el('div', -1);
+    (h as unknown as { focus: () => void }).focus = () => {
+      throw new Error('focus failed');
+    };
+    expect(() => send(h, 'focus')).not.toThrow();
+  });
+});
