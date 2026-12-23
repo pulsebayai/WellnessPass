@@ -8,10 +8,11 @@
 // {action:'refund', idempotencyKey, visitId, reason} · {action:'guest', idempotencyKey, centerId, teaFlavorId,
 // surprise, temperatureId, shakeId [, iceId]} (centerId is input, never authZ: SQL decides forbidden / center_inactive,
 // A-6; 10, D-68: iceId null or absent = no ice, a UUID is passed as p_ice_id and checked by SQL).
-// No CORS headers: only the native app calls it.
+// CORS only for the web-app origin list (`_shared/cors.ts`, D-71); no credentials.
 // Never log request bodies, reasons, phones or names (D-32, AC-22): log lines carry fixed text, codes and statuses only.
 import { createClient } from 'npm:@supabase/supabase-js@2.119.2';
 import { validateOrderSelection } from '../_shared/checkin.ts';
+import { withCors } from '../_shared/cors.ts';
 import { json } from '../_shared/http.ts';
 import { validateQueueRequest, type QueueRequest } from '../_shared/queue.ts';
 
@@ -167,7 +168,7 @@ function callAction(actor: string, q: QueueRequest, hash: string): Promise<RpcRe
   }
 }
 
-Deno.serve(async (req) => {
+Deno.serve(withCors(async (req) => {
   // Spec API sequence: method → Bearer shape → getUser → rate limit → body → validation → hash → rpc → mapping.
   if (req.method !== 'POST') return fail('method_not_allowed');
 
@@ -203,4 +204,4 @@ Deno.serve(async (req) => {
   }
 
   return sqlResponse(await callAction(actor, v.value, await requestHash(v.value)));
-});
+}));

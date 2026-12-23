@@ -1,5 +1,5 @@
-// Shared HTTP helpers for Edge Functions. No CORS headers: functions are called server-to-server or by the
-// mobile app, never from a browser origin.
+// Shared HTTP helpers for Edge Functions. CORS only via `cors.ts` for the web-app origin list (pin-login, pin-change,
+// member-checkin, queue-action); json() itself never adds CORS headers.
 
 /** JSON response with the given status. */
 export function json(status: number, body: unknown): Response {
