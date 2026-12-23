@@ -1,0 +1,204 @@
+# UX: 14 Wellness Pass in the browser (Expo web)
+Author: designer · Status: **draft** · Date: 2026-12-23 · Intent: approved (owner 23 Dec, decisions block) · Copy rules: 09 (Tea + Shake Combo), 10 (ice), 11 (queue states) apply unchanged.
+Scope tags: **[A]** = 14-A (web set-up + member flow), **[B]** = 14-B (staff flow, after 11-B). **NEW** = a new string (verbatim); every other string is reused as built.
+
+## 0. Cross-cutting web rules [A]
+1. **Same screens.** Web renders the Android screens (react-native-web). No tablet redesign (intent out of scope). Components reused as is: `SignInScreen`, `SetPinScreen`, `MemberWallet`, `ConfirmCenterScreen`, `OrderScreen`, `CheckInBlocked`, `VisitStatusScreen`, `OfflineBanner`, `ConnectionStatusLine`, `BottomSheet`, `NotFoundScreen`, staff screens per 11-B.
+2. **Width.** One column, `max-width: 600px`, centred; cream fills the rest of the viewport. ≤ 600 px = full width (phone browsers look like the app). Bottom sheets and the counter tab bar stay inside the column. Targets keep ≥ 48 px (queue actions ≥ 56 px). Bottom bars add `env(safe-area-inset-bottom)` (iPhone/iPad home indicator).
+3. **Keyboard and mouse.**
+   - Focus ring on `:focus-visible` only: 2 px solid green `#245c48`, 2 px offset (so it shows on green buttons too; ≥ 3:1 on cream and paper).
+   - Tab order = the TalkBack order already specified per screen (top to bottom). No positive `tabIndex`.
+   - Buttons and links: Enter activates; buttons also Space. Sign-in and Set a new PIN: Enter in any field submits (same `ready` rule; disabled = no-op).
+   - Choice groups (tea, temperature, shake, ice, My queue/All): `radiogroup`, arrow keys move and select, Tab leaves the group.
+   - Counter tab bar [B]: `tablist`, Left/Right move, Enter/Space select.
+   - Bottom sheets = dialogs: focus moves into the sheet title, trapped, Esc = the sheet's Cancel/Close, focus returns to the trigger.
+   - Mouse: `cursor: pointer` on everything pressable; hover may darken a fill but never carries meaning.
+4. **Refresh without pull-to-refresh.** A mouse cannot pull. On web each screen that has pull-to-refresh (wallet, visit status, Queue, Not served) shows a text button **"Refresh"** (NEW) in its status/header row, ≥ 48 px, accessible name = that screen's existing refresh label (e.g. "Refresh queue"). Touch browsers keep pull-to-refresh as well. Proposed shared component `WebRefreshButton` (web-only render; overlap: 11-B owns the Queue header, so 14-B places it there).
+5. **Browser history.** Routes are real URLs; back/forward follow them, with these rules:
+   - Sign-in, PIN change and sign-out use `replace`: back never returns to the sign-in form after signing in, and never shows a signed-in screen after sign-out (the route guard sends it to Sign in before anything renders; no flash of the old screen).
+   - An accepted order `replace`s Order with the visit status, so back from the visit goes home, never to a filled Order form.
+   - Back from Order = Confirm; back from Confirm = home.
+   - A sheet open when back is pressed closes first (back = Cancel); the page stays.
+6. **Reload.**
+   - The session survives a reload (localStorage, owner O-3), so the same route reopens.
+   - Order, Set a new PIN and open sheets keep their state in memory only. On reload, Order goes back to Confirm `/checkin/<slug>`, which re-reads; a pending PIN change goes back to Sign in (the temporary PIN is gone).
+   - A reload during "Placing your order…" loses the answer. Confirm then finds the active visit and shows the visit status with its existing notice (04 §7d). There is no browser "leave page?" prompt.
+7. **Tab hidden (D-57).** Queue, Not served and visit status stop polling while `document.visibilityState` is hidden, and read once on return. The status line shows the existing copy; no new state.
+8. **Offline and stale.** Reuse the `OfflineBanner` "No connection" banner and the `ConnectionStatusLine` strings unchanged (`Live · updated {time}`, `Reconnecting… · last updated {time}`, `Couldn't update. Last updated {time}.` + "Try again", offline `Last updated {time}`).
+9. **Page titles** (NEW, `document.title`, never a name, phone, token or balance):
+
+   | Screen | Title |
+   |---|---|
+   | Sign in / Set a new PIN | "Sign in · Wellness Pass" |
+   | Home (wallet or staff home) | "Wellness Pass" |
+   | Confirm / Order | "Check in · Wellness Pass" |
+   | Visit status | "Your visit · Wellness Pass" |
+   | Queue [B] | "Queue · Wellness Pass" |
+   | Not served [B] | "Not served · Wellness Pass" |
+   | Not found | "Not found · Wellness Pass" |
+10. **D-51 on the web.** Every route is a link anyone can send. Params stay ids, flags or numbers checked against the screen's own read. Unknown routes and `/_sitemap` show the fixed `NotFoundScreen`, which never renders the URL.
+11. **No personal data in the browser chrome.** No name, phone, token or balance in URLs, titles or history entries.
+
+## 1. Member web entry: `/c/<slug>` → web check-in [A]
+Purpose: a member scans the poster with the phone camera and reaches Confirm in the browser (intent O-4 (b), metric 3 < 60 s).
+
+**`/c/<slug>` (console project, static, reads nothing, D-47).** It cannot know whether the member is signed in or the centre is active, so it has **one state**. Changed copy, verbatim:
+
+| Element | Copy |
+|---|---|
+| h1 | "Wellness Pass" (kept) |
+| Primary link (button style, full width, 52 px) | **"Check in in your browser"** (NEW) → `https://<web-app origin>/checkin/<slug>` (the slug in the path only, already format-checked; invalid slug → 404, as today) |
+| Secondary text (muted) | **"Using the Wellness Pass Android app? Open it and tap Check in."** (NEW; replaces "To check in, open the Wellness Pass app and tap Check in." and "Scanning this code with your phone camera doesn't check you in.", which are now untrue) |
+
+The 04 tests pin the old copy, so this needs an owner-approved test change (see §9 Q-2).
+
+**Web app `/checkin/<slug>`:** what the member sees in each state.
+
+| State | What the member sees |
+|---|---|
+| Not signed in | Sign in, with the info line **"Sign in to check in."** (NEW, polite, mint, `SignInScreen` `info`). After sign-in (and a forced PIN change, if any), `replace` to `/checkin/<slug>`. Only a format-valid slug is carried; anything else goes home. |
+| Signed in | Confirm unchanged ("CHECK IN AT", centre name, "Continue"), then Order, then the visit status. |
+| Centre inactive | Its membership is hidden from the member (D-40), so Confirm shows the existing blocked screen "You're not a member at this center" / "Ask the center admin here to add you, or scan the code at your own center." If the centre is deactivated between Confirm and the order, the server's existing `center_inactive` blocked copy shows ("Check-in is turned off at this center right now. Please ask at the counter."). |
+| Offline | The `OfflineBanner` and Confirm's existing offline state; "Continue" is disabled. It reads again on reconnect (as built). If the page itself cannot load offline, the browser's own error shows; no service worker (out of scope). |
+| Loading / error / paused / 0 credits / active visit | Unchanged (04 §4, §7). |
+
+**No camera on web** (see §5): "Scan again" and "Not this center? Scan again" are **hidden** on web. The blocked screens keep "Back to home" as the only (primary) button; body copy unchanged.
+
+## 2. Sign-in, Sign out and idle sign-out on web [A]
+- **Sign-in and PIN change:** `SignInScreen` / `SetPinScreen` unchanged. Lockout and limits reuse `errorCopy('invalid' | 'locked' | 'rate_limited', {surface:'sign_in'})` verbatim; no new copy. Web inputs:
+  - Phone: `type="tel"`, `inputmode="numeric"`.
+  - PIN and new PIN: `type="password"`, `inputmode="numeric"`.
+  - All three: `autocomplete="off"`, so shared tablets do not offer to save a PIN. A browser that still offers it is a staff-training item: tap "Never".
+- **Sign out (visible):** the existing "Sign out" stays in the wallet header, the staff centre chooser and the loading screen. **[B]** On web the Queue header also shows "Sign out" (≥ 48 px), not only inside "More", because tablets are shared.
+  - Sign-out is local (`scope: 'local'`) and needs no confirmation. It `replace`s to Sign in with the phone field empty.
+  - Other open tabs of the app follow any session change at once: they reload to the home route (Sign in if no session). No new copy.
+- **Idle sign-out (staff, owner O-3):** applies to an account whose home is staff mode (staff/center_admin role). Members on their own phones are not signed out on idle (see §9 Q-1).
+  - Idle = no pointer, key or touch input in any open tab of the app for **30 min**. Polling is not activity. The clock is wall time, so it also runs while a tab is hidden.
+  - At **28 min**, a dialog (`BottomSheet` as dialog, focus on its title, announced once):
+    - Title **"Still there?"** (NEW)
+    - Body **"For safety on shared devices, you'll be signed out in {m:ss}."** (NEW; the countdown is visual and is not re-announced each second)
+    - Primary **"Stay signed in"** (NEW, default focus)
+    - Secondary "Sign out" (reused)
+    - Esc = Stay signed in.
+  - At 30 min, or on return to a tab past 30 min: local sign-out, then Sign in with the info line **"You were signed out after 30 minutes without activity."** (NEW, polite, not an error).
+  - An in-flight queue action finishes first; the sign-out follows its answer.
+
+## 3. Browser-specific states [A]
+| State | Trigger (detection: architect) | Screen (static, no data, `NotFoundScreen` layout) |
+|---|---|---|
+| Unsupported browser | Script blocked, the bundle fails to start within 20 s (watchdog, as the TV D-61), or a required feature is missing | h1 **"This browser can't run Wellness Pass"** (NEW) · body **"Open this page in Chrome on Android, Safari on iPhone or iPad (iOS 17 or later), or Chrome or Edge on a computer."** (NEW). `<noscript>`: **"Turn on JavaScript to use Wellness Pass."** (NEW) |
+| Storage blocked | localStorage throws or is unavailable (blocked site data). Safari Private Browsing that works but forgets on close is **not** blocked: it simply signs out when the tab closes. | h1 **"This browser is blocking site storage"** (NEW) · body **"Wellness Pass needs site storage to keep you signed in. Allow site data for this site or leave private browsing, then reload."** (NEW) · button **"Reload"** (NEW, primary). Sign-in is not offered. |
+| Tab hidden | `visibilitychange` | No UI change; polling paused (§0.7) |
+| Offline / stale | as built | Reused (§0.8) |
+| Not found | unknown route, `/scan` on web, `/_sitemap` | Existing `NotFoundScreen` + "Back to home" |
+
+## 4. Staff flow on a tablet [B] (short; 14-B re-checks after 11-B merges)
+- 11-B screens unchanged in content and tap counts (intent metric 1).
+- Column 600 px centred, in portrait and in landscape.
+- Counter tab bar fixed to the viewport bottom, inside the column.
+- In landscape (≈ 1024 × 650 visible), the header, status line, filter, heading and tab bar together take ≤ 50 % of the height; the list scrolls between them.
+- Header buttons: "Add guest", "Change", "Refresh", "Sign out", "More". They wrap to a second row before they shrink below 48 px.
+- Reason picker and guest sheet: the sheet scrolls above the on-screen keyboard; the submit button is reachable without closing the keyboard.
+- No keyboard shortcuts for queue actions in R1.1. Tab, Enter and Space only.
+- No vibration on web: the existing visual and announced confirmations are the only feedback (intent out of scope).
+
+## 5. What the web app does not have
+- **No in-app scanner.** On web the wallet's "Check in" button is replaced by a paper card with the "i" chip and the text **"To check in, scan the QR code at your center's counter with your phone camera."** (NEW, not a button). `/scan` shows not found.
+- **No `wellnesspass://` links** (they are Android-only). The `/c/<slug>` https link (§1) is the web entry.
+- No install / Add to Home Screen prompt, no offline mode, no push (intent out of scope).
+
+## 6. Accessibility ACs (Given/When/Then; ♿; run on desktop Chrome + Edge, Android Chrome + TalkBack, iPad/iPhone Safari + VoiceOver)
+- **UX-AC-W1 ♿ Keyboard sign-in.**
+  - Given Sign in on desktop Chrome.
+  - When the user presses Tab from the page start, types the phone, Tab, types the PIN and presses Enter.
+  - Then focus visits Phone number → PIN → Sign in in that order, each with a visible 2 px green ring, and the sign-in submits.
+  - A wrong PIN shows the error with "!", announced once, and focus stays on the PIN field.
+- **UX-AC-W2 ♿ Keyboard check-in.**
+  - Given a signed-in fixture pool member at `/checkin/e2e-center`.
+  - When they use only Tab, arrow keys, Enter and Space.
+  - Then they reach Continue, pick tea, temperature and shake (and ice at `e2e-center-ice`) with the arrow keys, and place the order.
+  - No keyboard trap anywhere; every focused element is fully visible (not hidden under the tab bar or a sheet).
+- **UX-AC-W3 ♿ Sheets are dialogs.**
+  - Given any bottom sheet (cancel, guest, idle warning) opened from the keyboard.
+  - When it opens.
+  - Then focus is on its title, Tab cycles inside it, and Esc closes it (idle: Stay signed in) with focus returned to the trigger.
+- **UX-AC-W4 ♿ Labels.**
+  - Given any web screen scanned with axe (Playwright).
+  - Then there are 0 serious or critical violations.
+  - Every input, button and link has an accessible name equal to its visible text or the existing `accessibilityLabel`.
+  - Decorative glyphs (●, !, i) are hidden; the page has one h1 and its §0.9 title.
+- **UX-AC-W5 ♿ Contrast.**
+  - Given the ui-reference tokens.
+  - Then text is ≥ 4.5:1, and the focus ring and input borders that convey state are ≥ 3:1 against their background.
+  - The disabled style keeps ink on `line` (no opacity fade on web either).
+- **UX-AC-W6 ♿ Reflow.**
+  - Given a 320 px-wide viewport at 200 % browser zoom (and iPhone Safari at the largest Dynamic Type the page honours).
+  - Then Sign in, wallet, Confirm, Order, visit status and Queue [B] need no horizontal scrolling and truncate no text.
+  - Targets stay ≥ 48 px, and the tab bar labels wrap (11 §2b).
+- **UX-AC-W7 ♿ VoiceOver Safari.**
+  - Given iPad Safari with VoiceOver.
+  - When the member swipes through the wallet and Confirm.
+  - Then the order matches the TalkBack order, and the status (Ready, Collect!!) is read as text.
+  - The "No connection" banner is announced once when it appears; the idle countdown is not repeated.
+- **UX-AC-W8 ♿ TalkBack Chrome.**
+  - Given Android Chrome with TalkBack.
+  - When staff run one token Waiting → Preparing → Ready → Served [B], or the member checks in [A].
+  - Then each action is announced as on the APK (same text, focus or announce, never both) with the same tap count.
+- **UX-AC-W9 Back/forward and reload.**
+  - Given a placed order.
+  - When the user presses back.
+  - Then the home screen shows (not Order); forward does not resubmit.
+  - Given sign-out, when the user presses back, then Sign in shows with no flash of the previous screen.
+  - Given the wallet, when the user reloads, then the user is still signed in on the wallet.
+- **UX-AC-W10 Idle sign-out.**
+  - Given a staff account idle for 28 min (fake clock).
+  - Then "Still there?" shows with focus on it.
+  - "Stay signed in" resets the timer. At 30 min the user is signed out, with "You were signed out after 30 minutes without activity."
+  - A member account is never shown the dialog.
+- **UX-AC-W11 `/c` link.**
+  - Given `/c/e2e-center` on the console origin.
+  - Then the page shows "Check in in your browser" linking to `<web-app>/checkin/e2e-center` and makes no network read.
+  - Signed out → Sign in with "Sign in to check in." → after sign-in, Confirm for E2E Center.
+- **UX-AC-W12 Storage blocked / unsupported.**
+  - Given localStorage that throws.
+  - Then the storage screen shows with "Reload" focused, and no sign-in form.
+  - Given JavaScript off, then the `<noscript>` line shows.
+- **UX-AC-W13 No camera on web.**
+  - Given the wallet on web.
+  - Then no "Check in" button and no "Scan again" exist, and the §5 hint card shows.
+  - `/scan` shows not found.
+
+## 7. Testability IDs (new; builder adds per the tester's list)
+| ID | Element | Screen |
+|---|---|---|
+| `c-checkin-link` | "Check in in your browser" link | `/c/<slug>` (apps/web) |
+| `signin-info` | info line (also used by idle and check-in notices) | Sign in |
+| `web-checkin-hint` | §5 hint card | Wallet (web) |
+| `web-refresh-button` | "Refresh" | wallet, visit, Queue, Not served (web) |
+| `idle-warning` / `idle-stay-button` / `idle-signout-button` | dialog, Stay signed in, Sign out | any staff screen |
+| `storage-blocked` / `storage-reload-button` | screen, Reload | storage blocked |
+| `unsupported-browser` | static fallback root | unsupported |
+| `queue-signout-button` [B] | header Sign out | Queue (web) |
+
+Existing IDs reused: `phone-input`, `pin-input`, `signin-button`, `signout-button`.
+
+## 8. New shared components / ui-reference additions (proposed; orchestrator applies)
+- **Components:**
+  - `WebRefreshButton` (§0.4).
+  - `IdleSignOut` provider + dialog (§2).
+  - `BrowserGate` (storage/unsupported screens, §3).
+  - Web-only renders; no change to the Android output (`mobile-native-unchanged`).
+- **ui-reference additions:**
+  - Web focus ring (§0.3).
+  - Web column 600 px (§0.2).
+  - Page-title rule (§0.9).
+  - Idle sign-out pattern.
+
+## 9. Open questions for the owner
+- **Q-1 Idle sign-out scope.**
+  - Recommend 30 min for staff/center_admin accounts only; none for members on their own phones.
+  - Alternative: all accounts at 30 min, which is safer on a shared tablet a member borrows but annoying on personal phones.
+- **Q-2 `/c/<slug>` copy change.** The old line "…doesn't check you in" becomes untrue and is pinned by 04 tests. Approve the test change, with the new copy in §1.
+
+## Handoff
+Read: intent (approved), ui-reference, mobile SignIn/Confirm/CheckInBlocked/OfflineBanner/ConnectionStatusLine, `/c/[slug]`, 11 ux.md §2. Produced: this ux.md (draft). State: UX for 14-A complete; 14-B section is a delta to re-check after 11-B. Assumptions: centre-inactive on web = D-40 hidden membership [Certain]; `/c` cannot see the web app's session (separate origin, O-1 (a)) [Likely]; idle scope staff-only [Uncertain, Q-1]. Next: architect references §0–§5 in spec.md; tester takes §6–§7.
