@@ -705,3 +705,12 @@ Checked against architecture.md (main da660fa, incl. 09), the approved spec (dec
 
 #### verifier · A1 · 2026-12-23 (recorded by orchestrator)
 - PASS: 8021a53 architecture.md only, D-70 + D-04/56/57/58/59/60 amendments, AR-7, permission row footnote, lock order, part 8, smoke + R1.1 rows; D-68/D-69 byte-identical; errata 8ef11bd consistent.
+
+#### builder · A10 · 2026-12-23
+- **Read:** CLAUDE.md, architecture.md, plan A10, tester A (red 51263296619), tester B (3671744, run 51269809622) and merge-main (run 51274536965) handoffs; `regression-wiring.test.sh` case 47.
+- **Produced:** 15ac553 `build: 11 A10 regression.yml hosted queue-workflow` — `.github/workflows/regression.yml` l.70: appended `supabase/tests/functions/queue-workflow.test.ts` to the hosted Deno list (one filename, nothing else).
+- **Local:** `pnpm test:unit` exit 0; `regression-wiring` case 47 all 4 checks ok.
+- **CI:** PR run **51278368152** (head 15ac553): full green (unit, lint, typecheck, build, db, functions, web e2e, both volume shards, evidence summary).
+- **State:** A10 builder part done; no test path touched. testIDs: none.
+- **Assumptions:** [Certain] diff = one filename on l.70. [Likely] the hosted run of `queue-workflow.test.ts` is proven at A15, as planned.
+- **Next:** verifier A10 (*script/CI*: `regression.yml` diff = one filename; red 51263296619 / 51269809622 reasons; green 51278368152).
