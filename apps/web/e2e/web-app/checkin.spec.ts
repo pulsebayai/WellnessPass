@@ -171,9 +171,9 @@ test.describe('web check-in by link (S12; Maestro checkin*, spec T7; ux §0.3, �
     const visits = await visitsAt(m.user.id, center.id);
     expect(visits.length, 'exactly one visit').toBe(1);
     expect(visits[0]!.status).toBe('active');
-    const url = new URL(page.url());
-    expect(url.searchParams.get('centerId')).toBe(center.id);
-    expect(url.searchParams.get('placed')).toBe(String(visits[0]!.token_no));
+    // "Order placed." shows only when the `placed` param equals the screen's own read (D-51), so it already ties the
+    // screen to this visit; the status screen may drop its params from the URL afterwards.
+    expect(visits[0]!.token_no).toBeGreaterThan(0);
     expect(await walletOf(m.membershipId), 'one debit, 2 → 1').toEqual({ balance: 1, debits: 1 });
   });
 
@@ -202,7 +202,13 @@ test.describe('web check-in by link (S12; Maestro checkin*, spec T7; ux §0.3, �
     await page.waitForTimeout(2_000);
     expect(new URL(page.url()).pathname, 'back leaves the check-in route (Order was replaced)').not.toMatch(/^\/checkin\//);
     // Home, or the status screen the home route opens for the active visit (04 UX §9) — never Order or Confirm.
-    await expect(page.getByText(`Hello, ${m.user.name}`, { exact: true }).or(page.getByText(`YOUR VISIT AT ${center.name.toUpperCase()}`))).toBeVisible({ timeout: 20_000 });
+    await expect(
+      page
+        .getByText(`Hello, ${m.user.name}`, { exact: true })
+        .or(page.getByText(`YOUR VISIT AT ${center.name.toUpperCase()}`))
+        .filter({ visible: true })
+        .first(),
+    ).toBeVisible({ timeout: 20_000 });
     expect(await seenSince(page, t1), 'no Order or Confirm after back (UX-AC-W9)').toEqual([]);
 
     const t2 = Date.now();
@@ -395,11 +401,15 @@ test.describe('web check-in by link (S12; Maestro checkin*, spec T7; ux §0.3, �
     await signInPool(page, m.user);
     await expect(page.getByText(CHECK_IN_AT, { exact: true })).toBeVisible({ timeout: 20_000 });
     await expectNoScanAgain(page, 'Confirm (keyboard)');
+    // The screen moves focus to the centre name once on open (04 UX §0 9.5, R8 shim); start the walk after that.
+    await expect.poll(async () => (await focused(page)).name, { message: 'Confirm focuses the centre name', timeout: 5_000 }).toBe(center.name);
     const toContinue = await tabUntil(page, (f) => f.role === 'button' && f.name === 'Continue');
     expect(toContinue.join(' → '), 'no Scan again on the way').not.toMatch(/Scan again/);
     expect(await focusRing(page), 'focus ring on Continue').toEqual(RING);
     await page.keyboard.press('Enter');
     await expect(page.getByText(ORDER_H1, { exact: true })).toBeVisible({ timeout: 10_000 });
+    // Order moves focus to its h1 once on open (04 UX §0 9.5, R8 shim); start the walk after that.
+    await expect.poll(async () => (await focused(page)).name, { message: 'Order focuses its h1', timeout: 5_000 }).toBe(ORDER_H1);
     await expectRoving(page, GROUPS);
 
     // A key press, then focus (moved in the next animation frame) on the named radio, which is checked.
