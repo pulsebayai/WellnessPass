@@ -1105,6 +1105,10 @@ begin
   v := v || coalesce(pg_temp.a35('S2', 617, 'o35:P4:tea', 'ready') ->> 'state', '?') || ' ';
   v := v || coalesce(pg_temp.a35('S2', 618, 'o35:P4:tea', 'served') ->> 'state', '?');
   return v;
+exception when others then
+  -- 11 A5: before the cut-over part 1 cannot finish (no queue_start_order), so N1b may be missing; the guard row then
+  -- fails with the reason instead of aborting the file
+  return v || 'setup failed: ' || sqlstate || ' ' || sqlerrm;
 end $$;
 select is(
   pg_temp.walk35() || ' | ' ||
