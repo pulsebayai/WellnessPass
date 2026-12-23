@@ -17,4 +17,15 @@ if (process.env.EXPO_PUBLIC_WP_SCAN_HOOK !== '1') {
   ];
 }
 
+// 14 A1 (R2): expo-camera never enters a web bundle. Web only; every other platform resolves exactly as before.
+const upstreamResolveRequest = c.resolver.resolveRequest;
+c.resolver.resolveRequest = (context, moduleName, platform) => {
+  if (platform === 'web' && (moduleName === 'expo-camera' || moduleName.startsWith('expo-camera/'))) {
+    return { type: 'empty' };
+  }
+  return upstreamResolveRequest
+    ? upstreamResolveRequest(context, moduleName, platform)
+    : context.resolveRequest(context, moduleName, platform);
+};
+
 module.exports = c;
