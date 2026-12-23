@@ -643,3 +643,9 @@ Checked against architecture.md (main da660fa, incl. 09), the approved spec (dec
 - **State:** local lint, typecheck, domain vitest 2549, web vitest 1939, jest 726/726, `run.sh fast` 163/163, build = pass. CI run **51255130889** on 0ca757d: every job green on the first attempt (what changed, lint, typecheck, build, unit, scripts volume 1/2 + 2/2, db, functions, web e2e, evidence summary). Maestro not run (A12).
 - **Assumptions:** [Certain] copy matches the compat table verbatim. [Likely] an `open_token_exists` naming another centre without a `centerName` should use the C-4 fallback rather than "Finish token {n} first." (that token is at another centre). [Likely] the waiting card for a `ready` tea needs no state word until 11-B.
 - **Next:** verifier A8 (*mobile* checklist; red 51252828516, green 51255130889; check the WaitingForTeaCard deviation).
+
+#### tester · A8 verifier fix · 2026-12-23
+- **Read:** verifier A8 finding (staff-counter-switch: server state after the switch back not proven, AC-33 / UX-AC-7).
+- **Produced:** a7499c5 `test: 11 A8 counter-switch proves server state after switch (verifier fix)`: after b's tea is done, a1 (FIFO-first) is served to "Served, drinking" (Start → Mark ready → Mark served, each tap followed by a wait with `enabled: true`), so no open token is held; a4 stays queued; after Shake (b: Start → Mark ready) and the switch back, a4 is still above the tab bar, then a1's card shows "Tea done" + "…, served, drinking." and `expect_visit` a1 `TEA: served`, b `SHAKE: ready`, badges = `counts`. No new testID, pool phones only, settle before launch unchanged, no `${…}` + quantifier line. Deviations note updated.
+- **State:** local `run.sh fast` 163/163 (maestro-taps all ok); CI run **51258399450** on a7499c5 every job green (Maestro not run; proven at A12).
+- **Next:** verifier A8 re-check of staff-counter-switch.yaml.
