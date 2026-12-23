@@ -225,11 +225,20 @@ const row = (token: number, over: Record<string, unknown> = {}): Record<string, 
 
 // Tea tab FIFO (tea_queued_at): 014 (6 min), 012 (4 min), 013 (2 min) — not token order.
 // Shake tab FIFO (shake_queued_at): 021 (5 min), 020 (1 min); Waiting (locked, by tea_queued_at): 014, 012, 013.
-const V12 = row(12, { tea_state: 'preparing', tea_queued_at: ago(4 * MIN) });
+// 11 A8 (E-16 compat): 012's open tea is this phone's (`tea_is_mine`), so it keeps a primary ("Mark ready"); 021's
+// open shake belongs to another staff member, so it shows no primary (spec "11-A compatibility strings" gating).
+const V12 = row(12, { tea_state: 'preparing', tea_queued_at: ago(4 * MIN), tea_is_mine: true });
 const V13 = row(13, { tea_state: 'served', tea_queued_at: ago(2 * MIN) });
 const V14 = row(14, { tea_state: 'queued', tea_queued_at: ago(6 * MIN) });
 const V20 = row(20, { tea_state: 'completed', tea_queued_at: ago(20 * MIN), shake_state: 'queued', shake_queued_at: ago(1 * MIN) });
-const V21 = row(21, { tea_state: 'completed', tea_queued_at: ago(25 * MIN), shake_state: 'preparing', shake_queued_at: ago(5 * MIN) });
+const V21 = row(21, {
+  tea_state: 'completed',
+  tea_queued_at: ago(25 * MIN),
+  shake_state: 'preparing',
+  shake_queued_at: ago(5 * MIN),
+  shake_is_mine: false,
+  shake_owner_name: 'E2E Staff B',
+});
 const FULL = [V20, V13, V21, V14, V12];
 
 // ---------- answers (supabase-js shapes) ----------
@@ -500,7 +509,7 @@ describe('QueueScreen — lists, labels, privacy (UX-AC-2, 7 badges)', () => {
     expect(cardOrder('tea')).toEqual(['014', '012', '013']);
     const expected: Array<[string, string, string]> = [
       ['014', 'In queue', 'Start preparing'],
-      ['012', 'Preparing', 'Mark served'],
+      ['012', 'Preparing', 'Mark ready'],
       ['013', 'Served, drinking', 'Tea done'],
     ];
     for (const [token, pill, action] of expected) {
@@ -524,7 +533,7 @@ describe('QueueScreen — lists, labels, privacy (UX-AC-2, 7 badges)', () => {
     await press(tab('shake'));
     expect(tab('shake').props.accessibilityState).toEqual(expect.objectContaining({ selected: true }));
     expect(cardOrder('shake')).toEqual(['021', '020']);
-    expect(textOf(primary('shake', '021'))).toBe('Mark served');
+    expect(screen.queryByTestId('queue-action-shake-021')).toBeNull();
     expect(within(card('shake', '021')).getByText('Preparing')).toBeOnTheScreen();
     expect(textOf(primary('shake', '020'))).toBe('Start preparing');
     expect(within(card('shake', '020')).getByText('In queue')).toBeOnTheScreen();
@@ -715,7 +724,7 @@ describe('QueueScreen — extra reads (AC-28; tester A-10)', () => {
     await advance(2000);
     r = reads();
     answerNext(refusal(409, 'state_changed', { currentState: 'served', tokenNo: 12, visitStatus: 'active' }));
-    // 012 is still preparing in the rows; the press sends preparing → served and the server says served already.
+    // 012 is still preparing in the rows; the press sends preparing → ready and the server says served already.
     mockDb.rows = [{ ...V14, tea_state: 'preparing' }, { ...V12, tea_state: 'served' }];
     await press(primary('tea', '012'));
     expect(reads()).toBe(r + 1);
@@ -890,7 +899,7 @@ describe('QueueScreen — leaving cards (UX §0 4, §0 9; B4a verifier note)', (
     expect(cardOrder('tea')).toEqual(['013']);
 
     // Shake served completes the visit: the read returns no row at all; the card still holds its beat.
-    const S = row(20, { tea_state: 'completed', shake_state: 'preparing', shake_queued_at: ago(MIN) });
+    const S = row(20, { tea_state: 'completed', shake_state: 'ready', shake_queued_at: ago(MIN), shake_is_mine: true });
     const S2 = row(21, { tea_state: 'completed', shake_state: 'queued', shake_queued_at: ago(30_000) });
     mockDb.rows = [B, S, S2];
     await advance(2000);
@@ -931,7 +940,11 @@ describe('QueueScreen — leaving cards (UX §0 4, §0 9; B4a verifier note)', (
     sendEvent.mockClear();
     setFocus.mockClear();
     answerNext(okAdvance(15, 'tea', 'preparing'));
-    mockDb.rows = [{ ...A, tea_state: 'completed', shake_state: 'queued' }, { ...B, tea_state: 'preparing' }];
+    mockDb.rows = [{ ...A, tea_state: 'completed', shake_state: 'queued' }, { ...B, tea_state: 'preparing', tea_is_mine: true }];
+    await press(primary('tea', '015'));
+    await advance(800);
+    answerNext(okAdvance(15, 'tea', 'ready'));
+    mockDb.rows = [{ ...A, tea_state: 'completed', shake_state: 'queued' }, { ...B, tea_state: 'ready', tea_is_mine: true }];
     await press(primary('tea', '015'));
     await advance(800);
     answerNext(okAdvance(15, 'tea', 'served'));
@@ -1007,7 +1020,7 @@ describe('QueueScreen — offline (UX-AC-16)', () => {
     expect(reads()).toBe(r);
 
     // Reconnect: one read without a tap; nothing sent automatically.
-    mockDb.rows = [{ ...V14, tea_state: 'preparing' }, V12, V13];
+    mockDb.rows = [{ ...V14, tea_state: 'preparing', tea_is_mine: true }, V12, V13];
     await goOnline();
     expect(reads()).toBe(r + 1);
     expect(requests()).toBe(0);
@@ -1199,7 +1212,8 @@ describe('QueueScreen — refusal copy at its place (UX §7, UX-AC-19 render, UX
     await press(primary('tea', '014'));
     const line = within(card('tea', '014')).getByText('Already updated on another phone. Now: Preparing.');
     expect(inLiveRegion(line)).toBe(false);
-    expect(textOf(primary('tea', '014'))).toBe('Mark served');
+    // 11 A8 (E-16): another phone started 014, so it is not this phone's open token: no primary.
+    expect(screen.queryByTestId('queue-action-tea-014')).toBeNull();
     expect(announced()).toEqual([]);
     expect(vibrate).not.toHaveBeenCalled();
   });
@@ -1835,5 +1849,201 @@ describe('QueueScreen — 07-B Add guest', () => {
     mockDb.rows = [G15, V14, V12];
     await mount();
     expect(cardOrder('tea')).toEqual(['014', '012', '015']);
+  });
+});
+
+// 11 A8 — compat Queue (spec "11-A compatibility strings", C-3, C-4; AC-31 [A compat]; ux §2g refusal table; E-16).
+// Contract (tester, A8):
+//   - The Tea tab lists tea `queued | preparing | ready | served`; the Shake tab lists shake `queued | preparing |
+//     ready`; "Waiting for tea" lists shake `locked` whose tea is open (incl. `ready`). Same FIFO; no filters, no
+//     Post-serve tab, no takeover UI in 11-A. `ready` pill "Ready" with a hidden "●".
+//   - Primary: Start preparing on `queued` (any owner); Mark ready / Mark served only on this phone's own open order
+//     (`tea_is_mine` / `shake_is_mine` true); another staff member's open order shows no primary.
+//   - Refusal copy (at the card's place, as 05; one re-read): `not_next {tokenNo}` → "Token {oldest} is older. Start
+//     it first."; `open_token_exists {tokenNo, kind, orderId, centerId, centerName}` → same centre (centerId = this
+//     Queue's) "Finish token {mine} first.", other centre "Finish your token at {centerName} first.", keys null
+//     "Finish your open token first." (C-4); `not_owner {tokenNo}` → "Token {token} was taken over by {name}." with
+//     the name from the re-read's `*_owner_name`, else "… by another staff member."; `state_changed` on a Start whose
+//     re-read shows the order open and owned by someone else with a name → "Already started by {name}." (no name →
+//     the 05 "Already updated on another phone. Now: Preparing."). Copy from `errorCopy(…, {surface:'queue'})`.
+describe('QueueScreen — 11 A8 compat: ready rows, own-token primaries, refusal copy', () => {
+  const OTHER_CENTER = '11111111-0000-4000-8000-000000000002';
+  const R30 = row(30, { tea_state: 'ready', tea_queued_at: ago(8 * MIN), tea_is_mine: true, tea_owner_name: 'E2E Staff' });
+  const R31 = row(31, { tea_state: 'ready', tea_queued_at: ago(7 * MIN), tea_is_mine: false, tea_owner_name: 'E2E Staff B' });
+  const R32 = row(32, { tea_state: 'preparing', tea_queued_at: ago(6 * MIN), tea_is_mine: false, tea_owner_name: 'E2E Staff B' });
+  const R33 = row(33, {
+    tea_state: 'completed',
+    tea_queued_at: ago(30 * MIN),
+    shake_state: 'ready',
+    shake_queued_at: ago(3 * MIN),
+    shake_is_mine: false,
+    shake_owner_name: 'E2E Staff B',
+  });
+  const Q34 = row(34, { tea_queued_at: ago(5 * MIN), tea_is_mine: false });
+
+  it('Tea and Shake tabs list `ready` (pill "Ready", hidden ●), FIFO, counts; Waiting for tea lists a ready tea', async () => {
+    mockDb.rows = [Q34, R32, R31, R30, R33];
+    await mount();
+    expect(cardOrder('tea')).toEqual(['030', '031', '032', '034']);
+    expect(textOf(tab('tea'))).toBe('Tea · 4');
+    expect(screen.getByLabelText('Tea queue, 4 orders')).toBeOnTheScreen();
+    for (const t of ['030', '031']) {
+      expect(within(card('tea', t)).getByText('Ready')).toBeOnTheScreen();
+      const glyph = within(card('tea', t)).getByText('●', HIDDEN_OK);
+      expect(
+        (glyph as unknown as HostNode).props.importantForAccessibility === 'no' ||
+          [glyph as unknown as HostNode, ...ancestors(glyph)].some((n) => n.props.importantForAccessibility === 'no-hide-descendants'),
+      ).toBe(true);
+    }
+    expect(within(card('tea', '032')).getByText('Preparing')).toBeOnTheScreen();
+    expect(within(card('tea', '034')).getByText('In queue')).toBeOnTheScreen();
+    // No 11-B UI in 11-A: no filters, no Post-serve tab, no takeover.
+    expect(screen.queryByTestId('queue-filter-mine')).toBeNull();
+    expect(screen.queryByTestId('queue-tab-postserve')).toBeNull();
+    expect(screen.queryByText('Take over')).toBeNull();
+
+    await press(tab('shake'));
+    expect(cardOrder('shake')).toEqual(['033']);
+    expect(within(card('shake', '033')).getByText('Ready')).toBeOnTheScreen();
+    expect(textOf(tab('shake'))).toBe('Shake · 1');
+    // The four teas above have locked shakes: all four wait for tea, the ready ones included.
+    for (const t of ['030', '031', '032', '034']) expect(screen.getByTestId(`waiting-card-${t}`)).toBeOnTheScreen();
+  });
+
+  it('primaries: Start on queued (any owner); Mark ready / Mark served only on own open orders; none on others\'', async () => {
+    mockDb.rows = [Q34, R32, R31, R30, V12, R33];
+    await mount();
+    expect(textOf(primary('tea', '034'))).toBe('Start preparing');
+    expect(textOf(primary('tea', '012'))).toBe('Mark ready');
+    expect(primary('tea', '012').props.accessibilityLabel).toBe('Mark ready, token 0 1 2');
+    expect(textOf(primary('tea', '030'))).toBe('Mark served');
+    expect(primary('tea', '030').props.accessibilityLabel).toBe('Mark served, token 0 3 0');
+    expect(screen.queryByTestId('queue-action-tea-031')).toBeNull();
+    expect(screen.queryByTestId('queue-action-tea-032')).toBeNull();
+    await press(tab('shake'));
+    expect(screen.queryByTestId('queue-action-shake-033')).toBeNull();
+  });
+
+  it('own preparing → Mark ready sends step preparing; own ready → Mark served sends step ready', async () => {
+    mockDb.rows = [R30, V12];
+    await mount();
+    answerNext(okAdvance(12, 'tea', 'ready'));
+    mockDb.rows = [R30, { ...V12, tea_state: 'ready' }];
+    await press(primary('tea', '012'));
+    expect(bodyOf(0)).toEqual({ action: 'step', orderId: teaId(12), expectedState: 'preparing', idempotencyKey: expect.any(String) });
+    expect(textOf(primary('tea', '012'))).toBe('✓ Ready');
+    await advance(800);
+    expect(textOf(primary('tea', '012'))).toBe('Mark served');
+    expect(within(card('tea', '012')).getByText('Ready')).toBeOnTheScreen();
+
+    answerNext(okAdvance(30, 'tea', 'served'));
+    await press(primary('tea', '030'));
+    expect(bodyOf(1)).toEqual({ action: 'step', orderId: teaId(30), expectedState: 'ready', idempotencyKey: expect.any(String) });
+  });
+
+  const atPlace = (copy: string) => {
+    const el = screen.getByText(copy);
+    expect(screen.getAllByText(copy)).toHaveLength(1);
+    expect(inLiveRegion(el)).toBe(false);
+    expect(focused().some((t) => t.includes(copy))).toBe(true);
+    expect(announced()).toEqual([]);
+    expect(screen.queryByText(/ on the (tea|shake) counter: /)).toBeNull();
+    expect(vibrate).not.toHaveBeenCalled();
+    expect(onAccessChanged).not.toHaveBeenCalled();
+    return el;
+  };
+
+  it('not_next → "Token 011 is older. Start it first." at the card + one re-read', async () => {
+    mockDb.rows = [V14, V12];
+    await mount();
+    await advance(100);
+    const r = reads();
+    answerNext(refusal(409, 'not_next', { tokenNo: 11 }));
+    await press(primary('tea', '014'));
+    expect(reads()).toBe(r + 1);
+    const el = atPlace('Token 011 is older. Start it first.');
+    const ord = orderOf(rootOf(el));
+    expect(ord(el)).toBeGreaterThan(ord(primary('tea', '014')));
+    expect(ord(el)).toBeLessThan(ord(card('tea', '012')));
+  });
+
+  it.each([
+    [
+      'same centre',
+      { tokenNo: 12, kind: 'tea', orderId: teaId(12), centerId: CENTER, centerName: 'E2E Center' },
+      'Finish token 012 first.',
+    ],
+    [
+      'other centre',
+      { tokenNo: 7, kind: 'shake', orderId: shakeId(7), centerId: OTHER_CENTER, centerName: 'E2E Center B' },
+      'Finish your token at E2E Center B first.',
+    ],
+    [
+      'keys null (race, C-4)',
+      { tokenNo: null, kind: null, orderId: null, centerId: null, centerName: null },
+      'Finish your open token first.',
+    ],
+  ] as const)('open_token_exists, %s → its copy at the card + one re-read', async (_case, extra, copy) => {
+    mockDb.rows = [V14, V12];
+    await mount();
+    await advance(100);
+    const r = reads();
+    answerNext(refusal(409, 'open_token_exists', extra));
+    await press(primary('tea', '014'));
+    expect(reads()).toBe(r + 1);
+    const el = atPlace(copy);
+    const ord = orderOf(rootOf(el));
+    expect(ord(el)).toBeGreaterThan(ord(primary('tea', '014')));
+    expect(ord(el)).toBeLessThan(ord(card('tea', '012')));
+    // The refusal names the caller's own token, never the pressed one.
+    expect(screen.queryByText('Finish token 014 first.')).toBeNull();
+  });
+
+  it.each([
+    ['E2E Staff B', 'Token 012 was taken over by E2E Staff B.'],
+    [null, 'Token 012 was taken over by another staff member.'],
+  ] as const)('not_owner, re-read owner name %s → "%s"', async (name, copy) => {
+    mockDb.rows = [V14, V12];
+    await mount();
+    await advance(100);
+    const r = reads();
+    answerNext(refusal(409, 'not_owner', { tokenNo: 12 }));
+    // The re-read after the answer shows 012 held by someone else.
+    mockDb.rows = [V14, { ...V12, tea_is_mine: false, tea_owner_name: name }];
+    await press(primary('tea', '012'));
+    await flush();
+    expect(reads()).toBe(r + 1);
+    atPlace(copy);
+    expect(screen.queryByTestId('queue-action-tea-012')).toBeNull();
+  });
+
+  it('state_changed on Start, re-read shows another owner with a name → "Already started by E2E Staff B."', async () => {
+    mockDb.rows = [V14, V12];
+    await mount();
+    await advance(100);
+    answerNext(refusal(409, 'state_changed', { currentState: 'preparing', tokenNo: 14, visitStatus: 'active' }));
+    mockDb.rows = [{ ...V14, tea_state: 'preparing', tea_is_mine: false, tea_owner_name: 'E2E Staff B' }, V12];
+    await press(primary('tea', '014'));
+    await flush();
+    const el = within(card('tea', '014')).getByText('Already started by E2E Staff B.');
+    expect(inLiveRegion(el)).toBe(false);
+    expect(screen.queryByText(/Already updated on another phone/)).toBeNull();
+    expect(screen.queryByTestId('queue-action-tea-014')).toBeNull();
+    expect(announced()).toEqual([]);
+    expect(vibrate).not.toHaveBeenCalled();
+    expect(onAccessChanged).not.toHaveBeenCalled();
+  });
+
+  it('state_changed on Start, re-read shows another owner without a name → the 05 "Already updated on another phone. Now: Preparing."', async () => {
+    mockDb.rows = [V14, V12];
+    await mount();
+    await advance(100);
+    answerNext(refusal(409, 'state_changed', { currentState: 'preparing', tokenNo: 14, visitStatus: 'active' }));
+    mockDb.rows = [{ ...V14, tea_state: 'preparing', tea_is_mine: false, tea_owner_name: null }, V12];
+    await press(primary('tea', '014'));
+    await flush();
+    expect(within(card('tea', '014')).getByText('Already updated on another phone. Now: Preparing.')).toBeOnTheScreen();
+    expect(screen.queryByText(/Already started by/)).toBeNull();
+    expect(screen.queryByTestId('queue-action-tea-014')).toBeNull();
   });
 });

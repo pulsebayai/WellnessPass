@@ -2,11 +2,12 @@
 # 05 B8 — static tap count for the staff queue Maestro flows (AC-33, UX-AC-3; intent metric 1; spec Test strategy §5,
 # UX §2d). Green on arrival (Owner decision 4): it reads the tester's own flows and fails if a later edit adds a tap,
 # removes a wait or changes what is tapped. No device, no network, no secret.
-#   1. staff-queue.yaml: exactly one `# taps:start` and one `# taps:end` (start first); between them exactly 6 `tapOn`,
-#      in this order: queue-action-tea-${output.token} ×3, queue-tab-shake, queue-action-shake-${output.token} ×2
-#      (5 state changes + 1 counter switch); the flow prints "taps per visit: 5 staff + 1 switch" (evalScript).
-#   2. member-done-tea.yaml: same markers; exactly 5 `tapOn`: queue-action-tea ×2, queue-tab-shake,
-#      queue-action-shake ×2 (4 state changes + 1 switch); the member's tea_done is a runScript of scripts/queue.js
+#   1. staff-queue.yaml: exactly one `# taps:start` and one `# taps:end` (start first); between them exactly 8 `tapOn`,
+#      in this order: queue-action-tea-${output.token} ×4, queue-tab-shake, queue-action-shake-${output.token} ×3
+#      (7 state changes + 1 counter switch; 11 A8 compat: Start preparing → Mark ready → Mark served per drink, + Tea
+#      done); the flow prints "taps per visit: 7 staff + 1 switch" (evalScript).
+#   2. member-done-tea.yaml: same markers; exactly 7 `tapOn`: queue-action-tea ×3, queue-tab-shake,
+#      queue-action-shake ×3 (6 state changes + 1 switch; 11 A8 compat); the member's tea_done is a runScript of scripts/queue.js
 #      (0 staff taps) between the markers, and the wait for the poll after it is ≤ 6000 ms.
 #   3. staff-cancel-refund.yaml (designer B8, optional, taken): same markers; exactly 5 `tapOn` (cancel + refund, UX §2d):
 #      queue-more-tea-${output.v1Token}, "Cancel visit…", "Member left", the Refund checkbox, "Cancel visit and refund
@@ -88,13 +89,13 @@ SHAKE='id:queue-action-shake-${output.token}'
 TAB='id:queue-tab-shake'
 
 # 1.
-check_flow 'staff-queue' "$M/staff-queue.yaml" "$(printf '%s\n' "$TEA" "$TEA" "$TEA" "$TAB" "$SHAKE" "$SHAKE")"
-if grep -Eq "^- evalScript: \"?.*console\.log\('taps per visit: 5 staff \+ 1 switch'\)" "$M/staff-queue.yaml" 2>/dev/null; then
-  ok 'staff-queue: prints "taps per visit: 5 staff + 1 switch"'
-else bad 'staff-queue: prints "taps per visit: 5 staff + 1 switch"'; fi
+check_flow 'staff-queue' "$M/staff-queue.yaml" "$(printf '%s\n' "$TEA" "$TEA" "$TEA" "$TEA" "$TAB" "$SHAKE" "$SHAKE" "$SHAKE")"
+if grep -Eq "^- evalScript: \"?.*console\.log\('taps per visit: 7 staff \+ 1 switch'\)" "$M/staff-queue.yaml" 2>/dev/null; then
+  ok 'staff-queue: prints "taps per visit: 7 staff + 1 switch"'
+else bad 'staff-queue: prints "taps per visit: 7 staff + 1 switch"'; fi
 
 # 2.
-check_flow 'member-done-tea' "$M/member-done-tea.yaml" "$(printf '%s\n' "$TEA" "$TEA" "$TAB" "$SHAKE" "$SHAKE")"
+check_flow 'member-done-tea' "$M/member-done-tea.yaml" "$(printf '%s\n' "$TEA" "$TEA" "$TEA" "$TAB" "$SHAKE" "$SHAKE" "$SHAKE")"
 c2() {
   local f="$M/member-done-tea.yaml" b ln to
   [ -f "$f" ] || { echo "missing"; return 1; }
@@ -230,6 +231,46 @@ c9() {
 }
 if r="$(c9)"; then ok 'queue.js guest actions: guard first, print nothing'
 else bad 'queue.js guest actions: guard first, print nothing' "$r"; fi
+
+# 12. (11 A8; spec Test strategy §5 "FIFO and one-open hygiene"; cases 10–11 are reserved for 11-B's new flows)
+#   queue.js `drain`: its branch exists after the localhost guard, its first statement is `guestCenterId()` (E2E Center
+#   only), it cancels with `p_refund: false` and never `p_refund: true`; each of the six staff queue flows runs
+#   `queue.js` drain at e2e-center in onFlowStart and in onFlowComplete; in the flows that step orders, every wait
+#   for "Mark ready" / "Mark served" after a tap also requires `enabled: true`.
+c12() {
+  local f="$M/scripts/queue.js" why="" guard start stmt blk fl file hook
+  [ -f "$f" ] || { echo "queue.js missing"; return 1; }
+  guard="$(grep -n 'test(SUPABASE_URL)' "$f" | head -1 | cut -d: -f1)"
+  start="$(grep -nE "^\} else if \(ACTION === 'drain'\) \{" "$f" | head -1 | cut -d: -f1)"
+  if [ -z "$start" ]; then why="$why [drain: no branch]"
+  else
+    [ -n "$guard" ] && [ "$guard" -lt "$start" ] || why="$why [drain: before the localhost guard]"
+    stmt="$(awk -v s="$start" 'NR > s && $0 !~ /^[[:space:]]*(\/\/.*)?$/ { print; exit }' "$f")"
+    printf '%s' "$stmt" | grep -q 'guestCenterId()' || why="$why [drain: first statement is not guestCenterId()]"
+    blk="$(awk "/^\} else if \(ACTION === 'drain'\) \{/{on=1;next} on && /^\} else/{exit} on" "$f")"
+    printf '%s\n' "$blk" | grep -q 'p_refund: false' || why="$why [drain: no p_refund: false]"
+    printf '%s\n' "$blk" | grep -q 'p_refund: true' && why="$why [drain: p_refund: true]"
+  fi
+  for fl in staff-queue member-done-tea staff-counter-switch staff-cancel-refund staff-guest staff-guest-cancel; do
+    file="$M/$fl.yaml"
+    [ -f "$file" ] || { why="$why [$fl.yaml missing]"; continue; }
+    for hook in onFlowStart onFlowComplete; do
+      awk -v h="$hook" '
+        $0 ~ "^" h ":" { on = 1; next }
+        on && /^[^[:space:]]/ { exit }
+        on && /runScript:.*scripts\/queue\.js.*ACTION: *drain.*CENTER: *e2e-center/ { found = 1 }
+        END { exit !found }
+      ' "$file" || why="$why [$fl: no queue.js drain in $hook]"
+    done
+    if grep -Eq 'text: "Mark (ready|served), token' "$file"; then
+      grep -E 'visible: .*text: "Mark (ready|served), token' "$file" | grep -vq 'enabled: true' \
+        && why="$why [$fl: a Mark ready/served wait without enabled: true]"
+    fi
+  done
+  [ -z "$why" ] || { echo "$why"; return 1; }
+}
+if r="$(c12)"; then ok 'queue.js drain + the six staff flows drain before and after; Mark ready/served waits need enabled'
+else bad 'queue.js drain + the six staff flows drain before and after; Mark ready/served waits need enabled' "$r"; fi
 
 if [ "$fail" -ne 0 ]; then echo "maestro-taps: FAILURES"; exit 1; fi
 echo "maestro-taps: all ok"

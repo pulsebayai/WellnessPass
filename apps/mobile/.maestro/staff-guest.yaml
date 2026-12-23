@@ -6,7 +6,8 @@
 # visit", "Done" (3 outside the drink choices; counted statically by scripts/tests/maestro-taps.test.sh). The token is
 # shown before "Done" and read back through the service role (queue.js last_guest: exactly one active guest visit at
 # E2E Center today, so the flow's own). The tea card's summary names "guest" in the name slot. Staff then serve it to the
-# end with the 05 cards (Start preparing, Mark served, Tea done on the Shake tab, Start preparing, Mark served), each tap
+# end with the 05 cards (11 A8 compat: Start preparing, Mark ready, Mark served, Tea done on the Shake tab, Start
+# preparing, Mark ready, Mark served), each tap
 # followed by a wait for the server-confirmed next state; the server says completed / served with no ledger row.
 # Guests have no account: no member, membership or wallet is touched. Every guest visit is ended (onFlowStart /
 # onFlowComplete end_guests), so later flows' counts stay right.
@@ -14,9 +15,12 @@ appId: com.pulsebay.wellnesspass
 name: Staff guest visit, 6 taps to add, served to the end
 onFlowStart:
   - setAirplaneMode: disabled
+  # 11 A8: FIFO and one-open hygiene (spec Test strategy §5): E2E Center starts with no active visit.
+  - runScript: { file: scripts/queue.js, env: { ACTION: drain, CENTER: e2e-center } }
   - runScript: { file: scripts/queue.js, env: { ACTION: end_guests, CENTER: e2e-center } }
 onFlowComplete:
   - runScript: { file: scripts/queue.js, env: { ACTION: end_guests, CENTER: e2e-center } }
+  - runScript: { file: scripts/queue.js, env: { ACTION: drain, CENTER: e2e-center } }
 ---
 - clearState
 - runScript: scripts/settle.js
@@ -100,9 +104,14 @@ onFlowComplete:
 # UX-AC-B12: serve to the end with the 05 cards; no member app step.
 - tapOn: { id: "queue-action-tea-${output.gToken}" }
 - extendedWaitUntil:
-    visible: { id: "queue-action-tea-${output.gToken}", text: "Mark served, token ${output.gTokenSpoken}" }
+    visible: { id: "queue-action-tea-${output.gToken}", text: "Mark ready, token ${output.gTokenSpoken}", enabled: true }
     timeout: 10000
 - assertVisible: "Token ${output.gTokenSpoken}, guest, Ginger, hot, preparing, waiting .+\\."
+- tapOn: { id: "queue-action-tea-${output.gToken}" }
+- extendedWaitUntil:
+    visible: { id: "queue-action-tea-${output.gToken}", text: "Mark served, token ${output.gTokenSpoken}", enabled: true }
+    timeout: 10000
+- assertVisible: "Token ${output.gTokenSpoken}, guest, Ginger, hot, ready.*"
 - tapOn: { id: "queue-action-tea-${output.gToken}" }
 - extendedWaitUntil:
     visible: { id: "queue-action-tea-${output.gToken}", text: "Tea done, token ${output.gTokenSpoken}" }
@@ -127,7 +136,11 @@ onFlowComplete:
 - assertVisible: "Token ${output.gTokenSpoken}, guest, Vanilla, in queue, waiting .+\\."
 - tapOn: { id: "queue-action-shake-${output.gToken}" }
 - extendedWaitUntil:
-    visible: { id: "queue-action-shake-${output.gToken}", text: "Mark served, token ${output.gTokenSpoken}" }
+    visible: { id: "queue-action-shake-${output.gToken}", text: "Mark ready, token ${output.gTokenSpoken}", enabled: true }
+    timeout: 10000
+- tapOn: { id: "queue-action-shake-${output.gToken}" }
+- extendedWaitUntil:
+    visible: { id: "queue-action-shake-${output.gToken}", text: "Mark served, token ${output.gTokenSpoken}", enabled: true }
     timeout: 10000
 - tapOn: { id: "queue-action-shake-${output.gToken}" }
 - extendedWaitUntil:

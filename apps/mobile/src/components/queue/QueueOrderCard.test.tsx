@@ -359,7 +359,9 @@ describe('QueueOrderCard — action, beat, no answer, state_changed (UX-AC-4, 5,
     expect(requests()).toBe(1);
   });
 
-  it('answer → "✓ Preparing" for 800 ms, presses ignored, then "Mark served"; Vibration.vibrate ×1', async () => {
+  // 11 A8 (E-16): a confirmed Start makes the order this phone's own, so its next primary is "Mark ready" (spec "11-A
+  // compatibility strings") before any read.
+  it('answer → "✓ Preparing" for 800 ms, presses ignored, then "Mark ready"; Vibration.vibrate ×1', async () => {
     const held = hold();
     await render(<Harness rows={[row()]} />);
     await press(primary());
@@ -381,9 +383,9 @@ describe('QueueOrderCard — action, beat, no answer, state_changed (UX-AC-4, 5,
     expect(requests()).toBe(1);
 
     await advance(1);
-    expect(textOf(primary())).toBe('Mark served');
+    expect(textOf(primary())).toBe('Mark ready');
     expect(primary()).toBeEnabled();
-    expect(primary().props.accessibilityLabel).toBe('Mark served, token 0 1 2');
+    expect(primary().props.accessibilityLabel).toBe('Mark ready, token 0 1 2');
     expect(within(card()).getByText('Preparing')).toBeOnTheScreen();
     expect(vibrate).toHaveBeenCalledTimes(1);
     expect(onConfirmed).toHaveBeenCalledTimes(1);
@@ -435,12 +437,13 @@ describe('QueueOrderCard — action, beat, no answer, state_changed (UX-AC-4, 5,
     const frozenKey = bodyOf(0).idempotencyKey;
 
     // The screen's next read shows the order already in the target state.
-    await view.rerender(<Harness rows={[row({ tea_state: 'preparing', tea_state_changed_at: T0.toISOString() })]} />);
+    // 11 A8 (E-16): the read shows the order preparing and owned by this phone (`tea_is_mine`), so "Mark ready".
+    await view.rerender(<Harness rows={[row({ tea_state: 'preparing', tea_state_changed_at: T0.toISOString(), tea_is_mine: true })]} />);
     await flush();
     expect(within(card()).queryByText(ERROR_LINE)).toBeNull();
     expect(within(card()).queryByRole('button', { name: 'Try again' })).toBeNull();
     expect(within(card()).getByText('Preparing')).toBeOnTheScreen();
-    expect(textOf(primary())).toBe('Mark served');
+    expect(textOf(primary())).toBe('Mark ready');
     expect(primary()).toBeEnabled();
     expect(textOf(card())).not.toContain('✓ Preparing');
     expect(mockDrop).toHaveBeenCalled();
@@ -520,19 +523,19 @@ describe('QueueOrderCard — action, beat, no answer, state_changed (UX-AC-4, 5,
     expect(onConfirmed).toHaveBeenCalledTimes(1);
     await first.unmount();
 
-    // Shake preparing → Mark served: shake served completes the visit.
+    // Own shake ready → Mark served: shake served completes the visit (11 A8, E-16: the served edge starts at `ready`).
     vibrate.mockClear();
     onConfirmed.mockClear();
     held = hold();
     await render(
       <Harness
         kind="shake"
-        rows={[row({ tea_state: 'completed', shake_state: 'preparing', shake_queued_at: ago(2 * MIN) })]}
+        rows={[row({ tea_state: 'completed', shake_state: 'ready', shake_queued_at: ago(2 * MIN), shake_is_mine: true })]}
       />,
     );
     expect(textOf(primary('shake'))).toBe('Mark served');
     await press(primary('shake'));
-    expect(bodyOf(1)).toMatchObject({ action: 'step', orderId: SHAKE_1, expectedState: 'preparing' });
+    expect(bodyOf(1)).toMatchObject({ action: 'step', orderId: SHAKE_1, expectedState: 'ready' });
     expect(textOf(primary('shake'))).toBe('Marking served…');
     held.resolve(okBody('shake', 'served'));
     await flush();
@@ -912,5 +915,124 @@ describe('QueueOrderCard — 10 S10 shake ice (UX-AC-14, 15, 24, 26)', () => {
     expect(line.props.maxFontSizeMultiplier === undefined || Number(line.props.maxFontSizeMultiplier) >= 1.5).toBe(true);
     expect(flat(line)).toEqual(plain);
     expect(within(card('shake')).queryByText(/[❄❅❆🧊]/u, HIDDEN_OK)).toBeNull();
+  });
+});
+
+// 11 A8 — compat card (spec "11-A compatibility strings", C-3; AC-31 [A compat]; E-16).
+// Contract (tester, A8):
+//   - Start preparing on `queued` whatever `*_is_mine` says (FIFO gating is 11-B).
+//   - Own `preparing` (`tea_is_mine` / `shake_is_mine` true): pill "Preparing" ◐, primary "Mark ready" / busy
+//     "Marking ready…" / beat "✓ Ready", body `step {orderId, expectedState:'preparing'}`.
+//   - Own `ready`: pill "Ready" with a hidden "●", primary "Mark served" / "Marking served…" / "✓ Served", body `step
+//     {orderId, expectedState:'ready'}`; a tea that becomes `served` stays with "Served, drinking" + "Tea done".
+//   - Another staff member's open order (`*_is_mine` false): pill only, no `queue-action-…` element.
+//   - Tea `served` (no owner) keeps "Tea done".
+//   - `state_changed` on a Start, then a read showing the order open, not mine, `*_owner_name` set → the card's line
+//     reads "Already started by {name}." (no "Already updated…" line, no primary); name null → the 05 line stays.
+describe('QueueOrderCard — 11 A8 compat: ready, own-token primaries', () => {
+  it('own tea preparing → "Mark ready" / "Marking ready…" / "✓ Ready" → pill "Ready" ● + "Mark served" → step ready → "✓ Served" → Tea done', async () => {
+    let held = hold();
+    await render(<Harness rows={[row({ tea_state: 'preparing', tea_is_mine: true, tea_owner_name: 'E2E Staff' })]} />);
+    expect(within(card()).getByText('Preparing')).toBeOnTheScreen();
+    expect(textOf(primary())).toBe('Mark ready');
+    expect(primary().props.accessibilityLabel).toBe('Mark ready, token 0 1 2');
+    await press(primary());
+    expect(bodyOf(0)).toEqual({ action: 'step', orderId: TEA_1, expectedState: 'preparing', idempotencyKey: expect.any(String) });
+    expect(textOf(primary())).toBe('Marking ready…');
+    held.resolve(okBody('tea', 'ready', { ownerId: '00000000-0000-4000-8000-000000000002' }));
+    await flush();
+    expect(textOf(primary())).toBe('✓ Ready');
+    expect(primary()).toBeDisabled();
+    expect(vibrate).toHaveBeenCalledTimes(1);
+    await advance(800);
+    expect(within(card()).getByText('Ready')).toBeOnTheScreen();
+    const glyph = within(card()).getByText('●', HIDDEN_OK);
+    expect(isHidden(glyph)).toBe(true);
+    expect(textOf(primary())).toBe('Mark served');
+    expect(primary().props.accessibilityLabel).toBe('Mark served, token 0 1 2');
+    expect(String(screen.getByLabelText(/^Token 0 1 2, /).props.accessibilityLabel)).toMatch(/, ready[,.]/);
+
+    held = hold();
+    await press(primary());
+    expect(bodyOf(1)).toEqual({ action: 'step', orderId: TEA_1, expectedState: 'ready', idempotencyKey: expect.any(String) });
+    expect(bodyOf(1).idempotencyKey).not.toBe(bodyOf(0).idempotencyKey);
+    expect(textOf(primary())).toBe('Marking served…');
+    held.resolve(okBody('tea', 'served'));
+    await flush();
+    expect(textOf(primary())).toBe('✓ Served');
+    await advance(800);
+    expect(within(card()).getByText('Served, drinking')).toBeOnTheScreen();
+    expect(textOf(primary())).toBe('Tea done');
+  });
+
+  it('own shake preparing → "Mark ready", step preparing; own shake ready → "Mark served", step ready', async () => {
+    const shake = (over: Partial<StaffQueueRow>) =>
+      row({ tea_state: 'completed', shake_state: 'preparing', shake_queued_at: ago(2 * MIN), shake_is_mine: true, ...over });
+    hold();
+    const view = await render(<Harness kind="shake" rows={[shake({})]} />);
+    expect(within(card('shake')).getByText('Preparing')).toBeOnTheScreen();
+    expect(textOf(primary('shake'))).toBe('Mark ready');
+    await press(primary('shake'));
+    expect(bodyOf(0)).toEqual({ action: 'step', orderId: SHAKE_1, expectedState: 'preparing', idempotencyKey: expect.any(String) });
+    await view.unmount();
+
+    hold();
+    await render(<Harness kind="shake" rows={[shake({ shake_state: 'ready' })]} />);
+    expect(within(card('shake')).getByText('Ready')).toBeOnTheScreen();
+    expect(textOf(primary('shake'))).toBe('Mark served');
+    await press(primary('shake'));
+    expect(bodyOf(1)).toEqual({ action: 'step', orderId: SHAKE_1, expectedState: 'ready', idempotencyKey: expect.any(String) });
+  });
+
+  it.each([
+    ['tea', { tea_state: 'preparing' as const, tea_is_mine: false, tea_owner_name: 'E2E Staff B' }, 'Preparing'],
+    ['tea', { tea_state: 'ready' as const, tea_is_mine: false, tea_owner_name: 'E2E Staff B' }, 'Ready'],
+    ['tea', { tea_state: 'ready' as const, tea_is_mine: false, tea_owner_name: null }, 'Ready'],
+    ['shake', { tea_state: 'completed' as const, shake_state: 'preparing' as const, shake_queued_at: ago(MIN), shake_is_mine: false }, 'Preparing'],
+    ['shake', { tea_state: 'completed' as const, shake_state: 'ready' as const, shake_queued_at: ago(MIN), shake_is_mine: false }, 'Ready'],
+  ] as const)("another staff member's open %s order → pill only, no primary (%#)", async (kind, over, pill) => {
+    await render(<Harness kind={kind} rows={[row(over as Partial<StaffQueueRow>)]} />);
+    expect(within(card(kind)).getByText(pill)).toBeOnTheScreen();
+    expect(screen.queryByTestId(`queue-action-${kind}-012`)).toBeNull();
+    expect(within(card(kind)).queryByText(/^Mark (ready|served)$/)).toBeNull();
+    expect(requests()).toBe(0);
+  });
+
+  it('queued → Start preparing whatever tea_is_mine says; tea served (no owner) → Tea done', async () => {
+    const view = await render(<Harness rows={[row({ tea_is_mine: false })]} />);
+    expect(textOf(primary())).toBe('Start preparing');
+    await view.unmount();
+    await render(<Harness rows={[row({ tea_state: 'served', tea_is_mine: false, tea_owner_name: null })]} />);
+    expect(textOf(primary())).toBe('Tea done');
+  });
+
+  it('state_changed on Start + a read showing another owner with a name → "Already started by E2E Staff B.", no primary', async () => {
+    mockInvoke.mockResolvedValueOnce(refused('state_changed', { currentState: 'preparing', tokenNo: 12, visitStatus: 'active' }));
+    const view = await render(<Harness rows={[row()]} />);
+    await press(primary());
+    await view.rerender(
+      <Harness rows={[row({ tea_state: 'preparing', tea_is_mine: false, tea_owner_name: 'E2E Staff B', tea_state_changed_at: T0.toISOString() })]} />,
+    );
+    await flush();
+    const line = within(card()).getByText('Already started by E2E Staff B.');
+    expect(flat(line).color).not.toBe(colors.danger);
+    expect(within(card()).queryByText(/Already updated on another phone/)).toBeNull();
+    expect(screen.queryByTestId('queue-action-tea-012')).toBeNull();
+    expect(onRefusal).not.toHaveBeenCalled();
+    expect(vibrate).not.toHaveBeenCalled();
+    expect(announced()).toEqual([]);
+  });
+
+  it('state_changed on Start + a read showing another owner without a name → the 05 line stays, no primary', async () => {
+    mockInvoke.mockResolvedValueOnce(refused('state_changed', { currentState: 'preparing', tokenNo: 12, visitStatus: 'active' }));
+    const view = await render(<Harness rows={[row()]} />);
+    await press(primary());
+    await view.rerender(
+      <Harness rows={[row({ tea_state: 'preparing', tea_is_mine: false, tea_owner_name: null, tea_state_changed_at: T0.toISOString() })]} />,
+    );
+    await flush();
+    expect(within(card()).getByText('Already updated on another phone. Now: Preparing.')).toBeOnTheScreen();
+    expect(within(card()).queryByText(/Already started by/)).toBeNull();
+    expect(screen.queryByTestId('queue-action-tea-012')).toBeNull();
   });
 });

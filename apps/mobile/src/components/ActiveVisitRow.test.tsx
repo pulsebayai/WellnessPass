@@ -50,7 +50,7 @@ describe('ActiveVisitRow', () => {
     expect(screen.getByText('View your order · Token 012')).toBeOnTheScreen();
     expect(Number((StyleSheet.flatten(row.props.style) ?? {}).minHeight)).toBeGreaterThanOrEqual(48);
     // No order state on the wallet row (R-4).
-    expect(screen.queryByText(/In queue|Waiting for tea|Being prepared|Ready|Served|Done/)).toBeNull();
+    expect(screen.queryByText(/In queue|Waiting for tea|Being prepared|Ready, Collect!!|Ready|Served|Done/)).toBeNull();
 
     await fireEvent.press(row);
     expect(toStatus(CENTER_A)).toHaveLength(1);
@@ -116,5 +116,20 @@ describe('ActiveVisitRow — earlier service day (05 B6)', () => {
     await render(<ActiveVisitRow visit={today} />);
     expect(screen.getByRole('button', { name: 'View your order, token 0 1 2' })).toBeOnTheScreen();
     expect(nav.push).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// 11 A8 (spec "11-A compatibility strings"; E-16 ActiveVisitRow compat): a visit whose tea or shake is `ready` still
+// shows only the row (R-4: no order state on the wallet, "Ready, Collect!!" included). Additions only.
+// ---------------------------------------------------------------------------------------------
+describe('ActiveVisitRow — 11 A8 ready visit', () => {
+  it.each([
+    [{ tea_state: 'ready' }],
+    [{ tea_state: 'completed', shake_state: 'ready' }],
+  ] as const)('%o → the row only, no state text', async (over) => {
+    await render(<ActiveVisitRow visit={{ ...VISIT_A, ...over } as MyVisit} />);
+    expect(screen.getByRole('button', { name: 'View your order, token 0 1 2' })).toBeOnTheScreen();
+    expect(screen.queryByText(/Ready, Collect!!|Ready|Collect your/, { includeHiddenElements: true })).toBeNull();
   });
 });
