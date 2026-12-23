@@ -1,7 +1,7 @@
 // 14 S6 (batch W-SHIM; spec §3.7, §6.4, T6; A1-sentry-ok: `@sentry/react-native` works on web): `sentry.web.ts`
 // exports `initSentry()` and `Sentry` (with `wrap`), like native `sentry.ts`. Init options (exact):
 //   dsn = EXPO_PUBLIC_SENTRY_DSN, environment = EXPO_PUBLIC_WP_ENV, release = `wellnesspass@<expo version>`,
-//   dist = 'web', sendDefaultPii = false, tracesSampleRate = 0, beforeSend === scrubEvent (from @wp/domain),
+//   dist = 'web', sendDefaultPii = false, tracesSampleRate = 0, beforeSend(event, hint) = scrubEvent(event) (@wp/domain),
 //   beforeBreadcrumb drops categories ui.click / ui.input / ui.keypress / console (returns null) and passes every
 //   other breadcrumb through scrubEvent. No `expo-updates` import on web (no Session Replay, no tracing).
 // jest-expo resolves native files, so the `.web` file is loaded by its explicit path.
@@ -82,9 +82,32 @@ describe('14 S6 sentry.web (spec §3.7)', () => {
     expect(o.tracesSampleRate).toBe(0);
   });
 
-  it('beforeSend is scrubEvent from @wp/domain', () => {
+  // Sentry calls beforeSend(event, hint) (@sentry/core client.js), so the option is checked by behaviour with a hint
+  // as the second argument, not by identity: scrubEvent's own second parameter is its WeakSet, so passing scrubEvent
+  // itself would throw on the hint and drop every event (same reason native sentry.ts wraps it).
+  it('beforeSend(event, hint) returns exactly scrubEvent(event) (from @wp/domain): no throw, secrets removed', () => {
     const o = initOptions();
-    expect(o.beforeSend).toBe(scrubEvent);
+    const beforeSend = o.beforeSend as (e: unknown, hint: unknown) => unknown;
+    const event = {
+      event_id: 'e1',
+      message: 'pin-login failed for +91 90000 01234 with pin: 482915',
+      user: { phone: '+919000001234' },
+      request: { headers: { authorization: 'Bearer test-access-token', cookie: 'sb=test-cookie' } },
+      extra: { body: { phone: '9000001234', pin: '482915', refresh_token: 'test-refresh-token' } },
+      breadcrumbs: [{ category: 'fetch', message: 'call for 90000 01234' }],
+    };
+    const expected = scrubEvent(JSON.parse(JSON.stringify(event)));
+    let out: unknown;
+    expect(() => {
+      out = beforeSend(event, { event_id: 'x', originalException: new Error('x') });
+    }).not.toThrow();
+    expect(out).not.toBeNull();
+    expect(out).toEqual(expected);
+    const text = JSON.stringify(out);
+    expect(text).not.toMatch(/90000\s?01234|9000001234/);
+    expect(text).not.toMatch(/482915/);
+    expect(text).not.toMatch(/test-access-token|test-cookie|test-refresh-token/);
+    expect((out as { event_id: string }).event_id).toBe('e1');
   });
 
   it('no Session Replay or extra integrations are configured', () => {

@@ -5,6 +5,7 @@
 // `offline` → false, `online` → true; listeners removed on unmount; never calls `fetch`; never imports NetInfo.
 // jest-expo resolves native files, so the `.web` file is loaded by its explicit path.
 import { act, renderHook } from '@testing-library/react-native';
+import * as React from 'react';
 import { installWebGlobals, type WebGlobals } from '../test-utils/webGlobals';
 
 jest.mock('@react-native-community/netinfo', () => {
@@ -17,9 +18,15 @@ const { join } = jest.requireActual<{ join: (...p: string[]) => string }>('path'
 /* eslint-disable @typescript-eslint/no-require-imports -- jest.isolateModules needs require() to load a fresh module */
 
 type Hook = () => boolean;
+// A fresh copy of the module per test (isolateModules), but bound to the same React as the renderer: inside the
+// isolated registry `react` is mapped to this file's React instance, so the hook and RNTL share one React (a hook
+// loaded alone in isolation gets a second React copy → "Invalid hook call"). Everything else the module imports is
+// loaded fresh, as before.
+const sharedReact = React;
 function loadWeb(): Hook {
   let mod: Record<string, unknown> = {};
   jest.isolateModules(() => {
+    jest.doMock('react', () => sharedReact);
     mod = require('./useOnline.web');
   });
   return mod.useOnline as Hook;

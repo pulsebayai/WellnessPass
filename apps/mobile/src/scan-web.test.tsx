@@ -112,10 +112,17 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
-/** The nearest ancestor (or self) of `node` that has an onPress handler. */
-function pressable(node: { props: Record<string, unknown>; parent: unknown }): { props: Record<string, unknown> } {
-  let n: { props: Record<string, unknown>; parent: unknown } | null = node;
-  while (n && typeof n.props.onPress !== 'function') n = n.parent as typeof n;
+/**
+ * The nearest ancestor (or self) of `node` that receives the press. RNTL 14 walks the host tree only: a
+ * `Pressable`/`TouchableOpacity` renders a host `View` carrying `onClick` and the `onResponder*` handlers (the props
+ * `fireEvent.press` drives), not `onPress`; a host with `onPress` (e.g. `<Text onPress>`) still counts.
+ */
+type HostNode = { props: Record<string, unknown>; parent: unknown };
+function pressable(node: HostNode): HostNode {
+  const handles = (p: Record<string, unknown>) =>
+    typeof p.onPress === 'function' || typeof p.onClick === 'function' || typeof p.onResponderRelease === 'function';
+  let n: HostNode | null = node;
+  while (n && !handles(n.props)) n = n.parent as HostNode | null;
   if (!n) throw new Error('"Back to home" has no pressable ancestor');
   return n;
 }
@@ -137,8 +144,11 @@ describe('14 S6 /scan on web (scan.web.tsx; AC-11, C-1)', () => {
     const view = await render(<Scan />);
     const button = pressable(screen.getByText('Back to home') as never);
     const style = StyleSheet.flatten(button.props.style as never) ?? {};
-    const size = Math.max(Number((style as Record<string, unknown>).minHeight ?? 0), Number((style as Record<string, unknown>).height ?? 0));
+    const st = style as Record<string, unknown>;
+    const size = Math.max(Number(st.minHeight ?? 0), Number(st.height ?? 0));
     expect(size).toBeGreaterThanOrEqual(48);
+    const width = Math.max(Number(st.minWidth ?? 0), Number(st.width ?? 0));
+    expect(width).toBeGreaterThanOrEqual(48);
     expect(nav.replace).not.toHaveBeenCalled();
     await fireEvent.press(screen.getByText('Back to home'));
     expect(nav.replace).toHaveBeenCalledTimes(1);
