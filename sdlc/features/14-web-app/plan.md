@@ -1292,3 +1292,20 @@ Checked against spec (approved), ux f15d68f, architecture.md, CLAUDE.md, and 11'
 #### orchestrator · S14 (R40) · 2026-12-24
 - Owner confirmed 24 Dec 08:30 IST (dashboard screenshot): dev web-app project `wellnesspass-app-dev` Root Directory empty (placeholder `./`). S14 dev items complete; staging/prod rows stay R1.1 checklist items (S22).
 
+
+#### tester · step S15b (single: session, idle watcher; R33 + R34) · 2026-12-24
+- **Read:** CLAUDE.md, architecture.md, plan S15b + rulings R33/R34 + Files-that-change/Tests rows, spec §6.3 R33/R34 and T6 "S15 ruling tests", `lib/webPlatform.web.ts` (read-only), the S10/S15a describes of `webPlatform.web.test.ts`, `test-utils/webGlobals.ts`.
+- **Produced:** `test: 14 S15b R33 refresh takeover + R34 future last-input (red)` (1782440): **new** `apps/mobile/src/lib/webPlatform.web.refresh.test.ts` (own `supabase`/`auth` mock with `startAutoRefresh`/`stopAutoRefresh` as resolving `jest.fn`; the S10 mock is not edited; 6 cases per spec T6 R33); `apps/mobile/src/lib/webPlatform.web.test.ts` appended describe "14 S15b webPlatform.web — S15 R34 future last-input" (3 cases; reuses the existing mock, no existing line changed). Local: eslint and mobile `tsc` clean, `test-pitfalls` 14/14, mobile jest 913 tests / 6 failed (exactly the reds below).
+- **Red:** ci run **51498329376** on 1782440, job `unit` **159150665395**: failure, `Tests: 6 failed, 907 passed, 913 total`, only these:
+  - R33 (2) staff hidden > 30 min then visible → sign-out, event stopped; later visible SIGNED_IN → start once: `startAutoRefresh` expected 1 call, received 0 (no takeover yet).
+  - R33 (3) after the takeover hidden → stop once …: `stopAutoRefresh` expected 1 call, received 0.
+  - R33 (4) after the takeover, SIGNED_IN while hidden → no call; next visible → start once: `startAutoRefresh` expected 1, received 0.
+  - R33 (6) rejecting start/stop swallowed: `startAutoRefresh` expected 2 calls, received 0 (the swallow assertion `unhandled = []` follows it).
+  - R34 (1) stored now + 2 h at install → warning at 28 min, sign-out at 30 min: 0 warnings at 28:00 (the future value is taken as the last input).
+  - R34 (2) storage event with now + 1 h ignored: 0 warnings by 29:59.999 (the event moved the last input into the future).
+  - Pass today by design (guards): R33 (1) no stopped event → never a start/stop call (staff within limit, member past 31 min); R33 (5) signed out after the takeover → hide/show call neither; R34 (3) a value exactly now (storage event, and stored value read at a check) is accepted (guards `v > now`, not `>=`).
+  - Other jobs of that run: lint, typecheck, build success; the rest not awaited (fast lane).
+- **testIDs for the builder:** none (unit tests only).
+- **State:** S15b red as specified; builder S15b may start (`webPlatform.web.ts` only: `refreshOwned`, `onVisibility` branch, `SIGNED_IN` start, `storedLastInput`/`onStorage` future checks). Handoff commit pushed only if no run is in flight (L-8). `plan-14B.md` untouched and unstaged.
+- **Assumptions:** [Certain] the watcher's visibility listener is the window capture listener (`g.addEventListener('visibilitychange', onVisibility, true)`), so the tests dispatch through `webGlobals.windowEvents` with a `stopImmediatePropagation` spy. [Likely] the builder calls `startAutoRefresh`/`stopAutoRefresh` on `deps.supabase.auth`; the S10 mock in `webPlatform.web.test.ts` has no such methods, which is fine because no S10/S15a/R34 case produces a stopped visibility event followed by a sign-in or hide (the S10 hidden-tab case ends signed out, and each case loads a fresh module). [Likely] R33 (6) detects a missing `.catch` through `process.on('unhandledRejection')` after two real `setImmediate` turns (`setImmediate` not faked in that file).
+- **Next:** builder S15b → full green run → verifier S15b reads red run 51498329376 (`unit` 159150665395).
