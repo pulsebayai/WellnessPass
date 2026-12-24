@@ -1,0 +1,431 @@
+# Plan: Wellness Pass in the browser — feature 14, milestone 14-B (staff flow on web)
+Spec: ./spec.md (approved 23 Dec; "14-A / 14-B split" l.871–875, OD-5 decided 23 Dec 21:50 IST: counter device = **laptop**) · UX: ./ux.md §0, §2, §4, §6 (§4 is a tablet-era delta; re-checked for the laptop in B1) · 14-A plan: ./plan.md (rulings R1–R17, W-1..W-6, lessons L-1..L-10 apply unchanged) · Release: R1.1 · Status: **approved 24 Dec 13:54 IST (owner: "start 14B in parallel"; owner default, standing instruction 22 Dec 23:09), architect-reviewed 24 Dec** (DC-1..DC-8 ruled as R18–R30 below; rows marked "(R2x)" were amended by the architect; not committed)
+Owner decision 24 Dec 07:13 IST: **fast-lane batching for the low-risk screen steps, to finish as early as possible.** This plan therefore has one screen batch (B2), and keeps as singles only what CLAUDE.md forbids batching.
+Inputs read: spec.md (14-B split, files hint, §6.3 idle, §6.8 wake, T6/T9 parity maps), ux.md, plan.md (14-A steps, rulings, Deviations, AC map 14-B), 11's staff screens on `/home/claude/wp-11` at **e002c19** (`feat/11-queue-workflow`, B9 review fixes; B9–B12 open). Line numbers below are from e002c19 [Certain for that commit]. They may move by the time 11-B merges, so the tester re-reads them at B0.
+
+## Preconditions and locks
+- **Start gate (merge order 11-A → 14-A → 11-B → 14-B):** 14-A merged (plan.md S20) and its S21 dev proof PASS; 11-B merged (11 plan B10) and its post-merge proof read (11 B11, by dispatch per owner 23 Dec 12:01). [Certain: roadmap merge order]
+- **Branch:** `feat/14-web-app-b`, from main after both merges. It contains `14-web-app`, so the active feature folder is unchanged (CLAUDE.md). It gets its own draft PR. 14-A's branch is closed at merge.
+- **Locks:** none needed. No migration, no SQL. `architecture.md` changes only if a B1 ruling changes D-71's text. The expected answer is that it does not: every recommendation below stays inside W-1..W-6 and spec §3.12. If one does change D-71, that edit needs the architecture lock, so the orchestrator asks for it on main before B1 closes. [Likely: none needed]
+- **Pre-work allowed before the gate:** the tester may draft B2–B4 specs against 11's head (wp-11), but must not push them before B0. The designer and architect may run B1 as soon as 11-B's screens are frozen (11 B9 PASS).
+
+## Scope
+In scope: the staff screens on web, centred in the 600 px column and used at laptop width with keyboard and mouse/trackpad first:
+- Queue: Refresh and Sign out on web, tab bar and My queue/All keyboard, hidden tab lists kept out of the Tab order, decorative glyphs hidden, page titles.
+- Centre chooser: keyboard radios and glyphs.
+- Sheets (cancel, guest, takeover, More) checked as dialogs.
+- Not served: Refresh and title.
+- Idle sign-out on the Queue, and in-flight queue actions never cut by it (14-A P-10; by construction plus `click` as input, R26; no `holdIdle`).
+- Staff parity Playwright specs, including all 11-B flows and the tap counts.
+- The laptop check rows in the R1.1 release checklist (proposal; the release record is not edited here).
+
+Out of scope:
+- Any SQL, migration, Edge Function, `console-admin`, `packages/**`, CI workflow (`ci.yml`, `deploy.yml`, `regression.yml`, `android-e2e.yml`), `app.json`/`app.config.ts`/`package.json`/lockfile, `metro.config.js`, `eas.json`, native folders.
+- `apps/web/**` source; the TV; the console.
+- Keyboard shortcuts for queue actions (ux §4: none in R1.1); vibration on web (ux §4: none).
+- A tablet redesign; a laptop layout beyond the 600 px column (ux §0.2); Screen Wake Lock (DC-1 recommends none).
+- `sdlc/releases/R1.1.md` (B9 proposes its rows; the orchestrator applies them).
+
+**Hard limits (the verifier checks every diff):** 14-A's hard limits (plan.md l.10–20) apply unchanged. In addition:
+- Shared native files are edited **only** as their row in "Files that change" says (W-1..W-6). Any other line is `Blocked - needs planner` (files) or `Blocked - needs architect` (a W-rule question).
+- The 11 jest suites (`apps/mobile/src/components/queue/*.test.tsx`, `StaffHome`/`StaffCenterChooser`/`HomeScreen`/`ConnectionStatusLine` suites, `lib/queue.test.ts`, `lib/useQueueAction.test.ts`, `lib/useStaffQueue.test.ts`) stay **unedited** and green. They run as native, so they are the Android proof (W-6).
+- `apps/web/e2e/web-app/playwright.config.ts` is not edited. The laptop width comes from the existing `web-app-desktop` project plus a per-describe `test.use({ viewport })` (P-B4).
+- Writes only through pool staff/members (`+91 90000 6xxxx–9xxxx`) at throwaway centres `e2e-tmp-<runId>-<n>` (spec §T9 l.815, 11 `docs/test-data.md` pool staff). Never a fixture wallet. Never staging/prod.
+
+**Step loop:** D-44 fast lane exactly as plan.md l.22. CI jobs read for red: `unit` (jt/st) and `web-app e2e` (pw-web). Every code step ends with `pnpm lint && pnpm typecheck && pnpm test && pnpm build` locally. L-1 (exact-set sweep before each `test:` commit), L-3, L-6, L-8, L-9 and L-10 bind as in 14-A.
+
+## Open design calls (named; **all ruled 24 Dec by the architect, see "Architect rulings R18–R30"**; the table below is the planner's original recommendation, kept for the record; where a ruling differs, the ruling wins)
+Each call has a recommended answer, which the B2–B4 steps below assume. If a ruling differs, the planner amends this file in B1 (`plan:`) before the tester starts. (Architect 24 Dec: done here; differences: DC-2 exact contract incl. Space, DC-5 no observer, DC-6 file split, DC-7 option (a) not (b), DC-8 no `holdIdle`; plus R20 for the centre chooser.)
+| # | Call | Owner of the call | Recommendation (assumed below) | Why it is open |
+|---|---|---|---|---|
+| DC-1 | Screen wake on the counter laptop (spec §6.8) | designer | **No Wake Lock in R1.1.** The release checklist sets the laptop's power plan (display/sleep off while plugged in) as a set-up step. | Spec §6.8 left it to 14-B. A laptop has OS power settings, which a tablet does not. Hidden → polling paused is correct (D-57). |
+| DC-2 | Counter tab bar keyboard (ux §0.3: `tablist`, Left/Right move, Enter/Space select) | architect | New `webTabProps(o: { groupId: string; index: number; selectedIndex: number; count: number; onSelect: (i: number) => void })` in `lib/webProps` (native frozen `{}`; web `{ tabIndex, dataSet: { wpTab }, 'aria-selected': index === selectedIndex, onKeyDown }`, Left/Right only, wrap-around, then focus the new tab in `requestAnimationFrame`, same shape as `webRadioProps`). Cost: aligned edit of the export-name pin `web-app-source.test.ts` l.154 (+`webTabProps`), needs an owner-default ruling (L-1). | RNW maps `accessibilityState.selected` → `aria-selected` [Likely, as R15 found for `checked` the opposite; the architect verifies], but there is no arrow-key handling, and `webRadioProps` returns `aria-checked`, which is wrong on a tab. |
+| DC-3 | Where Refresh and Sign out go in the Queue header at 600 px (ux §4: Add guest, Change, Refresh, Sign out, More; wrap before shrinking below 48 px) | designer + architect | **A second header row, web only:** new `components/web/WebQueueBar.tsx` (native `null`) / `.web.tsx`, placed directly after the header `</View>` (QueueScreen l.1217). It holds "Refresh" (B2) and "Sign out" (B4), right-aligned, ≥ 48 px. The existing header and its style stay untouched (W-1). Laptop budget (designer restates ux §4 for 1366 × 768 at 100 % zoom): header + bar + status line + filter + heading + tab bar ≤ 50 % of the viewport height. | Changing `s.header` to `flexWrap` would alter Android layout (W-rules forbid style changes in shared files). |
+| DC-4 | How the Queue's Sign out reaches the solicited sign-out path | architect | QueueScreen `Props` gains optional `onSignOut?: () => void`. StaffHome passes its existing `onSignOut`, which comes from `index.tsx` `signOut` (l.97–103, "not read as unsolicited"). QueueScreen passes it on only to `<WebQueueBar>`. Native renders nothing new. | Calling `signOutLocal` directly from the bar would trip index.tsx's unsolicited-`SIGNED_OUT` rule ("Your access changed"). |
+| DC-5 | Hidden counter lists remain in the DOM with `opacity: 0` (QueueScreen l.1117–1123, l.1151–1157), so Tab reaches invisible buttons on web (breaks UX-AC-W2 "every focused element is fully visible") | architect | New `webInertProps(hidden: boolean)` in `lib/webProps` (native frozen `{}`; web `hidden ? { 'aria-hidden': true, dataSet: { wpInert: '1' } } : {}`). `installWebPlatform()` adds one `MutationObserver` that mirrors `data-wp-inert="1"` to the `inert` attribute (Chromium ≥ 102, Safari ≥ 15.5). One spread on each of the two list containers. Cost: the same l.154 aligned edit as DC-2. | RNW drops `accessibilityElementsHidden`/`importantForAccessibility` (R12 finding), and `inert` is not an RNW prop [Uncertain: the architect verifies whether RNW 0.21.4 forwards `inert`; if it does, no observer is needed]. |
+| DC-6 | Decorative glyphs hidden only by `importantForAccessibility="no"` (not `accessibilityElementsHidden`), so the R12 rule test does not see them | architect | **R12 extended for 14-B files:** spread `{...webHiddenProps()}` on every glyph Text with `importantForAccessibility="no"` in the 14-B file list too (sites in "Files that change"). The tester adds a second per-element rule `R12B_FILES` (append-only new test). The `StaffCenterChooser` radio dot View (l.96) is included. | Spec §3.12 named only `accessibilityElementsHidden`. The UX intent (ux W4, designer S11 ruling) covers every glyph. |
+| DC-7 | Page titles "Queue · Wellness Pass" / home "Wellness Pass" for the in-place staff branch (ux §0.9). R11 allows `useWebTitle` only in route screens, and `index.tsx` writes "Wellness Pass" as the parent, after any child. | architect | `index.tsx` keeps its R11 line unchanged. `StaffHome.tsx` gets no title. **QueueScreen calls nothing.** Instead `index.tsx`'s exact line becomes `useWebTitle(userId ? webHomeTitle : null)`, where `webHomeTitle` is a `useState` in index set by a callback prop `onWebTitle?: (t: string) => void` passed through HomeScreen → StaffHome, which reports `'Queue · Wellness Pass'` while the Queue shows and `'Wellness Pass'` otherwise. **Alternative (b), simpler, also acceptable:** R11 is amended so `QueueScreen` may call `useWebTitle('Queue · Wellness Pass')`, and index passes `null` in staff mode while the Queue shows. The architect picks one; the plan assumes (b) because it touches fewer files (see B2 rows). | Parent effects run after child effects, so a child title is overwritten (R11 analysis). |
+| DC-8 | Where `holdIdle` wraps in-flight queue actions (ux §2 "An in-flight queue action finishes first"; P-10) | architect | `lib/webPlatform.ts` (native) exports `holdIdle(): () => void` returning a shared no-op; `.web.ts` increments a hold count and returns a once-only release that decrements it. When it reaches 0 past the deadline, it signs out at once. `lib/queue.ts` `invokeQueueAction` (l.99) wraps its body in `const release = holdIdle(); try { … } finally { release(); }`. This is the single choke point: `useQueueAction` l.62 is its only caller [Certain: grep on e002c19]. | It is a session behaviour change, so it goes in single step B4. It touches an 11 lib file. |
+
+## Architect rulings R18–R30 (24 Dec 2026; B1 design calls)
+Basis: architecture.md D-71 (a)–(h), plan.md W-1..W-6 and R1–R17, spec §3.12/§3.13/§6.3, ux §0/§2/§4, OD-5 (laptop). react-native-web (RNW) facts were read in `node_modules/.pnpm/react-native-web@0.21.4_react-dom@19.3.0_react@19.3.0__react@19.3.0/node_modules/react-native-web/dist` [Certain for 0.21.4]; 11-B source facts at wp-11 e002c19 [Certain for that commit; B0 re-reads]. Every ruling stays inside W-1..W-6 and D-71; **none changes D-71's decision text**, so no architecture lock action is needed before B2. "Owner default" = standing instruction 22 Dec 23:09 (no new security or privacy risk, no test weakened). Rulings that need the owner are marked **owner**.
+
+**RNW 0.21.4 facts used below (verified):**
+- F-a `createDOMProps` passes `aria-selected` (or `accessibilitySelected`) to the DOM; it never reads `accessibilityState` (no `accessibilityState` in `modules/createDOMProps/index.js`), so `accessibilityState={{ selected }}` gives **no** `aria-selected` on web.
+- F-b `Pressable` sets `tabIndex` 0 by default and honours an explicit `tabIndex` (`exports/Pressable/index.js` l.118–122); it composes `onKeyDown`: its press handler first, then ours (l.111–115).
+- F-c `PressResponder.isValidKeyPress` (`modules/usePressEvents/PressResponder.js` l.66–71): **Enter** presses any Pressable; **Space** presses only `role="button"` or a `<button>`. So Space does nothing on `role="tab"` or `role="radio"` today.
+- F-d `inert` is in `forwardedProps.accessibilityProps` (`modules/forwardedProps/index.js` l.58), forwarded by `View`, and not in `createDOMProps`' excluded list, so it reaches the DOM; React DOM 19.3 treats `inert` as a boolean attribute (`react-dom-client.production.js` l.14574). **RNW forwards `inert`; no MutationObserver is needed.**
+- F-e `accessible` and `importantForAccessibility`/`accessibilityElementsHidden` are dropped on web (R12); the `accessible` tablist/radiogroup Views therefore add no tab stop.
+
+- **R18 (DC-1) No Screen Wake Lock in R1.1 — owner default.** A hidden or sleeping page pauses polling and reads once on return (D-57, D-71 amendment); the counter laptop's power plan is a set-up step (release row 1). No code, no test. Revisit only if the staging laptop check shows the display sleeping during service.
+- **R19 (DC-2) Counter tab bar keyboard: new `webTabProps` — owner default for the l.154 aligned edit.**
+  - Contract (web): `webTabProps(o: { groupId: string; index: number; selectedIndex: number; count: number; onSelect: (i: number) => void }): { tabIndex: 0 | -1; 'aria-selected': boolean; dataSet: { wpTab: string }; onKeyDown: (e) => void }`. `tabIndex` = 0 for `index === (selectedIndex < 0 ? 0 : selectedIndex)`, else −1. `'aria-selected'` = `index === selectedIndex` (F-a). `dataSet.wpTab` = `` `${groupId}:${index}` ``. `onKeyDown` (key = `e.nativeEvent?.key ?? e.key`): **ArrowLeft** → `i = (index − 1 + count) % count`, **ArrowRight** → `i = (index + 1) % count`; then `preventDefault()`, `onSelect(i)` (automatic activation: switching counters is a local view change), and in `requestAnimationFrame` focus `[data-wp-tab="${groupId}:${i}"]`. **Space** (`' '` or `'Spacebar'`) → `preventDefault()` (no page scroll) and `onSelect(index)` (F-c: RNW does not press a tab on Space). **Enter is not handled** (RNW already presses on Enter, F-c; handling it too would select twice). Any other key untouched (Tab leaves the bar; Up/Down scroll the page). Native `webProps.ts`: returns the shared frozen `{}`. A private helper shared with `webRadioProps` is allowed; the exported shapes are exact.
+  - `CounterTabBar.tsx` exact (the plan row's "array the file already maps over" is wrong: the file renders three `<Tab>` elements by hand, and the `Pressable` is inside the local `Tab` component, as `ChoiceTile` was in R16): `useId` added to a `react` import (merged with `useContext`); one module constant `const TABS: readonly CounterTab[] = ['tea', 'shake', 'postserve'];` after the `CounterTab` type; in `CounterTabBar` `const groupId = useId();` and `const selectedIndex = TABS.indexOf(selected);` after `bottomInset`; each of the three `<Tab>` gets `tab={{ groupId, index: <0|1|2>, selectedIndex, count: 3, onSelect: (j) => onSelect(TABS[j]) }}`; `Tab` gets a required prop `tab: Parameters<typeof webTabProps>[0]` and spreads `{...webTabProps(tab)}` on its `Pressable`; one import line for `webTabProps`. `accessibilityState={{ selected }}` stays (Android). Nothing else.
+  - Keyboard activation count for a counter switch = 1 key (arrow), matching Maestro's 1 tap.
+- **R20 (new; plan row correction) Radio groups in 14-B.**
+  - `QueueFilter.tsx` (select-on-arrow is right: the filter is a local view toggle): `import { useId } from 'react';` (new import line; the file imports nothing from `react` today); in `QueueFilter` `const groupId = useId();` and `const selectedIndex = SEGMENTS.findIndex((x) => x.value === value);`; `SEGMENTS.map((seg, i) => …)`; each `Pressable` spreads `{...webRadioProps({ groupId, index: i, selectedIndex, count: SEGMENTS.length, onSelect: (j) => { if (SEGMENTS[j].value !== value) onChange(SEGMENTS[j].value); } })}`. Web gets `aria-checked` (R15).
+  - `StaffCenterChooser.tsx`: a row's `onPress` **commits** (`onChoose` stores the centre and opens its Queue or closes the Change modal), so select-on-arrow would open the wrong centre's Queue. Rows spread `{...webRadioProps({ groupId, index: i, selectedIndex, count: sorted.length, onSelect: () => undefined })}` with `const groupId = useId();` before `const sorted`, `const selectedIndex = sorted.findIndex((c) => c.id === selectedId);` after it, and `sorted.map((c, i) => …)`: on web arrows **move focus only**, Enter or a click commits (F-c), `aria-checked` marks the current centre in the Change variant and none on a first choice (axe needs `aria-checked` on `role="radio"`; F-a means it is absent today). No new export; `webRadioProps` unchanged (S12-pinned). Space does not commit (F-c; a commit needs Enter or a click, same as a link list).
+- **R21 (DC-3) Refresh and Sign out in a native-null second header row — as recommended.** `components/web/WebQueueBar.tsx` (native `null`) / `.web.tsx`, placed directly after the header `</View>` (QueueScreen l.1217 at e002c19); `s.header` untouched (W-1). Laptop budget for the tester now (the designer's ux §4 restatement follows, not gating): viewport 1366 × 768 CSS px at 100 % zoom (Playwright `LAPTOP`), header + bar + status line + filter + list heading + tab bar ≤ 384 px; the 600 px column centred; tab bar inside the column at the viewport bottom.
+- **R22 (DC-4) Queue Sign out → index's solicited path — as recommended, in single step B4.** `QueueScreen` `Props` + `onSignOut?: () => void`, passed only to `<WebQueueBar onSignOut={onSignOut} />`; `StaffHome` passes its own `onSignOut` prop (which comes from `index.tsx` `signOut`, l.110 at the 14 head, "not read as unsolicited"). Never call `signOutLocal` from the bar. The More sheet's existing Sign out stays (Android, unchanged).
+- **R23 (DC-5) Hidden counter lists: `webInertProps(hidden)` = `{ inert: true }` — owner default for the l.154 aligned edit.** Web: `hidden ? INERT : EMPTY`, both module-level frozen (`INERT = Object.freeze({ inert: true })`, `EMPTY = Object.freeze({})`); native: the shared frozen `{}`. **No `aria-hidden`** (inert already removes the subtree from the accessibility tree; `aria-hidden` on a subtree that is still focusable in a browser without `inert` is an axe `aria-hidden-focus` failure). **No MutationObserver** and no `webPlatform.web.ts` change in B2 (F-d). QueueScreen exact: `{...webInertProps(!visible)}` appended to the opening tag of the two list containers (l.1117 and l.1151 at e002c19; the argument is textually the same expression as their `accessibilityElementsHidden`). Browser floor: `inert` is in Chromium ≥ 102, Safari ≥ 15.5, Firefox ≥ 112; an older browser keeps today's behaviour (focusable hidden list), not a break [Certain for the listed engines].
+- **R24 (DC-6) Glyph rule for 14-B files — owner default (append-only tests).**
+  - The existing R12 matcher hits **any** `accessibilityElementsHidden` attribute, including `={!visible}`. QueueScreen's only such sites are the two list containers, where `webHiddenProps()` would hide the visible list too. So **QueueScreen is not added to `R12_FILES`.**
+  - `R12_FILES` append (files with a static `accessibilityElementsHidden`): B2 `components/StaffCenterChooser.tsx`, `components/queue/QueueOrderCard.tsx`, `components/queue/TakeOverSheet.tsx`, `components/queue/GuestVisitSheet.tsx`, `components/ConnectionStatusLine.tsx`, `components/HomeScreen.tsx`; B3 `components/queue/CancelSheet.tsx`.
+  - New `R12B_FILES` rule (append-only new test): every opening element whose `importantForAccessibility` is the **string literal** `"no"` spreads `webHiddenProps()` (expressions such as `{visible ? 'auto' : 'no-hide-descendants'}` are not matched). B2 files: `components/queue/QueueScreen.tsx`, `components/StaffCenterChooser.tsx`, `components/queue/QueueOrderCard.tsx`, `components/queue/GuestTag.tsx`; B3: `components/queue/NotServedScreen.tsx`. An element that is in both rules carries one spread.
+  - New `R-INERT` rule (append-only new test): in `QueueScreen.tsx` every opening element with a non-literal `accessibilityElementsHidden={<expr>}` spreads `webInertProps(<expr>)` with the same expression text; non-vacuity ≥ 2 sites.
+  - New list check (append-only, own constant; `WEB_ONLY_ARIA` itself is not edited): no inline `aria-selected=` or `inert=` in non-`.web` files under `components/` and `app/`.
+  - Guard: an R12B site whose subtree contains a focusable element (a `Pressable` or `TextInput`) → `Blocked - needs architect` (none at e002c19: all sites are glyph `Text`s, an `ActivityIndicator` and the chooser's radio-dot `View`).
+- **R25 (DC-7) Page titles: option (a), index stays the only title writer (R11 unchanged).** Option (b) needed an R11 amendment and touched one more file; (a) does not.
+  - `app/index.tsx` exact: `const [webHomeTitle, setWebHomeTitle] = useState('Wellness Pass');` with the other state; the R11 line (l.80 at the 14 head) becomes `useWebTitle(userId ? webHomeTitle : null);`; `<HomeScreen … onWebTitle={IS_WEB ? setWebHomeTitle : undefined} />` (W-3 form; `IS_WEB` import line from `../lib/webCaps`). Native passes `undefined`, so native renders exactly as today.
+  - `HomeScreen.tsx`: `Props` + `onWebTitle?: (t: string) => void`, passed as `onWebTitle={onWebTitle}` to `<StaffHome>` only.
+  - `StaffHome.tsx`: `Props` + `onWebTitle?: (t: string) => void`; before the first early return: `const queueShown = !(needsChoice || centers.length === 0) && current != null;` and `useEffect(() => { onWebTitle?.(queueShown ? 'Queue · Wellness Pass' : 'Wellness Pass'); return () => onWebTitle?.('Wellness Pass'); }, [queueShown, onWebTitle]);` (the cleanup restores the home title when StaffHome unmounts: Member view, sign-out). Sheets and the Change modal do not change the title (they are dialogs). `QueueScreen` calls no title hook.
+  - Not served keeps its route title (`app/queue/not-served.tsx`, R11); back on `/` index's `useFocusEffect` re-applies `webHomeTitle`.
+- **R26 (DC-8) No `holdIdle`; a bare `click` counts as input — owner default; stays in single step B4 (session).**
+  - Why the hold is not needed: every queue action is started by a user activation (all `actions.send`/`retry` callers at e002c19 are button handlers: QueueScreen l.475/482, QueueOrderCard l.239–240, CancelSheet, GuestVisitSheet, TakeOverSheet, VisitStatusScreen), and that activation is idle input, which restarts the 30-min clock; `invokeQueueAction` settles within `QUEUE_ACTION_TIMEOUT_MS` = 10 s (`packages/domain/src/queue.ts` l.112). Even with the 15 s storage-write throttle seen by another tab, the earliest sign-out is ≥ 29 min 45 s after the click. ux §2 "an in-flight queue action finishes first" therefore holds by construction.
+  - Gap closed instead: a screen-reader activation can fire `click` without `pointerdown`. `installIdle()` adds `'click'` to its input event list (`['pointerdown', 'keydown', 'touchstart', 'click']`, same capture + passive options). One token in `webPlatform.web.ts`; native sibling unchanged.
+  - Consequences: `lib/queue.ts` (an 11 file) is **not edited**; `holdIdle` and `queue-hold.test.ts` are dropped; `webPlatform.ts`/`.web.ts` get no new export.
+- **R27 Staff flow specs run on `web-app-desktop` and `web-app-webkit` only — owner default (no test edited; owner may veto).** Each new `staff-*.spec.ts` starts with `test.skip(({}, info) => info.project.name === 'web-app-chromium', 'R27: Pixel 7 adds no counter coverage (OD-5 laptop)')`; no config edit. Staff cases appended to `a11y.spec.ts`/`polling.spec.ts` still run on all three projects (axe, 320 CSS px reflow and polling pause stay covered at phone width). **Coverage lost:** automated staff flows at phone width with touch emulation (Pixel 7, 412 CSS px, `hasTouch`, mobile Chromium UA), i.e. a staff member using a phone browser as the counter device; remaining cover: manual release rows (D-71 checklist "one Android phone in Chrome"; TalkBack row 6), the Android APK Maestro flows for the same screens, and the a11y/polling cases on Pixel. **Saving:** one of three serial (`workers: 1`) passes of every staff spec per `web-app e2e` run, ≈ 10–15 min per run over ≈ 6 runs [Uncertain: measured at B2], and less risk of the job-time target (risk 3).
+- **R28 Loop savings (process, no rule change).** (1) B1 is satisfied by this section: the tester may write B2 tests as soon as B0 passes; the spec §3.14 and ux §4 copies (R30) are made when those files are free and do not gate B2. (2) Apply the `mobile-e2e` label before B4's **builder** push (after the tester's red run), so B4's green run is also the full suite incl. android e2e; B5 then becomes a verifier reading of that run (re-run only if main moved, L-6). (3) Start B6 (reviewer) on B4's head while its CI runs.
+- **R29 Batching (owner decision 24 Dec 07:13).** W-STAFF = B2 stays one batch. **B3 and B4 stay single** (recommended): B3's tests drive the refund writers (`cancel` with `refund:true`, `refund`; CLAUDE.md "ledger/credit writes", I-5 precedent), B4 is a session control (Sign out, idle input). **owner option:** folding B3 into W-STAFF saves ≈ 1.5 h (one red run, one builder pass, one green run, one verifier pass); its source diff is only spreads, Refresh and a title, and the refund request is unchanged, but the rule as written covers it, so only the owner can waive it. Folding B4 is not recommended (it changes sign-out behaviour; 14-A kept S9/S10 single).
+- **R30 Text that must change later (not edited now; orchestrator routes to the owning role when the files are free).**
+  - spec.md: new §3.14 "14-B web rules" = R19–R26; §6.3 heading "Shared-tablet" → "Shared counter device" and the input list + `click` (R26); §6.8 "counter tablet" → "counter laptop", no wake lock (R18); T6 bullet "an in-flight queue action delays sign-out until it settles" (l.739) → "a bare `click` counts as input; a queue action therefore restarts the clock and settles (≤ 10 s) long before any sign-out" (R26); T10 L-1 list + `web-app-source.test.ts` l.154 for 14-B (R19/R23); 14-B split bullet "tablet checks on staging (Android Chrome tablet + iPad Safari)" → laptop + second engine (OD-5); R-8 "OD-5 device still undecided" → decided (laptop).
+  - ux.md: §4 heading and landscape budget restated for the laptop (R21 numbers); §2 in-flight bullet kept, with "(by construction, R26)".
+  - architecture.md (14 holds the architecture lock; one `arch:` commit at 14-B close-out): release checklist "from 14" sentence: "the staff queue flow on the pilot tablet's real browser … idle sign-out on a shared tablet" → "on the pilot counter laptop's browser (OD-5) … on the shared counter laptop"; D-71 accepted risks "a shared tablet stays signed in" → "a shared counter device". No decision text changes.
+
+## Files that change
+"mobile" = `apps/mobile/src/`. Line numbers are at wp-11 e002c19. Every R12/R12B spread is appended to the glyph's opening tag. Each file gains one import line `import { … } from '<rel>/lib/webProps';`, placed directly after its `lib/theme` import.
+
+**Source (builder)**
+| Path | New/Mod | Exact change | Step |
+|---|---|---|---|
+| `mobile/lib/webProps.ts` / `webProps.web.ts` | mod | + `webTabProps(o)` (R19) and `webInertProps(hidden)` (R23). Native returns the same frozen `{}`; web exactly as R19/R23. | B2 |
+| ~~`mobile/lib/webPlatform.web.ts` DC-5 inert mirror~~ | — | **dropped (R23: RNW forwards `inert`)** | — |
+| `mobile/lib/webPlatform.web.ts` | mod | (R26) `'click'` appended to the idle input event list in `installIdle()`; nothing else; no new export; native `webPlatform.ts` unchanged | B4 |
+| ~~`mobile/lib/queue.ts`~~ | — | **dropped (R26: no `holdIdle`); `lib/queue.ts` is not edited by 14-B** | — |
+| `mobile/components/web/WebQueueBar.tsx` / `.web.tsx` | new | `WebQueueBar({ onRefresh, onSignOut }: { onRefresh: () => void; onSignOut?: () => void })`. Native: `null`. Web (B2): a row, right-aligned, holding `<WebRefreshButton label="Refresh queue" onPress={onRefresh} />`. B4 adds a "Sign out" `Pressable` (`testID="queue-signout-button"`, role button, label "Sign out", ≥ 48 px, green text style as HomeScreen `signOut`) when `onSignOut` is given. | B2, B4 |
+| `mobile/components/queue/QueueScreen.tsx` | mod | B2: import `WebQueueBar`; `<WebQueueBar onRefresh={() => void queue.refresh()} />` directly after the header `</View>` (l.1217); `{...webInertProps(!visible)}` on the two list containers (l.1117, l.1151; R23); R12B spreads on glyphs l.240, l.1224, l.1236, l.1348, l.1374 (R24). **No title hook (R25).** B4: `Props` + `onSignOut?: () => void`, passed as `onSignOut={onSignOut}` to `WebQueueBar` (R22). Nothing else. | B2, B4 |
+| `mobile/components/queue/CounterTabBar.tsx` | mod | exactly R19: `useId` in the `react` import, `TABS` constant, `groupId`/`selectedIndex` lines, `tab={…}` on the three `<Tab>`, `Tab` prop `tab` + `{...webTabProps(tab)}` on its `Pressable`, one `webProps` import line | B2 |
+| `mobile/components/queue/QueueFilter.tsx` | mod | exactly R20: `import { useId } from 'react';`, `groupId`/`selectedIndex` lines, `map((seg, i) …)`, `{...webRadioProps({ … })}` on the `Pressable` (R15 gives `aria-checked`) | B2 |
+| `mobile/components/StaffCenterChooser.tsx` | mod | exactly R20 (focus-only `onSelect: () => undefined`, `useId`, `selectedIndex`, `map((c, i) …)`); R12 "i" l.75; R12B radio dot View l.96 (R24) | B2 |
+| `mobile/components/queue/QueueOrderCard.tsx` | mod | R12 l.333; R12B l.290, l.358, l.371, l.719 | B2 |
+| `mobile/components/queue/TakeOverSheet.tsx` | mod | R12 l.184 | B2 |
+| `mobile/components/queue/GuestVisitSheet.tsx` | mod | R12 `ActivityIndicator` l.489 (its `ChoiceGroup`s already carry S12's keyboard, R16) | B2 |
+| `mobile/components/queue/GuestTag.tsx` | mod | R12B l.11 | B2 |
+| `mobile/components/ConnectionStatusLine.tsx` | mod | R12 l.37, l.55 | B2 |
+| `mobile/components/HomeScreen.tsx` | mod | R12 "i" l.137 (14-A carry-forward, plan.md l.1065/1074). Keep 14-A's `WebRefreshButton` line (S11 deviation) through any 11-B merge. | B2 |
+| `mobile/app/index.tsx` | mod | exactly R25 (option (a)): `webHomeTitle` state line, the R11 line → `useWebTitle(userId ? webHomeTitle : null);`, `onWebTitle={IS_WEB ? setWebHomeTitle : undefined}` on `<HomeScreen>`, one `IS_WEB` import line | B2 |
+| `mobile/components/HomeScreen.tsx`, `StaffHome.tsx` | mod | exactly R25: `onWebTitle?` prop (HomeScreen passes it to `<StaffHome>` only; StaffHome: `queueShown` line + the one `useEffect` with cleanup, before the first early return) | B2 |
+| `mobile/components/StaffHome.tsx` | mod | B4: `onSignOut={onSignOut}` on `<QueueScreen>` (DC-4) | B4 |
+| `mobile/components/queue/CancelSheet.tsx` | mod | R12 l.289, l.306 (no other change; request path untouched) | B3 |
+| `mobile/components/queue/NotServedScreen.tsx` | mod | import `WebRefreshButton`; `<WebRefreshButton label="Refresh list" onPress={() => void onPullRefresh()} />` as the last child of the header row that holds Back (l.180–187); R12B l.210, l.297, l.332, l.352 | B3 |
+| `mobile/app/queue/not-served.tsx` | mod | `useWebTitle('Not served · Wellness Pass')`, called unconditionally (route file, R11) | B3 |
+
+**Tests (tester)**
+| Path | New/Mod | Covers | Step |
+|---|---|---|---|
+| `mobile/lib/webProps.test.ts`, `webProps.web.test.ts` | mod (cases appended) | DC-2/DC-5 helper values; native frozen `{}` identity | B2 |
+| `scripts/tests/web-app-source.test.ts` | **mod l.154 (aligned edit; owner default, R19/R23):** export list = exactly `['webHeadingProps', 'webHiddenProps', 'webInertProps', 'webRadioProps', 'webSubmitProps', 'webTabProps', 'webTextInputProps']`; append-only (R24): `R12_FILES` + the exact R24 list (QueueScreen **not** added), new `R12B_FILES` rule (string literal `"no"` only), new `R-INERT` rule (QueueScreen), new own-constant check: no inline `aria-selected=`/`inert=` in non-`.web` files | W-rules, R12/R12B/R-INERT | B2 (B3 appends `CancelSheet` to R12, `NotServedScreen` to R12B) |
+| `mobile/components/web/WebQueueBar.test.tsx` (native null), `WebQueueBar.web.test.tsx` | new | bar renders Refresh; Sign out only with `onSignOut` (B4 appends) | B2, B4 |
+| `mobile/lib/webPlatform.web.test.ts` | mod (cases appended) | (R26) a bare `click` (no pointerdown) writes `wp_last_input_at` and is registered capture + passive; a click at 29 min defers the sign-out to click + 30 min. No B2 case (R23 dropped the mirror). | B4 |
+| ~~`mobile/lib/queue-hold.test.ts`~~ | — | **dropped (R26)** | — |
+| `apps/web/e2e/web-app/test-utils/staff.ts` | new | pool-staff sign-in, throwaway centre with a role, `checkInPoolMember`, click-count wrapper (`counted(page)`), Queue locators, laptop viewport constant `LAPTOP = { width: 1366, height: 768 }` | B2 |
+| `apps/web/e2e/web-app/staff-signin.spec.ts` | new | `signin-staff`, `staff-center-chooser`, `staff-multi-center` parity; chooser radios by arrow keys; Change | B2 |
+| `apps/web/e2e/web-app/staff-queue.spec.ts` | new | `staff-queue`, `staff-counter-switch`, `staff-fifo` parity; tab bar Left/Right + Enter/Space; My queue/All arrows; Refresh re-reads; title; tap counts = `maestro-taps.test.sh` totals; laptop layout | B2 |
+| `apps/web/e2e/web-app/staff-post-serve.spec.ts` | new | Post-serve tab, staff Tea done, member Done with tea removes the row | B2 |
+| `apps/web/e2e/web-app/staff-takeover.spec.ts` | new | `staff-takeover` parity: 2 clicks with confirm; sheet = dialog (focus title, Tab trapped, Esc keeps, focus returns) | B2 |
+| `apps/web/e2e/web-app/staff-guest.spec.ts` | new | `staff-guest` parity incl. ice at a throwaway centre with ice; guest sheet as dialog; radios by keyboard | B2 |
+| `apps/web/e2e/web-app/staff-member-view.spec.ts` | new | `staff-member-view`, `staff-checkin-member-view` (web: More → Member view → wallet; check-in via `/checkin/<slug>`) | B2 |
+| `apps/web/e2e/web-app/staff-access.spec.ts` | new | `access-changed` parity: pool staff role revoked via admin-db while on the Queue → existing access-changed path, no crash | B2 |
+| `apps/web/e2e/web-app/a11y.spec.ts`, `polling.spec.ts` | mod (cases appended; 14-A files) | axe on chooser, Queue (each tab), each sheet, Not served (B3); one h1; 48/56 px; reflow 320 CSS px on Queue; hidden lists not focusable; glyphs hidden; staff polling pause (AC-12) | B2, B3 |
+| `apps/web/e2e/web-app/staff-cancel.spec.ts` | new | `staff-cancel-refund`, `staff-guest-cancel`, Not served refund | B3 |
+| `apps/web/e2e/web-app/idle.spec.ts` | mod (cases appended) | Queue idle case; `queue-signout-button`; in-flight action defers sign-out | B4 |
+
+## Steps
+**Ordering:** B0 → B1 → B2 → B3 → B4 → B5 → B6 → B7 → B8 → B9. One step on CI at a time. While B2 is on CI, the tester drafts B3/B4 tests and pushes them only in their own step (L-8).
+
+- [ ] **B0. Pre-flight** (trivial; orchestrator + tester).
+  - Confirm the start gate: 14-A S20 merged, S21 PASS, 11-B B10 merged, 11 B11 read.
+  - Branch `feat/14-web-app-b` from `origin/main`; draft PR with this plan linked.
+  - Tester: re-read every line number in "Files that change" on the merged head and record the deltas in the handoff (the builder uses the handoff's numbers). Confirm `maestro-taps.test.sh` totals per flow (expected from 11 B7: staff-queue 8 = 7 staff + 1 switch; staff-takeover takeover = 2). Confirm the pool-staff helper names from 11 `docs/test-data.md`. Run the L-1 baseline sweep.
+  - Any `Files that change` row whose target moved or vanished in 11-B → `Blocked - needs planner`.
+  - Proof: handoff lists main SHA, BASE_14B, the line-number table and the tap totals.
+  - Size 0.1.
+
+- [ ] **B1. Design calls DC-1..DC-8** — **architect 24 Dec: ruled in "Architect rulings R18–R30"; B1 is reduced to the verifier check of those rulings and the later R30 doc copies, and does not gate B2's tests (R28).** Original text kept below: (trivial lane; designer `design:` for DC-1/DC-3 → ux.md §4 restated for the laptop; architect `arch:` → spec.md new §3.14 "14-B web rules" for DC-2..DC-8; planner `plan:` amends this file if any ruling differs from the recommendation; verifier check).
+  - Owner-default items (standing instruction 22 Dec 23:09, no new security or privacy risk expected), logged as such:
+    - the l.154 aligned edit (stricter, nothing weakened);
+    - DC-1 "no wake lock".
+  - Anything that raises a new risk goes to the owner.
+  - Proof: spec §3.14 and ux §4 commits; this file's DC table marked "ruled" with the commit ids.
+  - Out of scope: code, tests.
+  - Size 0.3.
+
+- [ ] **B2. Staff screens on web** (batch **W-STAFF**; fast. One `test:` commit, one red run, one builder pass, one green run, one verifier pass).
+  - **Interfaces:** as in "Files that change" for B2:
+    - `webTabProps`, `webInertProps`, `WebQueueBar` (Refresh only);
+    - QueueScreen B2 edits; CounterTabBar, QueueFilter, StaffCenterChooser keyboard;
+    - R12/R12B spreads in QueueOrderCard, TakeOverSheet, GuestVisitSheet, GuestTag, ConnectionStatusLine, HomeScreen, StaffCenterChooser, QueueScreen;
+    - DC-7 titles (R25: index, HomeScreen, StaffHome; no QueueScreen title);
+    - ~~DC-5 inert mirror~~ (dropped, R23).
+  - **Copy:** reused only. "Refresh" (ux §0.4, label "Refresh queue"); titles per ux §0.9. No new string.
+  - **Tests first (one `test:` commit):**
+    - jt: `webProps*.test.ts` appended (R19 `webTabProps` shape and keys incl. Space and "Enter not handled"; R23 `webInertProps` frozen `INERT`/`EMPTY` identity; native frozen `{}`); `WebQueueBar*.test.tsx` new.
+    - st: `web-app-source.test.ts` l.154 aligned edit, R24 `R12_FILES` append, new `R12B_FILES` and `R-INERT` rules, own-constant no inline `aria-selected=`/`inert=`.
+    - pw-web new: `staff-signin`, `staff-queue`, `staff-post-serve`, `staff-takeover`, `staff-guest`, `staff-member-view`, `staff-access` `.spec.ts`; `a11y.spec.ts` + `polling.spec.ts` staff cases appended. Chooser: arrows move focus only, Enter opens the Queue (R20); tabs: Left/Right select, Space selects, `aria-selected` (R19); hidden lists carry `inert` and take no focus (R23).
+    - **Every staff spec is tagged `@desktop`**, so it runs on `web-app-desktop` (laptop first, OD-5) and `web-app-webkit`; **each `staff-*.spec.ts` skips `web-app-chromium` (R27)**; the appended `a11y`/`polling` staff cases run on all three projects.
+    - A `test.describe('laptop', …)` in `staff-queue.spec.ts` uses `test.use({ viewport: LAPTOP })` and asserts:
+      - the column is 600 px and centred;
+      - the tab bar sits inside the column at the viewport bottom;
+      - the DC-3 height budget holds;
+      - no horizontal scroll at 100 % and at 200 % zoom (CSS 683 px width);
+      - every queue action and tab is reachable by Tab/Enter/Space with a visible focus ring, and no focused element is hidden under the tab bar.
+    - **Tap counts:** `counted(page)` wraps `click`/`press` between the same markers as `maestro-taps.test.sh`. Totals are asserted equal to B0's recorded values. Keyboard runs assert the same number of activations.
+    - Tester lists testIDs. Expected: none new except those named. Existing `queue-add-guest`, `queue-notice`, `queue-card-line-*` and `web-refresh-button` are reused.
+  - **Red (record per test, one line each):**
+    - `unit`: missing exports/modules, R12/R12B rule failures.
+    - `web-app e2e`: no Refresh on the Queue, wrong title, arrow keys inert on tabs/filter/chooser, focus reaches hidden lists, glyphs exposed, axe findings.
+    - Parity cases that pass on arrival (expected: start/ready/served/takeover/guest flows, since 14-A's shims already run them) are recorded as "green on arrival", not as reds.
+  - **Builder:** the B2 rows only, plus the listed testIDs.
+  - **Proof:**
+    - W-STAFF full green run, attempt 1.
+    - Every 11 jest suite named in Hard limits green unedited.
+    - `mobile-native-unchanged` green.
+    - `build-output.spec.ts` budget ≤ 900 KB gz (record size).
+    - Local `pnpm lint && pnpm typecheck && pnpm test && pnpm build`.
+    - `web-app e2e` job time recorded (risk 3).
+  - **Verifier (*mobile* + *web UI/e2e*):**
+    - W-1..W-6 per diff: native files show only spreads, import lines, the `useId` lines, the `WebQueueBar` element, and exactly the R19/R20/R25 lines (CounterTabBar `TABS`/`tab`, QueueFilter and chooser `groupId`/`selectedIndex`/map index, index/HomeScreen/StaffHome title lines). No style, text or `Platform.OS` change. No inline `aria-*`/`tabIndex`/`inert`. `IS_WEB` only in `app/index.tsx` in the R25 form.
+    - Copy exact vs ux; titles exact; testIDs ⊆ the tester list.
+    - The only existing-assertion edit is l.154.
+    - Writes only by pool staff/members at throwaway centres. No name, phone or token in titles or URLs (ux §0.11).
+  - Size 1.4 (≈ 6 h elapsed; R23 drops the mirror, R27 drops one staff-spec pass per run).
+
+- [ ] **B3. Not served, cancel and refund on web** (**single**: drives `queue-action` `cancel` with `refund:true` and `refund`, the ledger refund writers (D-55). Never batched, by the CLAUDE.md "ledger/credit writes" rule, I-5 precedent).
+  - **Interfaces:**
+    - `CancelSheet.tsx` R12 spreads only: the request body, idempotency handling and copy are unchanged.
+    - `NotServedScreen.tsx` Refresh + R12B.
+    - `app/queue/not-served.tsx` title.
+  - **Tests first:**
+    - pw-web new `staff-cancel.spec.ts` (`@desktop`):
+      - cancel sheet as a dialog (focus title, Tab trapped, Esc = keep, focus returns to the card menu trigger);
+      - reason picker by keyboard;
+      - cancel + refund for a pool member at a throwaway centre → exactly one `refund` ledger row + notes + audit (admin-db read);
+      - recovery: `page.route` lets the POST reach the server then aborts the response; the retry carries the same `idempotencyKey`; still exactly one refund;
+      - request body keys byte-equal to the native contract;
+      - guest cancel → no ledger row and refund not offered;
+      - Not served: Refresh ("Refresh list") re-reads, title "Not served · Wellness Pass", refund from the list → one refund, second tap → `already_refunded` copy.
+    - `a11y.spec.ts` appended (Not served, cancel sheet).
+    - st `R12_FILES`/`R12B_FILES` append `CancelSheet`, `NotServedScreen`.
+  - **Red:**
+    - `web-app e2e`: Refresh missing, title wrong, glyphs exposed.
+    - `unit`: R12/R12B rule.
+    - Refund/cancel parity cases expected green on arrival (recorded).
+  - **Builder:** the B3 rows.
+  - **Proof:** full green run; `CancelSheet.test.tsx`, `NotServedScreen.test.tsx`, `useQueueAction.test.ts` green unedited.
+  - **Verifier (*mobile* + ledger client):**
+    - `CancelSheet.tsx` diff = spreads + one import.
+    - No change in `lib/queue.ts`/`useQueueAction.ts` in this step.
+    - Refunds only on pool members at throwaway centres; never a fixture wallet; no test reads or writes a ledger row except through the function and the read-only admin-db check.
+  - Size 0.5 (≈ 2.5 h).
+
+- [ ] **B4. Queue Sign out, idle on the Queue, `click` as idle input** (**single**: PIN/auth/session). **Architect 24 Dec (R26): no `holdIdle`, no `queue.ts` edit, no `queue-hold.test.ts`; struck items below are dropped. R28: apply `mobile-e2e` before the builder push so this green run also serves B5.**
+  - **Interfaces:**
+    - ~~`holdIdle(): () => void`~~ → `installIdle()` input events + `'click'` (R26);
+    - ~~`invokeQueueAction` try/finally~~;
+    - `WebQueueBar` Sign out (`queue-signout-button`);
+    - `QueueScreen` `onSignOut?`; `StaffHome` passes `onSignOut` (DC-4).
+  - **Tests first:**
+    - jt `webPlatform.web.test.ts` appended (R26): `click` registered capture + passive; a bare `click` writes `wp_last_input_at`; a click at 29 min → no sign-out at 30 min, sign-out at click + 30 min with reason `idle`. (Hold cases, the native `holdIdle` case and `queue-hold.test.ts` are dropped.)
+    - jt `WebQueueBar.web.test.tsx` appended: Sign out only with `onSignOut`, calls it once.
+    - pw-web `idle.spec.ts` appended (clock):
+      - pool staff on the Queue: the 28-min dialog appears with focus on its title;
+      - Stay signed in resets;
+      - at 30 min: signed out with "You were signed out after 30 minutes without activity.";
+      - `queue-signout-button` → Sign in with **no** info line (never "Your access changed"), auth key gone, back shows Sign in with no flash (W9), other tab follows;
+      - in-flight case (R26, replaces the hold case): staff idle 29 min, then Start on a card (the `queue-action` answer delayed ≤ 10 s by `page.route`) → the state change is shown once and no sign-out happens before click + 30 min; then the sign-out with the idle line.
+    - Tester lists testIDs: `queue-signout-button`.
+  - **Red:**
+    - `unit`: the bare-`click` cases (no listener).
+    - `web-app e2e`: no `queue-signout-button`. (The in-flight e2e case is expected green on arrival: Playwright's click also sends `pointerdown`; recorded, not a red.)
+  - **Builder:** the B4 rows + the testID.
+  - **Proof:** full green run **incl. android e2e (label, R28)**; `lib/queue.test.ts`, `useQueueAction.test.ts`, `QueueScreen.test.tsx`, `StaffHome` suites green unedited; `mobile-native-unchanged` green.
+  - **Verifier (*mobile* + session):**
+    - `scope: 'local'` only; Sign out goes through index's solicited path.
+    - `webPlatform.web.ts` diff = the one `'click'` token; `lib/queue.ts` and `useQueueAction.ts` untouched.
+    - Member accounts never warn or sign out on idle; testIDs ⊆ list.
+  - Size 0.4 (≈ 2 h + android in the same run).
+
+- [ ] **B5. Full suite + labelled Android run** (single). **R28: if B4's green run already carried the `mobile-e2e` label on the final head (main unchanged), B5 is the verifier's reading of that run, ≈ 0.5 h; otherwise as below.**
+  - On the head after B4 (merge main first if it moved, L-6): label `mobile-e2e`; full PR suite green on **attempt 1**, including `web-app e2e` (Chromium, WebKit, desktop) and **android e2e (all flows)**.
+  - One cold E2E APK build is expected (`src/**` fingerprint inputs changed); the verifier records `E2E APK: cache miss` as expected.
+  - Verifier:
+    - `git diff --name-only origin/main...HEAD` ⊆ "Files that change" + recorded deviations;
+    - existing tests changed = l.154 only (+ append-only lists);
+    - fills "Proof of done";
+    - records the `web-app e2e` job time.
+  - Size 0.4 (≈ 2 h incl. the cold APK).
+
+- [ ] **B6. Reviewer** (read-only, one pass over the whole 14-B diff, since the diff is small and UI-only).
+  - Checks: W-rules in every shared file, Android output unchanged, DC rulings applied as written, idle/hold semantics, Sign out path, refund request unchanged, dialogs and focus, copy, tap counts, test edits = approved list.
+  - No Important finding is a merge precondition. Findings → owning role through the normal loop.
+  - Size 0.2.
+
+- [ ] **B7. Merge** (single; **pre-approved per fast track (5)**; Claude merges and reports right after).
+  - Conditions (all required):
+    - B5 green on the final head (attempt 1, incl. android e2e and web-app e2e);
+    - verifier PASS; B6 has no open Important finding;
+    - no existing test edited beyond the approved list;
+    - no `regression.yml` run in flight;
+    - outside 02:15–03:45 and 14:10–15:30 IST.
+  - Any condition unmet → stop, ask the owner.
+  - Merge commit (no squash/rebase), then watch `deploy.yml` on dev:
+    - step 0 passes; `db push` no-op;
+    - functions redeploy unchanged;
+    - web app deploys to `wellnesspass-app-dev.vercel.app`;
+    - EAS `dev` update published (JS changed, no new build).
+  - Record the merge SHA and the deploy run id.
+  - Size 0.1.
+
+- [ ] **B8. Post-merge proof: hand-dispatched dev regression** (trivial reading + verifier; owner 23 Dec 12:01: no nightly wait).
+  - `gh workflow run regression.yml -f target=dev` on main (outside 02:15–03:45 IST). Read attempt 1:
+    - web-app `@hosted` green; `@dev-write` staff cases green (if the tester tagged staff writes `@dev-write`; they run only on dev);
+    - existing hosted suites, reconciliation parts 1–8 (part 8 still 0 mismatches after web staff actions) and timing gates unchanged vs the last green; `android e2e` green.
+  - A hosted-only failure → owning role, fix forward.
+  - Size 0.2.
+
+- [ ] **B9. 14-B close-out proposal** (trivial; planner drafts, orchestrator routes on main).
+  - Roadmap row 14 → "shipped (dev, <date>, 14-A #<PR>, 14-B #<PR>)".
+  - R1.1 release checklist rows for `sdlc/releases/R1.1.md` (OD-5 laptop, below).
+  - Follow-ups: any DC deferred, WebKit-on-label fallback if the job time is over target.
+  - Size 0.1.
+
+### R1.1 release checklist rows proposed by 14-B (staging; owner; OD-5 laptop)
+1. **Laptop set-up (DC-1):** the pilot counter laptop's power plan keeps the display and the system awake while plugged in. The browser is current Chrome (Edge also acceptable); the staging web-app URL is bookmarked; autofill offers no saved PIN (tap "Never").
+2. **Laptop staff flow** at the laptop's native resolution and 100 % zoom, keyboard + trackpad, on the staging test centre:
+   - sign in; centre chooser (arrow keys); Queue page title "Queue · Wellness Pass".
+   - **Start, Ready, Served and Tea done = 1 click each, takeover = 2 (with confirm)** (metric 1), each also by Tab + Enter/Space with a visible focus ring.
+   - Tab bar Left/Right; My queue/All arrows; Add guest (with and without ice); cancel + refund on a staging test member; Not served refund; Refresh.
+   - No horizontal scroll at 100 % and 200 % zoom; no focused element hidden under the tab bar.
+3. **Laptop session:** Sign out on the Queue → Sign in with an empty phone field; idle: leave the Queue untouched 28 min → "Still there?" → Stay; then 30 min → signed out with the idle line. Lid closed ≥ 1 min and reopened → one read on return, and the status line goes from Reconnecting to Live within interval + 1 s.
+4. **Peak timing (laptop):** a staff Served click on the laptop → TV update ≤ interval + 1 s (5 samples, beside the 06 TV stopwatch).
+5. **Second engine:** the same flow once in Safari on a Mac if one is available, else iPad Safari (WebKit kept per OD-5; spec R-8).
+6. **TalkBack staff (UX-AC-W8):** one token Waiting → Preparing → Ready → Served on Android Chrome with TalkBack.
+7. **Egress:** a laptop Queue tab left open 1 h at the default interval; the owner checks staging egress (spec R-11).
+
+## Fast-lane batches (D-44)
+- **W-STAFF = B2:** web-only props, a native-null bar, titles and keyboard on the staff read/action screens, and the parity specs. Low-risk: no request body, auth, session, ledger or CI change. Android is pinned by the unedited 11 jest suites, the W-rule tests and B5's Maestro run.
+- **Single (never batched):** B3 (refund/cancel = ledger writes), B4 (session: sign-out, idle input), B5 (full suite), B7 (merge checkpoint). Owner option to fold B3 into W-STAFF: R29 (≈ 1.5 h; not assumed).
+- **Trivial:** B0, B1, B6, B8, B9.
+
+## Risks
+| # | Risk | Impact | Mitigation | Rollback |
+|---|---|---|---|---|
+| 1 | 11-B slips or changes its screens after B9 review | B0/B1 wait; line numbers move | B0 re-reads lines; B1 only after 11 B9 PASS | n/a |
+| 2 | DC rulings differ from the recommendations | B2 interfaces change | B1 amends this file before any `test:` commit | n/a |
+| 3 | `web-app e2e` job time grows past target (staff specs × 3 projects, `@desktop`) [Uncertain] | PR target missed | time recorded at B2/B5; owner call: staff specs off `web-app-chromium` (phone) via a config `testIgnore` (an existing-test edit, so owner ruling), or WebKit on label (spec T2) | revert the extra project coverage |
+| 4 | RNW does not forward `inert`/`aria-selected` as assumed (DC-2/DC-5) — **closed 24 Dec: verified in RNW 0.21.4 (R18–R30 facts F-a, F-d)** | focus leaks into hidden lists | an RNW upgrade re-checks F-a..F-e; the R-INERT and a11y "hidden lists not focusable" cases catch a regression | n/a |
+| 9 | (R27) staff flows not automated at phone width | a phone-browser counter regression found late | manual release rows; a11y/polling staff cases still on Pixel; Android APK Maestro covers the same screens | drop the `test.skip` line (new-file change) |
+| 5 | Build budget (R5: 144 KB headroom before 14-B) | `build-output.spec.ts` red | staff code is already in the bundle (one Expo Router app); new code is a few helpers [Likely < 5 KB] | n/a |
+| 6 | Hosted dev writes by staff specs (`@dev-write`) | dev growth, reconciliation part 8 noise | pool staff, throwaway centres, teardown deactivates; part 8 read in B8 | n/a |
+| 7 | Laptop browser ≠ Playwright Desktop Chrome (zoom, trackpad, sleep) | staging finding late | checklist rows 2–3 | fix forward |
+| 8 | Cold E2E APK build at B5 | +~15 min once | expected | n/a |
+
+## Proof of done (AC → test → result)
+Result is filled by the verifier (run id + pass/fail), never by the author. Runs: PR CI (B5) — · hosted dispatch (B8) — · reviewer (B6) —
+| AC | Level | Test file(s) | Step | Result |
+|---|---|---|---|---|
+| Staff parity (metric 2) | pw-web | `staff-signin`, `staff-queue`, `staff-post-serve`, `staff-takeover`, `staff-guest`, `staff-member-view`, `staff-access`, `staff-cancel` `.spec.ts` | B2, B3 | |
+| Tap counts = `maestro-taps.test.sh` (metric 1) | pw-web | the staff specs (`counted`) | B2 | |
+| AC-6 / W10 idle on Queue; `queue-signout-button`; in-flight action never cut (R26) | jt; pw-web | `webPlatform.web.test.ts`; `idle.spec.ts` | B4 | |
+| AC-8 no CSP violations on staff screens | pw-web | guard fixture in every staff spec | B2–B4 | |
+| AC-12 queue polling pause | pw-web | `polling.spec.ts` (staff case) | B2 | |
+| AC-13 / W4 a11y, W6 reflow on Queue | pw-web | `a11y.spec.ts` | B2, B3 | |
+| UX-AC-W2 keyboard (staff) | pw-web @desktop | `staff-queue`, `staff-signin`, `staff-guest`, `staff-cancel` | B2, B3 | |
+| UX-AC-W3 sheets are dialogs (cancel, guest, takeover, More) | pw-web | `staff-cancel`, `staff-guest`, `staff-takeover`, `staff-queue` | B2, B3 | |
+| W-rules / R12 / R12B | st; jt | `web-app-source.test.ts`, `webProps*.test.ts`, `WebQueueBar*.test.tsx` | B2, B3 | |
+| Android unchanged | jt; st; mae | 11 jest suites (unedited), `mobile-native-unchanged`; label run | B2–B5 | |
+| OD-5 laptop layout | pw-web | `staff-queue.spec.ts` "laptop" describe | B2 | |
+| UX-AC-W8 TalkBack staff; laptop check | manual | R1.1 checklist rows 1–7 | release | |
+
+## Approved existing-test edits (proposed; ruling at B1)
+1. `scripts/tests/web-app-source.test.ts:154`: export-name list + `webInertProps`, `webTabProps` (exact list; stricter, nothing weakened; same kind as the R10 edit). **Ruled owner default (standing instruction 22 Dec 23:09) by the architect, 24 Dec (R19, R23).** If the owner wants to rule it personally, B2's `test:` commit waits for that ruling.
+Append-only changes to 14-A test files (`R12_FILES`, new `R12B_FILES`, appended cases in `a11y`/`polling`/`idle`/`webPlatform*`/`webProps*` tests) are not edits of existing assertions (S11/S12 precedent). No other existing test may change; the 11 suites stay untouched.
+
+## Estimate
+**10 checkboxes** = 1 batch loop (B2) + 2 single loops (B3, B4) + full suite (B5) + merge (B7) + 5 trivial/reading (B0, B1, B6, B8, B9). Sizes: B0 0.1 · B1 0.3 · B2 1.6 · B3 0.5 · B4 0.6 · B5 0.4 · B6 0.2 · B7 0.1 · B8 0.2 · B9 0.1 = **4.1 step-days** [Likely]. Intent said 5–7. It is less because of batching, and because 14-A built the shims, idle and the dialog behaviour.
+**Hours (elapsed, CI included, 10/12/14-A pace)** [Uncertain]:
+- B0 1 h; B1 1.5 h;
+- B2 ≈ 7 h (tester 2 h + red run 0.5 h + builder 2.5 h + green run 0.5 h + verifier 1 h + one fix round 0.5 h);
+- B3 ≈ 2.5 h; B4 ≈ 3 h;
+- B5 ≈ 2 h (cold APK + android); B6 1 h; B7 0.5 h; B8 1.5 h; B9 0.5 h.
+- **Total ≈ 20 h ≈ 2.5 working days** from the start gate.
+
+Earliest start = 14-A merge + 11-B merge (both open on 24 Dec). B1 and test drafting can run before the gate, which brings it to ≈ 2 days after the gate.
+
+**Revised estimate (architect, 24 Dec, after R18–R30)** [Uncertain: CI time per run not yet measured with staff specs]:
+- B0 1 h; B1 0 h on the critical path (ruled here; R30 doc copies run beside B2);
+- B2 ≈ 6 h (R23 no observer, R27 one staff pass fewer per run);
+- B3 ≈ 2.5 h (single, R29);
+- B4 ≈ 2.5 h (R26: no `queue.ts`/hold work, −1 h; + android e2e in the same green run, R28);
+- B5 ≈ 0.5 h (reading of B4's labelled run, R28; was 2 h); B6 ≈ 0.5 h net (runs during B4's CI, R28); B7 0.5 h; B8 1.5 h; B9 0.5 h.
+- **Total ≈ 15.5 h ≈ 2 working days from the start gate** (was ≈ 20 h). **Owner option R29** (fold B3 into W-STAFF): ≈ 14 h.
+- Step-days: B0 0.1 · B1 0.1 · B2 1.4 · B3 0.5 · B4 0.4 · B5 0.1 · B6 0.1 · B7 0.1 · B8 0.2 · B9 0.1 = **3.1** (was 4.1).
+- Tripwire cut (1) below is already applied to the flow specs by R27 (WebKit kept, Pixel dropped for `staff-*.spec.ts` only).
+
+**Tripwire:** if B2 is not green within 1.5 working days of its `test:` commit, the planner proposes cuts (each needs an owner ruling):
+- (1) staff specs on `web-app-desktop` + `web-app-webkit` only;
+- (2) DC-5 inert deferred with a manual keyboard row;
+- (3) the 200 % zoom laptop assertion manual.
+
+Not recommended to cut: B3, B4, the tap counts, B5's Android run.
+
+## Decisions (planner judgment calls)
+- **P-B1 New branch `feat/14-web-app-b`** after 14-A merges, rather than reusing 14-A's branch: a clean diff for the reviewer and the verifier, and the feature folder is unchanged.
+- **P-B2 One screen batch (W-STAFF)** covering every staff screen and every parity spec (owner 24 Dec 07:13). Accepted D-44 risk: one red run covers many tests, so a wrong-reason failure can hide; the tester records one line per failing test, and the verifier checks each.
+- **P-B3 B3 single although its source diff is only spreads + Refresh**, because its tests drive the refund writer (CLAUDE.md "ledger/credit writes", I-5 precedent). Folding it into W-STAFF would save ≈ 1.5 h; that needs an owner ruling, which is not assumed.
+- **P-B4 Laptop coverage = the existing `web-app-desktop` project (Desktop Chrome) + `@desktop` tags on every staff spec + a 1366 × 768 `test.use` describe**, with no Playwright config edit (which would be an existing-test edit after 14-A merges).
+- **P-B5 Refresh and Sign out in a native-null second header row (DC-3)**, so the shared header style is untouched (W-1). The Sign out half is added in single step B4 (session).
+- **P-B6 `holdIdle` at `invokeQueueAction`**, the only queue-action call site [Certain at e002c19]. Member "Done with tea" also takes the hold, harmlessly: members are never idle-scoped. **Superseded by R26 (architect 24 Dec): no hold; `click` counts as input.**
+- **P-B7 Tap-count parity measured, not re-pinned:** the web specs assert B0's recorded `maestro-taps.test.sh` totals; `maestro-taps.test.sh` itself is untouched.
+
+## Session log
+### 2026-12-24 — planner: 14-B plan draft (plan-14B.md)
+- **Read:** CLAUDE.md, architecture.md (D-70, D-71), spec.md (14-B split, §3.12, §6.3, §6.8, T6/T9 maps, OD-5), ux.md (§0, §2, §4, §6, §7), plan.md (S0–S22, rulings R1–R17, W-1..W-6, Deviations, AC map 14-B), 11's staff screens at wp-11 e002c19 (`components/queue/*`, `StaffHome`, `StaffCenterChooser`, `HomeScreen`, `ConnectionStatusLine`, `app/queue/*`, `lib/queue.ts`, `lib/useQueueAction.ts`, `lib/useStaffQueue.ts`), `web-app/playwright.config.ts`, `web-app-source.test.ts` R12 rule.
+- **Produced:** this file (draft). It was written to a separate file because another agent is editing plan.md.
+- **State:** draft, not reviewed. 8 open design calls (DC-1..DC-8) with recommendations; B1 resolves them before any code. 1 batch + 2 singles + merge path.
+- **Assumptions:**
+  - [Certain] `invokeQueueAction` is the only `queue-action` client path.
+  - [Certain] the hidden counter lists use `opacity: 0` and stay in the DOM.
+  - [Certain] `web-app-desktop` runs only `@desktop|@smoke`.
+  - [Likely] staff flows already run on web after 14-A, so many parity cases are green on arrival.
+  - [Uncertain] RNW forwarding of `inert`/`aria-selected`.
+  - [Uncertain] 11-B line numbers at merge.
+  - [Uncertain] the calendar.
+- **Next:**
+  - Architect reviews this draft.
+  - Orchestrator merges it into plan.md's "14-B (placeholder)" section when plan.md is free (or links it from there).
+  - B1 can start once 11 B9 passes.
+
+### 2026-12-24 — architect: 14-B plan review + rulings R18–R30 (B1 design calls)
+- **Read:** CLAUDE.md, architecture.md (D-44, D-57, D-71, Test paths), plan.md (W-1..W-6, R1–R17, Approved existing-test edits), spec.md (§3.12, §3.13, §6.3, §6.8, 14-A/14-B split), ux.md (§0.9, §2, §4), this draft; react-native-web 0.21.4 `dist` (`createDOMProps`, `forwardedProps`, `Pressable`, `PressResponder`, `View`), react-dom 19.3 client; 14 head `webPlatform.web.ts`, `webProps.web.ts`, `web-app-source.test.ts` (l.154, R12 rule), `webPlatform.web.test.ts`, `app/index.tsx`; wp-11 e002c19 `CounterTabBar`, `QueueFilter`, `StaffCenterChooser`, `StaffHome`, `QueueScreen` (lists, header), all hidden-glyph sites in the 14-B files, `lib/queue.ts`, every `actions.send`/`retry` caller, `QUEUE_ACTION_TIMEOUT_MS`.
+- **Produced:** "Architect rulings R18–R30" in this file; affected rows of Files that change, B1/B2/B4/B5, Fast-lane, Risks, Proof table, Approved edits and Estimate amended and marked. Not committed (per orchestrator). spec.md, ux.md, architecture.md not edited (R30 lists the text to change).
+- **State:** DC-1..DC-8 ruled; B1 no longer gates B2. Plan findings fixed: CounterTabBar has no tab array (R19 exact edits); the chooser's `onPress` commits, so select-on-arrow would open the wrong centre's Queue (R20 focus-only); QueueScreen's conditional `accessibilityElementsHidden` would make the R12 rule hide the visible list (R24 file split + R-INERT); Space does not press a tab or radio in RNW (R19 handles Space). Option (a) chosen for titles (R25), no hold (R26). No architecture-lock action needed before B2; no D-71 decision text changes.
+- **Assumptions:**
+  - [Certain] RNW 0.21.4 forwards `inert` and explicit `aria-selected`, ignores `accessibilityState`, presses on Enter for any Pressable and on Space only for buttons.
+  - [Certain] every queue action at e002c19 starts from a user activation and settles within 10 s.
+  - [Likely] screen-reader activations fire `click` without `pointerdown` in some browser/AT pairs (hence R26's `click`).
+  - [Uncertain] CI minutes saved by R27; 11-B line numbers at merge (B0 re-reads).
+- **Next:**
+  - Orchestrator: confirm with the owner R27 (coverage trim) and R29 (B3 fold, only if the owner wants the 1.5 h); otherwise the owner defaults stand.
+  - Verifier: check R18–R30 against this log (B1 trivial check).
+  - Tester: B2 tests from R19–R25 and R27 as soon as B0 passes.
+  - Orchestrator, when the files are free: R30 copies (spec §3.14 etc. by architect; ux §4 by designer; architecture.md release-checklist wording at 14-B close-out under 14's lock).
+
+#### owner decisions · 2026-12-24 (AskUserQuestion)
+- **R27 vetoed:** keep all three web-app projects (Pixel Chromium, iPad WebKit, Desktop Chrome) for the new staff specs — no `test.skip` for Pixel. Estimate +10–15 min per web-app CI run.
+- **R29:** B3 (cancel/refund) stays a separate single step (recommended).
+- Also from 24 Dec 07:13 IST: batch low-risk screen steps (W-STAFF as one batch).
+
+#### orchestrator · B0 start gate · 2026-12-24 13:56 IST
+- Owner asked to start 14-B in parallel (13:54). Gate state: 14-A merged (#147, 1f971a2); 11-B merged (#149, 84c6f21), its dispatch proof 51517450371 read (only single-shot T14 breached: known intermittent, owner ruling 23 Dec). 14-A S21 partial: hosted CORS PASS in dispatch 51534564600 (the R1 stop condition did not fire); the web-app deploy failed ("Project not found", fixed-forward by PR #151 + owner re-entered `VERCEL_WEB_APP_PROJECT_ID` 13:42), so the hosted web-app checks are pending. Deviation from the start gate recorded: 14-B's PR CI uses ephemeral stacks and does not depend on the hosted web-app deploy; B7 merge still requires 14-A S21 complete.
+- Branch `feat/14-web-app-b` from origin/main 1f971a2 (BASE_14B). Final-review cut-off (owner 24 Dec 09:33) applies to B6.
