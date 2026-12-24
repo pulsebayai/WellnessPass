@@ -3775,4 +3775,163 @@ describe('QueueScreen — 11 B4 takeover, notices, refusals (UX-AC-7..-11, -14, 
       expect(requests()).toBe(1);
     });
   });
+
+  // 11 B9 delta re-review (042d201..153774e). IR-1 Important, only partly closed: the own-tap rule is clock-based
+  // (ACTED_MS = 10 s from the no-answer re-stamp). On a real black-holed link the polls do not fail at once (4c571ee used
+  // failNextRead): each hangs until timedFetch's 10 s limit (D-53) and useStaffQueue skips ticks while a read is in
+  // flight, so the first good read can land well over 10 s after the stamp. Ruling (orchestrator, owner default 22 Dec
+  // 23:09): the rule becomes read-based as well — the first good read whose start is after the own tap (no good read has
+  // completed since it) raises no "no longer in the queue" notice for this phone's own ending tap, in addition to the
+  // 10 s rule; a colleague's takeover seen on a later read still raises the notice (B8 unchanged). Here a hung read is
+  // held, then ended at its 10 s limit as a failed read; the link comes back just after a poll started, so that poll
+  // hangs too and the next one is the first good read. Ticks run every 2000 ms from mount, i.e. 1900 ms + k × 2000 ms
+  // after the tap below. The NR-1 poll-in-flight focus race is a logged follow-up and is not pinned here.
+  describe('11 B9 delta re-review: IR-1 with hanging reads (read-based own-tap rule)', () => {
+    const S20 = row(20, {
+      tea_state: 'completed',
+      tea_queued_at: ago(25 * MIN),
+      shake_state: 'ready',
+      shake_queued_at: ago(6 * MIN),
+      shake_preparing_at: ago(4 * MIN),
+      shake_ready_at: ago(MIN),
+      shake_state_changed_at: ago(MIN),
+      shake_owner_id: ME_ID,
+      shake_owner_name: 'E2E Staff',
+      shake_is_mine: true,
+      shake_owner_since: ago(4 * MIN),
+    });
+    const Y15P = { ...Y15, tea_state: 'preparing', tea_ready_at: null };
+    const NOTICE_GONE = /is no longer in the queue|was taken over/;
+    // timedFetch ends a hung read at its 10 s limit; the hook sees a failed read.
+    const timeOut = async (d: Deferred<ReadResult>) => {
+      await act(async () => {
+        d.resolve({ data: null, error: { name: 'AbortError', message: 'Aborted' } });
+      });
+      await flush();
+    };
+    // Black-holed link from the tap (t = 0): the request never answers (the app's 10 s limit ends it); the poll at
+    // t = 1900 hangs until t = 11 800 (ended as a failed read); the poll at t = 11 900 was sent on the dead link and
+    // hangs until t = 21 800 although the link is back at t = 12 000; the poll at t = 21 900 is the first good read,
+    // 11.9 s after the no-answer stamp at t = 10 000 (outside the 10 s rule) and 21.9 s after the tap. Assumes the
+    // action was sent at t = 0 with the poll ticks at 1900 + k × 2000 ms.
+    const hangThenLinkBack = async (r0: number, afterNoAnswer: () => void, rowsBack: Record<string, unknown>[]) => {
+      const a = holdNextRead();
+      const b = holdNextRead();
+      return {
+        a,
+        b,
+        run: async () => {
+          await advance(10_000); // t = 10 000: QUEUE_ACTION_TIMEOUT_MS, "no answer"; read A in flight since t = 1900
+          afterNoAnswer();
+          expect(reads()).toBe(r0 + 1);
+          await advance(1800); // t = 11 800
+          await timeOut(a);
+          await advance(200); // t = 12 000: the tick at t = 11 900 sent read B on the dead link
+          expect(reads()).toBe(r0 + 2);
+          mockDb.rows = rowsBack; // the link is back; the tap had committed
+          await advance(9800); // t = 21 800: B still hung (ticks at 13 900 … 21 900 skipped)
+          expect(reads()).toBe(r0 + 2);
+          await timeOut(b);
+          await advance(200); // t = 22 000: the tick at t = 21 900 is the first good read since the tap
+          expect(reads()).toBe(r0 + 3);
+        },
+      };
+    };
+
+    it('IR-1 hanging reads: own shake Mark served gets no answer; polls hang (not fail) past 10 s, the link returns just after a poll started; the first good read (~11.9 s after the no-answer stamp) shows the visit gone → no notice', async () => {
+      mockDb.rows = [S20];
+      await mount();
+      await press(tab('shake'));
+      await advance(100);
+      const r0 = reads();
+      holdNext();
+      const h = await hangThenLinkBack(
+        r0,
+        () => {
+          expect(within(card('shake', '020')).getByText(ERROR_RETRY)).toBeOnTheScreen();
+          expect(notice()).toBeNull();
+        },
+        [],
+      );
+      await press(primary('shake', '020'));
+      expect(requests()).toBe(1);
+      expect(bodyOf(0)).toMatchObject({ action: 'step', orderId: shakeId(20), expectedState: 'ready' });
+      await h.run();
+      expect(screen.queryByTestId('queue-card-shake-020')).toBeNull();
+      expect(notice()).toBeNull();
+      expect(screen.queryByText(NOTICE_GONE)).toBeNull();
+      await advance(9000);
+      expect(notice()).toBeNull();
+      expect(screen.queryByText(NOTICE_GONE)).toBeNull();
+      expect(requests()).toBe(1);
+    });
+
+    it('IR-1 hanging reads: own cancel via the sheet gets no answer, the sheet stays open; polls hang past 10 s, the link returns just after a poll started; the first good read shows the visit gone → no notice, while the sheet is open or after it closes', async () => {
+      mockDb.rows = [Y15P, N16];
+      await mount();
+      await advance(100);
+      await press(screen.getByTestId('queue-more-tea-015'));
+      await press(screen.getByRole('button', { name: 'Cancel visit…' }));
+      await advance(200);
+      await press(screen.getByRole('radio', { name: 'Member left' }));
+      await advance(1800); // the tap lands 100 ms after a tick, as in the other two cases (ticks at 1900 + k × 2000)
+      const r0 = reads();
+      holdNext();
+      const h = await hangThenLinkBack(
+        r0,
+        () => {
+          expect(screen.getByText(ERROR_RETRY)).toBeOnTheScreen();
+          expect(notice()).toBeNull();
+        },
+        [N16],
+      );
+      await press(screen.getByRole('button', { name: 'Cancel visit' }));
+      expect(requests()).toBe(1);
+      expect(bodyOf(0)).toMatchObject({ action: 'cancel', visitId: visitId(15) });
+      await h.run();
+      expect(screen.getByRole('button', { name: 'Keep visit' })).toBeOnTheScreen(); // the sheet is still open
+      expect(screen.queryByTestId('queue-card-tea-015')).toBeNull();
+      expect(notice()).toBeNull();
+      expect(screen.queryByText(NOTICE_GONE)).toBeNull();
+      await press(screen.getByRole('button', { name: 'Keep visit' }));
+      await advance(9000);
+      expect(notice()).toBeNull();
+      expect(screen.queryByText(NOTICE_GONE)).toBeNull();
+      expect(requests()).toBe(1);
+    });
+
+    it('IR-1 guard: after the first good read since an unanswered own Mark served already shows the token still mine, a later read showing it taken over by E2E Staff A still raises the sticky takeover notice', async () => {
+      mockDb.rows = [S20];
+      await mount();
+      await press(tab('shake'));
+      await advance(100);
+      const r0 = reads();
+      holdNext();
+      const h = await hangThenLinkBack(
+        r0,
+        () => {
+          expect(notice()).toBeNull();
+        },
+        [S20], // the Mark served never reached the server: still ready and this phone's
+      );
+      await press(primary('shake', '020'));
+      expect(requests()).toBe(1);
+      await h.run();
+      expect(card('shake', '020')).toBeOnTheScreen();
+      expect(notice()).toBeNull();
+      // A colleague takes 020 over; the next poll (t = 23 900) shows it.
+      mockDb.rows = [
+        { ...S20, shake_owner_id: A_ID, shake_owner_name: 'E2E Staff A', shake_is_mine: false, shake_owner_since: new Date(Date.now()).toISOString() },
+      ];
+      await advance(2000);
+      expect(reads()).toBe(r0 + 4);
+      const copy = 'Token 020 was taken over by E2E Staff A.';
+      const n = screen.getByTestId('queue-notice');
+      expect(textOf(n)).toBe(copy);
+      expect(inLiveRegion(n)).toBe(true);
+      await advance(12_000);
+      expect(textOf(screen.getByTestId('queue-notice'))).toBe(copy);
+      expect(requests()).toBe(1);
+    });
+  });
 });
