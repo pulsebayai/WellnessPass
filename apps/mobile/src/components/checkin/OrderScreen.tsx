@@ -8,6 +8,7 @@ import { createCheckInAttempt, type CheckInPayload, type CheckInResult } from '.
 import { fetchMenu } from '../../lib/menu';
 import type { MenuItem, MyMembership } from '../../lib/supabase';
 import { colors, radius } from '../../lib/theme';
+import { webHiddenProps } from '../../lib/webProps';
 import { useMemberCenter } from '../../lib/useMemberCenter';
 import { useOnline } from '../../lib/useOnline';
 import { ChoiceGroup, type ChoiceOption } from '../ChoiceGroup';
@@ -29,8 +30,8 @@ type Props = {
   onBack: () => void;
   /** "Cancel" / "Back to home" → wallet. */
   onClose: () => void;
-  /** §7 "Scan again". */
-  onScanAgain: () => void;
+  /** §7 "Scan again"; absent → not shown (14: web has no scanner). */
+  onScanAgain?: () => void;
 };
 
 // Order (04 UX §5) + Submitting, failure and recovery (§6). One `createCheckInAttempt()` per screen (D-48: key on the
@@ -495,7 +496,7 @@ export function OrderScreen({ userId, membership, memberships, menu: initialMenu
             >
               {busy ? (
                 <View style={s.busyRow}>
-                  <Spinner color={colors.ink} importantForAccessibility="no" accessibilityElementsHidden />
+                  <Spinner color={colors.ink} importantForAccessibility="no" accessibilityElementsHidden {...webHiddenProps()} />
                   <Text style={[s.primaryText, s.primaryTextDisabled]}>Placing order…</Text>
                 </View>
               ) : (

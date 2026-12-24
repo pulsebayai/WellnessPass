@@ -17,12 +17,15 @@ export function webSubmitProps(onSubmit: () => void): { onSubmitEditing: () => v
 
 export function webRadioProps(o: RadioOpts): {
   tabIndex: 0 | -1;
+  'aria-checked': boolean;
   dataSet: { wpRadio: string };
   onKeyDown: (e: KeyEvent) => void;
 } {
   const tabbable = o.index === (o.selectedIndex < 0 ? 0 : o.selectedIndex);
   return {
     tabIndex: tabbable ? 0 : -1,
+    // 14 S12 (ruling R15; spec §3.13): react-native-web never maps `accessibilityState.checked`.
+    'aria-checked': o.index === o.selectedIndex,
     dataSet: { wpRadio: `${o.groupId}:${o.index}` },
     onKeyDown: (e) => {
       const k = e.nativeEvent?.key ?? e.key;

@@ -2,6 +2,7 @@ import { errorCopy } from '@wp/domain';
 import { useEffect, useRef, type ComponentRef } from 'react';
 import { AccessibilityInfo, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { colors, radius } from '../../lib/theme';
+import { webHiddenProps } from '../../lib/webProps';
 
 export type CheckInBlockedReason =
   | 'membership_paused'
@@ -15,8 +16,8 @@ type Props = {
   reason: CheckInBlockedReason;
   /** Center named in the copy (membership row or server `centerName`); never shown for `not_your_center`. */
   centerName?: string;
-  /** "Scan again" (c, c′, f): back to the scanner. */
-  onScanAgain: () => void;
+  /** "Scan again" (c, c′, f): back to the scanner; absent → no Scan again (14: web has no scanner). */
+  onScanAgain?: () => void;
   /** Header "Close" and "Back to home": back to the wallet. */
   onClose: () => void;
 };
@@ -92,14 +93,14 @@ export function CheckInBlocked({ reason, centerName, onScanAgain, onClose }: Pro
       </View>
       <View style={s.card}>
         <View style={s.iconChip}>
-          <Text style={s.icon} importantForAccessibility="no" accessibilityElementsHidden>i</Text>
+          <Text style={s.icon} importantForAccessibility="no" accessibilityElementsHidden {...webHiddenProps()}>i</Text>
         </View>
         <Text ref={h1Ref} style={s.h1} accessibilityRole="header">
           {h1}
         </Text>
         <Text style={s.body}>{body}</Text>
       </View>
-      {scanAgain ? (
+      {scanAgain && onScanAgain ? (
         <>
           <Pressable accessibilityRole="button" accessibilityLabel="Scan again" onPress={onScanAgain} style={s.primary}>
             <Text style={s.primaryText}>Scan again</Text>

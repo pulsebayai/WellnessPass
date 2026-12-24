@@ -11,6 +11,7 @@ import { OrderScreen } from '../../components/checkin/OrderScreen';
 import { supabase, type MenuItem, type MyMembership, type MyVisit } from '../../lib/supabase';
 import { colors } from '../../lib/theme';
 import { IS_WEB } from '../../lib/webCaps';
+import { useWebTitle } from '../../lib/useWebTitle';
 
 export default function CheckInSlug() {
   const router = useRouter();
@@ -48,6 +49,8 @@ export default function CheckInSlug() {
   }, [userId, router]);
 
   const scanAgain = useCallback(() => router.replace('/scan'), [router]);
+  // 14 S12 (R11): signed out, CheckinSignIn → SignInScreen owns the title.
+  useWebTitle(userId ? 'Check in · Wellness Pass' : null);
 
   const toOrder = useCallback(
     (next: { membership: MyMembership; menu: MenuItem[]; memberships: MyMembership[] }) => setOrder(next),
@@ -77,10 +80,10 @@ export default function CheckInSlug() {
         membership={order.membership}
         memberships={order.memberships}
         menu={order.menu}
-        scannedAt={scannedAt}
+        scannedAt={IS_WEB ? undefined : scannedAt}
         onBack={backToConfirm}
         onClose={close}
-        onScanAgain={scanAgain}
+        onScanAgain={IS_WEB ? undefined : scanAgain}
       />
     );
   }
@@ -90,7 +93,7 @@ export default function CheckInSlug() {
       slug={slug}
       userId={userId}
       onClose={close}
-      onScanAgain={scanAgain}
+      onScanAgain={IS_WEB ? undefined : scanAgain}
       onContinue={toOrder}
       onActiveVisit={toVisit}
     />

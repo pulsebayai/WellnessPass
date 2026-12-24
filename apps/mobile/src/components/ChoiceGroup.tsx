@@ -1,4 +1,4 @@
-import { forwardRef, type ComponentRef } from 'react';
+import { forwardRef, useId, type ComponentRef } from 'react';
 import { StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { colors } from '../lib/theme';
 import { ChoiceTile } from './ChoiceTile';
@@ -31,6 +31,8 @@ export const ChoiceGroup = forwardRef<ComponentRef<typeof View>, Props>(function
   const { width, fontScale } = useWindowDimensions();
   const oneColumn = width < 360 || fontScale > 1.3;
   const row = layout === 'row' && !oneColumn;
+  const groupId = useId();
+  const selectedIndex = options.findIndex((o) => o.id === selectedId);
   return (
     <View style={s.wrap}>
       <Text style={s.heading}>{heading ?? label}</Text>
@@ -43,7 +45,7 @@ export const ChoiceGroup = forwardRef<ComponentRef<typeof View>, Props>(function
         style={s.options}
         testID={testID}
       >
-        {options.map((o) => (
+        {options.map((o, i) => (
           <ChoiceTile
             key={o.id}
             label={o.label}
@@ -54,6 +56,15 @@ export const ChoiceGroup = forwardRef<ComponentRef<typeof View>, Props>(function
             onPress={() => onSelect(o.id)}
             variant={row ? 'segment' : 'tile'}
             fullWidth={oneColumn}
+            radio={{
+              groupId,
+              index: i,
+              selectedIndex,
+              count: options.length,
+              onSelect: (j) => {
+                if (!disabled) onSelect(options[j].id);
+              },
+            }}
           />
         ))}
       </View>
