@@ -1,0 +1,196 @@
+name: regression
+# Nightly full regression against dev (02:30 IST) + manual runs per environment.
+# dev/staging: full suite against the deployed URLs. prod: @smoke only (read-only, no data writes).
+on:
+  schedule:
+    # Off the hour: GitHub delays/drops top-of-hour schedules (the 0 21 run fired ~12 h late or not at all, 1–2 Dec 2026).
+    - cron: '17 21 * * *'
+  workflow_dispatch:
+    inputs:
+      target:
+        type: choice
+        options: [dev, staging, prod]
+        default: dev
+      base_url:
+        description: Web URL to test (defaults to the environment's WEB_URL variable)
+        required: false
+      issue_title:
+        description: Test tracking-issue title for a branch proof run only (maint nightly-green §12 P2); leave empty
+        required: false
+permissions:
+  contents: read
+  issues: write
+concurrency:
+  group: regression-${{ inputs.target || 'dev' }}
+  cancel-in-progress: false
+env:
+  TARGET: ${{ inputs.target || 'dev' }}
+jobs:
+  suite:
+    name: regression (${{ inputs.target || 'dev' }})
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.target || 'dev' }}
+    env:
+      WP_BASE_URL: ${{ inputs.base_url || vars.WEB_URL }}
+      SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+      SUPABASE_ANON_KEY: ${{ vars.SUPABASE_ANON_KEY }}
+      VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+      # #24 (maint regression-drift-ports, nightly 50701136712): keep ephemeral (outbound) ports below 54320-54329,
+      # so no socket opened by the hosted tests can hold 54320 when step (a)'s `db diff` starts its shadow database.
+      - name: Keep ephemeral ports below 54000 (#24)
+        run: sudo sysctl -qw net.ipv4.ip_local_port_range="32768 54000"
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @wp/web exec playwright install --with-deps chromium
+      - run: mkdir -p test-results
+
+      # ---------- prod: smoke only ----------
+      - name: Smoke (prod)
+        if: env.TARGET == 'prod'
+        run: pnpm --filter @wp/web exec playwright test --grep @smoke --no-deps
+
+      # ---------- dev / staging: full suite ----------
+      - name: Seed fixtures
+        if: env.TARGET != 'prod'
+        env:
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          FIXTURE_PIN: ${{ secrets.FIXTURE_PIN }}
+        run: node scripts/seed-fixtures.ts
+      - uses: denoland/setup-deno@v2
+        if: env.TARGET != 'prod'
+        with: { deno-version: v2.x }
+      - name: Functions + Auth settings against hosted
+        if: env.TARGET != 'prod'
+        env:
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: deno test --allow-all --reporter=junit --junit-path=test-results/junit-functions.xml supabase/tests/functions/pin-login.test.ts supabase/tests/functions/auth-settings.test.ts supabase/tests/functions/pin-login-pending.test.ts supabase/tests/functions/console-admin.test.ts supabase/tests/functions/console-admin-members.test.ts supabase/tests/functions/pin-change.test.ts supabase/tests/functions/member-checkin.test.ts supabase/tests/functions/queue-action.test.ts supabase/tests/functions/console-admin-adjust.test.ts supabase/tests/functions/queue-action-guest.test.ts supabase/tests/functions/queue-workflow.test.ts
+      - name: Rate-limit bucket diagnostics (issue #5; IPs masked)
+        if: always() && env.TARGET != 'prod'
+        env:
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          curl -fsS "$SUPABASE_URL/rest/v1/auth_rate_limits?select=key,count,window_start&order=window_start.desc&limit=8" \
+            -H "apikey: $SUPABASE_SERVICE_ROLE_KEY" -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY" \
+          | python3 -c 'import json,re,sys
+          rows=json.load(sys.stdin)
+          mask=lambda k: re.sub(r"(\d+)\.(\d+)\.\d+\.\d+", r"\1.\2.x.x", re.sub(r"([0-9a-f]+:[0-9a-f]+):[0-9a-f:]+", r"\1:…", k))
+          [print(mask(r["key"]), r["count"], r["window_start"]) for r in rows]' | tee test-results/rate-limit-buckets.txt
+      - name: Per-IP budget gap before Playwright (T-2; pin-login/pin-change 60 s windows)
+        if: always() && env.TARGET != 'prod'
+        run: sleep 60
+      - name: Web e2e (full) against deployed URL
+        if: always() && env.TARGET != 'prod'
+        env:
+          FIXTURE_PIN: ${{ secrets.FIXTURE_PIN }}
+          # Service key for test-only data setup (throwaway users), dev only; never staging/prod.
+          SUPABASE_SERVICE_ROLE_KEY: ${{ env.TARGET == 'dev' && secrets.SUPABASE_SERVICE_ROLE_KEY || '' }}
+        run: pnpm --filter @wp/web exec playwright test
+      # maint nightly-green §6.1 E: counts only (centers, e2e-tmp-*, fixture-center memberships); report, not a gate.
+      # The script runs scripts/assert-dev-ref.sh before any request.
+      - name: dev growth report (counts only)
+        if: always() && env.TARGET == 'dev'
+        env:
+          SUPABASE_SERVICE_ROLE_KEY: ${{ env.TARGET == 'dev' && secrets.SUPABASE_SERVICE_ROLE_KEY || '' }}
+        run: bash scripts/ci/dev-growth-report.sh | tee test-results/dev-growth.txt; test "${PIPESTATUS[0]}" -eq 0
+      - uses: supabase/setup-cli@v1
+        if: always() && env.TARGET != 'prod'
+        with: { version: 3.4.0 }
+      - name: (a) Migration drift — every migration file applied, no schema diff
+        if: always() && env.TARGET != 'prod'
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+        run: |
+          supabase link --project-ref "${{ vars.SUPABASE_PROJECT_REF }}"
+          supabase migration list --remote -p "$SUPABASE_DB_PASSWORD" | tee test-results/migrations.txt
+          # Every version on both sides (maint nightly-green §6.6): remote-only → DEV AHEAD OF MAIN, local-only or
+          # mismatch → MIGRATION HISTORY DRIFT, empty CLI answer → exit 2; backtick-empty cells count as missing.
+          bash scripts/ci/migration-history-check.sh test-results/migrations.txt | tee -a test-results/drift.txt; test "${PIPESTATUS[0]}" -eq 0
+          # Live schema vs migration files (catches manual DDL on the hosted project)
+          supabase db diff --remote --schema public,private > test-results/schema-diff.sql 2> test-results/schema-diff.log || { cat test-results/schema-diff.log; exit 1; }
+          # Platform-managed default privileges differ between hosted and the local shadow; they are not our DDL.
+          # Report them in the evidence, but only object-level differences count as drift.
+          grep -E '^ALTER DEFAULT PRIVILEGES' test-results/schema-diff.sql > test-results/default-privileges.sql || true
+          grep -Ev '^ALTER DEFAULT PRIVILEGES' test-results/schema-diff.sql > test-results/schema-diff-objects.sql || true
+          # Supabase CLI notice/decoration lines (e.g. the pg-delta "does not manage … parameter ACL" notice: ▲ ● │ …)
+          # are not SQL (maint staging-regression R2): report them in the evidence, never count them as drift.
+          CLI_NOTICE_RE='^[[:space:]]*(▲|●|│|◇|◆|└|┌)'
+          grep -E "$CLI_NOTICE_RE" test-results/schema-diff-objects.sql > test-results/schema-diff-notices.txt || true
+          sql_lines="$(grep -Ev "$CLI_NOTICE_RE" test-results/schema-diff-objects.sql || true)"
+          if grep -Eqv '^\s*(--.*)?$' <<<"$sql_lines"; then
+            echo "SCHEMA DRIFT:" | tee -a test-results/drift.txt; cat test-results/schema-diff-objects.sql; exit 1
+          else
+            echo "live public+private schema matches migrations" | tee -a test-results/drift.txt
+          fi
+      # (b) AC-30, D-43, P-9: dev only. DEV_DB_URL is empty off dev; both scripts run their URL guards before any
+      # connection. An empty DEV_DB_URL skips the seed and the timing run prints NOT RUN + ::warning:: (exit 0).
+      - name: (b) Volume seed (dev)
+        if: always() && env.TARGET == 'dev'
+        env:
+          DEV_DB_URL: ${{ env.TARGET == 'dev' && secrets.DEV_DB_URL || '' }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          FIXTURE_PIN: ${{ secrets.FIXTURE_PIN }}
+        run: |
+          # libpq reads PG* variables (host, service file, password file…): drop them so only the guarded URL counts.
+          while IFS= read -r v; do unset "$v"; done < <(compgen -e | grep '^PG')
+          if [ -n "$DEV_DB_URL" ]; then node scripts/seed-volume.ts; fi
+      - name: (b) Query timing on seeded volume (dev; no service key)
+        if: always() && env.TARGET == 'dev'
+        env:
+          DEV_DB_URL: ${{ env.TARGET == 'dev' && secrets.DEV_DB_URL || '' }}
+          FIXTURE_PIN: ${{ secrets.FIXTURE_PIN }}
+        run: bash scripts/tests/volume-timing.test.sh --full
+      - name: (b) Query timing (staging/prod)
+        if: always() && env.TARGET != 'dev'
+        run: echo "N/A (dev only)" | tee test-results/timing.txt
+
+      - name: Show Playwright failure summary (error details only, no page snapshot)
+        if: failure()
+        run: find test-results -name error-context.md -exec sh -c 'echo "=== $1"; sed -n "/^# Error details/,/^# Page snapshot/p" "$1" | head -25' _ {} \; 2>/dev/null || true
+      - name: Evidence summary
+        if: always()
+        env:
+          WP_ENV: ${{ env.TARGET }}
+          WP_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          node scripts/regression-summary.ts test-results | tee test-results/summary.md >> "$GITHUB_STEP_SUMMARY"
+          for f in drift timing; do [ -f test-results/$f.txt ] && { echo; echo "**$f:** $(cat test-results/$f.txt)"; } >> test-results/summary.md; done
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: 'regression-evidence-${{ env.TARGET }}', path: test-results/, retention-days: 30 }
+      # maint nightly-green §8 (owner decision 2): one rolling tracking issue per job, one comment per run (green
+      # too, for the §7 streak). Only main runs post, unless the dispatch names a test issue title (§12 P2 proof).
+      - name: Nightly tracking issue
+        if: always() && env.TARGET == 'dev'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # The job-level bypass secret is for Playwright; this step needs no secret (R4).
+          VERCEL_AUTOMATION_BYPASS_SECRET: ''
+          JOB_RESULT: ${{ job.status }}
+          NIGHTLY_ISSUE_TITLE: ${{ inputs.issue_title }}
+        run: node scripts/ci/nightly-issue.ts --job regression --result "$JOB_RESULT" --results test-results
+
+  # Maestro runs the APK against an ephemeral local stack (architect decision: hosted-backend behaviour is
+  # covered by the functions + web suites above against the deployed env). Runs nightly and on dev dispatch.
+  android:
+    name: android e2e
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.target == 'dev')
+    uses: ./.github/workflows/android-e2e.yml
+
+  notify-android:
+    needs: android
+    if: always() && needs.android.result != 'skipped'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Nightly tracking issue (android)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ANDROID_RESULT: ${{ needs.android.result }}
+        run: node scripts/ci/nightly-issue.ts --job android --result "$ANDROID_RESULT"

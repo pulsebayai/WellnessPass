@@ -130,7 +130,7 @@ test.describe('web check-in by link (S12; Maestro checkin*, spec T7; ux §0.3, �
     if (hasServiceKey()) await deactivateThrowawayCenters();
   });
 
-  test('UX-AC-W11: signed out → "Sign in to check in." → Confirm → Order → placed; titles; no Scan again; web body; one visit, one debit', async ({ page }) => {
+  test('UX-AC-W11: signed out → "Sign in to check in." → Confirm → Order → placed; titles; no Scan again; web body; one visit, one debit @dev-write', async ({ page }) => {
     test.skip(!hasServiceKey(), NEEDS_KEY);
     const actorId = await fixtureUserId(PHONES.platformAdmin);
     const center = await webCheckinCenter();

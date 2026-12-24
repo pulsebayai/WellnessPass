@@ -35,7 +35,7 @@ function expectSecurityHeaders(headers: Record<string, string>, what: string) {
   else expect(headers['strict-transport-security'], `${what}: no HSTS on an http target`).toBeUndefined();
 }
 
-test.describe('web app headers (AC-7) @smoke', () => {
+test.describe('web app headers (AC-7) @smoke @hosted', () => {
   test('the CSP is exactly §4.4: script-src self only, no self or * in connect-src, frame-ancestors none', () => {
     // Non-vacuity of the typed contract itself (R3: the CSP is never loosened to absorb a violation).
     expect(CSP).toContain("script-src 'self';");

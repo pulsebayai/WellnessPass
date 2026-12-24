@@ -7,7 +7,7 @@ import { test, expect } from './test-utils/guard';
 
 const ROUTES = ['/', '/checkin/e2e-center', '/visit', '/scan', '/_sitemap', '/nope'];
 
-test.describe('web app CSP (AC-8)', () => {
+test.describe('web app CSP (AC-8) @hosted', () => {
   for (const route of ROUTES) {
     test(`${route}: 0 CSP violations, 0 page errors, app booted`, async ({ page }) => {
       const res = await page.goto(route);

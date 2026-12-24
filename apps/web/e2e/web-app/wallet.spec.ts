@@ -83,7 +83,7 @@ test.describe('web wallet (S11; Maestro member-wallet, member-wallet-states; ux 
     if (hasServiceKey()) await deactivateThrowawayCenters();
   });
 
-  test('fixture member: wallet at E2E Center, the hint card, no "Check in" / "Scan again", nothing opens /scan', async ({ page }) => {
+  test('fixture member: wallet at E2E Center, the hint card, no "Check in" / "Scan again", nothing opens /scan @hosted', async ({ page }) => {
     const visited: string[] = [];
     page.on('framenavigated', (f) => {
       if (f === page.mainFrame()) visited.push(new URL(f.url()).pathname);

@@ -70,7 +70,7 @@ test.describe('web sign-in (S9; Maestro signin-member; spec §6.2, §6.6; ux §0
     await expect(pin).toHaveAttribute('maxlength', '6');
   });
 
-  test('fixture member signs in (button) → wallet on /; session in localStorage under the supabase-js key, none in the URL', async ({ page }) => {
+  test('fixture member signs in (button) → wallet on /; session in localStorage under the supabase-js key, none in the URL @hosted', async ({ page }) => {
     await page.goto('/');
     const r = await submitSignIn(page, PHONES.member, FIXTURE_PIN, 'click');
     expect(r.status(), 'pin-login answers 200 for the fixture member').toBe(200);

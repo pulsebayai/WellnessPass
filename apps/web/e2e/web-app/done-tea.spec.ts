@@ -34,7 +34,7 @@ test.describe('web Done with tea (S12; Maestro member-done-tea, spec T7; 05 UX �
     if (hasServiceKey()) await deactivateThrowawayCenters();
   });
 
-  test('tea served by staff → Refresh shows "Done with tea" → one tea_done from the browser → tea completed, shake queued', async ({ page }) => {
+  test('tea served by staff → Refresh shows "Done with tea" → one tea_done from the browser → tea completed, shake queued @dev-write', async ({ page }) => {
     test.skip(!hasServiceKey(), NEEDS_KEY);
     const actorId = await fixtureUserId(PHONES.platformAdmin);
     const center = await checkinCenter();

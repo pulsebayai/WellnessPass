@@ -34,6 +34,56 @@
 #      reuses `../global-teardown.ts`, runs `pnpm serve:web-app` from the repo root, traces off on hosted targets, and
 #      has the projects web-app-chromium (Pixel 7), web-app-webkit (iPad (gen 7)), web-app-desktop (Desktop Chrome)
 #      and web-app-setup.
+# S13 (plan S13, spec §4.5 steps 0–7, C-4, T8, OD-6; ruling R13). Fixtures __fixtures__/web-app-wiring/*.main.yml are
+# main's deploy.yml / regression.yml at ce9f071 (before S13); S13 only adds lines to both files.
+# deploy.yml, job `deploy`:
+#   8. step 0 = the job's FIRST step (before checkout and `db push`), one `run:` script, no `if:`, no
+#      continue-on-error, no `${{` inside its run; env maps WEB_APP_ORIGIN: ${{ vars.WEB_APP_ORIGIN }},
+#      VERCEL_WEB_APP_PROJECT_ID: ${{ secrets.VERCEL_WEB_APP_PROJECT_ID }} and
+#      VERCEL_WEB_APP_BYPASS: ${{ secrets.VERCEL_WEB_APP_BYPASS }} (step or job env). Behaviour (the run script executed
+#      with `bash -e`, env -i, only TARGET + the three values): every target with valid values exits 0; it exits
+#      non-zero printing `web-app config missing for <target>: <VAR>` when WEB_APP_ORIGIN is empty or not an exact https
+#      origin (`^https://[a-z0-9-]+(\.[a-z0-9-]+)+$`), when VERCEL_WEB_APP_PROJECT_ID is empty, and (dev/staging only)
+#      when VERCEL_WEB_APP_BYPASS is empty; prod without a bypass passes. No planted value ever reaches stdout, stderr or
+#      $GITHUB_STEP_SUMMARY.
+#   9. exactly one line `supabase secrets set WEB_APP_ORIGINS="$WEB_APP_ORIGIN" --remote="$PROJECT_REF"`, after every
+#      `supabase functions deploy` line and before the "Seed fixtures" step; its step maps WEB_APP_ORIGIN from
+#      vars.WEB_APP_ORIGIN (step or job env).
+#  10. the console step "Web (Vercel)" env has exactly `NEXT_PUBLIC_WP_WEB_APP_URL: ${{ vars.WEB_APP_ORIGIN }}` (the
+#      only NEXT_PUBLIC_WP_WEB_APP_URL in deploy.yml).
+#  11. exactly one step runs `pnpm build:web-app`: after "Web (Vercel)", before "Mobile JS update (EAS Update)", no
+#      `if:`, no working-directory, no `${{` in its run; env EXPO_PUBLIC_SUPABASE_URL: ${{ vars.SUPABASE_URL }},
+#      EXPO_PUBLIC_SUPABASE_ANON_KEY: ${{ vars.SUPABASE_ANON_KEY }}, EXPO_PUBLIC_SENTRY_DSN: ${{ vars.SENTRY_DSN_MOBILE }},
+#      EXPO_PUBLIC_WP_ENV: ${{ env.TARGET }}, VERCEL_TOKEN / VERCEL_ORG_ID from secrets, VERCEL_PROJECT_ID:
+#      ${{ secrets.VERCEL_WEB_APP_PROJECT_ID }}; never the console's secrets.VERCEL_PROJECT_ID, a service/secret key,
+#      WP_WEB or EXPO_PUBLIC_WP_SCAN_HOOK. Behaviour (stubs for pnpm/npx/curl on PATH): `pnpm build:web-app` runs before
+#      exactly one `npx --yes vercel@<console's pinned version> deploy --prebuilt … --token …`, which carries `--prod`
+#      on prod only; no `vercel build` (the output is ours, prebuilt).
+#  12. every `vercel@<v>` in deploy.yml is the same pinned version; deploy.yml names no WP_WEB; no line echoes the
+#      web-app project id or bypass; deploy.yml still holds every line of main's deploy.yml, in order.
+# regression.yml, job `suite`:
+#  13. step "Web-app CORS against hosted" is the step right after "Functions + Auth settings against hosted";
+#      `if: ${{ !cancelled() && env.TARGET != 'prod' }}`; env WEB_APP_ORIGIN: ${{ vars.WEB_APP_ORIGIN }} and
+#      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}; run exactly `deno test --allow-all
+#      --reporter=junit --junit-path=test-results/junit-functions-cors.xml supabase/tests/functions/cors-functions.test.ts`;
+#      the only step naming cors-functions; the functions step's run line is byte-equal to main's (I-2).
+#  14. step "Playwright WebKit for the web app" right after the existing chromium install step, no `if:`, run
+#      `pnpm --filter @wp/web exec playwright install --with-deps webkit` (the pw-web projects include WebKit).
+#  15. exactly three steps run `-c e2e/web-app/playwright.config.ts`, each `pnpm --filter @wp/web exec playwright test -c
+#      e2e/web-app/playwright.config.ts …`, env WP_WEB_APP_URL and WEB_APP_ORIGIN both ${{ vars.WEB_APP_ORIGIN }}:
+#      "Web-app smoke (prod)" right after "Smoke (prod)", `if: ${{ !cancelled() && env.TARGET == 'prod' }}`,
+#      `--grep @smoke --no-deps`, no FIXTURE_PIN, service key or bypass; "Web-app e2e (dev) against deployed web app"
+#      right after "Web e2e (full) against deployed URL", `if: ${{ !cancelled() && env.TARGET == 'dev' }}`,
+#      `--grep "@hosted|@dev-write"`, env + VERCEL_WEB_APP_BYPASS: ${{ secrets.VERCEL_WEB_APP_BYPASS }}, FIXTURE_PIN:
+#      ${{ secrets.FIXTURE_PIN }}, SUPABASE_SERVICE_ROLE_KEY: ${{ env.TARGET == 'dev' && secrets.SUPABASE_SERVICE_ROLE_KEY
+#      || '' }}; "Web-app e2e (staging) against deployed web app" right after the dev one, `if: ${{ !cancelled() &&
+#      env.TARGET == 'staging' }}`, `--grep @hosted` (no @dev-write, no --no-deps), env + bypass + FIXTURE_PIN, no
+#      service key.
+#  16. R13: "Smoke (prod)" and "Web e2e (full) against deployed URL" each hold exactly one line
+#      `WEB_APP_ORIGIN: ${{ vars.WEB_APP_ORIGIN }}`; apart from it (and the `env:` line Smoke (prod) needs) each step is
+#      byte-equal to main's.
+#  17. regression.yml names no WP_WEB and no EXPO_PUBLIC_WP_SCAN_HOOK and still holds every line of main's file, in order
+#      (new steps only, no existing line changed).
 # Never reads or prints a secret value.
 set -uo pipefail
 export LC_ALL=C
@@ -248,6 +298,340 @@ if [ -f "$PWWEB" ]; then
   done
   check "pw-web config: project web-app-setup (hosted only)" grep -Fq "name: 'web-app-setup'" "$PWWEB"
 fi
+
+# =====================================================================================================================
+# S13: deploy.yml + regression.yml (cases 8–17 in the header)
+DEPLOY_WF="$ROOT/.github/workflows/deploy.yml"
+REG_WF="$ROOT/.github/workflows/regression.yml"
+FIX13="$ROOT/scripts/tests/__fixtures__/web-app-wiring"
+HTTPS_ORIGIN_ERE='^https://[a-z0-9-]+(\.[a-z0-9-]+)+$'
+# Index of the step (array STEPS) whose `name:` is exactly $1; -1 if none, -2 if more than one.
+named_step() {
+  local want="$1" i found=-1 n
+  for i in "${!STEPS[@]}"; do
+    n="$(grep -E '^      (- )?name:' <<<"${STEPS[$i]}" | head -n 1 | sed -E 's/^      (- )?name:[[:space:]]*//; s/[[:space:]]+$//')"
+    n="${n#\'}"; n="${n%\'}"; n="${n#\"}"; n="${n%\"}"
+    if [ "$n" = "$want" ]; then
+      if [ "$found" -ge 0 ]; then echo -2; return; fi
+      found=$i
+    fi
+  done
+  echo "$found"
+}
+# The shell script of a step: the indented block after `run: |` (dedented), or the one-line `run:` value.
+run_of() {
+  awk '
+    /^        run:[[:space:]]*\|[-+]?[[:space:]]*$/ { inrun = 1; ind = -1; next }
+    /^        run:[[:space:]]*[^|[:space:]]/ { sub(/^        run:[[:space:]]*/, ""); print; exit }
+    inrun {
+      if ($0 ~ /^[[:space:]]*$/) { print ""; next }
+      match($0, /^ */); n = RLENGTH
+      if (ind < 0) ind = n
+      if (n < ind) { inrun = 0; next }
+      print substr($0, ind + 1)
+    }
+  ' <<<"$1"
+}
+# Env mapping line `VAR: <expr>` (exact, optional quotes around the expression) in text $3.
+maps() { grep -Eq "^[[:space:]]+$1:[[:space:]]*[\"']?$2[\"']?[[:space:]]*\$" <<<"$3"; }
+esc() { sed -E 's/[][\.*^$(){}|+?\\/]/\\&/g' <<<"$1"; }
+# A step block without blank lines and step-level comments (`^ {0,6}#`: a comment between two steps belongs to
+# whichever block precedes it, so inserting a step may move it); comments inside a run (deeper) stay.
+norm() { grep -Ev '^[[:space:]]*$|^ {0,6}#' <<<"$1" || true; }
+# Non-comment lines of file $1 matching fixed string $2.
+count_code() { grep -Ev '^[[:space:]]*#' "$1" | grep -cF -- "$2" || true; }
+# Every line of file $1 appears in file $2 in the same order (additions only).
+subsequence() {
+  awk 'NR == FNR { want[++n] = $0; next } i < n && $0 == want[i + 1] { i++ } END { exit !(i == n) }' "$1" "$2"
+}
+
+echo "# 8. deploy.yml step 0: web-app precheck (spec §4.5 step 0, C-4)"
+DJ="$(job_of "$DEPLOY_WF" deploy)"
+DJ_ENV="$(awk '/^    env:[[:space:]]*$/ { e = 1; next } e && /^    [^ ]/ { e = 0 } e' <<<"$DJ")"
+mapfile -d $'\036' -t STEPS < <(all_steps <<<"$DJ")
+i_pre=$(only_step 'web-app config missing for')
+if [ "$i_pre" -lt 0 ]; then
+  bad "deploy.yml: no single step prints \"web-app config missing for <target>: <VAR>\" (step 0 missing; index $i_pre)"
+else
+  PRE="${STEPS[$i_pre]}"
+  check 'deploy.yml step 0 is the first step of the deploy job (before checkout and db push)' test "$i_pre" = 0
+  check 'deploy.yml step 0 has no if: (runs on every target) and no continue-on-error' \
+    bash -c '! grep -Eq "^ +(- )?(if|continue-on-error):" <<<"$1"' _ "$PRE"
+  PRE_RUN="$(run_of "$PRE")"
+  check 'deploy.yml step 0 has a run script' test -n "$PRE_RUN"
+  check 'deploy.yml step 0 run script holds no ${{ }} (values only through env)' bash -c '! grep -Fq "\${{" <<<"$1"' _ "$PRE_RUN"
+  for m in 'WEB_APP_ORIGIN:\$\{\{ vars\.WEB_APP_ORIGIN \}\}' \
+           'VERCEL_WEB_APP_PROJECT_ID:\$\{\{ secrets\.VERCEL_WEB_APP_PROJECT_ID \}\}' \
+           'VERCEL_WEB_APP_BYPASS:\$\{\{ secrets\.VERCEL_WEB_APP_BYPASS \}\}'; do
+    var="${m%%:*}"; expr="${m#*:}"
+    check "deploy.yml step 0 env (step or job) maps $var: \${{ ${expr//\\/} }}" \
+      bash -c 'maps(){ grep -Eq "^[[:space:]]+$1:[[:space:]]*[\"'"'"']?$2[\"'"'"']?[[:space:]]*\$" <<<"$3"; }; maps "$1" "$2" "$3" || maps "$1" "$2" "$4"' \
+      _ "$var" "$expr" "$PRE" "$DJ_ENV"
+  done
+  T13="$(mktemp -d)"
+  PLANT_PRJ='prj_planted_7f3aZq1'
+  PLANT_BYP='bypass_planted_9q2Xw4'
+  GOOD_ORIGIN='https://wellnesspass-app-dev.vercel.app'
+  # run_pre <target> <origin> <project id> <bypass> → sets PRE_RC, PRE_OUT
+  run_pre() {
+    : > "$T13/summary.md"
+    PRE_OUT="$(cd "$T13" && env -i PATH="$PATH" HOME="$T13" TARGET="$1" WEB_APP_ORIGIN="$2" VERCEL_WEB_APP_PROJECT_ID="$3" \
+      VERCEL_WEB_APP_BYPASS="$4" GITHUB_STEP_SUMMARY="$T13/summary.md" GITHUB_OUTPUT="$T13/out" GITHUB_ENV="$T13/env" \
+      bash --noprofile --norc -e -c "$PRE_RUN" 2>&1)"
+    PRE_RC=$?
+    PRE_OUT="$PRE_OUT$(cat "$T13/summary.md" "$T13/out" "$T13/env" 2>/dev/null)"
+  }
+  for tgt in dev staging prod; do
+    byp="$PLANT_BYP"; [ "$tgt" = prod ] && byp=''
+    run_pre "$tgt" "https://wellnesspass-app-$tgt.vercel.app" "$PLANT_PRJ" "$byp"
+    check "step 0 ($tgt, valid config$([ -z "$byp" ] && echo ', no bypass')) exits 0 and prints no value" bash -c '[ "$1" = 0 ] && ! grep -q planted <<<"$2"' _ "$PRE_RC" "$PRE_OUT"
+  done
+  for bad_origin in '' 'http://wellnesspass-app-dev.vercel.app' 'https://wellnesspass-app-dev.vercel.app/' \
+                    'https://WellnessPass-app-dev.vercel.app' 'https://*.vercel.app' 'https://localhost' \
+                    'https://a-planted.example,https://b-planted.example' \
+                    'https://planted-origin.example/path'; do
+    run_pre dev "$bad_origin" "$PLANT_PRJ" "$PLANT_BYP"
+    check "step 0 (dev, WEB_APP_ORIGIN='$bad_origin') fails with \"web-app config missing for dev: WEB_APP_ORIGIN\", no value printed" \
+      bash -c '[ "$1" != 0 ] && grep -Fq "web-app config missing for dev: WEB_APP_ORIGIN" <<<"$2" && ! grep -Eq "planted|wellnesspass-app-dev" <<<"$2"' _ "$PRE_RC" "$PRE_OUT"
+  done
+  for tgt in dev staging prod; do
+    run_pre "$tgt" "$GOOD_ORIGIN" '' "$PLANT_BYP"
+    check "step 0 ($tgt, VERCEL_WEB_APP_PROJECT_ID empty) fails with \"web-app config missing for $tgt: VERCEL_WEB_APP_PROJECT_ID\"" \
+      bash -c '[ "$1" != 0 ] && grep -Fq "web-app config missing for $3: VERCEL_WEB_APP_PROJECT_ID" <<<"$2" && ! grep -q planted <<<"$2"' _ "$PRE_RC" "$PRE_OUT" "$tgt"
+  done
+  for tgt in dev staging; do
+    run_pre "$tgt" "$GOOD_ORIGIN" "$PLANT_PRJ" ''
+    check "step 0 ($tgt, VERCEL_WEB_APP_BYPASS empty) fails with \"web-app config missing for $tgt: VERCEL_WEB_APP_BYPASS\"" \
+      bash -c '[ "$1" != 0 ] && grep -Fq "web-app config missing for $3: VERCEL_WEB_APP_BYPASS" <<<"$2" && ! grep -q planted <<<"$2"' _ "$PRE_RC" "$PRE_OUT" "$tgt"
+  done
+  run_pre prod "$GOOD_ORIGIN" "$PLANT_PRJ" ''
+  check 'step 0 (prod, no bypass) exits 0 (prod web app is public, OD-1)' test "$PRE_RC" = 0
+  run_pre prod '' '' ''
+  check 'step 0 (prod, nothing set) fails and names a missing variable, never a value' \
+    bash -c '[ "$1" != 0 ] && grep -Eq "web-app config missing for prod: (WEB_APP_ORIGIN|VERCEL_WEB_APP_PROJECT_ID)" <<<"$2"' _ "$PRE_RC" "$PRE_OUT"
+  rm -rf "$T13"
+fi
+
+echo "# 9. deploy.yml: WEB_APP_ORIGINS function secret after the functions, before the seeds (§4.5 step 3)"
+SET_RE='supabase[[:space:]]+secrets[[:space:]]+set[[:space:]]+WEB_APP_ORIGINS="\$WEB_APP_ORIGIN"[[:space:]]+--remote="\$PROJECT_REF"'
+n_set="$(grep -Ec -- "$SET_RE" "$DEPLOY_WF" || true)"
+check 'deploy.yml: exactly one `supabase secrets set WEB_APP_ORIGINS="$WEB_APP_ORIGIN" --remote="$PROJECT_REF"` line' test "$n_set" = 1
+n_orig_any="$(count_code "$DEPLOY_WF" WEB_APP_ORIGINS)"
+check 'deploy.yml: WEB_APP_ORIGINS named on that one line only' test "$n_orig_any" = 1
+set_line="$(grep -En -- "$SET_RE" "$DEPLOY_WF" | head -n 1 | cut -d: -f1)"
+last_fn="$(grep -En 'supabase[[:space:]]+functions[[:space:]]+deploy' "$DEPLOY_WF" | tail -n 1 | cut -d: -f1)"
+seed_line="$(grep -En '^      - name:[[:space:]]*Seed fixtures' "$DEPLOY_WF" | head -n 1 | cut -d: -f1)"
+check 'deploy.yml: the WEB_APP_ORIGINS line comes after every supabase functions deploy line' test "${set_line:-0}" -gt "${last_fn:-999999}"
+check 'deploy.yml: the WEB_APP_ORIGINS line comes before the "Seed fixtures" step' test "${set_line:-999999}" -lt "${seed_line:-0}"
+i_set=$(only_step "$SET_RE")
+if [ "$i_set" -ge 0 ]; then
+  check 'deploy.yml: the WEB_APP_ORIGINS step maps WEB_APP_ORIGIN: ${{ vars.WEB_APP_ORIGIN }} (step or job env)' bash -c '
+    grep -Eq "^[[:space:]]+WEB_APP_ORIGIN:[[:space:]]*\\\$\{\{ vars\.WEB_APP_ORIGIN \}\}[[:space:]]*$" <<<"$1$2"' _ "${STEPS[$i_set]}" "$DJ_ENV"
+fi
+
+echo "# 10. deploy.yml console step: NEXT_PUBLIC_WP_WEB_APP_URL (§4.5 step 5)"
+i_web=$(named_step 'Web (Vercel)')
+if [ "$i_web" -lt 0 ]; then
+  bad 'deploy.yml: step "Web (Vercel)" found once'
+else
+  check 'deploy.yml "Web (Vercel)" env: NEXT_PUBLIC_WP_WEB_APP_URL: ${{ vars.WEB_APP_ORIGIN }}' \
+    maps NEXT_PUBLIC_WP_WEB_APP_URL '\$\{\{ vars\.WEB_APP_ORIGIN \}\}' "${STEPS[$i_web]}"
+fi
+n_nwa="$(count_code "$DEPLOY_WF" NEXT_PUBLIC_WP_WEB_APP_URL)"
+check 'deploy.yml names NEXT_PUBLIC_WP_WEB_APP_URL exactly once' test "$n_nwa" = 1
+
+echo "# 11. deploy.yml web-app build + prebuilt deploy (§4.5 step 6)"
+i_wa=$(only_step 'pnpm[[:space:]]+build:web-app')
+i_eas=$(named_step 'Mobile JS update (EAS Update)')
+CON_VER="$(grep -Eo 'vercel@[0-9]+\.[0-9]+\.[0-9]+' <<<"${STEPS[$i_web]:-}" | head -n 1)"
+if [ "$i_wa" -lt 0 ]; then
+  bad "deploy.yml: exactly one step runs pnpm build:web-app (index $i_wa)"
+else
+  WAS="${STEPS[$i_wa]}"
+  ok 'deploy.yml: one step runs pnpm build:web-app'
+  check 'deploy.yml web-app step comes after "Web (Vercel)" and before "Mobile JS update (EAS Update)"' \
+    test "$i_web" -ge 0 -a "$i_eas" -ge 0 -a "$i_wa" -gt "$i_web" -a "$i_wa" -lt "$i_eas"
+  check 'deploy.yml web-app step: no if:, no working-directory, no continue-on-error' \
+    bash -c '! grep -Eq "^ +(- )?(if|working-directory|continue-on-error):" <<<"$1"' _ "$WAS"
+  for m in 'EXPO_PUBLIC_SUPABASE_URL:\$\{\{ vars\.SUPABASE_URL \}\}' \
+           'EXPO_PUBLIC_SUPABASE_ANON_KEY:\$\{\{ vars\.SUPABASE_ANON_KEY \}\}' \
+           'EXPO_PUBLIC_SENTRY_DSN:\$\{\{ vars\.SENTRY_DSN_MOBILE \}\}' \
+           'EXPO_PUBLIC_WP_ENV:\$\{\{ env\.TARGET \}\}' \
+           'VERCEL_TOKEN:\$\{\{ secrets\.VERCEL_TOKEN \}\}' \
+           'VERCEL_ORG_ID:\$\{\{ secrets\.VERCEL_ORG_ID \}\}' \
+           'VERCEL_PROJECT_ID:\$\{\{ secrets\.VERCEL_WEB_APP_PROJECT_ID \}\}'; do
+    var="${m%%:*}"; expr="${m#*:}"
+    check "deploy.yml web-app step env: $var: \${{ ${expr//\\/} }}" maps "$var" "$expr" "$WAS"
+  done
+  check 'deploy.yml web-app step: never the console project (secrets.VERCEL_PROJECT_ID), a service/secret key or a DB credential' \
+    bash -c '! grep -Eq "secrets\.VERCEL_PROJECT_ID([^A-Z_]|$)|SERVICE_ROLE|SECRET_KEY|sb_secret_|DB_PASSWORD|DEV_DB_URL" <<<"$1"' _ "$WAS"
+  check 'deploy.yml web-app step names neither WP_WEB nor EXPO_PUBLIC_WP_SCAN_HOOK (the build script sets both, T2)' \
+    bash -c '! grep -Eq "(^|[^A-Za-z0-9_])WP_WEB([^A-Za-z0-9_]|$)|EXPO_PUBLIC_WP_SCAN_HOOK" <<<"$1"' _ "$WAS"
+  WA_RUN="$(run_of "$WAS")"
+  check 'deploy.yml web-app step run script holds no ${{ }} (values only through env)' bash -c '[ -n "$1" ] && ! grep -Fq "\${{" <<<"$1"' _ "$WA_RUN"
+  check "deploy.yml web-app step deploys with the console's pinned vercel version (${CON_VER:-none})" \
+    bash -c '[ -n "$2" ] && grep -Eq "npx[[:space:]]+--yes[[:space:]]+$2[[:space:]]+deploy[[:space:]]+--prebuilt" <<<"$1"' _ "$WA_RUN" "$(esc "$CON_VER")"
+  # Behaviour: stubs for pnpm / npx / curl log their arguments; nothing reaches Vercel.
+  T13="$(mktemp -d)"; mkdir -p "$T13/bin" "$T13/work"
+  for b in pnpm npx curl; do
+    cat > "$T13/bin/$b" <<STUB
+#!/usr/bin/env bash
+printf '%s\n' "$b \$*" >> "$T13/calls.log"
+case "\$*" in *" deploy "*|*" deploy") echo "https://wellnesspass-app-planted-x1.vercel.app" ;; esac
+[ "$b" = curl ] && echo '{"id":"dpl_planted"}'
+if [ "$b" = pnpm ] && [ "\$1" = build:web-app ]; then mkdir -p .vercel/output/static && echo '<!doctype html>' > .vercel/output/static/index.html && echo '{"version":3}' > .vercel/output/config.json; fi
+exit 0
+STUB
+    chmod +x "$T13/bin/$b"
+  done
+  for tgt in dev staging prod; do
+    : > "$T13/calls.log"; : > "$T13/summary.md"; rm -rf "$T13/work/.vercel"
+    (cd "$T13/work" && env -i PATH="$T13/bin:$PATH" HOME="$T13" TARGET="$tgt" VERCEL_TOKEN=tok_planted VERCEL_ORG_ID=team_planted \
+      VERCEL_PROJECT_ID=prj_planted EXPO_PUBLIC_SUPABASE_URL=https://abcdefghijklmnopqrst.supabase.co \
+      EXPO_PUBLIC_SUPABASE_ANON_KEY=sb_publishable_planted EXPO_PUBLIC_SENTRY_DSN= EXPO_PUBLIC_WP_ENV="$tgt" \
+      GITHUB_STEP_SUMMARY="$T13/summary.md" GITHUB_SHA=0000000 GITHUB_WORKSPACE="$T13/work" bash --noprofile --norc -e -c "$WA_RUN" >/dev/null 2>&1)
+    rc=$?
+    calls="$(cat "$T13/calls.log")"
+    check "web-app step ($tgt, stubbed): exits 0" test "$rc" = 0
+    b_line="$(grep -n '^pnpm build:web-app' <<<"$calls" | head -n 1 | cut -d: -f1)"
+    deploys="$(grep -E "^npx --yes $(esc "${CON_VER:-vercel@none}") deploy --prebuilt" <<<"$calls" || true)"
+    d_line="$(grep -nE "^npx --yes $(esc "${CON_VER:-vercel@none}") deploy --prebuilt" <<<"$calls" | head -n 1 | cut -d: -f1)"
+    check "web-app step ($tgt): pnpm build:web-app runs before exactly one vercel deploy --prebuilt" \
+      bash -c '[ -n "$1" ] && [ -n "$2" ] && [ "$1" -lt "$2" ] && [ "$(grep -c . <<<"$3")" = 1 ]' _ "${b_line:-}" "${d_line:-}" "$deploys"
+    check "web-app step ($tgt): the deploy passes --token from VERCEL_TOKEN" grep -Eq -- '--token[= ]tok_planted' <<<"$deploys"
+    if [ "$tgt" = prod ]; then
+      check 'web-app step (prod): the deploy carries --prod' grep -Eq -- '(^| )--prod( |$)' <<<"$deploys"
+    else
+      check "web-app step ($tgt): no vercel call carries --prod" bash -c '! grep -E "^npx .*vercel@" <<<"$1" | grep -Eq -- "(^| )--prod( |\$)"' _ "$calls"
+    fi
+    check "web-app step ($tgt): no vercel build (the output is prebuilt by build:web-app)" \
+      bash -c '! grep -Eq "^npx .*vercel@[^ ]+ build( |$)" <<<"$1"' _ "$calls"
+  done
+  rm -rf "$T13"
+fi
+
+echo "# 12. deploy.yml: one pinned vercel version, no WP_WEB, no echoed web-app secret, additions only"
+vers="$(grep -Eo 'vercel@[^[:space:]]+' "$DEPLOY_WF" | sort -u)"
+check "deploy.yml: every vercel@ is the same pinned x.y.z version (got: $(tr '\n' ' ' <<<"$vers"))" \
+  bash -c '[ "$(grep -c . <<<"$1")" = 1 ] && grep -Eqx "vercel@[0-9]+\.[0-9]+\.[0-9]+" <<<"$1"' _ "$vers"
+check 'deploy.yml names no WP_WEB' bash -c '! grep -Eq "(^|[^A-Za-z0-9_])WP_WEB([^A-Za-z0-9_]|$)" "$1"' _ "$DEPLOY_WF"
+check 'deploy.yml: no echo/printf/tee of $VERCEL_WEB_APP_PROJECT_ID or $VERCEL_WEB_APP_BYPASS' \
+  bash -c '! grep -E "(echo|printf|tee)" "$1" | grep -Eq "\\\$\{?VERCEL_WEB_APP_(PROJECT_ID|BYPASS)"' _ "$DEPLOY_WF"
+check "deploy.yml still holds every line of main's deploy.yml, in order (additions only)" \
+  subsequence "$FIX13/deploy.main.yml" "$DEPLOY_WF"
+
+echo "# 13. regression.yml: Web-app CORS against hosted (own step, I-2)"
+RJ="$(job_of "$REG_WF" suite)"
+mapfile -d $'\036' -t STEPS < <(all_steps <<<"$RJ")
+FIX_RJ="$(job_of "$FIX13/regression.main.yml" suite)"
+mapfile -d $'\036' -t FIX_STEPS < <(all_steps <<<"$FIX_RJ")
+i_fn=$(named_step 'Functions + Auth settings against hosted')
+i_cors=$(named_step 'Web-app CORS against hosted')
+CORS_CMD='deno test --allow-all --reporter=junit --junit-path=test-results/junit-functions-cors.xml supabase/tests/functions/cors-functions.test.ts'
+if [ "$i_cors" -lt 0 ]; then
+  bad "regression.yml: step \"Web-app CORS against hosted\" found once (index $i_cors)"
+else
+  C="${STEPS[$i_cors]}"
+  check 'regression.yml CORS step is the step right after "Functions + Auth settings against hosted"' test "$i_fn" -ge 0 -a "$i_cors" -eq $((i_fn + 1))
+  check "regression.yml CORS step: if: \${{ !cancelled() && env.TARGET != 'prod' }}" \
+    grep -Eq "^        if:[[:space:]]*\\\$\{\{ !cancelled\(\) && env\.TARGET != 'prod' \}\}[[:space:]]*$" <<<"$C"
+  check 'regression.yml CORS step env: WEB_APP_ORIGIN: ${{ vars.WEB_APP_ORIGIN }}' maps WEB_APP_ORIGIN '\$\{\{ vars\.WEB_APP_ORIGIN \}\}' "$C"
+  check 'regression.yml CORS step env: SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}' \
+    maps SUPABASE_SERVICE_ROLE_KEY '\$\{\{ secrets\.SUPABASE_SERVICE_ROLE_KEY \}\}' "$C"
+  check "regression.yml CORS step run is exactly: $CORS_CMD" test "$(run_of "$C")" = "$CORS_CMD"
+fi
+n_cors="$(count_code "$REG_WF" cors-functions)"
+check 'regression.yml names cors-functions on exactly one line (the new step; the l.70 list is untouched)' test "$n_cors" = 1
+fi_fix=-1
+for i in "${!FIX_STEPS[@]}"; do grep -q 'name: Functions + Auth settings against hosted' <<<"${FIX_STEPS[$i]}" && fi_fix=$i; done
+check "regression.yml \"Functions + Auth settings against hosted\" step is byte-equal to main's (I-2)" \
+  bash -c '[ "$1" -ge 0 ] && [ "$2" -ge 0 ] && [ "$3" = "$4" ]' _ "$i_fn" "$fi_fix" "$(norm "${STEPS[$i_fn]:-}")" "$(norm "${FIX_STEPS[$fi_fix]:-x}")"
+
+echo "# 14. regression.yml: WebKit for the web-app projects"
+i_chr=$(only_step 'playwright[[:space:]]+install[[:space:]]+--with-deps[[:space:]]+chromium[[:space:]]*$')
+i_wk=$(named_step 'Playwright WebKit for the web app')
+if [ "$i_wk" -lt 0 ]; then
+  bad "regression.yml: step \"Playwright WebKit for the web app\" found once (index $i_wk)"
+else
+  W="${STEPS[$i_wk]}"
+  check 'regression.yml WebKit step is right after the existing chromium install step' test "$i_chr" -ge 0 -a "$i_wk" -eq $((i_chr + 1))
+  check 'regression.yml WebKit step has no if:' bash -c '! grep -Eq "^ +(- )?if:" <<<"$1"' _ "$W"
+  check 'regression.yml WebKit step run: pnpm --filter @wp/web exec playwright install --with-deps webkit' \
+    test "$(run_of "$W")" = 'pnpm --filter @wp/web exec playwright install --with-deps webkit'
+fi
+
+echo "# 15. regression.yml: web-app Playwright steps per target (spec T8)"
+n_wapw="$(steps_count=0; for s in "${STEPS[@]}"; do grep -q 'e2e/web-app/playwright\.config\.ts' <<<"$s" && steps_count=$((steps_count + 1)); done; echo "$steps_count")"
+check 'regression.yml: exactly three steps run -c e2e/web-app/playwright.config.ts' test "$n_wapw" = 3
+PW='pnpm --filter @wp/web exec playwright test -c e2e/web-app/playwright.config.ts'
+i_sp=$(named_step 'Smoke (prod)')
+i_full=$(named_step 'Web e2e (full) against deployed URL')
+i_wp=$(named_step 'Web-app smoke (prod)')
+i_wd=$(named_step 'Web-app e2e (dev) against deployed web app')
+i_ws=$(named_step 'Web-app e2e (staging) against deployed web app')
+# check_wa <label> <index> <after-index> <if-target-cmp> <grep args> <bypass 1|0> <fixture pin 1|0> <service key 1|0>
+check_wa() {
+  local label="$1" i="$2" after="$3" cond="$4" args="$5" byp="$6" pin="$7" key="$8" S
+  if [ "$i" -lt 0 ]; then bad "regression.yml: step \"$label\" found once (index $i)"; return; fi
+  S="${STEPS[$i]}"
+  check "\"$label\" is the step right after step #$after" test "$after" -ge 0 -a "$i" -eq $((after + 1))
+  check "\"$label\": if: \${{ !cancelled() && $cond }}" \
+    grep -Fxq "        if: \${{ !cancelled() && $cond }}" <<<"$S"
+  check "\"$label\" run is exactly: $PW $args" test "$(run_of "$S")" = "$PW $args"
+  check "\"$label\" env: WP_WEB_APP_URL: \${{ vars.WEB_APP_ORIGIN }}" maps WP_WEB_APP_URL '\$\{\{ vars\.WEB_APP_ORIGIN \}\}' "$S"
+  check "\"$label\" env: WEB_APP_ORIGIN: \${{ vars.WEB_APP_ORIGIN }}" maps WEB_APP_ORIGIN '\$\{\{ vars\.WEB_APP_ORIGIN \}\}' "$S"
+  if [ "$byp" = 1 ]; then
+    check "\"$label\" env: VERCEL_WEB_APP_BYPASS: \${{ secrets.VERCEL_WEB_APP_BYPASS }}" maps VERCEL_WEB_APP_BYPASS '\$\{\{ secrets\.VERCEL_WEB_APP_BYPASS \}\}' "$S"
+  else
+    check "\"$label\": no VERCEL_WEB_APP_BYPASS (prod web app is public; no setup project)" bash -c '! grep -q VERCEL_WEB_APP_BYPASS <<<"$1"' _ "$S"
+  fi
+  if [ "$pin" = 1 ]; then
+    check "\"$label\" env: FIXTURE_PIN: \${{ secrets.FIXTURE_PIN }}" maps FIXTURE_PIN '\$\{\{ secrets\.FIXTURE_PIN \}\}' "$S"
+  else
+    check "\"$label\": no FIXTURE_PIN (smoke signs nobody in)" bash -c '! grep -q FIXTURE_PIN <<<"$1"' _ "$S"
+  fi
+  if [ "$key" = 1 ]; then
+    check "\"$label\" env: SUPABASE_SERVICE_ROLE_KEY: \${{ env.TARGET == 'dev' && secrets.SUPABASE_SERVICE_ROLE_KEY || '' }}" \
+      grep -Fxq "          SUPABASE_SERVICE_ROLE_KEY: \${{ env.TARGET == 'dev' && secrets.SUPABASE_SERVICE_ROLE_KEY || '' }}" <<<"$S"
+  else
+    check "\"$label\": no service key" bash -c '! grep -Eq "SERVICE_ROLE|SECRET_KEY" <<<"$1"' _ "$S"
+  fi
+  check "\"$label\": no continue-on-error, no WP_WEB, no EXPO_PUBLIC_WP_SCAN_HOOK" \
+    bash -c '! grep -Eq "continue-on-error|(^|[^A-Za-z0-9_])WP_WEB([^A-Za-z0-9_]|$)|EXPO_PUBLIC_WP_SCAN_HOOK" <<<"$1"' _ "$S"
+}
+check_wa 'Web-app smoke (prod)' "$i_wp" "$i_sp" "env.TARGET == 'prod'" '--grep @smoke --no-deps' 0 0 0
+check_wa 'Web-app e2e (dev) against deployed web app' "$i_wd" "$i_full" "env.TARGET == 'dev'" '--grep "@hosted|@dev-write"' 1 1 1
+check_wa 'Web-app e2e (staging) against deployed web app' "$i_ws" "$i_wd" "env.TARGET == 'staging'" '--grep @hosted' 1 1 0
+
+echo "# 16. R13: WEB_APP_ORIGIN on the two console Playwright steps, nothing else changed"
+WAO_LINE='          WEB_APP_ORIGIN: ${{ vars.WEB_APP_ORIGIN }}'
+for name in 'Smoke (prod)' 'Web e2e (full) against deployed URL'; do
+  i="$(named_step "$name")"
+  fi_=-1
+  for j in "${!FIX_STEPS[@]}"; do
+    n="$(grep -E '^      (- )?name:' <<<"${FIX_STEPS[$j]}" | head -n 1 | sed -E 's/^      (- )?name:[[:space:]]*//')"
+    [ "$n" = "$name" ] && fi_=$j
+  done
+  if [ "$i" -lt 0 ] || [ "$fi_" -lt 0 ]; then bad "R13: step \"$name\" found once in regression.yml and main's"; continue; fi
+  S="${STEPS[$i]}"
+  n_line="$(grep -Fxc "$WAO_LINE" <<<"$S" || true)"
+  n_any="$(grep -Ev '^[[:space:]]*#' <<<"$S" | grep -c 'WEB_APP_ORIGIN' || true)"
+  check "R13: \"$name\" holds exactly one line \`WEB_APP_ORIGIN: \${{ vars.WEB_APP_ORIGIN }}\` (and no other WEB_APP_ORIGIN)" \
+    test "$n_line" = 1 -a "$n_any" = 1
+  stripped="$(grep -Fxv "$WAO_LINE" <<<"$S")"
+  fixed="$(norm "${FIX_STEPS[$fi_]}")"
+  if [ "$name" = 'Smoke (prod)' ]; then
+    stripped="$(grep -Exv '        env:[[:space:]]*' <<<"$stripped")"
+  fi
+  stripped="$(norm "$stripped")"
+  check "R13: \"$name\" is otherwise byte-equal to main's step" test "$stripped" = "$fixed"
+done
+
+echo "# 17. regression.yml: no WP_WEB / scan hook; additions only"
+check 'regression.yml names no WP_WEB' bash -c '! grep -Eq "(^|[^A-Za-z0-9_])WP_WEB([^A-Za-z0-9_]|$)" "$1"' _ "$REG_WF"
+check 'regression.yml names no EXPO_PUBLIC_WP_SCAN_HOOK' bash -c '! grep -q EXPO_PUBLIC_WP_SCAN_HOOK "$1"' _ "$REG_WF"
+check "regression.yml still holds every line of main's regression.yml, in order (new steps only)" \
+  subsequence "$FIX13/regression.main.yml" "$REG_WF"
 
 if [ "$fail" -ne 0 ]; then echo "web-app-wiring: FAILURES"; exit 1; fi
 echo "web-app-wiring: all checks passed"
