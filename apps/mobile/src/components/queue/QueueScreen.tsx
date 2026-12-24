@@ -1,5 +1,5 @@
 import { compareFifo, compareInstants, errorCopy, formatToken, isOpenOrderState, type ErrorCode } from '@wp/domain';
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode, type RefObject } from 'react';
 import { AccessibilityInfo, Pressable, RefreshControl, ScrollView, StyleSheet, Text, Vibration, View } from 'react-native';
 import type { StaffQueueRow } from '../../lib/supabase';
 import { colors, radius } from '../../lib/theme';
@@ -259,6 +259,9 @@ type Notice = { text: string; n: number; sticky?: boolean };
 type FocusTarget = { kind: 'card'; id: string } | { kind: 'heading'; tab: CounterTab };
 /** The visit a "⋯" was pressed for, and the list it was pressed in (focus goes back there). */
 type SheetTarget = { row: StaffQueueRow; section: Section };
+/** 11 B9: the card keys of a cancel target's visit (tea and shake). */
+const cancelKeys = (target: SheetTarget | null): string[] =>
+  target ? [`tea:${target.row.tea_order_id}`, `shake:${target.row.shake_order_id}`] : [];
 type Toast = { text: string; n: number };
 /** 11 B4: the colleague's open order the take-over sheet is open for (`id` = the card's list id). */
 type TakeTarget = { key: string; id: string; kind: Kind; row: StaffQueueRow; ownerName: string | null };
@@ -310,10 +313,13 @@ function QueueWorkspace({
   const takeoverRefCallbacks = useRef(new Map<string, (n: ComponentRef<typeof View> | null) => void>());
   const primaryRefs = useRef(new Map<string, ComponentRef<typeof View>>());
   const primaryRefCallbacks = useRef(new Map<string, (n: ComponentRef<typeof View> | null) => void>());
-  /** Card key → time of this phone's last definite answer on it (its own taps raise no background notice). */
+  /** Card key → time of this phone's last own tap that ends or loses the token (no background notice for it). */
   const acted = useRef(new Map<string, number>());
-  /** 11 B8: card key → the last sent request leaves the token open and this phone's (Start, Mark ready). */
+  /** 11 B8 / B9 N-2: card key → the last sent request leaves the token open and this phone's (Start, Mark ready),
+   *  decided from the request itself (action, expectedState), never from the last rendered row. */
   const keepsOpen = useRef(new Map<string, boolean>());
+  /** 11 B9 I-1: card keys whose in-flight or unanswered request ends the token (Mark served, Tea done). */
+  const ending = useRef(new Set<string>());
 
   const mounted = useRef(true);
   const counter = useRef(0);
@@ -406,14 +412,20 @@ function QueueWorkspace({
   const afterOutcome = useCallback(
     (cardKey: string, outcome: QueueActionOutcome) => {
       if (!mounted.current) return;
-      // 11 B8 (ux §2h, UX-AC-10): only own taps that end or lose the token suppress the background notice: an ok
-      // Mark served / Tea done, or a `not_owner` / `state_changed` refusal. An ok Start or Mark ready leaves the token
-      // open and this phone's, so a colleague's takeover right after it still raises the notice.
+      // 11 B8 / B9 (ux §2h, UX-AC-10, UX-AC-14): only own taps that end or lose the token suppress the background
+      // notice. An ending request (Mark served, Tea done) is stamped when it is sent (a read may land before its
+      // answer) and keeps the stamp on no answer (it may have committed); a definite refusal clears it, except
+      // `not_owner` / `state_changed`, which lose the token. An ok Start or Mark ready leaves the token open and this
+      // phone's, so a colleague's takeover right after it still raises the notice.
+      const wasEnding = ending.current.has(cardKey);
+      if (outcome.kind !== 'no_answer') ending.current.delete(cardKey);
       if (outcome.kind === 'ok') {
         if (keepsOpen.current.get(cardKey)) acted.current.delete(cardKey);
         else acted.current.set(cardKey, Date.now());
       } else if (outcome.kind === 'refused' && (outcome.code === 'not_owner' || outcome.code === 'state_changed')) {
         acted.current.set(cardKey, Date.now());
+      } else if (outcome.kind === 'refused' && wasEnding) {
+        acted.current.delete(cardKey);
       }
       // 11 B4: `not_owner` holds the card for its beat too (the line shows at it, then it leaves).
       const confirmedOrChanged =
@@ -451,18 +463,22 @@ function QueueWorkspace({
     return {
       send: async (cardKey, request) => {
         begin(cardKey);
-        const before = rowsByKey.current.get(cardKey);
-        const kind: Kind = cardKey.startsWith('shake:') ? 'shake' : 'tea';
-        keepsOpen.current.set(
-          cardKey,
-          request.action === 'start' || (request.action === 'step' && before !== undefined && stateOf(kind, before) === 'preparing'),
-        );
+        // 11 B9 N-2: from the request (a Mark served tapped on the confirmed state before the read is still ending).
+        const step = request.action === 'step' ? request.expectedState : null;
+        keepsOpen.current.set(cardKey, request.action === 'start' || step === 'preparing');
+        if (step === 'ready' || step === 'served') {
+          ending.current.add(cardKey);
+          acted.current.set(cardKey, Date.now());
+        } else {
+          ending.current.delete(cardKey);
+        }
         const outcome = await actions.send(cardKey, request);
         afterOutcome(cardKey, outcome);
         return outcome;
       },
       retry: async (cardKey) => {
         begin(cardKey);
+        if (ending.current.has(cardKey)) acted.current.set(cardKey, Date.now());
         const outcome = await actions.retry(cardKey);
         afterOutcome(cardKey, outcome);
         return outcome;
@@ -559,7 +575,7 @@ function QueueWorkspace({
       // Hold every card of this visit that is on screen for the beat; focus follows the list "⋯" was pressed in.
       const teaKey = `tea:${row.tea_order_id}`;
       const shakeKey = `shake:${row.shake_order_id}`;
-      // 11 B4: this phone's own cancel raises no "no longer in the queue" notice.
+      // 11 B4 / B9: this phone's own cancel raises no "no longer in the queue" notice (stamped at send, again here).
       acted.current.set(teaKey, Date.now());
       acted.current.set(shakeKey, Date.now());
       const holds: Record<string, Held> = {};
@@ -591,16 +607,27 @@ function QueueWorkspace({
     [cancelTarget, later, release, showToast],
   );
 
-  const onCancelRefused = useCallback((code: string) => {
-    if (!mounted.current) return;
-    if (ACCESS_CODES.has(code)) {
-      setCancelTarget(null);
-      onAccessRef.current(code as AccessCode);
-      return;
-    }
-    // One read after each definite answer (e.g. visit_not_active: the visit has left the queue).
-    void queueRef.current.refresh();
-  }, []);
+  // 11 B9 I-1: an own cancel is stamped when it is sent (a read may land before its answer, or after a no answer that
+  // committed); the stamp stays on no answer and a definite refusal other than `not_owner`/`state_changed` clears it.
+  const onCancelSending = useCallback(() => {
+    const now = Date.now();
+    cancelKeys(cancelTarget).forEach((k) => acted.current.set(k, now));
+  }, [cancelTarget]);
+
+  const onCancelRefused = useCallback(
+    (code: string) => {
+      if (!mounted.current) return;
+      if (code !== 'not_owner' && code !== 'state_changed') cancelKeys(cancelTarget).forEach((k) => acted.current.delete(k));
+      if (ACCESS_CODES.has(code)) {
+        setCancelTarget(null);
+        onAccessRef.current(code as AccessCode);
+        return;
+      }
+      // One read after each definite answer (e.g. visit_not_active: the visit has left the queue).
+      void queueRef.current.refresh();
+    },
+    [cancelTarget],
+  );
 
   // ---- 07-B B9: "Add guest" → GuestVisitSheet ----
   const openGuest = useCallback(() => {
@@ -654,21 +681,27 @@ function QueueWorkspace({
     [clearNotice],
   );
 
-  const closeTakeOver = useCallback(() => {
-    const target = takeTarget;
-    setTakeTarget(null);
-    if (!target) return;
-    later(SHEET_FOCUS_MS, () => {
-      const node = takeoverRefs.current.get(target.id) ?? summaryRefs.current.get(target.id) ?? null;
-      if (node) AccessibilityInfo.sendAccessibilityEvent(node, 'focus');
-    });
-  }, [later, takeTarget]);
+  const closeTakeOver = useCallback(
+    (r?: { unconfirmed: boolean }) => {
+      const target = takeTarget;
+      setTakeTarget(null);
+      if (!target) return;
+      // 11 B9 N-6 (ux §2e, §13): closed after a no answer → one read at once (the takeover may have landed), with no
+      // toast, beat or announcement; the retry key dies with the sheet. Focus as UX-AC-22 ("Take over", else summary).
+      if (r?.unconfirmed) void queueRef.current.refresh();
+      later(SHEET_FOCUS_MS, () => {
+        const node = takeoverRefs.current.get(target.id) ?? summaryRefs.current.get(target.id) ?? null;
+        if (node) AccessibilityInfo.sendAccessibilityEvent(node, 'focus');
+      });
+    },
+    [later, takeTarget],
+  );
 
   const onTakeOverDone = useCallback(() => {
     const target = takeTarget;
     setTakeTarget(null);
     if (!target) return;
-    acted.current.set(target.key, Date.now());
+    // 11 B9 N-1: a takeover is not an ending tap: a colleague taking the token back right after it raises the notice.
     const replaced = ownerIdOf(target.kind, target.row);
     if (replaced) setTookOver((prev) => ({ ...prev, [target.key]: replaced }));
     setTakeoverBeats((prev) => new Set(prev).add(target.key));
@@ -807,28 +840,35 @@ function QueueWorkspace({
   }, [lists, filter, held, tookOver]);
 
   // Arming (ux §0 5): a card that becomes the usable first New card after a read (not the first read) shows its
-  // Start disabled for 800 ms. Evaluated once per read; the timer below re-renders when the window ends.
-  const arming = useRef<{ rows: StaffQueueRow[] | undefined; prev: Record<Kind, string | null> | null; until: Record<Kind, { key: string; at: number } | null> }>({
+  // Start disabled for 800 ms. Evaluated once per read (11 B9 N-3: in a layout effect keyed on the read, not in
+  // render; it commits before paint, so no enabled frame is shown); the timer below re-renders when the window ends.
+  const startableTea = myOpen ? null : sections.tea.firstNew;
+  const startableShake = myOpen ? null : sections.shake.firstNew;
+  const armPrev = useRef<{ rows: StaffQueueRow[] | undefined; startable: Record<Kind, string | null> | null }>({
     rows: undefined,
-    prev: null,
-    until: { tea: null, shake: null },
+    startable: null,
   });
-  if (rows && rows !== arming.current.rows) {
-    const a = arming.current;
-    const startable: Record<Kind, string | null> = {
-      tea: myOpen ? null : sections.tea.firstNew,
-      shake: myOpen ? null : sections.shake.firstNew,
-    };
-    for (const kind of ['tea', 'shake'] as const) {
-      const key = startable[kind];
-      if (a.prev && key !== null && key !== a.prev[kind]) a.until[kind] = { key, at: Date.now() + ARMING_MS };
-    }
-    a.prev = startable;
-    a.rows = rows;
-  }
+  const [armUntil, setArmUntil] = useState<Record<Kind, { key: string; at: number } | null>>({ tea: null, shake: null });
+  useLayoutEffect(() => {
+    const p = armPrev.current;
+    if (!rows || rows === p.rows) return;
+    const startable: Record<Kind, string | null> = { tea: startableTea, shake: startableShake };
+    const prev = p.startable;
+    p.rows = rows;
+    p.startable = startable;
+    if (!prev) return;
+    const at = Date.now() + ARMING_MS;
+    const armed = (['tea', 'shake'] as const).filter((k) => startable[k] !== null && startable[k] !== prev[k]);
+    if (armed.length === 0) return;
+    setArmUntil((u) => {
+      const next = { ...u };
+      for (const k of armed) next[k] = { key: startable[k]!, at };
+      return next;
+    });
+  }, [rows, startableTea, startableShake]);
   const [, setArmTick] = useState(0);
-  const armTea = arming.current.until.tea?.at ?? 0;
-  const armShake = arming.current.until.shake?.at ?? 0;
+  const armTea = armUntil.tea?.at ?? 0;
+  const armShake = armUntil.shake?.at ?? 0;
   useEffect(() => {
     const now = Date.now();
     const ends = [armTea, armShake].filter((t) => t > now);
@@ -839,7 +879,7 @@ function QueueWorkspace({
     return () => clearTimeout(t);
   }, [armTea, armShake]);
   const isArming = (kind: Kind, key: string) => {
-    const u = arming.current.until[kind];
+    const u = armUntil[kind];
     return u !== null && u.key === key && Date.now() < u.at;
   };
 
@@ -1248,6 +1288,7 @@ function QueueWorkspace({
           onDone={onCancelDone}
           onClose={closeCancel}
           onRefused={onCancelRefused}
+          onSending={onCancelSending}
         />
       ) : null}
       {takeTarget ? (

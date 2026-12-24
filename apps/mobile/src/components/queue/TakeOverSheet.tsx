@@ -13,7 +13,8 @@ import { shakeDrinks, type QueueCardKind } from './QueueOrderCard';
 // - Exactly one `queue-action` call per confirm: `{action:'takeover', orderId, expectedOwnerId}` with the owner the
 //   sheet was opened for (frozen at mount); the key comes from `useQueueAction` (expo `uuid.v4()` on the press).
 // - Busy: "Taking over…", every control locked, back does nothing. No answer → error line + Try again (same key and
-//   body); Keep closes without sending. A definite answer drops the key.
+//   body); Keep, Close and back close without sending (after a no answer: `onClose({ unconfirmed: true })`; the key
+//   dies with the sheet). A definite answer drops the key.
 // - 200 (noop or not) → `onDone(body)`; the host closes the sheet and runs the card's beat, toast, vibration and focus.
 // - Definite refusals: the line above the primary (focus-only, never a live region, nothing announced) and
 //   `onRefused(code, body)` (the host re-reads once). Access codes go to the host only. No reason field (owner O-2 (a)).
@@ -25,7 +26,8 @@ type Props = {
   /** The holder's name as the card showed it; null → "another staff member". */
   ownerName: string | null;
   onDone(body: unknown): void;
-  onClose(): void;
+  /** `unconfirmed`: the sheet closes after a no answer (11 B9 N-6: the host re-reads at once). */
+  onClose(r: { unconfirmed: boolean }): void;
   onRefused(code: string, body: unknown): void;
 };
 
@@ -126,7 +128,7 @@ export function TakeOverSheet({ row, kind, ownerName, onDone, onClose, onRefused
 
   const keep = () => {
     if (phaseRef.current === 'sending' || phaseRef.current === 'done') return;
-    onClose();
+    onClose({ unconfirmed: phaseRef.current === 'no_answer' });
   };
 
   const token = formatToken(row.token_no);

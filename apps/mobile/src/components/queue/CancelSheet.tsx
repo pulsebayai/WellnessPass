@@ -35,6 +35,8 @@ type Props = {
   onClose(): void;
   /** Optional (host): every definite refusal code after the sheet handled it; access codes are the host's alone. */
   onRefused?: (code: string) => void;
+  /** Optional (host, 11 B9 I-1): called right before each request is sent (submit and Try again). */
+  onSending?: () => void;
 };
 
 const SHEET_KEY = 'sheet';
@@ -86,7 +88,7 @@ function queueCopy(code: string, token: string, center: string): string {
   }
 }
 
-export function CancelSheet({ mode, row, centerName, onDone, onClose, onRefused }: Props) {
+export function CancelSheet({ mode, row, centerName, onDone, onClose, onRefused, onSending }: Props) {
   const actions = useQueueAction();
   const [reason, setReason] = useState('');
   const [showValidation, setShowValidation] = useState(false);
@@ -104,6 +106,8 @@ export function CancelSheet({ mode, row, centerName, onDone, onClose, onRefused 
   done.current = onDone;
   const refused = useRef(onRefused);
   refused.current = onRefused;
+  const sendingCb = useRef(onSending);
+  sendingCb.current = onSending;
 
   useEffect(() => {
     mounted.current = true;
@@ -208,6 +212,7 @@ export function CancelSheet({ mode, row, centerName, onDone, onClose, onRefused 
     const refunding = isCancel ? withRefund : true;
     setPhaseBoth('sending');
     setProblem(null);
+    sendingCb.current?.();
     const outcome = await actions.send(SHEET_KEY, request);
     handle(outcome, refunding);
   };
@@ -220,6 +225,7 @@ export function CancelSheet({ mode, row, centerName, onDone, onClose, onRefused 
     const refunding = refundingRef.current;
     setPhaseBoth('sending');
     setProblem(null);
+    sendingCb.current?.();
     const outcome = await actions.retry(SHEET_KEY);
     handle(outcome, refunding);
   };

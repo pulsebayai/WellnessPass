@@ -61,10 +61,16 @@ export function instantParts(iso: string): [number, number] {
   return [sec, Number(frac)];
 }
 
-/** 11 B2 (N-4): compares two ISO instants with sub-millisecond precision (negative = a first). */
+/**
+ * 11 B2 (N-4): compares two ISO instants with sub-millisecond precision (negative = a first). 11 B9 (N-5): an
+ * unparsable instant sorts last and two unparsable instants tie, so the order is antisymmetric.
+ */
 export function compareInstants(a: string, b: string): number {
   const [as, an] = instantParts(a);
   const [bs, bn] = instantParts(b);
+  const aBad = Number.isNaN(as);
+  const bBad = Number.isNaN(bs);
+  if (aBad || bBad) return aBad === bBad ? 0 : aBad ? 1 : -1;
   if (as !== bs) return as < bs ? -1 : 1;
   return an === bn ? 0 : an < bn ? -1 : 1;
 }

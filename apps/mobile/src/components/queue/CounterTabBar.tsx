@@ -32,21 +32,21 @@ export function CounterTabBar({ selected, teaCount, shakeCount, postServeCount, 
         kind="tea"
         selected={selected === 'tea'}
         text={countsKnown ? `Tea · ${teaCount}` : 'Tea'}
-        label={countsKnown ? `Tea counter, ${teaCount} tokens` : 'Tea counter'}
+        label={countsKnown ? `Tea counter, ${teaCount} ${teaCount === 1 ? 'token' : 'tokens'}` : 'Tea counter'}
         onSelect={onSelect}
       />
       <Tab
         kind="shake"
         selected={selected === 'shake'}
         text={countsKnown ? `Shake · ${shakeCount}` : 'Shake'}
-        label={countsKnown ? `Shake counter, ${shakeCount} tokens` : 'Shake counter'}
+        label={countsKnown ? `Shake counter, ${shakeCount} ${shakeCount === 1 ? 'token' : 'tokens'}` : 'Shake counter'}
         onSelect={onSelect}
       />
       <Tab
         kind="postserve"
         selected={selected === 'postserve'}
         text={countsKnown ? `Post-serve · ${postServeCount}` : 'Post-serve'}
-        label={countsKnown ? `Post-serve, ${postServeCount} teas waiting for Tea done` : 'Post-serve'}
+        label={countsKnown ? `Post-serve, ${postServeCount} ${postServeCount === 1 ? 'tea' : 'teas'} waiting for Tea done` : 'Post-serve'}
         onSelect={onSelect}
       />
     </View>
