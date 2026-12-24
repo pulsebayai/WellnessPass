@@ -203,3 +203,15 @@ test.describe('web accessibility, member read screens (S11; AC-13; UX-AC-W4, W5,
     expect(g.hidden.some((h) => h.startsWith('›')), 'non-vacuity: the row chevron "›"').toBe(true);
   });
 });
+
+// 14 S15c (fast-lane batch W-S15C; ruling R36; spec T6 "S15 ruling tests"): on `/scan` the "Back to home" control is
+// exposed as a button (`accessibilityRole="button"` on its Pressable) and takes the browser to `/`.
+// Red at the test commit: react-native-web renders the Pressable without a role, so no button by that name exists.
+test('R36 /scan: "Back to home" is a button and goes to /', async ({ page }) => {
+  await page.goto('/scan');
+  await expect(page.getByTestId('scan-web')).toBeVisible({ timeout: 20_000 });
+  const back = page.getByRole('button', { name: 'Back to home' });
+  await expect(back).toBeVisible({ timeout: 10_000 });
+  await back.click();
+  await expect.poll(() => new URL(page.url()).pathname, { message: 'Back to home → /' }).toBe('/');
+});

@@ -337,3 +337,71 @@ test.describe('web idle sign-out on routes outside Index (S15a; R31; spec §5; u
     await expect.poll(() => authKeys(page), { message: 'auth key removed from localStorage' }).toEqual([]);
   });
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// 14 S15c (fast-lane batch W-S15C; ruling R35; spec §6.3 "R35 Escape once", T6 "S15 ruling tests"): one Escape press
+// closes the idle dialog once. react-native-web 0.21.4 `ModalContent` closes on a document bubble `keyup` Escape, our
+// `useWebDialog.web` on the capture `keydown`; after R35 the handled press's keyup never reaches a document bubble
+// listener. A probe added to `document` in the bubble phase (after the dialog opened, so it sits beside RNW's own
+// listener) counts the Escape keyups that would reach RNW: 0 expected. Appended describe only: the cases above are
+// unchanged. Data: the fixture staff signs in and reads only.
+// Red at the test commit: the probe counts 1 (the keyup reaches the bubble phase).
+// ---------------------------------------------------------------------------------------------------------------
+test.describe('web idle dialog: Escape closes once (S15c; R35; spec §6.3)', () => {
+  test.describe.configure({ timeout: 90_000 });
+
+  test.beforeAll(async () => {
+    // Per project: 1 sign-in in web-app-desktop; the case skips in web-app-chromium / web-app-webkit.
+    if (test.info().project.name === 'web-app-desktop') await pinLoginBudget.prepare(1);
+  });
+
+  test('@desktop R35: one Escape closes the dialog once; focus returns, URL unchanged, still signed in 2 min later', async ({ page, context }, info) => {
+    test.skip(info.project.name !== 'web-app-desktop', 'keyboard case runs on the desktop project (spec T1)');
+    await start(page, context, 'staff');
+    const urlBefore = page.url();
+    // The element focused before the dialog opens (body if none): focus returns to it on close (UX-AC-W3).
+    await page.evaluate(() => {
+      (window as unknown as { __wpFocusBefore: Element | null }).__wpFocusBefore = document.activeElement;
+    });
+    await context.clock.fastForward('28:30');
+    await expectWarning(page);
+
+    await page.evaluate(() => {
+      const w = window as unknown as { __wpEscapeKeyUps: number };
+      w.__wpEscapeKeyUps = 0;
+      document.addEventListener(
+        'keyup',
+        (e) => {
+          if (e.key === 'Escape') w.__wpEscapeKeyUps += 1;
+        },
+        false,
+      );
+    });
+
+    await page.keyboard.press('Escape');
+    await expect(idleWarning(page), 'Esc closes the dialog').toBeHidden({ timeout: 10_000 });
+    await page.waitForTimeout(500);
+    expect(
+      await page.evaluate(() => (window as unknown as { __wpEscapeKeyUps: number }).__wpEscapeKeyUps),
+      'the Escape keyup of the handled press never reaches a document bubble listener (RNW ModalContent) (R35)',
+    ).toBe(0);
+    await expect
+      .poll(
+        () =>
+          page.evaluate(() => {
+            const before = (window as unknown as { __wpFocusBefore: Element | null }).__wpFocusBefore;
+            return document.activeElement === (before && document.contains(before) ? before : document.body);
+          }),
+        { message: 'focus returns to the element focused before the dialog opened' },
+      )
+      .toBe(true);
+    expect(page.url(), 'URL unchanged').toBe(urlBefore);
+
+    await context.clock.fastForward('02:00');
+    await page.waitForTimeout(1_000);
+    await expect(idleWarning(page)).toHaveCount(0);
+    await expect(staffHome(page)).toBeVisible();
+    await expect(phoneInput(page)).toHaveCount(0);
+    expect(await authKeys(page), 'still signed in 2 min later').toHaveLength(1);
+  });
+});
