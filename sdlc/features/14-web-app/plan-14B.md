@@ -160,7 +160,7 @@ Basis: architecture.md D-71 (a)–(h), plan.md W-1..W-6 and R1–R17, spec §3.1
   - Out of scope: code, tests.
   - Size 0.3.
 
-- [ ] **B2. Staff screens on web** (batch **W-STAFF**; fast. One `test:` commit, one red run, one builder pass, one green run, one verifier pass).
+- [x] **B2. Staff screens on web** (batch **W-STAFF**; fast. One `test:` commit, one red run, one builder pass, one green run, one verifier pass).
   - **Interfaces:** as in "Files that change" for B2:
     - `webTabProps`, `webInertProps`, `WebQueueBar` (Refresh only);
     - QueueScreen B2 edits; CounterTabBar, QueueFilter, StaffCenterChooser keyboard;
@@ -530,3 +530,9 @@ Not recommended to cut: B3, B4, the tap counts, B5's Android run.
 - **Assumptions:**
   - [Certain] On native, the Modal's `accessibilityLabel` does not reach the host view (R45). The 11 jest suites are unedited and green.
 - **Next:** the verifier reads red 51557283017 (jobs 159343658738, 159343658872) and 51570351386, and green 51576354619. It checks the diff a83cf82 + 365b942 against the B2 rows, R45 and D-B2-1, then ticks B2.
+
+#### verifier · B2 (batch W-STAFF) · 2026-12-24
+- Read: aeb6363, 8ff0b85, 24caec1, a83cf82, e82960e, 365b942, c3984ab; reds 51557283017 (`unit` 159343658738, `web-app e2e` 159343658872) and 51570351386 (`unit` 159387716864, `web-app e2e` 159387717063); green ci 51576354619 on 365b942.
+- State: PASS (orchestrator records). Reds for the stated reasons; same-step test fixes are corrections (note: 8ff0b85 dropped the explicit `shakeInert` flag in the R23 case, still asserting 2 inert lists — not loosened in substance); only the approved l.154 edit; R43/R44 exceptions exactly scoped and logged; builder files ⊆ B2 rows + R45; W-1..W-6 clean; native unchanged; green attempt 1 (web-app e2e 306/0/19, 16m54s — risk 3); bundle 790,211 B gz. L-8 slip (run 51569450051) not evidence.
+- Next: B3 (tests 3c753b9, red run 51582118160).
+
