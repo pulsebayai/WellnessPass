@@ -5,6 +5,7 @@
 //   webSubmitProps(fn)         = { onSubmitEditing: fn }
 //   webRadioProps({ groupId, index, selectedIndex, count, onSelect }) =
 //     { tabIndex: index === (selectedIndex < 0 ? 0 : selectedIndex) ? 0 : -1,
+//       'aria-checked': index === selectedIndex (S12 R15),
 //       dataSet: { wpRadio: `${groupId}:${index}` }, onKeyDown }
 //     onKeyDown: ArrowLeft/ArrowUp → i = (index − 1 + count) % count; ArrowRight/ArrowDown → i = (index + 1) % count;
 //     then preventDefault(), onSelect(i), and in requestAnimationFrame focus
@@ -18,7 +19,7 @@ import { installWebGlobals, type MiniElement, type WebGlobals } from '../test-ut
 
 type RadioOpts = { groupId: string; index: number; selectedIndex: number; count: number; onSelect: (i: number) => void };
 type KeyEvent = { key: string; nativeEvent: { key: string }; preventDefault: jest.Mock; stopPropagation: jest.Mock };
-type RadioProps = { tabIndex: number; dataSet: { wpRadio: string }; onKeyDown: (e: KeyEvent) => void };
+type RadioProps = { tabIndex: number; 'aria-checked': boolean; dataSet: { wpRadio: string }; onKeyDown: (e: KeyEvent) => void };
 type Mod = {
   webTextInputProps: (kind: 'phone' | 'pin') => Record<string, unknown>;
   webSubmitProps: (onSubmit: () => void) => Record<string, unknown>;
@@ -66,9 +67,9 @@ describe('14 S6 webProps.web — Enter submits (ux §0.3)', () => {
 describe('14 S6 webProps.web — radio group roving focus (ux §0.3, I-6)', () => {
   const opts = (o: Partial<RadioOpts>): RadioOpts => ({ groupId: 'g1', index: 0, selectedIndex: -1, count: 3, onSelect: jest.fn(), ...o });
 
-  it('has exactly tabIndex, dataSet and onKeyDown', () => {
+  it('has exactly aria-checked, tabIndex, dataSet and onKeyDown', () => {
     const p = loadWeb().webRadioProps(opts({}));
-    expect(Object.keys(p).sort()).toEqual(['dataSet', 'onKeyDown', 'tabIndex']);
+    expect(Object.keys(p).sort()).toEqual(['aria-checked', 'dataSet', 'onKeyDown', 'tabIndex']);
     expect(typeof p.onKeyDown).toBe('function');
   });
 
@@ -183,5 +184,20 @@ describe('14 S11 webProps.web — webHeadingProps / webHiddenProps (R10, R12)', 
     expect(a).toStrictEqual({ 'aria-hidden': true });
     expect(Object.isFrozen(a)).toBe(true);
     expect(m.webHiddenProps()).toBe(a);
+  });
+});
+
+// 14 S12 ruling R15 (spec §3.13, T10 item 5): react-native-web 0.21 drops `accessibilityState`, so on web the radio's
+// checked state reaches the DOM only through `aria-checked`, a boolean true exactly for the selected option.
+describe('14 S12 webProps.web — webRadioProps aria-checked (R15)', () => {
+  const opts = (o: Partial<RadioOpts>): RadioOpts => ({ groupId: 'g1', index: 0, selectedIndex: -1, count: 3, onSelect: jest.fn(), ...o });
+
+  it("'aria-checked' is the boolean true only for index === selectedIndex (none selected → all false)", () => {
+    const m = loadWeb();
+    const checked = (selectedIndex: number) => [0, 1, 2].map((index) => m.webRadioProps(opts({ index, selectedIndex }))['aria-checked']);
+    expect(checked(-1)).toStrictEqual([false, false, false]);
+    expect(checked(0)).toStrictEqual([true, false, false]);
+    expect(checked(1)).toStrictEqual([false, true, false]);
+    expect(checked(2)).toStrictEqual([false, false, true]);
   });
 });

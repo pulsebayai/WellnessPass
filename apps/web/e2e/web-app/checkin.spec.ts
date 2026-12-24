@@ -21,8 +21,7 @@
 // e2e-tmp-<runId>-<n>; the ice case uses `e2e-center-ice` with a pool member on the local stack only (as Maestro
 // `checkin-ice`; 10 O-6). Never a fixture wallet. Service key only; skipped elsewhere. pin-login paced per IP.
 // Checked state: react-native-web 0.21 drops `accessibilityState`, so a radio's checked state reaches the DOM only as
-// `aria-checked`; those assertions are soft and wait for an architect ruling (tester S12 design call F-1); the order
-// summary lines and the request body prove the choice itself.
+// `aria-checked`, which web `webRadioProps` sets (ruling R15, spec §3.13; hard assertions since the S12 addendum).
 // Red at the test commit: title "Check in · Wellness Pass" missing on Confirm/Order, "Not this center? Scan again" /
 // "Scan again" rendered on web, `scanToSubmitMs` in the body, arrow keys do nothing (all radios tabindex 0), the "✓"
 // and blocked "i" exposed (CheckInBlocked, ConfirmCenterScreen, OrderScreen, ChoiceTile not yet in R12).
@@ -104,8 +103,8 @@ async function confirmAndContinue(page: Page, centerName: string): Promise<void>
 async function chooseByClick(page: Page): Promise<void> {
   for (const [group, name] of [['Tea flavor', 'Ginger'], ['Tea temperature', 'Hot'], ['Shake', 'Vanilla']] as const) {
     await radio(page, group, name).click();
-    // Checked state on web = aria-checked only (soft: design call F-1); the summary lines below prove the choice.
-    await expect.soft(radio(page, group, name), `${group}: ${name} aria-checked (F-1)`).toHaveAttribute('aria-checked', 'true');
+    // Checked state on web = aria-checked only (R15).
+    await expect(radio(page, group, name), `${group}: ${name} aria-checked (R15)`).toHaveAttribute('aria-checked', 'true');
   }
 }
 
@@ -361,8 +360,8 @@ test.describe('web check-in by link (S12; Maestro checkin*, spec T7; ux §0.3, �
     await signInPool(page, m.user);
     await confirmAndContinue(page, m.center.name);
     await expect(page.getByTestId('order-ice-group')).toBeVisible();
-    await expect.soft(radio(page, 'Shake ice', 'With ice'), 'none preselected (F-1)').toHaveAttribute('aria-checked', 'false');
-    await expect.soft(radio(page, 'Shake ice', 'Without ice'), 'none preselected (F-1)').toHaveAttribute('aria-checked', 'false');
+    await expect(radio(page, 'Shake ice', 'With ice'), 'none preselected (R15)').toHaveAttribute('aria-checked', 'false');
+    await expect(radio(page, 'Shake ice', 'Without ice'), 'none preselected (R15)').toHaveAttribute('aria-checked', 'false');
     await chooseByClick(page);
     await expectRoving(page, [...GROUPS, 'Shake ice']);
 
@@ -376,7 +375,7 @@ test.describe('web check-in by link (S12; Maestro checkin*, spec T7; ux §0.3, �
     await expect(radio(page, 'Shake ice', 'With ice'), 'ArrowRight wraps to the first').toBeFocused();
     await expect(page.getByTestId('order-summary-shake')).toHaveText('Vanilla · With ice');
     await expectFocusedRadio(page, 'With ice', 'ArrowRight wrap');
-    await expect.soft(radio(page, 'Shake ice', 'Without ice'), 'only one checked (F-1)').toHaveAttribute('aria-checked', 'false');
+    await expect(radio(page, 'Shake ice', 'Without ice'), 'only one checked (R15)').toHaveAttribute('aria-checked', 'false');
 
     const posts = recordPosts(page, isCheckinPost);
     await page.getByRole('button', { name: 'Place order', exact: true }).click();
@@ -431,7 +430,7 @@ test.describe('web check-in by link (S12; Maestro checkin*, spec T7; ux §0.3, �
     await press('ArrowLeft', /^Surprise me/, 'ArrowLeft wraps to the last');
     await press('ArrowUp', 'Lemon', 'ArrowUp: back to Lemon');
     await press('ArrowLeft', 'Ginger', 'ArrowLeft: Ginger');
-    await expect.soft(radio(page, 'Tea flavor', 'Lemon'), 'only one checked (F-1)').toHaveAttribute('aria-checked', 'false');
+    await expect(radio(page, 'Tea flavor', 'Lemon'), 'only one checked (R15)').toHaveAttribute('aria-checked', 'false');
 
     // Tab leaves the group: next stop is the temperature group's one tab stop.
     await page.keyboard.press('Tab');

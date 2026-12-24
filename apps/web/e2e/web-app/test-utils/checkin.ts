@@ -262,15 +262,15 @@ export async function focused(page: Page): Promise<{ role: string | null; name: 
 }
 
 /**
- * Focus is on the radio `name` (hard: S12's keyboard contract) and it is checked (soft: on web the checked state is
- * exposed only as `aria-checked`; react-native-web 0.21 drops `accessibilityState` — design call F-1 of the S12 tester).
+ * Focus is on the radio `name` and it is checked: on web the checked state is exposed only as `aria-checked`
+ * (react-native-web 0.21 drops `accessibilityState`; ruling R15, spec §3.13).
  */
 export async function expectFocusedRadio(page: Page, name: string | RegExp, msg: string, checked = true): Promise<void> {
   const f = await focused(page);
   expect(f.role, `${msg}: a radio has focus`).toBe('radio');
   if (typeof name === 'string') expect(f.name, `${msg}: focus on ${name}`).toBe(name);
   else expect(f.name, `${msg}: focus on ${String(name)}`).toMatch(name);
-  if (checked) expect.soft(f.checked, `${msg}: aria-checked="true" (F-1)`).toBe('true');
+  if (checked) expect(f.checked, `${msg}: aria-checked="true" (R15)`).toBe('true');
 }
 
 /** Presses Tab until the focused element matches, at most `max` times; returns the names passed on the way. */
