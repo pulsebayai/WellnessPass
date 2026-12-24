@@ -280,8 +280,17 @@ test.describe('web staff Queue (14-B B2; Maestro staff-queue, staff-counter-swit
 
   test('R19 counter tab bar: tablist; Left/Right select with wrap and move focus; Space selects without scrolling; aria-selected; one tab stop', async ({ page }) => {
     test.skip(!hasServiceKey(), NEEDS_KEY);
-    const { center, staff, tokenNo } = await queueWithOneVisit(page);
+    const { center, staff, member, visitId, tokenNo } = await queueWithOneVisit(page);
     try {
+      // B2 red-run fix (51565256382, R42–R45 note): a freshly checked-in shake is `locked` and the Shake list shows
+      // queued/in-progress shakes only, so the tea is taken through by the real queue-action (staff Start → Ready →
+      // Served, the member's Done with tea) first: the shake is then queued and is the Shake tab's content below.
+      const o = await ordersByKind(visitId);
+      await staffAction(staff, { action: 'start', orderId: o.tea.id });
+      await staffAction(staff, { action: 'step', orderId: o.tea.id, expectedState: 'preparing' });
+      await staffAction(staff, { action: 'step', orderId: o.tea.id, expectedState: 'ready' });
+      await staffAction(member.user, { action: 'tea_done', visitId });
+      await expect(tab(page, 'shake'), 'the poll shows the queued shake on the Shake badge').toHaveAccessibleName('Shake counter, 1 token', { timeout: 15_000 });
       await expect(page.getByRole('tablist')).toHaveCount(1);
       const sel = () =>
         page.evaluate(() => ['tea', 'shake', 'postserve'].map((k) => document.querySelector(`[data-testid="queue-tab-${k}"]`)?.getAttribute('aria-selected') ?? null));

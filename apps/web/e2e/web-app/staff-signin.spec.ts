@@ -91,6 +91,11 @@ test.describe('web staff sign-in and centre chooser (14-B B2; Maestro signin-sta
       { name: `${names[0]}, Staff`, checked: 'false', tabindex: '0' },
       { name: `${names[1]}, Staff`, checked: 'false', tabindex: '-1' },
     ]);
+    // B2 red-run fix (51565256382): the chooser moves focus to its heading 150 ms after it appears (FOCUS_DELAY_MS);
+    // wait for that before focusing a row, so the heading focus cannot land between the arrow presses.
+    await expect
+      .poll(() => page.evaluate(() => (document.activeElement?.textContent ?? '').trim()), { message: 'the chooser heading takes focus first', timeout: 5_000 })
+      .toBe(CHOOSER_H1);
     await row(page, names[0]!).focus();
     await page.keyboard.press('ArrowDown');
     await expect(row(page, names[1]!), 'ArrowDown moves focus to the next centre').toBeFocused();

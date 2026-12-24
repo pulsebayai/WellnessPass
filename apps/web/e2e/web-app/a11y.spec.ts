@@ -372,4 +372,25 @@ test.describe('web accessibility, staff screens (14-B B2; AC-13; UX-AC-W4, W6; R
       await S.endVisits(center, me);
     }
   });
+  // 14-B B2 ruling R45 (F-5, builder red 51565256382: axe `aria-dialog-name` on the guest sheet): every sheet's dialog
+  // is named by its title (`BottomSheet` Modal `accessibilityLabel={title}` → `aria-label` on `div[role="dialog"]`),
+  // and with the named dialog open axe finds nothing serious/critical (named exceptions R43/R44 only, logged).
+  // Red until R45: no dialog has an accessible name, so the role/name wait times out.
+  for (const sheet of ['More', 'Add a guest'] as const) {
+    test(`R45: the "${sheet}" sheet is a dialog named "${sheet}"; axe 0 serious/critical with it open`, async ({ page }) => {
+      test.skip(!hasServiceKey(), NEEDS_STAFF_KEY);
+      const center = await S.staffCenter({ rich: true });
+      const staff = await S.poolStaffAt([center]);
+      try {
+        await S.signInToQueue(page, staff, center.name);
+        if (sheet === 'More') await page.getByRole('button', { name: 'More options', exact: true }).click();
+        else await page.getByTestId('queue-add-guest').click();
+        await expect(page.getByRole('dialog', { name: sheet, exact: true }), `the ${sheet} dialog has its title as its name (R45)`).toBeVisible({ timeout: 10_000 });
+        if (sheet === 'Add a guest') await expect(page.getByRole('radio', { name: 'Ginger', exact: true })).toBeVisible({ timeout: 10_000 });
+        expect(await axeStaff(page, `R45 ${sheet} dialog`), `${sheet} dialog: axe serious/critical violations`).toEqual([]);
+      } finally {
+        await S.endVisits(center, staff);
+      }
+    });
+  }
 });

@@ -195,3 +195,23 @@ describe('BottomSheet — content clears the Android navigation bar (owner B9(g)
     expect(with48 - with0).toBeGreaterThanOrEqual(B9G_NAV);
   });
 });
+
+// 14-B B2 ruling R45 (F-5; plan-14B "Files that change" BottomSheet row): the sheet's RN `Modal` carries
+// `accessibilityLabel={title}`, so on web the `div[role="dialog"]` has an accessible name (axe `aria-dialog-name`).
+// Appended; the cases above are unchanged. The Modal is read as the host `Modal` element above the title
+// (`modalOf`, as the hardware-back case does).
+describe('BottomSheet — dialog name (14-B R45)', () => {
+  it('the Modal is labelled with the sheet title, and follows a title change', async () => {
+    const view = await render(<Sheet onClose={jest.fn()} />);
+    const m1 = modalOf(screen.getByRole('header', { name: 'Token 012' }));
+    expect(m1).not.toBeNull();
+    expect(m1!.props.accessibilityLabel).toBe('Token 012');
+    await view.rerender(
+      <BottomSheet visible title="Add a guest" onClose={jest.fn()}>
+        <Text>Cancel visit…</Text>
+      </BottomSheet>,
+    );
+    expect(modalOf(screen.getByRole('header', { name: 'Add a guest' }))!.props.accessibilityLabel).toBe('Add a guest');
+    await view.unmount();
+  });
+});
