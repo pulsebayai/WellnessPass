@@ -37,6 +37,23 @@ jobs:
       PROJECT_REF: ${{ vars.SUPABASE_PROJECT_REF }}
       PIN_LOGIN_FORWARD_SECRET: ${{ secrets.PIN_LOGIN_FORWARD_SECRET }}
     steps:
+      # 14 step 0 (spec §4.5, C-4): refuse a hosted deploy without the web-app config, before any change.
+      # Names the missing variable only, never a value.
+      - name: Web-app config precheck
+        env:
+          WEB_APP_ORIGIN: ${{ vars.WEB_APP_ORIGIN }}
+          VERCEL_WEB_APP_PROJECT_ID: ${{ secrets.VERCEL_WEB_APP_PROJECT_ID }}
+          VERCEL_WEB_APP_BYPASS: ${{ secrets.VERCEL_WEB_APP_BYPASS }}
+        run: |
+          export LC_ALL=C
+          missing() { echo "::error::web-app config missing for $TARGET: $1"; exit 1; }
+          origin_re='^https://[a-z0-9-]+(\.[a-z0-9-]+)+$'
+          [[ "$WEB_APP_ORIGIN" =~ $origin_re ]] || missing WEB_APP_ORIGIN
+          [ -n "$VERCEL_WEB_APP_PROJECT_ID" ] || missing VERCEL_WEB_APP_PROJECT_ID
+          if [ "$TARGET" != prod ]; then
+            [ -n "$VERCEL_WEB_APP_BYPASS" ] || missing VERCEL_WEB_APP_BYPASS
+          fi
+          echo "web-app config present for $TARGET"
       - uses: actions/checkout@v4
       - uses: supabase/setup-cli@v1
         with: { version: 3.4.0 }
@@ -60,6 +77,12 @@ jobs:
           # D-19: hosted per-IP limit keys on the platform-set client IP (local stack keeps X-Forwarded-For)
           supabase secrets set PIN_LOGIN_CLIENT_IP_HEADER=cf-connecting-ip --remote="$PROJECT_REF" --yes > /dev/null
 
+      # 14 (spec §4.5 step 3, D-71): CORS allow-list for the web app, after the functions, before seeds and web.
+      - name: Web-app origin for the functions (CORS)
+        env:
+          WEB_APP_ORIGIN: ${{ vars.WEB_APP_ORIGIN }}
+        run: supabase secrets set WEB_APP_ORIGINS="$WEB_APP_ORIGIN" --remote="$PROJECT_REF" --yes > /dev/null
+
       - name: Seed fixtures (non-prod only)
         if: env.TARGET != 'prod'
         env:
@@ -78,6 +101,7 @@ jobs:
           NEXT_PUBLIC_SENTRY_DSN: ${{ vars.SENTRY_DSN_WEB }}
           NEXT_PUBLIC_WP_ENV: ${{ env.TARGET }}
           NEXT_PUBLIC_WP_RELEASE: ${{ github.sha }}
+          NEXT_PUBLIC_WP_WEB_APP_URL: ${{ vars.WEB_APP_ORIGIN }}
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
           SENTRY_ORG: ${{ vars.SENTRY_ORG }}
           WEB_ALIAS: ${{ vars.WEB_ALIAS }}
@@ -106,6 +130,26 @@ jobs:
               -H "Authorization: Bearer $VERCEL_TOKEN" -H 'content-type: application/json' -d "{\"alias\":\"$WEB_ALIAS\"}" > /dev/null
             echo "Alias https://$WEB_ALIAS" >> "$GITHUB_STEP_SUMMARY"
           fi
+
+      # 14 (spec §4.5 step 6, D-71): static web export, deployed prebuilt into the web-app project (never built by
+      # Vercel). Public EXPO_PUBLIC_* values only; the build script sets its own web switches for its child.
+      - name: Web app (Vercel, prebuilt)
+        env:
+          EXPO_PUBLIC_SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          EXPO_PUBLIC_SUPABASE_ANON_KEY: ${{ vars.SUPABASE_ANON_KEY }}
+          EXPO_PUBLIC_SENTRY_DSN: ${{ vars.SENTRY_DSN_MOBILE }}
+          EXPO_PUBLIC_WP_ENV: ${{ env.TARGET }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_WEB_APP_PROJECT_ID }}
+        run: |
+          pnpm build:web-app
+          # The console step linked this directory to the console project; the web app links by env only.
+          rm -f .vercel/project.json
+          PROD_FLAG=$([ "$TARGET" = prod ] && echo "--prod" || echo "")
+          npx --yes vercel@68.0.0 deploy --prebuilt $PROD_FLAG --token "$VERCEL_TOKEN" | tee /tmp/vercel-web-app.txt
+          url=$(grep -Eo 'https://[a-z0-9.-]+\.vercel\.app' /tmp/vercel-web-app.txt | head -1)
+          echo "Web app deployed $url" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Mobile JS update (EAS Update)
         if: vars.EAS_PROJECT_READY == 'true'
