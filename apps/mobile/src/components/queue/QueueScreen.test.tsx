@@ -535,9 +535,9 @@ describe('QueueScreen — lists, labels, privacy (UX-AC-2, 7 badges)', () => {
     expect(tab('tea').props.accessibilityLabel).toBe('Tea counter, 2 tokens');
     // Shake badge (My queue) = New shakes + this phone's shake: 020 only; the Post-serve badge = 013.
     expect(textOf(tab('shake'))).toBe('Shake · 1');
-    expect(String(tab('shake').props.accessibilityLabel)).toMatch(/^Shake counter, 1 tokens?$/);
+    expect(tab('shake').props.accessibilityLabel).toBe('Shake counter, 1 token'); // B9 N-4: singular at n = 1 (was /tokens?/)
     expect(textOf(tab('postserve'))).toBe('Post-serve · 1');
-    expect(String(tab('postserve').props.accessibilityLabel)).toMatch(/^Post-serve, 1 teas? waiting for Tea done$/);
+    expect(tab('postserve').props.accessibilityLabel).toBe('Post-serve, 1 tea waiting for Tea done'); // B9 N-4 (was /teas?/)
     const heading = screen.getByLabelText('Tea queue, 2 tokens');
     expect(heading.props.accessibilityRole).toBe('header');
     expect(textOf(heading)).toBe('Tea queue');
@@ -550,7 +550,7 @@ describe('QueueScreen — lists, labels, privacy (UX-AC-2, 7 badges)', () => {
     expect(textOf(primary('shake', '020'))).toBe('Finish token 012 first');
     expect(within(card('shake', '020')).getByText('New')).toBeOnTheScreen();
     expect(within(card('shake', '020')).getByText('Vanilla')).toBeOnTheScreen();
-    const shakeHeading = screen.getByLabelText(/^Shake queue, 1 tokens?$/);
+    const shakeHeading = screen.getByLabelText('Shake queue, 1 token');
     expect(shakeHeading.props.accessibilityRole).toBe('header');
     expect(textOf(shakeHeading)).toBe('Shake queue');
     // 11 B3 (E-16; ux §2b, §2f): the 05 "Waiting for tea" section is gone from the Shake tab; the served tea 013 is on
@@ -1354,7 +1354,7 @@ describe('QueueScreen — TalkBack element order (UX-AC-22)', () => {
       seq.push(screen.getByLabelText(`More for token ${digits}`));
     };
     cardSeq('012');
-    seq.push(screen.getByRole('header', { name: /^New, 1 tokens?$/ }));
+    seq.push(screen.getByRole('header', { name: 'New, 1 token' }));
     cardSeq('014');
     seq.push(tab('tea'), tab('shake'), tab('postserve'));
     const ord = orderOf(rootOf(tab('tea')));
@@ -1380,8 +1380,8 @@ describe('QueueScreen — TalkBack element order (UX-AC-22)', () => {
     const o2 = orderOf(rootOf(tab('shake')));
     const shakeSeq = [
       screen.getByRole('radiogroup'),
-      screen.getByLabelText(/^Shake queue, 1 tokens?$/),
-      screen.getByRole('header', { name: /^New, 1 tokens?$/ }),
+      screen.getByLabelText('Shake queue, 1 token'),
+      screen.getByRole('header', { name: 'New, 1 token' }),
       screen.getByLabelText(/^Token 0 2 0, /),
       tab('tea'),
     ].map((e) => o2(e));
@@ -1393,7 +1393,7 @@ describe('QueueScreen — TalkBack element order (UX-AC-22)', () => {
     await press(tab('postserve'));
     const o3 = orderOf(rootOf(tab('postserve')));
     const postSeq = [
-      screen.getByLabelText(/^Post-serve, 1 teas?$/),
+      screen.getByLabelText('Post-serve, 1 tea'),
       screen.getByLabelText(/^Token 0 1 3, E2E Member 13, tea served /),
       screen.getByTestId('postserve-action-013'),
       screen.getByTestId('postserve-more-013'),
@@ -1450,7 +1450,7 @@ describe('QueueScreen — count-less until the first good read (designer ruling 
     expect(textOf(tab('tea'))).toBe('Tea · 2');
     expect(tab('tea').props.accessibilityLabel).toBe('Tea counter, 2 tokens');
     expect(textOf(tab('shake'))).toBe('Shake · 1');
-    expect(String(tab('shake').props.accessibilityLabel)).toMatch(/^Shake counter, 1 tokens?$/);
+    expect(tab('shake').props.accessibilityLabel).toBe('Shake counter, 1 token'); // B9 N-4: singular at n = 1 (was /tokens?/)
     expect(textOf(tab('postserve'))).toBe('Post-serve · 1');
     expect(screen.getByLabelText('Tea queue, 2 tokens')).toBeOnTheScreen();
     expect(setFocus).not.toHaveBeenCalled();
@@ -2302,7 +2302,7 @@ describe('QueueScreen — 11 B2 structure: filter, sections, FIFO gating, arming
 
     const yours = sectionHeader('Your token');
     expect(textOf(yours)).toBe('Your token');
-    const newHead = sectionHeader(/^New, 2 tokens?$/);
+    const newHead = sectionHeader('New, 2 tokens');
     expect(textOf(newHead)).toBe('New · 2');
     const ord = orderOf(rootOf(yours));
     expect(ord(yours)).toBeLessThan(ord(card('tea', '011')));
@@ -2386,7 +2386,7 @@ describe('QueueScreen — 11 B2 structure: filter, sections, FIFO gating, arming
     expect(size(go, 'Height')).toBeGreaterThanOrEqual(48);
     // Between the (absent) "Your token" section and "New" in reading order.
     const ord = orderOf(rootOf(line));
-    expect(ord(line)).toBeLessThan(ord(sectionHeader(/^New, 1 tokens?$/)));
+    expect(ord(line)).toBeLessThan(ord(sectionHeader('New, 1 token')));
     expect(screen.queryByRole('header', { name: 'Your token' })).toBeNull();
 
     await press(go);
@@ -2604,7 +2604,7 @@ describe('QueueScreen — 11 B2 structure: filter, sections, FIFO gating, arming
     await mount();
     const texts = [
       screen.getByTestId('queue-header-clock'),
-      sectionHeader(/^New, 2 tokens?$/),
+      sectionHeader('New, 2 tokens'),
       within(card('tea', '012')).getByText(IN_LINE),
       within(card('tea', '011')).getByText('You can start the next token after you mark token 020 served.'),
       within(card('tea', '011')).getByText(/^Checked in /),
@@ -3331,5 +3331,327 @@ describe('QueueScreen — 11 B4 takeover, notices, refusals (UX-AC-7..-11, -14, 
     await advance(3000);
     expect(screen.queryByText('Token 015 is no longer in the queue.')).toBeNull();
     expect(screen.queryByText(/was taken over/)).toBeNull();
+  });
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // 11 B9 reviewer fixes (tester, 24 Dec). ux §2h / UX-AC-10, -14: a background notice is for a change this phone did
+  // not make. The B8 rule stamps "own tap" only on a definite answer, so (I-1) a read landing before the answer of an
+  // own ending tap (shake Mark served, own cancel) or after no answer that actually committed raises a false
+  // "Token … is no longer in the queue."; (N-1) an own takeover suppressed a colleague taking it back within 10 s;
+  // (N-2) "keeps the token open" was decided from the last read, not from the request, so Mark served tapped before
+  // the post-Mark-ready read counted as Mark ready. Intended fix (orchestrator): stamp when an ending request is sent,
+  // keep it on no answer, clear it on a definite refusal other than not_owner / state_changed; a takeover is not an
+  // ending tap. (N-6, designer ruling d3d99fd, ux §2e/§13): after no answer, closing the take-over sheet re-reads once
+  // at once (no toast, beat or announcement); focus returns as in UX-AC-22.
+  // The l.3177 (stale not_owner) / l.3243 (own tap ended it) pins and the 69329ac own Start / Mark ready pins above
+  // are unchanged.
+  describe('11 B9 review fixes: own ending taps, own takeover, takeover close after no answer', () => {
+    const NOTICE_GONE = /is no longer in the queue|was taken over/;
+    // This phone's shake 020 (the tea is completed): ready, or preparing.
+    const S20 = row(20, {
+      tea_state: 'completed',
+      tea_queued_at: ago(25 * MIN),
+      shake_state: 'ready',
+      shake_queued_at: ago(6 * MIN),
+      shake_preparing_at: ago(4 * MIN),
+      shake_ready_at: ago(MIN),
+      shake_state_changed_at: ago(MIN),
+      shake_owner_id: ME_ID,
+      shake_owner_name: 'E2E Staff',
+      shake_is_mine: true,
+      shake_owner_since: ago(4 * MIN),
+    });
+    const S20P = { ...S20, shake_state: 'preparing', shake_ready_at: null, shake_state_changed_at: ago(4 * MIN) };
+    const Y15P = { ...Y15, tea_state: 'preparing', tea_ready_at: null };
+    const openCancel = async () => {
+      await press(screen.getByTestId('queue-more-tea-015'));
+      await press(screen.getByRole('button', { name: 'Cancel visit…' }));
+      await advance(200);
+      await press(screen.getByRole('radio', { name: 'Member left' }));
+    };
+
+    it('I-1: own shake Mark served, a read lands BEFORE its answer (visit ended, row gone) → no notice, then none after the answer', async () => {
+      mockDb.rows = [S20];
+      await mount();
+      await press(tab('shake'));
+      await advance(100);
+      const d = holdNext();
+      mockDb.rows = []; // the served shake ends the visit: it leaves staff_queue
+      await press(primary('shake', '020'));
+      expect(requests()).toBe(1);
+      expect(bodyOf(0)).toMatchObject({ action: 'step', orderId: shakeId(20), expectedState: 'ready' });
+      const r = reads();
+      await advance(2000); // a poll while the request is still in flight
+      expect(reads()).toBeGreaterThan(r);
+      expect(notice()).toBeNull();
+      expect(screen.queryByText(NOTICE_GONE)).toBeNull();
+      await settle(d, okAdvance(20, 'shake', 'served'));
+      await advance(9000);
+      expect(notice()).toBeNull();
+      expect(screen.queryByText(NOTICE_GONE)).toBeNull();
+      expect(requests()).toBe(1);
+    });
+
+    it('I-1: own cancel via the sheet, a read lands BEFORE its answer (visit gone) → no notice (not even for its 8 s), toast after the answer', async () => {
+      mockDb.rows = [Y15P, N16];
+      await mount();
+      await advance(100);
+      await openCancel();
+      const d = holdNext();
+      mockDb.rows = [N16];
+      await press(screen.getByRole('button', { name: 'Cancel visit' }));
+      expect(requests()).toBe(1);
+      expect(bodyOf(0)).toMatchObject({ action: 'cancel', visitId: visitId(15) });
+      const r = reads();
+      await advance(2000);
+      expect(reads()).toBeGreaterThan(r);
+      expect(screen.queryByTestId('queue-card-tea-015')).toBeNull();
+      expect(notice()).toBeNull();
+      expect(screen.queryByText(NOTICE_GONE)).toBeNull();
+      await settle(d, okCancelVisit(15));
+      expect(screen.getByText('Token 015 cancelled.')).toBeOnTheScreen();
+      await advance(9000);
+      expect(notice()).toBeNull();
+      expect(screen.queryByText(NOTICE_GONE)).toBeNull();
+    });
+
+    it('I-1: own shake Mark served with NO answer that actually committed → the next read (row gone) raises no notice', async () => {
+      mockDb.rows = [S20];
+      await mount();
+      await press(tab('shake'));
+      await advance(100);
+      answerNext(network());
+      mockDb.rows = []; // it committed: the visit has ended
+      await press(primary('shake', '020'));
+      expect(requests()).toBe(1);
+      expect(within(card('shake', '020')).getByText(ERROR_RETRY)).toBeOnTheScreen();
+      const r = reads();
+      await advance(2000);
+      expect(reads()).toBeGreaterThan(r);
+      expect(screen.queryByTestId('queue-card-shake-020')).toBeNull();
+      expect(notice()).toBeNull();
+      expect(screen.queryByText(NOTICE_GONE)).toBeNull();
+      await advance(9000);
+      expect(notice()).toBeNull();
+      expect(requests()).toBe(1);
+    });
+
+    it('I-1: own cancel with NO answer that actually committed → the next read (visit gone) raises no notice, during or after the sheet', async () => {
+      mockDb.rows = [Y15P, N16];
+      await mount();
+      await advance(100);
+      await openCancel();
+      answerNext(network());
+      mockDb.rows = [N16]; // it committed
+      await press(screen.getByRole('button', { name: 'Cancel visit' }));
+      expect(requests()).toBe(1);
+      expect(screen.getByText(ERROR_RETRY)).toBeOnTheScreen();
+      const r = reads();
+      await advance(2000);
+      expect(reads()).toBeGreaterThan(r);
+      expect(notice()).toBeNull();
+      expect(screen.queryByText(NOTICE_GONE)).toBeNull();
+      await press(screen.getByRole('button', { name: 'Keep visit' }));
+      await advance(300);
+      expect(notice()).toBeNull();
+      await advance(9000);
+      expect(notice()).toBeNull();
+      expect(screen.queryByText(NOTICE_GONE)).toBeNull();
+      expect(requests()).toBe(1);
+    });
+
+    // Guard (green on arrival; pins the "clear on a definite refusal" half of the fix): a refused ending tap changed
+    // nothing, so a colleague's cancel seen right after it is still a background change.
+    it('I-1 guard: own shake Mark served refused rate_limited, then a colleague cancels within 10 s → "Token 020 is no longer in the queue."', async () => {
+      mockDb.rows = [S20];
+      await mount();
+      await press(tab('shake'));
+      await advance(100);
+      answerNext(refusal(429, 'rate_limited'));
+      await press(primary('shake', '020'));
+      expect(requests()).toBe(1);
+      await advance(900);
+      expect(card('shake', '020')).toBeOnTheScreen();
+      mockDb.rows = [];
+      await advance(2000);
+      expect(screen.queryByTestId('queue-card-shake-020')).toBeNull();
+      expect(textOf(screen.getByTestId('queue-notice'))).toBe('Token 020 is no longer in the queue.');
+    });
+
+    it('I-1 guard: own cancel refused rate_limited, sheet kept, then a colleague cancels within 10 s → "Token 015 is no longer in the queue."', async () => {
+      mockDb.rows = [Y15P, N16];
+      await mount();
+      await advance(100);
+      await openCancel();
+      answerNext(refusal(429, 'rate_limited'));
+      await press(screen.getByRole('button', { name: 'Cancel visit' }));
+      expect(requests()).toBe(1);
+      await press(screen.getByRole('button', { name: 'Keep visit' }));
+      await advance(300);
+      expect(card('tea', '015')).toBeOnTheScreen();
+      mockDb.rows = [N16];
+      await advance(2000);
+      expect(screen.queryByTestId('queue-card-tea-015')).toBeNull();
+      expect(textOf(screen.getByTestId('queue-notice'))).toBe('Token 015 is no longer in the queue.');
+    });
+
+    it('N-1: own takeover of 015, then a colleague takes it again within 10 s → sticky "Token 015 was taken over by E2E Staff A."', async () => {
+      mockDb.rows = [C15, N16];
+      await mount();
+      await all();
+      await advance(100);
+      await press(takeOver('tea', '015'));
+      await advance(200);
+      answerNext(okTakeover(15, 'ready'));
+      const mine = { ...C15, tea_owner_id: ME_ID, tea_owner_name: 'E2E Staff', tea_is_mine: true, tea_owner_since: new Date(T0).toISOString() };
+      mockDb.rows = [mine, N16];
+      await press(screen.getByTestId('takeover-confirm'));
+      expect(requests()).toBe(1);
+      await advance(900); // beat over; the read shows 015 as this phone's
+      expect(textOf(screen.getByTestId('queue-owner-tea-015'))).toBe('You took this over');
+      expect(textOf(primary('tea', '015'))).toBe('Mark served');
+
+      mockDb.rows = [takenBy(mine, A_ID, 'E2E Staff A'), N16];
+      await advance(2000); // well inside 10 s of the own takeover
+      const copy = 'Token 015 was taken over by E2E Staff A.';
+      const n = screen.getByTestId('queue-notice');
+      expect(textOf(n)).toBe(copy);
+      expect(inLiveRegion(n)).toBe(true);
+      expect(focused().some((t) => t.includes(copy))).toBe(false);
+      await advance(12_000);
+      expect(textOf(screen.getByTestId('queue-notice'))).toBe(copy);
+      expect(requests()).toBe(1);
+    });
+
+    it('N-2: Mark served tapped before the post-Mark-ready read lands still counts as an ending tap → no notice when the visit leaves', async () => {
+      mockDb.rows = [S20P];
+      await mount();
+      await press(tab('shake'));
+      await advance(100);
+      const held = holdNextRead(); // the read after the Mark ready answer
+      answerNext(okAdvance(20, 'shake', 'ready'));
+      await press(primary('shake', '020'));
+      expect(bodyOf(0)).toMatchObject({ action: 'step', orderId: shakeId(20), expectedState: 'preparing' });
+      await advance(900); // beat over; the confirmed state (ready) shows, the read has not landed
+      expect(textOf(primary('shake', '020'))).toBe('Mark served');
+
+      answerNext(okAdvance(20, 'shake', 'served'));
+      await press(primary('shake', '020'));
+      expect(requests()).toBe(2);
+      expect(bodyOf(1)).toMatchObject({ action: 'step', orderId: shakeId(20), expectedState: 'ready' });
+      // The held read (taken after Mark ready) lands now, then the next poll shows the visit gone.
+      await act(async () => {
+        held.resolve({ data: [{ ...S20 }], error: null });
+      });
+      await flush();
+      mockDb.rows = [];
+      await advance(2000);
+      expect(screen.queryByTestId('queue-card-shake-020')).toBeNull();
+      expect(notice()).toBeNull();
+      expect(screen.queryByText(NOTICE_GONE)).toBeNull();
+      await advance(9000);
+      expect(notice()).toBeNull();
+    });
+
+    it('N-6: no answer in the take-over sheet, Keep stays enabled; Keep closes → one read at once (no poll wait), no toast/beat/announcement; focus back to "Take over"; a new confirm sends a new key', async () => {
+      mockDb.rows = [C15, N16];
+      await mount();
+      await all();
+      await advance(100);
+      await press(takeOver('tea', '015'));
+      await advance(200);
+      answerNext(network());
+      await press(screen.getByTestId('takeover-confirm'));
+      expect(requests()).toBe(1);
+      expect(screen.getByText(ERROR_RETRY)).toBeOnTheScreen();
+      expect(isDisabled(screen.getByTestId('takeover-keep'))).toBe(false);
+      const r = reads();
+      sendEvent.mockClear();
+      setFocus.mockClear();
+      say.mockClear();
+      sayOpts.mockClear();
+      await press(screen.getByTestId('takeover-keep'));
+      expect(reads()).toBe(r + 1); // at once, not on the 2 s poll
+      await advance(300);
+      expect(screen.queryByTestId('takeover-title')).toBeNull();
+      expect(reads()).toBe(r + 1);
+      expect(focusNodes().some((n) => nodeLabel(n) === 'Take over token 0 1 5 from E2E Staff B')).toBe(true);
+      expect(announced()).toEqual([]);
+      expect(screen.queryByText(/is yours now/)).toBeNull();
+      expect(screen.queryByText('✓ Yours', HIDDEN_OK)).toBeNull();
+      expect(vibrate).not.toHaveBeenCalled();
+      expect(notice()).toBeNull();
+
+      // The retry key was dropped with the sheet: a new confirm is a new request with a new key.
+      await press(takeOver('tea', '015'));
+      await advance(200);
+      answerNext(okTakeover(15, 'ready'));
+      await press(screen.getByTestId('takeover-confirm'));
+      expect(requests()).toBe(2);
+      expect((bodyOf(1) as { idempotencyKey: string }).idempotencyKey).not.toBe((bodyOf(0) as { idempotencyKey: string }).idempotencyKey);
+    });
+
+    it('N-6: no answer, the takeover had landed; hardware back closes → one read at once shows it mine ("You took this over"), no toast/beat/vibration/announcement; focus to the card summary', async () => {
+      mockDb.rows = [C15, N16];
+      await mount();
+      await all();
+      await advance(100);
+      await press(takeOver('tea', '015'));
+      await advance(200);
+      answerNext(network());
+      mockDb.rows = [
+        { ...C15, tea_owner_id: ME_ID, tea_owner_name: 'E2E Staff', tea_is_mine: true, tea_owner_since: new Date(T0).toISOString() },
+        N16,
+      ];
+      await press(screen.getByTestId('takeover-confirm'));
+      expect(screen.getByText(ERROR_RETRY)).toBeOnTheScreen();
+      const r = reads();
+      sendEvent.mockClear();
+      setFocus.mockClear();
+      say.mockClear();
+      sayOpts.mockClear();
+      const modal = ancestors(screen.getByTestId('takeover-title')).find((x) => x.type === 'Modal');
+      await act(async () => {
+        (modal!.props.onRequestClose as () => void)();
+      });
+      await flush();
+      expect(reads()).toBe(r + 1);
+      await advance(300);
+      expect(screen.queryByTestId('takeover-title')).toBeNull();
+      expect(textOf(screen.getByTestId('queue-owner-tea-015'))).toBe('You took this over');
+      expect(textOf(primary('tea', '015'))).toBe('Mark served');
+      expect(screen.queryByText('✓ Yours', HIDDEN_OK)).toBeNull();
+      expect(screen.queryByText(/is yours now/)).toBeNull();
+      expect(vibrate).not.toHaveBeenCalled();
+      expect(announced()).toEqual([]);
+      expect(notice()).toBeNull();
+      expect(focusNodes().some((n) => /^Token 0 1 5, /.test(nodeLabel(n)))).toBe(true);
+      expect(requests()).toBe(1);
+    });
+
+    it('N-6: the header Close after no answer also re-reads at once; Keep WITHOUT a no answer reads nothing extra', async () => {
+      mockDb.rows = [C15, N16];
+      await mount();
+      await all();
+      await advance(100);
+      // Plain open → Keep: nothing sent, no extra read.
+      await press(takeOver('tea', '015'));
+      await advance(200);
+      const r0 = reads();
+      await press(screen.getByTestId('takeover-keep'));
+      await advance(300);
+      expect(reads()).toBe(r0);
+
+      await press(takeOver('tea', '015'));
+      await advance(200);
+      answerNext(network());
+      await press(screen.getByTestId('takeover-confirm'));
+      const r = reads();
+      await press(screen.getByRole('button', { name: 'Close' }));
+      expect(reads()).toBe(r + 1);
+      await advance(300);
+      expect(screen.queryByTestId('takeover-title')).toBeNull();
+      expect(focusNodes().some((n) => nodeLabel(n) === 'Take over token 0 1 5 from E2E Staff B')).toBe(true);
+    });
   });
 });

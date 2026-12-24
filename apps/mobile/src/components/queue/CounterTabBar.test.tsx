@@ -102,6 +102,29 @@ describe('CounterTabBar (UX §2a 8, §2b)', () => {
     expect(onSelect).toHaveBeenCalledTimes(3);
   });
 
+  // 11 B9 reviewer N-4, designer ruling d3d99fd (ux §2b, §7 queue.tabs / queue.plural): the spoken labels use the
+  // singular noun at n = 1 and the plural for every other n, 0 included; the visible badges have no noun.
+  it.each([
+    [0, 'Tea counter, 0 tokens', 'Shake counter, 0 tokens', 'Post-serve, 0 teas waiting for Tea done'],
+    [1, 'Tea counter, 1 token', 'Shake counter, 1 token', 'Post-serve, 1 tea waiting for Tea done'],
+    [2, 'Tea counter, 2 tokens', 'Shake counter, 2 tokens', 'Post-serve, 2 teas waiting for Tea done'],
+  ] as const)('B9 N-4: n = %d → "%s" / "%s" / "%s"; badges unchanged', async (n, tea, shake, post) => {
+    await render(<CounterTabBar selected="tea" teaCount={n} shakeCount={n} postServeCount={n} onSelect={jest.fn()} />);
+    expect(tab('tea').props.accessibilityLabel).toBe(tea);
+    expect(tab('shake').props.accessibilityLabel).toBe(shake);
+    expect(tab('postserve').props.accessibilityLabel).toBe(post);
+    expect(screen.getByText(`Tea · ${n}`)).toBeOnTheScreen();
+    expect(screen.getByText(`Shake · ${n}`)).toBeOnTheScreen();
+    expect(screen.getByText(`Post-serve · ${n}`)).toBeOnTheScreen();
+  });
+
+  it('B9 N-4: mixed counts (1, 2, 1) → each tab picks its own noun', async () => {
+    await render(<CounterTabBar selected="shake" teaCount={1} shakeCount={2} postServeCount={1} onSelect={jest.fn()} />);
+    expect(tab('tea').props.accessibilityLabel).toBe('Tea counter, 1 token');
+    expect(tab('shake').props.accessibilityLabel).toBe('Shake counter, 2 tokens');
+    expect(tab('postserve').props.accessibilityLabel).toBe('Post-serve, 1 tea waiting for Tea done');
+  });
+
   it('tablist with exactly three tabs in order Tea, Shake, Post-serve; selected = bold + underline + selected state', async () => {
     const view = await render(<CounterTabBar selected="tea" teaCount={3} shakeCount={2} postServeCount={4} onSelect={jest.fn()} />);
     const list = screen.getByRole('tablist');

@@ -84,7 +84,7 @@ onFlowComplete:
 - extendedWaitUntil:
     notVisible: { id: "queue-card-tea-${output.bToken}" }
     timeout: 10000
-- assertVisible: { id: "queue-tab-postserve", text: "Post-serve, 1 teas waiting for Tea done" }
+- assertVisible: { id: "queue-tab-postserve", text: "Post-serve, 1 tea waiting for Tea done" }
 - runScript: { file: scripts/queue.js, env: { ACTION: tea_done, PHONE: "${output.bPhone}", CENTER: e2e-center } }
 - extendedWaitUntil:
     visible: { id: "queue-tab-postserve", text: "Post-serve, 0 teas waiting for Tea done" }
@@ -110,7 +110,7 @@ onFlowComplete:
 - extendedWaitUntil:
     notVisible: { id: "queue-card-tea-${output.a1Token}" }
     timeout: 10000
-- assertVisible: { id: "queue-tab-postserve", text: "Post-serve, 1 teas waiting for Tea done" }
+- assertVisible: { id: "queue-tab-postserve", text: "Post-serve, 1 tea waiting for Tea done" }
 
 # Scroll to a tea far down the list (a4, last by queued_at): the Tea tab is now scrolled. a4 stays queued (11 A8);
 # not the oldest New token, so no primary: "In line" (11 B2).
@@ -144,12 +144,13 @@ onFlowComplete:
 - assertNotVisible: { id: "queue-card-shake-${output.a4Token}" }
 - assertNotVisible: { id: "queue-card-shake-${output.a1Token}" }
 # Badges = the server's counts under My queue (ux §2b as built in B2: New + mine; Post-serve: served teas, shake locked).
+# 11 B9 (N-4): the labels come whole from queue.js (singular at n = 1, plural otherwise).
 - runScript: { file: scripts/queue.js, env: { ACTION: counts, CENTER: e2e-center, FILTER: mine } }
 - extendedWaitUntil:
-    visible: { id: "queue-tab-shake", text: "Shake counter, ${output.shakeCount} tokens" }
+    visible: { id: "queue-tab-shake", text: "${output.shakeTab}" }
     timeout: 10000
-- assertVisible: { id: "queue-tab-tea", text: "Tea counter, ${output.teaCount} tokens" }
-- assertVisible: { id: "queue-tab-postserve", text: "Post-serve, ${output.postServeCount} teas waiting for Tea done" }
+- assertVisible: { id: "queue-tab-tea", text: "${output.teaTab}" }
+- assertVisible: { id: "queue-tab-postserve", text: "${output.postServeTab}" }
 
 # Switch back: Tea still scrolled to a4 (no scroll command in between), a4 still "new", in line (server state).
 - tapOn: { id: "queue-tab-tea" }
@@ -174,6 +175,6 @@ onFlowComplete:
 - runScript: { file: scripts/queue.js, env: { ACTION: expect_visit, PHONE: "${output.a4Phone}", CENTER: e2e-center, TOKEN: "${output.a4Token}", STATUS: active, TEA: queued, SHAKE: locked } }
 - runScript: { file: scripts/queue.js, env: { ACTION: expect_visit, PHONE: "${output.bPhone}", CENTER: e2e-center, TOKEN: "${output.bToken}", STATUS: active, TEA: completed, SHAKE: ready } }
 - runScript: { file: scripts/queue.js, env: { ACTION: counts, CENTER: e2e-center, FILTER: mine } }
-- assertVisible: { id: "queue-tab-tea", text: "Tea counter, ${output.teaCount} tokens" }
-- assertVisible: { id: "queue-tab-shake", text: "Shake counter, ${output.shakeCount} tokens" }
-- assertVisible: { id: "queue-tab-postserve", text: "Post-serve, ${output.postServeCount} teas waiting for Tea done" }
+- assertVisible: { id: "queue-tab-tea", text: "${output.teaTab}" }
+- assertVisible: { id: "queue-tab-shake", text: "${output.shakeTab}" }
+- assertVisible: { id: "queue-tab-postserve", text: "${output.postServeTab}" }

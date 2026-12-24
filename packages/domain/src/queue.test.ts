@@ -30,6 +30,7 @@ import {
   STAFF_QUEUE_COLUMNS,
   VISIT_END_REASONS,
   OPEN_ORDER_STATES,
+  compareInstants,
   fifoFirst,
   isOpenOrderState,
   isValidReason,
@@ -274,6 +275,57 @@ describe('fifoFirst (11 A5, AR-6)', () => {
       const x = r('t4', 'queued', '2026-12-23T05:00:00.000100+00:00', 4, A);
       const y = r('t2', 'queued', '2026-12-23T05:00:00.0001Z', 2, B);
       expect(fifoFirst([x, y])?.tag).toBe('t2');
+    });
+  });
+
+  // 11 B9 reviewer N-5: `instantParts` maps an unparsable string to [NaN, 0], and `NaN !== x` made compareInstants
+  // answer 1 for (bad, good) AND for (good, bad), so Array.prototype.sort got an inconsistent comparator (order then
+  // depends on the input order). Contract: an unparsable instant sorts after every parsable one, two unparsable
+  // instants tie (0, so compareFifo falls to tokenNo, orderId), and the comparator is antisymmetric.
+  describe('compareInstants with unparsable input (B9 N-5)', () => {
+    const T1 = '2026-12-23T04:00:00.000100+00:00';
+    const T2 = '2026-12-23T04:00:01Z';
+    const BAD = ['not-a-time', '', '2026-13-45T99:99:99Z'];
+    const sign = (n: number) => (n > 0 ? 1 : n < 0 ? -1 : 0);
+
+    it('unparsable sorts last: compare(bad, good) > 0 and compare(good, bad) < 0', () => {
+      for (const bad of BAD) {
+        for (const good of [T1, T2]) {
+          expect(compareInstants(bad, good)).toBeGreaterThan(0);
+          expect(compareInstants(good, bad)).toBeLessThan(0);
+        }
+      }
+    });
+    it('two unparsable instants tie (0), the same one included', () => {
+      for (const a of BAD) for (const b of BAD) expect(compareInstants(a, b)).toBe(0);
+    });
+    it('antisymmetric over every pair of parsable and unparsable values; reflexive 0', () => {
+      const all = [T1, T2, ...BAD];
+      for (const a of all) {
+        expect(compareInstants(a, a)).toBe(0);
+        for (const b of all) expect(sign(compareInstants(a, b))).toBe(-sign(compareInstants(b, a)) || 0);
+      }
+    });
+    it('sort puts parsable instants first in time order and unparsable ones last, whatever the input order', () => {
+      const want = [T1, T2];
+      for (const input of [
+        ['not-a-time', T2, '', T1],
+        [T2, 'not-a-time', T1, ''],
+        ['', T1, 'not-a-time', T2],
+      ]) {
+        const out = [...input].sort(compareInstants);
+        expect(out.slice(0, 2)).toEqual(want);
+        expect(out.slice(2).sort()).toEqual(['', 'not-a-time']);
+      }
+    });
+    it('fifoFirst: a row with an unparsable queuedAt never wins over a parsable one, in either order; two unparsable → tokenNo', () => {
+      const bad = r('bad', 'queued', 'not-a-time', 1, A);
+      const good = r('good', 'queued', T2, 9, B);
+      expect(fifoFirst([bad, good])?.tag).toBe('good');
+      expect(fifoFirst([good, bad])?.tag).toBe('good');
+      const bad2 = r('bad2', 'queued', '', 0, B);
+      expect(fifoFirst([bad, bad2])?.tag).toBe('bad2');
+      expect(fifoFirst([bad2, bad])?.tag).toBe('bad2');
     });
   });
 });

@@ -29,7 +29,9 @@
 //                                         fixture staff | all: every tea preparing/ready); output.shakeCount = the
 //                                         same rule for shakes; output.postServeCount = served teas whose shake is
 //                                         still locked (no filter). (05–11-A waitingCount/waitingPart retired: the
-//                                         Shake tab no longer has a Waiting-for-tea section.)
+//                                         Shake tab no longer has a Waiting-for-tea section.) 11 B9: also
+//                                         output.teaTab / shakeTab / postServeTab = the exact spoken tab labels
+//                                         ("Tea counter, 1 token", "Post-serve, 2 teas waiting for Tea done"; N-4).
 //   end           PHONE, CENTER         → clean-up: the pool member's active visits at CENTER are cancelled without
 //                                         refund (reason "Maestro clean-up"); none → nothing. Never fails on "none".
 // 07-B B10b (spec-07b Test strategy §8, UX-AC-B4/B12/B13; D-65). Guest visits have no account, so these three actions
@@ -338,6 +340,12 @@ if (ACTION === 'checkin') {
   output.teaCount = String(tea);
   output.shakeCount = String(shake);
   output.postServeCount = String(postServe);
+  // 11 B9 (designer ruling N-4, ux §2b / §7 queue.plural): the exact spoken tab labels, singular at n = 1 and plural
+  // for every other n (0 included), so flows match the label the app renders without a `tokens?` alternation.
+  var noun = function (n, one, many) { return n === 1 ? one : many; };
+  output.teaTab = 'Tea counter, ' + tea + ' ' + noun(tea, 'token', 'tokens');
+  output.shakeTab = 'Shake counter, ' + shake + ' ' + noun(shake, 'token', 'tokens');
+  output.postServeTab = 'Post-serve, ' + postServe + ' ' + noun(postServe, 'tea', 'teas') + ' waiting for Tea done';
 } else if (ACTION === 'end') {
   var xm = poolProfile();
   var xcid = centerId();

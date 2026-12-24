@@ -66,7 +66,7 @@ onFlowComplete:
 - extendedWaitUntil:
     notVisible: { id: "queue-card-tea-${output.token}" }
     timeout: 10000
-- assertVisible: { id: "queue-tab-postserve", text: "Post-serve, 1 teas waiting for Tea done" }
+- assertVisible: { id: "queue-tab-postserve", text: "Post-serve, 1 tea waiting for Tea done" }
 - tapOn: { id: "queue-tab-postserve" }
 - extendedWaitUntil:
     visible: { id: "queue-tab-postserve", selected: true }
