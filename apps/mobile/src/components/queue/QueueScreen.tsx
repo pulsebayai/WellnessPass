@@ -320,6 +320,9 @@ function QueueWorkspace({
   const keepsOpen = useRef(new Map<string, boolean>());
   /** 11 B9 I-1: card keys whose in-flight or unanswered request ends the token (Mark served, Tea done). */
   const ending = useRef(new Set<string>());
+  /** 11 B9 IR-1 (read-based rule): card key → time of an own ending tap (Mark served, Tea done, cancel) until the
+   *  first good read started after it has landed; that read raises no background notice for the card. */
+  const ownTap = useRef(new Map<string, number>());
 
   const mounted = useRef(true);
   const counter = useRef(0);
@@ -429,6 +432,7 @@ function QueueWorkspace({
         acted.current.set(cardKey, Date.now());
       } else if (outcome.kind === 'refused' && wasEnding) {
         acted.current.delete(cardKey);
+        ownTap.current.delete(cardKey);
       }
       // 11 B4: `not_owner` holds the card for its beat too (the line shows at it, then it leaves).
       const confirmedOrChanged =
@@ -472,6 +476,7 @@ function QueueWorkspace({
         if (step === 'ready' || step === 'served') {
           ending.current.add(cardKey);
           acted.current.set(cardKey, Date.now());
+          ownTap.current.set(cardKey, Date.now());
         } else {
           ending.current.delete(cardKey);
         }
@@ -481,7 +486,10 @@ function QueueWorkspace({
       },
       retry: async (cardKey) => {
         begin(cardKey);
-        if (ending.current.has(cardKey)) acted.current.set(cardKey, Date.now());
+        if (ending.current.has(cardKey)) {
+          acted.current.set(cardKey, Date.now());
+          ownTap.current.set(cardKey, Date.now());
+        }
         const outcome = await actions.retry(cardKey);
         afterOutcome(cardKey, outcome);
         return outcome;
@@ -617,11 +625,23 @@ function QueueWorkspace({
     const now = Date.now();
     cancelKeys(cancelTarget).forEach((k) => acted.current.set(k, now));
   }, [cancelTarget]);
+  // IR-1 read-based rule: only the sends (submit, Try again) count as the own tap.
+  const onCancelTap = useCallback(() => {
+    const now = Date.now();
+    cancelKeys(cancelTarget).forEach((k) => {
+      acted.current.set(k, now);
+      ownTap.current.set(k, now);
+    });
+  }, [cancelTarget]);
 
   const onCancelRefused = useCallback(
     (code: string) => {
       if (!mounted.current) return;
-      if (code !== 'not_owner' && code !== 'state_changed') cancelKeys(cancelTarget).forEach((k) => acted.current.delete(k));
+      if (code !== 'not_owner' && code !== 'state_changed')
+        cancelKeys(cancelTarget).forEach((k) => {
+          acted.current.delete(k);
+          ownTap.current.delete(k);
+        });
       if (ACCESS_CODES.has(code)) {
         setCancelTarget(null);
         onAccessRef.current(code as AccessCode);
@@ -797,12 +817,26 @@ function QueueWorkspace({
 
   // 11 B4 (ux §2h): background changes to this phone's own open token, seen by comparing reads (never its own tap).
   const prevMine = useRef<{ key: string; kind: Kind; tokenNo: number } | null>(null);
+  const readStartedAt = queue.readStartedAt;
   useEffect(() => {
     if (!rows) return;
+    // 11 B9 IR-1: the first good read started after an own ending tap answers for that tap (it may show the tap's
+    // effect however late it lands, e.g. after hung reads on a black-holed link); it is consumed here, so later reads
+    // (a colleague's takeover) raise the notice again. The 10 s rule below still applies as well.
+    const ownRead = new Set<string>();
+    if (readStartedAt !== null) {
+      for (const [k, at] of ownTap.current) {
+        if (readStartedAt >= at) {
+          ownRead.add(k);
+          ownTap.current.delete(k);
+        }
+      }
+    }
     const prev = prevMine.current;
     const now = myOpenToken(rows);
     prevMine.current = now ? { key: keyOf(now.kind, now.row), kind: now.kind, tokenNo: now.row.token_no } : null;
     if (!prev || (now && keyOf(now.kind, now.row) === prev.key)) return;
+    if (ownRead.has(prev.key)) return;
     const actedAt = acted.current.get(prev.key);
     if (actedAt !== undefined && Date.now() - actedAt < ACTED_MS) return;
     const token = formatToken(prev.tokenNo);
@@ -812,7 +846,8 @@ function QueueWorkspace({
     } else if (!r || stateOf(prev.kind, r) === 'cancelled') {
       showNotice(`Token ${token} is no longer in the queue.`);
     }
-  }, [rows, showNotice]);
+    // rows and readStartedAt change together (one good read, one state update).
+  }, [rows, readStartedAt, showNotice]);
 
   // Per counter tab: the sections of the current filter (ux §2c/§2d), from the shown rows (held ones included).
   const sections = useMemo(() => {
@@ -1304,7 +1339,7 @@ function QueueWorkspace({
           onDone={onCancelDone}
           onClose={closeCancel}
           onRefused={onCancelRefused}
-          onSending={onCancelSending}
+          onSending={onCancelTap}
           onNoAnswer={onCancelSending}
         />
       ) : null}
