@@ -57,6 +57,7 @@ import {
   tokenText,
   visitLedger,
   visitStatus,
+  waitFocusOn,
 } from './test-utils/staff';
 
 const NEEDS_KEY = 'needs a service key for pool staff and pool check-ins at throwaway centres (local stack and hosted dev only)';
@@ -167,6 +168,7 @@ test.describe('web staff cancel, refund and Not served (14-B B3; Maestro staff-c
       await page.keyboard.press('Enter');
       const menuItem = page.getByRole('button', { name: 'Cancel visit…', exact: true });
       await expect(menuItem).toBeVisible({ timeout: 10_000 });
+      await waitFocusOn(page, `Token ${tokenText(a.tokenNo)}`); // the one-row sheet's title focus first (red 51582118160)
       await menuItem.focus();
       await page.keyboard.press('Enter');
       const title = `Cancel token ${tokenText(a.tokenNo)}?`;
@@ -190,6 +192,7 @@ test.describe('web staff cancel, refund and Not served (14-B B3; Maestro staff-c
       await signInToQueue(page, staff, center.name);
       await expectPrimary(page, 'tea', a.tokenNo, 'Start preparing');
       await openCancelSheet(page, 'tea', a.tokenNo);
+      await waitFocusOn(page, `Cancel token ${tokenText(a.tokenNo)}?`); // the sheet's title focus first (red 51582118160)
       const posts = recordPosts(page, isQueueActionPost);
       const chip = page.getByRole('radio', { name: 'Ordered by mistake', exact: true });
       await chip.focus();

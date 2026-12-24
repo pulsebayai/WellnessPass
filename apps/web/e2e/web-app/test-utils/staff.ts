@@ -421,3 +421,14 @@ export async function glyphHidden(page: Page, glyph: string): Promise<{ exposed:
     return { exposed, hidden };
   }, glyph);
 }
+
+/**
+ * Waits until keyboard focus is on the element whose text is `text` (a sheet's title: BottomSheet focuses it a moment
+ * after opening, 14-A S10). Call it before focusing anything inside a just-opened sheet, or the title focus lands on
+ * top of it (same race as the chooser heading, B2 fix e82960e).
+ */
+export async function waitFocusOn(page: Page, text: string): Promise<void> {
+  await expect
+    .poll(() => page.evaluate(() => (document.activeElement?.textContent ?? '').trim()), { message: `focus settles on "${text}"`, timeout: 5_000 })
+    .toBe(text);
+}
