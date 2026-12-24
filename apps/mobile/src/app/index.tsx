@@ -12,8 +12,10 @@ import { createNavGuard, NavGuardContext } from '../lib/navGuard';
 import { Sentry } from '../lib/sentry';
 import { useMemberCenter } from '../lib/useMemberCenter';
 import { useOnline } from '../lib/useOnline';
+import { useWebTitle } from '../lib/useWebTitle';
 import { fetchActiveVisits } from '../lib/visits';
 import { loadMemberships } from '../lib/wallet';
+import { noteUserSignOut, takeSignOutReason } from '../lib/webPlatform';
 
 const DEBUG_ENV = ['dev', 'staging'].includes(process.env.EXPO_PUBLIC_WP_ENV ?? '');
 const sendTestError = () => Sentry.captureException(new Error('Wellness Pass Sentry test error (mobile)'));
@@ -21,6 +23,8 @@ const sendTestError = () => Sentry.captureException(new Error('Wellness Pass Sen
 const ASSIGNMENT_COLUMNS = 'id, role, center_id, center_name, center_slug, center_location, center_timezone';
 const ACCESS_ENDED = 'Your staff access has ended. Ask your center admin if this is wrong.';
 const ACCESS_CHANGED = 'Your access changed. Please sign in again.';
+// 14 S10 (ux §2): web only, after the automatic idle sign-out (native: takeSignOutReason() is always null).
+const IDLE_SIGNED_OUT = 'You were signed out after 30 minutes without activity.';
 
 // memberships null = the `my_memberships` read failed (§9a "Error while online"); `loaded` counts successful reads,
 // so the wallet re-reads its first history page with every account read (§9a l.476).
@@ -61,6 +65,7 @@ export default function Index() {
   const [account, setAccount] = useState<Account | null>(null);
   const [loadError, setLoadError] = useState(false);
   const [accessChanged, setAccessChanged] = useState(false);
+  const [idleSignedOut, setIdleSignedOut] = useState(false);
   const [endedNotice, setEndedNotice] = useState(false);
   // Per signed-in user, for this app run: was staff mode shown, and was the "access ended" notice dismissed?
   const staffShown = useRef(false);
@@ -72,6 +77,7 @@ export default function Index() {
   const signedIn = useRef(false);
   const appSignOut = useRef(false);
   const userId = session?.user.id ?? null;
+  useWebTitle(userId ? 'Wellness Pass' : null);
   // 04 UX §9: a start or foreground asks the next successful account read to open the active visit (once).
   const wantOpen = useRef(false);
   const openSeq = useRef(0);
@@ -84,10 +90,18 @@ export default function Index() {
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => {
       signedIn.current = !!data.session;
+      // 14 S15a (R31): an idle sign-out on another route (e.g. /visit → /) still shows the idle line here.
+      if (!data.session && takeSignOutReason() === 'idle') setIdleSignedOut(true);
       setSession(data.session);
     });
     const { data } = supabase.auth.onAuthStateChange((event, s) => {
-      if (event === 'SIGNED_OUT' && signedIn.current && !appSignOut.current) setAccessChanged(true);
+      if (event === 'SIGNED_OUT' && signedIn.current && !appSignOut.current) {
+        // 14 S10: the web idle watcher's sign-outs are not "access changed": 'idle' → the idle line, 'user' (the idle
+        // dialog's Sign out) → no line.
+        const reason = takeSignOutReason();
+        if (reason === 'idle') setIdleSignedOut(true);
+        else if (reason !== 'user') setAccessChanged(true);
+      }
       signedIn.current = !!s;
       setSession(s);
     });
@@ -98,6 +112,8 @@ export default function Index() {
   const signOut = useCallback(async () => {
     appSignOut.current = true;
     try {
+      // 14 S15a (R32): other tabs show no line after a user-chosen sign-out (native: a no-op).
+      noteUserSignOut();
       await signOutLocal();
     } finally {
       appSignOut.current = false;
@@ -114,7 +130,10 @@ export default function Index() {
     noticeDismissed.current = false;
     wantOpen.current = !!userId;
     navGuard.release();
-    if (userId) setAccessChanged(false);
+    if (userId) {
+      setAccessChanged(false);
+      setIdleSignedOut(false);
+    }
   }, [userId, navGuard]);
 
   // Re-read own profile + assignments + memberships (start, foreground, Try again, reconnect, pull-to-refresh; AC-11).
@@ -235,7 +254,7 @@ export default function Index() {
   if (!session) {
     return (
       <SignInScreen online={online} submit={signInWithPin} changePin={changePinAndSignIn}
-        info={accessChanged ? ACCESS_CHANGED : null} />
+        info={accessChanged ? ACCESS_CHANGED : idleSignedOut ? IDLE_SIGNED_OUT : null} />
     );
   }
   if (!account) {

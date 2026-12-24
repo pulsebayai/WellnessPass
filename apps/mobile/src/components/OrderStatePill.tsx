@@ -1,6 +1,7 @@
 import { orderStateLabel, type OrderKind, type OrderState } from '@wp/domain';
 import { StyleSheet, Text, View } from 'react-native';
 import { colors } from '../lib/theme';
+import { webHiddenProps } from '../lib/webProps';
 
 type Props = {
   kind: OrderKind;
@@ -17,7 +18,7 @@ export function OrderStatePill({ kind, state, stale = false }: Props) {
   const ink = stale ? s.muted : s.ink;
   return (
     <View style={[s.pill, fill]}>
-      <Text style={[s.glyph, ink]} importantForAccessibility="no" accessibilityElementsHidden>{glyph}</Text>
+      <Text style={[s.glyph, ink]} importantForAccessibility="no" accessibilityElementsHidden {...webHiddenProps()}>{glyph}</Text>
       <Text style={[s.text, ink]}>{label}</Text>
     </View>
   );

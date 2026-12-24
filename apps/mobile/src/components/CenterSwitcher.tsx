@@ -2,6 +2,7 @@ import type { ComponentRef, RefObject } from 'react';
 import { AccessibilityInfo, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { MyMembership } from '../lib/supabase';
 import { colors, radius } from '../lib/theme';
+import { webHeadingProps, webHiddenProps } from '../lib/webProps';
 import { StatusBadge } from './StatusBadge';
 
 type Props = {
@@ -35,7 +36,7 @@ export function CenterSwitcher({ visible, memberships, selectedCenterId, onSelec
     <Modal visible={visible} onRequestClose={onClose} animationType="slide">
       <ScrollView style={s.screen} contentContainerStyle={s.content}>
         <View style={s.header}>
-          <Text style={s.title} accessibilityRole="header">Choose a center</Text>
+          <Text style={s.title} accessibilityRole="header" {...webHeadingProps(2)}>Choose a center</Text>
           <Pressable accessibilityRole="button" accessibilityLabel="Close" onPress={onClose} style={s.close}>
             <Text style={s.closeText}>Close</Text>
           </Pressable>
@@ -57,7 +58,7 @@ export function CenterSwitcher({ visible, memberships, selectedCenterId, onSelec
                 onPress={() => choose(m)}
                 style={[s.row, checked && s.rowChecked]}
               >
-                <View style={s.radio} importantForAccessibility="no" accessibilityElementsHidden>
+                <View style={s.radio} importantForAccessibility="no" accessibilityElementsHidden {...webHiddenProps()}>
                   {checked ? <View style={s.radioDot} /> : null}
                 </View>
                 <View style={s.main}>

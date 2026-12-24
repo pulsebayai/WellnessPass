@@ -6,9 +6,13 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, StyleSheet, View } from 'react-native';
 import { ConfirmCenterScreen } from '../../components/checkin/ConfirmCenterScreen';
+import { CheckinSignIn } from '../../components/web/CheckinSignIn';
 import { OrderScreen } from '../../components/checkin/OrderScreen';
 import { supabase, type MenuItem, type MyMembership, type MyVisit } from '../../lib/supabase';
 import { colors } from '../../lib/theme';
+import { IS_WEB } from '../../lib/webCaps';
+import { useWebSessionGuard } from '../../lib/useWebSessionGuard';
+import { useWebTitle } from '../../lib/useWebTitle';
 
 export default function CheckInSlug() {
   const router = useRouter();
@@ -40,18 +44,27 @@ export default function CheckInSlug() {
     else router.replace('/');
   }, [router]);
 
-  // Not signed in: the home route shows sign-in.
+  // Not signed in: the home route shows sign-in (web: Sign in in place, below).
   useEffect(() => {
-    if (userId === null) router.replace('/');
+    if (userId === null && !IS_WEB) router.replace('/');
   }, [userId, router]);
 
   const scanAgain = useCallback(() => router.replace('/scan'), [router]);
+  // 14 S12 (R11): signed out, CheckinSignIn → SignInScreen owns the title.
+  useWebTitle(userId ? 'Check in · Wellness Pass' : null);
 
   const toOrder = useCallback(
     (next: { membership: MyMembership; menu: MenuItem[]; memberships: MyMembership[] }) => setOrder(next),
     [],
   );
   const backToConfirm = useCallback(() => setOrder(null), []);
+  // 14 S15a (R31): a sign-out → Sign in in place; another user → Confirm again for that user (key={userId}).
+  useWebSessionGuard(
+    useCallback((uid: string | null) => {
+      setOrder(null);
+      setUserId(uid);
+    }, []),
+  );
   // Own active visit at the scanned center (§7d): its status screen with the notice, replacing the flow (Back → wallet).
   const toVisit = useCallback(
     ({ visit, notice }: { visit: MyVisit; notice: string }) =>
@@ -59,6 +72,7 @@ export default function CheckInSlug() {
     [router],
   );
 
+  if (IS_WEB && userId === null) return <CheckinSignIn onSignedIn={setUserId} />;
   if (!userId) {
     return (
       <View style={s.loading}>
@@ -70,24 +84,26 @@ export default function CheckInSlug() {
   if (order) {
     return (
       <OrderScreen
+        key={userId}
         userId={userId}
         membership={order.membership}
         memberships={order.memberships}
         menu={order.menu}
-        scannedAt={scannedAt}
+        scannedAt={IS_WEB ? undefined : scannedAt}
         onBack={backToConfirm}
         onClose={close}
-        onScanAgain={scanAgain}
+        onScanAgain={IS_WEB ? undefined : scanAgain}
       />
     );
   }
 
   return (
     <ConfirmCenterScreen
+      key={userId}
       slug={slug}
       userId={userId}
       onClose={close}
-      onScanAgain={scanAgain}
+      onScanAgain={IS_WEB ? undefined : scanAgain}
       onContinue={toOrder}
       onActiveVisit={toVisit}
     />

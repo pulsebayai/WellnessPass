@@ -1,5 +1,6 @@
 import { StyleSheet, Text, View } from 'react-native';
 import { colors } from '../lib/theme';
+import { webHiddenProps } from '../lib/webProps';
 
 type Status = 'active' | 'inactive' | 'paused';
 
@@ -15,7 +16,7 @@ export function StatusBadge({ status, label }: { status: Status; label?: string 
   const look = LOOK[status];
   return (
     <View style={[s.badge, { backgroundColor: look.bg }]}>
-      <Text style={[s.icon, { color: look.fg }]} importantForAccessibility="no" accessibilityElementsHidden>
+      <Text style={[s.icon, { color: look.fg }]} importantForAccessibility="no" accessibilityElementsHidden {...webHiddenProps()}>
         {look.icon}
       </Text>
       <Text style={[s.label, { color: look.fg }]}>{label ?? look.label}</Text>

@@ -1,0 +1,217 @@
+// 14 pw-web S11 (batch W-MEMBER-A): accessibility of the member read screens on the web app. AC-13 + UX-AC-W4/W5/W6:
+//   - axe: 0 serious or critical violations on Sign in, the wallet, the visit status, not found, `/scan`;
+//   - every visible button, link, radio and input is ≥ 48 × 48 CSS px (ux §0.2);
+//   - exactly one visible h1 per screen and the ux §0.9 page title (react-native-web renders accessibilityRole
+//     "header" as h1, so a second header on a screen is a second h1);
+//   - reflow (UX-AC-W6): at a 320 CSS px wide layout (= a 640 px window at 200 % zoom, WCAG 1.4.10) no horizontal
+//     scrolling and no text cut off or pushed off-screen;
+//   - visible focus (ux §0.3, UX-AC-W5): keyboard focus on the screen's controls shows the 2 px solid #245c48 ring
+//     (@desktop, Chromium: WebKit skips buttons on Tab by default).
+// Data (spec T9): the fixture member (…0001) signs in and reads only; the visit status uses one pool member checked in
+// once at a throwaway centre (test-utils/checkin.ts; service key: local stack and hosted dev only, skipped elsewhere).
+// S11 addendum (rulings R10, R12; spec §3.12): decorative glyphs (●, ○, ◐, ✓, ✕, ‖, !, i, ›) and the visit clock
+// "Now …" sit under aria-hidden="true" wherever the screens show them; with the centre switcher open the page keeps one
+// h1 ("Hello, …") and the sheet title "Choose a center" is an h2; "History at …" is an h2; the switcher's radio dots
+// are hidden. Red at the addendum commit: every glyph exposed (react-native-web drops accessibilityElementsHidden),
+// "History at …"/"Choose a center" render as h1.
+// Red at the test commit: page titles (wallet, visit, not found, /scan), one h1 (wallet has two: "Hello, …" and
+// "History at …"; not found and /scan have none), the wallet's Refresh/hint missing. Copy typed from ux.md.
+import AxeBuilder from '@axe-core/playwright';
+import type { Page } from '@playwright/test';
+import { test, expect } from './test-utils/guard';
+import { deactivateThrowawayCenters, fixtureUserId, hasServiceKey, pinLoginBudget } from '../test-utils/admin-db';
+import { checkIn, checkinCenter, freshCheckInMember, type CheckInMember } from '../test-utils/checkin';
+import { PHONES, RING, countPosts, focusRing, phoneInput, pinInput, signInButton } from './test-utils/signin';
+import {
+  TITLES,
+  hero,
+  hint,
+  reflowProblems,
+  refreshButton,
+  glyphProbe,
+  hiddenFromAt,
+  signInToVisit,
+  signInFixtureMember,
+  smallTargets,
+  visibleH1Count,
+} from './test-utils/member';
+
+const NEEDS_KEY = 'needs a service key for a pool check-in (local stack and hosted dev only)';
+
+async function axe(page: Page): Promise<string[]> {
+  const results = await new AxeBuilder({ page }).analyze();
+  return results.violations
+    .filter((v) => v.impact === 'serious' || v.impact === 'critical')
+    .map((v) => `${v.id} (${v.impact}): ${v.nodes.length} node(s)`);
+}
+
+/** axe, targets, one h1 and the title for the screen on display. */
+async function checkScreen(page: Page, screen: string, title: string): Promise<void> {
+  expect(await axe(page), `${screen}: axe serious/critical violations (AC-13, UX-AC-W4)`).toEqual([]);
+  expect(await smallTargets(page), `${screen}: targets below 48 × 48 CSS px`).toEqual([]);
+  expect(await visibleH1Count(page), `${screen}: exactly one h1 (UX-AC-W4)`).toBe(1);
+  await expect(page, `${screen}: page title (ux §0.9)`).toHaveTitle(title);
+}
+
+/** Reflow at a 320 CSS px wide layout. */
+async function checkReflow(page: Page, screen: string): Promise<void> {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.waitForTimeout(500);
+  expect(await reflowProblems(page), `${screen}: reflow at 320 CSS px (UX-AC-W6)`).toEqual([]);
+}
+
+test.describe('web accessibility, member read screens (S11; AC-13; UX-AC-W4, W5, W6)', () => {
+  test.beforeAll(async () => {
+    // Per project: wallet 2 + visit 1 + R10/R12 wallet 1 + R12 visit 1 (+ desktop focus 1).
+    await pinLoginBudget.prepare(6);
+  });
+
+  test.afterAll(async () => {
+    if (hasServiceKey()) await deactivateThrowawayCenters();
+  });
+
+  test('Sign in: axe, 48 px targets, one h1, title; reflow at 320 px', async ({ page }) => {
+    await page.goto('/');
+    await expect(phoneInput(page)).toBeVisible({ timeout: 20_000 });
+    await checkScreen(page, 'Sign in', TITLES.signIn);
+    await checkReflow(page, 'Sign in');
+  });
+
+  test('wallet (fixture member): axe, 48 px targets, one h1, title "Wellness Pass"; reflow at 320 px', async ({ page }) => {
+    await signInFixtureMember(page);
+    await expect(hint(page)).toBeVisible();
+    await expect(refreshButton(page)).toBeVisible();
+    await checkScreen(page, 'Wallet', TITLES.home);
+    await checkReflow(page, 'Wallet');
+    await expect(hero(page, '10 shakes left at E2E Center')).toBeVisible();
+  });
+
+  test('visit status (pool member, active visit): axe, 48 px targets, one h1, title "Your visit · Wellness Pass"; reflow at 320 px', async ({ page }) => {
+    test.skip(!hasServiceKey(), NEEDS_KEY);
+    const actorId = await fixtureUserId(PHONES.platformAdmin);
+    const center = await checkinCenter();
+    const member: CheckInMember = await freshCheckInMember({ center, actorId, credits: 2 });
+    await checkIn(member);
+    await page.goto('/');
+    await signInToVisit(page, member.user.local, center.id);
+    await expect(page.getByText(`YOUR VISIT AT ${center.name.toUpperCase()}`)).toBeVisible({ timeout: 20_000 });
+    await expect(refreshButton(page)).toBeVisible();
+    await checkScreen(page, 'Visit status', TITLES.visit);
+    await checkReflow(page, 'Visit status');
+  });
+
+  test('not found: axe, 48 px targets, one h1, title "Not found · Wellness Pass"; reflow at 320 px', async ({ page }) => {
+    await page.goto('/nope');
+    await expect(page.getByTestId('not-found-screen')).toBeVisible({ timeout: 20_000 });
+    await checkScreen(page, 'Not found', TITLES.notFound);
+    await checkReflow(page, 'Not found');
+  });
+
+  test('/scan on web: axe, 48 px targets, one h1, title "Check in · Wellness Pass"; reflow at 320 px', async ({ page }) => {
+    await page.goto('/scan');
+    await expect(page.getByTestId('scan-web')).toBeVisible({ timeout: 20_000 });
+    await checkScreen(page, '/scan', TITLES.checkIn);
+    await checkReflow(page, '/scan');
+  });
+
+  test('@desktop focus ring (ux §0.3): Tab reaches the wallet Refresh and the /scan "Back to home", each with the 2 px green ring', async ({ page }, info) => {
+    test.skip(info.project.name !== 'web-app-desktop', 'keyboard walk runs in the desktop project only');
+    await signInFixtureMember(page);
+    let found = false;
+    for (let i = 0; i < 25 && !found; i++) {
+      await page.keyboard.press('Tab');
+      found = await page.evaluate(() => document.activeElement?.getAttribute('data-testid') === 'web-refresh-button');
+    }
+    expect(found, 'Tab reaches the wallet Refresh button').toBe(true);
+    expect(await focusRing(page), 'Refresh: visible focus ring').toEqual(RING);
+
+    await page.goto('/scan');
+    await expect(page.getByTestId('scan-web')).toBeVisible({ timeout: 20_000 });
+    let back = false;
+    for (let i = 0; i < 10 && !back; i++) {
+      await page.keyboard.press('Tab');
+      back = await page.evaluate(() => (document.activeElement?.textContent ?? '').trim() === 'Back to home');
+    }
+    expect(back, 'Tab reaches "Back to home" on /scan').toBe(true);
+    expect(await focusRing(page), '/scan Back to home: visible focus ring').toEqual(RING);
+  });
+
+  test('R12 Sign in: the error "!" (malformed phone, no pin-login request) and the /checkin info "i" are hidden', async ({ page }) => {
+    const posts = countPosts(page, 'pin-login');
+    await page.goto('/');
+    await expect(phoneInput(page)).toBeVisible({ timeout: 20_000 });
+    await phoneInput(page).fill('1234567890'); // ten digits, not an Indian mobile: refused on the client
+    await pinInput(page).fill('123456');
+    await signInButton(page).click();
+    await expect(page.getByText('Phone or PIN is incorrect.', { exact: true })).toBeVisible();
+    expect(posts.n, 'no pin-login request for a malformed phone').toBe(0);
+    let g = await glyphProbe(page);
+    expect(g.exposed, 'Sign in: decorative glyphs exposed to assistive tech (R12)').toEqual([]);
+    expect(g.hidden.length, 'non-vacuity: the error "!" was seen').toBeGreaterThanOrEqual(1);
+
+    await page.goto('/checkin/e2e-center');
+    await expect(page.getByTestId('signin-info')).toHaveText('Sign in to check in.', { timeout: 20_000 });
+    g = await glyphProbe(page);
+    expect(g.exposed, 'Sign in (/checkin): glyphs exposed (R12)').toEqual([]);
+    expect(g.hidden.length, 'non-vacuity: the info "i" was seen').toBeGreaterThanOrEqual(1);
+  });
+
+  test('R10/R12 wallet: glyphs hidden; "History at …" is h2; switcher open → one h1, "Choose a center" h2, radio dots hidden', async ({ page }) => {
+    await signInFixtureMember(page);
+    let g = await glyphProbe(page);
+    expect(g.exposed, 'wallet: glyphs exposed (R12)').toEqual([]);
+    expect(g.hidden.length, 'non-vacuity: status "●" and the hint "i"').toBeGreaterThanOrEqual(2);
+    await expect(page.locator('h2:visible', { hasText: 'History at E2E Center' }), '"History at …" is an h2 (R10)').toHaveCount(1);
+    await expect(page.locator('h1:visible', { hasText: 'History at' })).toHaveCount(0);
+
+    await page.getByRole('button', { name: 'Change center, current E2E Center', exact: true }).click();
+    await expect(page.getByText('Choose a center', { exact: true })).toBeVisible();
+    expect(await visibleH1Count(page), 'switcher open: still exactly one h1 (R10)').toBe(1);
+    await expect(page.locator('h2:visible', { hasText: 'Choose a center' }), 'the sheet title is an h2 (R10)').toHaveCount(1);
+    const radios = page.getByRole('radio');
+    expect(await radios.count(), 'two centres').toBe(2);
+    for (let i = 0; i < 2; i++) {
+      const dotHidden = await radios.nth(i).evaluate((el) => {
+        const dot = el.firstElementChild;
+        return !!dot && !!dot.closest('[aria-hidden="true"]');
+      });
+      expect(dotHidden, `radio ${i}: its dot is hidden from assistive tech (R12)`).toBe(true);
+    }
+    g = await glyphProbe(page);
+    expect(g.exposed, 'switcher: glyphs exposed (R12)').toEqual([]);
+  });
+
+  test('R12 visit status: state-pill glyphs and the ticking clock hidden; back on the wallet the row chevron "›" hidden', async ({ page }) => {
+    test.skip(!hasServiceKey(), NEEDS_KEY);
+    const actorId = await fixtureUserId(PHONES.platformAdmin);
+    const center = await checkinCenter();
+    const member: CheckInMember = await freshCheckInMember({ center, actorId, credits: 2 });
+    await checkIn(member);
+    await page.goto('/');
+    await signInToVisit(page, member.user.local, center.id);
+    await expect(page.getByText(`YOUR VISIT AT ${center.name.toUpperCase()}`)).toBeVisible({ timeout: 20_000 });
+    expect(await hiddenFromAt(page, 'visit-card-clock-tea'), 'the tea card clock "Now …" is hidden (R12)').toBe(true);
+    expect(await hiddenFromAt(page, 'visit-card-clock-shake'), 'the shake card clock "Now …" is hidden (R12)').toBe(true);
+    let g = await glyphProbe(page);
+    expect(g.exposed, 'visit status: glyphs exposed (R12)').toEqual([]);
+    expect(g.hidden.length, 'non-vacuity: the two state pills').toBeGreaterThanOrEqual(2);
+
+    await page.getByRole('button', { name: 'Back to home' }).click();
+    await expect(page.getByRole('button', { name: /^View your order, token / })).toBeVisible({ timeout: 20_000 });
+    g = await glyphProbe(page);
+    expect(g.exposed, 'wallet with an active visit: glyphs exposed (R12)').toEqual([]);
+    expect(g.hidden.some((h) => h.startsWith('›')), 'non-vacuity: the row chevron "›"').toBe(true);
+  });
+});
+
+// 14 S15c (fast-lane batch W-S15C; ruling R36; spec T6 "S15 ruling tests"): on `/scan` the "Back to home" control is
+// exposed as a button (`accessibilityRole="button"` on its Pressable) and takes the browser to `/`.
+// Red at the test commit: react-native-web renders the Pressable without a role, so no button by that name exists.
+test('R36 /scan: "Back to home" is a button and goes to /', async ({ page }) => {
+  await page.goto('/scan');
+  await expect(page.getByTestId('scan-web')).toBeVisible({ timeout: 20_000 });
+  const back = page.getByRole('button', { name: 'Back to home' });
+  await expect(back).toBeVisible({ timeout: 10_000 });
+  await back.click();
+  await expect.poll(() => new URL(page.url()).pathname, { message: 'Back to home → /' }).toBe('/');
+});

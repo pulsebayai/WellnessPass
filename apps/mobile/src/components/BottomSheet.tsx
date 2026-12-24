@@ -2,6 +2,7 @@ import { useContext, useEffect, useRef, type ComponentRef, type ReactNode } from
 import { AccessibilityInfo, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import { colors, radius } from '../lib/theme';
+import { useWebDialog } from '../lib/useWebDialog';
 
 /** Where focus goes when the sheet closes, resolved at close time: a ref, or a getter (e.g. trigger ?? fallback). */
 type FocusTarget = { current: unknown } | (() => unknown);
@@ -13,8 +14,10 @@ type Props = {
   /** A request is in flight: Close, hardware back and the scrim do nothing (UX §4 Busy). */
   busy?: boolean;
   returnFocusTo?: FocusTarget;
-  /** Optional (11 B4): testID of the title Text (the take-over sheet's `takeover-title`). */
+  /** testID on the title Text (11 B4: the take-over sheet's `takeover-title`; 14 S10: the idle dialog's `idle-warning`). */
   titleTestID?: string;
+  /** false: no header "Close" (14 S10 idle dialog, ux §2: its own buttons only, Tab reaches its first button). */
+  showClose?: boolean;
   children?: ReactNode;
 };
 
@@ -33,7 +36,16 @@ const focus = (node: unknown) => {
   if (node) AccessibilityInfo.sendAccessibilityEvent(node as never, 'focus');
 };
 
-export function BottomSheet({ visible, title, onClose, busy = false, returnFocusTo, titleTestID, children }: Props) {
+export function BottomSheet({
+  visible,
+  title,
+  onClose,
+  busy = false,
+  returnFocusTo,
+  titleTestID,
+  showClose = true,
+  children,
+}: Props) {
   const titleRef = useRef<ComponentRef<typeof Text>>(null);
   const wasVisible = useRef(false);
   const returnRef = useRef(returnFocusTo);
@@ -58,6 +70,8 @@ export function BottomSheet({ visible, title, onClose, busy = false, returnFocus
   const close = () => {
     if (!busy) onClose();
   };
+  // 14 S10 (W3): on web every sheet is a dialog (title focus, Tab kept inside, Esc = Close). Native: a no-op.
+  useWebDialog({ open: visible, titleRef, onEscape: close });
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={close}>
@@ -76,15 +90,17 @@ export function BottomSheet({ visible, title, onClose, busy = false, returnFocus
               <Text ref={titleRef} testID={titleTestID} style={s.title} accessibilityRole="header">
                 {title}
               </Text>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Close"
-                accessibilityState={{ disabled: busy }}
-                onPress={close}
-                style={s.close}
-              >
-                <Text style={[s.closeText, busy && s.closeTextBusy]}>Close</Text>
-              </Pressable>
+              {showClose ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Close"
+                  accessibilityState={{ disabled: busy }}
+                  onPress={close}
+                  style={s.close}
+                >
+                  <Text style={[s.closeText, busy && s.closeTextBusy]}>Close</Text>
+                </Pressable>
+              ) : null}
             </View>
             <ScrollView contentContainerStyle={[s.content, { paddingBottom: CONTENT_PADDING_BOTTOM + bottomInset }]}>{children}</ScrollView>
           </View>

@@ -1,7 +1,10 @@
 import { errorCopy, normalizePhoneIN } from '@wp/domain';
-import { useCallback, useRef, useState } from 'react';
+import { type ComponentRef, useCallback, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { colors, radius } from '../lib/theme';
+import { webHiddenProps, webSubmitProps, webTextInputProps } from '../lib/webProps';
+import { useWebRefocus } from '../lib/useWebRefocus';
+import { useWebTitle } from '../lib/useWebTitle';
 import { SetPinScreen, type ChangePin, type SetPinExit } from './SetPinScreen';
 
 export type SignInResult =
@@ -33,9 +36,11 @@ export function SignInScreen({ online, submit, changePin, info }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [pinErrorSeq, setPinErrorSeq] = useState(0);
   // Temporary PIN for "Set a new PIN": component state only, cleared on back (and gone on unmount).
   const [pending, setPending] = useState<{ phoneE164: string; temporaryPin: string } | null>(null);
   const inFlight = useRef(false);
+  const pinRef = useRef<ComponentRef<typeof TextInput>>(null);
 
   const backToSignIn = useCallback((exit?: SetPinExit) => {
     setPending(null);
@@ -60,12 +65,19 @@ export function SignInScreen({ online, submit, changePin, info }: Props) {
       if (!r.ok && r.code === 'pin_change_required' && changePin) {
         setPending({ phoneE164: p.e164, temporaryPin: pin });
         setPin('');
-      } else if (!r.ok) { setError(message(r)); setPin(''); }
+      } else if (!r.ok) {
+        setError(message(r));
+        setPin('');
+        if (r.code === 'invalid' || r.code === 'locked' || r.code === 'rate_limited') setPinErrorSeq((n) => n + 1);
+      }
     } finally {
       inFlight.current = false;
       setBusy(false);
     }
   }
+
+  useWebTitle('Sign in · Wellness Pass');
+  useWebRefocus(pinRef, pinErrorSeq);
 
   if (pending && changePin) {
     return (
@@ -80,8 +92,8 @@ export function SignInScreen({ online, submit, changePin, info }: Props) {
       {!online && <OfflineBannerInline />}
       {infoLine && (
         <View style={s.info} accessibilityLiveRegion="polite">
-          <Text style={s.infoIcon} importantForAccessibility="no" accessibilityElementsHidden>i</Text>
-          <Text style={s.infoText}>{infoLine}</Text>
+          <Text style={s.infoIcon} importantForAccessibility="no" accessibilityElementsHidden {...webHiddenProps()}>i</Text>
+          <Text testID="signin-info" style={s.infoText}>{infoLine}</Text>
         </View>
       )}
       <Text style={s.brand}>WELLNESS PASS</Text>
@@ -90,14 +102,16 @@ export function SignInScreen({ online, submit, changePin, info }: Props) {
       <View style={s.phoneRow}>
         <Text style={s.prefix} importantForAccessibility="no">+91</Text>
         <TextInput testID="phone-input" accessibilityLabel="Phone number" style={s.phoneInput} keyboardType="phone-pad" maxLength={14}
-          value={phone} onChangeText={setPhone} editable={!busy} aria-disabled={busy} />
+          value={phone} onChangeText={setPhone} editable={!busy} aria-disabled={busy}
+          {...webTextInputProps('phone')} {...webSubmitProps(onPress)} />
       </View>
       <Text style={s.label}>PIN</Text>
-      <TextInput testID="pin-input" accessibilityLabel="PIN" style={s.input} keyboardType="number-pad" secureTextEntry maxLength={6}
-        value={pin} onChangeText={(t) => setPin(t.replace(/\D/g, '').slice(0, 6))} editable={!busy} aria-disabled={busy} />
+      <TextInput ref={pinRef} testID="pin-input" accessibilityLabel="PIN" style={s.input} keyboardType="number-pad" secureTextEntry maxLength={6}
+        value={pin} onChangeText={(t) => setPin(t.replace(/\D/g, '').slice(0, 6))} editable={!busy} aria-disabled={busy}
+        {...webTextInputProps('pin')} {...webSubmitProps(onPress)} />
       {error && (
         <View style={s.errorRow}>
-          <Text style={s.errorIcon} importantForAccessibility="no" accessibilityElementsHidden>!</Text>
+          <Text style={s.errorIcon} importantForAccessibility="no" accessibilityElementsHidden {...webHiddenProps()}>!</Text>
           <Text style={s.error} accessibilityRole="alert" accessibilityLiveRegion="polite">{error}</Text>
         </View>
       )}

@@ -4,6 +4,7 @@
 import { createClient } from 'npm:@supabase/supabase-js@2.119.2';
 import bcrypt from 'npm:bcryptjs@3.0.3';
 import { clientIp } from '../_shared/client-ip.ts';
+import { withCors } from '../_shared/cors.ts';
 import { json } from '../_shared/http.ts';
 import { normalizePhoneIN } from '../_shared/phone.ts';
 import { BCRYPT_COST, isValidPin } from '../_shared/pin.ts';
@@ -25,7 +26,7 @@ const admin = createClient(url, serviceKey, { auth: { persistSession: false, aut
 const locked = (untilMs: number) =>
   json(423, { code: 'locked', retryAfterMin: Math.ceil((untilMs - Date.now()) / 60000) });
 
-Deno.serve(async (req) => {
+Deno.serve(withCors(async (req) => {
   if (req.method !== 'POST') return json(405, { code: 'method_not_allowed' });
 
   // 1. Per-IP limit.
@@ -139,4 +140,4 @@ Deno.serve(async (req) => {
     return json(401, { code: 'invalid' });
   }
   return json(200, session);
-});
+}));

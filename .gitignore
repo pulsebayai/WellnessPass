@@ -18,3 +18,6 @@ next-env.d.ts
 # E2E APK cache work dirs (scripts/ci/android-e2e-{fingerprint,apk}.sh)
 .e2e-apk/
 .e2e-apk-fp/
+# 14 web app build outputs (scripts/web-app-build.ts)
+dist-web/
+.vercel/

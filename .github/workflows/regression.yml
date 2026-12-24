@@ -46,12 +46,23 @@ jobs:
         with: { node-version: 22, cache: pnpm }
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @wp/web exec playwright install --with-deps chromium
+      - name: Playwright WebKit for the web app
+        run: pnpm --filter @wp/web exec playwright install --with-deps webkit
       - run: mkdir -p test-results
 
       # ---------- prod: smoke only ----------
       - name: Smoke (prod)
         if: env.TARGET == 'prod'
+        env:
+          WEB_APP_ORIGIN: ${{ vars.WEB_APP_ORIGIN }}
         run: pnpm --filter @wp/web exec playwright test --grep @smoke --no-deps
+      # 14 (spec T8, OD-6): web-app prod smoke rows (CORS, headers); read-only, no setup project, no bypass.
+      - name: Web-app smoke (prod)
+        if: ${{ !cancelled() && env.TARGET == 'prod' }}
+        env:
+          WP_WEB_APP_URL: ${{ vars.WEB_APP_ORIGIN }}
+          WEB_APP_ORIGIN: ${{ vars.WEB_APP_ORIGIN }}
+        run: pnpm --filter @wp/web exec playwright test -c e2e/web-app/playwright.config.ts --grep @smoke --no-deps
 
       # ---------- dev / staging: full suite ----------
       - name: Seed fixtures
@@ -68,6 +79,13 @@ jobs:
         env:
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         run: deno test --allow-all --reporter=junit --junit-path=test-results/junit-functions.xml supabase/tests/functions/pin-login.test.ts supabase/tests/functions/auth-settings.test.ts supabase/tests/functions/pin-login-pending.test.ts supabase/tests/functions/console-admin.test.ts supabase/tests/functions/console-admin-members.test.ts supabase/tests/functions/pin-change.test.ts supabase/tests/functions/member-checkin.test.ts supabase/tests/functions/queue-action.test.ts supabase/tests/functions/console-admin-adjust.test.ts supabase/tests/functions/queue-action-guest.test.ts supabase/tests/functions/queue-workflow.test.ts
+      # 14 (spec T3, I-2): hosted CORS of the four web-app functions, own step (the list above stays untouched).
+      - name: Web-app CORS against hosted
+        if: ${{ !cancelled() && env.TARGET != 'prod' }}
+        env:
+          WEB_APP_ORIGIN: ${{ vars.WEB_APP_ORIGIN }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: deno test --allow-all --reporter=junit --junit-path=test-results/junit-functions-cors.xml supabase/tests/functions/cors-functions.test.ts
       - name: Rate-limit bucket diagnostics (issue #5; IPs masked)
         if: always() && env.TARGET != 'prod'
         env:
@@ -86,9 +104,28 @@ jobs:
         if: always() && env.TARGET != 'prod'
         env:
           FIXTURE_PIN: ${{ secrets.FIXTURE_PIN }}
+          WEB_APP_ORIGIN: ${{ vars.WEB_APP_ORIGIN }}
           # Service key for test-only data setup (throwaway users), dev only; never staging/prod.
           SUPABASE_SERVICE_ROLE_KEY: ${{ env.TARGET == 'dev' && secrets.SUPABASE_SERVICE_ROLE_KEY || '' }}
         run: pnpm --filter @wp/web exec playwright test
+      # 14 (spec T8): the deployed web app; dev runs @hosted + @dev-write (pool-member writes), staging @hosted only.
+      - name: Web-app e2e (dev) against deployed web app
+        if: ${{ !cancelled() && env.TARGET == 'dev' }}
+        env:
+          WP_WEB_APP_URL: ${{ vars.WEB_APP_ORIGIN }}
+          WEB_APP_ORIGIN: ${{ vars.WEB_APP_ORIGIN }}
+          VERCEL_WEB_APP_BYPASS: ${{ secrets.VERCEL_WEB_APP_BYPASS }}
+          FIXTURE_PIN: ${{ secrets.FIXTURE_PIN }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ env.TARGET == 'dev' && secrets.SUPABASE_SERVICE_ROLE_KEY || '' }}
+        run: pnpm --filter @wp/web exec playwright test -c e2e/web-app/playwright.config.ts --grep "@hosted|@dev-write"
+      - name: Web-app e2e (staging) against deployed web app
+        if: ${{ !cancelled() && env.TARGET == 'staging' }}
+        env:
+          WP_WEB_APP_URL: ${{ vars.WEB_APP_ORIGIN }}
+          WEB_APP_ORIGIN: ${{ vars.WEB_APP_ORIGIN }}
+          VERCEL_WEB_APP_BYPASS: ${{ secrets.VERCEL_WEB_APP_BYPASS }}
+          FIXTURE_PIN: ${{ secrets.FIXTURE_PIN }}
+        run: pnpm --filter @wp/web exec playwright test -c e2e/web-app/playwright.config.ts --grep @hosted
       # maint nightly-green §6.1 E: counts only (centers, e2e-tmp-*, fixture-center memberships); report, not a gate.
       # The script runs scripts/assert-dev-ref.sh before any request.
       - name: dev growth report (counts only)

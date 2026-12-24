@@ -15,7 +15,9 @@
     "test:e2e": "pnpm --filter @wp/web --if-present test:e2e",
     "test:e2e:android": "maestro test apps/mobile/.maestro",
     "build": "pnpm -r --if-present build",
-    "format": "prettier --write ."
+    "format": "prettier --write .",
+    "build:web-app": "node scripts/web-app-build.ts",
+    "serve:web-app": "node scripts/web-app-serve.ts"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.0",

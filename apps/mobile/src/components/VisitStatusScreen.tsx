@@ -6,12 +6,14 @@ import { useQueueAction, type QueueActionOutcome } from '../lib/useQueueAction';
 import { istCheckInSpoken, istCheckInTime, istClockSeconds } from '../lib/istTime';
 import type { MyVisit } from '../lib/supabase';
 import { colors, radius } from '../lib/theme';
+import { webHiddenProps } from '../lib/webProps';
 import { useLiveClock } from '../lib/useLiveClock';
 import { useVisitStatus, visitEnded } from '../lib/useVisitStatus';
 import { ErrorLine } from './ErrorLine';
 import { OfflineBanner } from './OfflineBanner';
 import { OrderStatePill } from './OrderStatePill';
 import { TryAgain } from './TryAgain';
+import { WebRefreshButton } from './web/WebRefreshButton';
 
 type Props = {
   /** Center of the member's active visit (route param). */
@@ -94,6 +96,7 @@ function TimeRow({ acceptedAt, now, rowTestID, clockTestID }: TimeRowProps) {
         style={[s.timeText, s.clockText]}
         importantForAccessibility="no-hide-descendants"
         accessibilityElementsHidden
+        {...webHiddenProps()}
         testID={clockTestID}
       >
         {`Now ${istClockSeconds(now)}`}
@@ -434,6 +437,7 @@ export function VisitStatusScreen({ centerId, notice, placed: placedProp, onClos
         <Pressable accessibilityRole="button" accessibilityLabel="Back to home" onPress={onClose} style={s.back}>
           <Text style={s.backText}>Back to home</Text>
         </Pressable>
+        <WebRefreshButton label="Refresh order status" onPress={() => void refresh()} />
       </View>
       {decision?.kind === 'placed' ? (
         <View
@@ -442,7 +446,7 @@ export function VisitStatusScreen({ centerId, notice, placed: placedProp, onClos
           accessible
           accessibilityLabel={`Order placed. Your token is ${spokenToken(decision.tokenNo)}.`}
         >
-          <Text style={s.noticeIcon} importantForAccessibility="no" accessibilityElementsHidden>
+          <Text style={s.noticeIcon} importantForAccessibility="no" accessibilityElementsHidden {...webHiddenProps()}>
             ✓
           </Text>
           <Text style={s.noticeText}>Order placed.</Text>
@@ -450,7 +454,7 @@ export function VisitStatusScreen({ centerId, notice, placed: placedProp, onClos
       ) : null}
       {decision?.kind === 'notice' ? (
         <View ref={noticeRef} style={s.notice} accessible accessibilityLabel={decision.label}>
-          <Text style={s.noticeIcon} importantForAccessibility="no" accessibilityElementsHidden>i</Text>
+          <Text style={s.noticeIcon} importantForAccessibility="no" accessibilityElementsHidden {...webHiddenProps()}>i</Text>
           <Text style={s.noticeText}>{decision.text}</Text>
         </View>
       ) : null}

@@ -8,6 +8,7 @@ export default tseslint.config(
       '**/node_modules/**', '**/dist/**', '**/.next/**', '**/.expo/**', '**/coverage/**',
       '**/android/**', '**/ios/**', 'supabase/functions/**', 'supabase/tests/functions/**',
       '**/playwright-report/**', '**/test-results/**', '**/next-env.d.ts', '**/expo-env.d.ts',
+      '**/dist-web/**', '**/.vercel/**', 'scripts/web-app/static/**',
     ],
   },
   js.configs.recommended,

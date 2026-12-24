@@ -4,6 +4,7 @@ import { AccessibilityInfo, ActivityIndicator, Pressable, ScrollView, StyleSheet
 import { fetchMenu } from '../../lib/menu';
 import type { MenuItem, MyMembership, MyVisit } from '../../lib/supabase';
 import { colors, radius } from '../../lib/theme';
+import { webHiddenProps } from '../../lib/webProps';
 import { useMemberCenter } from '../../lib/useMemberCenter';
 import { useOnline } from '../../lib/useOnline';
 import { fetchActiveVisit } from '../../lib/visits';
@@ -20,8 +21,8 @@ type Props = {
   userId: string;
   /** Header "Back" / "Back to home": back to the wallet. */
   onClose: () => void;
-  /** "Not this center? Scan again" / "Scan again": back to the scanner. */
-  onScanAgain: () => void;
+  /** "Not this center? Scan again" / "Scan again": back to the scanner; absent → not shown (14: web has no scanner). */
+  onScanAgain?: () => void;
   /** "Continue": Order with the matched membership, its prefetched menu and every own membership read. */
   onContinue: (next: { membership: MyMembership; menu: MenuItem[]; memberships: MyMembership[] }) => void;
   /** Own active visit at the scanned center (§7d): its status screen with the notice. */
@@ -185,7 +186,7 @@ export function ConfirmCenterScreen({ slug, userId, onClose, onScanAgain, onCont
         </Text>
         {different !== null ? (
           <View style={s.info} accessibilityLiveRegion="polite">
-            <Text style={s.infoIcon} importantForAccessibility="no" accessibilityElementsHidden>i</Text>
+            <Text style={s.infoIcon} importantForAccessibility="no" accessibilityElementsHidden {...webHiddenProps()}>i</Text>
             <Text style={s.infoText}>{`This is a different center from the one you were viewing (${different}).`}</Text>
           </View>
         ) : null}
@@ -206,14 +207,16 @@ export function ConfirmCenterScreen({ slug, userId, onClose, onScanAgain, onCont
         >
           <Text style={s.primaryText}>Continue</Text>
         </Pressable>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Not this center? Scan again"
-          onPress={onScanAgain}
-          style={s.secondary}
-        >
-          <Text style={s.secondaryText}>Not this center? Scan again</Text>
-        </Pressable>
+        {onScanAgain ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Not this center? Scan again"
+            onPress={onScanAgain}
+            style={s.secondary}
+          >
+            <Text style={s.secondaryText}>Not this center? Scan again</Text>
+          </Pressable>
+        ) : null}
       </>
     );
   } else if (!online) {
@@ -238,7 +241,7 @@ export function ConfirmCenterScreen({ slug, userId, onClose, onScanAgain, onCont
   } else {
     body = (
       <View ref={loadingRef} style={s.loading} accessible accessibilityLabel={FINDING}>
-        <Spinner color={colors.green} importantForAccessibility="no" accessibilityElementsHidden />
+        <Spinner color={colors.green} importantForAccessibility="no" accessibilityElementsHidden {...webHiddenProps()} />
         <Text style={s.loadingText}>{FINDING}</Text>
       </View>
     );

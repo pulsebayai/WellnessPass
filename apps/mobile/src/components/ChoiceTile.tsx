@@ -1,5 +1,6 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { colors, radius } from '../lib/theme';
+import { webHiddenProps, webRadioProps } from '../lib/webProps';
 
 type Props = {
   /** Visible text. */
@@ -15,11 +16,13 @@ type Props = {
   variant?: 'tile' | 'segment';
   /** One column (small width / large font) → full width. */
   fullWidth?: boolean;
+  /** Web keyboard and checked state for this option (14 S12, R15/R16); native ignores it. */
+  radio: Parameters<typeof webRadioProps>[0];
 };
 
 // Radio tile (04 UX §5): selected = 2 dp green border + mint fill + "✓" glyph + `accessibilityState.checked`, never
 // colour alone. The glyph is hidden from TalkBack (the checked state is announced).
-export function ChoiceTile({ label, sub, accessibilityLabel, checked, disabled, onPress, variant = 'tile', fullWidth }: Props) {
+export function ChoiceTile({ label, sub, accessibilityLabel, checked, disabled, onPress, variant = 'tile', fullWidth, radio }: Props) {
   // Locked (F3, ui-reference "Disabled"): `line` fill and border, ink text, no opacity fade; a checked tile keeps its look.
   const locked = disabled && !checked;
   return (
@@ -38,10 +41,11 @@ export function ChoiceTile({ label, sub, accessibilityLabel, checked, disabled, 
         checked ? s.checked : null,
         locked ? s.locked : null,
       ]}
+      {...webRadioProps(radio)}
     >
       <View style={s.row}>
         {checked ? (
-          <Text style={s.glyph} importantForAccessibility="no" accessibilityElementsHidden>
+          <Text style={s.glyph} importantForAccessibility="no" accessibilityElementsHidden {...webHiddenProps()}>
             ✓
           </Text>
         ) : null}
