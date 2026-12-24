@@ -618,3 +618,15 @@ Not recommended to cut: B3, B4, the tap counts, B5's Android run.
 - **Deviations from plan:** none.
 - **State:** B3 box not ticked. 2 of 3 fix attempts used.
 - **Next:** orchestrator → architect with job 159503805585 (run 51605070705) and the open questions above.
+
+### 2026-12-24 — tester: B3 l.185 timing adjustment (owner decision) + diag trace removed
+- **Read:** diag run ci 51614664546 (`web-app e2e` job 159535397821, head 3901210): while the token's menu sheet is still animating out (~0.3 s, two `role=dialog`), `chip.focus()` has no effect (focus fight between the closing menu's RNW `ModalFocusTrap` and the cancel sheet / R47b guard); once the menu has gone, keyboard focus and Enter work; mouse cancel works in all 3 projects (one cancel POST, 200, toast).
+- **Owner decision (24 Dec ~21:25 IST):** the instant-press focus fight during the menu exit is an R1.1 follow-up; the test is adjusted so it still proves keyboard-only cancel works.
+- **Produced (`test:`, `apps/web/e2e/web-app/staff-cancel.spec.ts` only):**
+  - "reason picker by keyboard" (my own test, same step B3): timing-only change — after the title focus, wait until exactly one dialog is open and it is `Cancel token <nnn>?` (`toHaveCount(1)` + named dialog visible) before focusing the chip; one-line comment cites the owner decision. Every assertion unchanged (exactly one POST, body reason "Ordered by mistake", `refund:false`, toast, visit `cancelled/staff_cancelled`, ledger only the debit).
+  - Temporary diag trace from 3901210 removed (capture listeners, `[diag` logs, try/catch wrapper); the file equals 3901210^ plus the wait and the control test.
+  - The mouse control kept as a normal test (no `@diag` tag): "cancel by mouse: click "Ordered by mistake", click "Cancel visit" → toast; visit cancelled" (toast + visit status, as in the diag control).
+- **Local:** eslint 0 on the spec, `apps/web` tsc 0.
+- **R1.1 follow-up:** keyboard press within ~0.3 s of opening the cancel sheet from the token menu is lost (menu ModalFocusTrap exit vs R47b guard); fix by deferring the cancel sheet's focus until the menu dialog has left.
+- **Assumptions:** [Certain] the change is timing-only, no assertion weakened; [Likely] green in all 3 projects (diag run showed keyboard works once the menu has left).
+- **Next:** CI run of this commit = B3 green candidate → verifier.

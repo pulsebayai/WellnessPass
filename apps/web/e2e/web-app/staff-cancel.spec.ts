@@ -88,90 +88,6 @@ function expectOneRefund(l: Awaited<ReturnType<typeof visitLedger>>, o: { member
   return refund;
 }
 
-// ---------- TEMPORARY diagnostic for staff-cancel l.185 (orchestrator 24 Dec, builder attempt 2 ci 51605070705) ----------
-// Logs only; no assertion is loosened. Lines start with "[diag" so they can be grepped from the job log; digit runs
-// of 6 or more are masked. Removed or kept as ruled later.
-const diagLog = (tag: string, msg: string) => console.log(`[diag ${tag}] ${msg.replace(/\d{6,}/g, '######')}`);
-
-/** Page-side capture listeners (window, capture: before any document listener) for Enter keydown/keyup and focusin. */
-async function diagInstall(page: Page, tag: string): Promise<void> {
-  page.on('console', (m) => {
-    const t = m.text();
-    if (t.startsWith('[diag-page] ')) diagLog(tag, `page: ${t.slice(12)}`);
-  });
-  await page.evaluate(() => {
-    const desc = (n: EventTarget | null): string => {
-      const el = n as HTMLElement | null;
-      if (!el || !el.tagName) return String(n);
-      if (el === document.body) return 'body';
-      const name = (el.getAttribute('aria-label') || el.textContent || '').trim().slice(0, 40);
-      return `${el.tagName.toLowerCase()} testid=${el.getAttribute('data-testid')} role=${el.getAttribute('role')} name="${name}"`;
-    };
-    for (const type of ['keydown', 'keyup']) {
-      window.addEventListener(
-        type,
-        (e) => {
-          const k = (e as KeyboardEvent).key;
-          if (k !== 'Enter') return;
-          console.log(`[diag-page] ${type} Enter target={${desc(e.target)}} active={${desc(document.activeElement)}} defaultPrevented=${e.defaultPrevented}`);
-          // after all listeners of this event ran
-          setTimeout(() => console.log(`[diag-page] after ${type} Enter: defaultPrevented=${e.defaultPrevented} active={${desc(document.activeElement)}}`), 0);
-        },
-        true,
-      );
-    }
-    window.addEventListener('focusin', (e) => console.log(`[diag-page] focusin {${desc(e.target)}}`), true);
-  });
-}
-
-/** One snapshot: active element, each reason chip's aria-checked, the Cancel visit button's disabled state, dialogs. */
-async function diagState(page: Page, tag: string, label: string): Promise<void> {
-  const st = await page.evaluate(() => {
-    const desc = (el: Element | null): string => {
-      const h = el as HTMLElement | null;
-      if (!h) return 'null';
-      if (h === document.body) return 'body';
-      const name = (h.getAttribute('aria-label') || h.textContent || '').trim().slice(0, 40);
-      return `${h.tagName.toLowerCase()} testid=${h.getAttribute('data-testid')} role=${h.getAttribute('role')} name="${name}"`;
-    };
-    const chips = Array.from(document.querySelectorAll('[role="radio"]'))
-      .filter((r) => ['Member left', 'Ordered by mistake', "Couldn't make the drink", 'Other'].includes(r.getAttribute('aria-label') ?? ''))
-      .map((r) => `${r.getAttribute('aria-label')}=${r.getAttribute('aria-checked')}`);
-    const btn = Array.from(document.querySelectorAll('[role="button"],button')).find((b) => b.getAttribute('aria-label') === 'Cancel visit');
-    const dialogs = Array.from(document.querySelectorAll('[role="dialog"]')).map((d) => d.getAttribute('aria-label'));
-    const problem = Array.from(document.querySelectorAll('[role="dialog"] *'))
-      .filter((n) => n.children.length === 0 && /reason|couldn't|try again/i.test(n.textContent ?? ''))
-      .map((n) => (n.textContent ?? '').trim().slice(0, 60));
-    return {
-      active: desc(document.activeElement),
-      chips: chips.join(', '),
-      button: btn ? `disabled=${(btn as HTMLButtonElement).disabled ?? 'n/a'} aria-disabled=${btn.getAttribute('aria-disabled')} aria-busy=${btn.getAttribute('aria-busy')} tabindex=${btn.getAttribute('tabindex')}` : 'not found',
-      dialogs: dialogs.join(' | '),
-      texts: problem.join(' | '),
-    };
-  });
-  diagLog(tag, `${label}: active={${st.active}} chips=[${st.chips}] cancelVisit={${st.button}} dialogs=[${st.dialogs}] texts=[${st.texts}]`);
-}
-
-/** Every queue-action request and answer the page sends from now on. */
-function diagRequests(page: Page, tag: string): void {
-  let n = 0;
-  page.on('request', (r) => {
-    if (!isQueueActionPost(r)) return;
-    n += 1;
-    let b: Record<string, unknown> = {};
-    try {
-      b = JSON.parse(r.postData() ?? '{}') as Record<string, unknown>;
-    } catch {
-      /* logged as empty */
-    }
-    diagLog(tag, `queue-action request #${n}: action=${String(b.action)} reason=${String(b.reason)} refund=${String(b.refund)}`);
-  });
-  page.on('response', (res) => {
-    if (isQueueActionPost(res.request())) diagLog(tag, `queue-action response: ${res.status()}`);
-  });
-}
-
 test.describe('web staff cancel, refund and Not served (14-B B3; Maestro staff-cancel-refund, staff-guest-cancel; UX-AC-W3) @desktop', () => {
   test.describe.configure({ timeout: 120_000 });
 
@@ -277,30 +193,17 @@ test.describe('web staff cancel, refund and Not served (14-B B3; Maestro staff-c
       await expectPrimary(page, 'tea', a.tokenNo, 'Start preparing');
       await openCancelSheet(page, 'tea', a.tokenNo);
       await waitFocusOn(page, `Cancel token ${tokenText(a.tokenNo)}?`); // the sheet's title focus first (red 51582118160)
-      const tag = `l.185 ${test.info().project.name}`;
-      await diagInstall(page, tag);
-      diagRequests(page, tag);
-      await diagState(page, tag, 'sheet open, title focused');
+      // Owner 24 Dec: wait until the token menu has left; a key press during its ~0.3 s exit is an R1.1 follow-up (plan-14B).
+      await expect(page.getByRole('dialog')).toHaveCount(1, { timeout: 5_000 });
+      await expect(page.getByRole('dialog', { name: `Cancel token ${tokenText(a.tokenNo)}?`, exact: true })).toBeVisible();
       const posts = recordPosts(page, isQueueActionPost);
       const chip = page.getByRole('radio', { name: 'Ordered by mistake', exact: true });
       await chip.focus();
-      await diagState(page, tag, 'after chip.focus()');
       await page.keyboard.press('Enter');
-      await page.waitForTimeout(300);
-      await diagState(page, tag, 'after Enter on chip (+300 ms)');
       const primary = page.getByRole('button', { name: 'Cancel visit', exact: true });
       await primary.focus();
-      await diagState(page, tag, 'after primary.focus()');
       await page.keyboard.press('Enter');
-      await page.waitForTimeout(300);
-      await diagState(page, tag, 'after Enter on Cancel visit (+300 ms)');
-      try {
-        await expect(page.getByText(`Token ${tokenText(a.tokenNo)} cancelled.`, { exact: true })).toBeVisible({ timeout: 15_000 });
-      } catch (err) {
-        await diagState(page, tag, 'at the failing toast wait');
-        diagLog(tag, `recorded queue-action POSTs: ${posts.list.length} [${posts.list.map((p) => String(p.body.action)).join(', ')}]`);
-        throw err;
-      }
+      await expect(page.getByText(`Token ${tokenText(a.tokenNo)} cancelled.`, { exact: true })).toBeVisible({ timeout: 15_000 });
       expect(posts.list.length).toBe(1);
       const body = (posts.list[0] as SentPost).body;
       expect(body.reason, 'the chip chosen by Enter is the reason').toBe('Ordered by mistake');
@@ -312,9 +215,8 @@ test.describe('web staff cancel, refund and Not served (14-B B3; Maestro staff-c
     }
   });
 
-  // TEMPORARY @diag control for l.185 (orchestrator 24 Dec): the same cancel without refund by mouse clicks only, so
-  // the job log shows whether the request path works without the keyboard.
-  test('@diag control for l.185: click "Ordered by mistake", click "Cancel visit" → toast; trace logged', async ({ page }) => {
+  // Mouse control for the keyboard test above (from the 24 Dec diag run 51614664546): the same cancel by clicks only.
+  test('cancel by mouse: click "Ordered by mistake", click "Cancel visit" → toast; visit cancelled', async ({ page }) => {
     test.skip(!hasServiceKey(), NEEDS_KEY);
     const actorId = await platformAdminId();
     const center = await staffCenter();
@@ -324,23 +226,9 @@ test.describe('web staff cancel, refund and Not served (14-B B3; Maestro staff-c
       await signInToQueue(page, staff, center.name);
       await expectPrimary(page, 'tea', a.tokenNo, 'Start preparing');
       await openCancelSheet(page, 'tea', a.tokenNo);
-      const tag = `diag-click ${test.info().project.name}`;
-      await diagInstall(page, tag);
-      diagRequests(page, tag);
-      await diagState(page, tag, 'sheet open');
       await page.getByRole('radio', { name: 'Ordered by mistake', exact: true }).click();
-      await page.waitForTimeout(300);
-      await diagState(page, tag, 'after click on chip (+300 ms)');
       await page.getByRole('button', { name: 'Cancel visit', exact: true }).click();
-      await page.waitForTimeout(300);
-      await diagState(page, tag, 'after click on Cancel visit (+300 ms)');
-      try {
-        await expect(page.getByText(`Token ${tokenText(a.tokenNo)} cancelled.`, { exact: true })).toBeVisible({ timeout: 15_000 });
-        diagLog(tag, 'toast shown');
-      } catch (err) {
-        await diagState(page, tag, 'at the failing toast wait');
-        throw err;
-      }
+      await expect(page.getByText(`Token ${tokenText(a.tokenNo)} cancelled.`, { exact: true })).toBeVisible({ timeout: 15_000 });
       expect(await visitStatus(a.visitId)).toEqual({ status: 'cancelled', end_reason: 'staff_cancelled' });
     } finally {
       await endVisits(center, staff);
