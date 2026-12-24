@@ -14,6 +14,9 @@
 // center; adjustments by the fixture PA …0004 with reason `E2E ops <runId>`; CA …0003 gets a temporary center_admin role
 // at D, revoked in `finally`. Every visit ends in its test. No fixture wallet is written; nothing is printed.
 // Copy typed from ux-08a.md §2/§7 (test-utils/ops.ts CCOPY).
+// 11 B6 (spec AC-33 [B], E-13, O-7 (a); ux §6, UX-AC-18): new L case at a throwaway centre with a real Ready tea (one
+// collected, one left open): the monitor shows "● Ready" and "1 open · 0 new · 0 preparing · 1 ready"; Daily counts
+// shows "Made and collected" with the SQL medians (test-utils/ops.ts madeCollectedTruth), "—" for the shake, and the note.
 import { expect, test, type Page, type Request } from '@playwright/test';
 import { PHONES, storageFor } from './helpers';
 import {
@@ -39,8 +42,14 @@ import {
   cancelActiveVisitsSql,
   checkInOverStaleVisit,
   completeTea,
+  countLine,
   countLineOf,
   countsTruth,
+  fmtWait,
+  madeCollectedTruth,
+  readCounter,
+  readMadeLines,
+  STATE_TEXT,
   createGuestVisitsSql,
   emptyOf,
   endVisits,
@@ -471,3 +480,60 @@ test.describe('08 daily counts (L): volume, empty day, isolation', () => {
   });
 });
 
+
+// =====================================================================================================================
+// 11 B6 — L: "Made and collected" from a real Ready order at a throwaway centre (UX-AC-18, AC-33 [B], O-7 (a))
+// =====================================================================================================================
+test.describe('11 daily counts (L): Made and collected', () => {
+  test.use({ storageState: storageFor('pa') });
+
+  test('UX-AC-18 / AC-33 [B]: a collected Ready tea and an open Ready tea → monitor "● Ready" and "1 open · 0 new · 0 preparing · 1 ready"; Daily counts "Made and collected": tea medians = SQL, shake "—", the note', async ({ page, context }) => {
+    skipUnlessLocal();
+    test.setTimeout(180_000);
+    await openCounts(page); // page guard first
+    const c = await checkinCenter();
+    const staff = await freshPoolStaff(c);
+    const visits: string[] = [];
+    try {
+      const g1 = await createGuestVisit(c.id, staff.id);
+      visits.push(g1.visitId);
+      const g2 = await createGuestVisit(c.id, staff.id);
+      visits.push(g2.visitId);
+      // g1 (FIFO-first): start → Ready → Served (made and collected); g2: start → Ready, left open (made only).
+      await advance(staff, g1.visitId, 'tea', 'queued');
+      await pause(1200);
+      await advance(staff, g1.visitId, 'tea', 'preparing');
+      await pause(1500);
+      await advance(staff, g1.visitId, 'tea', 'ready');
+      await advance(staff, g2.visitId, 'tea', 'queued');
+      await pause(1200);
+      await advance(staff, g2.visitId, 'tea', 'preparing');
+
+      const D = visitServiceDays([g1.visitId])[g1.visitId]!;
+      const truth = madeCollectedTruth(c.id, D);
+      expect(truth.tea.made?.n, 'SQL: two teas reached Ready').toBe(2);
+      expect(truth.tea.collected?.n, 'SQL: one tea was served after Ready').toBe(1);
+      expect(truth.tea.collected!.median, 'SQL: collected ≥ the 1.5 s pause').toBeGreaterThanOrEqual(1500);
+      expect(truth.shake, 'SQL: no shake reached Ready').toEqual({ made: null, collected: null });
+
+      await setActiveCenter(context, c.id);
+      await page.goto(QUEUE_PATH);
+      await guardQueue(page);
+      await expect(countLineOf(page, 'tea')).toHaveText(countLine(0, 0, 1));
+      const rows = await readCounter(page, 'tea');
+      expect(rows, 'one open tea row (g2)').toHaveLength(1);
+      expect(rows[0]!.state).toMatch(STATE_TEXT.ready);
+
+      await openCounts(page, `?day=${D}`);
+      await expect(main(page).getByRole('heading', { level: 2, name: CCOPY.madeHeading, exact: true })).toBeVisible();
+      expect(await readMadeLines(page)).toEqual([
+        CCOPY.madeLine('Tea', fmtWait(truth.tea.made!.median), fmtWait(truth.tea.collected!.median)),
+        CCOPY.madeLine('Shake', CCOPY.noData, CCOPY.noData),
+      ]);
+      await expect(main(page).getByText(CCOPY.madeNote, { exact: true })).toBeVisible();
+      await expect(main(page).getByText(CCOPY.footnote, { exact: true }), 'the 08 wait footnote stays').toBeVisible();
+    } finally {
+      await endVisits(staff, visits);
+    }
+  });
+});

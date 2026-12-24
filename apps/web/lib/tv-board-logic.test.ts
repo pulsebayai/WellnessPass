@@ -12,7 +12,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // ---- local copy of the module's contract (spec "API / interfaces → tv-board-logic.ts"; never imported) ----
 type TvKind = 'tea' | 'shake';
 type TvRow = { token: number; kind: TvKind; state: string };
-type TvColumn = { rows: TvRow[]; more: number };
+// 11 B5 (C-6): `more` = hidden queued + preparing ("+{w} more waiting", the 06 rule); `moreReady` = hidden ready
+// ("+{r} more ready").
+type TvColumn = { rows: TvRow[]; more: number; moreReady: number };
 type TvColumns = { tea: TvColumn; shake: TvColumn };
 type TvDisplayState = 'starting' | 'live' | 'stale';
 type TvConnection = 'connecting' | 'live' | 'reconnecting' | 'reconnectingNoTime';
@@ -314,10 +316,12 @@ describe('tv-board-logic: parseRows', () => {
 
 // ---- buildColumns (UX §5 row order and overflow) ----
 // 11 E-12 (A9, 11-A part; spec AC-21/AC-30, "11-A compatibility strings" row "TV `ready`"): tv_board returns no served
-// row and already puts `ready` rows first (server order: ready, then kind, queued_at, token), so in 11-A the client
-// keeps the returned order in both columns and handles `served` like any other state (no move); the overflow keeps the
-// 06 rule (hidden queued + preparing only; the "+r more ready" split is 11-B). Collect-row mocks below are `ready` rows
-// in server order (ready first).
+// row and already puts `ready` rows first (server order: ready, then kind, queued_at, token); `served` is handled like
+// any other non-ready state (no move). Collect-row mocks below are `ready` rows in server order (ready first).
+// 11 B5 (ux §5, spec AC-30, C-6; UX-AC-17): the client also puts `ready` rows first in **both** columns (stable: ready
+// rows in returned order, then the rest in returned order), so a non-ready-first answer still shows Ready first; the
+// overflow splits into `moreReady` (hidden ready) and `more` (hidden queued + preparing; unknown states count in
+// neither). Columns with nothing hidden carry `more: 0, moreReady: 0`.
 const tea = (token: number, state: string): TvRow => ({ token, kind: 'tea', state });
 const shake = (token: number, state: string): TvRow => ({ token, kind: 'shake', state });
 const open = (kind: TvKind, from: number, n: number): TvRow[] =>
@@ -339,7 +343,7 @@ describe('tv-board-logic: buildColumns', () => {
     const c7 = buildColumns(open('tea', 1, 7), 6);
     expect(tokens(c7.tea)).toStrictEqual([1, 2, 3, 4, 5, 6]);
     expect(c7.tea.more).toBe(1);
-    expect(c7.shake).toStrictEqual({ rows: [], more: 0 });
+    expect(c7.shake).toStrictEqual({ rows: [], more: 0, moreReady: 0 });
   });
 
   it('buildColumns: UX-AC-10 overflow counts only hidden open rows (2 ready then 6 open shake → R1, R2, O1–O4, more 2)', async () => {
@@ -349,7 +353,8 @@ describe('tv-board-logic: buildColumns', () => {
     const c = buildColumns([...r, ...o], 6);
     expect(c.shake.rows).toStrictEqual([...r, ...o.slice(0, 4)]);
     expect(c.shake.more).toBe(2);
-    expect(c.tea).toStrictEqual({ rows: [], more: 0 });
+    expect(c.shake.moreReady).toBe(0);
+    expect(c.tea).toStrictEqual({ rows: [], more: 0, moreReady: 0 });
   });
 
   it('buildColumns: UX-AC-12 no re-sorting (tea 010, 008, 009; shake 005 queued, 003 preparing, 006 queued)', async () => {
@@ -398,6 +403,7 @@ describe('tv-board-logic: buildColumns', () => {
     const c = buildColumns([...cc, ...o], 6);
     expect(c.tea.rows).toStrictEqual([...cc, ...o.slice(0, 4)]);
     expect(c.tea.more).toBe(4);
+    expect(c.tea.moreReady).toBe(0);
   });
 
   it('buildColumns: UX-AC-32 (b) tea C1 (ready) then O1…O6 → C1, O1–O5, +1', async () => {
@@ -409,13 +415,14 @@ describe('tv-board-logic: buildColumns', () => {
     expect(c.tea.more).toBe(1);
   });
 
-  it('buildColumns: UX-AC-32 (c) tea C1…C7 (ready) then O1–O3 → C1–C6, C7 hidden and not counted (06 rule in 11-A), +3', async () => {
+  it('buildColumns: UX-AC-32 (c) tea C1…C7 (ready) then O1–O3 → C1–C6; hidden: 1 ready (C7, 11 B5 split) + 3 waiting', async () => {
     const { buildColumns } = await load();
     const o = open('tea', 1, 3);
     const cc = ready('tea', 21, 7);
     const c = buildColumns([...cc, ...o], 6);
     expect(c.tea.rows).toStrictEqual(cc.slice(0, 6));
     expect(c.tea.more).toBe(3);
+    expect(c.tea.moreReady, '11 B5: the hidden ready row C7 is counted as "more ready"').toBe(1);
   });
 
   it('buildColumns: UX-AC-32 (d) shake C1 (ready) then O1…O8 → C1, O1–O5, +3 (ready first in Shake too, from the server order)', async () => {
@@ -445,7 +452,85 @@ describe('tv-board-logic: buildColumns', () => {
     const c5 = buildColumns(open('tea', 1, 8), 5);
     expect(tokens(c5.tea)).toStrictEqual([1, 2, 3, 4, 5]);
     expect(c5.tea.more).toBe(3);
-    expect(buildColumns([], 6)).toStrictEqual({ tea: { rows: [], more: 0 }, shake: { rows: [], more: 0 } });
+    expect(buildColumns([], 6)).toStrictEqual({ tea: { rows: [], more: 0, moreReady: 0 }, shake: { rows: [], more: 0, moreReady: 0 } });
+  });
+});
+
+// ---- 11 B5: ready first in both columns + overflow split (ux §5, spec AC-30, C-6; UX-AC-16 Vitest half, UX-AC-17) ----
+describe('tv-board-logic: buildColumns (11 B5 ready first + overflow split)', () => {
+  it('UX-AC-17: 8 tea rows, 7 ready + 1 queued → 6 ready rows shown, moreReady 1, more 1', async () => {
+    const { buildColumns } = await load();
+    const r7 = ready('tea', 21, 7);
+    const c = buildColumns([...r7, tea(1, 'queued')], 6);
+    expect(c.tea.rows).toStrictEqual(r7.slice(0, 6));
+    expect(c.tea.moreReady).toBe(1);
+    expect(c.tea.more).toBe(1);
+    expect(c.shake).toStrictEqual({ rows: [], more: 0, moreReady: 0 });
+  });
+
+  it('UX-AC-17 with the queued row returned first: the ready rows still lead and the queued row is the hidden "waiting" one', async () => {
+    const { buildColumns } = await load();
+    const r7 = ready('tea', 21, 7);
+    const c = buildColumns([tea(1, 'queued'), ...r7], 6);
+    expect(c.tea.rows).toStrictEqual(r7.slice(0, 6));
+    expect(c.tea.moreReady).toBe(1);
+    expect(c.tea.more).toBe(1);
+  });
+
+  it('UX-AC-16 (Vitest): tea 011 queued, 012 preparing, 013 ready + shake 020 ready → tea 013, 011, 012; shake 020', async () => {
+    const { buildColumns } = await load();
+    const input = [tea(11, 'queued'), tea(12, 'preparing'), tea(13, 'ready'), shake(20, 'ready')];
+    const c = buildColumns(input, 6);
+    expect(c.tea).toStrictEqual({ rows: [tea(13, 'ready'), tea(11, 'queued'), tea(12, 'preparing')], more: 0, moreReady: 0 });
+    expect(c.shake).toStrictEqual({ rows: [shake(20, 'ready')], more: 0, moreReady: 0 });
+    // next read: 013 served (tv_board no longer returns it) → absent, the rest keep their order
+    const c2 = buildColumns(input.filter((r) => !(r.kind === 'tea' && r.token === 13)), 6);
+    expect(tokens(c2.tea)).toStrictEqual([11, 12]);
+    expect(tokens(c2.shake)).toStrictEqual([20]);
+  });
+
+  it('stable ready first in both columns: ready rows keep their returned order, then the rest in returned order; input not mutated', async () => {
+    const { buildColumns } = await load();
+    const input = [
+      tea(5, 'queued'), shake(40, 'preparing'), tea(9, 'ready'), tea(3, 'preparing'), shake(42, 'ready'), tea(2, 'ready'),
+      shake(41, 'queued'), tea(7, 'queued'), shake(39, 'ready'),
+    ];
+    const before = input.map((r) => ({ ...r }));
+    const c = buildColumns(input, 6);
+    expect(tokens(c.tea)).toStrictEqual([9, 2, 5, 3, 7]);
+    expect(tokens(c.shake)).toStrictEqual([42, 39, 40, 41]);
+    expect(input).toStrictEqual(before);
+  });
+
+  it('non-ready states (incl. unknown, served, cancelled) keep their relative order behind the ready rows', async () => {
+    const { buildColumns } = await load();
+    const c = buildColumns([tea(1, 'queued'), tea(2, ''), tea(3, 'served'), tea(4, 'ready'), tea(5, 'cancelled'), tea(6, 'preparing')], 6);
+    expect(tokens(c.tea)).toStrictEqual([4, 1, 2, 3, 5, 6]);
+  });
+
+  it('ready rows sorted first even when they arrive last, so they fill the column and push waiting rows into "more"', async () => {
+    const { buildColumns } = await load();
+    const o = open('shake', 1, 4);
+    const r = ready('shake', 31, 4);
+    const c = buildColumns([...o, ...r], 6);
+    expect(c.shake.rows).toStrictEqual([...r, ...o.slice(0, 2)]);
+    expect(c.shake.moreReady).toBe(0);
+    expect(c.shake.more).toBe(2);
+  });
+
+  it('only ready rows hidden → moreReady n, more 0; both hidden → both counts; hidden unknown/served count in neither', async () => {
+    const { buildColumns } = await load();
+    const onlyReady = buildColumns(ready('tea', 1, 9), 6);
+    expect(tokens(onlyReady.tea)).toStrictEqual([1, 2, 3, 4, 5, 6]);
+    expect(onlyReady.tea.moreReady).toBe(3);
+    expect(onlyReady.tea.more).toBe(0);
+    const both = buildColumns([...ready('shake', 1, 8), ...open('shake', 11, 3), shake(20, ''), shake(21, 'served'), shake(22, 'cancelled')], 6);
+    expect(tokens(both.shake)).toStrictEqual([1, 2, 3, 4, 5, 6]);
+    expect(both.shake.moreReady).toBe(2);
+    expect(both.shake.more).toBe(3);
+    const c5 = buildColumns([...ready('tea', 1, 6), tea(10, 'queued')], 5);
+    expect(c5.tea.moreReady, 'rowsPerColumn honoured').toBe(1);
+    expect(c5.tea.more).toBe(1);
   });
 });
 

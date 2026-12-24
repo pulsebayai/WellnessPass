@@ -378,3 +378,21 @@ describe('savePlatformSettings: server answers (API §3 failure codes, row A17)'
     for (const s of spies) expect(s).not.toHaveBeenCalled();
   });
 });
+
+// =====================================================================================================================
+// 11 B6 (spec AC-33 [B], E-15, D-59 amended, D-9 (a)): the action and the `platform.settings` body are unchanged; the
+// Settings form no longer shows the linger and sends the stored value back in `next`, so console-admin receives the
+// stored linger. Green on arrival (contract pin for the form change; no action change expected).
+// =====================================================================================================================
+describe('savePlatformSettings 11 B6: the stored linger reaches console-admin unchanged (D-59 amended)', () => {
+  for (const linger of [0, 60, 600]) {
+    it(`stored linger ${linger}, a staff-only form save (next carries the stored ${linger}) → body {idempotencyKey, 3000, 2000, ${linger}}, saved likewise`, async () => {
+      const stored = { ...DEFAULTS, tvServedLingerS: linger };
+      vi.mocked(loadPlatformSettings).mockResolvedValue({ ...stored });
+      const next = { ...stored, staffPollIntervalMs: 3000 };
+      const r = await save(input({ expected: { ...stored }, next }));
+      expect(forwarded()).toEqual({ idempotencyKey: KEY, staffPollIntervalMs: 3000, tvPollIntervalMs: 2000, tvServedLingerS: linger });
+      expect(r).toEqual({ ok: true, noop: false, saved: next });
+    });
+  }
+});

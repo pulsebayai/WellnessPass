@@ -18,6 +18,8 @@ export type StaffQueue = {
   rows: StaffQueueRow[] | undefined;
   /** Date.now() of the last good read (ms). */
   lastOkAt: number | null;
+  /** 11 B9: Date.now() when the read that produced `rows` was started (ms); null before the first good read. */
+  readStartedAt: number | null;
   status: StaffQueueStatus;
   /** Pull-to-refresh / Try again / after an action's answer: one read now (skipped while one is in flight). */
   refresh(): Promise<void>;
@@ -30,6 +32,7 @@ type ReadState = {
   centerId: string;
   rows: StaffQueueRow[] | undefined;
   lastOkAt: number | null;
+  readStartedAt: number | null;
   /** The last finished read failed. */
   lastFailed: boolean;
   /** Time the status was last evaluated (read finished, poll tick, polling resumed). */
@@ -40,6 +43,7 @@ const initial = (centerId: string): ReadState => ({
   centerId,
   rows: undefined,
   lastOkAt: null,
+  readStartedAt: null,
   lastFailed: false,
   checkedAt: Date.now(),
 });
@@ -71,11 +75,12 @@ export function useStaffQueue(centerId: string, intervalMs: number): StaffQueue 
     // One read in flight; a read for another (previous) center does not block this center's read.
     if (inFlight.current === centerId) return;
     inFlight.current = centerId;
+    const startedAt = Date.now();
     try {
       const rows = await fetchStaffQueue(centerId);
       if (!mounted.current || current.current !== centerId) return;
       const now = Date.now();
-      setState({ centerId, rows, lastOkAt: now, lastFailed: false, checkedAt: now });
+      setState({ centerId, rows, lastOkAt: now, readStartedAt: startedAt, lastFailed: false, checkedAt: now });
     } catch {
       if (!mounted.current || current.current !== centerId) return;
       setState((prev) => ({
@@ -124,5 +129,5 @@ export function useStaffQueue(centerId: string, intervalMs: number): StaffQueue 
   else if (pollIsStale(s.lastOkAt, s.checkedAt, intervalMs)) status = 'stale';
   else status = s.lastFailed ? 'reconnecting' : 'live';
 
-  return { rows: s.rows, lastOkAt: s.lastOkAt, status, refresh };
+  return { rows: s.rows, lastOkAt: s.lastOkAt, readStartedAt: s.readStartedAt, status, refresh };
 }

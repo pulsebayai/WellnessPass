@@ -336,7 +336,10 @@ type DailyCounts = {
   tokensUsed: number;
   visitsByHour: Record<number, { member: number; guest: number }>;
   peakHour: number | null;
+  /** 11 B6 (ux §6, O-7 (a)): medians per kind, whole day; null without Ready times (days before R1.1). */
+  madeAndCollected: Record<'tea' | 'shake', { made: WaitStats | null; collected: WaitStats | null }>;
 };
+const NO_READY: DailyCounts['madeAndCollected'] = { tea: { made: null, collected: null }, shake: { made: null, collected: null } };
 
 /** Golden day: visits in 7–8 am and 10–11 am only (8 and 9 are gap hours, UX-AC-A32); hand-derived values. */
 function golden(over: Partial<DailyCounts> = {}): DailyCounts {
@@ -356,6 +359,7 @@ function golden(over: Partial<DailyCounts> = {}): DailyCounts {
     tokensUsed: 7,
     visitsByHour: { 7: { member: 3, guest: 1 }, 10: { member: 1, guest: 2 } },
     peakHour: 7,
+    madeAndCollected: NO_READY,
     ...over,
   };
 }
@@ -371,6 +375,7 @@ function emptyDay(day: string): DailyCounts {
     tokensUsed: 0,
     visitsByHour: {},
     peakHour: null,
+    madeAndCollected: NO_READY,
   };
 }
 
@@ -825,6 +830,80 @@ describe('DailyCountsView (A11): tiles, outcome table, guest drinks, hourly tabl
   });
 });
 
+// =====================================================================================================================
+// 11 B6 — DailyCountsView "Made and collected" (spec AC-33 [B], O-7 (a); ux §6, §7 console.counts; UX-AC-18 vt half).
+// After "Waits and visits by hour" (and its footnote), before the footer: h2 "Made and collected", one line per kind
+// "Tea: made in {t} · collected {c} after ready" / "Shake: …" (medians, formatWaitStat; "—" without data), in <dl>
+// markup, then the note. Not on an empty day (dashed card only). Copy typed from ux §6/§7. Red at the test commit: no
+// section.
+// =====================================================================================================================
+describe('DailyCountsView 11 B6: Made and collected (AC-33 [B], ux §6)', () => {
+  const props = (counts: DailyCounts, isToday = true) => ({ counts, centerName: A.name, timezone: 'Asia/Kolkata', isToday });
+  const NOTE = 'Made: from joining the queue to Ready. Collected: from Ready to Served. Days before R1.1 have no Ready times.';
+  const withReady = (): DailyCounts =>
+    golden({
+      madeAndCollected: {
+        tea: { made: { n: 4, medianMs: 190_000, p90Ms: 300_000 }, collected: { n: 2, medianMs: 40_000, p90Ms: 120_000 } },
+        shake: { made: { n: 1, medianMs: 4_360_000, p90Ms: 4_360_000 }, collected: { n: 1, medianMs: 30_400, p90Ms: 30_400 } },
+      },
+    });
+  /** Markup from the "Made and collected" h2 up to (not including) the footer line. */
+  function section(html: string): string {
+    const h = /<h2[^>]*>\s*Made and collected\s*<\/h2>/.exec(html);
+    expect(h, 'an h2 "Made and collected"').not.toBeNull();
+    const rest = html.slice(h!.index);
+    const end = rest.indexOf('Times in ');
+    expect(end, 'the section sits before the footer').toBeGreaterThan(0);
+    return rest.slice(0, end);
+  }
+
+  it('h2 "Made and collected" exactly once, after the hourly table and its footnote, before the footer', async () => {
+    const html = await renderComponent(await component(VIEW_COMPONENT, 'DailyCountsView'), props(withReady()));
+    expect(html.match(/<h2[^>]*>\s*Made and collected\s*<\/h2>/g), 'exactly one h2').toHaveLength(1);
+    const at = html.search(/<h2[^>]*>\s*Made and collected\s*<\/h2>/);
+    expect(at, 'after the "Waits and visits by hour" h2').toBeGreaterThan(html.search(/<h2[^>]*>\s*Waits and visits by hour\s*<\/h2>/));
+    expect(at, 'after the hourly footnote').toBeGreaterThan(html.indexOf('Wait = time from joining the queue to served.'));
+    expect(at, 'before the footer').toBeLessThan(html.indexOf('Times in Asia/Kolkata.'));
+  });
+
+  it('lines exact: "Tea: made in 3 min 10 s · collected 40 s after ready", "Shake: made in 1 h 12 min · collected 30 s after ready" (medians, formatWaitStat); <dl> markup; the note exact', async () => {
+    const html = await renderComponent(await component(VIEW_COMPONENT, 'DailyCountsView'), props(withReady()));
+    const sec = section(html);
+    const text = visibleText(sec);
+    expect(text).toContain('Tea: made in 3 min 10 s · collected 40 s after ready');
+    expect(text).toContain('Shake: made in 1 h 12 min · collected 30 s after ready');
+    expect(text.indexOf('Tea: made in'), 'tea before shake').toBeLessThan(text.indexOf('Shake: made in'));
+    expect(sec, 'a description list (ux §6)').toContain('<dl');
+    expect(text, 'the note (ux §6/§7)').toContain(NOTE);
+    // p90s are tea made 300 000 → "5 min" and tea collected 120 000 → "2 min"; a digit before them is another value
+    // ("1 h 12 min" is the shake median), so each p90 string is matched only as a whole number.
+    expect(text, 'medians only: no p90 value in the lines').not.toMatch(/(?<!\d)(?:5|2) min/);
+    expect(sec.match(UUID_G), 'no UUID').toBeNull();
+  });
+
+  it('no Ready times (a day before R1.1) → "Tea: made in — · collected — after ready" and the same for Shake; the note still shown', async () => {
+    const html = await renderComponent(await component(VIEW_COMPONENT, 'DailyCountsView'), props(golden()));
+    const text = visibleText(section(html));
+    expect(text).toContain('Tea: made in — · collected — after ready');
+    expect(text).toContain('Shake: made in — · collected — after ready');
+    expect(text).toContain(NOTE);
+  });
+
+  it('made known, nothing collected yet → "Tea: made in 1 min 30 s · collected — after ready"', async () => {
+    const c = golden({
+      madeAndCollected: { tea: { made: { n: 1, medianMs: 90_000, p90Ms: 90_000 }, collected: null }, shake: { made: null, collected: null } },
+    });
+    const html = await renderComponent(await component(VIEW_COMPONENT, 'DailyCountsView'), props(c));
+    expect(visibleText(section(html))).toContain('Tea: made in 1 min 30 s · collected — after ready');
+  });
+
+  it('an empty day → the dashed card only: no "Made and collected"', async () => {
+    const html = await renderComponent(await component(VIEW_COMPONENT, 'DailyCountsView'), props(emptyDay(T), true));
+    expect(textOf(html)).not.toContain('Made and collected');
+    expect(textOf(html)).not.toContain('after ready');
+  });
+});
+
 describe('DayPicker (A11): links, hrefs, exact accessible names (spec §9 ruling 28; UX §2b 4, §13 3, UX-AC-A18)', () => {
   const VISIBLE = ['Today', 'Yesterday', 'Mon 14 Dec', 'Sun 13 Dec', 'Sat 12 Dec', 'Fri 11 Dec', 'Thu 10 Dec'];
   const NAMES = [
@@ -1015,4 +1094,34 @@ describe('Settings page /console/settings (A13)', () => {
     expect(html, 'no input').not.toContain('<input');
     expect(textOf(html)).not.toContain('Review changes');
   });
+});
+
+// =====================================================================================================================
+// 11 B6 — Settings without the TV linger field (spec AC-33 [B], E-15, D-59 amended, D-9 (a); ux §6). The page still
+// reads and passes the stored three values (`initial` exactly as read, linger included: the form sends it back
+// unchanged), but the rendered form has two fields only and never names the linger. Red at the test commit: the
+// rendered form still shows "TV keeps served orders" (three inputs).
+// =====================================================================================================================
+describe('Settings page 11 B6: no TV linger field (D-59 amended)', () => {
+  for (const linger of [60, 0, 600]) {
+    it(`stored linger ${linger}: SettingsForm initial = the stored values incl. tvServedLingerS ${linger}; rendered: exactly 2 inputs (Staff refresh, TV refresh), no "TV keeps served orders", no linger help`, async () => {
+      accessState.role = 'platform_admin';
+      const load = await settingsLoader();
+      const stored = { ...STORED, tvServedLingerS: linger };
+      load.mockResolvedValueOnce({ ...stored });
+      const [Page, SettingsForm] = [await settingsPage(), await component(SETTINGS_FORM, 'SettingsForm')];
+      const tree = await Page(params());
+      const forms = findAll(tree, SettingsForm);
+      expect(forms).toHaveLength(1);
+      expect(forms[0]!.props, 'props exactly {initial}, linger kept').toEqual({ initial: stored });
+      const html = await renderTree(tree);
+      const text = textOf(html);
+      expect(html.match(/<input\b/g), 'two inputs').toHaveLength(2);
+      expect(text).toContain('Staff refresh');
+      expect(text).toContain('TV refresh');
+      expect(text, 'no linger label').not.toContain('TV keeps served orders');
+      expect(text, 'no linger help').not.toContain('How long a served order stays on the TV board');
+      expect(text, 'no linger range').not.toContain('0 to 600 seconds');
+    });
+  }
 });

@@ -32,7 +32,8 @@
 //     min" below 1 minute; none on a tea `served` card.
 //   - Offline: pill fill removed (no mint ancestor up to the card), pill text `colors.muted`, glyph kept; primary and
 //     "⋯" disabled; "Connect to the internet to update orders." under the primary; presses send nothing.
-//   - a11y: one summary element with label "Token 0 1 2, E2E Member, Ginger, warm, in queue, waiting 4 minutes."
+//   - a11y: one summary element with label "Token 0 1 2, E2E Member, Ginger, warm, new, checked in 10:25 am, waiting 4
+//     minutes." (11 B2, E-16: ux §2c a11y summary gains "checked in {time}" before the wait; times in India time)
 //     (surprise: "…, Mint, warm, surprise, …"); primary role button, label "<action>, token 0 1 2", minHeight ≥ 56;
 //     overflow role button, label "More for token 0 1 2", ≥ 48 × 48, calls `onMore(row, kind)`; token Text
 //     `maxFontSizeMultiplier` 1.5; glyphs hidden. Gap ≥ 24 dp: jest has no layout, so the test checks the structural
@@ -326,7 +327,7 @@ describe('QueueOrderCard — action, beat, no answer, state_changed (UX-AC-4, 5,
     expect(textOf(primary())).toBe('Starting…');
     expect(primary()).toBeDisabled();
     expect(more()).toBeDisabled();
-    expect(within(card()).getByText('In queue')).toBeOnTheScreen();
+    expect(within(card()).getByText('New')).toBeOnTheScreen();
     expect(within(card()).queryByText('Preparing')).toBeNull();
 
     // The other card stays usable (one in-flight action per order, not per screen).
@@ -416,7 +417,7 @@ describe('QueueOrderCard — action, beat, no answer, state_changed (UX-AC-4, 5,
     expect(onRefusal).not.toHaveBeenCalled();
     expect(onConfirmed).not.toHaveBeenCalled();
     // Nothing was confirmed: the state stays.
-    expect(within(card()).getByText('In queue')).toBeOnTheScreen();
+    expect(within(card()).getByText('New')).toBeOnTheScreen();
 
     const tryAgain = within(card()).getByRole('button', { name: 'Try again' });
     expect(size(tryAgain, 'Height')).toBeGreaterThanOrEqual(48);
@@ -575,14 +576,14 @@ describe('QueueOrderCard — content (§2c; owner Q-4)', () => {
 
     await view.rerender(<Harness rows={[row({ tea_label: 'Mint', surprise: true })]} />);
     expect(within(card()).getByText('Mint · Warm · surprise')).toBeOnTheScreen();
-    expect(screen.getByLabelText('Token 0 1 2, E2E Member, Mint, warm, surprise, in queue, waiting 4 minutes.')).toBeOnTheScreen();
+    expect(screen.getByLabelText('Token 0 1 2, E2E Member, Mint, warm, surprise, new, checked in 10:25 am, waiting 4 minutes.')).toBeOnTheScreen();
   });
 });
 
 describe('QueueOrderCard — offline (§2g; UX-AC-16 card part)', () => {
   it('offline: greyed pill, disabled + reason', async () => {
     await render(<Harness rows={[row()]} online={false} />);
-    const pill = within(card()).getByText('In queue');
+    const pill = within(card()).getByText('New');
     expect(flat(pill).color).toBe(colors.muted);
     const upToCard = [pill as unknown as HostNode, ...ancestors(pill)];
     const cardIdx = upToCard.indexOf(card() as unknown as HostNode);
@@ -606,7 +607,7 @@ describe('QueueOrderCard — accessibility (UX-AC-23, 24 card part)', () => {
   it('a11y summary label, primary ≥ 56 dp, overflow ≥ 48 dp and ≥ 24 dp away, onMore', async () => {
     await render(<Harness rows={[row()]} />);
     // One summary element.
-    expect(screen.getByLabelText('Token 0 1 2, E2E Member, Ginger, warm, in queue, waiting 4 minutes.')).toBeOnTheScreen();
+    expect(screen.getByLabelText('Token 0 1 2, E2E Member, Ginger, warm, new, checked in 10:25 am, waiting 4 minutes.')).toBeOnTheScreen();
     // Token: shown as 012, never wraps at large font.
     const token = within(card()).getByText('012');
     expect(token.props.maxFontSizeMultiplier).toBe(1.5);
@@ -651,7 +652,7 @@ describe('QueueOrderCard — accessibility (UX-AC-23, 24 card part)', () => {
 //     and the Text "Guest" (ink, 14). [open→pinned] glyph and word are sibling Texts directly in the chip View (the
 //     `StaffPill` pattern), so `getByText('Guest')` matches.
 //   - Summary label: the word "guest" in the name slot of the existing join, e.g.
-//     "Token 0 1 5, guest, Ginger, warm, in queue, waiting 2 minutes.".
+//     "Token 0 1 5, guest, Ginger, warm, new, checked in 10:27 am, waiting 2 minutes." (11 B2: + "checked in", E-16).
 //   - Tea `served` on a guest card: primary "Tea done" unchanged, then a muted (14) Text "No app for guests: tap Tea
 //     done when they finish." after the primary in tree order and outside the summary element.
 //   - UX-AC-B20 (T-B8 style proxy, no layout engine): the chip is not inside the token row, is not absolutely
@@ -706,12 +707,14 @@ describe('QueueOrderCard — 07-B guest rows (UX §B5.1)', () => {
     expect(flat(word).fontSize).toBe(14);
 
     // One summary element; "guest" in the name slot.
-    const summary = screen.getByLabelText('Token 0 1 5, guest, Ginger, warm, in queue, waiting 2 minutes.');
+    const summary = screen.getByLabelText('Token 0 1 5, guest, Ginger, warm, new, checked in 10:27 am, waiting 2 minutes.');
     expect(summary.props.accessible).toBe(true);
     expect(isUnder(word, summary)).toBe(true);
 
-    // No name line: the summary holds exactly token, pill, tag, drinks and the waiting line.
-    expect([...texts(summary)].sort()).toEqual(['015', '○', 'In queue', '◇', 'Guest', 'Ginger · Warm', 'Waiting 2 min'].sort());
+    // No name line: the summary holds exactly token, pill, tag, drinks, the check-in line (11 B2) and the waiting line.
+    expect([...texts(summary)].sort()).toEqual(
+      ['015', '○', 'New', '◇', 'Guest', 'Ginger · Warm', 'Checked in 10:27 am', 'Waiting 2 min'].sort(),
+    );
     const order = orderOf(ancestors(c).at(-1) ?? c);
     expect(order(word)).toBeGreaterThan(order(within(c).getByText('015')));
     expect(order(word)).toBeLessThan(order(within(c).getByText('Ginger · Warm')));
@@ -729,7 +732,7 @@ describe('QueueOrderCard — 07-B guest rows (UX §B5.1)', () => {
     const sc = card('shake', '015');
     expect(within(sc).getByText('Guest')).toBeOnTheScreen();
     expect(isHidden(within(sc).getByText('◇', HIDDEN_OK))).toBe(true);
-    expect(screen.getByLabelText('Token 0 1 5, guest, Vanilla, in queue, waiting 1 minute.')).toBeOnTheScreen();
+    expect(screen.getByLabelText('Token 0 1 5, guest, Vanilla, new, checked in 10:27 am, waiting 1 minute.')).toBeOnTheScreen();
     expect(within(sc).queryByText(GUEST_HINT)).toBeNull();
   });
 
@@ -773,7 +776,7 @@ describe('QueueOrderCard — 07-B guest rows (UX §B5.1)', () => {
   it('QueueOrderCard — UX-AC-B10 member row with member_name null: no Guest, no hint', async () => {
     // Green on arrival (listed): the kind decides, not the null name. 05 rows without `visit_kind` are members too.
     const view = await render(<Harness rows={[row({ visit_kind: 'member', member_name: null })]} />);
-    expect(screen.getByLabelText('Token 0 1 2, Ginger, warm, in queue, waiting 4 minutes.')).toBeOnTheScreen();
+    expect(screen.getByLabelText('Token 0 1 2, Ginger, warm, new, checked in 10:25 am, waiting 4 minutes.')).toBeOnTheScreen();
     expect(within(card()).queryByText('Guest')).toBeNull();
     expect(within(card()).queryByText('◇', HIDDEN_OK)).toBeNull();
     expect(within(card()).queryByText(/guest/i, HIDDEN_OK)).toBeNull();
@@ -853,13 +856,13 @@ describe('QueueOrderCard — 10 S10 shake ice (UX-AC-14, 15, 24, 26)', () => {
     return out;
   };
 
-  it('UX-AC-14: shake card with ice "With ice" → drinks line exactly "Vanilla · With ice"; summary "…, Vanilla, with ice, in queue, waiting 2 minutes."', async () => {
+  it('UX-AC-14: shake card with ice "With ice" → drinks line exactly "Vanilla · With ice"; summary "…, Vanilla, with ice, new, checked in 10:25 am, waiting 2 minutes."', async () => {
     await render(<Harness kind="shake" rows={[withIce(shakeRow(), 'With ice')]} />);
     const c = card('shake');
     const line = within(c).getByText('Vanilla · With ice');
     expect(line).toBeOnTheScreen();
     expect(within(c).queryByText('Vanilla')).toBeNull();
-    expect(screen.getByLabelText('Token 0 1 2, E2E Member, Vanilla, with ice, in queue, waiting 2 minutes.')).toBeOnTheScreen();
+    expect(screen.getByLabelText('Token 0 1 2, E2E Member, Vanilla, with ice, new, checked in 10:25 am, waiting 2 minutes.')).toBeOnTheScreen();
     // The same Text element as without ice (no new element): one drinks line holds both labels.
     expect(ownTexts(c).filter((t) => t.includes('Vanilla'))).toEqual(['Vanilla · With ice']);
   });
@@ -873,7 +876,7 @@ describe('QueueOrderCard — 10 S10 shake ice (UX-AC-14, 15, 24, 26)', () => {
     expect(summary).toMatch(/^Token 0 1 2, E2E Member, Vanilla, without ice, /);
   });
 
-  it('UX-AC-14: guest shake card with ice → "Vanilla · With ice" and "Token 0 1 5, guest, Vanilla, with ice, in queue, waiting 1 minute."', async () => {
+  it('UX-AC-14: guest shake card with ice → "Vanilla · With ice" and "Token 0 1 5, guest, Vanilla, with ice, new, checked in 10:25 am, waiting 1 minute."', async () => {
     await render(
       <Harness
         kind="shake"
@@ -881,14 +884,14 @@ describe('QueueOrderCard — 10 S10 shake ice (UX-AC-14, 15, 24, 26)', () => {
       />,
     );
     expect(within(card('shake', '015')).getByText('Vanilla · With ice')).toBeOnTheScreen();
-    expect(screen.getByLabelText('Token 0 1 5, guest, Vanilla, with ice, in queue, waiting 1 minute.')).toBeOnTheScreen();
+    expect(screen.getByLabelText('Token 0 1 5, guest, Vanilla, with ice, new, checked in 10:25 am, waiting 1 minute.')).toBeOnTheScreen();
   });
 
   it('UX-AC-15: ice_label null, empty or absent → text and summary byte-identical to today', async () => {
     const view = await render(<Harness kind="shake" rows={[withIce(shakeRow(), null)]} />);
     const same = async () => {
       expect(ownTexts(card('shake')).filter((t) => t.includes('Vanilla'))).toEqual(['Vanilla']);
-      expect(screen.getByLabelText('Token 0 1 2, E2E Member, Vanilla, in queue, waiting 2 minutes.')).toBeOnTheScreen();
+      expect(screen.getByLabelText('Token 0 1 2, E2E Member, Vanilla, new, checked in 10:25 am, waiting 2 minutes.')).toBeOnTheScreen();
       expect(within(card('shake')).queryByText(/ice/i, HIDDEN_OK)).toBeNull();
     };
     await same();
@@ -902,7 +905,7 @@ describe('QueueOrderCard — 10 S10 shake ice (UX-AC-14, 15, 24, 26)', () => {
     await render(<Harness rows={[withIce(row(), 'With ice')]} />);
     expect(within(card()).getByText('Ginger · Warm')).toBeOnTheScreen();
     expect(within(card()).queryByText(/ice/i, HIDDEN_OK)).toBeNull();
-    expect(screen.getByLabelText('Token 0 1 2, E2E Member, Ginger, warm, in queue, waiting 4 minutes.')).toBeOnTheScreen();
+    expect(screen.getByLabelText('Token 0 1 2, E2E Member, Ginger, warm, new, checked in 10:25 am, waiting 4 minutes.')).toBeOnTheScreen();
   });
 
   it('UX-AC-24 / 26: the ice drinks line wraps (no numberOfLines, no font cap below 1.5), ink like the plain line, no icon', async () => {
@@ -1034,5 +1037,231 @@ describe('QueueOrderCard — 11 A8 compat: ready, own-token primaries', () => {
     expect(within(card()).getByText('Already updated on another phone. Now: Preparing.')).toBeOnTheScreen();
     expect(within(card()).queryByText(/Already started by/)).toBeNull();
     expect(screen.queryByTestId('queue-action-tea-012')).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// 11 B2 (batch W-B-QUEUE) — card rows from the row itself (ux §0 6, §0 8, §2c "Order card (mine)", §2d "A colleague's
+// card", §7 queue.card, queue.card.a11y; UX-AC-1 "Checked in", UX-AC-2 card part, UX-AC-7 card part (no Take over yet,
+// B4), UX-AC-20 summary part) + A13 reviewer nits N-2 and N-3 (carried to 11-B, B2).
+// Contract (tester, B2; [open→pinned] = a detail ux left open):
+//   - Every card shows "Checked in {h:mm am|pm}" = the visit's `tea_queued_at` (check-in instant) in India time
+//     (fixed +05:30, as 09's `istTime`; the device zone is forced to UTC−05:00 in this block), on tea and shake cards
+//     alike (the shake card uses the tea's `tea_queued_at`, not `shake_queued_at`). Spoken "checked in {h:mm am|pm}".
+//   - Owner part of row 4, only on an open order (preparing/ready): this phone's (`*_is_mine` true, or confirmed by
+//     this phone's own ok answer before the read) → "You started this" (spoken "started by you"); someone else's →
+//     "With {`*_owner_name`}" (spoken "with {name}"), name null → "With another staff member". The owner text is its
+//     own Text with testID `queue-owner-<kind>-<token>` (own text = exactly that copy); the visible row reads
+//     "Checked in 10:20 am · You started this". New (queued) and served cards have no owner part.
+//   - Row 5 (muted): queued → "Waiting {n} min" (unchanged); preparing → "Preparing {n} min"; ready → "Ready {n}
+//     min" ("under 1 min" below 1 minute), time in the current state: [open→pinned] the fixtures set
+//     `*_state_changed_at` equal to `*_preparing_at` / `*_ready_at`, so either column works. No "Waiting" line on a
+//     preparing or ready card. Spoken "preparing 3 minutes" / "ready 1 minute" / "ready under 1 minute". Refreshes
+//     with the card's existing 15 s clock.
+//   - Summary order (ux §2c/§2d a11y): token, name or "guest", drinks, pill word, owner part, "checked in …", age:
+//     "Token 0 1 2, E2E Member, Ginger, warm, preparing, started by you, checked in 10:20 am, preparing 3 minutes."
+//   - N-2 (QueueOrderCard.tsx:166): an ok answer with `noop: true` does not make the order this phone's (the
+//     server's "already so" is not a pick-up by this phone): no "Mark ready" and no "You started this" until a read
+//     shows `*_is_mine`. An ok answer with `noop: false` keeps today's behaviour (this phone's, before the read).
+//   - N-3 (QueueOrderCard.tsx:129): the refused-Start line ("Already started by {name}." / the 05 line) is about the
+//     read right after the refusal; the next read that changes the order's state (e.g. preparing → ready) clears it.
+// ---------------------------------------------------------------------------------------------
+import { forceNonIstDeviceZone } from '../../test-utils/deviceZone';
+
+describe('QueueOrderCard — 11 B2 card rows (checked in, owner, state age) + N-2, N-3', () => {
+  let restoreZone: () => void;
+  beforeAll(() => {
+    restoreZone = forceNonIstDeviceZone();
+  });
+  afterAll(() => {
+    restoreZone();
+  });
+  // T0 = 05:00:00Z = 10:30 IST. Checked in 10 min ago = 04:50Z = 10:20 am.
+  const CHECKED_IN = ago(10 * MIN);
+  const summaryOf = (kind = 'tea', token = '012') =>
+    String(
+      ancestors(within(card(kind, token)).getByText(token)).find((n) => n.props.accessible === true)?.props.accessibilityLabel ?? '',
+    );
+  const owner = (kind = 'tea', token = '012') => screen.getByTestId(`queue-owner-${kind}-${token}`);
+  /** Own string children of an element (no descendants), trimmed. */
+  const ownText = (el: unknown) =>
+    (el as HostNode).children
+      .filter((c): c is string => typeof c === 'string')
+      .join('')
+      .trim();
+  const mineTea = (over: Partial<StaffQueueRow> = {}) =>
+    row({
+      tea_queued_at: CHECKED_IN,
+      tea_state: 'preparing',
+      tea_preparing_at: ago(3 * MIN + 10_000),
+      tea_state_changed_at: ago(3 * MIN + 10_000),
+      tea_is_mine: true,
+      tea_owner_name: 'E2E Staff',
+      ...over,
+    });
+
+  it('New card: "Checked in 10:25 am" + "Waiting 4 min", no owner part; summary "…, new, checked in 10:25 am, waiting 4 minutes."', async () => {
+    await render(<Harness rows={[row()]} />);
+    expect(within(card()).getByText('Checked in 10:25 am')).toBeOnTheScreen();
+    expect(within(card()).getByText('Waiting 4 min')).toBeOnTheScreen();
+    expect(screen.queryByTestId('queue-owner-tea-012')).toBeNull();
+    expect(within(card()).queryByText(/You started this|^With /)).toBeNull();
+    expect(summaryOf()).toBe('Token 0 1 2, E2E Member, Ginger, warm, new, checked in 10:25 am, waiting 4 minutes.');
+  });
+
+  it('own preparing: "Checked in 10:20 am · You started this", "Preparing 3 min", no Waiting; summary per ux §2c', async () => {
+    await render(<Harness rows={[mineTea()]} />);
+    const o = owner();
+    expect(o.type).toBe('Text');
+    expect(ownText(o)).toBe('You started this');
+    expect(textOf(card())).toMatch(/Checked in 10:20 am · You started this/);
+    expect(within(card()).getByText('Preparing 3 min')).toBeOnTheScreen();
+    expect(within(card()).queryByText(/^Waiting/)).toBeNull();
+    expect(summaryOf()).toBe('Token 0 1 2, E2E Member, Ginger, warm, preparing, started by you, checked in 10:20 am, preparing 3 minutes.');
+    expect(textOf(primary())).toBe('Mark ready');
+    // The age follows the card's clock (15 s refresh), no read needed.
+    await advance(60_000);
+    expect(within(card()).getByText('Preparing 4 min')).toBeOnTheScreen();
+  });
+
+  it('own ready: "Ready 2 min", "Ready 1 min", "Ready under 1 min"; spoken "ready 2 minutes" / "ready 1 minute" / "ready under 1 minute"', async () => {
+    const ready = (agoMs: number) =>
+      mineTea({ tea_state: 'ready', tea_ready_at: ago(agoMs), tea_state_changed_at: ago(agoMs), tea_preparing_at: ago(6 * MIN) });
+    const view = await render(<Harness rows={[ready(2 * MIN + 5_000)]} />);
+    expect(within(card()).getByText('Ready 2 min')).toBeOnTheScreen();
+    expect(ownText(owner())).toBe('You started this');
+    expect(summaryOf()).toBe('Token 0 1 2, E2E Member, Ginger, warm, ready, started by you, checked in 10:20 am, ready 2 minutes.');
+    await view.rerender(<Harness rows={[ready(MIN + 5_000)]} />);
+    expect(within(card()).getByText('Ready 1 min')).toBeOnTheScreen();
+    expect(summaryOf()).toMatch(/, ready 1 minute\.$/);
+    await view.rerender(<Harness rows={[ready(20_000)]} />);
+    expect(within(card()).getByText('Ready under 1 min')).toBeOnTheScreen();
+    expect(summaryOf()).toMatch(/, ready under 1 minute\.$/);
+    await view.rerender(<Harness rows={[mineTea({ tea_preparing_at: ago(30_000), tea_state_changed_at: ago(30_000) })]} />);
+    expect(within(card()).getByText('Preparing under 1 min')).toBeOnTheScreen();
+    expect(summaryOf()).toMatch(/, preparing under 1 minute\.$/);
+  });
+
+  it.each([
+    ['E2E Staff B', 'With E2E Staff B', 'with E2E Staff B'],
+    [null, 'With another staff member', 'with another staff member'],
+  ] as const)("colleague's ready tea (name %s) → \"%s\", \"Ready 9 min\", no primary", async (name, shown, spoken) => {
+    await render(
+      <Harness
+        rows={[
+          row({
+            token_no: 15,
+            tea_queued_at: ago(MIN * 31),
+            tea_state: 'ready',
+            tea_preparing_at: ago(15 * MIN),
+            tea_ready_at: ago(9 * MIN + 1_000),
+            tea_state_changed_at: ago(9 * MIN + 1_000),
+            tea_is_mine: false,
+            tea_owner_name: name,
+          }),
+        ]}
+      />,
+    );
+    expect(ownText(owner('tea', '015'))).toBe(shown);
+    // 05:00Z − 31 min = 04:29Z = 9:59 am IST.
+    expect(textOf(card('tea', '015'))).toContain(`Checked in 9:59 am · ${shown}`);
+    expect(within(card('tea', '015')).getByText('Ready 9 min')).toBeOnTheScreen();
+    expect(screen.queryByTestId('queue-action-tea-015')).toBeNull();
+    expect(summaryOf('tea', '015')).toBe(`Token 0 1 5, E2E Member, Ginger, warm, ready, ${spoken}, checked in 9:59 am, ready 9 minutes.`);
+  });
+
+  it("shake cards: check-in from the tea's tea_queued_at; colleague preparing shake \"With E2E Staff B\" + \"Preparing 6 min\"", async () => {
+    await render(
+      <Harness
+        kind="shake"
+        rows={[
+          row({
+            tea_queued_at: ago(40 * MIN),
+            tea_state: 'completed',
+            shake_state: 'preparing',
+            shake_queued_at: ago(8 * MIN),
+            shake_preparing_at: ago(6 * MIN + 2_000),
+            shake_state_changed_at: ago(6 * MIN + 2_000),
+            shake_is_mine: false,
+            shake_owner_name: 'E2E Staff B',
+          }),
+        ]}
+      />,
+    );
+    // 05:00Z − 40 min = 04:20Z = 9:50 am IST (not the shake's unlock time 9:52 am).
+    expect(textOf(card('shake'))).toContain('Checked in 9:50 am · With E2E Staff B');
+    expect(textOf(card('shake'))).not.toContain('9:52');
+    expect(ownText(owner('shake'))).toBe('With E2E Staff B');
+    expect(within(card('shake')).getByText('Preparing 6 min')).toBeOnTheScreen();
+    expect(summaryOf('shake')).toBe('Token 0 1 2, E2E Member, Vanilla, preparing, with E2E Staff B, checked in 9:50 am, preparing 6 minutes.');
+  });
+
+  it('served tea card: "Checked in …", no owner part, no age line', async () => {
+    await render(<Harness rows={[row({ tea_queued_at: CHECKED_IN, tea_state: 'served', tea_served_at: ago(MIN), tea_owner_name: 'E2E Staff' })]} />);
+    expect(within(card()).getByText('Checked in 10:20 am')).toBeOnTheScreen();
+    expect(screen.queryByTestId('queue-owner-tea-012')).toBeNull();
+    expect(within(card()).queryByText(/^(Waiting|Preparing|Ready) /)).toBeNull();
+  });
+
+  it('UX-AC-2 card part: a confirmed Start (noop false) shows "You started this" before any read', async () => {
+    const held = hold();
+    await render(<Harness rows={[row()]} />);
+    await press(primary());
+    held.resolve(okBody('tea', 'preparing', { ownerId: '00000000-0000-4000-8000-000000000002' }));
+    await flush();
+    await advance(800);
+    expect(textOf(primary())).toBe('Mark ready');
+    expect(ownText(owner())).toBe('You started this');
+  });
+
+  it('N-2: ok with noop:true does not make the order this phone\'s; the next read decides', async () => {
+    const held = hold();
+    const view = await render(<Harness rows={[row()]} />);
+    await press(primary());
+    held.resolve(okBody('tea', 'preparing', { noop: true, ownerId: '00000000-0000-4000-8000-0000000000bb' }));
+    await flush();
+    await advance(800);
+    // Not this phone's pick-up: no Mark ready, no "You started this".
+    expect(screen.queryByText('Mark ready')).toBeNull();
+    expect(within(card()).queryByText('You started this')).toBeNull();
+    expect(screen.queryByTestId('queue-action-tea-012') === null || textOf(primary()) !== 'Mark ready').toBe(true);
+
+    // A read showing the order as this phone's (the owner's own noop) brings Mark ready back.
+    await view.rerender(<Harness rows={[mineTea({ tea_queued_at: row().tea_queued_at })]} />);
+    await flush();
+    expect(textOf(primary())).toBe('Mark ready');
+    expect(ownText(owner())).toBe('You started this');
+  });
+
+  it('N-3: the refused-Start line names the starter after the first read, and the next state change clears it', async () => {
+    mockInvoke.mockResolvedValueOnce(refused('state_changed', { currentState: 'preparing', tokenNo: 12, visitStatus: 'active' }));
+    const view = await render(<Harness rows={[row()]} />);
+    await press(primary());
+    const theirs = (over: Partial<StaffQueueRow>) =>
+      row({ tea_is_mine: false, tea_owner_name: 'E2E Staff B', tea_preparing_at: T0.toISOString(), tea_state_changed_at: T0.toISOString(), ...over });
+    await view.rerender(<Harness rows={[theirs({ tea_state: 'preparing' })]} />);
+    await flush();
+    expect(within(card()).getByText('Already started by E2E Staff B.')).toBeOnTheScreen();
+
+    // Their next step (preparing → ready) is a newer read: the old line goes.
+    await view.rerender(<Harness rows={[theirs({ tea_state: 'ready', tea_ready_at: T0.toISOString() })]} />);
+    await flush();
+    expect(within(card()).queryByText('Already started by E2E Staff B.')).toBeNull();
+    expect(within(card()).queryByText(/Already (started|updated)/)).toBeNull();
+    expect(within(card()).getByText('Ready')).toBeOnTheScreen();
+  });
+
+  it('N-3: without a name the 05 line also clears on the next state change', async () => {
+    mockInvoke.mockResolvedValueOnce(refused('state_changed', { currentState: 'preparing', tokenNo: 12, visitStatus: 'active' }));
+    const view = await render(<Harness rows={[row()]} />);
+    await press(primary());
+    const theirs = (over: Partial<StaffQueueRow>) =>
+      row({ tea_is_mine: false, tea_owner_name: null, tea_preparing_at: T0.toISOString(), tea_state_changed_at: T0.toISOString(), ...over });
+    await view.rerender(<Harness rows={[theirs({ tea_state: 'preparing' })]} />);
+    await flush();
+    expect(within(card()).getByText('Already updated on another phone. Now: Preparing.')).toBeOnTheScreen();
+    await view.rerender(<Harness rows={[theirs({ tea_state: 'ready', tea_ready_at: T0.toISOString() })]} />);
+    await flush();
+    expect(within(card()).queryByText(/Already (started|updated)/)).toBeNull();
   });
 });

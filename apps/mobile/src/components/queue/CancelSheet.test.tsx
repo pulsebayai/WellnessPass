@@ -33,7 +33,7 @@
 //     the host closes the sheet. In the Queue: the card shows "✓ Cancelled" ("✓" hidden from TalkBack) for 800 ms in
 //     place, then collapses; focus goes to the next card summary, else the tab heading; toast "Token 012 cancelled." /
 //     "Token 012 cancelled. 1 credit refunded." (polite: in a polite live region or announced), gone after 4 s.
-//   - Entry (UX §4): a card's "⋯" (`queue-more-<kind>-<token>`) or the Waiting card's "⋯" (`waiting-more-<token>`,
+//   - Entry (UX §4): a card's "⋯" (`queue-more-<kind>-<token>`) or the Post-serve card's "⋯" (11 B3: `postserve-more-<token>`, was `waiting-more-<token>`,
 //     which calls `onMore(row, 'shake')` — B4a; the context names the VISIT, so the sheet and the body are the same
 //     as from the tea card) opens a one-row sheet titled "Token 012" with the button "Cancel visit…" (≥ 56 dp) and
 //     "Close"; pressing "Cancel visit…" opens the cancel sheet. Opening sends nothing.
@@ -741,7 +741,8 @@ const toastShown = (copy: string) => {
 };
 
 describe('CancelSheet in the Queue — entry, success, refusals (UX §4 Entry/Success; UX-AC-11, 12 jx, 13, 24, 25)', () => {
-  it('card "⋯" → one-row sheet "Cancel visit…" → cancel sheet; Waiting card "⋯" (onMore(row,"shake")) → the same sheet for that visit', async () => {
+  // 11 B3 (E-16; ux §2f, §2j): the 05 Waiting card is replaced by the Post-serve card; its "⋯" opens the same sheet.
+  it('card "⋯" → one-row sheet "Cancel visit…" → cancel sheet; Post-serve card "⋯" → the same sheet for that visit', async () => {
     const A = row(12, { tea_queued_at: ago(4 * MIN) });
     const B = row(13, { tea_state: 'served', tea_queued_at: ago(2 * MIN) });
     mockDb.rows = [A, B];
@@ -753,9 +754,9 @@ describe('CancelSheet in the Queue — entry, success, refusals (UX §4 Entry/Su
     expect(screen.queryByRole('header', { name: 'Cancel token 012?' })).toBeNull();
     expect(requests()).toBe(0);
 
-    // The Waiting card on the Shake tab: kind 'shake' context, same visit-level sheet and body.
-    await press(screen.getByTestId('queue-tab-shake'));
-    await openCancelFrom('waiting-more-013', '013');
+    // The Post-serve card (11 B3; was the Waiting card on the Shake tab): same visit-level sheet and body.
+    await press(screen.getByTestId('queue-tab-postserve'));
+    await openCancelFrom('postserve-more-013', '013');
     expect(screen.getByText('E2E Member 13 · Ginger · Warm · Vanilla')).toBeOnTheScreen();
     expect(screen.getByRole('checkbox').props.accessibilityState?.checked).toBe(false);
     await press(radio('Member left'));
@@ -1039,5 +1040,92 @@ describe('CancelSheet — UX-AC-B13 guest (spec-07b UX §B6)', () => {
     expect(screen.queryByText(/Guests pay in cash/)).toBeNull();
     expect(onDone).not.toHaveBeenCalled();
     expect(vibrate).not.toHaveBeenCalled();
+  });
+});
+
+// 11 B4 (batch W-B-TAKEOVER; ux §2j, §7 cancel.consequence.ready; UX-AC-14; spec E-16 "CancelSheet.test.tsx (+ ready
+// consequence)", additive). Appended; every case above is untouched. Contract (tester, B4):
+//   - Cancel mode, member visit: when either drink is `ready`, the consequence reads exactly "Both drinks leave the queue,
+//     including a drink that is ready. The credit stays used unless you refund it." (in the 05 line's place, same
+//     order); otherwise the 05 line stays. The refund checkbox, chips and request are unchanged.
+//   - In the Queue, "⋯" → "Cancel visit…" opens the same sheet from a colleague's card in All (no ownership check, O-4
+//     (a)) and from this phone's own card; a Ready drink shows the Ready consequence there too.
+//   [open→not pinned: a GUEST visit with a Ready drink; ux §2j names the member line only. The guest line stays as 07-B.]
+const CONSEQUENCE_READY =
+  'Both drinks leave the queue, including a drink that is ready. The credit stays used unless you refund it.';
+const OTHER_STAFF = '88888888-0000-4000-8000-00000000000b';
+
+describe('CancelSheet — 11 B4 Ready consequence (ux §2j; UX-AC-14)', () => {
+  it.each([
+    ['tea ready', { tea_state: 'ready', tea_owner_id: OTHER_STAFF, tea_owner_name: 'E2E Staff B', tea_is_mine: false }],
+    [
+      'shake ready',
+      { tea_state: 'completed', shake_state: 'ready', shake_queued_at: ago(MIN), shake_owner_id: OTHER_STAFF, shake_owner_name: 'E2E Staff B', shake_is_mine: false },
+    ],
+  ] as const)('%s → the Ready consequence in the 05 place (title → line → consequence → chips → Refund → primary)', async (_l, over) => {
+    await openSheet({ ...R12, ...over });
+    const title = screen.getByRole('header', { name: 'Cancel token 012?' });
+    const consequence = screen.getByText(CONSEQUENCE_READY);
+    expect(screen.queryByText(CONSEQUENCE)).toBeNull();
+    const group = screen.getByRole('radiogroup');
+    const box = screen.getByRole('checkbox');
+    const primary = screen.getByRole('button', { name: 'Cancel visit' });
+    const ord = orderOf(modalOf(title));
+    const seq = [title, consequence, group, box, primary].map(ord);
+    expect([...seq].sort((a, b) => a - b)).toEqual(seq);
+    expect(consequence.props.numberOfLines).toBeUndefined();
+    // Same request as 05.
+    await press(radio('Member left'));
+    answerNext(okCancel(12, false));
+    await press(screen.getByRole('button', { name: 'Cancel visit' }));
+    expect(bodyOf(0)).toEqual({ action: 'cancel', idempotencyKey: expect.any(String), visitId: visitId(12), reason: 'Member left', refund: false });
+    expect(onDone).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['tea queued', {}],
+    ['tea preparing', { tea_state: 'preparing', tea_owner_id: OTHER_STAFF, tea_is_mine: false }],
+    ['tea served, shake locked', { tea_state: 'served' }],
+    ['shake preparing', { tea_state: 'completed', shake_state: 'preparing', shake_queued_at: ago(MIN), shake_owner_id: OTHER_STAFF }],
+  ] as const)('%s (no drink ready) → the 05 consequence', async (_l, over) => {
+    await openSheet({ ...R12, ...over });
+    expect(screen.getByText(CONSEQUENCE)).toBeOnTheScreen();
+    expect(screen.queryByText(CONSEQUENCE_READY)).toBeNull();
+  });
+
+  it("in the Queue: a colleague's Ready card in All and this phone's own card both open the cancel sheet; Ready → Ready line", async () => {
+    // 015: E2E Staff B's ready tea; 016: this phone's preparing tea.
+    const B15 = row(15, {
+      tea_state: 'ready',
+      tea_queued_at: ago(9 * MIN),
+      tea_preparing_at: ago(8 * MIN),
+      tea_ready_at: ago(5 * MIN),
+      tea_owner_id: OTHER_STAFF,
+      tea_owner_name: 'E2E Staff B',
+      tea_is_mine: false,
+    });
+    const M16 = row(16, {
+      tea_state: 'preparing',
+      tea_queued_at: ago(7 * MIN),
+      tea_preparing_at: ago(2 * MIN),
+      tea_owner_id: '88888888-0000-4000-8000-00000000000a',
+      tea_owner_name: 'E2E Staff',
+      tea_is_mine: true,
+    });
+    mockDb.rows = [B15, M16];
+    await mountQueue();
+    // My queue lists only this phone's 016.
+    expect(screen.queryByTestId('queue-card-tea-015')).toBeNull();
+    await openCancelFrom('queue-more-tea-016', '016');
+    expect(screen.getByText(CONSEQUENCE)).toBeOnTheScreen();
+    await press(screen.getByRole('button', { name: 'Keep visit' }));
+    await advance(300);
+
+    await press(screen.getByTestId('queue-filter-all'));
+    await openCancelFrom('queue-more-tea-015', '015');
+    expect(screen.getByText('E2E Member 15 · Ginger · Warm · Vanilla')).toBeOnTheScreen();
+    expect(screen.getByText(CONSEQUENCE_READY)).toBeOnTheScreen();
+    expect(screen.getByRole('checkbox')).toBeOnTheScreen();
+    expect(requests()).toBe(0);
   });
 });

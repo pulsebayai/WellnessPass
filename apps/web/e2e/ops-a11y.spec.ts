@@ -282,10 +282,12 @@ test.describe('08 ops a11y (L): Settings', () => {
     const before = await readSettingsRow();
     await page.goto(SETTINGS_PATH);
     await expect(page.getByRole('heading', { level: 1, name: 'Settings', exact: true }), '08 settings page not built').toBeVisible();
-    for (const label of ['Staff refresh', 'TV refresh', 'TV keeps served orders']) {
+    // 11 B6 (E-15, D-59 amended; aligned edit, owner default under the owner's 23 Dec rule): two fields, no linger field.
+    for (const label of ['Staff refresh', 'TV refresh']) {
       await expect(main(page).getByLabel(label, { exact: true }), `${label}: a labelled field`).toBeVisible();
     }
-    await expect(main(page).getByText('seconds', { exact: true })).toHaveCount(3);
+    await expect(main(page).getByLabel('TV keeps served orders', { exact: true }), '11 B6: no linger field').toHaveCount(0);
+    await expect(main(page).getByText('seconds', { exact: true })).toHaveCount(2);
     await expectNoSeriousAxeViolations(page, 'settings page');
 
     const review = main(page).getByRole('button', { name: 'Review changes', exact: true });

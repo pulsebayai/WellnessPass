@@ -22,7 +22,8 @@ describe('HomeScreen', () => {
     await render(<HomeScreen displayName="E2E Staff" mode="staff" centers={[CENTER]} onSignOut={jest.fn()} />);
     expect(await screen.findByTestId('queue-tab-tea')).toBeOnTheScreen();
     expect(screen.getByRole('header', { name: 'E2E Center' })).toBeOnTheScreen();
-    expect(screen.getByText('COUNTER')).toBeOnTheScreen();
+    // 11 B2 (L-1 miss, owner default 23 Dec): the eyebrow is the ux §2 live header clock "COUNTER · {date} · {time}".
+    expect(screen.getByTestId('queue-header-clock')).toHaveTextContent(/^COUNTER · /);
     expect(screen.queryByText('Choose your center')).toBeNull();
     expect(screen.queryByText('Your centers')).toBeNull();
     expect(screen.queryByText(/Queues arrive soon/)).toBeNull();

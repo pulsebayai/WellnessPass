@@ -536,6 +536,15 @@ describe('errorCopy: 11-A compat refusal copy on queue', () => {
     expect(errorCopy('not_next', { surface: 'queue', token: '1000' })).toBe('Token 1000 is older. Start it first.');
   });
 
+  // 11 B2 — A13 reviewer nit N-1: `not_next` whose refusal carries no token (tokenNo null: the older queued order is
+  // from an earlier service day) must not throw. ux/spec give no fallback copy, so it is the generic line (owner default,
+  // standing instruction 22 Dec 23:09; same rule as A8's `owner_changed`: a code without client copy → the generic line).
+  it('not_next without a token → the generic line, never a throw (N-1)', () => {
+    expect(() => errorCopy('not_next', { surface: 'queue' })).not.toThrow();
+    expect(errorCopy('not_next', { surface: 'queue' })).toBe('Something went wrong. Try again.');
+    expect(errorCopy('not_next', { surface: 'queue', center: 'E2E Center' })).toBe('Something went wrong. Try again.');
+  });
+
   it('open_token_exists: same centre → "Finish token {mine} first."', () => {
     expect(errorCopy('open_token_exists', { surface: 'queue', token: '012', center: 'E2E Center' })).toBe('Finish token 012 first.');
   });

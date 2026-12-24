@@ -8,7 +8,7 @@ import { DEFAULT_POLL_INTERVAL_MS, SETTINGS_REFRESH_MS, normalizePollInterval, p
 
 export type TvKind = 'tea' | 'shake';
 export type TvRow = { token: number; kind: TvKind; state: string };
-export type TvColumn = { rows: TvRow[]; more: number };
+export type TvColumn = { rows: TvRow[]; more: number; moreReady: number };
 export type TvColumns = { tea: TvColumn; shake: TvColumn };
 export type TvDisplayState = 'starting' | 'live' | 'stale';
 export type TvConnection = 'connecting' | 'live' | 'reconnecting' | 'reconnectingNoTime';
@@ -103,15 +103,21 @@ export function parseRows(body: unknown): TvRow[] | null {
 }
 
 function column(rows: readonly TvRow[], rowsPerColumn: number): TvColumn {
-  const shown = rows.slice(0, rowsPerColumn);
-  const more = rows.slice(rowsPerColumn).filter((r) => r.state === 'queued' || r.state === 'preparing').length;
-  return { rows: shown, more };
+  // Stable ready first (11 B5): ready rows in returned order, then the rest in returned order.
+  const ordered = [...rows.filter((r) => r.state === 'ready'), ...rows.filter((r) => r.state !== 'ready')];
+  const shown = ordered.slice(0, rowsPerColumn);
+  const hidden = ordered.slice(rowsPerColumn);
+  const more = hidden.filter((r) => r.state === 'queued' || r.state === 'preparing').length;
+  const moreReady = hidden.filter((r) => r.state === 'ready').length;
+  return { rows: shown, more, moreReady };
 }
 
 /**
- * Row order and overflow (UX §5; 11-A): split by kind in the returned order (tv_board already puts `ready` rows first;
- * no client re-sorting); each column shows its first `rowsPerColumn` rows; `more` counts the hidden queued/preparing
- * rows (06 rule; the ready split is 11-B). The input is never mutated.
+ * Row order and overflow (UX §5; 11 B5, C-6): split by kind in the returned order, then `ready` rows first in each
+ * column (stable: ready rows in returned order, then the rest in returned order; tv_board already sends ready first,
+ * the client does not rely on it); each column shows its first `rowsPerColumn` rows; `more` counts the hidden
+ * queued/preparing rows (06 rule) and `moreReady` the hidden ready rows; other states count in neither. The input is
+ * never mutated.
  */
 export function buildColumns(rows: readonly TvRow[], rowsPerColumn: number): TvColumns {
   const tea: TvRow[] = [];

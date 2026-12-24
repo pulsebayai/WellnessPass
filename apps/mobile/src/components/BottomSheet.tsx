@@ -13,6 +13,8 @@ type Props = {
   /** A request is in flight: Close, hardware back and the scrim do nothing (UX §4 Busy). */
   busy?: boolean;
   returnFocusTo?: FocusTarget;
+  /** Optional (11 B4): testID of the title Text (the take-over sheet's `takeover-title`). */
+  titleTestID?: string;
   children?: ReactNode;
 };
 
@@ -31,7 +33,7 @@ const focus = (node: unknown) => {
   if (node) AccessibilityInfo.sendAccessibilityEvent(node as never, 'focus');
 };
 
-export function BottomSheet({ visible, title, onClose, busy = false, returnFocusTo, children }: Props) {
+export function BottomSheet({ visible, title, onClose, busy = false, returnFocusTo, titleTestID, children }: Props) {
   const titleRef = useRef<ComponentRef<typeof Text>>(null);
   const wasVisible = useRef(false);
   const returnRef = useRef(returnFocusTo);
@@ -71,7 +73,7 @@ export function BottomSheet({ visible, title, onClose, busy = false, returnFocus
         <View style={s.wrap}>
           <View style={s.sheet} accessibilityViewIsModal>
             <View style={s.header}>
-              <Text ref={titleRef} style={s.title} accessibilityRole="header">
+              <Text ref={titleRef} testID={titleTestID} style={s.title} accessibilityRole="header">
                 {title}
               </Text>
               <Pressable

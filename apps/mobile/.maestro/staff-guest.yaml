@@ -6,8 +6,8 @@
 # visit", "Done" (3 outside the drink choices; counted statically by scripts/tests/maestro-taps.test.sh). The token is
 # shown before "Done" and read back through the service role (queue.js last_guest: exactly one active guest visit at
 # E2E Center today, so the flow's own). The tea card's summary names "guest" in the name slot. Staff then serve it to the
-# end with the 05 cards (11 A8 compat: Start preparing, Mark ready, Mark served, Tea done on the Shake tab, Start
-# preparing, Mark ready, Mark served), each tap
+# end (11 B3: Start preparing, Mark ready, Mark served on the Tea tab, Tea done on the Post-serve tab, then Start
+# preparing, Mark ready, Mark served on the Shake tab), each tap
 # followed by a wait for the server-confirmed next state; the server says completed / served with no ledger row.
 # Guests have no account: no member, membership or wallet is touched. Every guest visit is ended (onFlowStart /
 # onFlowComplete end_guests), so later flows' counts stay right.
@@ -98,15 +98,16 @@ onFlowComplete:
 - assertVisible: { id: "queue-card-tea-${output.gToken}" }
 - assertVisible: { id: "queue-action-tea-${output.gToken}", text: "Start preparing, token ${output.gTokenSpoken}" }
 # The name slot reads "guest" (no member name on a guest card).
-- assertVisible: "Token ${output.gTokenSpoken}, guest, Ginger, hot, in queue, waiting .+\\."
+- assertVisible: "Token ${output.gTokenSpoken}, guest, Ginger, hot, new, checked in .+, waiting .+\\."
 - assertNotVisible: ".*\\+91.*"
 
-# UX-AC-B12: serve to the end with the 05 cards; no member app step.
+# UX-AC-B12 / 11 UX-AC-13: serve to the end; no member app step. 11 B3: the served tea leaves the Tea tab for
+# Post-serve, where staff tap "Tea done" (ownership does not apply there), then the shake joins Shake "New".
 - tapOn: { id: "queue-action-tea-${output.gToken}" }
 - extendedWaitUntil:
     visible: { id: "queue-action-tea-${output.gToken}", text: "Mark ready, token ${output.gTokenSpoken}", enabled: true }
     timeout: 10000
-- assertVisible: "Token ${output.gTokenSpoken}, guest, Ginger, hot, preparing, waiting .+\\."
+- assertVisible: "Token ${output.gTokenSpoken}, guest, Ginger, hot, preparing, started by you, checked in .+\\."
 - tapOn: { id: "queue-action-tea-${output.gToken}" }
 - extendedWaitUntil:
     visible: { id: "queue-action-tea-${output.gToken}", text: "Mark served, token ${output.gTokenSpoken}", enabled: true }
@@ -114,26 +115,30 @@ onFlowComplete:
 - assertVisible: "Token ${output.gTokenSpoken}, guest, Ginger, hot, ready.*"
 - tapOn: { id: "queue-action-tea-${output.gToken}" }
 - extendedWaitUntil:
-    visible: { id: "queue-action-tea-${output.gToken}", text: "Tea done, token ${output.gTokenSpoken}" }
+    notVisible: { id: "queue-card-tea-${output.gToken}" }
     timeout: 10000
+- tapOn: { id: "queue-tab-postserve" }
+- extendedWaitUntil:
+    visible: { id: "queue-tab-postserve", selected: true }
+    timeout: 10000
+- scrollUntilVisible: { element: { id: "postserve-action-${output.gToken}" }, direction: DOWN, centerElement: true, timeout: 20000 }
+- assertVisible: { id: "postserve-card-${output.gToken}" }
+- assertVisible: "Token ${output.gTokenSpoken}, guest, tea served .+ ago, next vanilla, checked in .+\\."
 - assertVisible: "No app for guests: tap Tea done when they finish\\."
+- assertVisible: { id: "postserve-action-${output.gToken}", text: "Tea done, token ${output.gTokenSpoken}" }
+- tapOn: { id: "postserve-action-${output.gToken}" }
+- extendedWaitUntil:
+    notVisible: { id: "postserve-card-${output.gToken}" }
+    timeout: 10000
 - tapOn: { id: "queue-tab-shake" }
 - extendedWaitUntil:
     visible: { id: "queue-tab-shake", selected: true }
     timeout: 10000
-- scrollUntilVisible: { element: { id: "waiting-action-${output.gToken}" }, direction: DOWN, centerElement: true, timeout: 20000 }
-- assertVisible: "Token ${output.gTokenSpoken}, guest, Vanilla, tea served\\."
-- assertVisible: { id: "waiting-action-${output.gToken}", text: "Tea done, token ${output.gTokenSpoken}" }
-- tapOn: { id: "waiting-action-${output.gToken}" }
-- extendedWaitUntil:
-    notVisible: { id: "waiting-card-${output.gToken}" }
-    timeout: 10000
-# The Shake tab lists the shake queue ABOVE the "Waiting for tea" section, and the list is still scrolled down to the
-# waiting card, so the new shake card is reached by scrolling UP (labelled run 49619646413: other flows' waiting cards
-# pushed it above the fold).
-- scrollUntilVisible: { element: { id: "queue-action-shake-${output.gToken}" }, direction: UP, centerElement: true, timeout: 20000 }
+# 11 B3: no "Waiting for tea" section above or below; after the drain the guest's shake is the first New shake.
+- scrollUntilVisible: { element: { id: "queue-action-shake-${output.gToken}" }, direction: DOWN, centerElement: true, timeout: 20000 }
 - assertVisible: { id: "queue-action-shake-${output.gToken}", text: "Start preparing, token ${output.gTokenSpoken}" }
-- assertVisible: "Token ${output.gTokenSpoken}, guest, Vanilla, in queue, waiting .+\\."
+- assertVisible: "Token ${output.gTokenSpoken}, guest, Vanilla, new, checked in .+, waiting .+\\."
+- assertNotVisible: "Waiting for tea.*"
 - tapOn: { id: "queue-action-shake-${output.gToken}" }
 - extendedWaitUntil:
     visible: { id: "queue-action-shake-${output.gToken}", text: "Mark ready, token ${output.gTokenSpoken}", enabled: true }
@@ -147,8 +152,12 @@ onFlowComplete:
     notVisible: { id: "queue-card-shake-${output.gToken}" }
     timeout: 10000
 
-# The visit is in neither tab, and the server says completed / served, tea completed, shake served, no ledger row.
-- assertNotVisible: { id: "waiting-card-${output.gToken}" }
+# The visit is on no tab, and the server says completed / served, tea completed, shake served, no ledger row.
+- tapOn: { id: "queue-tab-postserve" }
+- extendedWaitUntil:
+    visible: { id: "queue-tab-postserve", selected: true }
+    timeout: 10000
+- assertNotVisible: { id: "postserve-card-${output.gToken}" }
 - tapOn: { id: "queue-tab-tea" }
 - extendedWaitUntil:
     visible: { id: "queue-tab-tea", selected: true }

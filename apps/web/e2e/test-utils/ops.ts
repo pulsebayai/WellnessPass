@@ -581,6 +581,10 @@ export const CCOPY = {
     'Wait = time from joining the queue to served. Tea joins at check-in; the shake joins when the tea is done. 90th percentile: 9 in 10 orders were served within this time. Teas served and Shakes served are counted in the hour the order joined its queue, the same hour as its wait.',
   footer: (tz: string) => `Times in ${tz}. Counts only: no names or phone numbers. Adjustments not linked to a visit are in the Audit log.`,
   noData: '—',
+  // 11 B6 (ux §6, §7 console.counts; O-7 (a)): medians per kind, whole day.
+  madeHeading: 'Made and collected',
+  madeLine: (kind: 'Tea' | 'Shake', made: string, collected: string) => `${kind}: made in ${made} · collected ${collected} after ready`,
+  madeNote: 'Made: from joining the queue to Ready. Collected: from Ready to Served. Days before R1.1 have no Ready times.',
 } as const;
 
 // ---- UX §0.6 formats (re-typed from the UX and API §9 rulings 1–3, never imported from the source) ----
@@ -728,6 +732,58 @@ export function countsTruth(centerId: string, day: string): CountsTruth {
     }
   }
   return t;
+}
+
+/**
+ * 11 B6 (O-7 (a)): whole-day medians per kind as the page must show them, from SQL (read-only, as postgres on the
+ * ephemeral stack): made = ready_at − queued_at, collected = served_at − ready_at, both timestamps set; nearest rank =
+ * percentile_disc(0.5), the same ms truncation as the waits SQL. null when the kind has no sample.
+ */
+export type MadeTruth = Record<Kind, { made: { n: number; median: number } | null; collected: { n: number; median: number } | null }>;
+export function madeCollectedTruth(centerId: string, day: string): MadeTruth {
+  if (!UUID_RE.test(centerId) || !DAY_RE.test(day)) throw new Error('ops: madeCollectedTruth needs a UUID and a YYYY-MM-DD day');
+  const ms = (a: string, b: string) => `floor(extract(epoch from o.${a})*1000) - floor(extract(epoch from o.${b})*1000)`;
+  const from = `from public.orders o join public.visits v on v.id = o.visit_id where v.center_id = '${centerId}' and v.service_day = '${day}'`;
+  const sql = `
+    select 'made|' || o.kind || '|' || count(*) || '|' || percentile_disc(0.5) within group (order by ${ms('ready_at', 'queued_at')})
+      ${from} and o.ready_at is not null and o.queued_at is not null group by o.kind
+    union all select 'collected|' || o.kind || '|' || count(*) || '|' || percentile_disc(0.5) within group (order by ${ms('served_at', 'ready_at')})
+      ${from} and o.served_at is not null and o.ready_at is not null group by o.kind`;
+  const t: MadeTruth = { tea: { made: null, collected: null }, shake: { made: null, collected: null } };
+  for (const line of localSql(sql).split('\n').map((l) => l.trim()).filter(Boolean)) {
+    const [what, kind, n, median] = line.split('|') as ['made' | 'collected', Kind, string, string];
+    t[kind][what] = { n: Number(n), median: Number(median) };
+  }
+  return t;
+}
+
+/** 11 B6: visible text (sr-only dropped) of every <dl> in main whose text starts "Tea: made in" / "Shake: made in". */
+export async function readMadeLines(page: Page): Promise<string[]> {
+  return main(page)
+    .locator('dl')
+    .evaluateAll((dls) => {
+      const hiddenForSight = (el: Element) => {
+        if (el.classList.contains('sr-only')) return true;
+        const s = getComputedStyle(el);
+        return s.position === 'absolute' && parseFloat(s.width) <= 1 && parseFloat(s.height) <= 1;
+      };
+      const visible = (root: Element) => {
+        const parts: string[] = [];
+        const walk = (n: Node) => {
+          if (n.nodeType === Node.ELEMENT_NODE && hiddenForSight(n as Element)) return;
+          if (n.nodeType === Node.TEXT_NODE) parts.push(n.textContent ?? '');
+          n.childNodes.forEach(walk);
+        };
+        walk(root);
+        return parts.join(' ').replace(/\s+/g, ' ').trim();
+      };
+      const lines: string[] = [];
+      for (const dl of dls) {
+        const text = visible(dl);
+        for (const m of text.matchAll(/(?:Tea|Shake) ?: made in .*? after ready/g)) lines.push(m[0].replace(/ :/, ':'));
+      }
+      return lines;
+    });
 }
 
 /**

@@ -54,9 +54,15 @@ export function tvStateDisplay(_kind: TvKind, state: string): { label: string; i
   }
 }
 
-/** Overflow line, n ≥ 1 (an empty line is rendered by the caller when n is 0). */
-export function tvOverflowText(n: number): string {
-  return `+${n} more waiting`;
+/**
+ * Overflow line (11 B5, ux §5, C-6): "+{r} more ready · +{w} more waiting", each part only when > 0; '' when both are
+ * 0. `waiting` = hidden queued + preparing, `ready` = hidden ready.
+ */
+export function tvOverflowText(waiting: number, ready = 0): string {
+  const parts: string[] = [];
+  if (ready > 0) parts.push(`+${ready} more ready`);
+  if (waiting > 0) parts.push(`+${waiting} more waiting`);
+  return parts.join(' \u00b7 ');
 }
 
 /** Connection line (UX §4); `lastOkIst` = IST 'HH:MM:SS' of the last good read, or null if there was none. */

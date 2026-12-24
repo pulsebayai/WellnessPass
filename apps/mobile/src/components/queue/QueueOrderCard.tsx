@@ -1,4 +1,5 @@
 import {
+  compareInstants,
   errorCopy,
   formatToken,
   isOpenOrderState,
@@ -9,6 +10,7 @@ import {
 } from '@wp/domain';
 import { useCallback, useEffect, useRef, useState, type ComponentRef, type Ref } from 'react';
 import { AccessibilityInfo, ActivityIndicator, Pressable, StyleSheet, Text, Vibration, View } from 'react-native';
+import { istTimeOfDay } from '../../lib/istTime';
 import type { StaffQueueRow } from '../../lib/supabase';
 import { colors, radius } from '../../lib/theme';
 import type { QueueActionOutcome, QueueActions } from '../../lib/useQueueAction';
@@ -35,10 +37,10 @@ export function tokenDigits(tokenNo: number): string {
   return formatToken(tokenNo).split('').join(' ');
 }
 
-/** Whole minutes since `queuedAt` on the device clock: "Waiting 4 min" / "Waiting under 1 min" (owner Q-4). */
-function waitingMinutes(queuedAt: string | null, now: number): number | null {
-  if (!queuedAt) return null;
-  const t = Date.parse(queuedAt);
+/** Whole minutes since `since` on the device clock: "Waiting 4 min" / "Waiting under 1 min" (owner Q-4). */
+function waitingMinutes(since: string | null | undefined, now: number): number | null {
+  if (!since) return null;
+  const t = Date.parse(since);
   if (Number.isNaN(t)) return null;
   return Math.max(0, Math.floor((now - t) / 60_000));
 }
@@ -55,8 +57,11 @@ function useMinuteClock(active: boolean): number {
   return active ? now : Date.now();
 }
 
-/** `startRefused`: an info line from `state_changed` on a Start (11-A: a re-read may name who started it). */
-type Line = { tone: 'error' | 'info'; text: string; expected: OrderState; startRefused?: boolean };
+/**
+ * `startRefused`: an info line from `state_changed` on a Start (11-A: a re-read may name who started it).
+ * `readSeen` (11 B2, N-3): the read after the refusal has been applied; the next state change clears the line.
+ */
+type Line = { tone: 'error' | 'info'; text: string; expected: OrderState; startRefused?: boolean; readSeen?: boolean };
 type Beat = { from: OrderState; label: string | null };
 
 type CardActionArgs = {
@@ -78,7 +83,7 @@ type CardActionArgs = {
 };
 
 /**
- * Per-card action state shared by `QueueOrderCard` and `WaitingForTeaCard`: sends `queueActionFor(state)` from the
+ * Per-card action state shared by `QueueOrderCard` and `PostServeCard`: sends `queueActionFor(state)` from the
  * shown state (11: `start` for a queued order, `step` with the expected state otherwise)
  * through the screen's `useQueueAction`, keeps the server-confirmed state until the next read changes the row,
  * runs the beat and owns the card's error/info line and its focus move.
@@ -125,9 +130,13 @@ export function useCardAction(args: CardActionArgs) {
     setOverride(null);
     if (!line) return;
     // 11-A (C-3): a refused Start whose re-read shows the order open and held by someone else names the holder;
-    // without a name the 05 line stays.
-    if (line.startRefused && isOpenOrderState(rowState) && !rowMine) {
-      if (rowOwnerName) setLine({ ...line, text: errorCopy('state_changed', { surface: 'queue', ownerName: rowOwnerName }) });
+    // without a name the 05 line stays. 11 B2 (N-3): only for that first read; a later state change clears it.
+    if (line.startRefused && !line.readSeen && isOpenOrderState(rowState) && !rowMine) {
+      setLine({
+        ...line,
+        readSeen: true,
+        text: rowOwnerName ? errorCopy('state_changed', { surface: 'queue', ownerName: rowOwnerName }) : line.text,
+      });
       return;
     }
     if (line.tone === 'error') {
@@ -161,15 +170,23 @@ export function useCardAction(args: CardActionArgs) {
       const base = rowStateRef.current;
       switch (outcome.kind) {
         case 'ok': {
-          const body = (outcome.body ?? {}) as { state?: unknown };
+          const body = (outcome.body ?? {}) as { state?: unknown; noop?: unknown };
           const next = isOrderState(body.state) ? body.state : nextStaffState(kindOf(cardKey), expected);
-          if (next) setOverride({ state: next, base, mine: true });
+          // 11 B2 (N-2): a noop ("already so") is not a pick-up by this phone; the next read decides whose it is.
+          if (next) setOverride({ state: next, base, mine: body.noop !== true });
           startBeat({ from: expected, label: confirmedLabel(cardKey, expected) });
           Vibration.vibrate(40);
           onConfirmed();
           return;
         }
         case 'refused': {
+          if (outcome.code === 'not_owner') {
+            // 11 B4 (ux §2i): the token was taken over meanwhile; the screen shows the line, the card holds its place
+            // for the beat without a primary (no second tap on a token that is no longer this phone's).
+            onRefusal(outcome.code, outcome.body);
+            startBeat({ from: expected, label: null });
+            return;
+          }
           if (outcome.code !== 'state_changed') {
             onRefusal(outcome.code, outcome.body);
             return;
@@ -191,6 +208,7 @@ export function useCardAction(args: CardActionArgs) {
               text: errorCopy('state_changed', { surface: 'queue', state: stateLabel(current), ownerName }),
               expected,
               startRefused,
+              readSeen: base === current,
             });
           } else {
             setLine({ tone: 'info', text: errorCopy('state_changed', { surface: 'queue' }), expected });
@@ -280,6 +298,8 @@ export function GlyphLabel({ text, style }: { text: string; style: object }) {
 
 type PrimaryProps = {
   testID: string;
+  /** Optional (11 B4): the primary itself, so the screen can move focus to it after a takeover. */
+  buttonRef?: Ref<ComponentRef<typeof View>>;
   action: string;
   busyLabel: string | null;
   digits: string;
@@ -290,13 +310,14 @@ type PrimaryProps = {
 };
 
 /** Full-width primary (≥ 56 dp): next action, busy label + hidden spinner, or the "✓" beat (mint, ink). */
-export function QueuePrimary({ testID, action, busyLabel, digits, busy, beatLabel, disabled, onPress }: PrimaryProps) {
+export function QueuePrimary({ testID, buttonRef, action, busyLabel, digits, busy, beatLabel, disabled, onPress }: PrimaryProps) {
   const text = beatLabel ?? (busy && busyLabel ? busyLabel : action);
   const spoken = beatLabel ? beatLabel.replace(/^✓\s*/, '') : text;
   const tone = beatLabel ? s.beat : disabled ? s.disabled : s.enabled;
   const ink = beatLabel || disabled ? s.inkText : s.paperText;
   return (
     <Pressable
+      ref={buttonRef}
       testID={testID}
       accessibilityRole="button"
       accessibilityLabel={`${spoken}, token ${digits}`}
@@ -318,7 +339,18 @@ export function QueuePrimary({ testID, action, busyLabel, digits, busy, beatLabe
 }
 
 /** Card line under the primary: danger "!" for no answer (with Try again), info "i" for state_changed. */
-export function CardLine({ line, lineRef, onRetry }: { line: Line; lineRef: ReturnType<typeof useCardAction>['lineRef']; onRetry: () => void }) {
+export function CardLine({
+  line,
+  lineRef,
+  onRetry,
+  testID,
+}: {
+  line: Line;
+  lineRef: ReturnType<typeof useCardAction>['lineRef'];
+  onRetry: () => void;
+  /** 11 B2: `queue-card-line-<kind>-<token>` on the line's Text (QueueOrderCard). */
+  testID?: string;
+}) {
   if (line.tone === 'error') {
     return (
       <View style={s.lineBlock}>
@@ -326,7 +358,7 @@ export function CardLine({ line, lineRef, onRetry }: { line: Line; lineRef: Retu
           <Text style={s.errorGlyph} importantForAccessibility="no">
             !
           </Text>
-          <Text ref={lineRef} style={s.errorText}>
+          <Text ref={lineRef} testID={testID} style={s.errorText}>
             {line.text}
           </Text>
         </View>
@@ -339,7 +371,7 @@ export function CardLine({ line, lineRef, onRetry }: { line: Line; lineRef: Retu
       <Text style={s.infoGlyph} importantForAccessibility="no">
         i
       </Text>
-      <Text ref={lineRef} style={s.infoText}>
+      <Text ref={lineRef} testID={testID} style={s.infoText}>
         {line.text}
       </Text>
     </View>
@@ -376,6 +408,15 @@ export function MoreButton({
   );
 }
 
+/**
+ * 11 B2 (ux §2c New card table, §0 5): how the screen gates a `queued` card's Start. Absent = a usable Start (the card
+ * rendered alone). `arming`: Start shown disabled (the 800 ms after it moved into first place); `inline`: not first in
+ * line, no primary; `finish`: this phone holds open token `finish`, Start replaced by a disabled "Finish token … first".
+ */
+export type StartGate = 'arming' | 'inline' | { finish: string };
+
+const IN_LINE = 'In line. Start the oldest token first.';
+
 type Props = {
   row: StaffQueueRow;
   kind: QueueCardKind;
@@ -390,6 +431,19 @@ type Props = {
   moreRef?: Ref<ComponentRef<typeof View>>;
   /** Optional (B7): the visit was just cancelled; the card holds its place with this beat label (e.g. "✓ Cancelled"). */
   endedLabel?: string;
+  /** Optional (11 B2): the screen's FIFO / one-open-token gate for a queued card. */
+  startGate?: StartGate;
+  /**
+   * Optional (11 B4, ux §2d): "Take over" on a colleague's open card (the screen passes it in All only). `blockedBy`:
+   * this phone's own open token ("Finish token {mine} first."), else null.
+   */
+  takeOver?: { blockedBy: string | null; onPress(): void; buttonRef?: Ref<ComponentRef<typeof View>> };
+  /** Optional (11 B4): this phone took the order over (confirmed); it is this phone's until a read says otherwise. */
+  tookOver?: boolean;
+  /** Optional (11 B4): the "✓ Yours" beat on the primary after a confirmed takeover. */
+  takeoverBeat?: boolean;
+  /** Optional (11 B4): the primary, for the focus move after a takeover. */
+  primaryRef?: Ref<ComponentRef<typeof View>>;
 };
 
 /** 10 (ux §3, I9/I10): the shake with its ice label when the order has one, else the shake alone (unchanged). */
@@ -404,6 +458,17 @@ const pillLabel = (kind: QueueCardKind) => (state: OrderState) => staffOrderStat
 const STAYS = { tea: staysOnQueue('tea'), shake: staysOnQueue('shake') } as const;
 const LABEL = { tea: pillLabel('tea'), shake: pillLabel('shake') } as const;
 
+const minutesWord = (n: number) => (n === 1 ? 'minute' : 'minutes');
+
+/** 11 B2 (ux §2c row 5): "Waiting n min" / "Preparing n min" / "Ready n min" and the spoken form, or null. */
+function ageLine(word: 'Waiting' | 'Preparing' | 'Ready', minutes: number | null): { shown: string; spoken: string } | null {
+  if (minutes === null) return null;
+  const lower = word.toLowerCase();
+  return minutes < 1
+    ? { shown: `${word} under 1 min`, spoken: `${lower} under 1 minute` }
+    : { shown: `${word} ${minutes} min`, spoken: `${lower} ${minutes} ${minutesWord(minutes)}` };
+}
+
 export function QueueOrderCard({
   row,
   kind,
@@ -415,15 +480,21 @@ export function QueueOrderCard({
   summaryRef,
   moreRef,
   endedLabel,
+  startGate,
+  takeOver,
+  tookOver = false,
+  takeoverBeat = false,
+  primaryRef,
 }: Props) {
-  const orderId = kind === 'tea' ? row.tea_order_id : row.shake_order_id;
-  const rowState = kind === 'tea' ? row.tea_state : row.shake_state;
+  const tea = kind === 'tea';
+  const orderId = tea ? row.tea_order_id : row.shake_order_id;
+  const rowState = tea ? row.tea_state : row.shake_state;
   const card = useCardAction({
     cardKey: `${kind}:${orderId}`,
     orderId,
     rowState,
-    rowMine: kind === 'tea' ? row.tea_is_mine : row.shake_is_mine,
-    rowOwnerName: kind === 'tea' ? row.tea_owner_name : row.shake_owner_name,
+    rowMine: tea ? row.tea_is_mine : row.shake_is_mine,
+    rowOwnerName: tea ? row.tea_owner_name : row.shake_owner_name,
     online,
     queueAction,
     stays: STAYS[kind],
@@ -432,33 +503,157 @@ export function QueueOrderCard({
     onConfirmed,
   });
   const labels = staffOrderStateLabel(kind, card.shown);
-  const showWaiting = labels !== null && card.shown !== 'served';
-  const now = useMinuteClock(showWaiting);
+  const timed = card.shown === 'queued' || isOpenOrderState(card.shown);
+  const now = useMinuteClock(labels !== null && timed);
   if (card.gone || !labels) return null;
 
   const token = formatToken(row.token_no);
   const digits = tokenDigits(row.token_no);
-  const drinks =
-    kind === 'tea'
-      ? [row.tea_label, row.temperature_label, row.surprise ? 'surprise' : null].filter(Boolean).join(' · ')
-      : shakeDrinks(row);
-  const spokenDrinks =
-    kind === 'tea'
-      ? [row.tea_label, row.temperature_label.toLowerCase(), row.surprise ? 'surprise' : null].filter(Boolean).join(', ')
-      : spokenShakeDrinks(row);
-  const minutes = showWaiting ? waitingMinutes(kind === 'tea' ? row.tea_queued_at : row.shake_queued_at, now) : null;
-  const waitingText = minutes === null ? null : minutes < 1 ? 'Waiting under 1 min' : `Waiting ${minutes} min`;
-  const spokenWaiting =
-    minutes === null ? null : minutes < 1 ? 'waiting under 1 minute' : `waiting ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}`;
+  const drinks = tea
+    ? [row.tea_label, row.temperature_label, row.surprise ? 'surprise' : null].filter(Boolean).join(' · ')
+    : shakeDrinks(row);
+  const spokenDrinks = tea
+    ? [row.tea_label, row.temperature_label.toLowerCase(), row.surprise ? 'surprise' : null].filter(Boolean).join(', ')
+    : spokenShakeDrinks(row);
+
+  // Row 4: the visit's check-in time (tea_queued_at, on shake cards too) and, on an open order, its owner.
+  const checkedIn = row.tea_queued_at ? istTimeOfDay(row.tea_queued_at) : null;
+  const open = isOpenOrderState(card.shown);
+  const ownerName = tea ? row.tea_owner_name : row.shake_owner_name;
+  const mine = card.mine || tookOver;
+  // 11 B4 (ux §2e Success): a takeover keeps the start time; an owner since later than the start = taken over.
+  const ownerSince = tea ? row.tea_owner_since : row.shake_owner_since;
+  const startedAtTime = tea ? row.tea_preparing_at : row.shake_preparing_at;
+  const tookItOver = tookOver || (ownerSince != null && startedAtTime != null && compareInstants(ownerSince, startedAtTime) > 0);
+  const owner = !open
+    ? null
+    : mine
+      ? tookItOver
+        ? { shown: 'You took this over', spoken: 'taken over by you' }
+        : { shown: 'You started this', spoken: 'started by you' }
+      : ownerName
+        ? { shown: `With ${ownerName}`, spoken: `with ${ownerName}` }
+        : { shown: 'With another staff member', spoken: 'with another staff member' };
+
+  // Row 5: time in the current state (only from the row itself; a state confirmed here before the read has none).
+  let age: { shown: string; spoken: string } | null = null;
+  if (card.shown === 'queued') {
+    age = ageLine('Waiting', waitingMinutes(tea ? row.tea_queued_at : row.shake_queued_at, now));
+  } else if (open && card.shown === rowState) {
+    const since =
+      card.shown === 'ready'
+        ? ((tea ? row.tea_ready_at : row.shake_ready_at) ?? (tea ? row.tea_state_changed_at : row.shake_state_changed_at))
+        : ((tea ? row.tea_preparing_at : row.shake_preparing_at) ?? (tea ? row.tea_state_changed_at : row.shake_state_changed_at));
+    age = ageLine(card.shown === 'ready' ? 'Ready' : 'Preparing', waitingMinutes(since, now));
+  }
+
+  const gate = card.shown === 'queued' && !endedLabel ? startGate : undefined;
+  const inLine = gate === 'inline';
+  const finish = typeof gate === 'object' ? gate.finish : null;
+
   // 07-B (UX §B5.1): the visit kind decides, never a null name; a row without `visit_kind` (05) is a member.
   const isGuest = row.visit_kind === 'guest';
   const nameSlot = isGuest ? GUEST_SUMMARY_WORD : row.member_name;
-  const summary = `${[`Token ${digits}`, nameSlot, spokenDrinks, labels.label.toLowerCase(), spokenWaiting]
+  const summary = `${[
+    `Token ${digits}`,
+    nameSlot,
+    spokenDrinks,
+    labels.label.toLowerCase(),
+    inLine ? 'in line' : null,
+    owner?.spoken,
+    checkedIn ? `checked in ${checkedIn}` : null,
+    age?.spoken,
+  ]
     .filter(Boolean)
     .join(', ')}.`;
   const infoLeaving = card.beat !== null && card.beat.label === null;
   // 11-A gating (C-3): Mark ready / Mark served only on this phone's own open order; others' show the pill only.
-  const actionable = !isOpenOrderState(card.shown) || card.mine;
+  const actionable = !open || mine;
+
+  let primaryEl = null;
+  if (endedLabel) {
+    primaryEl = (
+      <QueuePrimary
+        testID={`queue-action-${kind}-${token}`}
+        action={labels.action ?? ''}
+        busyLabel={null}
+        digits={digits}
+        busy={false}
+        beatLabel={endedLabel}
+        disabled
+        onPress={() => undefined}
+      />
+    );
+  } else if (takeoverBeat && open && mine) {
+    primaryEl = (
+      <QueuePrimary
+        testID={`queue-action-${kind}-${token}`}
+        buttonRef={primaryRef}
+        action={labels.action ?? ''}
+        busyLabel={null}
+        digits={digits}
+        busy={false}
+        beatLabel="✓ Yours"
+        disabled
+        onPress={() => undefined}
+      />
+    );
+  } else if (finish !== null && !card.busy && !card.beat) {
+    primaryEl = (
+      <QueuePrimary
+        testID={`queue-action-${kind}-${token}`}
+        action={`Finish token ${finish} first`}
+        busyLabel={null}
+        digits={digits}
+        busy={false}
+        beatLabel={null}
+        disabled
+        onPress={() => undefined}
+      />
+    );
+  } else if (labels.action && actionable && !infoLeaving && !(inLine && !card.busy && !card.beat)) {
+    primaryEl = (
+      <QueuePrimary
+        testID={`queue-action-${kind}-${token}`}
+        buttonRef={primaryRef}
+        action={labels.action}
+        busyLabel={labels.busy}
+        digits={digits}
+        busy={card.busy}
+        beatLabel={card.beat?.label ?? null}
+        disabled={card.disabled || (gate === 'arming' && !card.busy && !card.beat)}
+        onPress={card.press}
+      />
+    );
+  }
+
+  // 11 B4 (ux §2d, §2l): "Take over" on a colleague's open card; disabled while this phone holds a token or offline.
+  const showTakeOver = takeOver !== undefined && open && !mine && !endedLabel;
+  const takeOverBlocked = showTakeOver && (!online || takeOver.blockedBy !== null);
+  const takeOverName = ownerName ?? 'another staff member';
+  const takeOverEl = showTakeOver ? (
+    <>
+      <Pressable
+        ref={takeOver.buttonRef}
+        testID={`queue-takeover-${kind}-${token}`}
+        accessibilityRole="button"
+        accessibilityLabel={`Take over token ${digits} from ${takeOverName}`}
+        accessibilityState={{ disabled: takeOverBlocked }}
+        disabled={takeOverBlocked}
+        onPress={() => {
+          if (!takeOverBlocked) takeOver.onPress();
+        }}
+        style={[s.secondary, takeOverBlocked ? s.secondaryDisabled : s.secondaryEnabled]}
+      >
+        <Text style={[s.secondaryText, takeOverBlocked ? s.inkText : s.greenText]}>Take over</Text>
+      </Pressable>
+      {!online ? (
+        <Text style={s.reason}>{OFFLINE_REASON}</Text>
+      ) : takeOver.blockedBy !== null ? (
+        <Text style={s.muted}>{`Finish token ${takeOver.blockedBy} first.`}</Text>
+      ) : null}
+    </>
+  ) : null;
 
   return (
     <View testID={`queue-card-${kind}-${token}`} style={s.card}>
@@ -471,37 +666,38 @@ export function QueueOrderCard({
         </View>
         {isGuest ? <GuestTag /> : row.member_name ? <Text style={s.name}>{row.member_name}</Text> : null}
         <Text style={s.drinks}>{drinks}</Text>
-        {waitingText ? <Text style={s.muted}>{waitingText}</Text> : null}
+        {checkedIn ? (
+          owner ? (
+            <View style={s.ownerRow}>
+              <Text style={s.muted}>{`Checked in ${checkedIn} · `}</Text>
+              <Text testID={`queue-owner-${kind}-${token}`} style={s.muted}>
+                {owner.shown}
+              </Text>
+            </View>
+          ) : (
+            <Text style={s.muted}>{`Checked in ${checkedIn}`}</Text>
+          )
+        ) : owner ? (
+          <Text testID={`queue-owner-${kind}-${token}`} style={s.muted}>
+            {owner.shown}
+          </Text>
+        ) : null}
+        {age ? <Text style={s.muted}>{age.shown}</Text> : null}
       </View>
       <View style={s.actions}>
-        {endedLabel ? (
-          <QueuePrimary
-            testID={`queue-action-${kind}-${token}`}
-            action={labels.action ?? ''}
-            busyLabel={null}
-            digits={digits}
-            busy={false}
-            beatLabel={endedLabel}
-            disabled
-            onPress={() => undefined}
-          />
-        ) : labels.action && actionable && !infoLeaving ? (
-          <QueuePrimary
-            testID={`queue-action-${kind}-${token}`}
-            action={labels.action}
-            busyLabel={labels.busy}
-            digits={digits}
-            busy={card.busy}
-            beatLabel={card.beat?.label ?? null}
-            disabled={card.disabled}
-            onPress={card.press}
-          />
+        {primaryEl}
+        {takeOverEl}
+        {finish !== null && primaryEl && !endedLabel ? (
+          <Text style={s.muted}>{`You can start the next token after you mark token ${finish} served.`}</Text>
         ) : null}
+        {inLine && !primaryEl ? <Text style={s.muted}>{IN_LINE}</Text> : null}
         {isGuest && kind === 'tea' && card.shown === 'served' && !endedLabel ? (
           <Text style={s.muted}>{GUEST_TEA_HINT}</Text>
         ) : null}
-        {!online && !endedLabel ? <Text style={s.reason}>{OFFLINE_REASON}</Text> : null}
-        {card.line && !endedLabel ? <CardLine line={card.line} lineRef={card.lineRef} onRetry={card.retry} /> : null}
+        {!online && !endedLabel && primaryEl ? <Text style={s.reason}>{OFFLINE_REASON}</Text> : null}
+        {card.line && !endedLabel ? (
+          <CardLine line={card.line} lineRef={card.lineRef} onRetry={card.retry} testID={`queue-card-line-${kind}-${token}`} />
+        ) : null}
       </View>
       <MoreButton
         testID={`queue-more-${kind}-${token}`}
@@ -536,6 +732,7 @@ const s = StyleSheet.create({
   name: { fontSize: 18, fontWeight: '600', color: colors.ink },
   drinks: { fontSize: 16, color: colors.ink },
   muted: { fontSize: 14, color: colors.muted },
+  ownerRow: { flexDirection: 'row', flexWrap: 'wrap' },
   actions: { gap: 8 },
   reason: { fontSize: 14, color: colors.muted },
   more: { position: 'absolute', top: 8, right: 8, minWidth: 48, minHeight: 48, alignItems: 'center', justifyContent: 'center' },
@@ -546,6 +743,11 @@ const s = StyleSheet.create({
   beat: { backgroundColor: colors.mint },
   labelRow: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 6 },
   primaryText: { fontSize: 18, fontWeight: '700', textAlign: 'center' },
+  secondary: { minHeight: 48, borderRadius: radius.input, borderWidth: 2, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16, paddingVertical: 8 },
+  secondaryEnabled: { backgroundColor: colors.paper, borderColor: colors.green },
+  secondaryDisabled: { backgroundColor: colors.line, borderColor: colors.line },
+  secondaryText: { fontSize: 16, fontWeight: '700', textAlign: 'center' },
+  greenText: { color: colors.green },
   paperText: { color: colors.paper },
   inkText: { color: colors.ink },
   mutedText: { color: colors.muted },

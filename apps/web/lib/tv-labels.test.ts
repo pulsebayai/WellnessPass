@@ -5,6 +5,8 @@
 // "Ready, Collect!!" for both kinds (owner text, verbatim); `TV_SERVED_TEA_LABEL` and `stateServedTea`/`stateServedShake`
 // retired; icon and row style `served` renamed `ready` (CSS class `tv-ready`, lime); a `served` state is no longer a TV
 // state (tv_board returns none from 11-A4) and renders as unknown.
+// 11 B5 (ux §5, C-6; UX-AC-17): `tvOverflowText(waiting, ready = 0)` = "+{r} more ready · +{w} more waiting", each part
+// only when > 0 ('' when both are 0); the 06 one-argument call keeps "+{n} more waiting".
 // Every expected string is typed here from UX §4, never imported from the module. Special characters are written as
 // escapes so no editor or font can swap them: EN DASH U+2013, HORIZONTAL ELLIPSIS U+2026, MIDDLE DOT U+00B7.
 //
@@ -22,7 +24,9 @@ type LabelsModule = {
   TV_START_WATCHDOG_MS: number;
   TV_COPY: Record<string, string>;
   tvStateDisplay(kind: TvKind, state: string): { label: string; icon: TvIcon };
-  tvOverflowText(n: number): string;
+  // 11 B5 (ux §5, C-6): waiting = hidden queued + preparing, ready = hidden ready (optional, default 0; the 06 call
+  // tvOverflowText(n) keeps its meaning).
+  tvOverflowText(waiting: number, ready?: number): string;
   tvConnectionText(c: TvConnection, lastOkIst: string | null): string;
   TV_CSS: string;
   TV_NOSCRIPT_CSS: string;
@@ -151,6 +155,20 @@ describe('tv-labels: copy and constants', () => {
     const { tvOverflowText } = await load();
     expect(tvOverflowText(1)).toBe('+1 more waiting');
     expect(tvOverflowText(3)).toBe('+3 more waiting');
+  });
+
+  it('11 B5 tvOverflowText(waiting, ready): "+{r} more ready · +{w} more waiting", each part only when > 0, ready first (ux §5, C-6)', async () => {
+    const { tvOverflowText } = await load();
+    expect(tvOverflowText(1, 1)).toBe(`+1 more ready ${MIDDOT} +1 more waiting`); // UX-AC-17
+    expect(tvOverflowText(3, 2)).toBe(`+2 more ready ${MIDDOT} +3 more waiting`);
+    expect(tvOverflowText(0, 2)).toBe('+2 more ready');
+    expect(tvOverflowText(3, 0)).toBe('+3 more waiting');
+    expect(tvOverflowText(0, 0)).toBe('');
+    expect(tvOverflowText(0)).toBe('');
+    // the separator is space, U+00B7 MIDDLE DOT, space (not a bullet or a period)
+    const both = tvOverflowText(4, 5);
+    expect([...both].filter((c) => c.codePointAt(0)! > 0x7e).map((c) => c.codePointAt(0))).toStrictEqual([0xb7]);
+    expect(both.split(` ${MIDDOT} `)).toStrictEqual(['+5 more ready', '+4 more waiting']);
   });
 
   it('tvConnectionText: 4 connections, with and without a time', async () => {

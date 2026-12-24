@@ -3,30 +3,24 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import { colors } from '../../lib/theme';
 
-// Counter tab bar (05 UX §2a 7, §2b, §0 8): fixed at the bottom of the Queue, two half-width tabs ≥ 64 dp that grow
-// with the font (minHeight, no fixed height). Selected: green fill, paper text, bold and a 3 dp top underline plus
-// `accessibilityState.selected` (never colour alone). Badges are the counts the screen passes; the Shake badge
-// excludes "Waiting for tea", which is spoken in the Shake tab's label only.
+// Counter tab bar (05 UX §2a 7, §2b, §0 8; 11 B2 ux §2a 8, §2b): fixed at the bottom of the Queue, three third-width
+// tabs ≥ 64 dp that grow with the font (minHeight, no fixed height). Selected: green fill, paper text, bold and a 3 dp
+// top underline plus `accessibilityState.selected` (never colour alone). Badges are the counts the screen passes.
 
-type Kind = 'tea' | 'shake';
+export type CounterTab = 'tea' | 'shake' | 'postserve';
 
 type Props = {
-  selected: Kind;
+  selected: CounterTab;
   teaCount: number;
   shakeCount: number;
-  /** Visits whose shake waits for tea (spoken in the Shake label when > 0; never in the badge). */
-  waitingCount?: number;
-  /** false before the screen's first good read (05 B4b designer ruling, §2f): "Tea" / "Shake", no counts. */
+  /** Served teas whose shake is still locked (the Post-serve tab). */
+  postServeCount: number;
+  /** false before the screen's first good read (05 B4b designer ruling, §2f): "Tea" / "Shake" / "Post-serve", no counts. */
   countsKnown?: boolean;
-  onSelect(kind: Kind): void;
+  onSelect(kind: CounterTab): void;
 };
 
-export function CounterTabBar({ selected, teaCount, shakeCount, waitingCount = 0, countsKnown = true, onSelect }: Props) {
-  const shakeLabel = !countsKnown
-    ? 'Shake counter'
-    : waitingCount > 0
-      ? `Shake counter, ${shakeCount} orders, ${waitingCount} waiting for tea`
-      : `Shake counter, ${shakeCount} orders`;
+export function CounterTabBar({ selected, teaCount, shakeCount, postServeCount, countsKnown = true, onSelect }: Props) {
   // Edge-to-edge: on Android 3-button navigation the system nav bar covers the window bottom (owner B9(g), #68). The bar
   // pads itself by the dynamic bottom inset (0 with gesture navigation), so the tabs keep their own size above it.
   // The provider is ExpoRoot's SafeAreaProvider; without one (bare component renders) the inset is 0.
@@ -38,15 +32,28 @@ export function CounterTabBar({ selected, teaCount, shakeCount, waitingCount = 0
         kind="tea"
         selected={selected === 'tea'}
         text={countsKnown ? `Tea · ${teaCount}` : 'Tea'}
-        label={countsKnown ? `Tea counter, ${teaCount} orders` : 'Tea counter'}
+        label={countsKnown ? `Tea counter, ${teaCount} ${teaCount === 1 ? 'token' : 'tokens'}` : 'Tea counter'}
         onSelect={onSelect}
       />
-      <Tab kind="shake" selected={selected === 'shake'} text={countsKnown ? `Shake · ${shakeCount}` : 'Shake'} label={shakeLabel} onSelect={onSelect} />
+      <Tab
+        kind="shake"
+        selected={selected === 'shake'}
+        text={countsKnown ? `Shake · ${shakeCount}` : 'Shake'}
+        label={countsKnown ? `Shake counter, ${shakeCount} ${shakeCount === 1 ? 'token' : 'tokens'}` : 'Shake counter'}
+        onSelect={onSelect}
+      />
+      <Tab
+        kind="postserve"
+        selected={selected === 'postserve'}
+        text={countsKnown ? `Post-serve · ${postServeCount}` : 'Post-serve'}
+        label={countsKnown ? `Post-serve, ${postServeCount} ${postServeCount === 1 ? 'tea' : 'teas'} waiting for Tea done` : 'Post-serve'}
+        onSelect={onSelect}
+      />
     </View>
   );
 }
 
-function Tab({ kind, selected, text, label, onSelect }: { kind: Kind; selected: boolean; text: string; label: string; onSelect(kind: Kind): void }) {
+function Tab({ kind, selected, text, label, onSelect }: { kind: CounterTab; selected: boolean; text: string; label: string; onSelect(kind: CounterTab): void }) {
   return (
     <Pressable
       testID={`queue-tab-${kind}`}
