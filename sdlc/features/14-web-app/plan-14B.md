@@ -200,7 +200,7 @@ Basis: architecture.md D-71 (a)–(h), plan.md W-1..W-6 and R1–R17, spec §3.1
     - Writes only by pool staff/members at throwaway centres. No name, phone or token in titles or URLs (ux §0.11).
   - Size 1.4 (≈ 6 h elapsed; R23 drops the mirror, R27 drops one staff-spec pass per run).
 
-- [ ] **B3. Not served, cancel and refund on web** (**single**: drives `queue-action` `cancel` with `refund:true` and `refund`, the ledger refund writers (D-55). Never batched, by the CLAUDE.md "ledger/credit writes" rule, I-5 precedent).
+- [x] **B3. Not served, cancel and refund on web** (**single**: drives `queue-action` `cancel` with `refund:true` and `refund`, the ledger refund writers (D-55). Never batched, by the CLAUDE.md "ledger/credit writes" rule, I-5 precedent).
   - **Interfaces:**
     - `CancelSheet.tsx` R12 spreads only: the request body, idempotency handling and copy are unchanged.
     - `NotServedScreen.tsx` Refresh + R12B.
@@ -630,3 +630,11 @@ Not recommended to cut: B3, B4, the tap counts, B5's Android run.
 - **R1.1 follow-up:** keyboard press within ~0.3 s of opening the cancel sheet from the token menu is lost (menu ModalFocusTrap exit vs R47b guard); fix by deferring the cancel sheet's focus until the menu dialog has left.
 - **Assumptions:** [Certain] the change is timing-only, no assertion weakened; [Likely] green in all 3 projects (diag run showed keyboard works once the menu has left).
 - **Next:** CI run of this commit = B3 green candidate → verifier.
+
+#### verifier · B3 · 2026-12-24
+- Read: 3c753b9, a707fea, b91714f, aaa0910, 167e2a8, 71845fd, 3901210, c6c1a1f; reds 51585439708 (`unit` 159437776245, `web-app e2e` 159437776421), 51592476160 (`unit` 159461105381), R47b unit red reproduced locally (167e2a8 vs aaa0910), e2e red of record 51599783641 (159485713368); green ci 51623827934 on c6c1a1f.
+- State: PASS (orchestrator records). Only approved edit #2 (l.154, 8 names); same-step changes limited to the tester's own new B3 cases; c6c1a1f = owner-approved wait (24 Dec ~21:25) + mouse test, diag trace fully removed, no assertion removed (the keyboard test never asserted chip focus/aria-checked). Credits: refunds only via real `queue-action`, exactly one +1 refund + notes + audit, recovery same key, guest none, pool members at `e2e-tmp-*` only. Builder files ⊆ B3 + R46/R47 rows; request path unchanged; native unchanged; green attempt 1 (web-app e2e 335/0/20).
+- Process: builder L-8 slip (71845fd during 51603665095, cancelled; not evidence). Nits for the tester: one-line record of the R47b red cases (167e2a8) at the next handoff; `pinLoginBudget.prepare(7)` → 8 in staff-cancel.spec. Local-only QueueScreen jest timeout under parallel load (passes alone; CI green) — not a B3 defect.
+- R1.1 follow-up: keyboard press within ~0.3 s of opening the cancel sheet from the token menu is lost (menu ModalFocusTrap exit vs R47b guard).
+- Next: B4 (tester red in progress).
+
