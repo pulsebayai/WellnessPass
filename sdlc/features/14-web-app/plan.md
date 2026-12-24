@@ -1368,3 +1368,16 @@ Checked against spec (approved), ux f15d68f, architecture.md, CLAUDE.md, and 11'
 - **testIDs:** none.
 - **Assumptions:** [Certain] case 12 was the only broken pin. [Likely] case 18 plus edited case 12 together are stronger than the old check. [Likely] the CORS step env is exactly `WEB_APP_ORIGIN` + token per §4.5 ("same expressions, no other line").
 - **Next:** orchestrator pushes after S15c is green and records the CI `unit` red. Then the builder does S15d (`deploy.yml`, `scripts/web-app-build.ts`), followed by a full green run and the verifier.
+
+### Builder — batch W-S15C (S15c: R35 + R36) · 24 Dec
+- **Read:** CLAUDE.md, architecture.md, plan S15c + Files rows l.51/l.53, spec §6.3 R35 and T6 "S15 ruling tests", tester handoff (0818d5d), `useWebDialog.web.test.ts`, `lib/useWebDialog.web.ts`, `app/scan.web.tsx`.
+- **Produced:** `build: 14 S15c R35 Escape closes a web dialog once + R36 /scan Back to home button role` (90f5344), exactly two files:
+  - `apps/mobile/src/lib/useWebDialog.web.ts` (R35): the handled Escape keydown also calls `stopPropagation` and sets `swallowKeyUp`; a document capture `keyup` listener while open swallows the matching Escape keyup once; on cleanup with `swallowKeyUp` still set, a one-shot capture `keyup` listener swallows the first Escape keyup and removes itself then or after `KEYUP_SWALLOW_MS = 1000`. Tab trap, focus and restore unchanged.
+  - `apps/mobile/src/app/scan.web.tsx` (R36): `accessibilityRole="button"` on the "Back to home" `Pressable`, nothing else.
+  - Native `useWebDialog.ts` and `BottomSheet.tsx` were not touched. No testIDs were added (the tester listed none). No test path was edited.
+- **Local:** `pnpm lint` 0, `pnpm typecheck` 0, `pnpm --filter @wp/mobile test` 63 suites / 919 tests pass.
+- **Green:** ci **51508324022** on 90f5344, every job success incl. `unit` and `web-app e2e`. Pushed after red run 51505861366 had finished (L-8).
+- **Deviations from plan:** none.
+- **State:** W-S15C built and green, ready for the verifier (red 51505861366: `unit` 159175473419, `web-app e2e` 159175473580; green 51508324022). This handoff commit is local and unpushed: the tester's S15d `test:` commit 64b71a2 sits below it, and the orchestrator pushes both.
+- **Assumptions:** [Certain] CI results above. [Likely] in the browser the dialog unmounts between keydown and keyup, so the one-shot path is the one that swallows RNW's keyup; the in-open path covers a parent that closes later.
+- **Next:** verifier W-S15C, then tick S15c; then S15d (push, red, builder).
