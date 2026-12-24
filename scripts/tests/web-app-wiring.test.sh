@@ -84,6 +84,14 @@
 #      byte-equal to main's.
 #  17. regression.yml names no WP_WEB and no EXPO_PUBLIC_WP_SCAN_HOOK and still holds every line of main's file, in order
 #      (new steps only, no existing line changed).
+# S15d (ruling R39, spec §4.5 "Secret scope in the deploy job"; owner-approved edit of case 12, 24 Dec):
+#  12. (edited) the "additions only" subsequence excludes exactly main's three job-level secret lines.
+#  18. the deploy job env holds only TARGET and PROJECT_REF; SUPABASE_ACCESS_TOKEN is in the step env of exactly
+#      "Database migrations + Edge Functions" and "Web-app origin for the functions (CORS)", SUPABASE_DB_PASSWORD of
+#      exactly the first, PIN_LOGIN_FORWARD_SECRET of exactly the first and "Web (Vercel)", each with its
+#      `${{ secrets.<NAME> }}` expression; "Web app (Vercel, prebuilt)" keeps exactly its S13 env; no step's run
+#      references one of the three without it in its own env; every step running the supabase CLI holds the access
+#      token; "Database migrations + Edge Functions" and "Web (Vercel)" are otherwise unchanged.
 # Never reads or prints a secret value.
 set -uo pipefail
 export LC_ALL=C
@@ -517,8 +525,12 @@ check "deploy.yml: every vercel@ is the same pinned x.y.z version (got: $(tr '\n
 check 'deploy.yml names no WP_WEB' bash -c '! grep -Eq "(^|[^A-Za-z0-9_])WP_WEB([^A-Za-z0-9_]|$)" "$1"' _ "$DEPLOY_WF"
 check 'deploy.yml: no echo/printf/tee of $VERCEL_WEB_APP_PROJECT_ID or $VERCEL_WEB_APP_BYPASS' \
   bash -c '! grep -E "(echo|printf|tee)" "$1" | grep -Eq "\\\$\{?VERCEL_WEB_APP_(PROJECT_ID|BYPASS)"' _ "$DEPLOY_WF"
-check "deploy.yml still holds every line of main's deploy.yml, in order (additions only)" \
-  subsequence "$FIX13/deploy.main.yml" "$DEPLOY_WF"
+# Owner-approved edit (24 Dec ~09:45 IST, S15d, ruling R39): main's three job-level secret lines move to their step
+# envs, so they are excluded here; case 18 pins where they go. The fixture stays byte-equal to main.
+check "deploy.yml still holds every line of main's deploy.yml except the three R39 job-level secret lines, in order (additions and R39 moves only)" \
+  subsequence <(grep -vxF -e '      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}' \
+                       -e '      SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}' \
+                       -e '      PIN_LOGIN_FORWARD_SECRET: ${{ secrets.PIN_LOGIN_FORWARD_SECRET }}' "$FIX13/deploy.main.yml") "$DEPLOY_WF"
 
 echo "# 13. regression.yml: Web-app CORS against hosted (own step, I-2)"
 RJ="$(job_of "$REG_WF" suite)"
@@ -632,6 +644,89 @@ check 'regression.yml names no WP_WEB' bash -c '! grep -Eq "(^|[^A-Za-z0-9_])WP_
 check 'regression.yml names no EXPO_PUBLIC_WP_SCAN_HOOK' bash -c '! grep -q EXPO_PUBLIC_WP_SCAN_HOOK "$1"' _ "$REG_WF"
 check "regression.yml still holds every line of main's regression.yml, in order (new steps only)" \
   subsequence "$FIX13/regression.main.yml" "$REG_WF"
+
+echo "# 18. S15d R39: deploy secrets scoped to the steps that use them"
+R39_NAMES=(SUPABASE_ACCESS_TOKEN SUPABASE_DB_PASSWORD PIN_LOGIN_FORWARD_SECRET)
+mapfile -d $'\036' -t STEPS < <(all_steps <<<"$DJ")
+mapfile -d $'\036' -t FIX_DSTEPS < <(all_steps <<<"$(job_of "$FIX13/deploy.main.yml" deploy)")
+# Names mapped in a step's own `env:` block (10-space keys under the 8-space `env:`).
+step_env_names() {
+  awk '/^        env:[[:space:]]*$/ { e = 1; next } e && /^ {0,8}[^ ]/ { e = 0 } e && /^          [A-Za-z_][A-Za-z0-9_]*:/ { sub(/^ +/, ""); sub(/:.*/, ""); print }' <<<"$1"
+}
+job_env_names="$(grep -E '^      [A-Za-z_][A-Za-z0-9_]*:' <<<"$DJ_ENV" | sed -E 's/^ +//; s/:.*//' | sort | tr '\n' ' ')"
+check "deploy job env holds exactly TARGET and PROJECT_REF (got: $job_env_names)" test "$job_env_names" = 'PROJECT_REF TARGET '
+for n in "${R39_NAMES[@]}"; do
+  check "deploy job env does not name $n" bash -c '! grep -Eq "(^|[^A-Za-z0-9_])$1([^A-Za-z0-9_]|$)" <<<"$2"' _ "$n" "$DJ_ENV"
+done
+i_db=$(named_step 'Database migrations + Edge Functions')
+i_cors=$(named_step 'Web-app origin for the functions (CORS)')
+i_webs=$(named_step 'Web (Vercel)')
+i_wapp=$(named_step 'Web app (Vercel, prebuilt)')
+for pair in "i_db:Database migrations + Edge Functions" "i_cors:Web-app origin for the functions (CORS)" \
+            "i_webs:Web (Vercel)" "i_wapp:Web app (Vercel, prebuilt)"; do
+  v="${pair%%:*}"; check "R39: step \"${pair#*:}\" found once in deploy.yml" test "${!v}" -ge 0
+done
+# want[name] = the step indices (sorted, space-separated) whose env must map it.
+declare -A want=(
+  [SUPABASE_ACCESS_TOKEN]="$(printf '%s\n' "$i_db" "$i_cors" | sort -n | tr '\n' ' ')"
+  [SUPABASE_DB_PASSWORD]="$i_db "
+  [PIN_LOGIN_FORWARD_SECRET]="$(printf '%s\n' "$i_db" "$i_webs" | sort -n | tr '\n' ' ')"
+)
+for n in "${R39_NAMES[@]}"; do
+  have=""
+  for i in "${!STEPS[@]}"; do
+    if step_env_names "${STEPS[$i]}" | grep -qx "$n"; then have+="$i "; fi
+  done
+  check "R39: $n is in the step env of exactly the listed steps (want indices: ${want[$n]}; got: ${have:-none})" test "$have" = "${want[$n]}"
+  for i in ${want[$n]}; do
+    [ "$i" -ge 0 ] || continue
+    check "R39: step $i maps $n: \${{ secrets.$n }} in its own env" \
+      bash -c '[ "$(grep -Ec "^          $1:[[:space:]]*\\\$\{\{ secrets\.$1 \}\}[[:space:]]*$" <<<"$2")" = 1 ]' _ "$n" "${STEPS[$i]}"
+  done
+done
+if [ "$i_wapp" -ge 0 ]; then
+  wapp_env="$(step_env_names "${STEPS[$i_wapp]}" | sort | tr '\n' ' ')"
+  check "R39: \"Web app (Vercel, prebuilt)\" env is exactly its S13 set (got: $wapp_env)" \
+    test "$wapp_env" = 'EXPO_PUBLIC_SENTRY_DSN EXPO_PUBLIC_SUPABASE_ANON_KEY EXPO_PUBLIC_SUPABASE_URL EXPO_PUBLIC_WP_ENV VERCEL_ORG_ID VERCEL_PROJECT_ID VERCEL_TOKEN '
+fi
+if [ "$i_cors" -ge 0 ]; then
+  cors_env="$(step_env_names "${STEPS[$i_cors]}" | sort | tr '\n' ' ')"
+  check "R39: \"Web-app origin for the functions (CORS)\" env is exactly WEB_APP_ORIGIN + SUPABASE_ACCESS_TOKEN (got: $cors_env)" \
+    test "$cors_env" = 'SUPABASE_ACCESS_TOKEN WEB_APP_ORIGIN '
+fi
+for i in "${!STEPS[@]}"; do
+  R="$(run_of "${STEPS[$i]}")"
+  [ -n "$R" ] || continue
+  envn="$(step_env_names "${STEPS[$i]}")"
+  for n in "${R39_NAMES[@]}"; do
+    if grep -Ev '^[[:space:]]*#' <<<"$R" | grep -Eq "\\\$\{?$n([^A-Za-z0-9_]|$)"; then
+      check "R39: step $i references \$$n and maps it in its own env" bash -c 'grep -qx "$1" <<<"$2"' _ "$n" "$envn"
+    fi
+  done
+  if grep -Ev '^[[:space:]]*#' <<<"$R" | grep -Eq '(^|[;&|(][[:space:]]*|[[:space:]])supabase[[:space:]]+[a-z]'; then
+    check "R39: step $i runs the supabase CLI and maps SUPABASE_ACCESS_TOKEN in its own env" \
+      bash -c 'grep -qx SUPABASE_ACCESS_TOKEN <<<"$1"' _ "$envn"
+  fi
+done
+# The two pre-14 steps that gain lines: otherwise byte-equal to main's (blank lines and step-level comments ignored).
+r39_main_step() {
+  local j n
+  for j in "${!FIX_DSTEPS[@]}"; do
+    n="$(grep -E '^      (- )?name:' <<<"${FIX_DSTEPS[$j]}" | head -n 1 | sed -E 's/^      (- )?name:[[:space:]]*//')"
+    [ "$n" = "$1" ] && { printf '%s' "${FIX_DSTEPS[$j]}"; return; }
+  done
+}
+if [ "$i_db" -ge 0 ]; then
+  got="$(grep -Exv '        env:[[:space:]]*|          (SUPABASE_ACCESS_TOKEN|SUPABASE_DB_PASSWORD|PIN_LOGIN_FORWARD_SECRET): \$\{\{ secrets\.(SUPABASE_ACCESS_TOKEN|SUPABASE_DB_PASSWORD|PIN_LOGIN_FORWARD_SECRET) \}\}' <<<"${STEPS[$i_db]}")"
+  check 'R39: "Database migrations + Edge Functions" minus its new env block equals main'"'"'s step' \
+    test "$(norm "$got")" = "$(norm "$(r39_main_step 'Database migrations + Edge Functions')")"
+fi
+if [ "$i_webs" -ge 0 ]; then
+  got="$(grep -Fxv -e '          PIN_LOGIN_FORWARD_SECRET: ${{ secrets.PIN_LOGIN_FORWARD_SECRET }}' \
+                  -e '          NEXT_PUBLIC_WP_WEB_APP_URL: ${{ vars.WEB_APP_ORIGIN }}' <<<"${STEPS[$i_webs]}")"
+  check 'R39: "Web (Vercel)" minus the R39 line and the S13 NEXT_PUBLIC_WP_WEB_APP_URL line equals main'"'"'s step' \
+    test "$(norm "$got")" = "$(norm "$(r39_main_step 'Web (Vercel)')")"
+fi
 
 if [ "$fail" -ne 0 ]; then echo "web-app-wiring: FAILURES"; exit 1; fi
 echo "web-app-wiring: all checks passed"

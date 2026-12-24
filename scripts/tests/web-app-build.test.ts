@@ -886,3 +886,127 @@ describe('repo wiring (root scripts, eslint ignores, .gitignore)', () => {
     }
   });
 });
+
+// ------------------------------------------------------------------------------------------------------------------
+// (8) 14 S15d, ruling R39 (spec §4.5 "Secret scope in the deploy job", T5 "R39 tests"): `BUILD_FORBIDDEN_ENV` and
+// `checkExport(dir, env = {})` refuse any output text file holding the exact value (length ≥ 8) of a listed variable;
+// reason `<file>: contains the value of <NAME>`, never the value; a shorter or empty value is ignored; with no `env`
+// the reasons are exactly today's; `main()` passes `process.env`. Values are built at run time, never committed.
+// ------------------------------------------------------------------------------------------------------------------
+const R39_NAMES = ['SUPABASE_ACCESS_TOKEN', 'SUPABASE_DB_PASSWORD', 'PIN_LOGIN_FORWARD_SECRET', 'SUPABASE_SERVICE_ROLE_KEY', 'VERCEL_TOKEN'];
+// Distinctive, not secret-shaped (no `sb_secret_`, no JWT, no variable name inside), so only the R39 scan can match.
+const r39Value = (name: string) => ['r39', name.length.toString(36), 'Qz7vK2mWp4xT'].join('-');
+type R39Module = { checkExport: (dir: string, env?: Env) => string[]; BUILD_FORBIDDEN_ENV?: readonly string[] };
+async function loadR39(): Promise<R39Module> {
+  return (await load()) as unknown as R39Module;
+}
+const COMMON_REL = [...JS_DIR, COMMON_CHUNK].join('/');
+
+describe('S15d R39: checkExport value scan of BUILD_FORBIDDEN_ENV', () => {
+  test('BUILD_FORBIDDEN_ENV is exported and equals the five names of spec §4.5, in order', async () => {
+    const m = await loadR39();
+    assert.ok(Array.isArray(m.BUILD_FORBIDDEN_ENV), 'scripts/web-app-build.ts must export the array BUILD_FORBIDDEN_ENV');
+    assert.deepEqual([...(m.BUILD_FORBIDDEN_ENV ?? [])], R39_NAMES);
+  });
+
+  for (const name of R39_NAMES) {
+    test(`refuses the value of ${name} in a JS chunk: exactly one reason naming ${name}, never the value`, async () => {
+      const { checkExport } = await loadR39();
+      const value = r39Value(name);
+      assert.ok(value.length >= 8);
+      const dir = tmpCopy(FIX_STATIC);
+      try {
+        fs.appendFileSync(jsPath(dir, COMMON_CHUNK), `\nglobalThis.__v = '${value}';\n`);
+        const reasons = checkExport(dir, { [name]: value });
+        assert.deepEqual(reasons, [`${COMMON_REL}: contains the value of ${name}`]);
+        for (const r of reasons) assert.ok(!r.includes(value), 'a reason echoes the value');
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }
+
+  test('refuses a listed value in index.html too (every text file), reason names the file and the variable', async () => {
+    const { checkExport } = await loadR39();
+    const value = r39Value('VERCEL_TOKEN');
+    const dir = tmpCopy(FIX_STATIC);
+    try {
+      const p = path.join(dir, 'index.html');
+      fs.writeFileSync(p, read(p).replace('<title>', `<meta name="v" content="${value}" /><title>`));
+      assert.deepEqual(checkExport(dir, { VERCEL_TOKEN: value }), ['index.html: contains the value of VERCEL_TOKEN']);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('a value of exactly 8 characters is refused; a 7-character and an empty value are ignored', async () => {
+    const { checkExport } = await loadR39();
+    const dir = tmpCopy(FIX_STATIC);
+    try {
+      fs.appendFileSync(jsPath(dir, COMMON_CHUNK), "\nglobalThis.__v = 'Zq7xK2mW';\n");
+      assert.deepEqual(checkExport(dir, { SUPABASE_DB_PASSWORD: 'Zq7xK2mW' }), [`${COMMON_REL}: contains the value of SUPABASE_DB_PASSWORD`]);
+      assert.deepEqual(checkExport(dir, { SUPABASE_DB_PASSWORD: 'Zq7xK2m' }), [], '7 characters must be ignored');
+      assert.deepEqual(checkExport(dir, { SUPABASE_DB_PASSWORD: '' }), [], 'an empty value must be ignored');
+      assert.deepEqual(checkExport(dir, { SUPABASE_DB_PASSWORD: undefined }), [], 'an unset value must be ignored');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('a variable not in the list is not scanned (the public anon key is meant to be in the bundle)', async () => {
+    const { checkExport } = await loadR39();
+    const dir = tmpCopy(FIX_STATIC);
+    try {
+      fs.appendFileSync(jsPath(dir, ENTRY_CHUNK), `\nglobalThis.__k = '${ANON_JWT}';\n`);
+      assert.deepEqual(checkExport(dir, { EXPO_PUBLIC_SUPABASE_ANON_KEY: ANON_JWT }), []);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('checkExport(dir) with no env gives exactly today\'s reasons (clean fixture: none; planted: unchanged)', async () => {
+    const { checkExport } = await loadR39();
+    const value = r39Value('SUPABASE_ACCESS_TOKEN');
+    const dir = tmpCopy(FIX_STATIC);
+    try {
+      fs.appendFileSync(jsPath(dir, COMMON_CHUNK), `\nglobalThis.__v = '${value}';\n`);
+      assert.deepEqual(checkExport(dir), [], 'without env a listed value is not known, so nothing is refused');
+      fs.writeFileSync(jsPath(dir, 'e2e-scan-9f8e7d6c5b4a.js'), 'globalThis.__x = 1;\n');
+      const today = checkExport(dir);
+      assert.ok(today.length > 0 && today.every((r) => !/contains the value of/.test(r)), `unexpected reasons: ${JSON.stringify(today)}`);
+      const withEnv = checkExport(dir, { SUPABASE_ACCESS_TOKEN: value });
+      assert.deepEqual(withEnv.filter((r) => !/contains the value of/.test(r)), today, 'existing reasons must not change');
+      assert.deepEqual(withEnv.filter((r) => /contains the value of/.test(r)), [`${COMMON_REL}: contains the value of SUPABASE_ACCESS_TOKEN`]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('CLI: main() passes process.env: a VERCEL_TOKEN value in the export → exit ≠ 0, no config.json, stderr names VERCEL_TOKEN, never the value', () => {
+    const value = r39Value('VERCEL_TOKEN');
+    const sb = sandbox((d) => fs.appendFileSync(path.join(d, ...JS_DIR, COMMON_CHUNK), `\nglobalThis.__v = '${value}';\n`));
+    try {
+      assert.ok(fs.existsSync(path.join(sb.exportDir, ...JS_DIR, COMMON_CHUNK)), 'fixture export lacks the common chunk');
+      const r = runCli(sb, { ...GOOD_ENV, VERCEL_TOKEN: value });
+      assert.doesNotMatch(r.stderr, MISSING);
+      assert.notEqual(r.status, 0, 'expected a non-zero exit');
+      assert.notEqual(r.status, null, 'killed, not exited');
+      assert.ok(r.stderr.includes('contains the value of VERCEL_TOKEN'), `stderr does not name VERCEL_TOKEN: ${r.stderr.slice(0, 400)}`);
+      assert.ok(!r.stderr.includes(value) && !r.stdout.includes(value), 'the value was printed');
+      assert.equal(fs.existsSync(path.join(sb.dir, '.vercel', 'output', 'config.json')), false, 'config.json written after a refusal');
+    } finally {
+      sb.cleanup();
+    }
+  });
+
+  test('CLI: the same export without VERCEL_TOKEN in the env builds (the refusal comes from the value, not the text)', () => {
+    const value = r39Value('VERCEL_TOKEN');
+    const sb = sandbox((d) => fs.appendFileSync(path.join(d, ...JS_DIR, COMMON_CHUNK), `\nglobalThis.__v = '${value}';\n`));
+    try {
+      const r = runCli(sb, GOOD_ENV);
+      assert.equal(r.status, 0, `build exited ${r.status}: ${r.stderr.slice(0, 400)}`);
+    } finally {
+      sb.cleanup();
+    }
+  });
+});

@@ -272,6 +272,7 @@ Result is filled by the verifier (run id + pass/fail), never by the author.
 1. `apps/web/lib/landing-no-db.test.ts:47` — allow exactly `process.env.NEXT_PUBLIC_WP_WEB_APP_URL`; every other `process.env` stays forbidden — S12.
 2. `apps/web/playwright.config.ts` chromium project (l.41 today; spec says l.44) — add `testIgnore: /\/web-app\//` (additive) — S8.
 3. `apps/mobile/src/lib/webProps.web.test.ts:71` — `webRadioProps` key set + `'aria-checked'` (aligned, only adds the key; ruling R15, owner default (standing instruction 22 Dec 23:09), 24 Dec; spec T10 item 5) — S12 addendum. (Also recorded: `scripts/tests/web-app-source.test.ts:154`, R10/R12, spec T10 item 4 — S11.)
+4. `scripts/tests/web-app-wiring.test.sh:520` (S13 case 12, "additions only") — the subsequence compares against main's fixture `__fixtures__/web-app-wiring/deploy.main.yml` minus exactly its three job-level lines `SUPABASE_ACCESS_TOKEN`, `SUPABASE_DB_PASSWORD`, `PIN_LOGIN_FORWARD_SECRET` (fixture unchanged, byte-equal to main); new case 18 pins where they go (owner, 24 Dec ~09:45 IST, tester S15d L-1 option (a); ruling R39) — S15d.
 No other existing test may change. L-1 #2 (`checkin-landing.spec.ts`, `smoke.spec.ts:68`) is withdrawn (OD-4).
 
 ## Estimate
@@ -1346,3 +1347,24 @@ Checked against spec (approved), ux f15d68f, architecture.md, CLAUDE.md, and 11'
 - **State:** W-S15C red as specified; builder may start: `lib/useWebDialog.web.ts` (R35 per Files row l.51) and `app/scan.web.tsx` l.20 `accessibilityRole="button"` (R36), nothing else. `plan-14B.md` untouched and unstaged.
 - **Assumptions:** [Certain] RNW 0.21.4 `ModalContent` listens with `document.addEventListener('keyup', …, false)`, so a document capture `stopPropagation` keeps the keyup from it and from the probe. [Likely] the builder registers the capture listeners with `true` or `{ capture: true }` (the stand-in accepts both, and `once`). [Likely] case (5) expects the one-shot timer at exactly 1000 ms (`setTimeout(…, 1000)`), per spec "removes itself then or after 1000 ms".
 - **Next:** builder W-S15C → full green run → verifier reads red 51505861366 (`unit` 159175473419, `web-app e2e` 159175473580).
+
+### Tester — S15d (24 Dec)
+- **Read:** plan S15d / R39, spec §4.5 "Secret scope in the deploy job" + T5 "R39 tests", `web-app-wiring.test.sh` + `__fixtures__/web-app-wiring/*.main.yml`, `regression-wiring`, `eas-scan-hook`, `eas-build-sentry`, `web-app-build.test.ts`.
+- **L-1 sweep:** one existing pin broke under any R39-conformant `deploy.yml`: S13 case 12 (`web-app-wiring.test.sh:520`, exact-line subsequence against `deploy.main.yml` l.35/36/38). Proven on a throwaway `git archive` copy of HEAD with the R39 move applied to `deploy.yml` (177 ok before; 1 FAIL after, that case only). The other files were unaffected. Owner approved option (a) on 24 Dec ~09:45 IST; recorded as approved edit #4 above.
+- **Produced (this `test:` commit, not pushed):** `web-app-wiring.test.sh`: case 12 edited per #4; new case 18 (job env exactly `TARGET`/`PROJECT_REF`; each of the three secrets in exactly its §4.5 step envs with its `${{ secrets.… }}` expression; CORS step env exactly `WEB_APP_ORIGIN` + `SUPABASE_ACCESS_TOKEN`; web-app step env exactly its S13 set; no `run` references one of the three without it in its own env; every `supabase` CLI step holds the access token; "Database migrations + Edge Functions" and "Web (Vercel)" otherwise equal to main's). `web-app-build.test.ts`: appended describe "S15d R39" (10 cases; values built at run time).
+- **Red (local, L-9; CI `unit` red to be recorded by the orchestrator after push):**
+  - `bash scripts/tests/web-app-wiring.test.sh` → exit 1, 184 ok, 18 FAIL, all in case 18. The edited case 12 is ok. Failures: job env still holds the three names (4 FAILs); step-env placement and expression for each name, none mapped (8); CORS env lacks the token (1); steps 6/9 reference a secret without it in their own env (3); steps 6/7 run the supabase CLI without the token in their own env (2).
+  - `node --test scripts/tests/web-app-build.test.ts` → 69 tests, 59 pass, 10 fail, all in "S15d R39":
+    - `BUILD_FORBIDDEN_ENV` is not exported.
+    - The 5 per-name cases, the index.html case and the 8/7-character case get `[]` (no value scan yet).
+    - The no-env case's final assertion finds no value reason.
+    - The CLI case exits 0 (`main()` does not pass `process.env`).
+  - The two control cases pass: a variable not in the list is not scanned, and the CLI without `VERCEL_TOKEN` builds.
+- **Shapes for the builder:**
+  - `deploy.yml` job env only `TARGET`, `PROJECT_REF`.
+  - "Database migrations + Edge Functions" gets a new `env:` with the three secrets (`${{ secrets.<NAME> }}`).
+  - "Web-app origin for the functions (CORS)" adds `SUPABASE_ACCESS_TOKEN`; "Web (Vercel)" adds `PIN_LOGIN_FORWARD_SECRET`; nothing else changes.
+  - `scripts/web-app-build.ts` exports `BUILD_FORBIDDEN_ENV` (the five names, in order). `checkExport(dir, env = {})` adds the reason `<relative file>: contains the value of <NAME>` (same `f` as existing reasons) for a string value of length ≥ 8. `main()` passes `process.env`. Existing reasons are unchanged.
+- **testIDs:** none.
+- **Assumptions:** [Certain] case 12 was the only broken pin. [Likely] case 18 plus edited case 12 together are stronger than the old check. [Likely] the CORS step env is exactly `WEB_APP_ORIGIN` + token per §4.5 ("same expressions, no other line").
+- **Next:** orchestrator pushes after S15c is green and records the CI `unit` red. Then the builder does S15d (`deploy.yml`, `scripts/web-app-build.ts`), followed by a full green run and the verifier.
