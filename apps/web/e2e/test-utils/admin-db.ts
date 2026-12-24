@@ -50,7 +50,30 @@ export type ThrowawayUser = { id: string; phoneE164: string; local: string; name
 const created: string[] = [];
 let seq = 0;
 // +91 90000 5xxxx: same throwaway range as the Deno tests; hosted re-runs never collide with fixtures (…0000x).
-const nextPhone = () => `+91900005${String(Math.floor(Math.random() * 10000)).padStart(4, '0')}`;
+// 11 B4 (L-10 / flake follow-up from the B3 verifier: `center-pinning.spec.ts:225`, 02 T2): a number is never handed
+// out twice in one run. Before, each draw was independent (≈ 50 draws over 10,000 numbers: a repeat in roughly one run
+// in ten), so a test could get the phone of a user an earlier test of the same run had created and not yet deleted,
+// and then read that user as "created" by the action under test. Every number drawn here is appended to a per-run
+// file (Playwright restarts the worker after a failure, so memory alone would forget earlier draws) and a draw retries
+// until it finds one that is not in it.
+export function phoneLedgerPath(id = runId()): string {
+  return path.join(process.env.RUNNER_TEMP ?? os.tmpdir(), `wp-e2e-${id}-phones.txt`);
+}
+function drawnPhones(): Set<string> {
+  const file = phoneLedgerPath();
+  if (!fs.existsSync(file)) return new Set();
+  return new Set(fs.readFileSync(file, 'utf8').split('\n').map((l) => l.trim()).filter(Boolean));
+}
+const nextPhone = (): string => {
+  const used = drawnPhones();
+  if (used.size >= 9000) throw new Error('admin-db: this run has used up the +91 90000 5xxxx range');
+  for (;;) {
+    const phone = `+91900005${String(Math.floor(Math.random() * 10000)).padStart(4, '0')}`;
+    if (used.has(phone)) continue;
+    fs.appendFileSync(phoneLedgerPath(), `${phone}\n`);
+    return phone;
+  }
+};
 
 /** Creates a member-only user (no role, no app_role written) whose PIN is the fixture PIN. Recorded for teardown. */
 export async function createThrowawayUser(): Promise<ThrowawayUser> {
@@ -327,7 +350,7 @@ export async function trackUserByPhone(phoneE164: string): Promise<string | null
   return id;
 }
 
-/** A random unused-looking +91 90000 5xxxx number (not created in GoTrue). */
+/** A random +91 90000 5xxxx number not handed out before in this run (not created in GoTrue). */
 export function throwawayPhone(): string {
   return nextPhone();
 }

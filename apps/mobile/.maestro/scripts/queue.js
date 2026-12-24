@@ -22,11 +22,16 @@
 //   expect_visit  PHONE, CENTER, TOKEN, STATUS [, TEA, SHAKE, REFUNDED] → as the member: exactly one my_visits row at
 //                                         CENTER with that token today; its status (and tea_state / shake_state /
 //                                         refunded when given) must equal the inputs. Sets output.visitId.
-//   counts        CENTER                → the counts the Queue should show for CENTER today (active visits of the
-//                                         current IST service day, as staff_queue): output.teaCount (tea queued/
-//                                         preparing/served), output.shakeCount (shake queued/preparing),
-//                                         output.waitingCount (shake locked, tea open), output.waitingPart
-//                                         (", <n> waiting for tea" or "").
+//   counts        CENTER [, FILTER]     → the tab badges the Queue of the fixture staff of CENTER should show today
+//                                         (active visits of the current IST service day, as staff_queue; 11 B7, ux §2b
+//                                         as built in B2: QueueScreen `badge`): FILTER mine (default) or all.
+//                                         output.teaCount = teas queued + (mine: teas preparing/ready owned by the
+//                                         fixture staff | all: every tea preparing/ready); output.shakeCount = the
+//                                         same rule for shakes; output.postServeCount = served teas whose shake is
+//                                         still locked (no filter). (05–11-A waitingCount/waitingPart retired: the
+//                                         Shake tab no longer has a Waiting-for-tea section.) 11 B9: also
+//                                         output.teaTab / shakeTab / postServeTab = the exact spoken tab labels
+//                                         ("Tea counter, 1 token", "Post-serve, 2 teas waiting for Tea done"; N-4).
 //   end           PHONE, CENTER         → clean-up: the pool member's active visits at CENTER are cancelled without
 //                                         refund (reason "Maestro clean-up"); none → nothing. Never fails on "none".
 // 07-B B10b (spec-07b Test strategy §8, UX-AC-B4/B12/B13; D-65). Guest visits have no account, so these three actions
@@ -53,7 +58,27 @@
 //                                         step, never cancelled); then no open order (preparing/ready) may still be
 //                                         owned by the fixture staff, else it fails. A visit that ended meanwhile
 //                                         (visit_not_active) counts as drained. Sets output.drained.
-/* global http, output, SUPABASE_URL, SERVICE_ROLE_KEY, FIXTURE_PIN, ACTION, AS, PHONE, CENTER, TOKEN, STATUS, TEA, SHAKE, REFUNDED, END_REASON */
+// 11 B2 (spec Test strategy §5 "One emulator = one UI user", C-1; ux §9 fixtures): the colleague of the signed-in
+// fixture staff …0002 is a POOL staff member "E2E Tmp Maestro Staff <n>" (+91 90000 6xxxx–9xxxx, made by
+// checkin.js create_pool, fixture PIN, never a membership, never deleted) acting through queue-action with its OWN
+// session (pin-login + FIXTURE_PIN, signed out afterwards, scope local). E2E Center only (`guestCenterId()` first),
+// ephemeral stack only (guard above), prints nothing; a failure names the status and the code only.
+//   staff_create  PHONE, CENTER         → PHONE must be a fresh pool account ("E2E Tmp Maestro Member <n>" or already
+//                                         "E2E Tmp Maestro Staff <n>") with NO membership anywhere; renames it to
+//                                         "E2E Tmp Maestro Staff <n>" and gives it one active `staff` role at E2E
+//                                         Center (service role, as checkin.js staff_role). Sets output.staffName,
+//                                         output.staffPhone.
+//   start_as      PHONE, CENTER, TOKEN, KIND (tea|shake)              → as that staff member: queue-action
+//                                         {action:'start', orderId} for KIND of today's active visit TOKEN at the
+//                                         centre; must answer ok:true (not a noop).
+//   step_as       PHONE, CENTER, TOKEN, KIND, EXPECTED (preparing|ready|served) → as that staff member: queue-action
+//                                         {action:'step', orderId, expectedState: EXPECTED}; must answer ok:true.
+// 11 B4 (spec Test strategy §5 staff-takeover; ux §2e, §2h; UX-AC-10): the colleague takes over the UI user's token.
+//   takeover_as   PHONE, CENTER, TOKEN, KIND (tea|shake)              → as that pool staff member: reads the order's
+//                                         current owner (service role; the order must be preparing/ready with an
+//                                         owner that is not the pool staff), then queue-action {action:'takeover',
+//                                         orderId, expectedOwnerId: <that owner>}; must answer ok:true (not a noop).
+/* global http, output, SUPABASE_URL, SERVICE_ROLE_KEY, FIXTURE_PIN, ACTION, AS, PHONE, CENTER, TOKEN, STATUS, TEA, SHAKE, REFUNDED, END_REASON, KIND, EXPECTED, FILTER */
 if (typeof SUPABASE_URL === 'undefined' || typeof SERVICE_ROLE_KEY === 'undefined' || !SUPABASE_URL || !SERVICE_ROLE_KEY) {
   throw new Error('queue.js needs maestro -e SUPABASE_URL=... -e SERVICE_ROLE_KEY=... (android-e2e.yml)');
 }
@@ -63,6 +88,8 @@ if (!/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(SUPABASE_URL)) {
 
 var POOL_PHONE = /^\+9190000[6-9]\d{4}$/;
 var POOL_NAME_PREFIX = 'E2E Tmp Maestro Member ';
+// 11 B2: pool staff (the colleague in staff-fifo / staff-takeover); never gets a membership.
+var STAFF_NAME_PREFIX = 'E2E Tmp Maestro Staff ';
 // Fixture staff per fixture center (docs/test-data.md): the actor of a clean-up cancel.
 var STAFF = { 'e2e-center': '+919000000002', 'e2e-center-b': '+919000000005' };
 // Fixture centers are Asia/Kolkata (UTC+05:30, no DST): the service day staff_queue shows.
@@ -282,31 +309,43 @@ if (ACTION === 'checkin') {
   output.visitId = row.visit_id;
 } else if (ACTION === 'counts') {
   var qcid = centerId();
+  var qfilter = typeof FILTER !== 'undefined' && FILTER ? String(FILTER) : 'mine';
+  if (qfilter !== 'mine' && qfilter !== 'all') throw new Error('queue.js: FILTER must be mine or all');
+  var qme = one('profiles?select=id&phone_e164=eq.' + encodeURIComponent(STAFF[centerSlug()]), 'fixture staff').id;
   var visits = rows('visits?select=id&status=eq.active&center_id=eq.' + qcid + '&service_day=eq.' + istToday(), 'active visits today');
   var tea = 0;
   var shake = 0;
-  var waiting = 0;
+  var postServe = 0;
   if (visits.length) {
     var ids = visits.map(function (v) { return v.id; }).join(',');
-    var orders = rows('orders?select=visit_id,kind,state&visit_id=in.(' + ids + ')', 'orders');
+    var orders = rows('orders?select=visit_id,kind,state,owner_id&visit_id=in.(' + ids + ')', 'orders');
     var byVisit = {};
     for (var o = 0; o < orders.length; o++) {
       byVisit[orders[o].visit_id] = byVisit[orders[o].visit_id] || {};
-      byVisit[orders[o].visit_id][orders[o].kind] = orders[o].state;
+      byVisit[orders[o].visit_id][orders[o].kind] = orders[o];
     }
+    var counted = function (ord) {
+      if (!ord) return false;
+      if (ord.state === 'queued') return true;
+      if (ord.state !== 'preparing' && ord.state !== 'ready') return false;
+      return qfilter === 'all' || ord.owner_id === qme;
+    };
     for (var k = 0; k < visits.length; k++) {
       var st = byVisit[visits[k].id] || {};
-      // 11 A8: `ready` is on both tabs (spec "11-A compatibility strings").
-      var teaOpen = st.tea === 'queued' || st.tea === 'preparing' || st.tea === 'ready' || st.tea === 'served';
-      if (teaOpen) tea++;
-      if (st.shake === 'queued' || st.shake === 'preparing' || st.shake === 'ready') shake++;
-      if (st.shake === 'locked' && teaOpen) waiting++;
+      if (counted(st.tea)) tea++;
+      if (counted(st.shake)) shake++;
+      if (st.tea && st.tea.state === 'served' && st.shake && st.shake.state === 'locked') postServe++;
     }
   }
   output.teaCount = String(tea);
   output.shakeCount = String(shake);
-  output.waitingCount = String(waiting);
-  output.waitingPart = waiting > 0 ? ', ' + waiting + ' waiting for tea' : '';
+  output.postServeCount = String(postServe);
+  // 11 B9 (designer ruling N-4, ux §2b / §7 queue.plural): the exact spoken tab labels, singular at n = 1 and plural
+  // for every other n (0 included), so flows match the label the app renders without a `tokens?` alternation.
+  var noun = function (n, one, many) { return n === 1 ? one : many; };
+  output.teaTab = 'Tea counter, ' + tea + ' ' + noun(tea, 'token', 'tokens');
+  output.shakeTab = 'Shake counter, ' + shake + ' ' + noun(shake, 'token', 'tokens');
+  output.postServeTab = 'Post-serve, ' + postServe + ' ' + noun(postServe, 'tea', 'teas') + ' waiting for Tea done';
 } else if (ACTION === 'end') {
   var xm = poolProfile();
   var xcid = centerId();
@@ -423,7 +462,85 @@ if (ACTION === 'checkin') {
   var stillOpen = rows('orders?select=id&owner_id=eq.' + dActor + '&state=in.(preparing,ready)', 'open orders of the fixture staff');
   if (stillOpen.length !== 0) throw new Error('queue.js: drain left ' + stillOpen.length + ' open order(s) owned by the fixture staff');
   output.drained = String(drained);
+} else if (ACTION === 'staff_create') {
+  var sccid = guestCenterId();
+  var sp = one('profiles?select=id,display_name&phone_e164=eq.' + encodeURIComponent(poolPhone()), 'pool profile');
+  var sname = String(sp.display_name);
+  var sn = '';
+  if (sname.indexOf(POOL_NAME_PREFIX) === 0) sn = sname.slice(POOL_NAME_PREFIX.length);
+  else if (sname.indexOf(STAFF_NAME_PREFIX) === 0) sn = sname.slice(STAFF_NAME_PREFIX.length);
+  else throw new Error('queue.js: staff_create needs a Maestro pool account');
+  if (!/^\d{1,6}$/.test(sn)) throw new Error('queue.js: staff_create: unexpected pool name suffix');
+  // A staff pool account never holds a wallet (D-38: memberships are never deleted).
+  if (rows('center_memberships?select=id&user_id=eq.' + sp.id, 'memberships of the pool staff').length !== 0) {
+    throw new Error('queue.js: staff_create: the pool account already has a membership');
+  }
+  var staffName = STAFF_NAME_PREFIX + sn;
+  if (sname !== staffName) {
+    must(http.request(rest + 'profiles?id=eq.' + sp.id, {
+      method: 'PATCH',
+      headers: { apikey: SERVICE_ROLE_KEY, Authorization: 'Bearer ' + SERVICE_ROLE_KEY, 'Content-Type': 'application/json', Prefer: 'return=minimal' },
+      body: JSON.stringify({ display_name: staffName }),
+    }), [204], 'rename pool staff');
+  }
+  if (rows('role_assignments?select=id&revoked_at=is.null&user_id=eq.' + sp.id + '&center_id=eq.' + sccid, 'staff role').length === 0) {
+    must(http.post(rest + 'role_assignments', {
+      headers: { apikey: SERVICE_ROLE_KEY, Authorization: 'Bearer ' + SERVICE_ROLE_KEY, 'Content-Type': 'application/json', Prefer: 'return=minimal' },
+      body: JSON.stringify({ user_id: sp.id, role: 'staff', center_id: sccid }),
+    }), [201], 'insert pool staff role');
+  }
+  output.staffName = staffName;
+  output.staffPhone = poolPhone();
+} else if (ACTION === 'start_as' || ACTION === 'step_as') {
+  var acid = guestCenterId();
+  var ap = one('profiles?select=id,display_name&phone_e164=eq.' + encodeURIComponent(poolPhone()), 'pool staff profile');
+  if (String(ap.display_name).indexOf(STAFF_NAME_PREFIX) !== 0) throw new Error('queue.js: ' + ACTION + ' acts only as a Maestro pool staff member');
+  if (rows('role_assignments?select=id&revoked_at=is.null&role=eq.staff&user_id=eq.' + ap.id + '&center_id=eq.' + acid, 'staff role').length !== 1) {
+    throw new Error('queue.js: ' + ACTION + ': the pool staff has no active staff role at the center');
+  }
+  if (KIND !== 'tea' && KIND !== 'shake') throw new Error('queue.js: KIND must be tea or shake');
+  var aTokenNo = parseInt(String(TOKEN), 10);
+  if (!(aTokenNo >= 1 && aTokenNo <= 9999)) throw new Error('queue.js: TOKEN must be 1–9999');
+  var av = one('visits?select=id&status=eq.active&center_id=eq.' + acid + '&token_no=eq.' + aTokenNo +
+    '&service_day=eq.' + istToday(), 'active visit for the token');
+  var ao = one('orders?select=id&visit_id=eq.' + av.id + '&kind=eq.' + KIND, 'order of the visit');
+  var abody = { idempotencyKey: uuid(), orderId: ao.id };
+  if (ACTION === 'start_as') {
+    abody.action = 'start';
+  } else {
+    if (EXPECTED !== 'preparing' && EXPECTED !== 'ready' && EXPECTED !== 'served') {
+      throw new Error('queue.js: EXPECTED must be preparing, ready or served');
+    }
+    abody.action = 'step';
+    abody.expectedState = EXPECTED;
+  }
+  var aAnswer = asMember(function (user) {
+    return accepted(http.post(functions + 'queue-action', { headers: user, body: JSON.stringify(abody) }), 'queue-action ' + abody.action);
+  });
+  if (aAnswer.noop === true) throw new Error('queue.js: ' + ACTION + ' was a noop');
+  output.acted = ACTION + ' ' + KIND + ' ' + tokenText(aTokenNo);
+} else if (ACTION === 'takeover_as') {
+  var tkCid = guestCenterId();
+  var xp = one('profiles?select=id,display_name&phone_e164=eq.' + encodeURIComponent(poolPhone()), 'pool staff profile');
+  if (String(xp.display_name).indexOf(STAFF_NAME_PREFIX) !== 0) throw new Error('queue.js: takeover_as acts only as a Maestro pool staff member');
+  if (rows('role_assignments?select=id&revoked_at=is.null&role=eq.staff&user_id=eq.' + xp.id + '&center_id=eq.' + tkCid, 'staff role').length !== 1) {
+    throw new Error('queue.js: takeover_as: the pool staff has no active staff role at the center');
+  }
+  if (KIND !== 'tea' && KIND !== 'shake') throw new Error('queue.js: KIND must be tea or shake');
+  var xTokenNo = parseInt(String(TOKEN), 10);
+  if (!(xTokenNo >= 1 && xTokenNo <= 9999)) throw new Error('queue.js: TOKEN must be 1–9999');
+  var xv = one('visits?select=id&status=eq.active&center_id=eq.' + tkCid + '&token_no=eq.' + xTokenNo +
+    '&service_day=eq.' + istToday(), 'active visit for the token');
+  var xo = one('orders?select=id,state,owner_id&visit_id=eq.' + xv.id + '&kind=eq.' + KIND, 'order of the visit');
+  if (xo.state !== 'preparing' && xo.state !== 'ready') throw new Error('queue.js: takeover_as: the order is not open');
+  if (typeof xo.owner_id !== 'string' || xo.owner_id === xp.id) throw new Error('queue.js: takeover_as: the order has no other owner');
+  var xbody = { action: 'takeover', idempotencyKey: uuid(), orderId: xo.id, expectedOwnerId: xo.owner_id };
+  var xAnswer = asMember(function (user) {
+    return accepted(http.post(functions + 'queue-action', { headers: user, body: JSON.stringify(xbody) }), 'queue-action takeover');
+  });
+  if (xAnswer.noop === true) throw new Error('queue.js: takeover_as was a noop');
+  output.acted = ACTION + ' ' + KIND + ' ' + tokenText(xTokenNo);
 } else {
-  throw new Error('queue.js: ACTION must be checkin, tea_done, expect_visit, counts, end, last_guest, expect_guest, end_guests or drain');
+  throw new Error('queue.js: ACTION must be checkin, tea_done, expect_visit, counts, end, last_guest, expect_guest, end_guests, drain, staff_create, start_as, step_as or takeover_as');
 }
 output.queue = ACTION + ' ok';

@@ -194,7 +194,7 @@ function Column({ kind, column }: { kind: TvKind; column: TvColumn | null }): Re
         ))}
       {column !== null && (
         <p data-testid={`tv-overflow-${kind}`} className="tv-overflow">
-          {column.more > 0 ? tvOverflowText(column.more) : ''}
+          {column.more > 0 || column.moreReady > 0 ? tvOverflowText(column.more, column.moreReady) : ''}
         </p>
       )}
     </section>

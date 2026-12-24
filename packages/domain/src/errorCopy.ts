@@ -286,7 +286,8 @@ export function errorCopy(code: ErrorCode, ctx: ErrorCopyContext): string {
       return GENERIC;
     // 11-A (spec "11-A compatibility strings", C-3/C-4): staff queue only; owner_changed copy (takeover) is 11-B.
     case 'not_next':
-      return queue ? `Token ${need(ctx.token, 'token', code)} is older. Start it first.` : GENERIC;
+      // 11 B2 (N-1): a refusal without a token (older order from an earlier service day) → the generic line.
+      return queue && ctx.token !== undefined ? `Token ${ctx.token} is older. Start it first.` : GENERIC;
     case 'open_token_exists':
       if (!queue) return GENERIC;
       if (ctx.otherCenter !== undefined) return `Finish your token at ${ctx.otherCenter} first.`;

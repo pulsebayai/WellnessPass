@@ -3,13 +3,18 @@
 # check in by script, b first, then a1–a4, so the Tea list is longer than the screen. Fixture staff …0002 serves b's
 # tea and b marks it done (scripts/queue.js tea_done, own session), so b's shake is in the shake queue. Then: scroll
 # the Tea tab to a4, switch to Shake and advance b's shake, switch back: each tab shows the server state, the Tea tab
-# is still scrolled to a4 (its button is on screen above the tab bar with no new scroll), and the tab badges
-# (accessibility labels) equal the server's counts of each main list (the Shake badge excludes "Waiting for tea",
-# which is spoken in the Shake label only). Every visit started here is ended in onFlowComplete.
+# is still scrolled to a4 (its card is on screen above the tab bar with no new scroll), and the tab badges
+# (accessibility labels) equal the server's counts (scripts/queue.js counts, My queue filter as built in B2).
+# Every visit started here is ended in onFlowComplete.
 # 11 A8 compat (E-16; strict FIFO start AC-7, one open token per person AC-4/AC-8): a4 can no longer be started while
-# a1–a3 wait, and an open a4 would block b's shake Start, so a4 stays queued ("Start preparing"); a1 (FIFO-first) is
-# served to "Served, drinking" before the switch and must still show it after the switch back (server state, AC-33 /
-# UX-AC-7); the shake advanced is b's (Start preparing → Mark ready); queue.js drain runs before and after the flow.
+# a1–a3 wait, and an open a4 would block b's shake Start, so a4 stays queued; a1 (FIFO-first) is served before the
+# switch (Start preparing → Mark ready → Mark served), so this phone holds no open token; the shake advanced is b's
+# (Start preparing → Mark ready); queue.js drain runs before and after the flow.
+# 11 B7 (E-16 on the B2–B4 queue; ux §2b–§2d, §2f): a served tea leaves the Tea tab for the Post-serve tab (a1 is
+# checked there after the switch back, with its Tea done, server `TEA: served`); a4, not the oldest New token, shows
+# no primary ("In line", spoken "new, in line"); summaries carry "checked in …" / "started by you"; tab labels say
+# "tokens"; the Shake tab has no Waiting-for-tea section, so its label speaks no waiting count; Post-serve's badge is
+# checked too.
 appId: com.pulsebay.wellnesspass
 name: Staff counter switch
 onFlowStart:
@@ -61,9 +66,12 @@ onFlowComplete:
     visible: { id: "queue-tab-tea" }
     timeout: 20000
 
-# Setup on screen: b's tea preparing → ready → served, then b marks it done (own session) → b's shake is in the shake
-# queue.
+# Setup on screen: b's tea preparing → ready → served (it leaves the Tea tab for Post-serve), then b marks it done
+# (own session) → b's shake is in the shake queue and Post-serve is empty again.
 - scrollUntilVisible: { element: { id: "queue-action-tea-${output.bToken}" }, direction: DOWN, centerElement: true, timeout: 20000 }
+- extendedWaitUntil:
+    visible: { id: "queue-action-tea-${output.bToken}", text: "Start preparing, token ${output.bTokenSpoken}", enabled: true }
+    timeout: 10000
 - tapOn: { id: "queue-action-tea-${output.bToken}" }
 - extendedWaitUntil:
     visible: { id: "queue-action-tea-${output.bToken}", text: "Mark ready, token ${output.bTokenSpoken}", enabled: true }
@@ -74,38 +82,43 @@ onFlowComplete:
     timeout: 10000
 - tapOn: { id: "queue-action-tea-${output.bToken}" }
 - extendedWaitUntil:
-    visible: { id: "queue-action-tea-${output.bToken}", text: "Tea done, token ${output.bTokenSpoken}" }
+    notVisible: { id: "queue-card-tea-${output.bToken}" }
     timeout: 10000
+- assertVisible: { id: "queue-tab-postserve", text: "Post-serve, 1 tea waiting for Tea done" }
 - runScript: { file: scripts/queue.js, env: { ACTION: tea_done, PHONE: "${output.bPhone}", CENTER: e2e-center } }
 - extendedWaitUntil:
-    notVisible: { id: "queue-card-tea-${output.bToken}" }
+    visible: { id: "queue-tab-postserve", text: "Post-serve, 0 teas waiting for Tea done" }
     timeout: 6000
 
-# 11 A8 (verifier fix): a1 is now FIFO-first on the Tea tab; serve it to "Served, drinking" (Start preparing → Mark
-# ready → Mark served), so the Tea tab holds a changed order whose server state must still show after the switch back,
-# and this phone holds no open token (one-open rule) before b's shake Start.
+# 11 A8 (verifier fix): a1 is now FIFO-first on the Tea tab; serve it (Start preparing → Mark ready → Mark served), so
+# a changed order's server state must still show after the switch back (11 B7: on Post-serve), and this phone holds
+# no open token (one-open rule) before b's shake Start.
 - scrollUntilVisible: { element: { id: "queue-action-tea-${output.a1Token}" }, direction: DOWN, centerElement: true, timeout: 20000 }
-- assertVisible: { id: "queue-action-tea-${output.a1Token}", text: "Start preparing, token ${output.a1TokenSpoken}" }
+- extendedWaitUntil:
+    visible: { id: "queue-action-tea-${output.a1Token}", text: "Start preparing, token ${output.a1TokenSpoken}", enabled: true }
+    timeout: 10000
 - tapOn: { id: "queue-action-tea-${output.a1Token}" }
 - extendedWaitUntil:
     visible: { id: "queue-action-tea-${output.a1Token}", text: "Mark ready, token ${output.a1TokenSpoken}", enabled: true }
     timeout: 10000
+- assertVisible: "Token ${output.a1TokenSpoken}, .+, Ginger, hot, preparing, started by you, checked in .+\\."
 - tapOn: { id: "queue-action-tea-${output.a1Token}" }
 - extendedWaitUntil:
     visible: { id: "queue-action-tea-${output.a1Token}", text: "Mark served, token ${output.a1TokenSpoken}", enabled: true }
     timeout: 10000
 - tapOn: { id: "queue-action-tea-${output.a1Token}" }
 - extendedWaitUntil:
-    visible: { id: "queue-action-tea-${output.a1Token}", text: "Tea done, token ${output.a1TokenSpoken}" }
+    notVisible: { id: "queue-card-tea-${output.a1Token}" }
     timeout: 10000
-- assertVisible: "Token ${output.a1TokenSpoken}, .+, Ginger, hot, served, drinking\\."
+- assertVisible: { id: "queue-tab-postserve", text: "Post-serve, 1 tea waiting for Tea done" }
 
-# Scroll to a tea far down the list (a4, last by queued_at): the Tea tab is now scrolled. a4 stays queued (11 A8).
-- scrollUntilVisible: { element: { id: "queue-action-tea-${output.a4Token}" }, direction: DOWN, centerElement: true, timeout: 20000 }
-- assertVisible: { id: "queue-action-tea-${output.a4Token}", text: "Start preparing, token ${output.a4TokenSpoken}" }
-- assertVisible: "Token ${output.a4TokenSpoken}, .+, Ginger, hot, in queue, waiting .+\\."
+# Scroll to a tea far down the list (a4, last by queued_at): the Tea tab is now scrolled. a4 stays queued (11 A8);
+# not the oldest New token, so no primary: "In line" (11 B2).
+- scrollUntilVisible: { element: { id: "queue-card-tea-${output.a4Token}" }, direction: DOWN, centerElement: true, timeout: 20000 }
+- assertVisible: "Token ${output.a4TokenSpoken}, .+, Ginger, hot, new, in line, checked in .+, waiting .+\\."
+- assertNotVisible: { id: "queue-action-tea-${output.a4Token}" }
 - assertVisible:
-    id: "queue-action-tea-${output.a4Token}"
+    id: "queue-card-tea-${output.a4Token}"
     above: { id: "queue-tab-tea" }
 
 # Switch to Shake, advance b's shake (server state shown).
@@ -114,43 +127,54 @@ onFlowComplete:
     visible: { id: "queue-tab-shake", selected: true }
     timeout: 10000
 - scrollUntilVisible: { element: { id: "queue-action-shake-${output.bToken}" }, direction: DOWN, centerElement: true, timeout: 10000 }
-- assertVisible: { id: "queue-action-shake-${output.bToken}", text: "Start preparing, token ${output.bTokenSpoken}" }
+- extendedWaitUntil:
+    visible: { id: "queue-action-shake-${output.bToken}", text: "Start preparing, token ${output.bTokenSpoken}", enabled: true }
+    timeout: 10000
 - tapOn: { id: "queue-action-shake-${output.bToken}" }
 - extendedWaitUntil:
     visible: { id: "queue-action-shake-${output.bToken}", text: "Mark ready, token ${output.bTokenSpoken}", enabled: true }
     timeout: 10000
-- assertVisible: "Token ${output.bTokenSpoken}, .+, Vanilla, preparing, waiting .+\\."
+- assertVisible: "Token ${output.bTokenSpoken}, .+, Vanilla, preparing, started by you, checked in .+\\."
 - tapOn: { id: "queue-action-shake-${output.bToken}" }
 - extendedWaitUntil:
     visible: { id: "queue-action-shake-${output.bToken}", text: "Mark served, token ${output.bTokenSpoken}", enabled: true }
     timeout: 10000
 - assertVisible: "Token ${output.bTokenSpoken}, .+, Vanilla, ready.*"
-# a1–a4 wait for tea on the Shake tab (Waiting for tea section), never in the shake queue.
+# a1–a4's shakes are locked: never on the Shake tab (11 B3: no Waiting-for-tea section either).
 - assertNotVisible: { id: "queue-card-shake-${output.a4Token}" }
-# Badges = the server's main-list counts (Shake excludes Waiting for tea; spoken in its label only).
-- runScript: { file: scripts/queue.js, env: { ACTION: counts, CENTER: e2e-center } }
+- assertNotVisible: { id: "queue-card-shake-${output.a1Token}" }
+# Badges = the server's counts under My queue (ux §2b as built in B2: New + mine; Post-serve: served teas, shake locked).
+# 11 B9 (N-4): the labels come whole from queue.js (singular at n = 1, plural otherwise).
+- runScript: { file: scripts/queue.js, env: { ACTION: counts, CENTER: e2e-center, FILTER: mine } }
 - extendedWaitUntil:
-    visible: { id: "queue-tab-shake", text: "Shake counter, ${output.shakeCount} orders${output.waitingPart}" }
+    visible: { id: "queue-tab-shake", text: "${output.shakeTab}" }
     timeout: 10000
-- assertVisible: { id: "queue-tab-tea", text: "Tea counter, ${output.teaCount} orders" }
+- assertVisible: { id: "queue-tab-tea", text: "${output.teaTab}" }
+- assertVisible: { id: "queue-tab-postserve", text: "${output.postServeTab}" }
 
-# Switch back: Tea still scrolled to a4 (no scroll command in between), a4 still "in queue" (server state).
+# Switch back: Tea still scrolled to a4 (no scroll command in between), a4 still "new", in line (server state).
 - tapOn: { id: "queue-tab-tea" }
 - extendedWaitUntil:
     visible: { id: "queue-tab-tea", selected: true }
     timeout: 10000
 - assertVisible:
-    id: "queue-action-tea-${output.a4Token}"
-    text: "Start preparing, token ${output.a4TokenSpoken}"
+    id: "queue-card-tea-${output.a4Token}"
     above: { id: "queue-tab-tea" }
-- assertVisible: "Token ${output.a4TokenSpoken}, .+, Ginger, hot, in queue, waiting .+\\."
-# a1 still shows its server state after the switch back: "Served, drinking" with Tea done (scroll back up to it).
-- scrollUntilVisible: { element: { id: "queue-action-tea-${output.a1Token}" }, direction: UP, centerElement: true, timeout: 20000 }
-- assertVisible: { id: "queue-action-tea-${output.a1Token}", text: "Tea done, token ${output.a1TokenSpoken}" }
-- assertVisible: "Token ${output.a1TokenSpoken}, .+, Ginger, hot, served, drinking\\."
+- assertVisible: "Token ${output.a4TokenSpoken}, .+, Ginger, hot, new, in line, checked in .+, waiting .+\\."
+- assertNotVisible: { id: "queue-action-tea-${output.a4Token}" }
+# a1 still shows its server state after the switch back: served, on Post-serve with Tea done (11 B3/B7).
+- tapOn: { id: "queue-tab-postserve" }
+- extendedWaitUntil:
+    visible: { id: "queue-tab-postserve", selected: true }
+    timeout: 10000
+- scrollUntilVisible: { element: { id: "postserve-action-${output.a1Token}" }, direction: DOWN, centerElement: true, timeout: 20000 }
+- assertVisible: { id: "postserve-card-${output.a1Token}" }
+- assertVisible: "Token ${output.a1TokenSpoken}, .+, tea served .+ ago, next vanilla, checked in .+\\."
+- assertVisible: { id: "postserve-action-${output.a1Token}", text: "Tea done, token ${output.a1TokenSpoken}" }
 - runScript: { file: scripts/queue.js, env: { ACTION: expect_visit, PHONE: "${output.a1Phone}", CENTER: e2e-center, TOKEN: "${output.a1Token}", STATUS: active, TEA: served, SHAKE: locked } }
 - runScript: { file: scripts/queue.js, env: { ACTION: expect_visit, PHONE: "${output.a4Phone}", CENTER: e2e-center, TOKEN: "${output.a4Token}", STATUS: active, TEA: queued, SHAKE: locked } }
 - runScript: { file: scripts/queue.js, env: { ACTION: expect_visit, PHONE: "${output.bPhone}", CENTER: e2e-center, TOKEN: "${output.bToken}", STATUS: active, TEA: completed, SHAKE: ready } }
-- runScript: { file: scripts/queue.js, env: { ACTION: counts, CENTER: e2e-center } }
-- assertVisible: { id: "queue-tab-tea", text: "Tea counter, ${output.teaCount} orders" }
-- assertVisible: { id: "queue-tab-shake", text: "Shake counter, ${output.shakeCount} orders${output.waitingPart}" }
+- runScript: { file: scripts/queue.js, env: { ACTION: counts, CENTER: e2e-center, FILTER: mine } }
+- assertVisible: { id: "queue-tab-tea", text: "${output.teaTab}" }
+- assertVisible: { id: "queue-tab-shake", text: "${output.shakeTab}" }
+- assertVisible: { id: "queue-tab-postserve", text: "${output.postServeTab}" }

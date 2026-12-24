@@ -19,6 +19,11 @@
 // next/navigation are mocked; the real ToastProvider wraps the form so the toast text is observable.
 // Red at the test commit: `components/console/SettingsForm.tsx` does not exist ("Cannot find module" from load()).
 // No phone, no member data; keys are random UUIDs made by the component.
+// 11 B6 (spec AC-33 [B], E-15, D-59 amended, D-9 (a); aligned/stricter edits, owner default under the owner's 23 Dec
+// rule): the form shows two fields only (Staff refresh, TV refresh); the "TV keeps served orders" field, its help and
+// its error are gone; `expected` and `next` still carry `tvServedLingerS`, and `next.tvServedLingerS` is always the
+// stored value the form holds (its baseline: `initial`, `saved` or the `settings_changed` current). Cases that typed a
+// linger value now leave it out; linger-only cases are replaced by interval cases; "Fix 3 fields" → "Fix 2 fields".
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -244,45 +249,47 @@ function withRole(role: string, text: string): Element[] {
 
 // =====================================================================================================================
 describe('SettingsForm: fields, units, help (row A14, UX §3a, UX-AC-A23 vt half)', () => {
-  it('prefilled in whole seconds (2000 ms → "2", linger 60 s → "60"); labels, inputmode numeric, visible unit "seconds"', async () => {
+  it('prefilled in whole seconds (2000 ms → "2"); exactly two fields (Staff refresh, TV refresh), labels, inputmode numeric, visible unit "seconds"; no linger field (11 B6)', async () => {
     await render();
     expect(field(COPY.staff).value).toBe('2');
     expect(field(COPY.tv).value).toBe('2');
-    expect(field(COPY.linger).value).toBe('60');
-    for (const label of [COPY.staff, COPY.tv, COPY.linger]) {
+    for (const label of [COPY.staff, COPY.tv]) {
       expect(field(label).getAttribute('inputmode'), `${label}: inputmode`).toBe('numeric');
     }
-    expect(bodyText().split(COPY.unit).length - 1, 'the unit "seconds" is visible for each of the three fields').toBeGreaterThanOrEqual(3);
+    expect(document.querySelectorAll('input'), 'exactly two inputs (11 B6)').toHaveLength(2);
+    expect(bodyText(), 'no linger label (11 B6)').not.toContain(COPY.linger);
+    expect(Array.from(document.querySelectorAll('body *')).filter((el) => el.children.length === 0 && norm(el.textContent) === COPY.unit), 'the unit "seconds" next to each of the two fields').toHaveLength(2);
   });
 
-  it('help texts exact with "Current: {v} s.", tied to each input by aria-describedby', async () => {
+  it('help texts exact with "Current: {v} s.", tied to each input by aria-describedby; no linger help (11 B6)', async () => {
     await render();
     expect(described(field(COPY.staff))).toContain(COPY.helpStaff('2'));
     expect(described(field(COPY.tv))).toContain(COPY.helpTv('2'));
-    expect(described(field(COPY.linger))).toContain(COPY.helpLinger('60'));
+    expect(bodyText()).not.toContain(COPY.helpLinger('60'));
+    expect(bodyText()).not.toContain('How long a served order stays on the TV board');
   });
 
-  it('other stored values: 5000 ms → "5" and "Current: 5 s."; linger 0 → "0" and "Current: 0 s."', async () => {
+  it('other stored values: 30000 ms → "30", 5000 ms → "5" and "Current: … s."; stored linger 0 shows nothing for the linger (11 B6)', async () => {
     await render({ staffPollIntervalMs: 30000, tvPollIntervalMs: 5000, tvServedLingerS: 0 });
     expect(field(COPY.staff).value).toBe('30');
     expect(field(COPY.tv).value).toBe('5');
-    expect(field(COPY.linger).value).toBe('0');
     expect(described(field(COPY.staff))).toContain(COPY.helpStaff('30'));
     expect(described(field(COPY.tv))).toContain(COPY.helpTv('5'));
-    expect(described(field(COPY.linger))).toContain(COPY.helpLinger('0'));
+    expect(document.querySelectorAll('input')).toHaveLength(2);
+    expect(bodyText()).not.toContain(COPY.linger);
+    expect(bodyText()).not.toContain(COPY.helpLinger('0'));
   });
 });
 
 describe('SettingsForm: error summary copy (R2 N-9, ux-08a.md §14 3)', () => {
-  for (const [label, staff, tv, linger, want] of [
-    ['one invalid field', '0', '2', '60', 'Fix 1 field to continue.'],
-    ['two invalid fields', '0', '31', '60', 'Fix 2 fields to continue.'],
+  for (const [label, staff, tv, want] of [
+    ['one invalid field', '0', '2', 'Fix 1 field to continue.'],
+    ['two invalid fields', '0', '31', 'Fix 2 fields to continue.'],
   ] as const) {
     it(`${label} → the alert reads exactly "${want}"; "field(s)" never appears`, async () => {
       await render();
       await type(COPY.staff, staff);
       await type(COPY.tv, tv);
-      await type(COPY.linger, linger);
       await review();
       expect(save()).not.toHaveBeenCalled();
       const alerts = Array.from(document.querySelectorAll('[role="alert"]')).map((el) => norm(el.textContent)).filter(Boolean);
@@ -293,19 +300,18 @@ describe('SettingsForm: error summary copy (R2 N-9, ux-08a.md §14 3)', () => {
 });
 
 describe('SettingsForm: client checks before any call (row A15, UX-AC-A24)', () => {
-  it('"0", "31", "2.5" → "Fix 3 fields to continue." (alert), each range error, aria-invalid + aria-describedby, focus on "Staff refresh"; no dialog, no call', async () => {
+  it('"0", "31" → "Fix 2 fields to continue." (alert), each range error, aria-invalid + aria-describedby, focus on "Staff refresh"; no linger error (11 B6); no dialog, no call', async () => {
     await render();
     await type(COPY.staff, '0');
     await type(COPY.tv, '31');
-    await type(COPY.linger, '2.5');
     await review();
     expect(dialog(), 'no dialog').toBeNull();
     expect(save()).not.toHaveBeenCalled();
-    expect(withRole('alert', COPY.fix(3)), '"Fix 3 fields to continue." in a role="alert"').not.toHaveLength(0);
+    expect(withRole('alert', COPY.fix(2)), '"Fix 2 fields to continue." in a role="alert"').not.toHaveLength(0);
+    expect(bodyText(), 'no linger error (11 B6)').not.toContain(COPY.errLinger);
     for (const [label, err] of [
       [COPY.staff, COPY.errInterval],
       [COPY.tv, COPY.errInterval],
-      [COPY.linger, COPY.errLinger],
     ] as const) {
       const input = field(label);
       expect(input.getAttribute('aria-invalid'), `${label}: aria-invalid`).toBe('true');
@@ -314,34 +320,33 @@ describe('SettingsForm: client checks before any call (row A15, UX-AC-A24)', () 
     expect(document.activeElement, 'focus on the first invalid field').toBe(field(COPY.staff));
   });
 
-  for (const [label, staff, tv, linger, focus, invalid] of [
-    ['linger 601', '2', '2', '601', COPY.linger, [COPY.linger]],
-    ['linger −1', '2', '2', '-1', COPY.linger, [COPY.linger]],
-    ['staff blank', '', '2', '60', COPY.staff, [COPY.staff]],
-    ['tv "abc" and linger "1e2"', '2', 'abc', '1e2', COPY.tv, [COPY.tv, COPY.linger]],
+  for (const [label, staff, tv, focus, invalid] of [
+    ['tv 31', '2', '31', COPY.tv, [COPY.tv]],
+    ['tv −1', '2', '-1', COPY.tv, [COPY.tv]],
+    ['staff blank', '', '2', COPY.staff, [COPY.staff]],
+    ['staff "1e2" and tv "abc"', '1e2', 'abc', COPY.staff, [COPY.staff, COPY.tv]],
+    ['tv "abc" (staff valid)', '2', 'abc', COPY.tv, [COPY.tv]],
   ] as const) {
     it(`${label} → "${COPY.fix(invalid.length)}", focus on "${focus}", only the invalid fields marked; no dialog, no call`, async () => {
       await render();
       await type(COPY.staff, staff);
       await type(COPY.tv, tv);
-      await type(COPY.linger, linger);
       await review();
       expect(dialog()).toBeNull();
       expect(save()).not.toHaveBeenCalled();
       expect(withRole('alert', COPY.fix(invalid.length))).not.toHaveLength(0);
       expect(document.activeElement).toBe(field(focus));
-      for (const l of [COPY.staff, COPY.tv, COPY.linger]) {
+      for (const l of [COPY.staff, COPY.tv]) {
         const bad = (invalid as readonly string[]).includes(l);
         expect(field(l).getAttribute('aria-invalid') === 'true', `${l}: aria-invalid ${bad}`).toBe(bad);
       }
     });
   }
 
-  it('limits are accepted: 1, 30 and 0 open the dialog', async () => {
+  it('limits are accepted: 1 and 30 open the dialog', async () => {
     await render();
     await type(COPY.staff, '1');
     await type(COPY.tv, '30');
-    await type(COPY.linger, '0');
     await openDialog();
     expect(bodyText()).not.toContain(COPY.fix(1));
   });
@@ -383,15 +388,25 @@ describe('SettingsForm: confirm dialog (UX §3b, UX-AC-A25 vt half, UX-AC-A26)',
     expect(save(), 'nothing sent before "Save settings"').not.toHaveBeenCalled();
   });
 
-  it('tv 5 and linger 0 → "TV refresh: 2 s → 5 s" and "TV keeps served orders: 60 s → 0 s (not shown)"; no staff row', async () => {
+  it('tv 5 → "TV refresh: 2 s → 5 s"; no staff row and never a "TV keeps served orders" row (11 B6)', async () => {
     await render();
     await type(COPY.tv, '5');
-    await type(COPY.linger, '0');
     await openDialog();
     const text = norm(dialog()!.textContent);
     expect(text).toContain('TV refresh: 2 s → 5 s');
-    expect(text).toContain('TV keeps served orders: 60 s → 0 s (not shown)');
+    expect(text).not.toContain('TV keeps served orders');
     expect(text).not.toContain('Staff refresh:');
+  });
+
+  it('staff 3 and tv 5 → exactly the two rows, staff first; no linger row (11 B6)', async () => {
+    await render();
+    await type(COPY.staff, '3');
+    await type(COPY.tv, '5');
+    await openDialog();
+    const rows = Array.from(dialog()!.querySelectorAll('li')).map((li) => norm(li.textContent));
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toContain('Staff refresh: 2 s → 3 s');
+    expect(rows[1]).toContain('TV refresh: 2 s → 5 s');
   });
 
   it('Cancel closes the dialog and sends nothing', async () => {
@@ -405,12 +420,11 @@ describe('SettingsForm: confirm dialog (UX §3b, UX-AC-A25 vt half, UX-AC-A26)',
 });
 
 describe('SettingsForm: save (row A14, AC-A14)', () => {
-  it('Save → exactly one call {idempotencyKey: UUID, expected: the stored values, next: ms/ms/s}', async () => {
-    replies({ ok: true, noop: false, saved: { staffPollIntervalMs: 3000, tvPollIntervalMs: 5000, tvServedLingerS: 0 } });
+  it('Save → exactly one call {idempotencyKey: UUID, expected: the stored values, next: ms/ms + the stored linger (11 B6)}', async () => {
+    replies({ ok: true, noop: false, saved: { staffPollIntervalMs: 3000, tvPollIntervalMs: 5000, tvServedLingerS: 60 } });
     await render();
     await type(COPY.staff, '3');
     await type(COPY.tv, '5');
-    await type(COPY.linger, '0');
     await openDialog();
     await pressSave();
     const s = sent();
@@ -418,7 +432,7 @@ describe('SettingsForm: save (row A14, AC-A14)', () => {
     expect(Object.keys(s[0]!).sort()).toEqual(['expected', 'idempotencyKey', 'next']);
     expect(s[0]!.idempotencyKey).toMatch(UUID_RE);
     expect(s[0]!.expected).toEqual(DEFAULTS);
-    expect(s[0]!.next).toEqual({ staffPollIntervalMs: 3000, tvPollIntervalMs: 5000, tvServedLingerS: 0 });
+    expect(s[0]!.next).toEqual({ staffPollIntervalMs: 3000, tvPollIntervalMs: 5000, tvServedLingerS: 60 });
   });
 
   it('saved → dialog closes, toast "Settings saved. Phones and TVs pick them up within 10 minutes.", page refreshed', async () => {
@@ -491,7 +505,7 @@ describe('SettingsForm: settings_changed (row A16, UX §3c, UX-AC-A31 vt half)',
     expect(field(COPY.staff).value, 'the edit is replaced by the stored value').toBe('4');
     expect(described(field(COPY.staff))).toContain(COPY.helpStaff('4'));
     expect(field(COPY.tv).value).toBe('2');
-    expect(field(COPY.linger).value).toBe('60');
+    expect(document.querySelectorAll('input'), 'still two fields, no linger (11 B6)').toHaveLength(2);
     expect(bodyText()).not.toContain(COPY.saved);
   });
 
@@ -690,5 +704,69 @@ describe('SettingsForm: a Next redirect rejection is rethrown (console-dialogs-r
     });
     expect(bodyText()).toContain(COPY.generic);
     expect(unhandled).toEqual([]);
+  });
+});
+
+// =====================================================================================================================
+// 11 B6 — the form sends the stored linger (D-59 amended, D-9 (a): the `platform.settings` body keeps
+// `tvServedLingerS`; the console no longer shows or edits it). `next.tvServedLingerS` = the baseline's value: `initial`,
+// then `saved`, then a `settings_changed` current. Red at the test commit: the linger field still renders.
+// =====================================================================================================================
+describe('SettingsForm 11 B6: no linger field; the stored linger is sent back unchanged (D-59 amended, D-9 (a))', () => {
+  for (const linger of [0, 60, 600]) {
+    it(`stored linger ${linger}: two fields only; staff 3 → next {3000, 2000, ${linger}}, expected = initial`, async () => {
+      const initial = { ...DEFAULTS, tvServedLingerS: linger };
+      replies({ ok: true, noop: false, saved: { ...initial, staffPollIntervalMs: 3000 } });
+      await render(initial);
+      expect(document.querySelectorAll('input')).toHaveLength(2);
+      expect(bodyText()).not.toContain(COPY.linger);
+      await type(COPY.staff, '3');
+      await openDialog();
+      expect(norm(dialog()!.textContent)).not.toContain('TV keeps served orders');
+      await pressSave();
+      expect(sent()).toHaveLength(1);
+      expect(sent()[0]!.expected).toEqual(initial);
+      expect(sent()[0]!.next).toEqual({ staffPollIntervalMs: 3000, tvPollIntervalMs: 2000, tvServedLingerS: linger });
+    });
+  }
+
+  it('after a save, the next send carries the linger of `saved` (the new baseline)', async () => {
+    replies(
+      { ok: true, noop: false, saved: { staffPollIntervalMs: 3000, tvPollIntervalMs: 2000, tvServedLingerS: 45 } },
+      { ok: true, noop: false, saved: { staffPollIntervalMs: 4000, tvPollIntervalMs: 2000, tvServedLingerS: 45 } },
+    );
+    await render();
+    await type(COPY.staff, '3');
+    await openDialog();
+    await pressSave();
+    await type(COPY.staff, '4');
+    await openDialog();
+    await pressSave();
+    expect(sent()[1]!.expected).toEqual({ staffPollIntervalMs: 3000, tvPollIntervalMs: 2000, tvServedLingerS: 45 });
+    expect(sent()[1]!.next).toEqual({ staffPollIntervalMs: 4000, tvPollIntervalMs: 2000, tvServedLingerS: 45 });
+  });
+
+  it('settings_changed with a different stored linger (0) → the next send carries 0 in both `expected` and `next`; still no linger field', async () => {
+    const current = { staffPollIntervalMs: 2000, tvPollIntervalMs: 2000, tvServedLingerS: 0 };
+    replies({ ok: false, code: 'settings_changed', current }, { ok: true, noop: false, saved: { ...current, staffPollIntervalMs: 3000 } });
+    await render();
+    await type(COPY.staff, '3');
+    await openDialog();
+    await pressSave();
+    expect(bodyText()).toContain(COPY.changed);
+    expect(document.querySelectorAll('input')).toHaveLength(2);
+    await type(COPY.staff, '3');
+    await openDialog();
+    await pressSave();
+    expect(sent()[1]!.expected).toEqual(current);
+    expect(sent()[1]!.next).toEqual({ ...current, staffPollIntervalMs: 3000 });
+  });
+
+  it('only the hidden linger differs from nothing: unchanged intervals → "Nothing changed. Edit a value first.", no dialog, no call', async () => {
+    await render({ ...DEFAULTS, tvServedLingerS: 0 });
+    await review();
+    expect(dialog()).toBeNull();
+    expect(save()).not.toHaveBeenCalled();
+    expect(bodyText()).toContain(COPY.nothing);
   });
 });

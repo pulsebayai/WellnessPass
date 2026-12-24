@@ -14,6 +14,9 @@
 // Red until A13's code: the first assertion after the precondition is the page guard "08 settings page not built"
 // (h1 "Settings"; /console/settings is a 404). The N case is red on the "Settings · soon" nav item.
 // Copy typed from ux-08a.md §3/§7, never imported. No phone, name or id is printed.
+// 11 B6 (spec AC-33 [B], E-15, D-59 amended, D-9 (a); aligned edits, owner default under the owner's 23 Dec rule): the
+// page shows two fields (Staff refresh, TV refresh); "TV keeps served orders", its help and its error are gone; the
+// stored `tv_served_linger_s` is kept by every form save (the form sends it back). AC-A15 now has two invalid fields.
 import { expect, test, type Page, type Request } from '@playwright/test';
 import { createHash, randomUUID } from 'node:crypto';
 import { PHONES, storageFor } from './helpers';
@@ -36,7 +39,7 @@ const COPY = {
     `How long a served order stays on the TV board. 0 to 600 seconds; 0 removes it as soon as it is served. Default 60. Current: ${v} s.`,
   errInterval: 'Enter a whole number from 1 to 30.',
   errLinger: 'Enter a whole number from 0 to 600.',
-  fix3: 'Fix 3 fields to continue.',
+  fix2: 'Fix 2 fields to continue.',
   review: 'Review changes',
   nothing: 'Nothing changed. Edit a value first.',
   dialog: 'Save settings?',
@@ -130,13 +133,16 @@ function watchActions(page: Page): Request[] {
   return seen;
 }
 
+/** The two fields and their help (11 B6: no linger field, label or help, whatever the stored linger). */
 async function expectFields(page: Page, s: Stored): Promise<void> {
   await expect(input(page, COPY.staff)).toHaveValue(String(s.staff / 1000));
   await expect(input(page, COPY.tv)).toHaveValue(String(s.tv / 1000));
-  await expect(input(page, COPY.linger)).toHaveValue(String(s.linger));
   await expect(main(page).getByText(COPY.helpStaff(s.staff / 1000), { exact: true })).toBeVisible();
   await expect(main(page).getByText(COPY.helpTv(s.tv / 1000), { exact: true })).toBeVisible();
-  await expect(main(page).getByText(COPY.helpLinger(s.linger), { exact: true })).toBeVisible();
+  await expect(main(page).getByRole('textbox'), '11 B6: exactly two fields').toHaveCount(2);
+  await expect(input(page, COPY.linger), '11 B6: no linger field').toHaveCount(0);
+  await expect(main(page).getByText(COPY.helpLinger(s.linger), { exact: true }), '11 B6: no linger help').toHaveCount(0);
+  await expect(main(page), '11 B6: the linger is never named').not.toContainText(COPY.linger);
 }
 
 // =====================================================================================================================
@@ -179,12 +185,12 @@ test.describe('08 settings (L): platform admin', () => {
     if (isLocalStack() && hasServiceKey()) await restoreDefaults();
   });
 
-  test('UX-AC-A23: the three fields show the stored values (service-role read ÷ 1000) with "Current: … s." help; nav "Settings" is current', async ({ page }) => {
+  test('UX-AC-A23 (11 B6): the two fields show the stored values (service-role read ÷ 1000) with "Current: … s." help, no linger field; nav "Settings" is current', async ({ page }) => {
     skipUnlessLocal();
     await openSettings(page);
     const stored = await readStored();
     await expectFields(page, stored);
-    for (const label of [COPY.staff, COPY.tv, COPY.linger]) {
+    for (const label of [COPY.staff, COPY.tv]) {
       expect(await input(page, label).evaluate((el) => el.getBoundingClientRect().height), `${label}: input ≥ 48 px high`).toBeGreaterThanOrEqual(48);
     }
     const navSettings = nav(page).getByRole('link', { name: 'Settings', exact: true });
@@ -213,7 +219,7 @@ test.describe('08 settings (L): platform admin', () => {
     }
   });
 
-  test('AC-A15 / UX-AC-A24: "0", "31", "2.5" → "Fix 3 fields to continue.", range errors, aria-invalid, focus on "Staff refresh"; unchanged → "Nothing changed. Edit a value first."; 0 server-action POSTs, no dialog', async ({ page }) => {
+  test('AC-A15 / UX-AC-A24 (11 B6): "0", "31" → "Fix 2 fields to continue.", range errors, aria-invalid, focus on "Staff refresh"; unchanged → "Nothing changed. Edit a value first."; 0 server-action POSTs, no dialog', async ({ page }) => {
     skipUnlessLocal();
     await assertDefaults();
     await openSettings(page);
@@ -224,12 +230,11 @@ test.describe('08 settings (L): platform admin', () => {
 
     await input(page, COPY.staff).fill('0');
     await input(page, COPY.tv).fill('31');
-    await input(page, COPY.linger).fill('2.5');
     await reviewBtn(page).click();
-    await expect(main(page).getByRole('alert').filter({ hasText: COPY.fix3 })).toBeVisible();
+    await expect(main(page).getByRole('alert').filter({ hasText: COPY.fix2 })).toBeVisible();
     await expect(main(page).getByText(COPY.errInterval, { exact: true })).toHaveCount(2);
-    await expect(main(page).getByText(COPY.errLinger, { exact: true })).toHaveCount(1);
-    for (const label of [COPY.staff, COPY.tv, COPY.linger]) {
+    await expect(main(page).getByText(COPY.errLinger, { exact: true }), '11 B6: no linger error').toHaveCount(0);
+    for (const label of [COPY.staff, COPY.tv]) {
       await expect(input(page, label), `${label}: aria-invalid`).toHaveAttribute('aria-invalid', 'true');
       const described = await input(page, label).evaluate((el) =>
         (el.getAttribute('aria-describedby') ?? '')
@@ -238,7 +243,7 @@ test.describe('08 settings (L): platform admin', () => {
           .map((id) => document.getElementById(id)?.textContent ?? '')
           .join(' | '),
       );
-      expect(described, `${label}: the error is in aria-describedby`).toContain(label === COPY.linger ? COPY.errLinger : COPY.errInterval);
+      expect(described, `${label}: the error is in aria-describedby`).toContain(COPY.errInterval);
     }
     await expect(input(page, COPY.staff)).toBeFocused();
     await expect(dialog(page)).toHaveCount(0);
@@ -338,6 +343,27 @@ test.describe('08 settings (L): platform admin', () => {
       expect((await auditCount(since)) - before, 'only page 1 wrote a row').toBe(1);
     } finally {
       await page2.close();
+      await restoreDefaults();
+    }
+  });
+
+  test('11 B6 / D-59 amended: a stored linger the page does not show (0) survives a form save: staff 3 → stored 3000/2000/0; the dialog never names the linger', async ({ page }) => {
+    skipUnlessLocal();
+    await assertDefaults();
+    try {
+      await writeStored({ staff: 2000, tv: 2000, linger: 0 });
+      await openSettings(page);
+      await expectFields(page, { staff: 2000, tv: 2000, linger: 0 });
+      await input(page, COPY.staff).fill('3');
+      await reviewBtn(page).click();
+      const d = dialog(page);
+      await expect(d).toContainText('Staff refresh: 2 s → 3 s');
+      await expect(d).not.toContainText('TV keeps served orders');
+      await d.getByRole('button', { name: COPY.save, exact: true }).click();
+      await expect(page.getByText(COPY.saved, { exact: true })).toBeVisible();
+      expect(await readStored(), 'the form sent the stored linger back (body keeps tvServedLingerS)').toEqual({ staff: 3000, tv: 2000, linger: 0 });
+      await expectFields(page, { staff: 3000, tv: 2000, linger: 0 });
+    } finally {
       await restoreDefaults();
     }
   });

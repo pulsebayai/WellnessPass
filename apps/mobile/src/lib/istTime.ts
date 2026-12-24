@@ -57,3 +57,25 @@ export function istClockSeconds(epochMs: number): string {
   const p = istParts(epochMs);
   return `${hour12(p.hour)}:${two(p.minute)}:${two(p.second)} ${ampm(p.hour)}`;
 }
+
+const WEEKDAYS_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const WEEKDAYS_LONG = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+/** 11 B2: "10:42 am" (IST, no date); null if `iso` does not parse. */
+export function istTimeOfDay(iso: string): string | null {
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) return null;
+  const p = istParts(ms);
+  return `${hour12(p.hour)}:${two(p.minute)} ${ampm(p.hour)}`;
+}
+
+/** 11 B2 (ux §2a 2): the Queue header clock, IST to the minute; `epochMs` must be finite. */
+export function istHeaderClock(epochMs: number): { shown: string; spoken: string } {
+  const p = istParts(epochMs);
+  const weekday = new Date(epochMs + IST_OFFSET_MS).getUTCDay();
+  const time = `${hour12(p.hour)}:${two(p.minute)} ${ampm(p.hour)}`;
+  return {
+    shown: `COUNTER · ${WEEKDAYS_SHORT[weekday]} ${p.day} ${MONTHS_SHORT[p.month]} · ${time}`,
+    spoken: `Counter, ${WEEKDAYS_LONG[weekday]} ${p.day} ${MONTHS_LONG[p.month]}, ${time}`,
+  };
+}

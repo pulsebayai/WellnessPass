@@ -50,7 +50,7 @@ describe('ActiveVisitRow', () => {
     expect(screen.getByText('View your order · Token 012')).toBeOnTheScreen();
     expect(Number((StyleSheet.flatten(row.props.style) ?? {}).minHeight)).toBeGreaterThanOrEqual(48);
     // No order state on the wallet row (R-4).
-    expect(screen.queryByText(/In queue|Waiting for tea|Being prepared|Ready, Collect!!|Ready|Served|Done/)).toBeNull();
+    expect(screen.queryByText(/In queue|Waiting for tea|Being prepared|Ready, Collect!!|Ready|Enjoy your tea|Served|Done/)).toBeNull();
 
     await fireEvent.press(row);
     expect(toStatus(CENTER_A)).toHaveLength(1);

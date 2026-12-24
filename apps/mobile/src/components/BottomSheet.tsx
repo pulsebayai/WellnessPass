@@ -14,7 +14,7 @@ type Props = {
   /** A request is in flight: Close, hardware back and the scrim do nothing (UX §4 Busy). */
   busy?: boolean;
   returnFocusTo?: FocusTarget;
-  /** testID on the title Text (14 S10: the idle dialog's `idle-warning`). */
+  /** testID on the title Text (11 B4: the take-over sheet's `takeover-title`; 14 S10: the idle dialog's `idle-warning`). */
   titleTestID?: string;
   /** false: no header "Close" (14 S10 idle dialog, ux §2: its own buttons only, Tab reaches its first button). */
   showClose?: boolean;

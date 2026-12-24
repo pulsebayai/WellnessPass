@@ -54,9 +54,9 @@ Purpose: let each staff member see the next token to make, pick it up with one t
 ### 2b. Tabs and counts
 | Tab | Badge `n` (cards in that tab under the current filter) | Tab label (spoken) |
 |---|---|---|
-| Tea | My queue: New teas + your tea (0–1). All: New + every Preparing/Ready tea | "Tea counter, {n} tokens" |
-| Shake | same rule for shakes | "Shake counter, {n} tokens" |
-| Post-serve | served teas with a locked shake (no filter; unowned) | "Post-serve, {n} teas waiting for Tea done" |
+| Tea | My queue: New teas + your tea (0–1). All: New + every Preparing/Ready tea | "Tea counter, {n} tokens" (n = 1: "Tea counter, 1 token") |
+| Shake | same rule for shakes | "Shake counter, {n} tokens" (n = 1: "Shake counter, 1 token") |
+| Post-serve | served teas with a locked shake (no filter; unowned) | "Post-serve, {n} teas waiting for Tea done" (n = 1: "Post-serve, 1 tea waiting for Tea done") |
 
 - Before the first good read: "Tea" / "Shake" / "Post-serve", no counts (05 ruling B4b kept).
 - "orders" becomes "tokens" in tab and heading labels (staff now think in tokens they pick up).
@@ -120,7 +120,7 @@ Sections:
 | Layout (TalkBack order) | Title (h2) **"Take over token {token} from {name}?"** · Close (header row) · line "{member or Guest} · {drinks} · {state}" · consequence **"{name}'s phone will stop showing it. You will finish it: {next action}."** where next action = "mark it ready" (Preparing) or "mark it served" (Ready) · primary (green, 56 dp) **"Take over"** (tap 2) · secondary **"Keep with {name}"**. No reason field (owner O-2 (a)). |
 | Busy | "Taking over…", inputs disabled, one request, key frozen (D-48). |
 | Success | Sheet closes; the card stays in place in "Being made" and shows **"You took this over"** in row 4 and your primary (Mark ready / Mark served); beat "✓ Yours" on the primary for 800 ms; one vibration; toast **"Token {token} is yours now."**; focus to the card's primary. |
-| Refusals (error line above the primary in the sheet, focus-only) | you already hold a token → "Finish token {mine} first. Nothing was changed." · token moved on (served, cancelled, day closed) → "Token {token} has already moved on. Nothing was changed." · someone else took it first → "Token {token} was already taken over by {name}. Nothing was changed." (name from the re-read; else "by another staff member") · no answer → "! We couldn't confirm this change. Try again to check." + Try again (same key) · access/center/session codes → 05 §2g. After every definite refusal: one re-read; "Keep with {name}" closes. |
+| Refusals (error line above the primary in the sheet, focus-only) | you already hold a token → "Finish token {mine} first. Nothing was changed." · token moved on (served, cancelled, day closed) → "Token {token} has already moved on. Nothing was changed." · someone else took it first → "Token {token} was already taken over by {name}. Nothing was changed." (name from the re-read; else "by another staff member") · no answer → "! We couldn't confirm this change. Try again to check." + Try again (same key) · access/center/session codes → 05 §2g. After every definite refusal: one re-read; "Keep with {name}" closes. After no answer, "Keep with {name}" and Close stay enabled; closing drops the retry key and the screen re-reads at once (B9 ruling, §13). |
 
 ### 2f. Post-serve tab (new; replaces 05 "Waiting for tea")
 Purpose: let staff end a tea that was handed over when the member cannot tap Done with tea (owner clarification; expected ~10 % of visits; every guest).
@@ -251,8 +251,9 @@ testIDs (proposals; the tester's list wins): `queue-filter-mine`, `queue-filter-
 |---|---|
 | queue.header.clock | COUNTER · {Mon 21 Dec} · {10:47 am} / a11y: Counter, {Monday 21 December}, {10:47 am} |
 | queue.filter | Show / My queue / All |
-| queue.tabs | Tea · {n} / Shake · {n} / Post-serve · {n} / Tea counter, {n} tokens / Shake counter, {n} tokens / Post-serve, {n} teas waiting for Tea done / Tea / Shake / Post-serve |
-| queue.heading | Tea queue / Shake queue / Post-serve / Tea queue, {n} tokens / Shake queue, {n} tokens / Post-serve, {n} teas |
+| queue.tabs | Tea · {n} / Shake · {n} / Post-serve · {n} / Tea counter, {n} tokens / Tea counter, 1 token / Shake counter, {n} tokens / Shake counter, 1 token / Post-serve, {n} teas waiting for Tea done / Post-serve, 1 tea waiting for Tea done / Tea / Shake / Post-serve |
+| queue.heading | Tea queue / Shake queue / Post-serve / Tea queue, {n} tokens / Tea queue, 1 token / Shake queue, {n} tokens / Shake queue, 1 token / Post-serve, {n} teas / Post-serve, 1 tea |
+| queue.plural (rule) | Spoken tab labels and heading labels use the singular noun at n = 1 ("1 token", "1 tea") and the plural for every other n, including 0 ("0 tokens", "0 teas"). Visible badges ("Tea · 1") have no noun and are unchanged. (B9 ruling, §13) |
 | queue.sections | Your token / New · {n} / Being made · {n} / a11y: New, {n} tokens / Being made, {n} tokens |
 | queue.states (staff pills) | New / Preparing / Ready / Served, drinking |
 | queue.actions | Start preparing / Starting… / ✓ Preparing / Mark ready / Marking ready… / ✓ Ready / Mark served / Marking served… / ✓ Served / Tea done / Saving… / ✓ Tea done / Finish token {mine} first / {action}, token {digits} |
@@ -333,3 +334,8 @@ Unchanged and reused: every 05 cancel/refund/Not served string, 07-B guest strin
 2. Ownership lines: "You started this" / "With {name}", words not colour.
 3. Arming: a primary that moves into a tapped position stays disabled 800 ms.
 4. "Ready, Collect!!" + "●" is the single Ready vocabulary across member, TV and console.
+
+## 13. Designer rulings during build
+**Designer B9 ruling (24 Dec 2026; owner default (standing instruction 22 Dec 23:09))**
+- **N-4 singular tab labels.** The spoken Queue tab labels follow the QueueScreen headings: singular at n = 1, plural for every other n including 0. Exact strings: "Tea counter, 1 token" / "Shake counter, 1 token" / "Post-serve, 1 tea waiting for Tea done"; otherwise "Tea counter, {n} tokens" / "Shake counter, {n} tokens" / "Post-serve, {n} teas waiting for Tea done". Headings use the same rule ("Tea queue, 1 token", "Post-serve, 1 tea"). Visible badges ("Tea · {n}") are unchanged. Updated in §2b and §7 (`queue.tabs`, `queue.heading`, `queue.plural`). Reason: "1 tokens" reads as an error to TalkBack users, and the tabs and headings should use the same rule.
+- **N-6 take-over sheet after no answer.** While "! We couldn't confirm this change. Try again to check." shows, "Keep with {name}", Close and hardware back stay enabled (only the in-flight request disables inputs, §2e Busy). Closing the sheet drops the retry key (the request may or may not have landed) and the Queue re-reads at once (one read, outside the poll timer), so the card shows the true owner without waiting for the next poll. No toast, no beat and no announcement on that read. Focus returns as in UX-AC-22 ("Take over", or the card summary if the card has gone or is now yours). Reason: staff must never be trapped in a sheet at the counter; the server state is safe either way (compare-and-set on the expected owner), and the immediate re-read means the screen does not rely on the next poll to correct itself.

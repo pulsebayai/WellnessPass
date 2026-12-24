@@ -3,7 +3,7 @@
 // flows by deleting the other top-level flow files on the runner; empty = all flows.
 // Contract pinned here (design §5):
 // - Flow set = top-level apps/mobile/.maestro/*.yaml minus config.yaml (21 from 05; owner decision 6; 23 from 07-B,
-//   ruled #17; 24 from 10 S12).
+//   ruled #17; 24 from 10 S12; 25 from 11 B2; 26 from 11 B4).
 // - WP_FLOWS empty or whitespace → nothing changes; `scope=full` to $GITHUB_OUTPUT;
 //   summary `### Android e2e scope: FULL (all <N> flows)`.
 // - Else split on `,`, trim; each name matches ^[a-z0-9][a-z0-9-]*$, is not `config`, exists as <name>.yaml; an empty
@@ -83,11 +83,15 @@ const FLOWS_05 = ['staff-queue', 'member-done-tea', 'staff-counter-switch', 'sta
 const FLOWS_07B = ['staff-guest', 'staff-guest-cancel'];
 // 10 S12 (owner default under the standing instruction of 22 Dec 23:09, ruled 23 Dec): 10 adds 1 flow (23 → 24).
 const FLOWS_10 = ['checkin-ice'];
-test('S4 the real flow set is 24 flows (16 + the 5 from 05 + the 2 from 07-B + the 1 from 10) plus config.yaml and scripts/', () => {
-  assert.equal(N, 24);
+// 11 B2 (spec Test strategy §5; owner default under the standing instruction of 22 Dec 23:09, additive exact-set growth
+// as 10's row above): 11-B adds staff-fifo here (24 → 25); 11 B4 adds staff-takeover (25 → 26).
+const FLOWS_11 = ['staff-fifo', 'staff-takeover'];
+test('S4 the real flow set is 26 flows (16 + the 5 from 05 + the 2 from 07-B + the 1 from 10 + the 2 from 11 B2/B4) plus config.yaml and scripts/', () => {
+  assert.equal(N, 26);
   for (const f of FLOWS_05) assert.ok(ALL.includes(`${f}.yaml`), `05 flow missing: ${f}.yaml`);
   for (const f of FLOWS_07B) assert.ok(ALL.includes(`${f}.yaml`), `07-B flow missing: ${f}.yaml`);
   for (const f of FLOWS_10) assert.ok(ALL.includes(`${f}.yaml`), `10 flow missing: ${f}.yaml`);
+  for (const f of FLOWS_11) assert.ok(ALL.includes(`${f}.yaml`), `11 flow missing: ${f}.yaml`);
   assert.ok(ALL.includes('config.yaml') && ALL.includes('scripts/'));
 });
 
