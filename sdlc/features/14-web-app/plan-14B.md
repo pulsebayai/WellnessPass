@@ -516,3 +516,17 @@ Not recommended to cut: B3, B4, the tap counts, B5's Android run.
 - **Process note:** I pushed e82960e while CI run 51569450051 was still in flight on 7b0aa2b. That was a full ci run of the builder head; the builder's docs push had triggered it. This broke the "push only when no run is in flight" rule; it caused no interference beyond a parallel run. That run is not this step's evidence.
 - **testIDs:** none new.
 - **Next:** builder adds the R45 row (`accessibilityLabel={title}` on the `<Modal>` in BottomSheet.tsx l.77), then the green run, then the verifier.
+
+### 2026-12-24 — builder: B2 R45 + green run
+- **Read:** rulings R42–R45 (2fdb847), tester handoff a6216d8 (red ci 51570351386: unit 159387716864, web-app e2e 159387717063), `BottomSheet.tsx`.
+- **Produced:** `build:` 365b942. `components/BottomSheet.tsx` l.77: `accessibilityLabel={title}` added to the `<Modal …>`, nothing else (R45 row). This was attempt 1 of this round. The earlier B2 code (a83cf82) is unchanged.
+- **Local:** lint 0, typecheck 0, `pnpm --filter @wp/mobile test` 69 suites / 1086 tests pass, including the new BottomSheet R45 case. `web-app-source.test.ts` 29/29.
+- **Green run: ci 51576354619, head 365b942, attempt 1, every job success.**
+  - `web-app e2e` job 159407353082: 306 passed, 0 failed, 19 skipped. Job time 16m54s, against 10m30s on 14-A's green run (risk 3).
+  - Initial JS gz 790,211 B, within the 921,600 B budget.
+  - Waited for a6216d8's run 51573465796 to finish before pushing (L-8). Nothing was re-run (L-3).
+- **Deviations from plan:** D-B2-1 only (`!` after `TABS[j]` and `SEGMENTS[j]` for `noUncheckedIndexedAccess`, logged in the entry above). R45 is exactly as ruled.
+- **State:** B2 green. Box not ticked (verifier).
+- **Assumptions:**
+  - [Certain] On native, the Modal's `accessibilityLabel` does not reach the host view (R45). The 11 jest suites are unedited and green.
+- **Next:** the verifier reads red 51557283017 (jobs 159343658738, 159343658872) and 51570351386, and green 51576354619. It checks the diff a83cf82 + 365b942 against the B2 rows, R45 and D-B2-1, then ticks B2.
