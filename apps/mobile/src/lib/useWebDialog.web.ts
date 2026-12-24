@@ -9,6 +9,8 @@
 // open dialogs: on close, `before` is restored only if it is still in the page and the stack is then empty or `before`
 // is inside the dialog now on top; while a dialog is on top, a capture `focusin` outside it focuses its title, and a
 // `focusout` to nowhere (`relatedTarget` null, e.g. the closing sheet's DOM was removed) focuses its title next frame.
+// R47b: each open dialog records `last`, the last element inside it that received focus while on top; an escape
+// returns focus to `last` if it is still in the page and inside the dialog, else to the title.
 import { useEffect, useRef, type RefObject } from 'react';
 
 type Node_ = {
@@ -40,7 +42,7 @@ const KEYUP_SWALLOW_MS = 1000;
 const FOCUSABLE = 'a[href],button,input,select,textarea,[tabindex]';
 const DIALOG = '[role="dialog"],[aria-modal="true"]';
 
-type OpenDialog = { title: () => Node_ | null };
+type OpenDialog = { title: () => Node_ | null; last: Node_ | null };
 const openDialogs: OpenDialog[] = [];
 
 function dialogOf(entry: OpenDialog | undefined): Node_ | null {
@@ -82,7 +84,7 @@ export function useWebDialog({ open, titleRef, onEscape }: { open: boolean; titl
     if (!doc) return;
     const before = doc.activeElement ?? null;
     const title = () => titleRef.current as Node_ | null;
-    const entry: OpenDialog = { title };
+    const entry: OpenDialog = { title, last: null };
     openDialogs.push(entry);
     const onTop = () => openDialogs[openDialogs.length - 1] === entry;
     let frame: number | null = null;
@@ -119,9 +121,25 @@ export function useWebDialog({ open, titleRef, onEscape }: { open: boolean; titl
       swallowKeyUp = false;
       e.stopPropagation?.();
     };
-    const onFocusIn = (e: FocusEv) => {
-      if (!onTop() || isInside(entry, e.target)) return;
+    const refocus = () => {
+      const last = entry.last;
+      if (last && last !== title() && last.focus && doc.contains?.(last) && dialogOf(entry)?.contains?.(last)) {
+        try {
+          last.focus();
+          return;
+        } catch {
+          /* fall back to the title */
+        }
+      }
       focusTitle(title());
+    };
+    const onFocusIn = (e: FocusEv) => {
+      if (!onTop()) return;
+      if (isInside(entry, e.target)) {
+        entry.last = (e.target as Node_ | null) ?? null;
+        return;
+      }
+      refocus();
     };
     const onFocusOut = (e: FocusEv) => {
       if (!onTop() || (e.relatedTarget !== null && e.relatedTarget !== undefined)) return;
@@ -129,7 +147,7 @@ export function useWebDialog({ open, titleRef, onEscape }: { open: boolean; titl
         guardFrame = null;
         if (!onTop()) return;
         const active = doc.activeElement ?? null;
-        if (active === null || active === doc.body || !isInside(entry, active)) focusTitle(title());
+        if (active === null || active === doc.body || !isInside(entry, active)) refocus();
       };
       if (guardFrame !== null) g.cancelAnimationFrame?.(guardFrame);
       if (g.requestAnimationFrame) guardFrame = g.requestAnimationFrame(fix);
