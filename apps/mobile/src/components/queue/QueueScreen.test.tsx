@@ -3654,4 +3654,125 @@ describe('QueueScreen — 11 B4 takeover, notices, refusals (UX-AC-7..-11, -14, 
       expect(focusNodes().some((n) => nodeLabel(n) === 'Take over token 0 1 5 from E2E Staff B')).toBe(true);
     });
   });
+
+  // 11 B9 re-review (diff 042d201..e002c19). IR-1 Important: the own-tap stamp is set when an ending request is sent
+  // and lasts ACTED_MS = 10 s, the same as QUEUE_ACTION_TIMEOUT_MS. On a black-holed link (D-53) the request only gives
+  // up at 10 s ("no answer") and the polls fail too, so the first good read comes after the stamp has run out and must
+  // still not raise "Token … is no longer in the queue." for this phone's own (possibly committed) tap. NR-1 (nit,
+  // UX-AC-22): after an unconfirmed take-over close, focus goes where the re-read leaves the card — its summary if the
+  // card is now this phone's — not to the "Take over" the read is about to remove.
+  describe('11 B9 re-review: timeout path (IR-1) and focus after the unconfirmed close (NR-1)', () => {
+    const S20 = row(20, {
+      tea_state: 'completed',
+      tea_queued_at: ago(25 * MIN),
+      shake_state: 'ready',
+      shake_queued_at: ago(6 * MIN),
+      shake_preparing_at: ago(4 * MIN),
+      shake_ready_at: ago(MIN),
+      shake_state_changed_at: ago(MIN),
+      shake_owner_id: ME_ID,
+      shake_owner_name: 'E2E Staff',
+      shake_is_mine: true,
+      shake_owner_since: ago(4 * MIN),
+    });
+    const Y15P = { ...Y15, tea_state: 'preparing', tea_ready_at: null };
+    const NOTICE_GONE = /is no longer in the queue|was taken over/;
+    // The link is black-holed: the request never answers (its own 10 s limit ends it) and the polls fail meanwhile.
+    const blackHole = () => {
+      holdNext();
+      for (let i = 0; i < 6; i += 1) failNextRead();
+    };
+    // The link returns at ~12 s: the remaining failures are dropped, the next poll is a good read.
+    const linkBack = async (rows: Record<string, unknown>[]) => {
+      mockDb.next = [];
+      mockDb.rows = rows;
+      await advance(2500);
+    };
+
+    it('IR-1: own shake Mark served times out (10 s, no answer) while reads fail; the first good read at ~12 s shows the visit gone → no notice', async () => {
+      mockDb.rows = [S20];
+      await mount();
+      await press(tab('shake'));
+      await advance(100);
+      blackHole();
+      await press(primary('shake', '020'));
+      expect(requests()).toBe(1);
+      expect(bodyOf(0)).toMatchObject({ action: 'step', orderId: shakeId(20), expectedState: 'ready' });
+      await advance(10_000); // QUEUE_ACTION_TIMEOUT_MS: "no answer"
+      expect(within(card('shake', '020')).getByText(ERROR_RETRY)).toBeOnTheScreen();
+      expect(notice()).toBeNull();
+      await linkBack([]); // it had committed: the served shake ended the visit
+      expect(screen.queryByTestId('queue-card-shake-020')).toBeNull();
+      expect(notice()).toBeNull();
+      expect(screen.queryByText(NOTICE_GONE)).toBeNull();
+      await advance(9000);
+      expect(notice()).toBeNull();
+      expect(requests()).toBe(1);
+    });
+
+    it('IR-1: own cancel via the sheet times out (10 s, no answer) while reads fail; the first good read at ~12 s shows the visit gone → no notice, during or after the sheet', async () => {
+      mockDb.rows = [Y15P, N16];
+      await mount();
+      await advance(100);
+      await press(screen.getByTestId('queue-more-tea-015'));
+      await press(screen.getByRole('button', { name: 'Cancel visit…' }));
+      await advance(200);
+      await press(screen.getByRole('radio', { name: 'Member left' }));
+      blackHole();
+      await press(screen.getByRole('button', { name: 'Cancel visit' }));
+      expect(requests()).toBe(1);
+      expect(bodyOf(0)).toMatchObject({ action: 'cancel', visitId: visitId(15) });
+      await advance(10_000);
+      expect(screen.getByText(ERROR_RETRY)).toBeOnTheScreen();
+      expect(notice()).toBeNull();
+      await linkBack([N16]); // it had committed
+      expect(screen.queryByTestId('queue-card-tea-015')).toBeNull();
+      expect(notice()).toBeNull();
+      expect(screen.queryByText(NOTICE_GONE)).toBeNull();
+      await press(screen.getByRole('button', { name: 'Keep visit' }));
+      await advance(9000);
+      expect(notice()).toBeNull();
+      expect(screen.queryByText(NOTICE_GONE)).toBeNull();
+      expect(requests()).toBe(1);
+    });
+
+    it('NR-1: unconfirmed take-over close, the re-read lands later (1 s) and shows the token mine → focus on the card summary, never on "Take over"', async () => {
+      mockDb.rows = [C15, N16];
+      await mount();
+      await all();
+      await advance(100);
+      await press(takeOver('tea', '015'));
+      await advance(200);
+      answerNext(network());
+      await press(screen.getByTestId('takeover-confirm'));
+      expect(screen.getByText(ERROR_RETRY)).toBeOnTheScreen();
+      const reread = holdNextRead();
+      const r = reads();
+      sendEvent.mockClear();
+      setFocus.mockClear();
+      say.mockClear();
+      sayOpts.mockClear();
+      await press(screen.getByTestId('takeover-keep'));
+      expect(reads()).toBe(r + 1); // the re-read is under way
+      await advance(1000); // past the 150 ms sheet focus delay, the read still in flight
+      await act(async () => {
+        reread.resolve({
+          data: [
+            { ...C15, tea_owner_id: ME_ID, tea_owner_name: 'E2E Staff', tea_is_mine: true, tea_owner_since: new Date(T0).toISOString() },
+            { ...N16 },
+          ],
+          error: null,
+        });
+      });
+      await flush();
+      await advance(300);
+      expect(screen.queryByTestId('takeover-title')).toBeNull();
+      expect(textOf(screen.getByTestId('queue-owner-tea-015'))).toBe('You took this over');
+      expect(focusNodes().some((n) => /^Token 0 1 5, /.test(nodeLabel(n)))).toBe(true);
+      expect(focusNodes().some((n) => nodeLabel(n) === 'Take over token 0 1 5 from E2E Staff B')).toBe(false);
+      expect(announced()).toEqual([]);
+      expect(vibrate).not.toHaveBeenCalled();
+      expect(requests()).toBe(1);
+    });
+  });
 });
