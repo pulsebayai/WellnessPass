@@ -728,5 +728,87 @@ if [ "$i_webs" -ge 0 ]; then
     test "$(norm "$got")" = "$(norm "$(r39_main_step 'Web (Vercel)')")"
 fi
 
+# 19. Fix-forward from S21 (deploy run 51533645684): "Web app (Vercel, prebuilt)" fails closed. Actions runs the step
+#     with `bash -e` and no pipefail, so `vercel deploy … | tee` swallowed `Error: Project not found` and the step went
+#     green with an empty URL. Pinned here: (a) the run script sets pipefail (`set -o pipefail`, `set -eo pipefail`, …)
+#     on a line before the `vercel deploy` pipe, or checks PIPESTATUS[0] after it (same rule as regression-wiring.test.sh
+#     l.602); (b) when no `https://….vercel.app` URL was captured it exits 1 with one fixed `::error::` line (identical
+#     for every target and every cause), printing no value, and writes no empty "Web app deployed" summary line.
+#     Behaviour runs the step's run script with stubs (as case 11): deploy fails with output and no URL → non-zero;
+#     deploy exits 0 with no URL → exit 1 + the fixed ::error::; deploy prints a URL → exit 0 and the URL in the summary.
+#     The console step "Web (Vercel)" has the same latent pipe; not pinned here (follow-up, not in 14's rulings).
+echo "# 19. deploy.yml web-app deploy fails closed (pipefail; no URL → exit 1 with a fixed ::error::)"
+mapfile -d $'\036' -t STEPS < <(all_steps <<<"$DJ")
+i_f19=$(named_step 'Web app (Vercel, prebuilt)')
+if [ "$i_f19" -lt 0 ]; then
+  bad "deploy.yml: step \"Web app (Vercel, prebuilt)\" found once (index $i_f19)"
+else
+  F19_RUN="$(run_of "${STEPS[$i_f19]}")"
+  check 'web-app step: pipefail set before the vercel deploy pipe, or PIPESTATUS[0] checked after it' bash -c '
+    run="$(grep -Ev "^[[:space:]]*#" <<<"$1")"
+    d="$(grep -nE "vercel@[^ ]+[[:space:]]+deploy[[:space:]].*\|" <<<"$run" | head -n 1 | cut -d: -f1)"
+    [ -n "$d" ] || exit 1
+    p="$(grep -nE "(^|[;&[:space:]])set[[:space:]]+(-[a-z]*o[[:space:]]+pipefail|-o[[:space:]]+pipefail)" <<<"$run" | head -n 1 | cut -d: -f1)"
+    { [ -n "$p" ] && [ "$p" -lt "$d" ]; } || tail -n "+$d" <<<"$run" | grep -Fq "PIPESTATUS[0]"' _ "$F19_RUN"
+  check 'web-app step: the run script holds an `exit 1` and an `::error::` line' \
+    bash -c 'grep -Eq "(^|[;&[:space:]])exit[[:space:]]+1([[:space:];]|$)" <<<"$1" && grep -Fq "::error::" <<<"$1"' _ "$F19_RUN"
+  T19="$(mktemp -d)"; mkdir -p "$T19/bin" "$T19/work"
+  # MODE: fail = deploy prints the S21 error and exits 1; nourl = deploy prints the error and exits 0; ok = prints a URL.
+  for b in pnpm npx curl; do
+    cat > "$T19/bin/$b" <<STUB
+#!/usr/bin/env bash
+printf '%s\n' "$b \$*" >> "$T19/calls.log"
+if [ "$b" = npx ]; then
+  case "\$*" in
+    *" deploy "*|*" deploy")
+      case "\$F19_MODE" in
+        ok) echo "https://wellnesspass-app-planted-x1.vercel.app"; exit 0 ;;
+        nourl) echo 'Error: Project not found ({"VERCEL_PROJECT_ID":"prj_planted19","VERCEL_ORG_ID":"team_planted19"})' >&2; exit 0 ;;
+        fail) echo 'Error: Project not found ({"VERCEL_PROJECT_ID":"prj_planted19","VERCEL_ORG_ID":"team_planted19"})' >&2; exit 1 ;;
+      esac ;;
+  esac
+fi
+[ "$b" = curl ] && echo '{"id":"dpl_planted"}'
+if [ "$b" = pnpm ] && [ "\$1" = build:web-app ]; then mkdir -p .vercel/output/static && echo '<!doctype html>' > .vercel/output/static/index.html && echo '{"version":3}' > .vercel/output/config.json; fi
+exit 0
+STUB
+    chmod +x "$T19/bin/$b"
+  done
+  f19_run() { # target, mode → sets rc19, out19, sum19
+    : > "$T19/calls.log"; : > "$T19/summary.md"; rm -rf "$T19/work/.vercel"
+    out19="$(cd "$T19/work" && env -i PATH="$T19/bin:$PATH" HOME="$T19" F19_MODE="$2" TARGET="$1" VERCEL_TOKEN=tok_planted19 \
+      VERCEL_ORG_ID=team_planted19 VERCEL_PROJECT_ID=prj_planted19 EXPO_PUBLIC_SUPABASE_URL=https://abcdefghijklmnopqrst.supabase.co \
+      EXPO_PUBLIC_SUPABASE_ANON_KEY=sb_publishable_planted19 EXPO_PUBLIC_SENTRY_DSN= EXPO_PUBLIC_WP_ENV="$1" \
+      GITHUB_STEP_SUMMARY="$T19/summary.md" GITHUB_SHA=0000000 GITHUB_WORKSPACE="$T19/work" \
+      bash --noprofile --norc -e -c "$F19_RUN" 2>&1)"
+    rc19=$?
+    sum19="$(cat "$T19/summary.md")"
+  }
+  errs=""
+  for tgt in dev staging prod; do
+    f19_run "$tgt" fail
+    check "web-app step ($tgt, vercel deploy exits 1 behind the tee): the step fails (rc $rc19)" test "$rc19" -ne 0
+    check "web-app step ($tgt, vercel deploy exits 1): no \"Web app deployed\" summary line" \
+      bash -c '! grep -Fq "Web app deployed" <<<"$1"' _ "$sum19"
+    f19_run "$tgt" nourl
+    check "web-app step ($tgt, deploy exits 0 with no URL): exits 1 (rc $rc19)" test "$rc19" = 1
+    e="$(grep -E '^::error::' <<<"$out19" || true)"
+    check "web-app step ($tgt, no URL): exactly one ::error:: line" test "$(grep -c . <<<"$e")" = 1 -a -n "$e"
+    check "web-app step ($tgt, no URL): the ::error:: line prints no value (token, org, project, anon key, Vercel output)" \
+      bash -c '[ -n "$1" ] && ! grep -Eq "planted|Project not found|VERCEL_|https?://" <<<"$1"' _ "$e"
+    check "web-app step ($tgt, no URL): no \"Web app deployed\" summary line" \
+      bash -c '! grep -Fq "Web app deployed" <<<"$1"' _ "$sum19"
+    check "web-app step ($tgt, no URL): no planted value in the step summary" bash -c '! grep -q planted <<<"$1"' _ "$sum19"
+    errs+="$e"$'\n'
+    f19_run "$tgt" ok
+    check "web-app step ($tgt, URL printed): exits 0 (rc $rc19)" test "$rc19" = 0
+    check "web-app step ($tgt, URL printed): the summary names the deployed URL" \
+      grep -Fq 'https://wellnesspass-app-planted-x1.vercel.app' <<<"$sum19"
+  done
+  check 'web-app step: the ::error:: line is fixed (identical for dev, staging and prod)' \
+    test "$(grep -v '^$' <<<"$errs" | sort -u | grep -c .)" = 1
+  rm -rf "$T19"
+fi
+
 if [ "$fail" -ne 0 ]; then echo "web-app-wiring: FAILURES"; exit 1; fi
 echo "web-app-wiring: all checks passed"
