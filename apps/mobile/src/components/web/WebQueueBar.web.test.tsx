@@ -55,3 +55,48 @@ describe('14-B B2 WebQueueBar.web — the Queue Refresh row (R21, ux §0.4)', ()
     await view.unmount();
   });
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// 14-B B4 (single: session; architect ruling R22, DC-4; plan-14B B4 "Tests first"). Appended describe only: the B2
+// cases above are unchanged. Contract: with `onSignOut` the row also holds one "Sign out" Pressable (testID
+// `queue-signout-button`, role button, label "Sign out", ≥ 48 dp) that calls `onSignOut` exactly once per press and
+// never `onRefresh`; Refresh stays as in B2. The bar never signs out itself (index's solicited path, R22).
+// ---------------------------------------------------------------------------------------------------------------
+describe('14-B B4 WebQueueBar.web — Sign out only with onSignOut (R22, DC-4)', () => {
+  it('with onSignOut: one "Sign out" button (queue-signout-button, role button, label "Sign out", ≥ 48 dp) beside Refresh', async () => {
+    const { WebQueueBar } = loadWeb();
+    const view = await render(
+      createElement(WebQueueBar as never, { onRefresh: jest.fn(), onSignOut: jest.fn() }),
+    );
+    try {
+      const outs = screen.getAllByTestId('queue-signout-button');
+      expect(outs).toHaveLength(1);
+      const b = outs[0]!;
+      expect(b.props.accessibilityRole).toBe('button');
+      expect(b.props.accessibilityLabel).toBe('Sign out');
+      expect(screen.getByText('Sign out')).toBeTruthy();
+      const st = StyleSheet.flatten(b.props.style) as { minHeight?: number };
+      expect(st.minHeight ?? 0).toBeGreaterThanOrEqual(48);
+      expect(screen.getAllByTestId('web-refresh-button')).toHaveLength(1);
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  it('pressing Sign out calls onSignOut exactly once and never onRefresh; Refresh never calls onSignOut', async () => {
+    const { WebQueueBar } = loadWeb();
+    const onRefresh = jest.fn();
+    const onSignOut = jest.fn();
+    const view = await render(createElement(WebQueueBar as never, { onRefresh, onSignOut }));
+    try {
+      fireEvent.press(screen.getByTestId('queue-signout-button'));
+      expect(onSignOut).toHaveBeenCalledTimes(1);
+      expect(onRefresh).not.toHaveBeenCalled();
+      fireEvent.press(screen.getByTestId('web-refresh-button'));
+      expect(onRefresh).toHaveBeenCalledTimes(1);
+      expect(onSignOut).toHaveBeenCalledTimes(1);
+    } finally {
+      await view.unmount();
+    }
+  });
+});
