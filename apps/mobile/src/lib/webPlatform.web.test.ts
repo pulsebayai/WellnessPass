@@ -1176,7 +1176,7 @@ describe('14 S15b webPlatform.web — S15 R34 future last-input (spec §6.3, T6)
     expect(warnings()).toHaveLength(1);
     expect(warnings()[0]!.deadline).toBe(T0 + 30 * MIN);
     expect(mockSignOutLocal).not.toHaveBeenCalled();
-    await advance(MIN + 30_000 - 1); // up to 29:59.999
+    await advance(2 * MIN - 1); // 28:00 → 29:59.999
     expect(mockSignOutLocal).not.toHaveBeenCalled();
     await advance(1); // the 30:00 check
     expect(mockSignOutLocal).toHaveBeenCalledTimes(1);
