@@ -31,6 +31,7 @@ import {
   setVisibility,
   signInToVisit,
 } from './test-utils/member';
+import * as staffPoll from './test-utils/staff';
 
 const NEEDS_KEY = 'needs a service key for a pool check-in (local stack and hosted dev only)';
 const POLL_MS = 10_000; // CHECKIN_REFRESH_MS (@wp/domain)
@@ -139,5 +140,45 @@ test.describe('web visit status (S11; AC-12, D-57; ux §0.4, §0.7, §0.9)', () 
     const g = await glyphProbe(page);
     expect(g.exposed, 'visit status with notice: glyphs exposed (R12)').toEqual([]);
     expect(g.hidden.some((h) => h.startsWith('i')), 'non-vacuity: the notice "i"').toBe(true);
+  });
+});
+
+// 14-B B2 (batch W-STAFF; plan-14B "Tests" row polling.spec.ts; AC-12, D-57 as amended by D-71; ux §0.7), appended
+// (cases above unchanged): the staff Queue polls `staff_queue` at the platform interval while visible, makes no
+// `staff_queue` read while the tab is hidden, and reads once at once on return. Tagged @desktop (all three projects).
+// Expected green on arrival (14-A shims; react-native-web AppState).
+// Data: pool staff (staff role, no membership) at a fresh throwaway centre; no visit. Service key only.
+
+test.describe('web staff Queue polling (14-B B2; AC-12, D-57) @desktop', () => {
+  test.describe.configure({ timeout: 90_000 });
+
+  test.beforeAll(async () => {
+    await pinLoginBudget.prepare(1);
+  });
+
+  test.afterAll(async () => {
+    if (hasServiceKey()) await deactivateThrowawayCenters();
+  });
+
+  test('Queue: polls while visible; hidden → no staff_queue read; visible → one read at once', async ({ page }) => {
+    test.skip(!hasServiceKey(), 'needs a service key for pool staff (local stack and hosted dev only)');
+    const center = await staffPoll.staffCenter();
+    const staff = await staffPoll.poolStaffAt([center]);
+    await staffPoll.signInToQueue(page, staff, center.name);
+    const reads = record(page, staffPoll.isStaffQueueRead);
+    await expect.poll(() => reads.list.length, { message: 'the Queue polls while visible', timeout: 35_000 }).toBeGreaterThanOrEqual(2);
+
+    await setVisibility(page, 'hidden');
+    await page.waitForTimeout(1_000); // a read already in flight may land
+    const hiddenAt = Date.now();
+    await page.waitForTimeout(8_000);
+    expect(reads.list.filter((r) => r.t > hiddenAt).length, 'no staff_queue read while hidden (AC-12)').toBe(0);
+
+    // Taken before the event: the return read can start before page.evaluate resolves (first red run 51549154995).
+    const visibleAt = Date.now();
+    await setVisibility(page, 'visible');
+    await expect.poll(() => reads.list.filter((r) => r.t >= visibleAt).length, { message: 'one read on return', timeout: 3_000 }).toBeGreaterThanOrEqual(1);
+    expect(reads.list.filter((r) => r.t >= visibleAt && r.t - visibleAt < 700).length, 'exactly one read right after the return').toBe(1);
+    await expect(staffPoll.tab(page, 'tea')).toBeVisible();
   });
 });

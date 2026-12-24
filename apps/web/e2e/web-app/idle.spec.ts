@@ -13,14 +13,28 @@
 // pin-login is paced per runner IP (pinLoginBudget), as in session.spec.ts.
 import type { BrowserContext, Page } from '@playwright/test';
 import { test, expect } from './test-utils/guard';
-import { fixtureCenterId, hasServiceKey, pinLoginBudget } from '../test-utils/admin-db';
+import { deactivateThrowawayCenters, fixtureCenterId, hasServiceKey, pinLoginBudget } from '../test-utils/admin-db';
+import {
+  NOT_SERVED_BODY,
+  action,
+  checkedInMember,
+  endVisits,
+  expectPrimary,
+  platformAdminId,
+  poolStaffAt,
+  signInToQueue,
+  staffCenter,
+  tab,
+} from './test-utils/staff';
 import {
   CHECKIN_INFO,
   FIXTURE_PIN,
   MEMBER_HELLO,
   PHONES,
   authKeys,
+  installFlashProbe,
   phoneInput,
+  seenSince,
   signInInfo,
   submitSignIn,
 } from './test-utils/signin';
@@ -403,5 +417,188 @@ test.describe('web idle dialog: Escape closes once (S15c; R35; spec §6.3)', () 
     await expect(staffHome(page)).toBeVisible();
     await expect(phoneInput(page)).toHaveCount(0);
     expect(await authKeys(page), 'still signed in 2 min later').toHaveLength(1);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// 14-B pw-web B4 (single: session; architect rulings R22 (DC-4) and R26 (DC-8); plan-14B B4 "Tests first"; ux §2, §4;
+// UX-AC-W9, UX-AC-W10): the Queue's web Sign out and the idle sign-out on the staff Queue. Appended describe only: the
+// S10/S15a/S15c cases above are unchanged.
+//   - pool staff on the Queue (throwaway centre): 28 min → "Still there?" with focus on its title; "Stay signed in"
+//     resets; 30 min → Sign in with "You were signed out after 30 minutes without activity.";
+//   - `queue-signout-button` ("Sign out" in the Queue's second header row, R21/R22) → Sign in with NO info line (never
+//     "Your access changed"), the supabase-js key gone, any `/auth/v1/logout` only with scope=local, the other tab
+//     follows, and back shows Sign in with no flash of the Queue (W9);
+//   - in-flight action (R26, replaces the dropped hold case): Start on a card just before the 28-min warning (the
+//     warning dialog is modal, so a Start click at 29 min would hit it; 27:45 keeps the intent: the old deadline passes
+//     while the action's click is the last input), the `queue-action` answer delayed 3 s by `page.route` (≤ 10 s) → the
+//     state change is shown once, no sign-out at the old deadline, warning at click + 28 min, sign-out at click + 30 min
+//     with the idle line.
+// Red at the B4 test commit (expected): no `queue-signout-button` (the sign-out case). Green on arrival (expected,
+// recorded): the idle cases on the Queue (14-A watcher) and the in-flight case (Playwright's click also sends
+// `pointerdown`).
+// Data (docs/test-data.md, spec T9): fresh pool staff (staff role, no membership) at a fresh throwaway centre per test;
+// the in-flight case checks in one fresh pool member (+91 90000 6xxxx–9xxxx) and ends the visit in `finally` (cancel
+// without refund). Never a fixture wallet, never E2E Center. Service key only (local stack and hosted dev).
+// ---------------------------------------------------------------------------------------------------------------
+// @desktop (P-B4, OD-5): the counter device is a laptop, so these run in web-app-desktop too (all three projects).
+test.describe('web Queue Sign out and idle on the Queue (14-B B4; R22, R26; ux §2, §4; UX-AC-W9, W10) @desktop', () => {
+  test.describe.configure({ timeout: 120_000 });
+  const B4_NEEDS_KEY = 'needs a service key for pool staff at a throwaway centre (local stack and hosted dev only)';
+  const queueSignOut = (page: Page) => page.getByTestId('queue-signout-button');
+
+  test.beforeAll(async () => {
+    // Per project: one sign-in per test (4).
+    await pinLoginBudget.prepare(4);
+  });
+
+  test.afterAll(async () => {
+    if (hasServiceKey()) await deactivateThrowawayCenters();
+  });
+
+  test('pool staff on the Queue: 28 min "Still there?" with focus on its title; "Stay signed in" resets the timer', async ({ page, context }) => {
+    test.skip(!hasServiceKey(), B4_NEEDS_KEY);
+    const center = await staffCenter();
+    const staff = await poolStaffAt([center]);
+    await context.clock.install();
+    await signInToQueue(page, staff, center.name);
+
+    await context.clock.fastForward('27:00');
+    await page.waitForTimeout(1_000);
+    await expect(idleWarning(page), 'no warning before 28 min').toHaveCount(0);
+    await context.clock.fastForward('01:30');
+    await expectWarning(page);
+    await expect(tab(page, 'tea'), 'the Queue stays under the dialog').toBeAttached();
+
+    await stayButton(page).click();
+    await expect(idleWarning(page)).toBeHidden({ timeout: 10_000 });
+    await context.clock.fastForward('20:00'); // 48:30 after the sign-in
+    await page.waitForTimeout(1_000);
+    await expect(idleWarning(page)).toHaveCount(0);
+    await expect(tab(page, 'tea')).toBeVisible();
+    await expect(phoneInput(page)).toHaveCount(0);
+    expect(await authKeys(page)).toHaveLength(1);
+  });
+
+  test('pool staff on the Queue at 30 min: Sign in with "You were signed out after 30 minutes without activity."; key gone', async ({ page, context }) => {
+    test.skip(!hasServiceKey(), B4_NEEDS_KEY);
+    const center = await staffCenter();
+    const staff = await poolStaffAt([center]);
+    await context.clock.install();
+    await signInToQueue(page, staff, center.name);
+
+    await context.clock.fastForward('28:30');
+    await expectWarning(page);
+    await context.clock.fastForward('02:00');
+    await expect(phoneInput(page)).toBeVisible({ timeout: 15_000 });
+    await expect(signInInfo(page)).toHaveText(IDLE_SIGNED_OUT);
+    await expect(page.getByText(ACCESS_CHANGED, { exact: true })).toHaveCount(0);
+    await expect(tab(page, 'tea')).toHaveCount(0);
+    await expect(page.getByText(center.name, { exact: true })).toHaveCount(0);
+    await expect.poll(() => authKeys(page), { message: 'auth key removed from localStorage' }).toEqual([]);
+  });
+
+  test('queue-signout-button: Sign in with no info line, key gone, scope local; other tab follows; back shows Sign in with no flash (W9)', async ({ page, context }) => {
+    test.skip(!hasServiceKey(), B4_NEEDS_KEY);
+    const center = await staffCenter();
+    const staff = await poolStaffAt([center]);
+    await installFlashProbe(context, [center.name]);
+    const logoutScopes: string[] = [];
+    context.on('request', (r) => {
+      if (r.method() !== 'POST') return;
+      const u = new URL(r.url());
+      if (u.pathname.endsWith('/auth/v1/logout')) logoutScopes.push(u.searchParams.get('scope') ?? '(none)');
+    });
+
+    // History: / (sign in → Queue) → /queue/not-served (full load) → / (Queue) → Sign out.
+    await signInToQueue(page, staff, center.name);
+    await page.goto('/queue/not-served');
+    await expect(page.getByText(NOT_SERVED_BODY(center.name), { exact: true })).toBeVisible({ timeout: 20_000 });
+    await page.goto('/');
+    await expect(tab(page, 'tea')).toBeVisible({ timeout: 20_000 });
+    const other = await context.newPage();
+    await other.goto('/');
+    await expect(tab(other, 'tea'), 'the other tab shows the Queue').toBeVisible({ timeout: 20_000 });
+
+    const b = queueSignOut(page);
+    await expect(b, 'the Queue shows "Sign out" (R22)').toBeVisible({ timeout: 10_000 });
+    await expect(b).toHaveText(SIGN_OUT);
+    await expect(b).toHaveAccessibleName(SIGN_OUT);
+    await expect(b).toHaveAttribute('role', 'button');
+    const box = await b.boundingBox();
+    expect(box?.height ?? 0, 'Sign out ≥ 48 px').toBeGreaterThanOrEqual(48);
+    await b.click();
+
+    await expect(phoneInput(page)).toBeVisible({ timeout: 10_000 });
+    await expect(phoneInput(page)).toHaveValue('');
+    await page.waitForTimeout(1_000);
+    await expect(signInInfo(page), 'a chosen sign-out shows no info line').toHaveCount(0);
+    await expect(page.getByText(ACCESS_CHANGED, { exact: true }), 'never "Your access changed" (R22: solicited path)').toHaveCount(0);
+    await expect(page.getByText(IDLE_SIGNED_OUT, { exact: true })).toHaveCount(0);
+    await expect(tab(page, 'tea')).toHaveCount(0);
+    await expect.poll(() => authKeys(page), { message: 'auth key removed from localStorage' }).toEqual([]);
+    expect(logoutScopes.filter((s) => s !== 'local'), 'sign-outs are scope local only').toEqual([]);
+
+    await expect(phoneInput(other), 'the other tab follows the sign-out').toBeVisible({ timeout: 10_000 });
+    await expect(tab(other, 'tea')).toHaveCount(0);
+    await expect(signInInfo(other)).toHaveCount(0);
+    await expect(other.getByText(ACCESS_CHANGED, { exact: true })).toHaveCount(0);
+    await other.close();
+
+    // Back to /queue/not-served (signed out → it leaves for /): Sign in, never the Queue or the centre name.
+    const t1 = Date.now();
+    await page.goBack();
+    await expect(phoneInput(page)).toBeVisible({ timeout: 15_000 });
+    await page.waitForTimeout(1_000);
+    expect(await seenSince(page, t1), 'no flash of the Queue / centre after back').toEqual([]);
+    await expect(tab(page, 'tea')).toHaveCount(0);
+    expect(await authKeys(page)).toEqual([]);
+  });
+
+  test('in-flight Start (R26): the click restarts the clock; state change shown once; no sign-out at the old deadline; sign-out at click + 30 min @dev-write', async ({ page, context }) => {
+    test.skip(!hasServiceKey(), 'needs a service key for pool staff and a pool check-in at a throwaway centre (local stack and hosted dev only)');
+    const actorId = await platformAdminId();
+    const center = await staffCenter();
+    const staff = await poolStaffAt([center]);
+    const v = await checkedInMember(center, actorId);
+    try {
+      let posts = 0;
+      // supabase-js appends `?forceFunctionRegion=…` (region pin), so match the path with any query (as staff-cancel.spec).
+      await page.route(/\/functions\/v1\/queue-action(\?.*)?$/, async (route) => {
+        if (route.request().method() === 'POST') {
+          posts += 1;
+          await new Promise((r) => setTimeout(r, 3_000)); // the answer is late, well inside the 10 s action limit
+        }
+        await route.continue();
+      });
+      await context.clock.install();
+      await signInToQueue(page, staff, center.name);
+      await expectPrimary(page, 'tea', v.tokenNo, 'Start preparing');
+
+      await context.clock.fastForward('27:45');
+      await expect(idleWarning(page), 'not warned yet').toHaveCount(0);
+      await action(page, 'tea', v.tokenNo).click(); // the last input: C
+      await expectPrimary(page, 'tea', v.tokenNo, 'Mark ready');
+      expect(posts, 'one queue-action POST: the state change is sent and shown once').toBe(1);
+
+      // C + 3 min = 30:45+ after the sign-in: past the old deadline, still signed in, no warning.
+      await context.clock.fastForward('03:00');
+      await page.waitForTimeout(1_000);
+      await expect(idleWarning(page)).toHaveCount(0);
+      await expect(phoneInput(page)).toHaveCount(0);
+      expect(await authKeys(page), 'no sign-out before click + 30 min').toHaveLength(1);
+      await expectPrimary(page, 'tea', v.tokenNo, 'Mark ready');
+      expect(posts, 'still exactly one POST').toBe(1);
+
+      // C + 28:30 → warned; C + 30:30 → signed out with the idle line.
+      await context.clock.fastForward('25:30');
+      await expect(idleWarning(page)).toBeVisible({ timeout: 10_000 });
+      await context.clock.fastForward('02:00');
+      await expect(phoneInput(page)).toBeVisible({ timeout: 15_000 });
+      await expect(signInInfo(page)).toHaveText(IDLE_SIGNED_OUT);
+      await expect.poll(() => authKeys(page)).toEqual([]);
+    } finally {
+      await endVisits(center, staff);
+    }
   });
 });

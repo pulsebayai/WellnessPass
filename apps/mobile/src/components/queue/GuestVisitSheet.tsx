@@ -4,6 +4,7 @@ import { AccessibilityInfo, ActivityIndicator, Pressable, StyleSheet, Text, Vibr
 import { fetchMenu } from '../../lib/menu';
 import type { MenuItem } from '../../lib/supabase';
 import { colors, radius } from '../../lib/theme';
+import { webHiddenProps } from '../../lib/webProps';
 import { useQueueAction, type QueueActionOutcome, type QueueActionRequest } from '../../lib/useQueueAction';
 import { BottomSheet } from '../BottomSheet';
 import { ChoiceGroup, type ChoiceOption } from '../ChoiceGroup';
@@ -486,7 +487,7 @@ export function GuestVisitSheet({ centerId, centerName, online, onCreated, onAdd
               >
                 {busy ? (
                   <View style={s.busyRow}>
-                    <ActivityIndicator color={colors.ink} importantForAccessibility="no" accessibilityElementsHidden />
+                    <ActivityIndicator color={colors.ink} importantForAccessibility="no" accessibilityElementsHidden {...webHiddenProps()} />
                     <Text style={[s.primaryText, s.primaryTextDisabled]}>Adding…</Text>
                   </View>
                 ) : (

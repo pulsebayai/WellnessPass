@@ -106,3 +106,70 @@ describe('14 S11 webProps (native) — webHeadingProps / webHiddenProps (R10, R1
     expect(props).toEqual({ accessibilityRole: 'header' });
   });
 });
+
+// 14-B B2 (batch W-STAFF; architect rulings R19, R23; plan-14B "Files that change" lib/webProps): the two new helpers
+// return the very same frozen empty object on native, so a spread on a shared native element (CounterTabBar's tabs,
+// QueueScreen's two list containers) adds no prop: no `tabIndex`, `aria-selected`, `dataSet`, `onKeyDown` or `inert`
+// reaches Android, for every argument, and `onSelect` is never called.
+describe('14-B B2 webProps (native) — webTabProps / webInertProps (R19, R23)', () => {
+  type TabOpts = RadioOpts;
+  type ModB = Mod & { webTabProps: (o: TabOpts) => object; webInertProps: (hidden: boolean) => object };
+
+  it('webTabProps(…) and webInertProps(true|false) are the same frozen {} as the S6 helpers', () => {
+    const m = load<ModB>('./webProps');
+    expect(typeof m.webTabProps).toBe('function');
+    expect(typeof m.webInertProps).toBe('function');
+    const base = m.webTextInputProps('pin');
+    const onSelect = jest.fn();
+    const all = [
+      m.webTabProps({ groupId: 'g', index: 0, selectedIndex: 0, count: 3, onSelect }),
+      m.webTabProps({ groupId: 'g', index: 2, selectedIndex: -1, count: 3, onSelect }),
+      m.webInertProps(true),
+      m.webInertProps(false),
+    ];
+    for (const p of all) {
+      expect(p).toBe(base);
+      expect(Object.isFrozen(p)).toBe(true);
+      expect(Object.keys(p)).toHaveLength(0);
+      expect(Object.getOwnPropertySymbols(p)).toHaveLength(0);
+    }
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it('spreading them adds no prop (native output unchanged)', () => {
+    const m = load<ModB>('./webProps');
+    const props = {
+      accessibilityRole: 'tab',
+      ...m.webTabProps({ groupId: 'g', index: 1, selectedIndex: 1, count: 3, onSelect: jest.fn() }),
+      ...m.webInertProps(true),
+    };
+    expect(props).toEqual({ accessibilityRole: 'tab' });
+  });
+});
+
+// 14-B B3 (architect ruling R46; plan-14B rulings R46–R47): `webCheckboxProps({ checked, onToggle })` returns the very
+// same frozen empty object on native, so the spread on CancelSheet's refund checkbox adds no prop on Android (no
+// `aria-checked` or `onKeyDown`), for every argument, and `onToggle` is never called.
+describe('14-B B3 webProps (native) — webCheckboxProps (R46)', () => {
+  type ModC = Mod & { webCheckboxProps: (o: { checked: boolean; onToggle: () => void }) => object };
+
+  it('webCheckboxProps({ checked: true|false, onToggle }) is the same frozen {} as the S6 helpers', () => {
+    const m = load<ModC>('./webProps');
+    expect(typeof m.webCheckboxProps).toBe('function');
+    const base = m.webTextInputProps('pin');
+    const onToggle = jest.fn();
+    for (const p of [m.webCheckboxProps({ checked: true, onToggle }), m.webCheckboxProps({ checked: false, onToggle })]) {
+      expect(p).toBe(base);
+      expect(Object.isFrozen(p)).toBe(true);
+      expect(Object.keys(p)).toHaveLength(0);
+      expect(Object.getOwnPropertySymbols(p)).toHaveLength(0);
+    }
+    expect(onToggle).not.toHaveBeenCalled();
+  });
+
+  it('spreading it adds no prop (native output unchanged)', () => {
+    const m = load<ModC>('./webProps');
+    const props = { accessibilityRole: 'checkbox', ...m.webCheckboxProps({ checked: true, onToggle: jest.fn() }) };
+    expect(props).toEqual({ accessibilityRole: 'checkbox' });
+  });
+});

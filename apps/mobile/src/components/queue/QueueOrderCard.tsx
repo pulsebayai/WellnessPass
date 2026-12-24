@@ -13,6 +13,7 @@ import { AccessibilityInfo, ActivityIndicator, Pressable, StyleSheet, Text, Vibr
 import { istTimeOfDay } from '../../lib/istTime';
 import type { StaffQueueRow } from '../../lib/supabase';
 import { colors, radius } from '../../lib/theme';
+import { webHiddenProps } from '../../lib/webProps';
 import type { QueueActionOutcome, QueueActions } from '../../lib/useQueueAction';
 import { TryAgain } from '../TryAgain';
 import { GUEST_SUMMARY_WORD, GUEST_TEA_HINT, GuestTag } from './GuestTag';
@@ -287,7 +288,7 @@ export function GlyphLabel({ text, style }: { text: string; style: object }) {
   return (
     <View style={s.labelRow}>
       {glyph ? (
-        <Text style={style} importantForAccessibility="no">
+        <Text style={style} importantForAccessibility="no" {...webHiddenProps()}>
           {glyph}
         </Text>
       ) : null}
@@ -331,6 +332,7 @@ export function QueuePrimary({ testID, buttonRef, action, busyLabel, digits, bus
           color={colors.ink}
           importantForAccessibility="no-hide-descendants"
           accessibilityElementsHidden
+          {...webHiddenProps()}
         />
       ) : null}
       <GlyphLabel text={text} style={[s.primaryText, ink]} />
@@ -355,7 +357,7 @@ export function CardLine({
     return (
       <View style={s.lineBlock}>
         <View style={s.infoRow}>
-          <Text style={s.errorGlyph} importantForAccessibility="no">
+          <Text style={s.errorGlyph} importantForAccessibility="no" {...webHiddenProps()}>
             !
           </Text>
           <Text ref={lineRef} testID={testID} style={s.errorText}>
@@ -368,7 +370,7 @@ export function CardLine({
   }
   return (
     <View style={s.infoRow}>
-      <Text style={s.infoGlyph} importantForAccessibility="no">
+      <Text style={s.infoGlyph} importantForAccessibility="no" {...webHiddenProps()}>
         i
       </Text>
       <Text ref={lineRef} testID={testID} style={s.infoText}>
@@ -716,7 +718,7 @@ export function StaffPill({ glyph, label, waiting = false, stale = false }: { gl
   const ink = stale ? s.mutedText : s.inkText;
   return (
     <View style={[s.pill, fill]}>
-      <Text style={[s.pillGlyph, ink]} importantForAccessibility="no">
+      <Text style={[s.pillGlyph, ink]} importantForAccessibility="no" {...webHiddenProps()}>
         {glyph}
       </Text>
       <Text style={[s.pillText, ink]}>{label}</Text>

@@ -1,5 +1,6 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { colors } from '../lib/theme';
+import { webHiddenProps } from '../lib/webProps';
 import type { StaffQueueStatus } from '../lib/useStaffQueue';
 
 type Props = {
@@ -34,7 +35,7 @@ export function ConnectionStatusLine({ status, lastOkAt, online, onRetry }: Prop
   if (status === 'stale') {
     return (
       <View style={s.row}>
-        <Text style={s.danger} importantForAccessibility="no" accessibilityElementsHidden>!</Text>
+        <Text style={s.danger} importantForAccessibility="no" accessibilityElementsHidden {...webHiddenProps()}>!</Text>
         <Text style={[s.text, s.flex]}>{`Couldn't update. Last updated ${time}.`}</Text>
         <Pressable accessibilityRole="button" accessibilityLabel="Try again" onPress={onRetry} style={s.retry}>
           <Text style={s.retryText}>Try again</Text>
@@ -52,7 +53,7 @@ export function ConnectionStatusLine({ status, lastOkAt, online, onRetry }: Prop
   if (status === 'live') {
     return (
       <View style={s.row}>
-        <Text style={s.live} importantForAccessibility="no" accessibilityElementsHidden>●</Text>
+        <Text style={s.live} importantForAccessibility="no" accessibilityElementsHidden {...webHiddenProps()}>●</Text>
         <Text style={s.text}>{`Live · updated ${time}`}</Text>
       </View>
     );

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type ComponentRef } from 'react';
 import { AccessibilityInfo, Pressable, StyleSheet, Text, View } from 'react-native';
 import type { StaffQueueRow } from '../../lib/supabase';
 import { colors, radius } from '../../lib/theme';
+import { webHiddenProps } from '../../lib/webProps';
 import { useQueueAction, type QueueActionOutcome } from '../../lib/useQueueAction';
 import { BottomSheet } from '../BottomSheet';
 import { TryAgain } from '../TryAgain';
@@ -181,7 +182,7 @@ export function TakeOverSheet({ row, kind, ownerName, onDone, onClose, onRefused
       {problem ? (
         <View key={problem.n} style={s.problem}>
           <View style={s.problemRow}>
-            <Text style={s.errorGlyph} importantForAccessibility="no" accessibilityElementsHidden>
+            <Text style={s.errorGlyph} importantForAccessibility="no" accessibilityElementsHidden {...webHiddenProps()}>
               !
             </Text>
             <Text ref={problemRef} style={s.errorText}>

@@ -6,6 +6,7 @@ import { NotServedScreen } from '../../components/queue/NotServedScreen';
 import { supabase } from '../../lib/supabase';
 import { colors } from '../../lib/theme';
 import { useOnline } from '../../lib/useOnline';
+import { useWebTitle } from '../../lib/useWebTitle';
 import { useStaffCenter, type StaffCenterRef } from '../../lib/useStaffCenter';
 
 // `/queue/not-served` (05 B7; spec UX §5 Entry, API "Mobile routes"; D-51 route params are untrusted). Pushed from the
@@ -26,6 +27,7 @@ export default function NotServedRoute() {
   const online = useOnline();
   const [userId, setUserId] = useState<string | null | undefined>(undefined);
   const [centers, setCenters] = useState<StaffCenterRef[] | null>(null);
+  useWebTitle('Not served · Wellness Pass');
 
   useEffect(() => {
     let live = true;

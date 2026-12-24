@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type ComponentRef } from 'react';
 import { AccessibilityInfo, Pressable, StyleSheet, Text, Vibration, View } from 'react-native';
 import type { StaffQueueRow } from '../../lib/supabase';
 import { colors, radius } from '../../lib/theme';
+import { webCheckboxProps, webHiddenProps } from '../../lib/webProps';
 import {
   useQueueAction,
   type QueueActionOutcome,
@@ -241,6 +242,10 @@ export function CancelSheet({ mode, row, centerName, onDone, onClose, onRefused,
     onClose();
   };
 
+  const toggleRefund = () => {
+    if (phaseRef.current === 'idle') setRefund((v) => !v);
+  };
+
   const title = isCancel ? `Cancel token ${token}?` : `Refund token ${token}?`;
   const name = isGuest ? 'Guest' : (row.member_name ?? '');
   const line = isCancel
@@ -287,12 +292,11 @@ export function CancelSheet({ mode, row, centerName, onDone, onClose, onRefused,
           accessibilityRole="checkbox"
           accessibilityState={{ checked: refund, disabled: locked }}
           disabled={locked}
-          onPress={() => {
-            if (phaseRef.current === 'idle') setRefund((v) => !v);
-          }}
+          onPress={toggleRefund}
           style={s.checkRow}
+          {...webCheckboxProps({ checked: refund, onToggle: toggleRefund })}
         >
-          <Text style={s.box} importantForAccessibility="no" accessibilityElementsHidden>
+          <Text style={s.box} importantForAccessibility="no" accessibilityElementsHidden {...webHiddenProps()}>
             {refund ? '☑' : '☐'}
           </Text>
           <View style={s.checkText}>
@@ -309,7 +313,7 @@ export function CancelSheet({ mode, row, centerName, onDone, onClose, onRefused,
       {inlineProblem ? (
         <View key={inlineProblem.n} style={s.problem}>
           <View style={s.problemRow}>
-            <Text style={s.errorGlyph} importantForAccessibility="no" accessibilityElementsHidden>
+            <Text style={s.errorGlyph} importantForAccessibility="no" accessibilityElementsHidden {...webHiddenProps()}>
               !
             </Text>
             <Text ref={problemRef} style={s.errorText}>

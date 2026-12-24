@@ -1,7 +1,8 @@
 import { isValidReason } from '@wp/domain';
-import { useEffect, useRef, useState, type ComponentRef } from 'react';
+import { useEffect, useId, useRef, useState, type ComponentRef } from 'react';
 import { AccessibilityInfo, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { colors, radius } from '../lib/theme';
+import { webRadioProps } from '../lib/webProps';
 
 type Props = {
   /** The reason: chip text or trimmed free text; '' when none. */
@@ -42,6 +43,7 @@ export function ReasonPicker({ value, onChange, error, disabled = false, focusRe
   const [other, setOther] = useState(() => value !== '' && !isPreset);
   const [text, setText] = useState(() => (value !== '' && !isPreset ? value : ''));
   const groupRef = useRef<ComponentRef<typeof View> | null>(null);
+  const groupId = useId();
   const noChoice = !other && !isPreset;
   const noChoiceRef = useRef(noChoice);
   noChoiceRef.current = noChoice;
@@ -77,6 +79,7 @@ export function ReasonPicker({ value, onChange, error, disabled = false, focusRe
     ...PRESETS.map((chip) => ({ label: chip, checked: !other && value === chip, onPress: () => choosePreset(chip) })),
     { label: OTHER, checked: other, onPress: chooseOther },
   ];
+  const selectedIndex = chips.findIndex((c) => c.checked);
 
   return (
     <View>
@@ -88,7 +91,7 @@ export function ReasonPicker({ value, onChange, error, disabled = false, focusRe
         accessibilityHint={showChoose ? CHOOSE : undefined}
         style={s.group}
       >
-        {chips.map((c) => (
+        {chips.map((c, i) => (
           <Pressable
             key={c.label}
             accessibilityRole="radio"
@@ -96,6 +99,7 @@ export function ReasonPicker({ value, onChange, error, disabled = false, focusRe
             accessibilityState={{ checked: c.checked, disabled }}
             onPress={c.onPress}
             style={[s.chip, c.checked && s.chipChecked]}
+            {...webRadioProps({ groupId, index: i, selectedIndex, count: chips.length, onSelect: (j) => chips[j]!.onPress() })}
           >
             <Text style={s.chipText}>{c.label}</Text>
           </Pressable>

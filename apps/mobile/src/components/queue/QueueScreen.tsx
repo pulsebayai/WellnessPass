@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { AccessibilityInfo, Pressable, RefreshControl, ScrollView, StyleSheet, Text, Vibration, View } from 'react-native';
 import type { StaffQueueRow } from '../../lib/supabase';
 import { colors, radius } from '../../lib/theme';
+import { webHiddenProps, webInertProps } from '../../lib/webProps';
 import { usePollSettings } from '../../lib/usePollSettings';
 import { useQueueAction, type QueueActionOutcome, type QueueActions } from '../../lib/useQueueAction';
 import { useStaffQueue, type StaffQueue } from '../../lib/useStaffQueue';
@@ -18,6 +19,7 @@ import { PostServeCard } from './PostServeCard';
 import { QueueFilter, type QueueFilterValue } from './QueueFilter';
 import { QueueOrderCard, tokenDigits, type StartGate } from './QueueOrderCard';
 import { TakeOverSheet } from './TakeOverSheet';
+import { WebQueueBar } from '../web/WebQueueBar';
 
 // Staff Queue (05 B4b; architect ruling F2 (a), plan D-8): a component, not a route; the staff branch of the home
 // route renders it in place (B5). Layout and behaviour per spec UX §0 6–9, §2a, §2b, §2e–§2g:
@@ -66,6 +68,8 @@ type Props = {
   centerNameRef?: RefObject<ComponentRef<typeof Text> | null>;
   /** B5 (P-18, optional): the header "More" button, so focus can return to it when the More sheet closes. */
   moreButtonRef?: RefObject<ComponentRef<typeof View> | null>;
+  /** 14-B B4 (R22, DC-4, optional): the web Queue bar's Sign out; StaffHome passes index's solicited sign-out. */
+  onSignOut?: () => void;
 };
 
 const BEAT_MS = 800;
@@ -237,7 +241,7 @@ function AccessScreen({ title, body, primary, onPrimary }: { title: string; body
   return (
     <View style={s.access}>
       <View style={s.accessRow}>
-        <Text style={s.infoGlyph} importantForAccessibility="no">
+        <Text style={s.infoGlyph} importantForAccessibility="no" {...webHiddenProps()}>
           i
         </Text>
         <Text ref={h1} accessibilityRole="header" style={s.accessTitle}>
@@ -276,6 +280,7 @@ function QueueWorkspace({
   onAccess,
   centerNameRef,
   moreButtonRef,
+  onSignOut,
 }: Props & { onAccess(code: AccessCode): void }) {
   const interval = usePollSettings();
   const queue = useStaffQueue(centerId, interval);
@@ -1171,6 +1176,7 @@ function QueueWorkspace({
         pointerEvents={visible ? 'auto' : 'none'}
         importantForAccessibility={visible ? 'auto' : 'no-hide-descendants'}
         accessibilityElementsHidden={!visible}
+        {...webInertProps(!visible)}
       >
         <ScrollView
           contentContainerStyle={s.listContent}
@@ -1205,6 +1211,7 @@ function QueueWorkspace({
         pointerEvents={visible ? 'auto' : 'none'}
         importantForAccessibility={visible ? 'auto' : 'no-hide-descendants'}
         accessibilityElementsHidden={!visible}
+        {...webInertProps(!visible)}
       >
         <ScrollView
           contentContainerStyle={s.listContent}
@@ -1266,13 +1273,14 @@ function QueueWorkspace({
           }}
         />
       </View>
+      <WebQueueBar onRefresh={() => void queue.refresh()} onSignOut={onSignOut} />
       <View style={s.status}>
         <ConnectionStatusLine status={queue.status} lastOkAt={queue.lastOkAt} online={online} onRetry={() => void queue.refresh()} />
       </View>
       <View accessibilityLiveRegion="polite" style={s.noticeSlot}>
         {notice ? (
           <View style={s.notice}>
-            <Text style={s.infoGlyph} importantForAccessibility="no">
+            <Text style={s.infoGlyph} importantForAccessibility="no" {...webHiddenProps()}>
               i
             </Text>
             <Text testID="queue-notice" style={s.noticeText}>
@@ -1284,7 +1292,7 @@ function QueueWorkspace({
       <View accessibilityLiveRegion="polite" style={s.noticeSlot}>
         {toast ? (
           <View key={toast.n} style={s.toast}>
-            <Text style={s.infoGlyph} importantForAccessibility="no">
+            <Text style={s.infoGlyph} importantForAccessibility="no" {...webHiddenProps()}>
               ✓
             </Text>
             <Text style={s.noticeText}>{toast.text}</Text>
@@ -1397,7 +1405,7 @@ function RefusalLine({ text, testID }: { text: string; testID: string }) {
   }, []);
   return (
     <View style={s.refusal}>
-      <Text style={s.errorGlyph} importantForAccessibility="no">
+      <Text style={s.errorGlyph} importantForAccessibility="no" {...webHiddenProps()}>
         !
       </Text>
       <Text ref={ref} testID={testID} style={s.errorText}>
@@ -1423,7 +1431,7 @@ function FirstLoadError({ onRetry }: { onRetry(): void }) {
   return (
     <View style={s.loadError}>
       <View style={s.refusal}>
-        <Text style={s.errorGlyph} importantForAccessibility="no">
+        <Text style={s.errorGlyph} importantForAccessibility="no" {...webHiddenProps()}>
           !
         </Text>
         <Text ref={ref} style={s.errorText}>

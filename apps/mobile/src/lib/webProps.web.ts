@@ -55,3 +55,64 @@ const HIDDEN: Readonly<{ 'aria-hidden': true }> = Object.freeze({ 'aria-hidden':
 export function webHiddenProps(): Readonly<{ 'aria-hidden': true }> {
   return HIDDEN;
 }
+
+// 14-B B2 (ruling R19; ux §0.3): counter tab bar keyboard. react-native-web never maps `accessibilityState.selected`
+// (F-a), presses a Pressable on Enter but on Space only for buttons (F-c): Left/Right select and move focus, Space
+// selects, Enter is left to RNW.
+export function webTabProps(o: RadioOpts): {
+  tabIndex: 0 | -1;
+  'aria-selected': boolean;
+  dataSet: { wpTab: string };
+  onKeyDown: (e: KeyEvent) => void;
+} {
+  const tabbable = o.index === (o.selectedIndex < 0 ? 0 : o.selectedIndex);
+  return {
+    tabIndex: tabbable ? 0 : -1,
+    'aria-selected': o.index === o.selectedIndex,
+    dataSet: { wpTab: `${o.groupId}:${o.index}` },
+    onKeyDown: (e) => {
+      const k = e.nativeEvent?.key ?? e.key;
+      if (k === ' ' || k === 'Spacebar') {
+        e.preventDefault?.();
+        o.onSelect(o.index);
+        return;
+      }
+      let i: number;
+      if (k === 'ArrowLeft') i = (o.index - 1 + o.count) % o.count;
+      else if (k === 'ArrowRight') i = (o.index + 1) % o.count;
+      else return;
+      e.preventDefault?.();
+      o.onSelect(i);
+      const g = globalThis as unknown as Dom;
+      g.requestAnimationFrame?.(() => {
+        g.document?.querySelector(`[data-wp-tab="${o.groupId}:${i}"]`)?.focus?.();
+      });
+    },
+  };
+}
+
+// 14-B B2 (ruling R23, F-d): react-native-web forwards `inert`, so a hidden counter list leaves the Tab order and the
+// accessibility tree. No `aria-hidden` (axe aria-hidden-focus in engines without `inert`).
+const INERT: Readonly<{ inert: true }> = Object.freeze({ inert: true });
+const EMPTY: Readonly<Record<string, never>> = Object.freeze({});
+
+export function webInertProps(hidden: boolean): Readonly<{ inert: true }> | Readonly<Record<string, never>> {
+  return hidden ? INERT : EMPTY;
+}
+
+// 14-B B3 (ruling R46): react-native-web never maps `accessibilityState.checked` (F-a) and presses a Pressable on Space
+// only for buttons (F-c): `aria-checked` carries the state, Space toggles (no page scroll), Enter is left to RNW.
+export function webCheckboxProps(o: { checked: boolean; onToggle: () => void }): {
+  'aria-checked': boolean;
+  onKeyDown: (e: KeyEvent) => void;
+} {
+  return {
+    'aria-checked': o.checked,
+    onKeyDown: (e) => {
+      const k = e.nativeEvent?.key ?? e.key;
+      if (k !== ' ' && k !== 'Spacebar') return;
+      e.preventDefault?.();
+      o.onToggle();
+    },
+  };
+}

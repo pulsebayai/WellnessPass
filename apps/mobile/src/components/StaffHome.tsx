@@ -20,6 +20,8 @@ type Props = {
   /** Re-read profile, roles and memberships (Index `load`): the Queue's access-changed path ends here. */
   onRefresh: () => void | Promise<void>;
   onTestError?: () => void;
+  /** 14-B (ruling R25): web page title reporter from Index; undefined on native. */
+  onWebTitle?: (t: string) => void;
 };
 
 const FOCUS_DELAY_MS = 150;
@@ -28,7 +30,7 @@ const FOCUS_DELAY_MS = 150;
 // Queue for the active center, rendered IN PLACE (no navigation), so Index keeps every 02/03/04 duty (role re-read,
 // ENDED notice, unsolicited sign-out, user change). "Change" opens the chooser as a full-screen modal; "More" opens the
 // More sheet. The active center is a device UI preference only (`useStaffCenter`), never authZ.
-export function StaffHome({ userId, displayName, centers, online, onSignOut, onMemberView, onRefresh, onTestError }: Props) {
+export function StaffHome({ userId, displayName, centers, online, onSignOut, onMemberView, onRefresh, onTestError, onWebTitle }: Props) {
   const { centerId, needsChoice, lostCenterName, choose } = useStaffCenter(userId, centers);
   const [changing, setChanging] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
@@ -68,6 +70,12 @@ export function StaffHome({ userId, displayName, centers, online, onSignOut, onM
     onMemberView?.();
   }, [onMemberView]);
 
+  const queueShown = !(needsChoice || centers.length === 0) && current != null;
+  useEffect(() => {
+    onWebTitle?.(queueShown ? 'Queue · Wellness Pass' : 'Wellness Pass');
+    return () => onWebTitle?.('Wellness Pass');
+  }, [queueShown, onWebTitle]);
+
   if (needsChoice || (centers.length === 0)) {
     return (
       <StaffCenterChooser
@@ -99,6 +107,7 @@ export function StaffHome({ userId, displayName, centers, online, onSignOut, onM
         onAccessChanged={onAccessChanged}
         centerNameRef={centerNameRef}
         moreButtonRef={moreButtonRef}
+        onSignOut={onSignOut}
       />
       <QueueMoreSheet
         visible={moreOpen}

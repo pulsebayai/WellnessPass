@@ -1,5 +1,6 @@
 import { StyleSheet, Text, View } from 'react-native';
 import { colors } from '../../lib/theme';
+import { webHiddenProps } from '../../lib/webProps';
 
 // 07-B guest tag (UX §B5.1, plan P-B11): an outline chip that takes the name line's place on a guest card. Outline,
 // not a fill, so it never reads as another state pill. The glyph "◇" (used by no order state) is hidden from TalkBack;
@@ -8,7 +9,7 @@ import { colors } from '../../lib/theme';
 export function GuestTag() {
   return (
     <View style={s.chip}>
-      <Text style={s.glyph} importantForAccessibility="no">
+      <Text style={s.glyph} importantForAccessibility="no" {...webHiddenProps()}>
         ◇
       </Text>
       <Text style={s.text}>Guest</Text>

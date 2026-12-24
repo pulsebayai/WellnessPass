@@ -1218,3 +1218,109 @@ describe('14 S15b webPlatform.web — S15 R34 future last-input (spec §6.3, T6)
     expect(mockSignOutLocal).toHaveBeenCalledTimes(1);
   });
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// 14-B B4 (single: session, idle input; architect ruling R26 (DC-8): no `holdIdle`, a bare `click` counts as input;
+// plan-14B B4 "Tests first"). Appended describe only: the S6/S9/S10/S15a/S15b cases and the supabase/auth stand-in above
+// are unchanged (reused here). Contract: `installIdle()` registers `click` beside pointerdown/keydown/touchstart with the
+// same window, capture + passive options; a bare `click` (no pointerdown, e.g. a screen-reader activation) writes
+// `wp_last_input_at` and so restarts the 30-min clock.
+// ---------------------------------------------------------------------------------------------------------------
+describe('14-B B4 webPlatform.web — R26 a bare click is idle input (spec §6.3, T6; ux §2)', () => {
+  const flush = async () => {
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+  };
+  const advance = async (ms: number) => {
+    await jest.advanceTimersByTimeAsync(ms);
+    await flush();
+  };
+  let states: IdleState[];
+  let regs: { type: string; opts: unknown }[];
+  const warnings = () => states.filter((s) => s.warning === true);
+  const capture = (o: unknown) =>
+    o === true ||
+    (typeof o === 'object' && o !== null && (o as { capture?: unknown }).capture === true);
+  const passive = (o: unknown) =>
+    typeof o === 'object' && o !== null && (o as { passive?: unknown }).passive === true;
+  const lastInputWrites = () =>
+    web.storage.calls.filter((c) => c.op === 'setItem' && c.key === LAST_INPUT_KEY).length;
+
+  async function boot(): Promise<IdleMod> {
+    mockLastAnswer = staffRows();
+    const mod = loadIdle();
+    mod.installWebPlatform();
+    mod.subscribeIdle((s) => states.push(s));
+    mockEmit('INITIAL_SESSION', STAFF_A);
+    await flush();
+    return mod;
+  }
+
+  beforeEach(() => {
+    jest.useFakeTimers({
+      now: T0,
+      doNotFake: ['nextTick', 'queueMicrotask', 'requestAnimationFrame', 'cancelAnimationFrame'],
+    });
+    mockAuthState.subs = [];
+    mockAuthState.session = null;
+    mockReads.length = 0;
+    mockRoleAnswers.length = 0;
+    mockLastAnswer = memberRows;
+    states = [];
+    regs = [];
+    // Record the options of every window listener, then forward to the webGlobals event hub (dispatch still works).
+    const add = web.windowEvents.addEventListener as (
+      type: string,
+      fn: (ev: unknown) => void,
+      opts?: unknown,
+    ) => void;
+    g.addEventListener = (type: string, fn: (ev: unknown) => void, opts?: unknown) => {
+      regs.push({ type, opts });
+      add(type, fn, opts);
+    };
+  });
+  afterEach(() => {
+    jest.clearAllTimers();
+    jest.useRealTimers();
+    mockAuthState.subs = [];
+  });
+
+  it('a click listener is registered on window at install, capture + passive (same options as pointerdown)', () => {
+    loadIdle().installWebPlatform();
+    const clicks = regs.filter((r) => r.type === 'click');
+    expect(clicks.length).toBeGreaterThanOrEqual(1);
+    expect(clicks.some((r) => capture(r.opts) && passive(r.opts))).toBe(true);
+    const pd = regs.filter((r) => r.type === 'pointerdown');
+    expect(pd.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('a bare click (no pointerdown) writes wp_last_input_at = Date.now() (epoch ms)', async () => {
+    loadIdle().installWebPlatform();
+    expect(lastInputWrites()).toBe(0);
+    jest.setSystemTime(T0 + 21_234);
+    web.windowEvents.dispatch('click', {});
+    await flush();
+    expect(lastInputWrites()).toBe(1);
+    expect(web.storage.map.get(LAST_INPUT_KEY)).toBe(String(T0 + 21_234));
+  });
+
+  it('staff: a bare click at 29 min → no sign-out at 30 min; sign-out at click + 30 min with reason idle', async () => {
+    const mod = await boot();
+    web.windowEvents.dispatch('pointerdown', { key: 'a' }); // last real input at T0
+    await flush();
+    await advance(29 * MIN);
+    expect(warnings().length).toBeGreaterThanOrEqual(1); // warned at 28 min
+    expect(mockSignOutLocal).not.toHaveBeenCalled();
+    const clickAt = Date.now(); // T0 + 29 min
+    web.windowEvents.dispatch('click', {});
+    await flush();
+    expect(web.storage.map.get(LAST_INPUT_KEY)).toBe(String(clickAt));
+    await advance(MIN + 30_000); // T0 + 30:30, past the old deadline
+    expect(mockSignOutLocal).not.toHaveBeenCalled();
+    expect(states[states.length - 1]!.warning).toBe(false);
+    await advance(28 * MIN); // click + 29:30
+    expect(mockSignOutLocal).not.toHaveBeenCalled();
+    await advance(MIN); // by click + 30:30
+    expect(mockSignOutLocal).toHaveBeenCalledTimes(1);
+    expect(mod.takeSignOutReason()).toBe('idle');
+  });
+});
