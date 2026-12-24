@@ -473,6 +473,8 @@ const R12_FILES = [
   'components/queue/GuestVisitSheet.tsx',
   'components/ConnectionStatusLine.tsx',
   'components/HomeScreen.tsx',
+  // 14-B B3 (plan-14B B3 row: CancelSheet R12 l.295, l.312 at BASE_14B; the request path is untouched)
+  'components/queue/CancelSheet.tsx',
 ];
 
 type HiddenSite = { line: number; spread: boolean };
@@ -538,6 +540,8 @@ const R12B_FILES = [
   'components/StaffCenterChooser.tsx',
   'components/queue/QueueOrderCard.tsx',
   'components/queue/GuestTag.tsx',
+  // 14-B B3 (plan-14B B3 row: NotServedScreen R12B l.210, l.297, l.332, l.352 at BASE_14B)
+  'components/queue/NotServedScreen.tsx',
 ];
 
 type NoSite = { line: number; spreads: number; wrapsFocusable: boolean };

@@ -393,4 +393,75 @@ test.describe('web accessibility, staff screens (14-B B2; AC-13; UX-AC-W4, W6; R
       }
     });
   }
+  // 14-B B3 (plan-14B B3 "a11y.spec.ts appended (Not served, cancel sheet)"; AC-13, UX-AC-W4/W6; R12/R12B for
+  // CancelSheet and NotServedScreen). Red at the B3 test commit (expected): Not served title is not "Not served ·
+  // Wellness Pass"; the "✓" of "✓ Refunded" (NotServedScreen R12B) and the cancel sheet's "☐" (CancelSheet R12) are
+  // exposed. Also expected to fail at the test commit and recorded for a ruling (finding F-6, not satisfiable by the B3
+  // rows as written): axe `aria-required-attr` (critical) in the cancel and refund sheets, because the ReasonPicker
+  // radios and the CancelSheet refund checkbox use `accessibilityState.checked`, which react-native-web 0.21.4 drops
+  // (F-a), so no `aria-checked` reaches the DOM. No exception is added for it here.
+  // Data: pool staff + pool members at a fresh throwaway centre; refunds only through the real queue-action.
+  test('Not served: axe 0 serious/critical, 48 px targets, one h1, title "Not served · Wellness Pass", "✓ Refunded" glyph hidden; reflow at 320 px @dev-write', async ({ page }) => {
+    test.skip(!hasServiceKey(), NEEDS_STAFF_KEY);
+    const actorId = await S.platformAdminId();
+    const center = await S.staffCenter();
+    const staff = await S.poolStaffAt([center]);
+    try {
+      const refunded = await S.checkedInMember(center, actorId);
+      await S.staffAction(staff, { action: 'cancel', visitId: refunded.visitId, reason: 'E2E web a11y refunded', refund: true });
+      const open = await S.checkedInMember(center, actorId);
+      await S.staffAction(staff, { action: 'cancel', visitId: open.visitId, reason: 'E2E web a11y not served', refund: false });
+      await S.signInToQueue(page, staff, center.name);
+      await S.openNotServed(page, center.name);
+      await expect(S.notServedRefunded(page, refunded.visitId)).toHaveText('Refunded', { timeout: 20_000 });
+      await expect(S.notServedRow(page, open.visitId)).toBeVisible();
+      expect(await axeStaff(page, 'Not served'), 'Not served: axe serious/critical violations (AC-13, UX-AC-W4)').toEqual([]);
+      expect(await smallTargets(page), 'Not served: targets below 48 × 48 CSS px').toEqual([]);
+      expect(await visibleH1Count(page), 'Not served: exactly one h1 (UX-AC-W4)').toBe(1);
+      await expect(page, 'Not served: page title (ux §0.9)').toHaveTitle(S.STAFF_TITLES.notServed);
+      const g = await glyphProbe(page);
+      expect(g.exposed, 'Not served: decorative glyphs exposed (R12B, NotServedScreen)').toEqual([]);
+      expect(g.hidden.length, 'Not served: non-vacuity ("✓" of ✓ Refunded)').toBeGreaterThanOrEqual(1);
+      await checkReflow(page, 'Not served');
+    } finally {
+      await S.endVisits(center, staff);
+    }
+  });
+
+  test('cancel and refund sheets: dialog named by the title; axe 0 serious/critical and 48 px targets with each open; the "☐" box hidden (R12)', async ({ page }) => {
+    test.skip(!hasServiceKey(), NEEDS_STAFF_KEY);
+    const actorId = await S.platformAdminId();
+    const center = await S.staffCenter();
+    const staff = await S.poolStaffAt([center]);
+    try {
+      const a = await S.checkedInMember(center, actorId);
+      const b = await S.checkedInMember(center, actorId);
+      await S.staffAction(staff, { action: 'cancel', visitId: b.visitId, reason: 'E2E web a11y not served', refund: false });
+      await S.signInToQueue(page, staff, center.name);
+      await S.expectPrimary(page, 'tea', a.tokenNo, 'Start preparing');
+      await S.openCancelSheet(page, 'tea', a.tokenNo);
+      await expect(page.getByRole('dialog', { name: `Cancel token ${S.tokenText(a.tokenNo)}?`, exact: true })).toBeVisible({ timeout: 10_000 });
+      await expect(page.getByRole('checkbox', { name: /Refund 1 credit to / })).toBeVisible();
+      const problems: string[] = [];
+      problems.push(...(await axeStaff(page, 'cancel sheet')).map((x) => `cancel sheet: ${x}`));
+      problems.push(...(await smallTargets(page)).map((x) => `cancel sheet target: ${x}`));
+      const box = await S.glyphHidden(page, '☐');
+      if (box.exposed !== 0 || box.hidden !== 1) problems.push(`cancel sheet: "☐" exposed ${box.exposed}, hidden ${box.hidden} (want 0 / 1, R12)`);
+      const g = await glyphProbe(page);
+      problems.push(...g.exposed.map((x) => `cancel sheet glyph exposed: ${x}`));
+      await page.getByRole('button', { name: 'Keep visit', exact: true }).click();
+      await expect(page.getByRole('dialog')).toHaveCount(0, { timeout: 10_000 });
+
+      await S.openNotServed(page, center.name);
+      await page.getByRole('button', { name: `Refund 1 credit, token ${S.tokenSpoken(b.tokenNo)}`, exact: true }).click();
+      await expect(page.getByRole('dialog', { name: `Refund token ${S.tokenText(b.tokenNo)}?`, exact: true })).toBeVisible({ timeout: 10_000 });
+      problems.push(...(await axeStaff(page, 'refund sheet')).map((x) => `refund sheet: ${x}`));
+      problems.push(...(await smallTargets(page)).map((x) => `refund sheet target: ${x}`));
+      problems.push(...(await glyphProbe(page)).exposed.map((x) => `refund sheet glyph exposed: ${x}`));
+      await page.getByRole('button', { name: 'Keep as is', exact: true }).click();
+      expect(problems, 'cancel / refund sheets: axe serious/critical, targets, hidden glyphs').toEqual([]);
+    } finally {
+      await S.endVisits(center, staff);
+    }
+  });
 });

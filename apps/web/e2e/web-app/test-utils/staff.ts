@@ -331,3 +331,93 @@ export async function expectDialog(page: Page, o: { titleText: string; trigger: 
   await expect(page.locator('[role="dialog"], [aria-modal="true"]'), 'Esc closes the sheet').toHaveCount(0, { timeout: 5_000 });
   await expect(o.trigger, 'focus returns to the trigger').toBeFocused({ timeout: 5_000 });
 }
+
+// ---------- 14-B B3: cancel, refund and Not served (05 B7 CancelSheet / NotServedScreen; 11-B; D-55, D-65) ----------
+// Copy typed from the 05/07-B/11 ux decks (as built in CancelSheet.tsx / NotServedScreen.tsx), never imported.
+
+/** Recorded B0 total of maestro-taps.test.sh for staff-cancel-refund (UX-AC-12): ⋯, Cancel visit…, reason, Refund, primary. */
+export const STAFF_CANCEL_REFUND_TAPS = 5;
+export const CANCEL_COPY = {
+  consequence: 'Both drinks leave the queue. The credit stays used unless you refund it.',
+  guestConsequence: 'Both drinks leave the queue. Settle any cash with the guest at the counter; nothing is refunded in the app.',
+  noAnswer: "We couldn't confirm this change. Try again to check.",
+  already: "This visit's credit was already refunded.",
+} as const;
+export const NOT_SERVED_H1 = 'Not served';
+/** ux §0.4: Not served's web Refresh (visible "Refresh", accessible name = the screen's pull-to-refresh label). */
+export const NOT_SERVED_REFRESH_LABEL = 'Refresh list';
+export const NOT_SERVED_BODY = (center: string) =>
+  `Visits at ${center} from the last 7 days where the shake was not served. Refund only if the member should get the credit back.`;
+
+/** A card's "⋯" (the cancel menu trigger). */
+export const moreFor = (page: Page, kind: 'tea' | 'shake', n: number): Locator => page.getByTestId(`queue-more-${kind}-${tokenText(n)}`);
+export const notServedRow = (page: Page, visitId: string): Locator => page.getByTestId(`not-served-row-${visitId}`);
+export const notServedRefunded = (page: Page, visitId: string): Locator => page.getByTestId(`not-served-refunded-${visitId}`);
+/** Not served's read (`fetchUnservedVisits`: GET `/rest/v1/staff_unserved_visits`). */
+export const isUnservedRead = (r: Request) => r.method() === 'GET' && path(r).endsWith('/rest/v1/staff_unserved_visits');
+
+/** Clicks "⋯" on a card, then "Cancel visit…"; waits for the cancel sheet "Cancel token 012?". */
+export async function openCancelSheet(page: Page, kind: 'tea' | 'shake', n: number): Promise<void> {
+  await moreFor(page, kind, n).click();
+  await page.getByRole('button', { name: 'Cancel visit…', exact: true }).click();
+  await expect(page.getByText(`Cancel token ${tokenText(n)}?`, { exact: true })).toBeVisible({ timeout: 10_000 });
+}
+
+/** From the Queue: More options → "Not served (refunds)" → the Not served screen (h1 + its body line). */
+export async function openNotServed(page: Page, centerName: string): Promise<void> {
+  await page.getByRole('button', { name: 'More options', exact: true }).click();
+  await page.getByRole('button', { name: 'Not served (refunds)', exact: true }).click();
+  await expect(page.getByText(NOT_SERVED_BODY(centerName), { exact: true })).toBeVisible({ timeout: 20_000 });
+}
+
+export type VisitLedger = {
+  rows: { id: string; entry_type: string; quantity: number; membership_id: string }[];
+  notes: { entry_id: string; reason: string | null; actor_id: string; actor_role: string }[];
+  audit: { action: string; object_id: string; actor_id: string | null; actor_role: string; reason: string | null; after: Record<string, unknown> | null }[];
+};
+
+/**
+ * Read-only (service role): every ledger row naming `visitId`, the notes rows of those entries, and the audit rows whose
+ * object is the visit or one of those entries (D-55: a refund has a notes row and either `visit.cancelled` with
+ * `after.refund_entry_id` or `credit.refunded` naming the entry). Never writes.
+ */
+export async function visitLedger(visitId: string): Promise<VisitLedger> {
+  const db = adminDb();
+  const l = await db.from('credit_ledger').select('id, entry_type, quantity, membership_id').eq('visit_id', visitId).order('created_at').order('id');
+  if (l.error) throw new Error(`staff helper: read credit_ledger failed: ${l.error.message}`);
+  const rows = (l.data ?? []).map((r) => ({ id: String(r.id), entry_type: String(r.entry_type), quantity: Number(r.quantity), membership_id: String(r.membership_id) }));
+  const ids = rows.map((r) => r.id);
+  let notes: VisitLedger['notes'] = [];
+  if (ids.length) {
+    const n = await db.from('credit_ledger_notes').select('entry_id, reason, actor_id, actor_role').in('entry_id', ids);
+    if (n.error) throw new Error(`staff helper: read credit_ledger_notes failed: ${n.error.message}`);
+    notes = (n.data ?? []).map((r) => ({ entry_id: String(r.entry_id), reason: r.reason == null ? null : String(r.reason), actor_id: String(r.actor_id), actor_role: String(r.actor_role) }));
+  }
+  const a = await db.from('audit_events').select('action, object_id, actor_id, actor_role, reason, after').in('object_id', [visitId, ...ids]).order('id');
+  if (a.error) throw new Error(`staff helper: read audit_events failed: ${a.error.message}`);
+  const audit = (a.data ?? []).map((r) => ({
+    action: String(r.action),
+    object_id: String(r.object_id),
+    actor_id: r.actor_id == null ? null : String(r.actor_id),
+    actor_role: String(r.actor_role),
+    reason: r.reason == null ? null : String(r.reason),
+    after: (r.after ?? null) as Record<string, unknown> | null,
+  }));
+  return { rows, notes, audit };
+}
+
+/** Visible leaf elements whose whole text is `glyph` (e.g. the cancel sheet's "☐"), split by aria-hidden ancestry. */
+export async function glyphHidden(page: Page, glyph: string): Promise<{ exposed: number; hidden: number }> {
+  return page.evaluate((g) => {
+    let exposed = 0;
+    let hidden = 0;
+    for (const el of Array.from(document.body.querySelectorAll<HTMLElement>('*'))) {
+      if (el.children.length > 0 || (el.textContent ?? '').trim() !== g) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 || r.height === 0) continue;
+      if (el.closest('[aria-hidden="true"]')) hidden += 1;
+      else exposed += 1;
+    }
+    return { exposed, hidden };
+  }, glyph);
+}
