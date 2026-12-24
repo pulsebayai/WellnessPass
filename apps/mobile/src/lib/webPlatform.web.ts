@@ -173,6 +173,9 @@ let lastInput = 0;
 let lastWrite: number | null = null;
 let signingOut = false;
 let timer: ReturnType<typeof setInterval> | null = null;
+// R33 (S15b): true once a visibility sign-out stopped the event, so auth-js missed it and its ticker stays stopped;
+// from then on the watcher starts/stops auto-refresh itself (SIGNED_IN while visible, hide/show).
+let refreshOwned = false;
 let reason: SignOutReason | null = null;
 let state: IdleState = { warning: false, deadline: null };
 const listeners = new Set<(s: IdleState) => void>();
@@ -186,7 +189,8 @@ function setState(next: IdleState): void {
 function storedLastInput(): number {
   try {
     const v = Number((globalThis as unknown as IdleGlobal).localStorage?.getItem(LAST_INPUT_KEY));
-    return Number.isFinite(v) && v > 0 ? v : 0;
+    // R34: a future value is ignored, not clamped (clamping would defer the idle sign-out indefinitely).
+    return Number.isFinite(v) && v > 0 && v <= Date.now() ? v : 0;
   } catch {
     return 0;
   }
@@ -233,7 +237,7 @@ function onInput(): void {
 function onStorage(ev: IdleEvent): void {
   if (ev.key !== LAST_INPUT_KEY) return;
   const v = Number(ev.newValue);
-  if (Number.isFinite(v) && v > lastInput) lastInput = v;
+  if (Number.isFinite(v) && v <= Date.now() && v > lastInput) lastInput = v;
 }
 
 function readScope(userId: string): void {
@@ -282,9 +286,33 @@ function check(): boolean {
   return false;
 }
 
+function startRefresh(): void {
+  try {
+    void Promise.resolve(deps!.supabase.auth.startAutoRefresh()).catch(() => undefined);
+  } catch {
+    /* ignored */
+  }
+}
+
+function stopRefresh(): void {
+  try {
+    void Promise.resolve(deps!.supabase.auth.stopAutoRefresh()).catch(() => undefined);
+  } catch {
+    /* ignored */
+  }
+}
+
 function onVisibility(ev: IdleEvent): void {
-  if ((globalThis as unknown as IdleGlobal).document?.visibilityState !== 'visible') return;
-  if (check()) ev.stopImmediatePropagation?.();
+  if ((globalThis as unknown as IdleGlobal).document?.visibilityState !== 'visible') {
+    if (refreshOwned && sessionUserId) stopRefresh();
+    return;
+  }
+  if (check()) {
+    ev.stopImmediatePropagation?.();
+    refreshOwned = true;
+    return;
+  }
+  if (refreshOwned && sessionUserId) startRefresh();
 }
 
 function installIdle(): void {
@@ -319,7 +347,11 @@ function installIdle(): void {
     sessionUserId = uid;
     // The 30 s check runs only while a session exists (no timer on a signed-out page).
     if (timer === null) timer = setInterval(check, IDLE_CHECK_MS);
-    if (event === 'SIGNED_IN') reason = null;
+    if (event === 'SIGNED_IN') {
+      reason = null;
+      // R33: after a stopped visibility event the watcher owns auto-refresh (auth-js missed that event).
+      if (refreshOwned && g.document?.visibilityState === 'visible') startRefresh();
+    }
     if ((event === 'INITIAL_SESSION' || event === 'SIGNED_IN') && uid !== scopeUserId) readScope(uid);
   });
 }
