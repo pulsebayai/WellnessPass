@@ -228,7 +228,7 @@ Basis: architecture.md D-71 (a)–(h), plan.md W-1..W-6 and R1–R17, spec §3.1
     - Refunds only on pool members at throwaway centres; never a fixture wallet; no test reads or writes a ledger row except through the function and the read-only admin-db check.
   - Size 0.5 (≈ 2.5 h).
 
-- [ ] **B4. Queue Sign out, idle on the Queue, `click` as idle input** (**single**: PIN/auth/session). **Architect 24 Dec (R26): no `holdIdle`, no `queue.ts` edit, no `queue-hold.test.ts`; struck items below are dropped. R28: apply `mobile-e2e` before the builder push so this green run also serves B5.**
+- [x] **B4. Queue Sign out, idle on the Queue, `click` as idle input** (**single**: PIN/auth/session). **Architect 24 Dec (R26): no `holdIdle`, no `queue.ts` edit, no `queue-hold.test.ts`; struck items below are dropped. R28: apply `mobile-e2e` before the builder push so this green run also serves B5.**
   - **Interfaces:**
     - ~~`holdIdle(): () => void`~~ → `installIdle()` input events + `'click'` (R26);
     - ~~`invokeQueueAction` try/finally~~;
@@ -255,7 +255,7 @@ Basis: architecture.md D-71 (a)–(h), plan.md W-1..W-6 and R1–R17, spec §3.1
     - Member accounts never warn or sign out on idle; testIDs ⊆ list.
   - Size 0.4 (≈ 2 h + android in the same run).
 
-- [ ] **B5. Full suite + labelled Android run** (single). **R28: if B4's green run already carried the `mobile-e2e` label on the final head (main unchanged), B5 is the verifier's reading of that run, ≈ 0.5 h; otherwise as below.**
+- [x] **B5. Full suite + labelled Android run** (single). **R28: if B4's green run already carried the `mobile-e2e` label on the final head (main unchanged), B5 is the verifier's reading of that run, ≈ 0.5 h; otherwise as below.**
   - On the head after B4 (merge main first if it moved, L-6): label `mobile-e2e`; full PR suite green on **attempt 1**, including `web-app e2e` (Chromium, WebKit, desktop) and **android e2e (all flows)**.
   - One cold E2E APK build is expected (`src/**` fingerprint inputs changed); the verifier records `E2E APK: cache miss` as expected.
   - Verifier:
@@ -265,12 +265,12 @@ Basis: architecture.md D-71 (a)–(h), plan.md W-1..W-6 and R1–R17, spec §3.1
     - records the `web-app e2e` job time.
   - Size 0.4 (≈ 2 h incl. the cold APK).
 
-- [ ] **B6. Reviewer** (read-only, one pass over the whole 14-B diff, since the diff is small and UI-only).
+- [x] **B6. Reviewer** (read-only, one pass over the whole 14-B diff, since the diff is small and UI-only).
   - Checks: W-rules in every shared file, Android output unchanged, DC rulings applied as written, idle/hold semantics, Sign out path, refund request unchanged, dialogs and focus, copy, tap counts, test edits = approved list.
   - No Important finding is a merge precondition. Findings → owning role through the normal loop.
   - Size 0.2.
 
-- [ ] **B7. Merge** (single; **pre-approved per fast track (5)**; Claude merges and reports right after).
+- [x] **B7. Merge** (single; **pre-approved per fast track (5)**; Claude merges and reports right after).
   - Conditions (all required):
     - B5 green on the final head (attempt 1, incl. android e2e and web-app e2e);
     - verifier PASS; B6 has no open Important finding;
@@ -682,3 +682,15 @@ Not recommended to cut: B3, B4, the tap counts, B5's Android run.
 - **Produced (`test:`, local only, not pushed):** `WebQueueBar.web.test.tsx` 4 lines: `await` before `fireEvent.press` (B2 l.51, l.53; B4 l.92, l.95); this file's approved-edits list gains #3. No assertion changed; the B2 case still counts presses exactly (1 after the first, 2 after the second).
 - **Local on be45769 + this commit:** WebQueueBar files 8/8 pass, no "overlapping act()" output; full mobile jest 69 suites / 1107 tests passed.
 - **Next:** orchestrator pushes the head after ci 51638468119 and android-e2e 51638538578 finish; that green run is B4's (and, with the label, B5's) evidence.
+
+#### verifier · B4 + B5 · 2026-12-25
+- Red: ci 51635400818 on 9205147 (`unit` 159604836249: 5 B4 failures; `web-app e2e` 159604836420: idle.spec:501 ×3) — right reasons (re-checked locally that the WebQueueBar red came from the missing button, not the act() leak). Non-evidence runs 51628192491, 51631977744, 51638538578 (cancelled).
+- Green: ci 51642574550 on 0466769 (all 12 jobs, attempt 1; web-app e2e 347/0/20) and android-e2e 51642574574 (26/26 FULL, attempt 1, `#44 summary: flows=26 failed=0 phone_input=0 crash_anr=0 relaunch=0 settle_timeout=4`); both on `refs/pull/152/merge` with main 6d6d74a. B5 = reading of this run (R28).
+- State: PASS (orchestrator records). Builder be45769 exactly the four B4 files; Sign out = index's `noteUserSignOut()` + `signOutLocal()` (scope local); approved edit #3 only; in-flight Start at 27:45 still proves the case.
+
+#### reviewer · B6 · 2026-12-25
+- No Blocking finding (owner cut-off 24 Dec 09:33). Follow-ups: F-1 stacked dialogs — `useWebDialog.web.ts` `onKey` lacks an `onTop()` guard (Escape closes both; Tab can stick under the idle dialog; mouse works, 30-min sign-out still fires) → architect ruling + 2 tests; F-2 keyboard press within ~0.3 s of the cancel sheet (owner decision 24 Dec); F-3 R30 doc copies (spec §3.14, ux §4, architecture release-checklist "counter laptop" + D-71 wording, R42 note in spec §3.12 R10); F-4 approved-edit list lacks #2 here (recorded in R46 and the PR); F-5 R27 rows to be marked vetoed (owner kept all three sizes); F-6 0466769 edited the approved-edit list under a `test:` prefix (noted).
+
+#### orchestrator · B7 merge · 2026-12-25 00:41 IST
+- Merged PR #152 at 0466769 (merge commit 264e9ec) under fast-track pre-approval: full green incl. android, verifiers PASS, reviewer no Blocking, approved edits #1–#3 listed in the PR, no regression in flight, outside the pause windows. Dev deploy 51650433666 green (web app deployed to `wellnesspass-app-dev`). B8 proof: dev regression dispatch 51651099603 (pending).
+
