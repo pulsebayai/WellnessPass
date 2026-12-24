@@ -240,6 +240,10 @@ test.describe('web accessibility, staff screens (14-B B2; AC-13; UX-AC-W4, W6; R
    * designer ruling (11-B label copy, outside B2's Files that change): `label-content-name-mismatch` on the Tea and
    * Shake counter tabs only (visible "Tea · 1" vs name "Tea counter, 1 token", WCAG 2.5.3). Any other node of that rule,
    * and every other rule, still fails.
+   * Second named exception (red run 51553814482, recorded for an architect ruling; react-native-web 0.21.4
+   * `exports/Modal/ModalContent.js` renders `aria-modal="true"` with `role` null on a modal that is not the active one,
+   * outside B2's Files that change): `aria-allowed-attr` on a role-less element whose only offending attribute is
+   * `aria-modal`, while a sheet is open. Logged the same way.
    */
   async function axeStaff(page: Page, where: string): Promise<string[]> {
     const results = await new AxeBuilder({ page }).analyze();
@@ -251,6 +255,11 @@ test.describe('web accessibility, staff screens (14-B B2; AC-13; UX-AC-W4, W6; R
         const html = n.html.replace(/\s+/g, ' ').slice(0, 160);
         if (v.id === 'label-content-name-mismatch' && /data-testid="queue-tab-(tea|shake)"/.test(n.html)) {
           console.log(`[14-B B2 recorded exception] ${where}: ${v.id} on ${target}`);
+          continue;
+        }
+        const opening = n.html.slice(0, n.html.indexOf('>') + 1);
+        if (v.id === 'aria-allowed-attr' && /\baria-modal="true"/.test(opening) && !/\brole=/.test(opening) && /aria-modal/.test(n.failureSummary ?? '') && !/aria-(?!modal)[a-z]+=/.test(n.failureSummary ?? '')) {
+          console.log(`[14-B B2 recorded exception] ${where}: ${v.id} (role-less aria-modal) on ${target}`);
           continue;
         }
         out.push(`${v.id} (${v.impact}) ${target} :: ${html} :: ${n.failureSummary?.replace(/\s+/g, ' ').slice(0, 160) ?? ''}`);

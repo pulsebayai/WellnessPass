@@ -116,6 +116,9 @@ test.describe('web staff guest visit (14-B B2; Maestro staff-guest; UX-AC-W3) @d
       await expect(page.getByTestId('guest-sheet')).toHaveCount(0, { timeout: 5_000 });
       await add.focus();
       await page.keyboard.press('Enter');
+      // The sheet reads its menu on every open: wait for the choices (no focus change) so Tab never walks a list
+      // that is re-rendering (desktop flake in red run 51553814482: focus left the sheet at Tab #5 while it loaded).
+      await expect(radio(page, 'Tea flavor', 'Ginger')).toBeVisible({ timeout: 10_000 });
       await expectDialog(page, { titleText: TITLE, trigger: add });
       expect(await activeVisitsAt(center.id), 'no guest visit was created').toEqual([]);
     } finally {
