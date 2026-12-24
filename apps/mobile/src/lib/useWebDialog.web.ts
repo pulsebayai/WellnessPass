@@ -2,6 +2,9 @@
 // script-focusable with tabindex="-1", so Tab then reaches the first control after it), Tab and Shift+Tab stay inside
 // the dialog (the title's closest role=dialog / aria-modal element), Esc calls `onEscape`; on close, focus returns to
 // the element that had it before the dialog opened, if it is still in the page.
+// R35 (S15c, spec §6.3): react-native-web's Modal closes on a document bubble keyup Escape, this hook on the capture
+// keydown; so the handled Escape keydown is stopped and its matching keyup swallowed (capture listener while open; a
+// one-shot capture listener after a close that came before the keyup, removed on the first Escape keyup or after 1 s).
 import { useEffect, useRef, type RefObject } from 'react';
 
 type Node_ = {
@@ -14,7 +17,7 @@ type Node_ = {
   querySelectorAll?: (sel: string) => ArrayLike<Node_>;
   getAttribute?: (n: string) => string | null;
 };
-type KeyEv = { key?: string; shiftKey?: boolean; preventDefault?: () => void };
+type KeyEv = { key?: string; shiftKey?: boolean; preventDefault?: () => void; stopPropagation?: () => void };
 type DialogGlobal = {
   document?: {
     activeElement?: Node_ | null;
@@ -25,6 +28,8 @@ type DialogGlobal = {
   requestAnimationFrame?: (cb: () => void) => number;
   cancelAnimationFrame?: (id: number) => void;
 };
+
+const KEYUP_SWALLOW_MS = 1000;
 
 const FOCUSABLE = 'a[href],button,input,select,textarea,[tabindex]';
 
@@ -61,9 +66,13 @@ export function useWebDialog({ open, titleRef, onEscape }: { open: boolean; titl
     if (g.requestAnimationFrame) frame = g.requestAnimationFrame(() => focusTitle(title()));
     else focusTitle(title());
 
+    let swallowKeyUp = false;
+
     const onKey = (e: KeyEv) => {
       if (e.key === 'Escape') {
         e.preventDefault?.();
+        e.stopPropagation?.();
+        swallowKeyUp = true;
         escRef.current();
         return;
       }
@@ -81,10 +90,29 @@ export function useWebDialog({ open, titleRef, onEscape }: { open: boolean; titl
         (e.shiftKey ? last : first).focus?.();
       }
     };
+    const onKeyUp = (e: KeyEv) => {
+      if (e.key !== 'Escape' || !swallowKeyUp) return;
+      swallowKeyUp = false;
+      e.stopPropagation?.();
+    };
     doc.addEventListener?.('keydown', onKey, true);
+    doc.addEventListener?.('keyup', onKeyUp, true);
     return () => {
       if (frame !== null) g.cancelAnimationFrame?.(frame);
       doc.removeEventListener?.('keydown', onKey, true);
+      doc.removeEventListener?.('keyup', onKeyUp, true);
+      if (swallowKeyUp) {
+        swallowKeyUp = false;
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        const oneShot = (e: KeyEv) => {
+          if (e.key !== 'Escape') return;
+          e.stopPropagation?.();
+          if (timer !== null) clearTimeout(timer);
+          doc.removeEventListener?.('keyup', oneShot, true);
+        };
+        doc.addEventListener?.('keyup', oneShot, true);
+        timer = setTimeout(() => doc.removeEventListener?.('keyup', oneShot, true), KEYUP_SWALLOW_MS);
+      }
       if (before && before.focus && doc.contains?.(before)) {
         try {
           before.focus();

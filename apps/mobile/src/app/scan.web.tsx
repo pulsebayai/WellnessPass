@@ -17,7 +17,7 @@ export default function ScanWeb() {
           {TITLE}
         </Text>
         <Text style={s.body}>{BODY}</Text>
-        <Pressable onPress={() => router.replace('/')} style={s.primary}>
+        <Pressable onPress={() => router.replace('/')} style={s.primary} accessibilityRole="button">
           <Text style={s.primaryText}>Back to home</Text>
         </Pressable>
       </View>
