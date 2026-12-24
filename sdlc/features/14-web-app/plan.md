@@ -1387,3 +1387,31 @@ Checked against spec (approved), ux f15d68f, architecture.md, CLAUDE.md, and 11'
 - State: PASS (orchestrator records). 4 unit + 3 e2e reds for the stated reasons; (2)/(6) guards; no test weakened; builder = the two planned files; R36 the single waived a11y prop; native untouched; green attempt 1, all jobs.
 - Next: S15d builder (red run 51511476357 on c79242c).
 
+
+### Builder — S15d (R39) · 24 Dec
+- **Read:** CLAUDE.md, architecture.md, plan S15d + R39 + Files rows (`deploy.yml`, `scripts/web-app-build.ts`), tester S15d handoff (64b71a2), `web-app-wiring.test.sh` case 12/18, `web-app-build.test.ts` "S15d R39".
+- **CI red (tester's commit, recorded here):** ci **51511476357** on c79242c, job `unit` **159193771329** failure, only for these reasons:
+  - `web-app-wiring.test.sh` case 18: 18 FAILs. The job env still names the three secrets, no step env maps them, the CORS env lacks the token, and steps 6/7/9 reference or run them without their own env.
+  - `web-app-build.test.ts` "S15d R39": 10 ✖. `BUILD_FORBIDDEN_ENV` is not exported, there is no value scan, and the CLI exits 0.
+  - Every other job was green, and `evidence summary` failed only because of `unit`.
+- **Produced:** `build: 14 S15d R39 deploy secrets scoped to their steps + checkExport value scan of BUILD_FORBIDDEN_ENV` (45b2b42), exactly two files:
+  - `.github/workflows/deploy.yml`: the job env keeps only `TARGET` and `PROJECT_REF`. "Database migrations + Edge Functions" gets a new `env:` with `SUPABASE_ACCESS_TOKEN`, `SUPABASE_DB_PASSWORD` and `PIN_LOGIN_FORWARD_SECRET`. "Web-app origin for the functions (CORS)" adds `SUPABASE_ACCESS_TOKEN`. "Web (Vercel)" adds `PIN_LOGIN_FORWARD_SECRET` as the last env line. All of them use the same `${{ secrets.… }}` expressions. No `run` line changed, and the "Web app (Vercel, prebuilt)" step is untouched.
+  - `scripts/web-app-build.ts`: exports `BUILD_FORBIDDEN_ENV`, with the five names in order. `checkExport(dir, env = {})` refuses any text file that holds the exact value of a listed name, when that value is a string of 8 characters or more. The reason is `<file>: contains the value of <NAME>` and never includes the value. `main()` passes `process.env`. Existing checks and reasons are unchanged.
+  - No test path was edited. No testIDs were added (the tester listed none).
+- **Local:**
+  - `bash scripts/tests/web-app-wiring.test.sh`: all checks passed.
+  - `node --test scripts/tests/web-app-build.test.ts`: 69/69.
+  - `scripts/tests/run.sh fast`: 285/285.
+  - `pnpm lint` and `pnpm typecheck`: 0 errors each.
+- **Green:** ci **51513536844** on 45b2b42, attempt 2, every job success (`unit` 159207653487, `web-app e2e` 159207608827, `evidence summary` 159212682998).
+  - Attempt 1 failed in one place only: `web-app e2e` job 159200479460, `[web-app-webkit] deep-links.spec.ts:131` "e2e-scan is absent on web". The failure was `page.goto` waiting for "load", which timed out at 30 s.
+  - The same test passed on Chromium and desktop in that run, and on all projects in 51508324022 and 51511476357. In attempt 1 the build logged `wrote .vercel/output (34 static files)` and 208 tests passed.
+  - I re-ran the failed jobs once with no code change. This is not counted as a fix attempt.
+  - Pushed only after 51511476357 had completed (L-8).
+- **Deviations from plan:** none.
+- **State:** S15d built and green, ready for the verifier (*script/CI*).
+- **Assumptions:**
+  - [Certain] The CI results above.
+  - [Likely] Attempt 1's WebKit timeout was a runner flake unrelated to S15d, since the diff touches only deploy env placement and a post-export scan. The verifier may want to note it.
+  - [Likely] No CI env value of 8+ characters from the list appears in the export (the attempt 2 build passed the scan).
+- **Next:** verifier S15d reads red 51511476357 (`unit` 159193771329) and green 51513536844 (attempt 2), then ticks S15d. After that, S19 reviewer delta.
