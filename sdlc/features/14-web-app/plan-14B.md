@@ -498,3 +498,21 @@ Not recommended to cut: B3, B4, the tap counts, B5's Android run.
 - **R44 (F-3, role-less `aria-modal` from RNW ModalContent on a sheet still animating in):** named exception limited to `aria-allowed-attr` / `aria-modal` on a node with no role; Risk 4 gains **F-f**: re-check RNW ModalContent role/aria-modal ordering on any RNW upgrade.
 - **R45 (F-5, dialog with no accessible name):** fix in B2. **New Files-that-change row:** `mobile/components/BottomSheet.tsx` | mod | exactly `accessibilityLabel={title}` on the `<Modal>` (l.77); nothing else (web: becomes `aria-label` on `div[role=dialog]`; native: not passed to the host view). Tester adds: pw `a11y.spec.ts` cases waiting for `getByRole('dialog', { name: 'More' | 'Add a guest', exact: true })` then `axeStaff` → `[]`; jt `BottomSheet.test.tsx` appended case `Modal.props.accessibilityLabel === title`. No existing assertion changes.
 - B2 builder run 51565256382 (a83cf82): 8 e2e failures = 2 test defects (staff-queue.spec.ts:281 locked shake on the Shake tab; staff-signin.spec.ts:82 chooser focus race vs the 150 ms heading focus) + F-5. Not re-run (L-3).
+
+### 2026-12-24 — tester: B2 same-step test fixes + R45 tests (red)
+- **Read:** builder handoff 7b0aa2b, rulings R42–R45 (2fdb847), builder red 51565256382 (web-app e2e job 159370280878).
+- **Produced (`test:` e82960e):**
+  - `staff-queue.spec.ts` R19 tab bar: setup now takes the tea through (staff start/step/step, then the member's `tea_done`, real queue-action) so a queued shake is on the Shake tab. The keyboard assertions are unchanged.
+  - `staff-signin.spec.ts` R20 chooser: waits until the heading "Choose your center" has focus (the 150 ms focus) before it focuses a row. The arrow assertions are unchanged.
+  - R45: `a11y.spec.ts` gets two cases appended: the dialog is found by `getByRole('dialog', { name: 'More' | 'Add a guest', exact: true })`, then `axeStaff` → `[]`. `BottomSheet.test.tsx` gets one appended case: the host `Modal` has `accessibilityLabel` equal to the title, and it follows a title change. No existing assertion changed: 0 lines removed in either file.
+- **Red, CI run 51570351386 (head e82960e):**
+  - `unit` job 159387716864: 1 failed / 1085 passed, `BottomSheet — dialog name (14-B R45)`, because `accessibilityLabel` is undefined. Proven locally too. Scripts tests are 29/29 locally.
+  - `web-app e2e` job 159387717063: 9 failed / 297 passed / 19 skipped, 16m47s. In each of the 3 projects:
+    - `a11y.spec.ts:380` R45 "More": no dialog named "More".
+    - `a11y.spec.ts:380` R45 "Add a guest": no dialog named "Add a guest".
+    - `a11y.spec.ts:329` sheets: axe `aria-dialog-name` on the guest `div[role="dialog"]` (F-5).
+  - Every reason is R45; the builder's one-line `BottomSheet` change clears them.
+  - The two fixed tests (`staff-queue.spec.ts:281`, `staff-signin.spec.ts:82`) pass in all three projects, with the same keyboard behaviour exercised.
+- **Process note:** I pushed e82960e while CI run 51569450051 was still in flight on 7b0aa2b. That was a full ci run of the builder head; the builder's docs push had triggered it. This broke the "push only when no run is in flight" rule; it caused no interference beyond a parallel run. That run is not this step's evidence.
+- **testIDs:** none new.
+- **Next:** builder adds the R45 row (`accessibilityLabel={title}` on the `<Modal>` in BottomSheet.tsx l.77), then the green run, then the verifier.
