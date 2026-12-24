@@ -1117,3 +1117,104 @@ describe('14 S15a webPlatform.web — S15 R32 shared sign-out reason (spec §6.3
     expect(full.takeSignOutReason()).toBe('user'); // the in-tab reason still holds (S10 contract)
   });
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// 14 S15b (single: session, idle watcher; ruling R34, reviewer S15 N-2; spec §6.3 "R34 future last-input", T6 "S15
+// ruling tests"). Appended describe only: the S6/S9/S10/S15a cases and the supabase/auth stand-in above are unchanged
+// (it is reused here). Contract: `storedLastInput()` returns 0 when the stored `wp_last_input_at` is > Date.now()
+// (besides non-finite and ≤ 0); `onStorage` ignores a value > Date.now(); a value equal to now is accepted. Not clamped:
+// a clamp re-read every 30 s would defer the sign-out indefinitely.
+// ---------------------------------------------------------------------------------------------------------------
+describe('14 S15b webPlatform.web — S15 R34 future last-input (spec §6.3, T6)', () => {
+  const flush = async () => {
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+  };
+  const advance = async (ms: number) => {
+    await jest.advanceTimersByTimeAsync(ms);
+    await flush();
+  };
+  let states: IdleState[];
+  const warnings = () => states.filter((s) => s.warning === true);
+  const input = () => web.windowEvents.dispatch('pointerdown', { key: 'a' });
+  /** Another tab wrote `at`: the shared storage holds it and this tab gets the `storage` event. */
+  const otherTabInput = (at: number) => {
+    web.storage.map.set(LAST_INPUT_KEY, String(at));
+    web.windowEvents.dispatch('storage', { key: LAST_INPUT_KEY, newValue: String(at), oldValue: null });
+  };
+  /** A fresh module, installed at the current time, subscribed, then INITIAL_SESSION staff with the role read settled. */
+  async function boot(): Promise<IdleMod> {
+    mockLastAnswer = staffRows();
+    const mod = loadIdle();
+    mod.installWebPlatform();
+    mod.subscribeIdle((s) => states.push(s));
+    mockEmit('INITIAL_SESSION', STAFF_A);
+    await flush();
+    return mod;
+  }
+
+  beforeEach(() => {
+    jest.useFakeTimers({ now: T0, doNotFake: ['nextTick', 'queueMicrotask', 'requestAnimationFrame', 'cancelAnimationFrame'] });
+    mockAuthState.subs = [];
+    mockAuthState.session = null;
+    mockReads.length = 0;
+    mockRoleAnswers.length = 0;
+    mockLastAnswer = memberRows;
+    states = [];
+  });
+  afterEach(() => {
+    jest.clearAllTimers();
+    jest.useRealTimers();
+    mockAuthState.subs = [];
+  });
+
+  it('(1) a stored now + 2 h at install, staff, no input → warning at 28 min and sign-out at 30 min after install', async () => {
+    web.storage.map.set(LAST_INPUT_KEY, String(T0 + 2 * 60 * MIN));
+    const mod = await boot();
+    await advance(28 * MIN - 30_000);
+    expect(warnings()).toHaveLength(0);
+    await advance(30_000); // the 28:00 check
+    expect(warnings()).toHaveLength(1);
+    expect(warnings()[0]!.deadline).toBe(T0 + 30 * MIN);
+    expect(mockSignOutLocal).not.toHaveBeenCalled();
+    await advance(MIN + 30_000 - 1); // up to 29:59.999
+    expect(mockSignOutLocal).not.toHaveBeenCalled();
+    await advance(1); // the 30:00 check
+    expect(mockSignOutLocal).toHaveBeenCalledTimes(1);
+    expect(mod.takeSignOutReason()).toBe('idle');
+  });
+
+  it('(2) a storage event with now + 1 h is ignored: sign-out 30 min after the last real input', async () => {
+    const mod = await boot();
+    input(); // real input at T0
+    await flush();
+    await advance(5 * MIN);
+    otherTabInput(Date.now() + 60 * MIN);
+    await advance(25 * MIN - 1); // up to 29:59.999 after the real input
+    expect(mockSignOutLocal).not.toHaveBeenCalled();
+    expect(warnings()).toHaveLength(1);
+    expect(warnings()[0]!.deadline).toBe(T0 + 30 * MIN);
+    await advance(30_000 + 1); // by 30:30
+    expect(mockSignOutLocal).toHaveBeenCalledTimes(1);
+    expect(mod.takeSignOutReason()).toBe('idle');
+  });
+
+  it('(3) a value exactly now is accepted (storage event, and the stored value read by the check)', async () => {
+    await boot();
+    input();
+    await flush();
+    await advance(10 * MIN);
+    otherTabInput(Date.now()); // exactly now: T0 + 10 min
+    await advance(20 * MIN + 30_000); // 30:30 after the own input, 20:30 after the other tab's
+    expect(mockSignOutLocal).not.toHaveBeenCalled();
+    expect(warnings()).toHaveLength(0);
+
+    // Stored only (no event), equal to the time of the next 30 s check: read by storedLastInput() at that check.
+    const nextCheck = Date.now() + 30_000;
+    web.storage.map.set(LAST_INPUT_KEY, String(nextCheck));
+    await advance(30_000);
+    await advance(29 * MIN); // 29:00 after nextCheck; 39:00+ after the storage event's value
+    expect(mockSignOutLocal).not.toHaveBeenCalled();
+    await advance(MIN + 30_000);
+    expect(mockSignOutLocal).toHaveBeenCalledTimes(1);
+  });
+});
