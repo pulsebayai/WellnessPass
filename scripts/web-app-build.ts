@@ -109,10 +109,22 @@ const TEXT_EXT = new Set(['.js', '.mjs', '.html', '.json', '.map', '.css', '.txt
 /** R6: a key-shaped secret, not the bare prefix (supabase-js carries the literal `sb_secret_` in its own key check). */
 const SECRET_KEY_RE = /sb_secret_[A-Za-z0-9_-]{8,}/;
 const JWT_RE = /eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g;
+/** R39: deploy-job secrets whose exact values must never reach the export (spec §4.5). */
+export const BUILD_FORBIDDEN_ENV = ['SUPABASE_ACCESS_TOKEN', 'SUPABASE_DB_PASSWORD', 'PIN_LOGIN_FORWARD_SECRET', 'SUPABASE_SERVICE_ROLE_KEY', 'VERCEL_TOKEN'] as const;
+/** R39: shorter values are ignored, so short or empty values cannot false-match. */
+const FORBIDDEN_VALUE_MIN = 8;
 
-/** AC-1 / R2 / R4 / §4.2a checks on the static root (the dir holding index.html); [] = ok. Never echoes a value. */
-export function checkExport(dir: string): string[] {
+/**
+ * AC-1 / R2 / R4 / §4.2a checks on the static root (the dir holding index.html); [] = ok. Never echoes a value.
+ * R39: `env` values (length ≥ 8) of BUILD_FORBIDDEN_ENV are refused in any text file; the reason names the variable only.
+ */
+export function checkExport(dir: string, env: Env = {}): string[] {
   const reasons: string[] = [];
+  const forbidden: [string, string][] = [];
+  for (const name of BUILD_FORBIDDEN_ENV) {
+    const v = env[name];
+    if (typeof v === 'string' && v.length >= FORBIDDEN_VALUE_MIN) forbidden.push([name, v]);
+  }
   const files = walk(dir);
   for (const f of files) {
     if (f.includes('e2e-scan')) reasons.push(`${f}: e2e-scan route in the web export`);
@@ -127,6 +139,9 @@ export function checkExport(dir: string): string[] {
       }
     }
     if (f.endsWith('.js') && text.includes('getUserMedia')) reasons.push(`${f}: contains getUserMedia (R2)`);
+    for (const [name, v] of forbidden) {
+      if (text.includes(v)) reasons.push(`${f}: contains the value of ${name}`);
+    }
   }
   const indexPath = path.join(dir, 'index.html');
   if (!fs.existsSync(indexPath)) {
@@ -191,7 +206,7 @@ function main(): void {
   if (!fs.existsSync(indexPath)) fail(['expo export wrote no index.html']);
   fs.writeFileSync(indexPath, processIndex(fs.readFileSync(indexPath, 'utf8')));
 
-  const exportReasons = checkExport(exportDir);
+  const exportReasons = checkExport(exportDir, process.env);
   if (exportReasons.length > 0) fail(exportReasons);
 
   fs.mkdirSync(outDir, { recursive: true });

@@ -32,10 +32,7 @@ jobs:
     environment: ${{ inputs.target || 'dev' }}
     env:
       TARGET: ${{ inputs.target || 'dev' }}
-      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
-      SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
       PROJECT_REF: ${{ vars.SUPABASE_PROJECT_REF }}
-      PIN_LOGIN_FORWARD_SECRET: ${{ secrets.PIN_LOGIN_FORWARD_SECRET }}
     steps:
       # 14 step 0 (spec §4.5, C-4): refuse a hosted deploy without the web-app config, before any change.
       # Names the missing variable only, never a value.
@@ -63,6 +60,10 @@ jobs:
       - run: pnpm install --frozen-lockfile
 
       - name: Database migrations + Edge Functions
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          PIN_LOGIN_FORWARD_SECRET: ${{ secrets.PIN_LOGIN_FORWARD_SECRET }}
         run: |
           supabase link --project-ref "$PROJECT_REF"
           supabase db push --remote --yes -p "$SUPABASE_DB_PASSWORD"
@@ -81,6 +82,7 @@ jobs:
       - name: Web-app origin for the functions (CORS)
         env:
           WEB_APP_ORIGIN: ${{ vars.WEB_APP_ORIGIN }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
         run: supabase secrets set WEB_APP_ORIGINS="$WEB_APP_ORIGIN" --remote="$PROJECT_REF" --yes > /dev/null
 
       - name: Seed fixtures (non-prod only)
@@ -105,6 +107,7 @@ jobs:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
           SENTRY_ORG: ${{ vars.SENTRY_ORG }}
           WEB_ALIAS: ${{ vars.WEB_ALIAS }}
+          PIN_LOGIN_FORWARD_SECRET: ${{ secrets.PIN_LOGIN_FORWARD_SECRET }}
         run: |
           # Make sure the Vercel project builds apps/web with access to packages/ (idempotent).
           curl -fsS -X PATCH "https://api.vercel.com/v9/projects/$VERCEL_PROJECT_ID?teamId=$VERCEL_ORG_ID" \
