@@ -74,7 +74,7 @@ export function BottomSheet({
   useWebDialog({ open: visible, titleRef, onEscape: close });
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={close}>
+    <Modal visible={visible} transparent animationType="slide" onRequestClose={close} accessibilityLabel={title}>
       <View style={s.root}>
         <Pressable
           testID="bottom-sheet-scrim"
