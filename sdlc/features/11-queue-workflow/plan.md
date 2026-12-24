@@ -191,7 +191,7 @@ jest-expo: new `QueueFilter.test.tsx`, `TakeOverSheet.test.tsx`, `PostServeCard.
 
 - [x] **B7. Test data doc + Maestro tap counts** (tester only; trivial lane + verifier). `docs/test-data.md` (pool staff, C-9 drain rule, dev only); `maestro-taps.test.sh` **E-17** cases 1–3 (6 → 9, 5 → 7, cancel 5 unchanged) + new cases 10–11 (`staff-fifo`, `staff-takeover`: every tap followed by `extendedWaitUntil`, takeover exactly 2 taps); `staff-queue.yaml` / `member-done-tea.yaml` final tap sequences (UX-AC-4, -5). Lands with B4's or its own `test:` commit; red = the static tap counts; proven on Android at B8. Size 0.3.
 
-- [ ] **B8. Full suite + labelled Android run** (single). As A12 on the 11-B head (attempt 1, all flows incl. `staff-fifo`, `staff-takeover`; cold APK build expected). Verifier: diff ⊆ Files that change (11-B); no `supabase/migrations`, `supabase/functions`, `.github` change; Proof of done (11-B rows). Size 0.6.
+- [x] **B8. Full suite + labelled Android run** (single). As A12 on the 11-B head (attempt 1, all flows incl. `staff-fifo`, `staff-takeover`; cold APK build expected). Verifier: diff ⊆ Files that change (11-B); no `supabase/migrations`, `supabase/functions`, `.github` change; Proof of done (11-B rows). Size 0.6.
 
 - [ ] **B9. Reviewer** (read-only). 11-B diff vs ux §2–§9: copy, a11y (focus/announce, sizes, TalkBack order), arming, D-51, takeover key handling (D-48), no colour-only state, PostServeCard coverage map. Size 0.3.
 
@@ -1088,3 +1088,12 @@ Checked against architecture.md (main da660fa, incl. 09), the approved spec (dec
 - **State:** local `pnpm --filter @wp/mobile test` 836/836 (52 suites; the 2 new UX-AC-10 cases green, l.3177 and l.3243 pins green), `pnpm lint` 0, `pnpm typecheck` 0. Fix attempts for B8: 2.
 - **Assumptions:** [Likely] other refusals (e.g. `not_next`, `open_token_exists`) no longer suppress; they never leave this phone's own open token, so no notice changes for them. [Uncertain] device proof on the next labelled android-e2e run.
 - **Next:** push (label `mobile-e2e` stays) → tester reads android-e2e; verifier B8.
+
+#### verifier · B8 · 2026-12-24
+- Green: ci **51463164524** + android-e2e **51463164442** on a9c182c, attempt 1; 26/26 flows (not SUBSET), cold E2E APK; `#44 summary: flows=26 failed=0 phone_input=0 crash_anr=0 relaunch=0 settle_timeout=6`. Local lint/typecheck/test:unit/build green.
+- History: android 51439835312 (3 fails, nested owner Text — app) → b29d599 (fix 1); 51448814200 (1 fail, flow scroll) → d244c4f + 75ba6de (scroll steps only, asserts unchanged); 51457514570 (1 fail, 10 s suppression hid the takeover notice after own Start — app, = B4 A2 gap) → jest pin 69329ac (red reproduced) → a9c182c (fix 2). 2 of 3 fix attempts used.
+- Scope: diff ⊆ 11-B rows + recorded L-10s; no `supabase/migrations`/`.github`; no test weakened (only retirement = `WaitingForTeaCard.test.tsx`, E-16); role/path rules hold; `mobile-native-unchanged` ok.
+- **Orchestrator ruling N-1 (owner default, standing instruction 22 Dec 23:09):** `supabase/functions/_shared/queue.ts` changed only as the B2 domain sync (byte-identical to `packages/domain/src/queue.ts`; additive helpers + µs `fifoFirst`; `queue-action`/`console-admin` import only unchanged validators). B8's "no `supabase/functions` change" reads as "no change beyond the B2 domain sync". 11's deploy order already redeploys `queue-action`.
+- For B9 reviewer: N-2 a9c182c also stops other refusals (`not_next`, `open_token_exists`) from starting the 10 s window — confirm vs ux §2h. F-1 `settle_timeout` 6 (report-only, #44 tracking).
+- Proof of done (11-B): AC-30 (B part), AC-31, AC-32, AC-33 (B part), AC-34, UX-AC-1..24 pass on 51463164524 / 51463164442. Pending manual/release: UX-AC-20/-22/-23 manual halves, intent metrics 1/2/5, AC-30 TV stopwatch; post-merge dev dispatch (B11).
+- State: **PASS**. B8 ticked. Next: sdlc-reviewer B9.
