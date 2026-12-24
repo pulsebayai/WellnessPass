@@ -238,12 +238,12 @@ export async function expectCors(sent: SentPost, page: Page): Promise<void> {
 
 /** The radio named `name` inside the radiogroup named `group` (react-native-web: role radio, aria-checked). */
 export const radio = (page: Page, group: string, name: string): Locator =>
-  page.getByRole('radiogroup', { name: group }).getByRole('radio', { name, exact: true });
+  page.getByRole('radiogroup', { name: group, exact: true }).getByRole('radio', { name, exact: true });
 
 /** tabindex of every radio of one group, in DOM order (roving tabindex: exactly one "0"). */
 export async function groupTabIndexes(page: Page, group: string): Promise<(string | null)[]> {
   return page
-    .getByRole('radiogroup', { name: group })
+    .getByRole('radiogroup', { name: group, exact: true })
     .getByRole('radio')
     .evaluateAll((els) => els.map((e) => e.getAttribute('tabindex')));
 }
