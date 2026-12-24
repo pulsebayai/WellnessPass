@@ -1324,3 +1324,6 @@ Checked against spec (approved), ux f15d68f, architecture.md, CLAUDE.md, and 11'
 - State: PASS (orchestrator records). 6 reds for the stated reasons; R33 (1)/(5), R34 (3) are pre-declared negative guards (accepted); same-step fix c467e64 = timing only (29:30 → 30:00), red before / green after confirmed locally; builder diff limited to R33/R34 in `webPlatform.web.ts`; native unchanged; green attempt 1, all jobs. Nit: SIGNED_IN start checks `refreshOwned` only (equivalent; `sessionUserId` set just above).
 - Next: tester S15c (batch W-S15C), in progress.
 
+#### orchestrator · owner decision · 2026-12-24 09:33 IST
+- **Final-review cut-off (owner, 24 Dec 09:33, applies to 14-A S19 and 11-B's final review):** from now on a reviewer finding blocks a merge only if it is (1) wrong credits or data, (2) a security or privacy problem, or (3) something that stops a member or staff member from completing their task. Everything else (wording, focus, a confusing notice, nits) is logged as a follow-up and fixed in a small PR after the merge, before the R1.1 release gate. Amends the S20 condition "reviewer no open Important finding" for this feature.
+
