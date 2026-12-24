@@ -106,3 +106,43 @@ describe('14 S11 webProps (native) — webHeadingProps / webHiddenProps (R10, R1
     expect(props).toEqual({ accessibilityRole: 'header' });
   });
 });
+
+// 14-B B2 (batch W-STAFF; architect rulings R19, R23; plan-14B "Files that change" lib/webProps): the two new helpers
+// return the very same frozen empty object on native, so a spread on a shared native element (CounterTabBar's tabs,
+// QueueScreen's two list containers) adds no prop: no `tabIndex`, `aria-selected`, `dataSet`, `onKeyDown` or `inert`
+// reaches Android, for every argument, and `onSelect` is never called.
+describe('14-B B2 webProps (native) — webTabProps / webInertProps (R19, R23)', () => {
+  type TabOpts = RadioOpts;
+  type ModB = Mod & { webTabProps: (o: TabOpts) => object; webInertProps: (hidden: boolean) => object };
+
+  it('webTabProps(…) and webInertProps(true|false) are the same frozen {} as the S6 helpers', () => {
+    const m = load<ModB>('./webProps');
+    expect(typeof m.webTabProps).toBe('function');
+    expect(typeof m.webInertProps).toBe('function');
+    const base = m.webTextInputProps('pin');
+    const onSelect = jest.fn();
+    const all = [
+      m.webTabProps({ groupId: 'g', index: 0, selectedIndex: 0, count: 3, onSelect }),
+      m.webTabProps({ groupId: 'g', index: 2, selectedIndex: -1, count: 3, onSelect }),
+      m.webInertProps(true),
+      m.webInertProps(false),
+    ];
+    for (const p of all) {
+      expect(p).toBe(base);
+      expect(Object.isFrozen(p)).toBe(true);
+      expect(Object.keys(p)).toHaveLength(0);
+      expect(Object.getOwnPropertySymbols(p)).toHaveLength(0);
+    }
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it('spreading them adds no prop (native output unchanged)', () => {
+    const m = load<ModB>('./webProps');
+    const props = {
+      accessibilityRole: 'tab',
+      ...m.webTabProps({ groupId: 'g', index: 1, selectedIndex: 1, count: 3, onSelect: jest.fn() }),
+      ...m.webInertProps(true),
+    };
+    expect(props).toEqual({ accessibilityRole: 'tab' });
+  });
+});

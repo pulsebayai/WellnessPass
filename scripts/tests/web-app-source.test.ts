@@ -151,7 +151,7 @@ test('export names of the S6 shims match their contracts', () => {
     'lib/useOnline.web.ts': ['useOnline'],
     'lib/sentry.web.ts': ['Sentry', 'initSentry'],
     'lib/webCaps.web.ts': ['IS_WEB'],
-    'lib/webProps.web.ts': ['webHeadingProps', 'webHiddenProps', 'webRadioProps', 'webSubmitProps', 'webTextInputProps'],
+    'lib/webProps.web.ts': ['webHeadingProps', 'webHiddenProps', 'webInertProps', 'webRadioProps', 'webSubmitProps', 'webTabProps', 'webTextInputProps'],
     'components/web/NativeOnly.web.tsx': ['NativeOnly'],
     'components/web/WebShell.web.tsx': ['WebShell'],
     'app/scan.web.tsx': ['default'],
@@ -465,6 +465,14 @@ const R12_FILES = [
   'components/checkin/CheckInBlocked.tsx',
   'components/checkin/OrderScreen.tsx',
   'components/ChoiceTile.tsx',
+  // 14-B B2 (ruling R24: files with a static `accessibilityElementsHidden`; QueueScreen is NOT listed: its only such
+  // attributes are the two list containers' `={!visible}`, which R-INERT below covers)
+  'components/StaffCenterChooser.tsx',
+  'components/queue/QueueOrderCard.tsx',
+  'components/queue/TakeOverSheet.tsx',
+  'components/queue/GuestVisitSheet.tsx',
+  'components/ConnectionStatusLine.tsx',
+  'components/HomeScreen.tsx',
 ];
 
 type HiddenSite = { line: number; spread: boolean };
@@ -515,4 +523,196 @@ test('R12: each R12 file imports webHiddenProps from the webProps module (one so
     if (!/import\s*\{[^}]*\bwebHiddenProps\b[^}]*\}\s*from\s*['"](\.\.\/lib|\.\.\/\.\.\/lib|\.)\/webProps['"]/.test(code)) bad.push(r);
   }
   assert.deepEqual(bad, []);
+});
+
+// ---------- (9) 14-B B2 rulings R19/R21/R23/R24 (plan-14B "Architect rulings R18–R30"; spec §3.12) ----------
+// Appended by the 14-B tester; the cases above are unchanged except the approved aligned edit of the S6 export list
+// (l.154: + webInertProps, webTabProps; owner default, standing instruction 22 Dec 23:09, R19/R23).
+
+// (a) R24 new rule R12B: in each listed file, every JSX opening element whose `importantForAccessibility` is the STRING
+//     LITERAL "no" also spreads `webHiddenProps()` in the same opening tag (expressions such as
+//     `{visible ? 'auto' : 'no-hide-descendants'}` and the literal "no-hide-descendants" are not matched). An element
+//     that is in both R12 and R12B carries one spread. B3 appends NotServedScreen.
+const R12B_FILES = [
+  'components/queue/QueueScreen.tsx',
+  'components/StaffCenterChooser.tsx',
+  'components/queue/QueueOrderCard.tsx',
+  'components/queue/GuestTag.tsx',
+];
+
+type NoSite = { line: number; spreads: number; wrapsFocusable: boolean };
+function isWebHiddenSpread(p: ts.JsxAttributeLike): boolean {
+  return (
+    ts.isJsxSpreadAttribute(p) &&
+    ts.isCallExpression(p.expression) &&
+    ts.isIdentifier(p.expression.expression) &&
+    p.expression.expression.text === 'webHiddenProps' &&
+    p.expression.arguments.length === 0
+  );
+}
+function stringLiteralValue(p: ts.JsxAttribute): string | null {
+  const init = p.initializer;
+  if (!init) return null;
+  if (ts.isStringLiteral(init)) return init.text;
+  if (ts.isJsxExpression(init) && init.expression && ts.isStringLiteral(init.expression)) return init.expression.text;
+  return null;
+}
+function importantNoSites(file: string): NoSite[] {
+  const sf = ts.createSourceFile(file, read(file), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const out: NoSite[] = [];
+  const focusable = (n: ts.Node): boolean => {
+    let found = false;
+    const walkInner = (m: ts.Node) => {
+      if ((ts.isJsxOpeningElement(m) || ts.isJsxSelfClosingElement(m)) && /^(Pressable|TextInput|TouchableOpacity|Button)$/.test(m.tagName.getText(sf))) found = true;
+      if (!found) ts.forEachChild(m, walkInner);
+    };
+    ts.forEachChild(n, walkInner);
+    return found;
+  };
+  const visit = (n: ts.Node) => {
+    if (ts.isJsxOpeningElement(n) || ts.isJsxSelfClosingElement(n)) {
+      const props = n.attributes.properties;
+      const no = props.some((p) => ts.isJsxAttribute(p) && p.name.getText(sf) === 'importantForAccessibility' && stringLiteralValue(p) === 'no');
+      if (no) {
+        const owner = ts.isJsxOpeningElement(n) ? n.parent : n;
+        out.push({
+          line: sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1,
+          spreads: props.filter(isWebHiddenSpread).length,
+          wrapsFocusable: ts.isJsxElement(owner) ? focusable(owner) : false,
+        });
+      }
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return out;
+}
+
+test('R12B (R24): every importantForAccessibility="no" element in the R12B files spreads {...webHiddenProps()} exactly once', () => {
+  const missing: string[] = [];
+  let sites = 0;
+  for (const r of R12B_FILES) {
+    const f = path.join(src, r);
+    assert.ok(fs.existsSync(f), `${r} missing`);
+    const found = importantNoSites(f);
+    assert.ok(found.length > 0, `${r}: no importantForAccessibility="no" element (list out of date)`);
+    sites += found.length;
+    for (const s of found) if (s.spreads !== 1) missing.push(`${r}:${s.line} (${s.spreads} webHiddenProps spreads)`);
+  }
+  assert.ok(sites >= R12B_FILES.length, 'non-vacuity: R12B glyph sites found');
+  assert.deepEqual(missing, []);
+});
+
+test('R12B (R24 guard): no importantForAccessibility="no" site in the R12B files wraps a focusable element', () => {
+  const bad: string[] = [];
+  for (const r of R12B_FILES) for (const s of importantNoSites(path.join(src, r))) if (s.wrapsFocusable) bad.push(`${r}:${s.line}`);
+  assert.deepEqual(bad, [], 'an aria-hidden subtree with a Pressable/TextInput → Blocked - needs architect (R24)');
+});
+
+test('R12B: each R12B file imports webHiddenProps from the webProps module (one source, W-2)', () => {
+  const bad: string[] = [];
+  for (const r of R12B_FILES) {
+    const code = stripComments(read(path.join(src, r)));
+    if (!/import\s*\{[^}]*\bwebHiddenProps\b[^}]*\}\s*from\s*['"](\.\.\/lib|\.\.\/\.\.\/lib|\.)\/webProps['"]/.test(code)) bad.push(r);
+  }
+  assert.deepEqual(bad, []);
+});
+
+// (b) R23 + R24 new rule R-INERT: in QueueScreen.tsx every JSX opening element with a NON-literal
+//     `accessibilityElementsHidden={<expr>}` also spreads `webInertProps(<expr>)` with the same expression text (the
+//     hidden counter lists, `!visible`); ≥ 2 sites (the tea/shake list and the Post-serve list); never webHiddenProps
+//     there (that would hide the visible list too, R24).
+type InertSite = { line: number; expr: string; inertArgs: string[]; hiddenSpread: boolean };
+function inertSites(file: string): InertSite[] {
+  const sf = ts.createSourceFile(file, read(file), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const out: InertSite[] = [];
+  const norm = (t: string) => t.replace(/\s+/g, '');
+  const visit = (n: ts.Node) => {
+    if (ts.isJsxOpeningElement(n) || ts.isJsxSelfClosingElement(n)) {
+      const props = n.attributes.properties;
+      for (const p of props) {
+        if (!ts.isJsxAttribute(p) || p.name.getText(sf) !== 'accessibilityElementsHidden') continue;
+        const init = p.initializer;
+        if (!init || !ts.isJsxExpression(init) || !init.expression) continue; // bare attribute = static true
+        const e = init.expression;
+        if (e.kind === ts.SyntaxKind.TrueKeyword || e.kind === ts.SyntaxKind.FalseKeyword) continue; // literal
+        const inertArgs = props
+          .filter(
+            (q): q is ts.JsxSpreadAttribute =>
+              ts.isJsxSpreadAttribute(q) &&
+              ts.isCallExpression(q.expression) &&
+              ts.isIdentifier(q.expression.expression) &&
+              q.expression.expression.text === 'webInertProps',
+          )
+          .map((q) => norm((q.expression as ts.CallExpression).arguments.map((a) => a.getText(sf)).join(',')));
+        out.push({
+          line: sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1,
+          expr: norm(e.getText(sf)),
+          inertArgs,
+          hiddenSpread: props.some(isWebHiddenSpread),
+        });
+      }
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return out;
+}
+
+test('R-INERT (R23/R24): each conditional accessibilityElementsHidden in QueueScreen.tsx spreads webInertProps(<same expr>) once', () => {
+  const r = 'components/queue/QueueScreen.tsx';
+  const found = inertSites(path.join(src, r));
+  assert.ok(found.length >= 2, `non-vacuity: ≥ 2 conditional hidden list containers (found ${found.length})`);
+  const bad: string[] = [];
+  for (const s of found) {
+    if (s.inertArgs.length !== 1 || s.inertArgs[0] !== s.expr) bad.push(`${r}:${s.line} accessibilityElementsHidden={${s.expr}} but webInertProps(${s.inertArgs.join(' | ') || '—'})`);
+    if (s.hiddenSpread) bad.push(`${r}:${s.line} spreads webHiddenProps on a list container (would hide the visible list)`);
+  }
+  assert.deepEqual(bad, []);
+});
+
+test('R-INERT: QueueScreen.tsx imports webInertProps from ../../lib/webProps', () => {
+  const code = stripComments(read(path.join(src, 'components/queue/QueueScreen.tsx')));
+  assert.match(code, /import\s*\{[^}]*\bwebInertProps\b[^}]*\}\s*from\s*['"]\.\.\/\.\.\/lib\/webProps['"]/);
+});
+
+// (c) R19/R23: `aria-selected` and `inert` reach native files only through the webProps spreads: neither is written
+//     inline as a JSX attribute in non-`.web` components/** and app/** files. A list of its own; WEB_ONLY_PROPS and
+//     WEB_ONLY_ARIA above are unchanged.
+const WEB_ONLY_14B = ['aria-selected', 'inert'];
+test('R19/R23: no aria-selected= or inert= written inline in non-.web components/** and app/** files', () => {
+  const hits: string[] = [];
+  for (const f of sourceFiles) {
+    const r = rel(f);
+    if (!(r.startsWith('components/') || r.startsWith('app/')) || isWebFile(r)) continue;
+    const code = stripComments(read(f));
+    for (const p of WEB_ONLY_14B) if (new RegExp(`(?<![\\w$.-])${p}\\s*=`).test(code)) hits.push(`${r}: ${p}=`);
+  }
+  assert.deepEqual(hits, []);
+});
+
+// (d) R21: the Queue's web-only second header row pair exists with the one export (the generic `.web` parity test
+//     above then pins native = web names); R19 the tab bar takes its keyboard from webTabProps.
+test('R21: components/web/WebQueueBar.tsx and .web.tsx exist and export exactly WebQueueBar', () => {
+  for (const r of ['components/web/WebQueueBar.tsx', 'components/web/WebQueueBar.web.tsx']) {
+    const f = path.join(src, r);
+    assert.ok(fs.existsSync(f), `${r} missing`);
+    assert.deepEqual(exportNames(f), ['WebQueueBar'], r);
+  }
+});
+
+test('R19: CounterTabBar.tsx spreads {...webTabProps(…)} on its tab Pressable, imported from ../../lib/webProps', () => {
+  const r = 'components/queue/CounterTabBar.tsx';
+  const code = stripComments(read(path.join(src, r)));
+  assert.match(code, /import\s*\{[^}]*\bwebTabProps\b[^}]*\}\s*from\s*['"]\.\.\/\.\.\/lib\/webProps['"]/);
+  const sf = ts.createSourceFile(r, read(path.join(src, r)), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  let onPressable = 0;
+  const visit = (n: ts.Node) => {
+    if ((ts.isJsxOpeningElement(n) || ts.isJsxSelfClosingElement(n)) && n.tagName.getText(sf) === 'Pressable') {
+      if (n.attributes.properties.some((p) => ts.isJsxSpreadAttribute(p) && ts.isCallExpression(p.expression) && p.expression.expression.getText(sf) === 'webTabProps')) onPressable += 1;
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  assert.equal(onPressable, 1, 'exactly one Pressable (the local Tab) spreads webTabProps');
 });

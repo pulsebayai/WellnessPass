@@ -35,6 +35,7 @@ import {
   smallTargets,
   visibleH1Count,
 } from './test-utils/member';
+import * as staffUtils from './test-utils/staff';
 
 const NEEDS_KEY = 'needs a service key for a pool check-in (local stack and hosted dev only)';
 
@@ -214,4 +215,124 @@ test('R36 /scan: "Back to home" is a button and goes to /', async ({ page }) => 
   await expect(back).toBeVisible({ timeout: 10_000 });
   await back.click();
   await expect.poll(() => new URL(page.url()).pathname, { message: 'Back to home → /' }).toBe('/');
+});
+
+// 14-B B2 (batch W-STAFF; plan-14B "Tests" row a11y.spec.ts; AC-13, UX-AC-W4/W6; rulings R12/R24, R19, R20, R25),
+// appended (cases above unchanged). Staff screens: the centre chooser, the Queue on each counter tab, and the More and
+// guest sheets: axe 0 serious/critical, targets ≥ 48 CSS px, the §0.9 titles, decorative glyphs hidden (R12/R12B:
+// status line "●"/"!", staff pills, guest tag, chooser "i" and radio dots), and the Queue reflows at 320 CSS px.
+// Tagged @desktop, so these run in all three projects (owner 24 Dec: R27 vetoed, all three browser sizes kept).
+// Not asserted on the Queue: "exactly one h1" (the 11-B Queue renders the centre name and each list heading as
+// headers; recorded in the B2 tester handoff for the planner/designer, outside B2's Files that change).
+// Red at the B2 test commit (expected): chooser and filter radios without aria-checked (axe aria-required-attr), the
+// Queue title, exposed glyphs (R12B sites not yet spread).
+// Data: pool staff (staff role, no membership) at fresh throwaway centres; one pool member checked in where a card is
+// needed; visits ended in `finally` (cancel without refund). Service key only (local stack and hosted dev).
+
+test.describe('web accessibility, staff screens (14-B B2; AC-13; UX-AC-W4, W6; R12/R24) @desktop', () => {
+  test.describe.configure({ timeout: 120_000 });
+  const S = staffUtils;
+  const NEEDS_STAFF_KEY = 'needs a service key for pool staff at throwaway centres (local stack and hosted dev only)';
+
+  test.beforeAll(async () => {
+    await pinLoginBudget.prepare(4);
+  });
+
+  test.afterAll(async () => {
+    if (hasServiceKey()) await deactivateThrowawayCenters();
+  });
+
+  test('centre chooser: axe, 48 px targets, one h1, title "Wellness Pass"; glyphs and radio dots hidden; reflow at 320 px', async ({ page }) => {
+    test.skip(!hasServiceKey(), NEEDS_STAFF_KEY);
+    const a = await S.staffCenter();
+    const b = await S.staffCenter();
+    const staff = await S.poolStaffAt([a, b]);
+    await S.signInToChooser(page, staff);
+    await checkScreen(page, 'Centre chooser', S.STAFF_TITLES.home);
+    const g = await glyphProbe(page);
+    expect(g.exposed, 'chooser: glyphs exposed (R12)').toEqual([]);
+    const radios = page.getByRole('radio');
+    expect(await radios.count()).toBe(2);
+    for (let i = 0; i < 2; i++) {
+      const dotHidden = await radios.nth(i).evaluate((el) => {
+        const dot = el.firstElementChild;
+        return !!dot && !!dot.closest('[aria-hidden="true"]');
+      });
+      expect(dotHidden, `chooser radio ${i}: its dot is hidden from assistive tech (R24 R12B)`).toBe(true);
+    }
+    await checkReflow(page, 'Centre chooser');
+  });
+
+  test('Queue, each counter tab: axe 0 serious/critical, 48 px targets, title "Queue · Wellness Pass", glyphs hidden; reflow at 320 px', async ({ page }) => {
+    test.skip(!hasServiceKey(), NEEDS_STAFF_KEY);
+    const actorId = await S.platformAdminId();
+    const center = await S.staffCenter();
+    const staff = await S.poolStaffAt([center]);
+    try {
+      const { tokenNo } = await S.checkedInMember(center, actorId);
+      await S.signInToQueue(page, staff, center.name);
+      await S.expectPrimary(page, 'tea', tokenNo, 'Start preparing');
+      for (const k of ['tea', 'shake', 'postserve'] as const) {
+        await S.tab(page, k).click();
+        await page.waitForTimeout(500);
+        expect(await axe(page), `Queue (${k}): axe serious/critical violations (AC-13, UX-AC-W4)`).toEqual([]);
+        expect(await smallTargets(page), `Queue (${k}): targets below 48 × 48 CSS px`).toEqual([]);
+        await expect(page, `Queue (${k}): page title (ux §0.9, R25)`).toHaveTitle(S.STAFF_TITLES.queue);
+        const g = await glyphProbe(page);
+        expect(g.exposed, `Queue (${k}): decorative glyphs exposed (R12/R12B)`).toEqual([]);
+        expect(g.hidden.length, `Queue (${k}): non-vacuity (status line "●", pills)`).toBeGreaterThanOrEqual(1);
+      }
+      await S.tab(page, 'tea').click();
+      await checkReflow(page, 'Queue');
+    } finally {
+      await S.endVisits(center, staff);
+    }
+  });
+
+  test('sheets: More and Add a guest: axe 0 serious/critical and 48 px targets with the sheet open', async ({ page }) => {
+    test.skip(!hasServiceKey(), NEEDS_STAFF_KEY);
+    const center = await S.staffCenter({ rich: true });
+    const staff = await S.poolStaffAt([center]);
+    try {
+      await S.signInToQueue(page, staff, center.name);
+      await page.getByRole('button', { name: 'More options', exact: true }).click();
+      await expect(page.getByRole('button', { name: 'Not served (refunds)', exact: true })).toBeVisible({ timeout: 10_000 });
+      expect(await axe(page), 'More sheet: axe').toEqual([]);
+      expect(await smallTargets(page), 'More sheet: targets').toEqual([]);
+      await page.keyboard.press('Escape');
+      await page.getByTestId('queue-add-guest').click();
+      await expect(page.getByText('Add a guest', { exact: true })).toBeVisible({ timeout: 10_000 });
+      expect(await axe(page), 'guest sheet: axe').toEqual([]);
+      expect(await smallTargets(page), 'guest sheet: targets').toEqual([]);
+      const g = await glyphProbe(page);
+      expect(g.exposed, 'guest sheet: glyphs exposed').toEqual([]);
+    } finally {
+      await S.endVisits(center, staff);
+    }
+  });
+
+  test('take-over sheet: axe 0 serious/critical and 48 px targets with the sheet open; its "!" line hidden when shown', async ({ page }) => {
+    test.skip(!hasServiceKey(), NEEDS_STAFF_KEY);
+    const actorId = await S.platformAdminId();
+    const center = await S.staffCenter();
+    const me = await S.poolStaffAt([center]);
+    const colleague = await S.poolStaffAt([center]);
+    try {
+      const a = await S.checkedInMember(center, actorId);
+      await S.staffAction(colleague, { action: 'start', orderId: (await S.ordersByKind(a.visitId)).tea.id });
+      await S.signInToQueue(page, me, center.name);
+      await S.filter(page, 'all').click();
+      const take = page.getByTestId(`queue-takeover-tea-${S.tokenText(a.tokenNo)}`);
+      await expect(take).toBeVisible({ timeout: 15_000 });
+      await take.click();
+      await expect(page.getByTestId('takeover-title')).toBeVisible({ timeout: 10_000 });
+      expect(await axe(page), 'take-over sheet: axe').toEqual([]);
+      expect(await smallTargets(page), 'take-over sheet: targets').toEqual([]);
+      const g = await glyphProbe(page);
+      expect(g.exposed, 'take-over sheet: glyphs exposed').toEqual([]);
+      await page.getByTestId('takeover-keep').click();
+    } finally {
+      await S.endVisits(center, me);
+    }
+  });
 });

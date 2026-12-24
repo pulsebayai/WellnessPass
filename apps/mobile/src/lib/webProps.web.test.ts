@@ -201,3 +201,171 @@ describe('14 S12 webProps.web — webRadioProps aria-checked (R15)', () => {
     expect(checked(2)).toStrictEqual([false, false, true]);
   });
 });
+
+// 14-B B2 (batch W-STAFF; architect ruling R19; spec §3.12 / ux §0.3 "Counter tab bar: tablist, Left/Right move,
+// Enter/Space select"; RNW 0.21.4 facts F-a, F-b, F-c): the web tab helper, exact shape
+//   webTabProps({ groupId, index, selectedIndex, count, onSelect }) =
+//     { tabIndex: index === (selectedIndex < 0 ? 0 : selectedIndex) ? 0 : -1,
+//       'aria-selected': index === selectedIndex,
+//       dataSet: { wpTab: `${groupId}:${index}` }, onKeyDown }
+//   onKeyDown (key = e.nativeEvent?.key ?? e.key):
+//     ArrowLeft → i = (index − 1 + count) % count; ArrowRight → i = (index + 1) % count; then preventDefault(),
+//       onSelect(i) (automatic activation), and in requestAnimationFrame focus `[data-wp-tab="${groupId}:${i}"]`;
+//     Space (' ' or 'Spacebar') → preventDefault() (no page scroll) and onSelect(index); no focus move;
+//     Enter is NOT handled (RNW presses on Enter already; handling it too would select twice);
+//     any other key (ArrowUp/ArrowDown, Tab, Home, …) untouched.
+describe('14-B B2 webProps.web — webTabProps (R19)', () => {
+  type TabOpts = { groupId: string; index: number; selectedIndex: number; count: number; onSelect: (i: number) => void };
+  type TabProps = { tabIndex: number; 'aria-selected': boolean; dataSet: { wpTab: string }; onKeyDown: (e: KeyEvent) => void };
+  const loadTab = () => load<{ webTabProps: (o: TabOpts) => TabProps }>('./webProps.web');
+  const opts = (o: Partial<TabOpts>): TabOpts => ({ groupId: 't1', index: 0, selectedIndex: 0, count: 3, onSelect: jest.fn(), ...o });
+
+  it('is exported and returns exactly aria-selected, dataSet, onKeyDown and tabIndex', () => {
+    const m = loadTab();
+    expect(typeof m.webTabProps).toBe('function');
+    const p = m.webTabProps(opts({}));
+    expect(Object.keys(p).sort()).toEqual(['aria-selected', 'dataSet', 'onKeyDown', 'tabIndex']);
+    expect(typeof p.onKeyDown).toBe('function');
+  });
+
+  it('dataSet is exactly { wpTab: `${groupId}:${index}` } (no wpRadio)', () => {
+    const m = loadTab();
+    expect(m.webTabProps(opts({ groupId: 'abc', index: 2 })).dataSet).toStrictEqual({ wpTab: 'abc:2' });
+  });
+
+  it('roving tabIndex: only the selected tab is 0; nothing selected → the first tab is 0', () => {
+    const m = loadTab();
+    const t = (selectedIndex: number) => [0, 1, 2].map((index) => m.webTabProps(opts({ index, selectedIndex })).tabIndex);
+    expect(t(0)).toEqual([0, -1, -1]);
+    expect(t(1)).toEqual([-1, 0, -1]);
+    expect(t(2)).toEqual([-1, -1, 0]);
+    expect(t(-1)).toEqual([0, -1, -1]);
+  });
+
+  it("'aria-selected' is the boolean true only for index === selectedIndex (F-a: accessibilityState is not mapped)", () => {
+    const m = loadTab();
+    const sel = (selectedIndex: number) => [0, 1, 2].map((index) => m.webTabProps(opts({ index, selectedIndex }))['aria-selected']);
+    expect(sel(-1)).toStrictEqual([false, false, false]);
+    expect(sel(0)).toStrictEqual([true, false, false]);
+    expect(sel(2)).toStrictEqual([false, false, true]);
+  });
+
+  it.each([
+    ['ArrowRight', 0, 1],
+    ['ArrowRight', 1, 2],
+    ['ArrowRight', 2, 0],
+    ['ArrowLeft', 2, 1],
+    ['ArrowLeft', 1, 0],
+    ['ArrowLeft', 0, 2],
+  ])('%s on tab %i (count 3) selects tab %i and prevents the default', (k, index, want) => {
+    web = installWebGlobals({ dom: true });
+    const onSelect = jest.fn();
+    const e = key(k);
+    loadTab().webTabProps(opts({ index, selectedIndex: index, onSelect })).onKeyDown(e);
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onSelect).toHaveBeenCalledWith(want);
+    expect(e.preventDefault).toHaveBeenCalled();
+  });
+
+  it('reads the key from nativeEvent first (react-native-web synthetic event)', () => {
+    web = installWebGlobals({ dom: true });
+    const onSelect = jest.fn();
+    const e = { key: 'x', nativeEvent: { key: 'ArrowRight' }, preventDefault: jest.fn(), stopPropagation: jest.fn() };
+    loadTab().webTabProps(opts({ index: 0, onSelect })).onKeyDown(e);
+    expect(onSelect).toHaveBeenCalledWith(1);
+  });
+
+  it('moves focus to the newly selected tab in the next animation frame (not before), by data-wp-tab', () => {
+    web = installWebGlobals({ dom: true });
+    const doc = web.dom!.document;
+    const els: MiniElement[] = [0, 1, 2].map((i) => {
+      const el = doc.createElement('div');
+      el.setAttribute('role', 'tab');
+      el.setAttribute('data-wp-tab', `t1:${i}`);
+      doc.body.appendChild(el);
+      return el;
+    });
+    const radio = doc.createElement('div');
+    radio.setAttribute('data-wp-radio', 't1:2');
+    doc.body.appendChild(radio);
+    const query = jest.spyOn(doc, 'querySelector');
+
+    loadTab().webTabProps(opts({ index: 0, selectedIndex: 0 })).onKeyDown(key('ArrowLeft'));
+    expect(els[2]!.focusCalls).toBe(0);
+    web.dom!.flushFrames();
+    expect(query).toHaveBeenCalledWith('[data-wp-tab="t1:2"]');
+    expect(els[2]!.focusCalls).toBe(1);
+    expect(els[0]!.focusCalls + els[1]!.focusCalls + radio.focusCalls).toBe(0);
+  });
+
+  it('a missing target element in the next frame does not throw', () => {
+    web = installWebGlobals({ dom: true });
+    loadTab().webTabProps(opts({ index: 1, selectedIndex: 1 })).onKeyDown(key('ArrowRight'));
+    expect(() => web!.dom!.flushFrames()).not.toThrow();
+  });
+
+  it.each([' ', 'Spacebar'])('Space (%j) selects this tab, prevents the page scroll, and moves no focus', (k) => {
+    web = installWebGlobals({ dom: true });
+    const onSelect = jest.fn();
+    const e = key(k);
+    loadTab().webTabProps(opts({ index: 2, selectedIndex: 0, onSelect })).onKeyDown(e);
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onSelect).toHaveBeenCalledWith(2);
+    expect(e.preventDefault).toHaveBeenCalled();
+    expect(web.dom!.pendingFrames()).toBe(0);
+  });
+
+  it.each(['Enter', 'ArrowUp', 'ArrowDown', 'Tab', 'Home', 'End', 'a', 'Escape'])(
+    'key %j is untouched: no select, no preventDefault, no focus (Enter: RNW presses it, F-c)',
+    (k) => {
+      web = installWebGlobals({ dom: true });
+      const onSelect = jest.fn();
+      const e = key(k);
+      loadTab().webTabProps(opts({ index: 1, selectedIndex: 0, onSelect })).onKeyDown(e);
+      expect(onSelect).not.toHaveBeenCalled();
+      expect(e.preventDefault).not.toHaveBeenCalled();
+      expect(web.dom!.pendingFrames()).toBe(0);
+    },
+  );
+
+  it('webRadioProps is unchanged by R19 (still aria-checked + data-wp-radio, S12-pinned)', () => {
+    const m = load<Mod>('./webProps.web');
+    const p = m.webRadioProps({ groupId: 'g', index: 0, selectedIndex: 0, count: 2, onSelect: jest.fn() });
+    expect(Object.keys(p).sort()).toEqual(['aria-checked', 'dataSet', 'onKeyDown', 'tabIndex']);
+    expect(p.dataSet).toStrictEqual({ wpRadio: 'g:0' });
+  });
+});
+
+// 14-B B2 (batch W-STAFF; architect ruling R23, RNW 0.21.4 fact F-d: `inert` is forwarded to the DOM): the web inert
+// helper. webInertProps(true) = one module-level frozen { inert: true }; webInertProps(false) = one module-level frozen
+// {}; no `aria-hidden` (an aria-hidden subtree that stays focusable in an engine without `inert` is an axe
+// aria-hidden-focus failure) and no dataSet (no MutationObserver mirror).
+describe('14-B B2 webProps.web — webInertProps (R23)', () => {
+  const loadInert = () => load<{ webInertProps: (hidden: boolean) => Record<string, unknown> }>('./webProps.web');
+
+  it('hidden: exactly { inert: true }, frozen, the same object on every call', () => {
+    const m = loadInert();
+    expect(typeof m.webInertProps).toBe('function');
+    const a = m.webInertProps(true);
+    expect(a).toStrictEqual({ inert: true });
+    expect(Object.isFrozen(a)).toBe(true);
+    expect(m.webInertProps(true)).toBe(a);
+    expect(a).not.toHaveProperty('aria-hidden');
+    expect(a).not.toHaveProperty('dataSet');
+  });
+
+  it('visible: exactly {}, frozen, the same object on every call, not the hidden object', () => {
+    const m = loadInert();
+    const b = m.webInertProps(false);
+    expect(b).toStrictEqual({});
+    expect(Object.isFrozen(b)).toBe(true);
+    expect(m.webInertProps(false)).toBe(b);
+    expect(b).not.toBe(m.webInertProps(true));
+  });
+
+  it('spread on a list container: hidden adds only inert, visible adds nothing', () => {
+    const m = loadInert();
+    expect({ pointerEvents: 'none', ...m.webInertProps(true) }).toStrictEqual({ pointerEvents: 'none', inert: true });
+    expect({ pointerEvents: 'auto', ...m.webInertProps(false) }).toStrictEqual({ pointerEvents: 'auto' });
+  });
+});
