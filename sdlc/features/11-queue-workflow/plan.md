@@ -1135,3 +1135,14 @@ Checked against architecture.md (main da660fa, incl. 09), the approved spec (dec
 - **Deviations from plan:** none (files = 11-B row).
 - **Assumptions:** [Likely] clearing the stamp only on refusals of a request that was itself ending (Mark served/Tea done) or of an own cancel matches the reviewer's I-1 direction; Start/Mark ready refusals leave `acted` as before. [Likely] `useLayoutEffect` satisfies N-3 ("effect/memo keyed on rows") with no visible change. [Uncertain] the three N-4 Maestro flows on device until the labelled run.
 - **Next:** push (label `mobile-e2e` stays) → ci + android-e2e green → verifier B9.
+
+#### builder · B9 fix attempt 2 (re-review IR-1, NR-1) · 2026-12-24
+- **Read:** B9 re-review (IR-1 Important, NR-1 nit) via orchestrator; tester red pins 4c571ee (3 QueueScreen cases, describe "11 B9 re-review: timeout path (IR-1) and focus after the unconfirmed close (NR-1)").
+- **Runs of attempt 1 (e002c19):** ci **51481177932** success (11/11 jobs); android-e2e **51481177900** success, 26/26 flows, cold E2E APK, `#44 summary: flows=26 failed=0 phone_input=0 crash_anr=0 relaunch=0 settle_timeout=4`.
+- **Produced** (11-B row only; no test path, no testID, no accessibility prop):
+  - `QueueScreen.tsx`: **IR-1** `afterOutcome` re-stamps `acted` when an ending request (Mark served / Tea done) ends with no answer, so the 10 s window runs from the timeout, not from the send; own cancel re-stamps both card keys through the new `CancelSheet` `onNoAnswer` (at the no answer and when the sheet closes in that state). **NR-1** `closeTakeOver({ unconfirmed: true })` waits for the re-read (`refresh()` settled) before choosing focus: card summary if the card is gone or now mine, else "Take over" (UX-AC-22); a plain close keeps the old order.
+  - `CancelSheet.tsx`: optional `onNoAnswer()` prop (no answer, and Keep/Close/back while in `no_answer`).
+- **State:** local mobile jest **854/854** (52 suites; the 3 4c571ee cases green, all earlier pins green), domain 2561 passed / 1 skipped, `pnpm lint` 0, `pnpm typecheck` 0. Fix attempts for B9: 2.
+- **Deviations from plan:** none.
+- **Assumptions:** [Likely] `refresh()` resolves immediately when a poll is already in flight (useStaffQueue skips a second read); focus then follows the rows as last rendered, which the held-read case in 4c571ee pins. [Uncertain] device proof on the next labelled run.
+- **Next:** push (carries 4c571ee; label `mobile-e2e` stays) → ci + android-e2e → verifier B9.

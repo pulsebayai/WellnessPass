@@ -419,6 +419,9 @@ function QueueWorkspace({
       // phone's, so a colleague's takeover right after it still raises the notice.
       const wasEnding = ending.current.has(cardKey);
       if (outcome.kind !== 'no_answer') ending.current.delete(cardKey);
+      // 11 B9 IR-1: the 10 s window runs from the no answer (the request's own 10 s limit), not from the send, so the
+      // first good read after a black-holed link still finds this phone's own (possibly committed) tap.
+      else if (wasEnding) acted.current.set(cardKey, Date.now());
       if (outcome.kind === 'ok') {
         if (keepsOpen.current.get(cardKey)) acted.current.delete(cardKey);
         else acted.current.set(cardKey, Date.now());
@@ -609,6 +612,7 @@ function QueueWorkspace({
 
   // 11 B9 I-1: an own cancel is stamped when it is sent (a read may land before its answer, or after a no answer that
   // committed); the stamp stays on no answer and a definite refusal other than `not_owner`/`state_changed` clears it.
+  // IR-1: also re-stamped when the cancel ends with no answer and when the sheet closes in that state.
   const onCancelSending = useCallback(() => {
     const now = Date.now();
     cancelKeys(cancelTarget).forEach((k) => acted.current.set(k, now));
@@ -686,13 +690,25 @@ function QueueWorkspace({
       const target = takeTarget;
       setTakeTarget(null);
       if (!target) return;
+      const focusBack = (afterRead: boolean) =>
+        later(SHEET_FOCUS_MS, () => {
+          // UX-AC-22: "Take over", or the card summary if the card has gone or (after the re-read, NR-1) is now mine.
+          const current = rowsByKey.current.get(target.key);
+          const summary = summaryRefs.current.get(target.id) ?? null;
+          const take = takeoverRefs.current.get(target.id) ?? null;
+          const node = afterRead && (!current || isMine(target.kind, current)) ? (summary ?? take) : (take ?? summary);
+          if (node) AccessibilityInfo.sendAccessibilityEvent(node, 'focus');
+        });
       // 11 B9 N-6 (ux §2e, §13): closed after a no answer → one read at once (the takeover may have landed), with no
-      // toast, beat or announcement; the retry key dies with the sheet. Focus as UX-AC-22 ("Take over", else summary).
-      if (r?.unconfirmed) void queueRef.current.refresh();
-      later(SHEET_FOCUS_MS, () => {
-        const node = takeoverRefs.current.get(target.id) ?? summaryRefs.current.get(target.id) ?? null;
-        if (node) AccessibilityInfo.sendAccessibilityEvent(node, 'focus');
-      });
+      // toast, beat or announcement; the retry key dies with the sheet. NR-1: focus is chosen once that read settled.
+      if (r?.unconfirmed) {
+        void queueRef.current.refresh().then(
+          () => focusBack(true),
+          () => focusBack(true),
+        );
+      } else {
+        focusBack(false);
+      }
     },
     [later, takeTarget],
   );
@@ -1289,6 +1305,7 @@ function QueueWorkspace({
           onClose={closeCancel}
           onRefused={onCancelRefused}
           onSending={onCancelSending}
+          onNoAnswer={onCancelSending}
         />
       ) : null}
       {takeTarget ? (

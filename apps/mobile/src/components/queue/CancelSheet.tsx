@@ -37,6 +37,8 @@ type Props = {
   onRefused?: (code: string) => void;
   /** Optional (host, 11 B9 I-1): called right before each request is sent (submit and Try again). */
   onSending?: () => void;
+  /** Optional (host, 11 B9 IR-1): a request ended with no answer, and again when the sheet closes in that state. */
+  onNoAnswer?: () => void;
 };
 
 const SHEET_KEY = 'sheet';
@@ -88,7 +90,7 @@ function queueCopy(code: string, token: string, center: string): string {
   }
 }
 
-export function CancelSheet({ mode, row, centerName, onDone, onClose, onRefused, onSending }: Props) {
+export function CancelSheet({ mode, row, centerName, onDone, onClose, onRefused, onSending, onNoAnswer }: Props) {
   const actions = useQueueAction();
   const [reason, setReason] = useState('');
   const [showValidation, setShowValidation] = useState(false);
@@ -108,6 +110,8 @@ export function CancelSheet({ mode, row, centerName, onDone, onClose, onRefused,
   refused.current = onRefused;
   const sendingCb = useRef(onSending);
   sendingCb.current = onSending;
+  const noAnswerCb = useRef(onNoAnswer);
+  noAnswerCb.current = onNoAnswer;
 
   useEffect(() => {
     mounted.current = true;
@@ -160,6 +164,7 @@ export function CancelSheet({ mode, row, centerName, onDone, onClose, onRefused,
       case 'no_answer':
         setPhaseBoth('no_answer');
         show(QUEUE_RETRY, { retry: true });
+        noAnswerCb.current?.();
         return;
       case 'idle':
         setPhaseBoth('idle');
@@ -232,6 +237,7 @@ export function CancelSheet({ mode, row, centerName, onDone, onClose, onRefused,
 
   const keep = () => {
     if (phaseRef.current === 'sending' || phaseRef.current === 'done') return;
+    if (phaseRef.current === 'no_answer') noAnswerCb.current?.();
     onClose();
   };
 
