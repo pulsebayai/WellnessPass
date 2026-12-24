@@ -1460,3 +1460,13 @@ Checked against spec (approved), ux f15d68f, architecture.md, CLAUDE.md, and 11'
   - [Uncertain] Whether the owner wants the console step fixed in this PR.
 - **Follow-up (not pinned):** the console step "Web (Vercel)" has the same latent bug (`deploy … | tee /tmp/vercel.txt`, no pipefail, empty URL → the alias `curl` would fail anyway on dev/staging, but prod would go green). Neither the plan nor any ruling lets this fix touch it, so it needs an architect ruling and owner OK. Its main lines are pinned by case 12's subsequence (additions only) and by R39's "Web (Vercel)" byte-equality, so a fix there must only add lines, and the R39 check would need an approved edit.
 - **Next:** builder edits `deploy.yml` (step above only) → full green run → verifier reads red 51534749131 / job 159269351520.
+
+### Builder — S21 fix-forward (web-app deploy fails closed), 24 Dec 2026
+- **Read:** CLAUDE.md, architecture.md, this plan (S13, S15d, S21, R39, R40, L-3/L-8/L-11), tester handoff 9a8f177 (builder shape), `web-app-wiring.test.sh` case 19, `deploy.yml` step "Web app (Vercel, prebuilt)".
+- **Produced:** b0253ff `build: 14 fix web-app deploy fails closed`. `.github/workflows/deploy.yml` changes only in the `run:` of "Web app (Vercel, prebuilt)" (+3/−1): `set -o pipefail` before the `vercel deploy … | tee` line; `url=$(grep … | head -1) || url=""`; `if [ -z "$url" ]; then echo "::error::Web app deploy: no deployment URL captured"; exit 1; fi`. The summary line, env, name and position are unchanged. The console step "Web (Vercel)" is untouched (tester follow-up, needs a ruling).
+- **Local:** `bash scripts/tests/web-app-wiring.test.sh` passes all checks (incl. case 19); `scripts/tests/run.sh fast` 285/285; `pnpm lint` 0.
+- **Green:** ci **51539493181** on b0253ff, attempt 1, every job success (incl. unit, web-app e2e, evidence summary). I pushed only after the in-flight run 51537220778 (9a8f177, the expected red) had finished (L-8). Nothing was re-run (L-3).
+- **testIDs:** none. **Deviations from plan:** none (`deploy.yml` only; no test path touched).
+- **State:** ready for the verifier (red 51534749131 / job 159269351520 → green 51539493181).
+- **Assumptions:** [Certain] green run and diff scope. [Likely] the next dev deploy fails at this step while the dev web-app project is still `Project not found` (the S21 cause): that is the intended fail-closed behaviour and needs the owner's Vercel project/secret check. [Uncertain] whether the console step is fixed in this PR.
+- **Next:** verifier (*script/CI* checklist), then merge per the fast-track conditions; the owner checks `VERCEL_WEB_APP_PROJECT_ID` / the project on dev before the redeploy.
