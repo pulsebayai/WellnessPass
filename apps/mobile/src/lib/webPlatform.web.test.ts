@@ -961,3 +961,159 @@ describe('14 S10 webPlatform.web — idle sign-out (spec §6.3, T6; ux §2; OD-2
     });
   });
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// 14 S15a (single: session; ruling R32, reviewer S15 N-3; spec §6.3 "R32 shared reason", T6 "S15 ruling tests").
+// Appended describe only: the S6/S9/S10 cases and the supabase/auth stand-in above are unchanged (it is reused here).
+// Contract: localStorage `wp_sign_out_reason` = JSON.stringify({ r: 'idle' | 'user', at: Date.now() }), exactly these
+// two keys (no user id, no token); writes in try/catch. `noteUserSignOut()` writes 'user'; the idle sign-out in check()
+// writes 'idle' right after `reason = 'idle'` (so before signOutLocal runs). In the SIGNED_OUT branch, before the S10
+// heuristic: if `reason === null` and the record parses with r ∈ {'idle','user'} and 0 ≤ Date.now() − at ≤ 10 000,
+// reason = r; otherwise the S10 heuristic is unchanged and a malformed, stale or future record is ignored.
+// ---------------------------------------------------------------------------------------------------------------
+describe('14 S15a webPlatform.web — S15 R32 shared sign-out reason (spec §6.3, T6)', () => {
+  const REASON_KEY = 'wp_sign_out_reason';
+  type R32Mod = IdleMod & { noteUserSignOut: () => void; takeSignOutReason: () => 'idle' | 'user' | null };
+
+  const flush = async () => {
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+  };
+  /** A fresh module (isolateModules), installed, with `session` signed in and its role read settled. */
+  async function boot(answer: () => Promise<MockResult>, session: MockSession | null = STAFF_A): Promise<R32Mod> {
+    jest.clearAllTimers();
+    mockAuthState.subs = [];
+    mockLastAnswer = answer;
+    const mod = loadWeb() as unknown as R32Mod;
+    mod.installWebPlatform();
+    mockEmit('INITIAL_SESSION', session);
+    await flush();
+    return mod;
+  }
+  /** The stored record, parsed (throws on a missing or malformed value so the assertion names it). */
+  const stored = (): Record<string, unknown> => {
+    const raw = web.storage.map.get(REASON_KEY);
+    if (raw === undefined) throw new Error(`${REASON_KEY} not written`);
+    return JSON.parse(raw) as Record<string, unknown>;
+  };
+  /** Another tab's record (the storage map only: localStorage writes of other tabs are not events here). */
+  const otherTab = (value: string) => web.storage.map.set(REASON_KEY, value);
+
+  beforeEach(() => {
+    jest.useFakeTimers({ now: T0, doNotFake: ['nextTick', 'queueMicrotask', 'requestAnimationFrame', 'cancelAnimationFrame'] });
+    mockAuthState.subs = [];
+    mockAuthState.session = null;
+    mockReads.length = 0;
+    mockRoleAnswers.length = 0;
+    mockLastAnswer = memberRows;
+  });
+  afterEach(() => {
+    jest.clearAllTimers();
+    jest.useRealTimers();
+    mockAuthState.subs = [];
+  });
+
+  it("(1) noteUserSignOut() writes wp_sign_out_reason = exactly {r:'user', at: now}; takeSignOutReason() → 'user' once", async () => {
+    const mod = await boot(memberRows);
+    jest.setSystemTime(T0 + 5_000);
+    mod.noteUserSignOut();
+    const rec = stored();
+    expect(Object.keys(rec).sort()).toEqual(['at', 'r']);
+    expect(rec).toEqual({ r: 'user', at: T0 + 5_000 });
+    mockEmit('SIGNED_OUT', null);
+    await flush();
+    expect(mod.takeSignOutReason()).toBe('user');
+    expect(mod.takeSignOutReason()).toBeNull();
+  });
+
+  it("(2) the idle sign-out writes exactly {r:'idle', at: now}, before signOutLocal runs", async () => {
+    let seenBefore: Record<string, unknown> | 'missing' | null = null;
+    mockSignOutLocal.mockImplementationOnce(async () => {
+      const raw = web.storage.map.get(REASON_KEY);
+      seenBefore = raw === undefined ? 'missing' : (JSON.parse(raw) as Record<string, unknown>);
+      mockEmit('SIGNED_OUT', null);
+    });
+    const mod = await boot(staffRows());
+    await jest.advanceTimersByTimeAsync(30 * MIN + 30_000);
+    await flush();
+    expect(mockSignOutLocal).toHaveBeenCalledTimes(1);
+    expect(seenBefore).not.toBe('missing'); // the record exists when signOutLocal starts
+    const rec = stored();
+    expect(Object.keys(rec).sort()).toEqual(['at', 'r']);
+    expect(rec.r).toBe('idle');
+    expect(typeof rec.at).toBe('number');
+    expect(rec.at as number).toBeGreaterThanOrEqual(T0 + 30 * MIN);
+    expect(rec.at as number).toBeLessThanOrEqual(T0 + 30 * MIN + 30_000);
+    expect(seenBefore).toEqual(rec);
+    expect(mod.takeSignOutReason()).toBe('idle');
+  });
+
+  it("(3) another tab's {r:'user', at: now − 2 s} then SIGNED_OUT → 'user' once, then null", async () => {
+    // Staff 10 min after its last input: the S10 heuristic alone would give null (and never 'user').
+    const mod = await boot(staffRows());
+    jest.setSystemTime(T0 + 10 * MIN);
+    otherTab(JSON.stringify({ r: 'user', at: T0 + 10 * MIN - 2_000 }));
+    mockEmit('SIGNED_OUT', null);
+    await flush();
+    expect(mod.takeSignOutReason()).toBe('user');
+    expect(mod.takeSignOutReason()).toBeNull();
+    expect(mockSignOutLocal).not.toHaveBeenCalled();
+
+    // The same with another tab's 'idle' at a member tab (the S10 heuristic never applies to a member).
+    const member = await boot(memberRows);
+    otherTab(JSON.stringify({ r: 'idle', at: Date.now() - 2_000 }));
+    mockEmit('SIGNED_OUT', null);
+    await flush();
+    expect(member.takeSignOutReason()).toBe('idle');
+    expect(member.takeSignOutReason()).toBeNull();
+  });
+
+  it('(4) a record at now − 11 s is not used: staff past 30 min → S10 heuristic idle; otherwise null', async () => {
+    // Staff whose last input is 31 min old (the tab slept: no 30 s check ran), another tab's stale 'user' record.
+    const staff = await boot(staffRows());
+    jest.setSystemTime(T0 + 31 * MIN);
+    otherTab(JSON.stringify({ r: 'user', at: Date.now() - 11_000 }));
+    mockEmit('SIGNED_OUT', null);
+    await flush();
+    expect(staff.takeSignOutReason()).toBe('idle');
+
+    // Member: a stale 'user' or 'idle' record → null.
+    for (const r of ['user', 'idle']) {
+      const member = await boot(memberRows);
+      otherTab(JSON.stringify({ r, at: Date.now() - 11_000 }));
+      mockEmit('SIGNED_OUT', null);
+      await flush();
+      expect(member.takeSignOutReason()).toBeNull();
+    }
+  });
+
+  it('(5) future at, unknown r, malformed JSON or a throwing getItem → null, no throw; a throwing setItem never throws', async () => {
+    const bad = [
+      JSON.stringify({ r: 'user', at: T0 + 60_000 }), // future
+      JSON.stringify({ r: 'admin', at: T0 - 1_000 }), // unknown r
+      JSON.stringify({ r: 'user', at: String(T0 - 1_000) }), // at not a number
+      JSON.stringify({ at: T0 - 1_000 }), // no r
+      '{not json',
+      'null',
+      '42',
+    ];
+    for (const value of bad) {
+      const member = await boot(memberRows);
+      otherTab(value);
+      expect(() => mockEmit('SIGNED_OUT', null)).not.toThrow();
+      await flush();
+      expect(member.takeSignOutReason()).toBeNull();
+    }
+
+    const blocked = await boot(memberRows);
+    otherTab(JSON.stringify({ r: 'user', at: Date.now() - 1_000 }));
+    web.storage.setFailure('get');
+    expect(() => mockEmit('SIGNED_OUT', null)).not.toThrow();
+    await flush();
+    expect(blocked.takeSignOutReason()).toBeNull();
+
+    web.storage.setFailure('set');
+    const full = await boot(memberRows);
+    expect(() => full.noteUserSignOut()).not.toThrow();
+    expect(full.takeSignOutReason()).toBe('user'); // the in-tab reason still holds (S10 contract)
+  });
+});

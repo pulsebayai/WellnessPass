@@ -13,8 +13,9 @@
 // pin-login is paced per runner IP (pinLoginBudget), as in session.spec.ts.
 import type { BrowserContext, Page } from '@playwright/test';
 import { test, expect } from './test-utils/guard';
-import { pinLoginBudget } from '../test-utils/admin-db';
+import { fixtureCenterId, hasServiceKey, pinLoginBudget } from '../test-utils/admin-db';
 import {
+  CHECKIN_INFO,
   FIXTURE_PIN,
   MEMBER_HELLO,
   PHONES,
@@ -271,5 +272,68 @@ test.describe('web idle sign-out (S10; spec §6.3, AC-6; ux §2; UX-AC-W10; OD-2
     await page.keyboard.press('Escape');
     await expect(idleWarning(page)).toBeHidden({ timeout: 10_000 });
     expect(await authKeys(page)).toHaveLength(1);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// 14 S15a (single: session; ruling R31; spec §5, T6 "S15 ruling tests"; ux §2 + designer S15 ruling, 24 Dec): the idle
+// sign-out on a route outside Index. Appended describe only: the S10 cases above are unchanged.
+//   (e) fixture staff on `/visit?centerId=<e2e-center id>` (a full load, so Index is not mounted under it; the staff has
+//       no visit, so the screen shows its ended line): at 30 min → `/` with the idle line (Index takes the pending idle
+//       reason at mount), no visit-screen element (root marker: its "Refresh order status" button);
+//   (f) fixture staff on `/checkin/e2e-center` with Confirm visible (the staff's own membership there; read only, no
+//       order): at 30 min → the route stays, Sign in in place with "Sign in to check in." only (designer S15 ruling:
+//       it wins over the idle line there), no "CHECK IN AT", no centre name, auth key gone.
+// Data: the fixture staff only signs in and reads; (e) reads the fixture centre id with the service key (PR stack).
+// ---------------------------------------------------------------------------------------------------------------
+test.describe('web idle sign-out on routes outside Index (S15a; R31; spec §5; ux §2)', () => {
+  test.describe.configure({ timeout: 90_000 });
+
+  test.beforeAll(async () => {
+    // Per project: (e) 1 + (f) 1.
+    await pinLoginBudget.prepare(2);
+  });
+
+  test('(e) staff on /visit at 30 min → / with "You were signed out after 30 minutes without activity.", no visit screen', async ({ page, context }) => {
+    test.skip(!hasServiceKey(), 'reads the fixture centre id with the service key (local stack and hosted dev only)');
+    const centerId = await fixtureCenterId('e2e-center');
+    await start(page, context, 'staff');
+    await page.goto(`/visit?centerId=${centerId}`);
+    const visitRoot = page.getByRole('button', { name: 'Refresh order status' });
+    await expect(visitRoot).toBeVisible({ timeout: 20_000 });
+    expect(await authKeys(page)).toHaveLength(1);
+
+    await context.clock.fastForward('28:30');
+    await expect(idleWarning(page), 'warned at 28 min on this route too').toBeVisible({ timeout: 10_000 });
+
+    await context.clock.fastForward('02:00');
+    await expect.poll(() => new URL(page.url()).pathname, { message: '/visit leaves for / (R31)', timeout: 15_000 }).toBe('/');
+    await expect(phoneInput(page)).toBeVisible({ timeout: 15_000 });
+    await expect(signInInfo(page)).toHaveText(IDLE_SIGNED_OUT);
+    await expect(page.getByText(ACCESS_CHANGED, { exact: true })).toHaveCount(0);
+    await expect(visitRoot).toHaveCount(0);
+    await expect(idleWarning(page)).toHaveCount(0);
+    await expect.poll(() => authKeys(page), { message: 'auth key removed from localStorage' }).toEqual([]);
+  });
+
+  test('(f) staff on /checkin/e2e-center (Confirm) at 30 min → same route, Sign in in place with "Sign in to check in." only', async ({ page, context }) => {
+    await start(page, context, 'staff');
+    await page.goto('/checkin/e2e-center');
+    await expect(page.getByText('CHECK IN AT', { exact: true })).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByText('E2E Center', { exact: true }).first()).toBeVisible();
+
+    await context.clock.fastForward('28:30');
+    await expect(idleWarning(page), 'warned at 28 min on this route too').toBeVisible({ timeout: 10_000 });
+
+    await context.clock.fastForward('02:00');
+    await expect(signInInfo(page), 'Sign in in place on the check-in route (R31)').toHaveText(CHECKIN_INFO, { timeout: 15_000 });
+    expect(new URL(page.url()).pathname, 'the route stays').toBe('/checkin/e2e-center');
+    await expect(phoneInput(page)).toBeVisible();
+    await expect(page.getByText(IDLE_SIGNED_OUT, { exact: true }), '"Sign in to check in." wins on /checkin (designer S15 ruling)').toHaveCount(0);
+    await expect(page.getByText(ACCESS_CHANGED, { exact: true })).toHaveCount(0);
+    await expect(page.getByText('CHECK IN AT', { exact: true })).toHaveCount(0);
+    await expect(page.getByText('E2E Center')).toHaveCount(0);
+    await expect(idleWarning(page)).toHaveCount(0);
+    await expect.poll(() => authKeys(page), { message: 'auth key removed from localStorage' }).toEqual([]);
   });
 });
