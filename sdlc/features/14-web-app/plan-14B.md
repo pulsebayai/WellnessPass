@@ -349,6 +349,7 @@ Result is filled by the verifier (run id + pass/fail), never by the author. Runs
 
 ## Approved existing-test edits (proposed; ruling at B1)
 1. `scripts/tests/web-app-source.test.ts:154`: export-name list + `webInertProps`, `webTabProps` (exact list; stricter, nothing weakened; same kind as the R10 edit). **Ruled owner default (standing instruction 22 Dec 23:09) by the architect, 24 Dec (R19, R23).** If the owner wants to rule it personally, B2's `test:` commit waits for that ruling.
+3. `apps/mobile/src/components/web/WebQueueBar.web.test.tsx` (B2 case "each press calls onRefresh exactly once", plus the tester's own B4 press case): `await` added to every `fireEvent.press` (RNTL 14.1.0 `fireEvent` is async; unawaited presses leaked act scopes, "overlapping act() calls", and later renders in the file never appeared). Nothing else changes; same assertions (exact press counts 1, 2). **Ruled by the orchestrator, 24 Dec, under the owner rule 23 Dec "aligned or stricter edits count as approved".**
 Append-only changes to 14-A test files (`R12_FILES`, new `R12B_FILES`, appended cases in `a11y`/`polling`/`idle`/`webPlatform*`/`webProps*` tests) are not edits of existing assertions (S11/S12 precedent). No other existing test may change; the 11 suites stay untouched.
 
 ## Estimate
@@ -675,3 +676,9 @@ Not recommended to cut: B3, B4, the tap counts, B5's Android run.
 - **State:** B4 box unticked; build commit local on `feat/14-web-app-b` (worktree wp-14b), on top of 8dfe35d.
 - **Assumptions:** [Certain] the 2 unit failures are caused by the unawaited B2 press (reproduced by `-t` subsets); [Likely] once the test awaits its presses, unit is green with this build unchanged; [Likely] `idle.spec.ts:501` goes green (button present, StaffHome passes index's `signOut`); [Uncertain] android e2e (native diff = one optional prop passed to a null component).
 - **Next:** tester fixes the B2/B4 press cases (await or split), then builder pushes (build + this entry) when no run is in flight and watches ci + android-e2e.
+
+### 2026-12-24 — tester: B4 approved edit #3 (await async `fireEvent.press`)
+- **Read:** builder handoff c162739 (Blocked - needs tester), orchestrator ruling (edit #3).
+- **Produced (`test:`, local only, not pushed):** `WebQueueBar.web.test.tsx` 4 lines: `await` before `fireEvent.press` (B2 l.51, l.53; B4 l.92, l.95); this file's approved-edits list gains #3. No assertion changed; the B2 case still counts presses exactly (1 after the first, 2 after the second).
+- **Local on be45769 + this commit:** WebQueueBar files 8/8 pass, no "overlapping act()" output; full mobile jest 69 suites / 1107 tests passed.
+- **Next:** orchestrator pushes the head after ci 51638468119 and android-e2e 51638538578 finish; that green run is B4's (and, with the label, B5's) evidence.

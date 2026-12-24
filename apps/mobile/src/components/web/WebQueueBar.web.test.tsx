@@ -48,9 +48,9 @@ describe('14-B B2 WebQueueBar.web — the Queue Refresh row (R21, ux §0.4)', ()
     const { WebQueueBar } = loadWeb();
     const onRefresh = jest.fn();
     const view = await render(createElement(WebQueueBar as never, { onRefresh }));
-    fireEvent.press(screen.getByTestId('web-refresh-button'));
+    await fireEvent.press(screen.getByTestId('web-refresh-button'));
     expect(onRefresh).toHaveBeenCalledTimes(1);
-    fireEvent.press(screen.getByTestId('web-refresh-button'));
+    await fireEvent.press(screen.getByTestId('web-refresh-button'));
     expect(onRefresh).toHaveBeenCalledTimes(2);
     await view.unmount();
   });
@@ -89,10 +89,10 @@ describe('14-B B4 WebQueueBar.web — Sign out only with onSignOut (R22, DC-4)',
     const onSignOut = jest.fn();
     const view = await render(createElement(WebQueueBar as never, { onRefresh, onSignOut }));
     try {
-      fireEvent.press(screen.getByTestId('queue-signout-button'));
+      await fireEvent.press(screen.getByTestId('queue-signout-button'));
       expect(onSignOut).toHaveBeenCalledTimes(1);
       expect(onRefresh).not.toHaveBeenCalled();
-      fireEvent.press(screen.getByTestId('web-refresh-button'));
+      await fireEvent.press(screen.getByTestId('web-refresh-button'));
       expect(onRefresh).toHaveBeenCalledTimes(1);
       expect(onSignOut).toHaveBeenCalledTimes(1);
     } finally {
