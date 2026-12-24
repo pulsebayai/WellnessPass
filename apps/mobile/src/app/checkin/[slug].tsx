@@ -11,6 +11,7 @@ import { OrderScreen } from '../../components/checkin/OrderScreen';
 import { supabase, type MenuItem, type MyMembership, type MyVisit } from '../../lib/supabase';
 import { colors } from '../../lib/theme';
 import { IS_WEB } from '../../lib/webCaps';
+import { useWebSessionGuard } from '../../lib/useWebSessionGuard';
 import { useWebTitle } from '../../lib/useWebTitle';
 
 export default function CheckInSlug() {
@@ -57,6 +58,13 @@ export default function CheckInSlug() {
     [],
   );
   const backToConfirm = useCallback(() => setOrder(null), []);
+  // 14 S15a (R31): a sign-out → Sign in in place; another user → Confirm again for that user (key={userId}).
+  useWebSessionGuard(
+    useCallback((uid: string | null) => {
+      setOrder(null);
+      setUserId(uid);
+    }, []),
+  );
   // Own active visit at the scanned center (§7d): its status screen with the notice, replacing the flow (Back → wallet).
   const toVisit = useCallback(
     ({ visit, notice }: { visit: MyVisit; notice: string }) =>
@@ -76,6 +84,7 @@ export default function CheckInSlug() {
   if (order) {
     return (
       <OrderScreen
+        key={userId}
         userId={userId}
         membership={order.membership}
         memberships={order.memberships}
@@ -90,6 +99,7 @@ export default function CheckInSlug() {
 
   return (
     <ConfirmCenterScreen
+      key={userId}
       slug={slug}
       userId={userId}
       onClose={close}

@@ -15,7 +15,7 @@ import { useOnline } from '../lib/useOnline';
 import { useWebTitle } from '../lib/useWebTitle';
 import { fetchActiveVisits } from '../lib/visits';
 import { loadMemberships } from '../lib/wallet';
-import { takeSignOutReason } from '../lib/webPlatform';
+import { noteUserSignOut, takeSignOutReason } from '../lib/webPlatform';
 
 const DEBUG_ENV = ['dev', 'staging'].includes(process.env.EXPO_PUBLIC_WP_ENV ?? '');
 const sendTestError = () => Sentry.captureException(new Error('Wellness Pass Sentry test error (mobile)'));
@@ -90,6 +90,8 @@ export default function Index() {
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => {
       signedIn.current = !!data.session;
+      // 14 S15a (R31): an idle sign-out on another route (e.g. /visit → /) still shows the idle line here.
+      if (!data.session && takeSignOutReason() === 'idle') setIdleSignedOut(true);
       setSession(data.session);
     });
     const { data } = supabase.auth.onAuthStateChange((event, s) => {
@@ -110,6 +112,8 @@ export default function Index() {
   const signOut = useCallback(async () => {
     appSignOut.current = true;
     try {
+      // 14 S15a (R32): other tabs show no line after a user-chosen sign-out (native: a no-op).
+      noteUserSignOut();
       await signOutLocal();
     } finally {
       appSignOut.current = false;

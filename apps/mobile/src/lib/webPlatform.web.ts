@@ -134,6 +134,9 @@ const IDLE_WARN_MS = 28 * 60_000;
 const INPUT_WRITE_THROTTLE_MS = 15_000;
 const IDLE_CHECK_MS = 30_000;
 const LAST_INPUT_KEY = 'wp_last_input_at';
+// R32 (S15a, spec §6.3): the reason of an app-started sign-out, shared with other tabs: exactly { r, at }.
+const SIGN_OUT_REASON_KEY = 'wp_sign_out_reason';
+const SIGN_OUT_REASON_MAX_AGE_MS = 10_000;
 const STAFF_ROLES = ['staff', 'center_admin', 'platform_admin'];
 
 type IdleEvent = { type?: string; key?: string | null; newValue?: string | null; stopImmediatePropagation?: () => void };
@@ -189,6 +192,32 @@ function storedLastInput(): number {
   }
 }
 
+/** R32: writes { r, at: now } for other tabs; blocked storage is ignored. */
+function writeSignOutReason(r: SignOutReason): void {
+  try {
+    (globalThis as unknown as IdleGlobal).localStorage?.setItem(SIGN_OUT_REASON_KEY, JSON.stringify({ r, at: Date.now() }));
+  } catch {
+    /* storage blocked: ignored */
+  }
+}
+
+/** R32: another tab's reason, only when it is 'idle' or 'user' and 0 ≤ now − at ≤ 10 s; anything else → null. */
+function readSignOutReason(): SignOutReason | null {
+  try {
+    const raw = (globalThis as unknown as IdleGlobal).localStorage?.getItem(SIGN_OUT_REASON_KEY);
+    if (typeof raw !== 'string') return null;
+    const rec = JSON.parse(raw) as unknown;
+    if (rec === null || typeof rec !== 'object') return null;
+    const { r, at } = rec as { r?: unknown; at?: unknown };
+    if (r !== 'idle' && r !== 'user') return null;
+    if (typeof at !== 'number' || !Number.isFinite(at)) return null;
+    const age = Date.now() - at;
+    return age >= 0 && age <= SIGN_OUT_REASON_MAX_AGE_MS ? r : null;
+  } catch {
+    return null;
+  }
+}
+
 function onInput(): void {
   const now = Date.now();
   lastInput = Math.max(lastInput, now);
@@ -238,6 +267,7 @@ function check(): boolean {
   if (now - last >= IDLE_SIGN_OUT_MS) {
     signingOut = true;
     reason = 'idle';
+    writeSignOutReason('idle');
     setState({ warning: false, deadline: null });
     deps!.signOutLocal().then(
       () => undefined,
@@ -271,6 +301,8 @@ function installIdle(): void {
   deps.supabase.auth.onAuthStateChange((event, session) => {
     const uid = session?.user.id ?? null;
     if (event === 'SIGNED_OUT' || !uid) {
+      // R32: another tab's recorded reason (within 10 s) comes first.
+      if (event === 'SIGNED_OUT' && reason === null) reason = readSignOutReason();
       // Another tab's idle sign-out reaches this tab as SIGNED_OUT: show the idle line here too, never "access changed".
       if (event === 'SIGNED_OUT' && reason === null && scope === 'staff' && Date.now() - Math.max(lastInput, storedLastInput()) >= IDLE_SIGN_OUT_MS) {
         reason = 'idle';
@@ -309,7 +341,9 @@ export function subscribeIdle(cb: (s: IdleState) => void): () => void {
   };
 }
 
-/** The idle dialog's own Sign out: Sign in then shows no info line (designer S10 ruling (2)). */
+/** A user-chosen Sign out (idle dialog, and from S15a R32 Index's `signOut`): Sign in then shows no info line
+ *  (designer S10 ruling (2)); recorded for other tabs as 'user'. */
 export function noteUserSignOut(): void {
   reason = 'user';
+  writeSignOutReason('user');
 }

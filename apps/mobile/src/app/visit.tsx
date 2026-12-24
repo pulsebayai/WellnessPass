@@ -8,6 +8,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, StyleSheet, View } from 'react-native';
 import { VisitStatusScreen } from '../components/VisitStatusScreen';
 import { colors } from '../lib/theme';
+import { useWebSessionGuard } from '../lib/useWebSessionGuard';
 import { useWebTitle } from '../lib/useWebTitle';
 
 /** A token number 1–9999 from the `placed` param, else undefined. */
@@ -22,6 +23,7 @@ export default function VisitRoute() {
   const notice = typeof params.notice === 'string' && params.notice ? params.notice : undefined;
   const [placed] = useState(() => parsePlaced(params.placed));
   const hadPlaced = useRef(params.placed !== undefined);
+  const [gone, setGone] = useState(false);
   useWebTitle('Your visit · Wellness Pass');
 
   // Clear `placed` once after mount (only when it was there), so it is never taken again.
@@ -35,13 +37,20 @@ export default function VisitRoute() {
     if (router.canGoBack()) router.back();
     else router.replace('/');
   }, [router]);
+  // 14 S15a (R31): a sign-out or another user leaves the visit at once (spinner, then the existing close).
+  useWebSessionGuard(
+    useCallback(() => {
+      setGone(true);
+      close();
+    }, [close]),
+  );
 
   // No center: nothing to show; the home route decides.
   useEffect(() => {
     if (!centerId) router.replace('/');
   }, [centerId, router]);
 
-  if (!centerId) {
+  if (!centerId || gone) {
     return (
       <View style={s.loading}>
         <ActivityIndicator accessibilityLabel="Loading" color={colors.green} />
