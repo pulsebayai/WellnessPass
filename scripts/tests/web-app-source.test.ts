@@ -151,7 +151,7 @@ test('export names of the S6 shims match their contracts', () => {
     'lib/useOnline.web.ts': ['useOnline'],
     'lib/sentry.web.ts': ['Sentry', 'initSentry'],
     'lib/webCaps.web.ts': ['IS_WEB'],
-    'lib/webProps.web.ts': ['webHeadingProps', 'webHiddenProps', 'webInertProps', 'webRadioProps', 'webSubmitProps', 'webTabProps', 'webTextInputProps'],
+    'lib/webProps.web.ts': ['webCheckboxProps', 'webHeadingProps', 'webHiddenProps', 'webInertProps', 'webRadioProps', 'webSubmitProps', 'webTabProps', 'webTextInputProps'],
     'components/web/NativeOnly.web.tsx': ['NativeOnly'],
     'components/web/WebShell.web.tsx': ['WebShell'],
     'app/scan.web.tsx': ['default'],

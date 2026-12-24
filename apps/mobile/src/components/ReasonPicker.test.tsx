@@ -152,3 +152,20 @@ describe('ReasonPicker (UX §4)', () => {
     expect(screen.getByRole('radiogroup').props.accessibilityHint ?? '').not.toBe(CHOOSE);
   });
 });
+
+// 14-B B3 (architect ruling R46): ReasonPicker spreads `webRadioProps(…)` on each chip; on native that is the shared
+// frozen {}, so the Android chips are unchanged: no `aria-checked`, `tabIndex`, `dataSet` or `onKeyDown` on any chip,
+// before or after a choice (the checked state stays `accessibilityState.checked`).
+describe('ReasonPicker — 14-B B3 native output unchanged by the web radio props (R46)', () => {
+  it('no chip carries aria-checked, tabIndex, dataSet or onKeyDown on native; accessibilityState.checked still set', async () => {
+    const onChange = jest.fn();
+    await render(<Harness onChange={onChange} />);
+    const webOnly = ['aria-checked', 'tabIndex', 'dataSet', 'onKeyDown'];
+    const leaked = () => radios().flatMap((r) => webOnly.filter((k) => k in (r.props as Record<string, unknown>)).map((k) => `${nameOf(r)}: ${k}`));
+    expect(leaked()).toEqual([]);
+    await fireEvent.press(radio('Ordered by mistake'));
+    expect(onChange).toHaveBeenLastCalledWith('Ordered by mistake');
+    expect(leaked()).toEqual([]);
+    expect(checkedNames()).toEqual(['Ordered by mistake']);
+  });
+});

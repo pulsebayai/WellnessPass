@@ -146,3 +146,30 @@ describe('14-B B2 webProps (native) — webTabProps / webInertProps (R19, R23)',
     expect(props).toEqual({ accessibilityRole: 'tab' });
   });
 });
+
+// 14-B B3 (architect ruling R46; plan-14B rulings R46–R47): `webCheckboxProps({ checked, onToggle })` returns the very
+// same frozen empty object on native, so the spread on CancelSheet's refund checkbox adds no prop on Android (no
+// `aria-checked` or `onKeyDown`), for every argument, and `onToggle` is never called.
+describe('14-B B3 webProps (native) — webCheckboxProps (R46)', () => {
+  type ModC = Mod & { webCheckboxProps: (o: { checked: boolean; onToggle: () => void }) => object };
+
+  it('webCheckboxProps({ checked: true|false, onToggle }) is the same frozen {} as the S6 helpers', () => {
+    const m = load<ModC>('./webProps');
+    expect(typeof m.webCheckboxProps).toBe('function');
+    const base = m.webTextInputProps('pin');
+    const onToggle = jest.fn();
+    for (const p of [m.webCheckboxProps({ checked: true, onToggle }), m.webCheckboxProps({ checked: false, onToggle })]) {
+      expect(p).toBe(base);
+      expect(Object.isFrozen(p)).toBe(true);
+      expect(Object.keys(p)).toHaveLength(0);
+      expect(Object.getOwnPropertySymbols(p)).toHaveLength(0);
+    }
+    expect(onToggle).not.toHaveBeenCalled();
+  });
+
+  it('spreading it adds no prop (native output unchanged)', () => {
+    const m = load<ModC>('./webProps');
+    const props = { accessibilityRole: 'checkbox', ...m.webCheckboxProps({ checked: true, onToggle: jest.fn() }) };
+    expect(props).toEqual({ accessibilityRole: 'checkbox' });
+  });
+});

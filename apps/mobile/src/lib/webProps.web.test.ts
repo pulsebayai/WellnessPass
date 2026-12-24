@@ -369,3 +369,59 @@ describe('14-B B2 webProps.web — webInertProps (R23)', () => {
     expect({ pointerEvents: 'auto', ...m.webInertProps(false) }).toStrictEqual({ pointerEvents: 'auto' });
   });
 });
+
+// 14-B B3 (architect ruling R46; F-6, red 51585439708: axe aria-required-attr on CancelSheet's role="checkbox"):
+// `webCheckboxProps({ checked, onToggle })` on web = exactly { 'aria-checked': checked, onKeyDown }. react-native-web
+// never maps `accessibilityState.checked` (F-a) and presses a Pressable on Space only for buttons (F-c), so Space (' ' or
+// 'Spacebar', read from nativeEvent first) → preventDefault() (no page scroll) and onToggle() once; Enter is left to RNW
+// (it already presses), so Enter and every other key do nothing (no toggle, no preventDefault).
+describe('14-B B3 webProps.web — webCheckboxProps (R46)', () => {
+  type CheckboxProps = { 'aria-checked': boolean; onKeyDown: (e: KeyEvent) => void };
+  const loadBox = () => load<{ webCheckboxProps: (o: { checked: boolean; onToggle: () => void }) => CheckboxProps }>('./webProps.web');
+
+  it('is exported and returns exactly aria-checked and onKeyDown', () => {
+    const m = loadBox();
+    expect(typeof m.webCheckboxProps).toBe('function');
+    const p = m.webCheckboxProps({ checked: false, onToggle: jest.fn() });
+    expect(Object.keys(p).sort()).toEqual(['aria-checked', 'onKeyDown']);
+    expect(typeof p.onKeyDown).toBe('function');
+  });
+
+  it("'aria-checked' is the boolean `checked` (true / false)", () => {
+    const m = loadBox();
+    expect(m.webCheckboxProps({ checked: true, onToggle: jest.fn() })['aria-checked']).toBe(true);
+    expect(m.webCheckboxProps({ checked: false, onToggle: jest.fn() })['aria-checked']).toBe(false);
+  });
+
+  it('Space (" " and "Spacebar") → preventDefault and onToggle exactly once per press', () => {
+    const m = loadBox();
+    for (const k of [' ', 'Spacebar']) {
+      const onToggle = jest.fn();
+      const e = key(k);
+      m.webCheckboxProps({ checked: false, onToggle }).onKeyDown(e);
+      expect(onToggle).toHaveBeenCalledTimes(1);
+      expect(onToggle).toHaveBeenCalledWith();
+      expect(e.preventDefault).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('reads the key from nativeEvent first (react-native-web synthetic event)', () => {
+    const m = loadBox();
+    const onToggle = jest.fn();
+    const e = { key: 'Unidentified', nativeEvent: { key: ' ' }, preventDefault: jest.fn(), stopPropagation: jest.fn() };
+    m.webCheckboxProps({ checked: true, onToggle }).onKeyDown(e);
+    expect(onToggle).toHaveBeenCalledTimes(1);
+  });
+
+  it('Enter and other keys do nothing (Enter is pressed by RNW itself; toggling here too would toggle twice)', () => {
+    const m = loadBox();
+    const onToggle = jest.fn();
+    const p = m.webCheckboxProps({ checked: false, onToggle });
+    for (const k of ['Enter', 'Tab', 'ArrowDown', 'ArrowRight', 'a', 'Escape']) {
+      const e = key(k);
+      p.onKeyDown(e);
+      expect(e.preventDefault).not.toHaveBeenCalled();
+    }
+    expect(onToggle).not.toHaveBeenCalled();
+  });
+});
