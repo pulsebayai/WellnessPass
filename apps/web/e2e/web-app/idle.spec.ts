@@ -562,7 +562,8 @@ test.describe('web Queue Sign out and idle on the Queue (14-B B4; R22, R26; ux Â
     const v = await checkedInMember(center, actorId);
     try {
       let posts = 0;
-      await page.route('**/functions/v1/queue-action', async (route) => {
+      // supabase-js appends `?forceFunctionRegion=â€¦` (region pin), so match the path with any query (as staff-cancel.spec).
+      await page.route(/\/functions\/v1\/queue-action(\?.*)?$/, async (route) => {
         if (route.request().method() === 'POST') {
           posts += 1;
           await new Promise((r) => setTimeout(r, 3_000)); // the answer is late, well inside the 10 s action limit
