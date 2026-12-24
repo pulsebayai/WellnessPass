@@ -1415,3 +1415,48 @@ Checked against spec (approved), ux f15d68f, architecture.md, CLAUDE.md, and 11'
   - [Likely] Attempt 1's WebKit timeout was a runner flake unrelated to S15d, since the diff touches only deploy env placement and a post-export scan. The verifier may want to note it.
   - [Likely] No CI env value of 8+ characters from the list appears in the export (the attempt 2 build passed the scan).
 - **Next:** verifier S15d reads red 51511476357 (`unit` 159193771329) and green 51513536844 (attempt 2), then ticks S15d. After that, S19 reviewer delta.
+
+### Tester — S21 fix-forward red (web-app deploy fails closed), 24 Dec 2026
+- **Read:** CLAUDE.md, architecture.md, this plan (S13, S15d, S20, S21, R39, R40, L-1/L-8/L-9/L-11), `deploy.yml` steps "Web (Vercel)" and "Web app (Vercel, prebuilt)", `web-app-wiring.test.sh` cases 11, 12 and 18, and `regression-wiring.test.sh` l.555–606 (the same pipefail rule).
+- **Cause:** deploy run 51533645684 on main 1f971a2. "Web app (Vercel, prebuilt)" went green although `vercel deploy --prebuilt` printed `Error: Project not found`. The pipe into `tee` under `bash -e` without pipefail swallowed the failure, and the summary got an empty URL.
+- **Produced:** branch `fix/14-webapp-deploy-fail-closed` (from main 1f971a2), draft PR #151. Commit f7e6b8f `test: 14 fix web-app deploy fails closed (red)`. `scripts/tests/web-app-wiring.test.sh` gains an appended case 19 only; no existing line changed.
+  - (a) Static check: the step's run script sets pipefail on a line before the `vercel@… deploy … |` line, or checks `PIPESTATUS[0]` after it.
+  - (b) Static check: the run script holds `exit 1` and `::error::`.
+  - Behaviour, with stubs as in case 11, for dev, staging and prod:
+    - deploy exits 1 behind the tee → the step fails, with no "Web app deployed" summary line;
+    - deploy exits 0 with no URL → rc exactly 1, exactly one `^::error::` line that holds no `planted`, `Project not found`, `VERCEL_` or `http(s)://`, no "Web app deployed" summary line, and no planted value in the summary;
+    - deploy prints a URL → rc 0 and the URL in the summary.
+    - The `::error::` line must be identical across the three targets.
+- **L-1 sweep:** this shape breaks no existing assertion.
+  - Case 11's stubbed deploy prints a URL, so it still exits 0.
+  - Case 12's subsequence fixture predates S13, so the web-app step lines are free to change.
+  - Case 18 pins the step env set: the builder adds no env.
+  - `LOOSE_RE` applies to ci.yml steps only.
+  - `eas-scan-hook`, `eas-build-sentry` and `regression-wiring` do not read this step.
+- **Red:** ci **51534749131**, job `unit` **159269351520**, failure. It has the same 21 FAIL lines as the local run (`bash scripts/tests/web-app-wiring.test.sh`), all in case 19, and no other failure. Reasons:
+  - `pipefail set before the vercel deploy pipe, or PIPESTATUS[0] checked after it` — no pipefail in the run script.
+  - `the run script holds an exit 1 and an ::error:: line` — neither present.
+  - `(<tgt>, vercel deploy exits 1 behind the tee): the step fails (rc 0)` + `no "Web app deployed" summary line` — the tee swallows the exit code. This is the S21 bug.
+  - `(<tgt>, deploy exits 0 with no URL): exits 1 (rc 0)`, `exactly one ::error:: line`, `the ::error:: line prints no value`, `no "Web app deployed" summary line` — there is no URL check, so the step goes green with an empty URL.
+  - `the ::error:: line is fixed (identical for dev, staging and prod)` — there is no error line.
+  - Green on arrival (9 checks): the URL-printed path (rc 0, URL in the summary) and "no planted value in the summary".
+- **Builder shape** (`deploy.yml` "Web app (Vercel, prebuilt)" `run:` only; env, name and position unchanged):
+  ```
+  PROD_FLAG=…            (unchanged)
+  set -o pipefail
+  npx --yes vercel@68.0.0 deploy --prebuilt $PROD_FLAG --token "$VERCEL_TOKEN" | tee /tmp/vercel-web-app.txt
+  url=$(grep -Eo 'https://[a-z0-9.-]+\.vercel\.app' /tmp/vercel-web-app.txt | head -1) || url=""
+  if [ -z "$url" ]; then echo "::error::Web app deploy: no deployment URL captured"; exit 1; fi
+  echo "Web app deployed $url" >> "$GITHUB_STEP_SUMMARY"
+  ```
+  - With pipefail on, a no-match `grep` would kill the step under `-e` before the `::error::` line, so the `|| url=""` or an equivalent guard is needed.
+  - The error text is fixed and must not contain a URL, `VERCEL_`, a variable or vercel output.
+- **testIDs:** none.
+- **Deviations from plan:** none (test path and plan.md only).
+- **State:** red confirmed; ready for the builder (single step, CI change).
+- **Assumptions:**
+  - [Certain] The red run and the failing names above.
+  - [Likely] The builder shape satisfies case 19 and every existing case.
+  - [Uncertain] Whether the owner wants the console step fixed in this PR.
+- **Follow-up (not pinned):** the console step "Web (Vercel)" has the same latent bug (`deploy … | tee /tmp/vercel.txt`, no pipefail, empty URL → the alias `curl` would fail anyway on dev/staging, but prod would go green). Neither the plan nor any ruling lets this fix touch it, so it needs an architect ruling and owner OK. Its main lines are pinned by case 12's subsequence (additions only) and by R39's "Web (Vercel)" byte-equality, so a fix there must only add lines, and the R39 check would need an approved edit.
+- **Next:** builder edits `deploy.yml` (step above only) → full green run → verifier reads red 51534749131 / job 159269351520.
