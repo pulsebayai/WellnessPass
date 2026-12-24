@@ -13,6 +13,7 @@ import { Sentry } from '../lib/sentry';
 import { useMemberCenter } from '../lib/useMemberCenter';
 import { useOnline } from '../lib/useOnline';
 import { useWebTitle } from '../lib/useWebTitle';
+import { IS_WEB } from '../lib/webCaps';
 import { fetchActiveVisits } from '../lib/visits';
 import { loadMemberships } from '../lib/wallet';
 import { noteUserSignOut, takeSignOutReason } from '../lib/webPlatform';
@@ -67,6 +68,7 @@ export default function Index() {
   const [accessChanged, setAccessChanged] = useState(false);
   const [idleSignedOut, setIdleSignedOut] = useState(false);
   const [endedNotice, setEndedNotice] = useState(false);
+  const [webHomeTitle, setWebHomeTitle] = useState('Wellness Pass');
   // Per signed-in user, for this app run: was staff mode shown, and was the "access ended" notice dismissed?
   const staffShown = useRef(false);
   const noticeDismissed = useRef(false);
@@ -77,7 +79,7 @@ export default function Index() {
   const signedIn = useRef(false);
   const appSignOut = useRef(false);
   const userId = session?.user.id ?? null;
-  useWebTitle(userId ? 'Wellness Pass' : null);
+  useWebTitle(userId ? webHomeTitle : null);
   // 04 UX §9: a start or foreground asks the next successful account read to open the active visit (once).
   const wantOpen = useRef(false);
   const openSeq = useRef(0);
@@ -278,6 +280,7 @@ export default function Index() {
       onDismissNotice={dismissNotice}
       onSignOut={signOut}
       onTestError={DEBUG_ENV ? sendTestError : undefined}
+      onWebTitle={IS_WEB ? setWebHomeTitle : undefined}
     />
     </NavGuardContext.Provider>
   );

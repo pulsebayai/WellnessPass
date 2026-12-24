@@ -29,3 +29,19 @@ export function webHeadingProps(_level: 1 | 2): Readonly<Record<string, never>> 
 export function webHiddenProps(): Readonly<Record<string, never>> {
   return NONE;
 }
+
+// 14-B B2 (rulings R19, R23): counter tab keyboard and web-only inert for hidden counter lists. Native: the same frozen
+// empty object (RN 0.88 honours `tabIndex` on Android, and `aria-selected`/`inert` must never reach a native element).
+export function webTabProps(_o: {
+  groupId: string;
+  index: number;
+  selectedIndex: number;
+  count: number;
+  onSelect: (i: number) => void;
+}): Readonly<Record<string, never>> {
+  return NONE;
+}
+
+export function webInertProps(_hidden: boolean): Readonly<Record<string, never>> {
+  return NONE;
+}

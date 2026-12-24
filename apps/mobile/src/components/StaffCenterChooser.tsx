@@ -1,6 +1,7 @@
-import { useEffect, useRef, type ComponentRef } from 'react';
+import { useEffect, useId, useRef, type ComponentRef } from 'react';
 import { AccessibilityInfo, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { colors, radius } from '../lib/theme';
+import { webHiddenProps, webRadioProps } from '../lib/webProps';
 import { OfflineBanner } from './OfflineBanner';
 import type { HomeCenter } from './StaffHome';
 
@@ -50,7 +51,9 @@ export function StaffCenterChooser({
     return () => clearTimeout(t);
   }, []);
 
+  const groupId = useId();
   const sorted = [...centers].sort((a, b) => a.name.localeCompare(b.name));
+  const selectedIndex = sorted.findIndex((c) => c.id === selectedId);
   const body = (
     <ScrollView style={s.screen} contentContainerStyle={s.content}>
       {offline ? <OfflineBanner /> : null}
@@ -72,7 +75,7 @@ export function StaffCenterChooser({
       <Text style={s.intro}>Pick the center where you&apos;re working now. You can change it at any time.</Text>
       {lostCenterName ? (
         <View style={s.info}>
-          <Text style={s.infoIcon} importantForAccessibility="no" accessibilityElementsHidden>
+          <Text style={s.infoIcon} importantForAccessibility="no" accessibilityElementsHidden {...webHiddenProps()}>
             i
           </Text>
           <Text style={s.infoText}>{`You no longer have access to ${lostCenterName}. Choose a center.`}</Text>
@@ -80,7 +83,7 @@ export function StaffCenterChooser({
       ) : null}
       {offline ? <Text style={s.offline}>Offline: showing last known centers</Text> : null}
       <View accessibilityRole="radiogroup">
-        {sorted.map((c) => {
+        {sorted.map((c, i) => {
           const role = ROLE_LABEL[c.role];
           const label = [c.name, c.location, role].filter((x): x is string => !!x).join(', ');
           const isChecked = c.id === selectedId;
@@ -92,8 +95,9 @@ export function StaffCenterChooser({
               accessibilityState={{ checked: isChecked }}
               onPress={() => onChoose(c.id)}
               style={[s.row, isChecked && s.rowChecked]}
+              {...webRadioProps({ groupId, index: i, selectedIndex, count: sorted.length, onSelect: () => undefined })}
             >
-              <View style={[s.radio, isChecked && s.radioChecked]} importantForAccessibility="no">
+              <View style={[s.radio, isChecked && s.radioChecked]} importantForAccessibility="no" {...webHiddenProps()}>
                 {isChecked ? <View style={s.radioDot} /> : null}
               </View>
               <View style={s.rowText}>

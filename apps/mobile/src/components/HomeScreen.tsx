@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { MyMembership, MyVisit } from '../lib/supabase';
 import { colors, radius } from '../lib/theme';
+import { webHiddenProps } from '../lib/webProps';
 import { memberViewAvailable } from '../lib/useMemberCenter';
 import { MemberWallet } from './MemberWallet';
 import { OfflineBanner } from './OfflineBanner';
@@ -33,6 +34,8 @@ type Props = {
   refreshKey?: number;
   /** 04: the member's active visits (any center), read with every account read; shown by the wallet (UX §1). */
   activeVisits?: readonly MyVisit[];
+  /** 14-B (ruling R25): web page title reporter, passed to the staff branch only; undefined on native. */
+  onWebTitle?: (t: string) => void;
 };
 
 const NO_MEMBERSHIPS: readonly MyMembership[] = [];
@@ -54,6 +57,7 @@ export function HomeScreen({
   membershipsError = false,
   refreshKey,
   activeVisits = NO_VISITS,
+  onWebTitle,
 }: Props) {
   const staff = mode === 'staff';
   const hasWallet = !!userId && memberViewAvailable(memberships.length);
@@ -107,6 +111,7 @@ export function HomeScreen({
         onMemberView={cardAvailable ? () => setMemberView(true) : undefined}
         onRefresh={onRefresh}
         onTestError={onTestError}
+        onWebTitle={onWebTitle}
       />
     );
   }
@@ -136,7 +141,7 @@ export function HomeScreen({
       {notice ? (
         <View style={s.notice} accessibilityLiveRegion="polite">
           <View style={s.noticeRow}>
-            <Text style={s.noticeIcon} importantForAccessibility="no" accessibilityElementsHidden>i</Text>
+            <Text style={s.noticeIcon} importantForAccessibility="no" accessibilityElementsHidden {...webHiddenProps()}>i</Text>
             <Text style={s.noticeText}>{notice}</Text>
           </View>
           <Pressable accessibilityRole="button" accessibilityLabel="Dismiss" onPress={onDismissNotice} style={s.dismiss}>
