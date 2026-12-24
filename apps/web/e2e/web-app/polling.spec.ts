@@ -174,8 +174,9 @@ test.describe('web staff Queue polling (14-B B2; AC-12, D-57) @desktop', () => {
     await page.waitForTimeout(8_000);
     expect(reads.list.filter((r) => r.t > hiddenAt).length, 'no staff_queue read while hidden (AC-12)').toBe(0);
 
-    await setVisibility(page, 'visible');
+    // Taken before the event: the return read can start before page.evaluate resolves (first red run 51549154995).
     const visibleAt = Date.now();
+    await setVisibility(page, 'visible');
     await expect.poll(() => reads.list.filter((r) => r.t >= visibleAt).length, { message: 'one read on return', timeout: 3_000 }).toBeGreaterThanOrEqual(1);
     expect(reads.list.filter((r) => r.t >= visibleAt && r.t - visibleAt < 700).length, 'exactly one read right after the return').toBe(1);
     await expect(staffPoll.tab(page, 'tea')).toBeVisible();

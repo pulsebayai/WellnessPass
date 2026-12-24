@@ -94,7 +94,7 @@ export async function staffCenter(o: { rich?: boolean } = {}): Promise<StaffCent
 export async function addIce(center: ThrowawayCenter): Promise<Record<string, string>> {
   if (!center.slug.startsWith('e2e-tmp-')) throw new Error('staff helper: ice items only at throwaway centres');
   const out: Record<string, string> = {};
-  for (const [code, label, sort] of [['with_ice', 'With ice', 1], ['without_ice', 'Without ice', 2]] as const) {
+  for (const [code, label, sort] of [['with-ice', 'With ice', 1], ['without-ice', 'Without ice', 2]] as const) {
     const { data, error } = await adminDb().rpc('ops_upsert_menu_item', {
       p_center_id: center.id,
       p_kind: 'shake_ice',

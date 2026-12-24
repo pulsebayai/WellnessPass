@@ -356,26 +356,29 @@ test.describe('web staff Queue (14-B B2; Maestro staff-queue, staff-counter-swit
     test.skip(!hasServiceKey(), NEEDS_KEY);
     const { center, staff, tokenNo } = await queueWithOneVisit(page);
     try {
-      // The locked shake card (with its "More" button) sits in the hidden Shake list while Tea is shown.
-      await expect(page.getByTestId(`queue-more-shake-${tokenText(tokenNo)}`)).toHaveCount(1, { timeout: 15_000 });
+      // The member's tea card (Start preparing + More) sits in the Tea list; with the Shake tab shown that list is
+      // hidden (opacity 0) but still in the DOM: its buttons must not be reachable (UX-AC-W2).
+      await expectPrimary(page, 'tea', tokenNo, 'Start preparing');
       const inertInfo = () =>
         page.evaluate(() => {
           const els = Array.from(document.querySelectorAll('[inert]'));
-          const has = (id: string) => els.some((e) => !!e.querySelector(`[data-testid^="${id}"]`));
-          return { n: els.length, teaInert: has('queue-card-tea-'), shakeInert: has('queue-card-shake-') };
+          return { n: els.length, teaInert: els.some((e) => !!e.querySelector('[data-testid^="queue-card-tea-"]')) };
         });
-      expect(await inertInfo(), 'Tea shown: the Shake and Post-serve lists are inert, Tea is not').toEqual({ n: 2, teaInert: false, shakeInert: true });
+      expect(await inertInfo(), 'Tea shown: two hidden lists (Shake, Post-serve) are inert, the Tea list is not').toEqual({ n: 2, teaInert: false });
       await tab(page, 'shake').click();
-      await expect.poll(inertInfo, { message: 'Shake shown: Tea and Post-serve inert' }).toEqual({ n: 2, teaInert: true, shakeInert: false });
-      await tab(page, 'tea').click();
-      await expect.poll(inertInfo).toEqual({ n: 2, teaInert: false, shakeInert: true });
+      await expect.poll(inertInfo, { message: 'Shake shown: Tea and Post-serve inert' }).toEqual({ n: 2, teaInert: true });
+      await tab(page, 'postserve').click();
+      await expect.poll(inertInfo, { message: 'Post-serve shown: Tea and Shake inert' }).toEqual({ n: 2, teaInert: true });
+      await tab(page, 'shake').click();
+      await expect.poll(inertInfo).toEqual({ n: 2, teaInert: true });
 
       test.skip(info.project.name === 'web-app-webkit', 'WebKit skips buttons on Tab by default; the inert attribute is checked above');
       await page.locator('body').click({ position: { x: 2, y: 2 } });
       const walk = await tabWalk(page, 40);
       expect(walk.problems, 'UX-AC-W2: no focused element hidden (opacity 0 list), inert or under the tab bar').toEqual([]);
-      expect(walk.seen.some((s) => s.testId === `queue-action-tea-${tokenText(tokenNo)}`), 'non-vacuity: Tab reached the tea action').toBe(true);
-      expect(walk.seen.some((s) => s.testId === `queue-more-shake-${tokenText(tokenNo)}`), 'the hidden shake card\'s More is never focused').toBe(false);
+      expect(walk.seen.some((x) => x.testId === 'queue-tab-shake'), 'non-vacuity: Tab reached the selected Shake tab').toBe(true);
+      const hiddenTea = [`queue-action-tea-${tokenText(tokenNo)}`, `queue-more-tea-${tokenText(tokenNo)}`];
+      expect(walk.seen.filter((x) => hiddenTea.includes(x.testId ?? '')).map((x) => x.testId), 'the hidden Tea card\'s buttons are never focused').toEqual([]);
     } finally {
       await endVisits(center, staff);
     }
