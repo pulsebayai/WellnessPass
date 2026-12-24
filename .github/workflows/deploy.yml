@@ -150,8 +150,10 @@ jobs:
           # The console step linked this directory to the console project; the web app links by env only.
           rm -f .vercel/project.json
           PROD_FLAG=$([ "$TARGET" = prod ] && echo "--prod" || echo "")
+          set -o pipefail
           npx --yes vercel@68.0.0 deploy --prebuilt $PROD_FLAG --token "$VERCEL_TOKEN" | tee /tmp/vercel-web-app.txt
-          url=$(grep -Eo 'https://[a-z0-9.-]+\.vercel\.app' /tmp/vercel-web-app.txt | head -1)
+          url=$(grep -Eo 'https://[a-z0-9.-]+\.vercel\.app' /tmp/vercel-web-app.txt | head -1) || url=""
+          if [ -z "$url" ]; then echo "::error::Web app deploy: no deployment URL captured"; exit 1; fi
           echo "Web app deployed $url" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Mobile JS update (EAS Update)
