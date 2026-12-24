@@ -276,7 +276,7 @@ class FocusDocument extends StandInDocument {
 }
 
 type DlgNode = Focusable & { closest?: (sel: string) => unknown };
-type Dlg = { dialog: { contains: (n: unknown) => boolean; querySelectorAll: () => DlgNode[] }; title: DlgNode; control: DlgNode };
+type Dlg = { dialog: { contains: (n: unknown) => boolean; querySelectorAll: () => DlgNode[] }; title: DlgNode; control: DlgNode; remove: (n: unknown) => void };
 
 describe('14-B B3 useWebDialog.web — R47 stacked dialogs keep focus (F-7)', () => {
   let fdoc: FocusDocument;
@@ -301,7 +301,12 @@ describe('14-B B3 useWebDialog.web — R47 stacked dialogs keep focus (F-7)', ()
     });
     members.add(title);
     members.add(control);
-    return { dialog, title, control };
+    // R47b: a node removed from the DOM is neither in the page nor inside the dialog any more
+    const remove = (n: unknown) => {
+      members.delete(n);
+      fdoc.removed.add(n);
+    };
+    return { dialog, title, control, remove };
   }
 
   function outsideNode(): DlgNode {
@@ -377,10 +382,13 @@ describe('14-B B3 useWebDialog.web — R47 stacked dialogs keep focus (F-7)', ()
     await hB.unmount();
   });
 
-  it('(9) while on top: focusin on an element outside the dialog → its title is focused; focusin inside the dialog → nothing', async () => {
+  // R47b (same step): changed from "focusin outside → title" to "→ the last control inside the dialog that had focus
+  // while it was on top (title if none)". Inside focus is recorded from the capture `focusin`.
+  it('(9) while on top: focusin outside → the last inside control that had focus (title if none); focusin inside → nothing', async () => {
     const a = makeDialog();
     const h = await open(a);
     try {
+      // nothing recorded yet (only the title was focused by the hook) → the title
       const out = outsideNode();
       a.title.focus.mockClear();
       fdoc.activeElement = out;
@@ -389,10 +397,21 @@ describe('14-B B3 useWebDialog.web — R47 stacked dialogs keep focus (F-7)', ()
       expect(a.title.focus).toHaveBeenCalledTimes(1);
       expect(fdoc.activeElement).toBe(a.title);
 
+      // focus inside: nothing moves, and the control is recorded as the dialog's last focused element
       a.title.focus.mockClear();
       a.control.focus();
       fdoc.dispatchFocus('focusin', a.control);
       flushFrames();
+      expect(a.title.focus).not.toHaveBeenCalled();
+      expect(fdoc.activeElement).toBe(a.control);
+
+      // focus escapes → back to that control, not the title (R47b)
+      a.control.focus.mockClear();
+      const out2 = outsideNode();
+      fdoc.activeElement = out2;
+      fdoc.dispatchFocus('focusin', out2);
+      flushFrames();
+      expect(a.control.focus).toHaveBeenCalledTimes(1);
       expect(a.title.focus).not.toHaveBeenCalled();
       expect(fdoc.activeElement).toBe(a.control);
     } finally {
@@ -439,13 +458,17 @@ describe('14-B B3 useWebDialog.web — R47 stacked dialogs keep focus (F-7)', ()
       expect(a.title.focus).not.toHaveBeenCalled(); // A is not on top
       expect(b.title.focus).not.toHaveBeenCalled(); // inside B: nothing to fix
       expect(fdoc.activeElement).toBe(b.control);
-      // a focus escape is fixed by the top (B), never by A
+      // a focus escape is fixed by the top (B), never by A; R47b (same step): B recorded b.control above, so focus
+      // returns to b.control, not B's title
       const out = outsideNode();
+      b.control.focus.mockClear();
       fdoc.activeElement = out;
       fdoc.dispatchFocus('focusin', out);
       flushFrames();
-      expect(b.title.focus).toHaveBeenCalledTimes(1);
+      expect(b.control.focus).toHaveBeenCalledTimes(1);
+      expect(b.title.focus).not.toHaveBeenCalled();
       expect(a.title.focus).not.toHaveBeenCalled();
+      expect(a.control.focus).not.toHaveBeenCalled();
     } finally {
       await hB.rerender({ open: false });
       await hA.rerender({ open: false });
@@ -453,6 +476,86 @@ describe('14-B B3 useWebDialog.web — R47 stacked dialogs keep focus (F-7)', ()
       for (const t of ['focusin', 'focusout']) {
         expect(fdoc.count(t, true) + fdoc.count(t, false)).toBe(0);
       }
+      await hB.unmount();
+      await hA.unmount();
+    }
+  });
+
+  // ---------- R47b (same step): focus returns to the dialog's last focused control ----------
+  it('(12) R47b: the recorded last control was removed from the DOM → an escape returns focus to the title', async () => {
+    const a = makeDialog();
+    const h = await open(a);
+    try {
+      a.control.focus();
+      fdoc.dispatchFocus('focusin', a.control); // recorded
+      a.remove(a.control); // e.g. the row re-rendered away
+      a.control.focus.mockClear();
+      a.title.focus.mockClear();
+      const out = outsideNode();
+      fdoc.activeElement = out;
+      fdoc.dispatchFocus('focusin', out);
+      flushFrames();
+      expect(a.control.focus).not.toHaveBeenCalled();
+      expect(a.title.focus).toHaveBeenCalledTimes(1);
+      expect(fdoc.activeElement).toBe(a.title);
+    } finally {
+      await h.unmount();
+    }
+  });
+
+  it('(13) R47b: focusout to body (relatedTarget null) → the last control is focused in the next animation frame, not before', async () => {
+    const a = makeDialog();
+    const h = await open(a);
+    try {
+      a.control.focus();
+      fdoc.dispatchFocus('focusin', a.control); // recorded
+      a.control.focus.mockClear();
+      a.title.focus.mockClear();
+      fdoc.activeElement = fdoc.body; // focus fell to body
+      fdoc.dispatchFocus('focusout', a.control, null);
+      expect(a.control.focus).not.toHaveBeenCalled(); // not synchronously
+      flushFrames();
+      expect(a.control.focus).toHaveBeenCalledTimes(1);
+      expect(a.title.focus).not.toHaveBeenCalled();
+      expect(fdoc.activeElement).toBe(a.control);
+    } finally {
+      await h.unmount();
+    }
+  });
+
+  it('(14) R47b: a dialog that is not on top records nothing and moves nothing; on top again, an escape goes to its title', async () => {
+    const a = makeDialog();
+    const hA = await open(a);
+    const b = makeDialog();
+    const hB = await open(b);
+    let bOpen = true;
+    try {
+      // focus lands inside A while B is on top: B (the top) pulls it back; A neither records nor moves anything
+      a.title.focus.mockClear();
+      a.control.focus.mockClear();
+      b.title.focus.mockClear();
+      fdoc.activeElement = a.control;
+      fdoc.dispatchFocus('focusin', a.control);
+      flushFrames();
+      expect(a.title.focus).not.toHaveBeenCalled();
+      expect(a.control.focus).not.toHaveBeenCalled();
+      expect(fdoc.activeElement).toBe(b.title); // B had recorded nothing → its title
+
+      await hB.rerender({ open: false });
+      bOpen = false;
+      flushFrames();
+      // A is on top again: it never recorded a.control, so an escape returns to A's title
+      a.title.focus.mockClear();
+      a.control.focus.mockClear();
+      const out = outsideNode();
+      fdoc.activeElement = out;
+      fdoc.dispatchFocus('focusin', out);
+      flushFrames();
+      expect(a.control.focus).not.toHaveBeenCalled();
+      expect(a.title.focus).toHaveBeenCalledTimes(1);
+      expect(fdoc.activeElement).toBe(a.title);
+    } finally {
+      if (bOpen) await hB.rerender({ open: false });
       await hB.unmount();
       await hA.unmount();
     }
