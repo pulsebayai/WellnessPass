@@ -441,7 +441,8 @@ test.describe('web idle dialog: Escape closes once (S15c; R35; spec §6.3)', () 
 // the in-flight case checks in one fresh pool member (+91 90000 6xxxx–9xxxx) and ends the visit in `finally` (cancel
 // without refund). Never a fixture wallet, never E2E Center. Service key only (local stack and hosted dev).
 // ---------------------------------------------------------------------------------------------------------------
-test.describe('web Queue Sign out and idle on the Queue (14-B B4; R22, R26; ux §2, §4; UX-AC-W9, W10)', () => {
+// @desktop (P-B4, OD-5): the counter device is a laptop, so these run in web-app-desktop too (all three projects).
+test.describe('web Queue Sign out and idle on the Queue (14-B B4; R22, R26; ux §2, §4; UX-AC-W9, W10) @desktop', () => {
   test.describe.configure({ timeout: 120_000 });
   const B4_NEEDS_KEY = 'needs a service key for pool staff at a throwaway centre (local stack and hosted dev only)';
   const queueSignOut = (page: Page) => page.getByTestId('queue-signout-button');
