@@ -45,3 +45,9 @@ export function webTabProps(_o: {
 export function webInertProps(_hidden: boolean): Readonly<Record<string, never>> {
   return NONE;
 }
+
+// 14-B B3 (ruling R46): refund checkbox state and Space on web. Native: the same frozen empty object (RN 0.88 honours
+// `aria-checked` on Android, so it must never reach a native element).
+export function webCheckboxProps(_o: { checked: boolean; onToggle: () => void }): Readonly<Record<string, never>> {
+  return NONE;
+}

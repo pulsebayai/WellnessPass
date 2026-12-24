@@ -99,3 +99,20 @@ const EMPTY: Readonly<Record<string, never>> = Object.freeze({});
 export function webInertProps(hidden: boolean): Readonly<{ inert: true }> | Readonly<Record<string, never>> {
   return hidden ? INERT : EMPTY;
 }
+
+// 14-B B3 (ruling R46): react-native-web never maps `accessibilityState.checked` (F-a) and presses a Pressable on Space
+// only for buttons (F-c): `aria-checked` carries the state, Space toggles (no page scroll), Enter is left to RNW.
+export function webCheckboxProps(o: { checked: boolean; onToggle: () => void }): {
+  'aria-checked': boolean;
+  onKeyDown: (e: KeyEvent) => void;
+} {
+  return {
+    'aria-checked': o.checked,
+    onKeyDown: (e) => {
+      const k = e.nativeEvent?.key ?? e.key;
+      if (k !== ' ' && k !== 'Spacebar') return;
+      e.preventDefault?.();
+      o.onToggle();
+    },
+  };
+}

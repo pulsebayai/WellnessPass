@@ -5,6 +5,10 @@
 // R35 (S15c, spec §6.3): react-native-web's Modal closes on a document bubble keyup Escape, this hook on the capture
 // keydown; so the handled Escape keydown is stopped and its matching keyup swallowed (capture listener while open; a
 // one-shot capture listener after a close that came before the keyup, removed on the first Escape keyup or after 1 s).
+// R47 (14-B B3, F-7): dialogs can stack (the cancel sheet opens from the token's one-row sheet). A module-level stack of
+// open dialogs: on close, `before` is restored only if it is still in the page and the stack is then empty or `before`
+// is inside the dialog now on top; while a dialog is on top, a capture `focusin` outside it focuses its title, and a
+// `focusout` to nowhere (`relatedTarget` null, e.g. the closing sheet's DOM was removed) focuses its title next frame.
 import { useEffect, useRef, type RefObject } from 'react';
 
 type Node_ = {
@@ -18,12 +22,14 @@ type Node_ = {
   getAttribute?: (n: string) => string | null;
 };
 type KeyEv = { key?: string; shiftKey?: boolean; preventDefault?: () => void; stopPropagation?: () => void };
+type FocusEv = { target?: unknown; relatedTarget?: unknown };
 type DialogGlobal = {
   document?: {
     activeElement?: Node_ | null;
     contains?: (n: unknown) => boolean;
-    addEventListener?: (t: string, f: (e: KeyEv) => void, capture?: boolean) => void;
-    removeEventListener?: (t: string, f: (e: KeyEv) => void, capture?: boolean) => void;
+    body?: unknown;
+    addEventListener?: (t: string, f: (e: KeyEv & FocusEv) => void, capture?: boolean) => void;
+    removeEventListener?: (t: string, f: (e: KeyEv & FocusEv) => void, capture?: boolean) => void;
   };
   requestAnimationFrame?: (cb: () => void) => number;
   cancelAnimationFrame?: (id: number) => void;
@@ -32,6 +38,20 @@ type DialogGlobal = {
 const KEYUP_SWALLOW_MS = 1000;
 
 const FOCUSABLE = 'a[href],button,input,select,textarea,[tabindex]';
+const DIALOG = '[role="dialog"],[aria-modal="true"]';
+
+type OpenDialog = { title: () => Node_ | null };
+const openDialogs: OpenDialog[] = [];
+
+function dialogOf(entry: OpenDialog | undefined): Node_ | null {
+  return entry?.title()?.closest?.(DIALOG) ?? null;
+}
+
+function isInside(entry: OpenDialog, n: unknown): boolean {
+  if (n === null || n === undefined) return false;
+  if (n === entry.title()) return true;
+  return !!dialogOf(entry)?.contains?.(n);
+}
 
 function focusTitle(node: Node_ | null): void {
   if (!node || typeof node.focus !== 'function') return;
@@ -62,7 +82,11 @@ export function useWebDialog({ open, titleRef, onEscape }: { open: boolean; titl
     if (!doc) return;
     const before = doc.activeElement ?? null;
     const title = () => titleRef.current as Node_ | null;
+    const entry: OpenDialog = { title };
+    openDialogs.push(entry);
+    const onTop = () => openDialogs[openDialogs.length - 1] === entry;
     let frame: number | null = null;
+    let guardFrame: number | null = null;
     if (g.requestAnimationFrame) frame = g.requestAnimationFrame(() => focusTitle(title()));
     else focusTitle(title());
 
@@ -77,7 +101,7 @@ export function useWebDialog({ open, titleRef, onEscape }: { open: boolean; titl
         return;
       }
       if (e.key !== 'Tab') return;
-      const dialog = title()?.closest?.('[role="dialog"],[aria-modal="true"]');
+      const dialog = title()?.closest?.(DIALOG);
       if (!dialog) return;
       const items = tabbables(dialog);
       if (items.length === 0) return;
@@ -95,12 +119,35 @@ export function useWebDialog({ open, titleRef, onEscape }: { open: boolean; titl
       swallowKeyUp = false;
       e.stopPropagation?.();
     };
+    const onFocusIn = (e: FocusEv) => {
+      if (!onTop() || isInside(entry, e.target)) return;
+      focusTitle(title());
+    };
+    const onFocusOut = (e: FocusEv) => {
+      if (!onTop() || (e.relatedTarget !== null && e.relatedTarget !== undefined)) return;
+      const fix = () => {
+        guardFrame = null;
+        if (!onTop()) return;
+        const active = doc.activeElement ?? null;
+        if (active === null || active === doc.body || !isInside(entry, active)) focusTitle(title());
+      };
+      if (guardFrame !== null) g.cancelAnimationFrame?.(guardFrame);
+      if (g.requestAnimationFrame) guardFrame = g.requestAnimationFrame(fix);
+      else fix();
+    };
     doc.addEventListener?.('keydown', onKey, true);
     doc.addEventListener?.('keyup', onKeyUp, true);
+    doc.addEventListener?.('focusin', onFocusIn, true);
+    doc.addEventListener?.('focusout', onFocusOut, true);
     return () => {
       if (frame !== null) g.cancelAnimationFrame?.(frame);
+      if (guardFrame !== null) g.cancelAnimationFrame?.(guardFrame);
       doc.removeEventListener?.('keydown', onKey, true);
       doc.removeEventListener?.('keyup', onKeyUp, true);
+      doc.removeEventListener?.('focusin', onFocusIn, true);
+      doc.removeEventListener?.('focusout', onFocusOut, true);
+      const at = openDialogs.indexOf(entry);
+      if (at >= 0) openDialogs.splice(at, 1);
       if (swallowKeyUp) {
         swallowKeyUp = false;
         let timer: ReturnType<typeof setTimeout> | null = null;
@@ -113,7 +160,8 @@ export function useWebDialog({ open, titleRef, onEscape }: { open: boolean; titl
         doc.addEventListener?.('keyup', oneShot, true);
         timer = setTimeout(() => doc.removeEventListener?.('keyup', oneShot, true), KEYUP_SWALLOW_MS);
       }
-      if (before && before.focus && doc.contains?.(before)) {
+      const top = openDialogs[openDialogs.length - 1];
+      if (before && before.focus && doc.contains?.(before) && (!top || isInside(top, before))) {
         try {
           before.focus();
         } catch {

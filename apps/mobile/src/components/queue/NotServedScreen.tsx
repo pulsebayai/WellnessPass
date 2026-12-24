@@ -13,8 +13,10 @@ import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import { fetchUnservedVisits, UNSERVED_PAGE_SIZE } from '../../lib/queue';
 import type { StaffQueueRow } from '../../lib/supabase';
 import { colors, radius } from '../../lib/theme';
+import { webHiddenProps } from '../../lib/webProps';
 import { OfflineBanner } from '../OfflineBanner';
 import { TryAgain } from '../TryAgain';
+import { WebRefreshButton } from '../web/WebRefreshButton';
 import { CancelSheet, endReasonText, serviceDayText } from './CancelSheet';
 import { tokenDigits } from './QueueOrderCard';
 
@@ -185,6 +187,7 @@ export function NotServedScreen({ centerId, centerName, online, onBack, onAccess
         >
           <Text style={s.backText}>Back</Text>
         </Pressable>
+        <WebRefreshButton label="Refresh list" onPress={() => void onPullRefresh()} />
       </View>
       <ScrollView
         contentContainerStyle={[s.content, { paddingBottom: CONTENT_PADDING_BOTTOM + bottomInset }]}
@@ -207,7 +210,7 @@ export function NotServedScreen({ centerId, centerName, online, onBack, onAccess
         <View accessibilityLiveRegion="polite">
           {toast ? (
             <View key={toast.n} style={s.toast}>
-              <Text style={s.glyph} importantForAccessibility="no">
+              <Text style={s.glyph} importantForAccessibility="no" {...webHiddenProps()}>
                 ✓
               </Text>
               <Text style={s.toastText}>{toast.text}</Text>
@@ -294,7 +297,7 @@ function NotServedRow({
           <Text style={s.muted}>Your own visit</Text>
         ) : refunded ? (
           <View style={s.refunded}>
-            <Text style={s.glyph} importantForAccessibility="no">
+            <Text style={s.glyph} importantForAccessibility="no" {...webHiddenProps()}>
               ✓
             </Text>
             <Text testID={`not-served-refunded-${row.visit_id}`} style={s.body}>
@@ -329,7 +332,7 @@ function LoadError({ onRetry }: { onRetry(): void }) {
   return (
     <View style={s.loadError}>
       <View style={s.errorRow}>
-        <Text style={s.errorGlyph} importantForAccessibility="no">
+        <Text style={s.errorGlyph} importantForAccessibility="no" {...webHiddenProps()}>
           !
         </Text>
         <Text ref={ref} style={s.errorText}>
@@ -349,7 +352,7 @@ function AccessScreen({ title, body, onOk }: { title: string; body: string; onOk
   return (
     <View style={s.access}>
       <View style={s.errorRow}>
-        <Text style={s.infoGlyph} importantForAccessibility="no">
+        <Text style={s.infoGlyph} importantForAccessibility="no" {...webHiddenProps()}>
           i
         </Text>
         <Text ref={h1} accessibilityRole="header" style={s.accessTitle}>
