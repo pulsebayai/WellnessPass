@@ -68,6 +68,8 @@ type Props = {
   centerNameRef?: RefObject<ComponentRef<typeof Text> | null>;
   /** B5 (P-18, optional): the header "More" button, so focus can return to it when the More sheet closes. */
   moreButtonRef?: RefObject<ComponentRef<typeof View> | null>;
+  /** 14-B B4 (R22, DC-4, optional): the web Queue bar's Sign out; StaffHome passes index's solicited sign-out. */
+  onSignOut?: () => void;
 };
 
 const BEAT_MS = 800;
@@ -278,6 +280,7 @@ function QueueWorkspace({
   onAccess,
   centerNameRef,
   moreButtonRef,
+  onSignOut,
 }: Props & { onAccess(code: AccessCode): void }) {
   const interval = usePollSettings();
   const queue = useStaffQueue(centerId, interval);
@@ -1270,7 +1273,7 @@ function QueueWorkspace({
           }}
         />
       </View>
-      <WebQueueBar onRefresh={() => void queue.refresh()} />
+      <WebQueueBar onRefresh={() => void queue.refresh()} onSignOut={onSignOut} />
       <View style={s.status}>
         <ConnectionStatusLine status={queue.status} lastOkAt={queue.lastOkAt} online={online} onRetry={() => void queue.refresh()} />
       </View>

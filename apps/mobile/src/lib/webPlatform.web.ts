@@ -323,7 +323,7 @@ function installIdle(): void {
   const g = globalThis as unknown as IdleGlobal;
   lastInput = storedLastInput() || Date.now();
   const opts = { capture: true, passive: true };
-  for (const type of ['pointerdown', 'keydown', 'touchstart']) g.addEventListener?.(type, onInput, opts);
+  for (const type of ['pointerdown', 'keydown', 'touchstart', 'click']) g.addEventListener?.(type, onInput, opts);
   g.addEventListener?.('storage', onStorage);
   g.addEventListener?.('visibilitychange', onVisibility, true);
   deps.supabase.auth.onAuthStateChange((event, session) => {

@@ -107,6 +107,7 @@ export function StaffHome({ userId, displayName, centers, online, onSignOut, onM
         onAccessChanged={onAccessChanged}
         centerNameRef={centerNameRef}
         moreButtonRef={moreButtonRef}
+        onSignOut={onSignOut}
       />
       <QueueMoreSheet
         visible={moreOpen}
