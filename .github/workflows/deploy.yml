@@ -127,7 +127,9 @@ jobs:
           npx --yes vercel@68.0.0 pull --yes --environment=$VENV --token "$VERCEL_TOKEN"
           npx --yes vercel@68.0.0 build $PROD_FLAG --token "$VERCEL_TOKEN"
           npx --yes vercel@68.0.0 deploy --prebuilt $PROD_FLAG --token "$VERCEL_TOKEN" | tee /tmp/vercel.txt
+          [ "${PIPESTATUS[0]}" -eq 0 ] || { echo "::error::Web deploy: vercel deploy failed"; exit 1; }
           url=$(grep -Eo 'https://[a-z0-9.-]+\.vercel\.app' /tmp/vercel.txt | head -1)
+          [ -n "$url" ] || { echo "::error::Web deploy: no deployment URL captured"; exit 1; }
           echo "Deployed $url" >> "$GITHUB_STEP_SUMMARY"
           if [ -n "$WEB_ALIAS" ] && [ "$TARGET" != prod ]; then
             # REST API (the CLI alias command needs a user-scoped token)
