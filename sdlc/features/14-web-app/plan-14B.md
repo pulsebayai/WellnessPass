@@ -84,7 +84,7 @@ Basis: architecture.md D-71 (a)–(h), plan.md W-1..W-6 and R1–R17, spec §3.1
   - Why the hold is not needed: every queue action is started by a user activation (all `actions.send`/`retry` callers at e002c19 are button handlers: QueueScreen l.475/482, QueueOrderCard l.239–240, CancelSheet, GuestVisitSheet, TakeOverSheet, VisitStatusScreen), and that activation is idle input, which restarts the 30-min clock; `invokeQueueAction` settles within `QUEUE_ACTION_TIMEOUT_MS` = 10 s (`packages/domain/src/queue.ts` l.112). Even with the 15 s storage-write throttle seen by another tab, the earliest sign-out is ≥ 29 min 45 s after the click. ux §2 "an in-flight queue action finishes first" therefore holds by construction.
   - Gap closed instead: a screen-reader activation can fire `click` without `pointerdown`. `installIdle()` adds `'click'` to its input event list (`['pointerdown', 'keydown', 'touchstart', 'click']`, same capture + passive options). One token in `webPlatform.web.ts`; native sibling unchanged.
   - Consequences: `lib/queue.ts` (an 11 file) is **not edited**; `holdIdle` and `queue-hold.test.ts` are dropped; `webPlatform.ts`/`.web.ts` get no new export.
-- **R27 Staff flow specs run on `web-app-desktop` and `web-app-webkit` only — owner default (no test edited; owner may veto).** Each new `staff-*.spec.ts` starts with `test.skip(({}, info) => info.project.name === 'web-app-chromium', 'R27: Pixel 7 adds no counter coverage (OD-5 laptop)')`; no config edit. Staff cases appended to `a11y.spec.ts`/`polling.spec.ts` still run on all three projects (axe, 320 CSS px reflow and polling pause stay covered at phone width). **Coverage lost:** automated staff flows at phone width with touch emulation (Pixel 7, 412 CSS px, `hasTouch`, mobile Chromium UA), i.e. a staff member using a phone browser as the counter device; remaining cover: manual release rows (D-71 checklist "one Android phone in Chrome"; TalkBack row 6), the Android APK Maestro flows for the same screens, and the a11y/polling cases on Pixel. **Saving:** one of three serial (`workers: 1`) passes of every staff spec per `web-app e2e` run, ≈ 10–15 min per run over ≈ 6 runs [Uncertain: measured at B2], and less risk of the job-time target (risk 3).
+- **[Vetoed by the owner 24 Dec: all three web-app projects kept, no `test.skip`; text below kept for the record.]** **R27 Staff flow specs run on `web-app-desktop` and `web-app-webkit` only — owner default (no test edited; owner may veto).** Each new `staff-*.spec.ts` starts with `test.skip(({}, info) => info.project.name === 'web-app-chromium', 'R27: Pixel 7 adds no counter coverage (OD-5 laptop)')`; no config edit. Staff cases appended to `a11y.spec.ts`/`polling.spec.ts` still run on all three projects (axe, 320 CSS px reflow and polling pause stay covered at phone width). **Coverage lost:** automated staff flows at phone width with touch emulation (Pixel 7, 412 CSS px, `hasTouch`, mobile Chromium UA), i.e. a staff member using a phone browser as the counter device; remaining cover: manual release rows (D-71 checklist "one Android phone in Chrome"; TalkBack row 6), the Android APK Maestro flows for the same screens, and the a11y/polling cases on Pixel. **Saving:** one of three serial (`workers: 1`) passes of every staff spec per `web-app e2e` run, ≈ 10–15 min per run over ≈ 6 runs [Uncertain: measured at B2], and less risk of the job-time target (risk 3).
 - **R28 Loop savings (process, no rule change).** (1) B1 is satisfied by this section: the tester may write B2 tests as soon as B0 passes; the spec §3.14 and ux §4 copies (R30) are made when those files are free and do not gate B2. (2) Apply the `mobile-e2e` label before B4's **builder** push (after the tester's red run), so B4's green run is also the full suite incl. android e2e; B5 then becomes a verifier reading of that run (re-run only if main moved, L-6). (3) Start B6 (reviewer) on B4's head while its CI runs.
 - **R29 Batching (owner decision 24 Dec 07:13).** W-STAFF = B2 stays one batch. **B3 and B4 stay single** (recommended): B3's tests drive the refund writers (`cancel` with `refund:true`, `refund`; CLAUDE.md "ledger/credit writes", I-5 precedent), B4 is a session control (Sign out, idle input). **owner option:** folding B3 into W-STAFF saves ≈ 1.5 h (one red run, one builder pass, one green run, one verifier pass); its source diff is only spreads, Refresh and a title, and the refund request is unchanged, but the rule as written covers it, so only the owner can waive it. Folding B4 is not recommended (it changes sign-out behaviour; 14-A kept S9/S10 single).
 - **R30 Text that must change later (not edited now; orchestrator routes to the owning role when the files are free).**
@@ -172,7 +172,7 @@ Basis: architecture.md D-71 (a)–(h), plan.md W-1..W-6 and R1–R17, spec §3.1
     - jt: `webProps*.test.ts` appended (R19 `webTabProps` shape and keys incl. Space and "Enter not handled"; R23 `webInertProps` frozen `INERT`/`EMPTY` identity; native frozen `{}`); `WebQueueBar*.test.tsx` new.
     - st: `web-app-source.test.ts` l.154 aligned edit, R24 `R12_FILES` append, new `R12B_FILES` and `R-INERT` rules, own-constant no inline `aria-selected=`/`inert=`.
     - pw-web new: `staff-signin`, `staff-queue`, `staff-post-serve`, `staff-takeover`, `staff-guest`, `staff-member-view`, `staff-access` `.spec.ts`; `a11y.spec.ts` + `polling.spec.ts` staff cases appended. Chooser: arrows move focus only, Enter opens the Queue (R20); tabs: Left/Right select, Space selects, `aria-selected` (R19); hidden lists carry `inert` and take no focus (R23).
-    - **Every staff spec is tagged `@desktop`**, so it runs on `web-app-desktop` (laptop first, OD-5) and `web-app-webkit`; **each `staff-*.spec.ts` skips `web-app-chromium` (R27)**; the appended `a11y`/`polling` staff cases run on all three projects.
+    - **Every staff spec is tagged `@desktop`**, so it runs on `web-app-desktop` (laptop first, OD-5) and `web-app-webkit`; ~~each `staff-*.spec.ts` skips `web-app-chromium` (R27)~~ (R27 vetoed by the owner 24 Dec: the staff specs also run on `web-app-chromium`); the appended `a11y`/`polling` staff cases run on all three projects.
     - A `test.describe('laptop', …)` in `staff-queue.spec.ts` uses `test.use({ viewport: LAPTOP })` and asserts:
       - the column is 600 px and centred;
       - the tab bar sits inside the column at the viewport bottom;
@@ -198,7 +198,7 @@ Basis: architecture.md D-71 (a)–(h), plan.md W-1..W-6 and R1–R17, spec §3.1
     - Copy exact vs ux; titles exact; testIDs ⊆ the tester list.
     - The only existing-assertion edit is l.154.
     - Writes only by pool staff/members at throwaway centres. No name, phone or token in titles or URLs (ux §0.11).
-  - Size 1.4 (≈ 6 h elapsed; R23 drops the mirror, R27 drops one staff-spec pass per run).
+  - Size 1.4 (≈ 6 h elapsed; R23 drops the mirror, R27 drops one staff-spec pass per run; R27 vetoed by the owner 24 Dec, so that saving does not apply).
 
 - [x] **B3. Not served, cancel and refund on web** (**single**: drives `queue-action` `cancel` with `refund:true` and `refund`, the ledger refund writers (D-55). Never batched, by the CLAUDE.md "ledger/credit writes" rule, I-5 precedent).
   - **Interfaces:**
@@ -324,7 +324,7 @@ Basis: architecture.md D-71 (a)–(h), plan.md W-1..W-6 and R1–R17, spec §3.1
 | 2 | DC rulings differ from the recommendations | B2 interfaces change | B1 amends this file before any `test:` commit | n/a |
 | 3 | `web-app e2e` job time grows past target (staff specs × 3 projects, `@desktop`) [Uncertain] | PR target missed | time recorded at B2/B5; owner call: staff specs off `web-app-chromium` (phone) via a config `testIgnore` (an existing-test edit, so owner ruling), or WebKit on label (spec T2) | revert the extra project coverage |
 | 4 | RNW does not forward `inert`/`aria-selected` as assumed (DC-2/DC-5) — **closed 24 Dec: verified in RNW 0.21.4 (R18–R30 facts F-a, F-d)** | focus leaks into hidden lists | an RNW upgrade re-checks F-a..F-e; the R-INERT and a11y "hidden lists not focusable" cases catch a regression | n/a |
-| 9 | (R27) staff flows not automated at phone width | a phone-browser counter regression found late | manual release rows; a11y/polling staff cases still on Pixel; Android APK Maestro covers the same screens | drop the `test.skip` line (new-file change) |
+| 9 | (R27; **vetoed by the owner 24 Dec: risk not taken, the staff specs run at phone width too**) staff flows not automated at phone width | a phone-browser counter regression found late | manual release rows; a11y/polling staff cases still on Pixel; Android APK Maestro covers the same screens | drop the `test.skip` line (new-file change) |
 | 5 | Build budget (R5: 144 KB headroom before 14-B) | `build-output.spec.ts` red | staff code is already in the bundle (one Expo Router app); new code is a few helpers [Likely < 5 KB] | n/a |
 | 6 | Hosted dev writes by staff specs (`@dev-write`) | dev growth, reconciliation part 8 noise | pool staff, throwaway centres, teardown deactivates; part 8 read in B8 | n/a |
 | 7 | Laptop browser ≠ Playwright Desktop Chrome (zoom, trackpad, sleep) | staging finding late | checklist rows 2–3 | fix forward |
@@ -347,8 +347,9 @@ Result is filled by the verifier (run id + pass/fail), never by the author. Runs
 | OD-5 laptop layout | pw-web | `staff-queue.spec.ts` "laptop" describe | B2 | |
 | UX-AC-W8 TalkBack staff; laptop check | manual | R1.1 checklist rows 1–7 | release | |
 
-## Approved existing-test edits (proposed; ruling at B1)
+## Approved existing-test edits (ruled: #1 and #2 by the architect, #3 by the orchestrator, 24 Dec; all listed in PR #152)
 1. `scripts/tests/web-app-source.test.ts:154`: export-name list + `webInertProps`, `webTabProps` (exact list; stricter, nothing weakened; same kind as the R10 edit). **Ruled owner default (standing instruction 22 Dec 23:09) by the architect, 24 Dec (R19, R23).** If the owner wants to rule it personally, B2's `test:` commit waits for that ruling.
+2. `scripts/tests/web-app-source.test.ts:154`: export-name list + `webCheckboxProps`. The list is now exactly `['webCheckboxProps','webHeadingProps','webHiddenProps','webInertProps','webRadioProps','webSubmitProps','webTabProps','webTextInputProps']` (exact list, stricter, nothing weakened). **Ruled 24 Dec (R46, B3; aligned edit, owner rule 23 Dec).** Added to this list 25 Dec (reviewer B6 F-4; it was already recorded in R46 and PR #152).
 3. `apps/mobile/src/components/web/WebQueueBar.web.test.tsx` (B2 case "each press calls onRefresh exactly once", plus the tester's own B4 press case): `await` added to every `fireEvent.press` (RNTL 14.1.0 `fireEvent` is async; unawaited presses leaked act scopes, "overlapping act() calls", and later renders in the file never appeared). Nothing else changes; same assertions (exact press counts 1, 2). **Ruled by the orchestrator, 24 Dec, under the owner rule 23 Dec "aligned or stricter edits count as approved".**
 Append-only changes to 14-A test files (`R12_FILES`, new `R12B_FILES`, appended cases in `a11y`/`polling`/`idle`/`webPlatform*`/`webProps*` tests) are not edits of existing assertions (S11/S12 precedent). No other existing test may change; the 11 suites stay untouched.
 
@@ -365,13 +366,13 @@ Earliest start = 14-A merge + 11-B merge (both open on 24 Dec). B1 and test draf
 
 **Revised estimate (architect, 24 Dec, after R18–R30)** [Uncertain: CI time per run not yet measured with staff specs]:
 - B0 1 h; B1 0 h on the critical path (ruled here; R30 doc copies run beside B2);
-- B2 ≈ 6 h (R23 no observer, R27 one staff pass fewer per run);
+- B2 ≈ 6 h (R23 no observer, R27 one staff pass fewer per run; R27 vetoed by the owner 24 Dec, so add ≈ 10–15 min per web-app run);
 - B3 ≈ 2.5 h (single, R29);
 - B4 ≈ 2.5 h (R26: no `queue.ts`/hold work, −1 h; + android e2e in the same green run, R28);
 - B5 ≈ 0.5 h (reading of B4's labelled run, R28; was 2 h); B6 ≈ 0.5 h net (runs during B4's CI, R28); B7 0.5 h; B8 1.5 h; B9 0.5 h.
 - **Total ≈ 15.5 h ≈ 2 working days from the start gate** (was ≈ 20 h). **Owner option R29** (fold B3 into W-STAFF): ≈ 14 h.
 - Step-days: B0 0.1 · B1 0.1 · B2 1.4 · B3 0.5 · B4 0.4 · B5 0.1 · B6 0.1 · B7 0.1 · B8 0.2 · B9 0.1 = **3.1** (was 4.1).
-- Tripwire cut (1) below is already applied to the flow specs by R27 (WebKit kept, Pixel dropped for `staff-*.spec.ts` only).
+- Tripwire cut (1) below is already applied to the flow specs by R27 (WebKit kept, Pixel dropped for `staff-*.spec.ts` only). **Not applied: R27 vetoed by the owner 24 Dec.**
 
 **Tripwire:** if B2 is not green within 1.5 working days of its `test:` commit, the planner proposes cuts (each needs an owner ruling):
 - (1) staff specs on `web-app-desktop` + `web-app-webkit` only;
@@ -699,3 +700,15 @@ Not recommended to cut: B3, B4, the tap counts, B5's Android run.
 - **B8 proof: dev regression dispatch 51718475689 on acb0b05 — all green** (functions, hosted CORS, web e2e, web-app e2e incl. the 14-B staff specs, timing gates, reconciliation, android 26/26).
 - 14 complete (14-A #147 + #151, 14-B #152 + #154). Follow-ups recorded in the roadmap Later line.
 
+
+### 2026-12-25 — architect: R30 doc copies (wording only; docs PR `docs/r30-wording`)
+- **Read:** CLAUDE.md, architecture.md (D-71, release checklist "from 14"), this file (R18–R30, R42–R47b, B6 F-3..F-5), spec.md §3.12, §6.3, §6.8, T6, T10, Risks, 14-A/14-B split; ux.md §2, §4; roadmap.md Later.
+- **Produced:**
+  - `arch:` spec.md: new §3.14 "14-B web rules" (R18–R26, R42–R47b, copied from this file; plan-14B wins if they differ); a note in §3.12 R10 for the R42 exception; §6.3 renamed "Shared counter device idle timeout", with `click` added to the input list (R26); §6.8 counter laptop, no wake lock (R18); T6 bullet (R26); T10 item 6 (l.154, approved edits #1–#3); the 14-B split bullet (laptop plus one second browser engine); R-8 (OD-5 decided); the UX-flows open item marked decided; a header note.
+  - `arch:` architecture.md: release checklist "from 14" now says "pilot counter laptop's browser (OD-5)" and "on the shared counter laptop"; D-71 accepted risk now says "a shared counter device"; an Updated line in the header. Lock: lent to this PR for wording only (owner 25 Dec ~12:45 IST) and returned at its merge.
+  - `arch:` this file: Approved-edits heading marked ruled, with #2 added (B6 F-4); R27 rows marked vetoed by the owner 24 Dec (B6 F-5).
+  - `design:` ux.md §4: laptop restatement copied from R21/R18 only, marked "designer review pending". §2 is not edited.
+  - `plan:` roadmap.md: the three owner deferrals (R43 tab label copy, 11-B N-7 guest Ready cancel copy, R42 Queue heading levels) moved to Later as "after R1.1 (owner 25 Dec)".
+- **State:** docs only; no decision, code or test changed. B1 R30 copies done once this PR merges.
+- **Assumptions:** [Certain] every copied rule matches its source in this file. [Likely] "laptop + second engine" in R30 means one second browser engine, with the device not named; the spec says only that. [Uncertain] the designer may reword the ux §4 draft.
+- **Next:** the designer reviews the ux §4 draft; the verifier checks the copies against R18–R47b (trivial lane); the owner merges, as for every docs PR.
