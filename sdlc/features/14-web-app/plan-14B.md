@@ -286,14 +286,14 @@ Basis: architecture.md D-71 (a)–(h), plan.md W-1..W-6 and R1–R17, spec §3.1
   - Record the merge SHA and the deploy run id.
   - Size 0.1.
 
-- [ ] **B8. Post-merge proof: hand-dispatched dev regression** (trivial reading + verifier; owner 23 Dec 12:01: no nightly wait).
+- [x] **B8. Post-merge proof: hand-dispatched dev regression** (trivial reading + verifier; owner 23 Dec 12:01: no nightly wait).
   - `gh workflow run regression.yml -f target=dev` on main (outside 02:15–03:45 IST). Read attempt 1:
     - web-app `@hosted` green; `@dev-write` staff cases green (if the tester tagged staff writes `@dev-write`; they run only on dev);
     - existing hosted suites, reconciliation parts 1–8 (part 8 still 0 mismatches after web staff actions) and timing gates unchanged vs the last green; `android e2e` green.
   - A hosted-only failure → owning role, fix forward.
   - Size 0.2.
 
-- [ ] **B9. 14-B close-out proposal** (trivial; planner drafts, orchestrator routes on main).
+- [x] **B9. 14-B close-out proposal** (trivial; planner drafts, orchestrator routes on main).
   - Roadmap row 14 → "shipped (dev, <date>, 14-A #<PR>, 14-B #<PR>)".
   - R1.1 release checklist rows for `sdlc/releases/R1.1.md` (OD-5 laptop, below).
   - Follow-ups: any DC deferred, WebKit-on-label fallback if the job time is over target.
@@ -693,4 +693,9 @@ Not recommended to cut: B3, B4, the tap counts, B5's Android run.
 
 #### orchestrator · B7 merge · 2026-12-25 00:41 IST
 - Merged PR #152 at 0466769 (merge commit 264e9ec) under fast-track pre-approval: full green incl. android, verifiers PASS, reviewer no Blocking, approved edits #1–#3 listed in the PR, no regression in flight, outside the pause windows. Dev deploy 51650433666 green (web app deployed to `wellnesspass-app-dev`). B8 proof: dev regression dispatch 51651099603 (pending).
+
+#### orchestrator · B8 proof + B9 close-out · 2026-12-25
+- First dispatch 51651099603 (264e9ec) failed only the hosted web-app e2e: the fixed host `wellnesspass-app-dev.vercel.app` still served the 14-A preview (dev/staging deploys are previews and the web-app step never moved the host). Fix-forward PR #154 (tests d8efbde incl. approved aligned edit to case 18, case 20; build 731e40a; verifier PASS; reviewer no Blocking) merged as acb0b05; dev deploy 51717856230 green (alias step fail-closed, passed).
+- **B8 proof: dev regression dispatch 51718475689 on acb0b05 — all green** (functions, hosted CORS, web e2e, web-app e2e incl. the 14-B staff specs, timing gates, reconciliation, android 26/26).
+- 14 complete (14-A #147 + #151, 14-B #152 + #154). Follow-ups recorded in the roadmap Later line.
 
