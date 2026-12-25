@@ -105,3 +105,12 @@ In `.github/workflows/deploy.yml` step "Web (Vercel)", additions only, no `pipef
 - **Fix:** expect the sorted order `"$F22_ERR_NOURL|$F22_ERR_DEPLOY|"`; still exactly two distinct lines (no loosening).
 - **Local:** `bash scripts/tests/web-app-wiring.test.sh` → exit 1, 367 ok / 47 FAIL, all 47 in case 22, same names and reason as the red of record (the ruled lines are missing from "Web (Vercel)"); cases 1–21 pass. Red of record stays ci run 51753065128 / `unit` 159990318674.
 - **Next:** builder resumes C2 (two ruled lines, unchanged).
+
+### Builder — C2, 25 Dec (resumed after df849e4)
+- **Read:** this file (tester C2 fix), `deploy.yml` "Web (Vercel)", `web-app-wiring.test.sh` case 22 (C2-f now expects the sorted order).
+- **Produced:** `.github/workflows/deploy.yml` "Web (Vercel)" only, two lines exactly as ruled (10-space indent): the `PIPESTATUS[0]` check right after `… | tee /tmp/vercel.txt`, the empty-URL check right after `url=$(grep … /tmp/vercel.txt | head -1)`; no pipefail, nothing else changed (diff +2/−0). Commit 6eafa41 `build: 14 maint console deploy fails closed`.
+- **Local:** `bash scripts/tests/web-app-wiring.test.sh` → all checks passed (414 ok, 0 FAIL; case 22 incl. C2-f, case 18 R39, case 12). `scripts/tests/run.sh fast` → exit 0 (node 293 pass / 0 fail).
+- **CI green:** ci run **51761916133** on 6eafa41, attempt 1, all 12 jobs success; android-e2e 51761916146 skipped (no label). Pushed only after the df849e4 run 51759188473 had completed (L-8); that run failed `unit` as expected (C2 red, ruled lines not yet present).
+- **State:** C2 built, green; verifier next (red proof 51753065128 / `unit` 159990318674). C2 builder fix attempts used: 1 (the earlier block was not an attempt).
+- **Assumptions:** [Certain] the ruled lines are byte-identical to the ruling (pinned by case 22's static checks). [Likely] 51759188473's `unit` failure is the expected C2 red (only `unit` and `evidence summary` failed); not re-read in detail.
+- **Next:** verifier checks C2 (script/CI checklist: no value in logs, files ⊆ list, case 18 aligned exclusion only, no test weakened); then tick C1/C2 and PR #157 review.
