@@ -18,11 +18,15 @@ export type StaffQueue = {
   rows: StaffQueueRow[] | undefined;
   /** Date.now() of the last good read (ms). */
   lastOkAt: number | null;
-  /** 11 B9: Date.now() when the read that produced `rows` was started (ms); null before the first good read. */
-  readStartedAt: number | null;
+  /** maint 11-queue-polish F-1: the number of the read whose rows are shown; null before the first good read. */
+  readSeq: number | null;
+  /** F-1: the number of the latest started read (it goes up when a read starts; a skipped tick takes none). */
+  startedSeq(): number;
   status: StaffQueueStatus;
-  /** Pull-to-refresh / Try again / after an action's answer: one read now (skipped while one is in flight). */
-  refresh(): Promise<void>;
+  /** Pull-to-refresh / Try again / after an action's answer: one read now (skipped while one is in flight).
+   *  NR-1: with `fresh`, a read in flight is waited for and then one more read runs; resolves after a read that
+   *  started after the call. */
+  refresh(opts?: { fresh?: boolean }): Promise<void>;
 };
 
 /** Only `background` pauses (same rule as 04 useVisitStatus). */
@@ -32,7 +36,7 @@ type ReadState = {
   centerId: string;
   rows: StaffQueueRow[] | undefined;
   lastOkAt: number | null;
-  readStartedAt: number | null;
+  readSeq: number | null;
   /** The last finished read failed. */
   lastFailed: boolean;
   /** Time the status was last evaluated (read finished, poll tick, polling resumed). */
@@ -43,7 +47,7 @@ const initial = (centerId: string): ReadState => ({
   centerId,
   rows: undefined,
   lastOkAt: null,
-  readStartedAt: null,
+  readSeq: null,
   lastFailed: false,
   checkedAt: Date.now(),
 });
@@ -55,6 +59,10 @@ export function useStaffQueue(centerId: string, intervalMs: number): StaffQueue 
   const [state, setState] = useState<ReadState>(() => initial(centerId));
   /** The center whose read is in flight (null = none). */
   const inFlight = useRef<string | null>(null);
+  /** F-1: number of the latest started read. */
+  const seq = useRef(0);
+  /** NR-1: the read in flight (its center, number and promise), for `refresh({ fresh: true })`. */
+  const flight = useRef<{ centerId: string; seq: number; promise: Promise<void> } | null>(null);
   const mounted = useRef(true);
   const current = useRef(centerId);
   current.current = centerId;
@@ -71,26 +79,32 @@ export function useStaffQueue(centerId: string, intervalMs: number): StaffQueue 
     return () => sub.remove();
   }, []);
 
-  const read = useCallback(async () => {
+  const read = useCallback((): Promise<void> => {
     // One read in flight; a read for another (previous) center does not block this center's read.
-    if (inFlight.current === centerId) return;
+    if (inFlight.current === centerId) return Promise.resolve();
     inFlight.current = centerId;
-    const startedAt = Date.now();
-    try {
-      const rows = await fetchStaffQueue(centerId);
-      if (!mounted.current || current.current !== centerId) return;
-      const now = Date.now();
-      setState({ centerId, rows, lastOkAt: now, readStartedAt: startedAt, lastFailed: false, checkedAt: now });
-    } catch {
-      if (!mounted.current || current.current !== centerId) return;
-      setState((prev) => ({
-        ...(prev.centerId === centerId ? prev : initial(centerId)),
-        lastFailed: true,
-        checkedAt: Date.now(),
-      }));
-    } finally {
-      if (inFlight.current === centerId) inFlight.current = null;
-    }
+    seq.current += 1;
+    const mySeq = seq.current;
+    const promise = (async () => {
+      try {
+        const rows = await fetchStaffQueue(centerId);
+        if (!mounted.current || current.current !== centerId) return;
+        const now = Date.now();
+        setState({ centerId, rows, lastOkAt: now, readSeq: mySeq, lastFailed: false, checkedAt: now });
+      } catch {
+        if (!mounted.current || current.current !== centerId) return;
+        setState((prev) => ({
+          ...(prev.centerId === centerId ? prev : initial(centerId)),
+          lastFailed: true,
+          checkedAt: Date.now(),
+        }));
+      } finally {
+        if (inFlight.current === centerId) inFlight.current = null;
+        if (flight.current?.seq === mySeq) flight.current = null;
+      }
+    })();
+    if (inFlight.current === centerId) flight.current = { centerId, seq: mySeq, promise };
+    return promise;
   }, [centerId]);
 
   const polling = focused && foreground && online;
@@ -117,10 +131,28 @@ export function useStaffQueue(centerId: string, intervalMs: number): StaffQueue 
     return () => clearInterval(id);
   }, [polling, read, intervalMs, centerId]);
 
-  const refresh = useCallback(async () => {
-    if (!online) return;
-    await read();
-  }, [online, read]);
+  const refresh = useCallback(
+    async (opts?: { fresh?: boolean }) => {
+      if (!online) return;
+      if (!opts?.fresh) {
+        await read();
+        return;
+      }
+      // NR-1: wait for a read that started before the call (its rows may predate it), then read once more; a read
+      // that started after the call (e.g. a poll tick in between) answers as well.
+      const callSeq = seq.current;
+      for (;;) {
+        const f = flight.current;
+        if (inFlight.current !== centerId || !f || f.centerId !== centerId) break;
+        await f.promise;
+        if (f.seq > callSeq || !mounted.current) return;
+      }
+      await read();
+    },
+    [online, read, centerId],
+  );
+
+  const startedSeq = useCallback(() => seq.current, []);
 
   const s = state.centerId === centerId ? state : initial(centerId);
   let status: StaffQueueStatus;
@@ -129,5 +161,5 @@ export function useStaffQueue(centerId: string, intervalMs: number): StaffQueue 
   else if (pollIsStale(s.lastOkAt, s.checkedAt, intervalMs)) status = 'stale';
   else status = s.lastFailed ? 'reconnecting' : 'live';
 
-  return { rows: s.rows, lastOkAt: s.lastOkAt, readStartedAt: s.readStartedAt, status, refresh };
+  return { rows: s.rows, lastOkAt: s.lastOkAt, readSeq: s.readSeq, startedSeq, status, refresh };
 }
