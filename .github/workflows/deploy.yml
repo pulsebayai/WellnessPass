@@ -47,6 +47,9 @@ jobs:
           origin_re='^https://[a-z0-9-]+(\.[a-z0-9-]+)+$'
           [[ "$WEB_APP_ORIGIN" =~ $origin_re ]] || missing WEB_APP_ORIGIN
           [ -n "$VERCEL_WEB_APP_PROJECT_ID" ] || missing VERCEL_WEB_APP_PROJECT_ID
+          project_re='^prj_[A-Za-z0-9]+$'
+          [[ "$VERCEL_WEB_APP_PROJECT_ID" =~ $project_re ]] || {
+            echo "::error::web-app config invalid for $TARGET: VERCEL_WEB_APP_PROJECT_ID (expected prj_ + letters/digits)"; exit 1; }
           if [ "$TARGET" != prod ]; then
             [ -n "$VERCEL_WEB_APP_BYPASS" ] || missing VERCEL_WEB_APP_BYPASS
           fi
