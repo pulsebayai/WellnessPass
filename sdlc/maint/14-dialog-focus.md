@@ -38,4 +38,13 @@ No migration, function, workflow, native dependency or `app.json` change; no tes
 - [ ] **V1 verifier.** Red run failed for the stated reasons; full green run of the last commit incl. `android e2e` and `mobile-native-unchanged`; diff ⊆ §3; only the two approved aligned edits to existing tests.
 
 ## Handoff log
-(see below)
+### 2026-12-25 · tester · T1 red (batch W-FOCUS)
+- **Read:** CLAUDE.md, architecture.md, roadmap.md (14-B follow-ups), architect ruling 25 Dec (§2), `useWebDialog(.web).ts`, `webProps(.web).ts`, `BottomSheet.tsx`, their tests, `staff-cancel.spec.ts`, `idle.spec.ts`, `test-utils/staff.ts`, `scripts/tests/web-app-source.test.ts`.
+- **Produced:** commit 2bf8ade `test: 14 maint dialog focus (red)` (files in §3, tests in §4); draft PR #158 with label `mobile-e2e` (added before any further push).
+- **Red, local:** jest 9 failed / 86 passed in `src/lib/useWebDialog*`, `src/lib/webProps*`; `node --test scripts/tests/web-app-source.test.ts` fails only "export names of the S6 shims match their contracts" (`webSheetProps` missing). lint and typecheck 0 errors; `test-pitfalls` 14/14.
+- **Red, CI run 51739067678 (ci, head 2bf8ade):**
+  - `unit` job 159945559479 (failure): 9 failed / 1108 passed, exactly the new jest cases. Reasons: (15) the lower dialog's `onEscape` is called (expected 0 calls, received 1); (16) the lower dialog's first control is focused on Tab (expected 0 calls, received 1); (17) the web hook returns `undefined`, not `true`; native `useWebDialog` returns `undefined`, not `false`; `webSheetProps` missing (5 cases: `typeof` is "undefined" / "is not a function"). The scripts step did not run after the mobile failure (no `--no-bail`); its red is proven locally (above).
+  - `web-app e2e` job 159945559698 (failure): 6 failed / 347 passed / 20 skipped, exactly the 2 new cases in all 3 projects. Reasons: `idle.spec.ts:629` "More sheet open + idle warning…": after one Escape the More dialog is gone (`one Escape closes only the top dialog: the More sheet is still open`, element not found; the Tab walk before it passed in chromium/desktop); `staff-cancel.spec.ts:223` "reason picker by keyboard, no wait (F-2)": the toast `Token NNN cancelled.` never appears within 15 s (a key press is lost).
+- **State:** red confirmed for the stated reasons; awaiting builder (B1). Android run for 2bf8ade (label) not needed for red.
+- **Assumptions:** [Likely] the F-2 Playwright case may be timing-sensitive on a fast runner (the race is ~0.3 s); it failed in all 3 projects here. [Certain] the idle Tab walk is skipped in WebKit by design (WebKit skips buttons on Tab). [Certain] no testID needed.
+- **Next:** builder implements §2 only (5 source files); verifier then checks red run 51739067678 (jobs above), a full green run incl. `android e2e` and `mobile-native-unchanged`, diff ⊆ §3, and the two approved aligned edits only.
