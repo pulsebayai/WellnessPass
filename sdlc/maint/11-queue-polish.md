@@ -31,7 +31,7 @@ Branch `maint/11-queue-polish` (from main 8d4df3d) · R1.1 follow-ups (roadmap L
 
 **Local runs (L-9):** both files together give 8 failed / 133 passed (the 8 are the new red tests above; every existing test passes). `pnpm lint` is clean. `scripts/tests/test-pitfalls.test.ts` gives 14/14. `pnpm typecheck` gives 24 errors, all in `useStaffQueue.test.ts` and all from the missing API: TS2339 `readSeq` ×10, TS2339 `startedSeq` ×11 and TS2554 `refresh(opts)` ×3. They go away once the builder adds the ruled API, and they are expected in the red run.
 
-**CI red:** PR #PR_NUMBER (draft, label `mobile-e2e`) · run RUN_ID · `unit` job JOB_ID: RED_RESULT.
+**CI red:** PR #159 (draft, label `mobile-e2e`) · run 51739166182 (head b175185) · `unit` job 159945867377: failure, Test Suites 2 failed / 67 passed, Tests 8 failed / 1108 passed. The 8 failures are exactly the 8 red tests above, for the reasons above. The `typecheck` errors are the expected missing-API ones. android-e2e runs 51739166200 (completed) and 51739173085 (label run) were not read; this change touches tests only.
 
 **State:** S1 done. The builder may start S2.
 
