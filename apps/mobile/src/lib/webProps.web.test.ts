@@ -425,3 +425,38 @@ describe('14-B B3 webProps.web — webCheckboxProps (R46)', () => {
     expect(onToggle).not.toHaveBeenCalled();
   });
 });
+
+// 14 maint dialog-focus (batch W-FOCUS; architect ruling 25 Dec, sdlc/maint/14-dialog-focus.md; F-2 lost key press):
+// `webSheetProps(visible)` is spread on BottomSheet's `<Modal>`. While visible: a shared frozen `{}` (the slide-in
+// animation is kept). While closing: exactly a shared frozen `{ animationType: 'none' }`, so react-native-web removes
+// the closing Modal (and its ModalFocusTrap) at once instead of keeping the trap active through the 250 ms slide-out.
+describe('14 maint W-FOCUS webProps.web — webSheetProps (F-2)', () => {
+  type ModS = { webSheetProps: (visible: boolean) => Record<string, unknown> };
+  const loadSheet = () => load<ModS>('./webProps.web');
+
+  it('visible: a frozen empty object, the same one on every call', () => {
+    const m = loadSheet();
+    expect(typeof m.webSheetProps).toBe('function');
+    const p = m.webSheetProps(true);
+    expect(p).toStrictEqual({});
+    expect(Object.isFrozen(p)).toBe(true);
+    expect(Object.getOwnPropertySymbols(p)).toHaveLength(0);
+    expect(m.webSheetProps(true)).toBe(p);
+  });
+
+  it("not visible: exactly a frozen { animationType: 'none' }, the same one on every call", () => {
+    const m = loadSheet();
+    const p = m.webSheetProps(false);
+    expect(p).toStrictEqual({ animationType: 'none' });
+    expect(Object.keys(p)).toEqual(['animationType']);
+    expect(Object.isFrozen(p)).toBe(true);
+    expect(m.webSheetProps(false)).toBe(p);
+    expect(m.webSheetProps(true)).not.toBe(p);
+  });
+
+  it('spread after the Modal props: closing overrides the slide animation, open keeps it', () => {
+    const m = loadSheet();
+    expect({ animationType: 'slide', transparent: true, ...m.webSheetProps(false) }).toStrictEqual({ animationType: 'none', transparent: true });
+    expect({ animationType: 'slide', transparent: true, ...m.webSheetProps(true) }).toStrictEqual({ animationType: 'slide', transparent: true });
+  });
+});

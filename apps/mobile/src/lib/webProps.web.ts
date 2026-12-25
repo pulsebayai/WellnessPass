@@ -116,3 +116,12 @@ export function webCheckboxProps(o: { checked: boolean; onToggle: () => void }):
     },
   };
 }
+
+// 14 maint dialog-focus (W-FOCUS, F-2; architect ruling 25 Dec): spread on BottomSheet's `<Modal>` after its props.
+// While visible: the shared frozen `{}` (slide-in kept). While closing: a shared frozen `{ animationType: 'none' }`, so
+// react-native-web removes the closing Modal and its focus trap at once instead of after the 250 ms slide-out.
+const SHEET_CLOSING: Readonly<{ animationType: 'none' }> = Object.freeze({ animationType: 'none' });
+
+export function webSheetProps(visible: boolean): Readonly<{ animationType: 'none' }> | Readonly<Record<string, never>> {
+  return visible ? EMPTY : SHEET_CLOSING;
+}

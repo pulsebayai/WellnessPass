@@ -561,3 +561,135 @@ describe('14-B B3 useWebDialog.web — R47 stacked dialogs keep focus (F-7)', ()
     }
   });
 });
+
+// ---------- 14 maint dialog-focus (batch W-FOCUS; architect ruling 25 Dec, sdlc/maint/14-dialog-focus.md; roadmap
+// 14-B follow-up "stacked web dialogs — `onKey` needs an `onTop()` guard (Escape closes both, Tab can stick under the
+// idle dialog)") ----------
+// Contract (useWebDialog.web.ts only):
+//   - `onKey` acts only for the dialog on top of the module stack (first line `if (!onTop()) return;`): with two open
+//     dialogs one Escape calls only the top's `onEscape`; Tab / Shift+Tab wrap only inside the top dialog;
+//   - the keyup swallow is per entry and only the top sets it, so the handled Escape's keyup is swallowed once and the
+//     next Escape keyup reaches RNW;
+//   - once the top closed, the lower dialog is on top again and gets the next Escape;
+//   - the web hook returns `true` (BottomSheet: on web the hook owns the title focus, so no 150 ms timer).
+// The stand-in document runs every capture listener of a phase (stopPropagation does not stop listeners on the same
+// node, as in the DOM), so an unguarded lower dialog sees the same key event as the top.
+describe('14 maint W-FOCUS useWebDialog.web — only the top dialog handles keys (F-1)', () => {
+  type KNode = Focusable & { closest?: (sel: string) => unknown };
+  type KDlg = { title: KNode; first: KNode; last: KNode; onEscape: jest.Mock };
+
+  function node(): KNode {
+    const n: KNode = focusable();
+    n.focus = jest.fn(() => {
+      doc.activeElement = n;
+    });
+    return n;
+  }
+
+  function makeKDialog(): KDlg {
+    const first = node();
+    const last = node();
+    const title = node();
+    const dialog = { querySelectorAll: () => [first, last], contains: (n: unknown) => n === first || n === last || n === title };
+    title.closest = () => dialog;
+    return { title, first, last, onEscape: jest.fn() };
+  }
+
+  async function openK(d: KDlg) {
+    const useWebDialog = loadWeb();
+    const titleRef = { current: d.title };
+    return renderHook(({ open }: { open: boolean }) => useWebDialog({ open, titleRef, onEscape: d.onEscape }), {
+      initialProps: { open: true },
+    });
+  }
+
+  it('(15) stacked: one Escape calls only the top\'s onEscape; its keyup is swallowed once; after the top closes the lower one gets Escape', async () => {
+    const a = makeKDialog(); // e.g. the staff "More" sheet
+    const b = makeKDialog(); // e.g. the idle "Still there?" dialog, opened on top of it
+    const hA = await openK(a);
+    const hB = await openK(b);
+    let bOpen = true;
+    try {
+      const down = doc.dispatch('keydown', 'Escape');
+      expect(b.onEscape).toHaveBeenCalledTimes(1); // the top dialog handles the Escape
+      expect(a.onEscape).not.toHaveBeenCalled(); // the lower dialog ignores a key while another dialog is on top
+      expect(down.stopped).toBe(true);
+      expect(bubbleKeyDown).not.toHaveBeenCalled();
+
+      await hB.rerender({ open: false }); // the parent closed the top dialog on onEscape, before the key came up
+      bOpen = false;
+      doc.dispatch('keyup', 'Escape');
+      expect(escapeUps()).toBe(0); // the handled Escape keyup is swallowed
+      doc.dispatch('keyup', 'Escape');
+      expect(escapeUps()).toBe(1); // a second Escape keyup reaches RNW (swallowed once only)
+      expect(a.onEscape).not.toHaveBeenCalled();
+
+      // the lower dialog is on top again: the next Escape is its own
+      doc.dispatch('keydown', 'Escape');
+      expect(a.onEscape).toHaveBeenCalledTimes(1); // the lower dialog gets Escape once it is on top
+      expect(b.onEscape).toHaveBeenCalledTimes(1);
+      doc.dispatch('keyup', 'Escape');
+      expect(escapeUps()).toBe(1); // that Escape keyup is swallowed too
+    } finally {
+      if (bOpen) await hB.rerender({ open: false });
+      await hA.rerender({ open: false });
+      await hB.unmount();
+      await hA.unmount();
+    }
+  });
+
+  it('(16) stacked: Tab and Shift+Tab wrap only inside the top dialog; the lower dialog moves no focus', async () => {
+    const a = makeKDialog();
+    const b = makeKDialog();
+    const hA = await openK(a);
+    const hB = await openK(b);
+    try {
+      a.first.focus.mockClear();
+      a.last.focus.mockClear();
+      doc.activeElement = b.last;
+      const tab = doc.dispatch('keydown', 'Tab');
+      expect(tab.defaultPrevented).toBe(true);
+      expect(b.first.focus).toHaveBeenCalledTimes(1); // Tab from the top dialog's last control → its first
+      expect(a.first.focus).not.toHaveBeenCalled(); // the lower dialog never pulls focus on Tab
+      expect(a.last.focus).not.toHaveBeenCalled();
+      expect(doc.activeElement).toBe(b.first);
+
+      doc.activeElement = b.first;
+      const back = doc.dispatch('keydown', 'Tab', true);
+      expect(back.defaultPrevented).toBe(true);
+      expect(b.last.focus).toHaveBeenCalledTimes(1); // Shift+Tab from the top dialog's first control → its last
+      expect(a.first.focus).not.toHaveBeenCalled();
+      expect(a.last.focus).not.toHaveBeenCalled(); // the lower dialog never pulls focus on Shift+Tab
+      expect(doc.activeElement).toBe(b.last);
+
+      // a Tab in the middle of the top dialog is left to the browser by both
+      b.first.focus.mockClear();
+      b.last.focus.mockClear();
+      doc.activeElement = b.first;
+      const mid = doc.dispatch('keydown', 'Tab');
+      expect(mid.defaultPrevented).toBe(false);
+      expect(a.first.focus).not.toHaveBeenCalled();
+      expect(b.first.focus).not.toHaveBeenCalled();
+      expect(doc.activeElement).toBe(b.first);
+      expect(a.onEscape).not.toHaveBeenCalled();
+      expect(b.onEscape).not.toHaveBeenCalled();
+    } finally {
+      await hB.rerender({ open: false });
+      await hA.rerender({ open: false });
+      await hB.unmount();
+      await hA.unmount();
+    }
+  });
+
+  it('(17) the web hook returns true, open or closed (on web the hook owns the title focus)', async () => {
+    const a = makeKDialog();
+    const h = await openK(a);
+    try {
+      expect(h.result.current).toBe(true);
+      await h.rerender({ open: false });
+      expect(h.result.current).toBe(true);
+    } finally {
+      await h.unmount();
+    }
+  });
+});

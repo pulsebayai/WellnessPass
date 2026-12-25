@@ -215,6 +215,44 @@ test.describe('web staff cancel, refund and Not served (14-B B3; Maestro staff-c
     }
   });
 
+  // 14 maint dialog-focus (batch W-FOCUS, F-2; architect ruling 25 Dec, sdlc/maint/14-dialog-focus.md): the same
+  // keyboard cancel with NO wait for the token menu to leave. The test above keeps its 24 Dec wait (c6c1a1f); here the
+  // chip and the primary are pressed right after the cancel sheet's title has focus, while the token menu's Modal may
+  // still be sliding out (RNW keeps its ModalFocusTrap active for 250 ms; BottomSheet's 150 ms title timer can steal
+  // focus). Red before the fix: a key press is lost (no POST, or the chip's Enter never chose the reason).
+  test('reason picker by keyboard, no wait (F-2): Enter on a chip and on "Cancel visit" right after the title focus → exactly one POST, toast', async ({ page }) => {
+    test.skip(!hasServiceKey(), NEEDS_KEY);
+    const actorId = await platformAdminId();
+    const center = await staffCenter();
+    const staff = await poolStaffAt([center]);
+    try {
+      const a = await checkedInMember(center, actorId);
+      await signInToQueue(page, staff, center.name);
+      await expectPrimary(page, 'tea', a.tokenNo, 'Start preparing');
+      const posts = recordPosts(page, isQueueActionPost);
+      await openCancelSheet(page, 'tea', a.tokenNo);
+      await waitFocusOn(page, `Cancel token ${tokenText(a.tokenNo)}?`);
+      const chip = page.getByRole('radio', { name: 'Ordered by mistake', exact: true });
+      await chip.focus();
+      await page.keyboard.press('Enter');
+      const primary = page.getByRole('button', { name: 'Cancel visit', exact: true });
+      await primary.focus();
+      await page.keyboard.press('Enter');
+      await expect(page.getByText(`Token ${tokenText(a.tokenNo)} cancelled.`, { exact: true }), 'no key press lost: the cancel is sent and answered').toBeVisible({ timeout: 15_000 });
+      await page.waitForTimeout(500);
+      expect(posts.list.length, 'exactly one queue-action POST').toBe(1);
+      const body = (posts.list[0] as SentPost).body;
+      expect(body.action).toBe('cancel');
+      expect(body.visitId).toBe(a.visitId);
+      expect(body.reason, 'the chip chosen by Enter is the reason').toBe('Ordered by mistake');
+      expect(body.refund, 'refund unchecked by default (D-03)').toBe(false);
+      expect(await visitStatus(a.visitId)).toEqual({ status: 'cancelled', end_reason: 'staff_cancelled' });
+      expect((await visitLedger(a.visitId)).rows.map((r) => r.entry_type), 'no refund: only the debit').toEqual(['debit']);
+    } finally {
+      await endVisits(center, staff);
+    }
+  });
+
   // Mouse control for the keyboard test above (from the 24 Dec diag run 51614664546): the same cancel by clicks only.
   test('cancel by mouse: click "Ordered by mistake", click "Cancel visit" → toast; visit cancelled', async ({ page }) => {
     test.skip(!hasServiceKey(), NEEDS_KEY);

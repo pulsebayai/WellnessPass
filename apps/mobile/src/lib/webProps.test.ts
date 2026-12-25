@@ -173,3 +173,27 @@ describe('14-B B3 webProps (native) — webCheckboxProps (R46)', () => {
     expect(props).toEqual({ accessibilityRole: 'checkbox' });
   });
 });
+
+// 14 maint dialog-focus (batch W-FOCUS; architect ruling 25 Dec, sdlc/maint/14-dialog-focus.md): the native
+// `webSheetProps(visible)` returns the very same frozen empty object as every other helper, so the spread on
+// BottomSheet's `<Modal>` adds no prop on Android (its `animationType="slide"` is unchanged, open or closing).
+describe('14 maint W-FOCUS webProps (native) — webSheetProps', () => {
+  type ModS = Mod & { webSheetProps: (visible: boolean) => object };
+
+  it('webSheetProps(true|false) is the same frozen {} as the S6 helpers', () => {
+    const m = load<ModS>('./webProps');
+    expect(typeof m.webSheetProps).toBe('function');
+    const base = m.webTextInputProps('pin');
+    for (const p of [m.webSheetProps(true), m.webSheetProps(false)]) {
+      expect(p).toBe(base);
+      expect(Object.isFrozen(p)).toBe(true);
+      expect(Object.keys(p)).toHaveLength(0);
+      expect(Object.getOwnPropertySymbols(p)).toHaveLength(0);
+    }
+  });
+
+  it('spreading it adds no prop (native Modal keeps animationType "slide")', () => {
+    const m = load<ModS>('./webProps');
+    expect({ animationType: 'slide', ...m.webSheetProps(false) }).toEqual({ animationType: 'slide' });
+  });
+});

@@ -51,3 +51,9 @@ export function webInertProps(_hidden: boolean): Readonly<Record<string, never>>
 export function webCheckboxProps(_o: { checked: boolean; onToggle: () => void }): Readonly<Record<string, never>> {
   return NONE;
 }
+
+// 14 maint dialog-focus (W-FOCUS, F-2): BottomSheet's Modal animation on web. Native: the same frozen empty object, so
+// the native Modal keeps `animationType="slide"` open or closing.
+export function webSheetProps(_visible: boolean): Readonly<Record<string, never>> {
+  return NONE;
+}

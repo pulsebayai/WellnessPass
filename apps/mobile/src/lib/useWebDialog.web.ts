@@ -11,6 +11,9 @@
 // `focusout` to nowhere (`relatedTarget` null, e.g. the closing sheet's DOM was removed) focuses its title next frame.
 // R47b: each open dialog records `last`, the last element inside it that received focus while on top; an escape
 // returns focus to `last` if it is still in the page and inside the dialog, else to the title.
+// 14 maint dialog-focus (W-FOCUS, F-1): only the dialog on top handles keys (`onKey` returns unless on top), so one
+// Escape closes only the top dialog and Tab never wraps into a lower one; only the top sets its keyup swallow. The hook
+// returns `true`: on web it owns the title focus (BottomSheet then starts no title timer of its own).
 import { useEffect, useRef, type RefObject } from 'react';
 
 type Node_ = {
@@ -73,7 +76,7 @@ function tabbables(dialog: Node_): Node_[] {
   });
 }
 
-export function useWebDialog({ open, titleRef, onEscape }: { open: boolean; titleRef: RefObject<unknown>; onEscape: () => void }): void {
+export function useWebDialog({ open, titleRef, onEscape }: { open: boolean; titleRef: RefObject<unknown>; onEscape: () => void }): boolean {
   const escRef = useRef(onEscape);
   escRef.current = onEscape;
 
@@ -95,6 +98,7 @@ export function useWebDialog({ open, titleRef, onEscape }: { open: boolean; titl
     let swallowKeyUp = false;
 
     const onKey = (e: KeyEv) => {
+      if (!onTop()) return;
       if (e.key === 'Escape') {
         e.preventDefault?.();
         e.stopPropagation?.();
@@ -188,4 +192,6 @@ export function useWebDialog({ open, titleRef, onEscape }: { open: boolean; titl
       }
     };
   }, [open, titleRef]);
+
+  return true;
 }
