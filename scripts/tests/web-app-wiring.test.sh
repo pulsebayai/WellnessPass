@@ -686,8 +686,11 @@ for n in "${R39_NAMES[@]}"; do
 done
 if [ "$i_wapp" -ge 0 ]; then
   wapp_env="$(step_env_names "${STEPS[$i_wapp]}" | sort | tr '\n' ' ')"
-  check "R39: \"Web app (Vercel, prebuilt)\" env is exactly its S13 set (got: $wapp_env)" \
-    test "$wapp_env" = 'EXPO_PUBLIC_SENTRY_DSN EXPO_PUBLIC_SUPABASE_ANON_KEY EXPO_PUBLIC_SUPABASE_URL EXPO_PUBLIC_WP_ENV VERCEL_ORG_ID VERCEL_PROJECT_ID VERCEL_TOKEN '
+  # Approved aligned edit, 25 Dec, fix-forward alias (owner rule 23 Dec: aligned or stricter test edits count as
+  # approved): the exact set gains exactly WEB_APP_ORIGIN (public vars. value, not a secret; R39 unaffected), which the
+  # alias of the fixed host needs (case 20 pins the line).
+  check "R39: \"Web app (Vercel, prebuilt)\" env is exactly its S13 set + WEB_APP_ORIGIN (got: $wapp_env)" \
+    test "$wapp_env" = 'EXPO_PUBLIC_SENTRY_DSN EXPO_PUBLIC_SUPABASE_ANON_KEY EXPO_PUBLIC_SUPABASE_URL EXPO_PUBLIC_WP_ENV VERCEL_ORG_ID VERCEL_PROJECT_ID VERCEL_TOKEN WEB_APP_ORIGIN '
 fi
 if [ "$i_cors" -ge 0 ]; then
   cors_env="$(step_env_names "${STEPS[$i_cors]}" | sort | tr '\n' ' ')"
@@ -808,6 +811,126 @@ STUB
   check 'web-app step: the ::error:: line is fixed (identical for dev, staging and prod)' \
     test "$(grep -v '^$' <<<"$errs" | sort -u | grep -c .)" = 1
   rm -rf "$T19"
+fi
+
+# 20. Fix-forward from 14-B B8 (dev regression dispatch 51651099603 on main 264e9ec): on dev/staging the web-app deploy
+#     is a preview deployment, and nothing pointed the fixed host (vars.WEB_APP_ORIGIN) at it, so the hosted web-app
+#     tests ran against an earlier build. The console step "Web (Vercel)" aliases through the Vercel REST API; the web
+#     app now does the same. Pinned: (a) the step env holds exactly one line `WEB_APP_ORIGIN: ${{ vars.WEB_APP_ORIGIN }}`
+#     (case 18 pins the set); (b) dev/staging with an origin: after the captured URL, one GET
+#     api.vercel.com/v13/deployments/<deployment host>?teamId=$VERCEL_ORG_ID and one POST
+#     api.vercel.com/v2/deployments/<id>/aliases?teamId=$VERCEL_ORG_ID, both with the bearer token, whose alias is
+#     exactly the origin's host (no scheme, no slash); exit 0 and a summary line naming the origin; (c) lookup failure,
+#     lookup without an id, or alias failure → exit 1 with one fixed `::error::` line (identical for every cause and
+#     target), printing no token, team, project or deployment id and no API body, and no alias summary line; (d) prod
+#     (`--prod` moves the production domain) and an empty origin (step 0 refuses that on hosted targets; cases 11/19 run
+#     without it) make no Vercel API call. Stubs as cases 11/19; nothing reaches Vercel.
+echo "# 20. deploy.yml web-app deploy points the fixed host (WEB_APP_ORIGIN) at the new deployment on dev/staging"
+mapfile -d $'\036' -t STEPS < <(all_steps <<<"$DJ")
+i_f20=$(named_step 'Web app (Vercel, prebuilt)')
+if [ "$i_f20" -lt 0 ]; then
+  bad "deploy.yml: step \"Web app (Vercel, prebuilt)\" found once (index $i_f20)"
+else
+  F20_STEP="${STEPS[$i_f20]}"
+  F20_RUN="$(run_of "$F20_STEP")"
+  check 'web-app step env: exactly one line `WEB_APP_ORIGIN: ${{ vars.WEB_APP_ORIGIN }}` and no other WEB_APP_ORIGIN mapping' \
+    bash -c '[ "$(grep -Fxc "          WEB_APP_ORIGIN: \${{ vars.WEB_APP_ORIGIN }}" <<<"$1")" = 1 ] &&
+      [ "$(grep -Ec "^[[:space:]]+WEB_APP_ORIGIN:" <<<"$1")" = 1 ]' _ "$F20_STEP"
+  check 'web-app step run: never echoes/printfs $VERCEL_TOKEN, $VERCEL_ORG_ID or $VERCEL_PROJECT_ID' \
+    bash -c '! grep -E "(echo|printf)" <<<"$1" | grep -Eq "\\\$\{?VERCEL_(TOKEN|ORG_ID|PROJECT_ID)"' _ "$F20_RUN"
+  T20="$(mktemp -d)"; mkdir -p "$T20/bin" "$T20/work"
+  # F20_MODE: ok | lookup_fail (v13 HTTP error) | lookup_noid (v13 200 without id) | alias_fail (alias POST HTTP error)
+  for b in pnpm npx curl; do
+    cat > "$T20/bin/$b" <<STUB
+#!/usr/bin/env bash
+printf '%s\n' "$b \$*" >> "$T20/calls.log"
+if [ "$b" = npx ]; then
+  case "\$*" in *" deploy "*|*" deploy") echo "https://wellnesspass-app-planted-x1.vercel.app"; exit 0 ;; esac
+fi
+if [ "$b" = curl ]; then
+  case "\$*" in
+    *api.vercel.com/v13/deployments/*)
+      case "\$F20_MODE" in
+        lookup_fail) echo 'curl: (22) The requested URL returned error: 403' >&2; exit 22 ;;
+        lookup_noid) echo '{"error":{"code":"not_found","message":"planted20 body"}}'; exit 0 ;;
+        *) echo '{"id":"dpl_planted20","url":"wellnesspass-app-planted-x1.vercel.app","readyState":"READY"}'; exit 0 ;;
+      esac ;;
+    *api.vercel.com/v2/deployments/*/aliases*)
+      case "\$F20_MODE" in
+        alias_fail) echo 'curl: (22) The requested URL returned error: 409' >&2; exit 22 ;;
+        *) echo '{"uid":"als_planted20","alias":"planted20-alias","created":"2026-12-25T00:00:00.000Z"}'; exit 0 ;;
+      esac ;;
+  esac
+  echo '{"id":"dpl_planted20"}'
+fi
+if [ "$b" = pnpm ] && [ "\$1" = build:web-app ]; then mkdir -p .vercel/output/static && echo '<!doctype html>' > .vercel/output/static/index.html && echo '{"version":3}' > .vercel/output/config.json; fi
+exit 0
+STUB
+    chmod +x "$T20/bin/$b"
+  done
+  F20_ORIGIN='https://wellnesspass-app-planted20.vercel.app'
+  F20_HOST='wellnesspass-app-planted20.vercel.app'
+  f20_run() { # target, mode, origin → sets rc20, out20, sum20, calls20
+    : > "$T20/calls.log"; : > "$T20/summary.md"; rm -rf "$T20/work/.vercel"
+    out20="$(cd "$T20/work" && env -i PATH="$T20/bin:$PATH" HOME="$T20" F20_MODE="$2" TARGET="$1" WEB_APP_ORIGIN="$3" \
+      VERCEL_TOKEN=tok_planted20 VERCEL_ORG_ID=team_planted20 VERCEL_PROJECT_ID=prj_planted20 \
+      EXPO_PUBLIC_SUPABASE_URL=https://abcdefghijklmnopqrst.supabase.co EXPO_PUBLIC_SUPABASE_ANON_KEY=sb_publishable_planted20 \
+      EXPO_PUBLIC_SENTRY_DSN= EXPO_PUBLIC_WP_ENV="$1" GITHUB_STEP_SUMMARY="$T20/summary.md" GITHUB_SHA=0000000 \
+      GITHUB_WORKSPACE="$T20/work" bash --noprofile --norc -e -c "$F20_RUN" 2>&1)"
+    rc20=$?
+    sum20="$(cat "$T20/summary.md")"
+    calls20="$(cat "$T20/calls.log")"
+  }
+  NOVAL_RE='tok_planted20|team_planted20|prj_planted20|dpl_planted20|als_planted20|planted20 body'
+  errs20=""
+  for tgt in dev staging; do
+    f20_run "$tgt" ok "$F20_ORIGIN"
+    check "web-app step ($tgt, origin set): exits 0 (rc $rc20)" test "$rc20" = 0
+    look="$(grep -E '^curl .*api\.vercel\.com/v13/deployments/' <<<"$calls20" || true)"
+    alias="$(grep -E '^curl .*api\.vercel\.com/v2/deployments/[^ /?]+/aliases' <<<"$calls20" || true)"
+    check "web-app step ($tgt): exactly one v13 deployment lookup, for the captured deployment host, scoped to the team" \
+      bash -c '[ "$(grep -c . <<<"$1")" = 1 ] &&
+        grep -Fq "https://api.vercel.com/v13/deployments/wellnesspass-app-planted-x1.vercel.app?teamId=team_planted20" <<<"$1"' _ "$look"
+    check "web-app step ($tgt): exactly one alias POST, to the looked-up deployment id, scoped to the team" \
+      bash -c '[ "$(grep -c . <<<"$1")" = 1 ] &&
+        grep -Fq "https://api.vercel.com/v2/deployments/dpl_planted20/aliases?teamId=team_planted20" <<<"$1" &&
+        grep -Eq "(^| )-X[[:space:]]*POST( |$)|(^| )--request[[:space:]]+POST( |$)" <<<"$1"' _ "$alias"
+    check "web-app step ($tgt): both API calls carry the bearer token" \
+      bash -c 'grep -Fq "Authorization: Bearer tok_planted20" <<<"$1" && grep -Fq "Authorization: Bearer tok_planted20" <<<"$2"' _ "$look" "$alias"
+    check "web-app step ($tgt): the alias is exactly the host of WEB_APP_ORIGIN ($F20_HOST; no scheme, no slash)" \
+      bash -c 'grep -Eq "\"alias\"[[:space:]]*:[[:space:]]*\"wellnesspass-app-planted20\.vercel\.app\"" <<<"$1" &&
+        [ "$(grep -Eo "\"alias\"[[:space:]]*:[[:space:]]*\"[^\"]*\"" <<<"$1" | sort -u | grep -c .)" = 1 ]' _ "$alias"
+    check "web-app step ($tgt): order = vercel deploy, then the lookup, then the alias POST" bash -c '
+      d="$(grep -nE "^npx .*vercel@[^ ]+ deploy" <<<"$1" | head -n 1 | cut -d: -f1)"
+      l="$(grep -nE "^curl .*api\.vercel\.com/v13/deployments/" <<<"$1" | head -n 1 | cut -d: -f1)"
+      a="$(grep -nE "^curl .*/aliases" <<<"$1" | head -n 1 | cut -d: -f1)"
+      [ -n "$d" ] && [ -n "$l" ] && [ -n "$a" ] && [ "$d" -lt "$l" ] && [ "$l" -lt "$a" ]' _ "$calls20"
+    check "web-app step ($tgt): the summary names the fixed origin" grep -Fq "$F20_ORIGIN" <<<"$sum20"
+    check "web-app step ($tgt, ok): no ::error:: line" bash -c '! grep -q "::error::" <<<"$1"' _ "$out20"
+    check "web-app step ($tgt, ok): no token, team, project or deployment id in the output or the summary" \
+      bash -c '! grep -Eq "$1" <<<"$2$3"' _ "$NOVAL_RE" "$out20" "$sum20"
+    for mode in lookup_fail lookup_noid alias_fail; do
+      f20_run "$tgt" "$mode" "$F20_ORIGIN"
+      check "web-app step ($tgt, $mode): exits 1 (rc $rc20)" test "$rc20" = 1
+      e="$(grep -E '^::error::' <<<"$out20" || true)"
+      check "web-app step ($tgt, $mode): exactly one ::error:: line" test -n "$e" -a "$(grep -c . <<<"$e")" = 1
+      check "web-app step ($tgt, $mode): the ::error:: line prints no value (ids, token, URL, host, API body)" \
+        bash -c '[ -n "$1" ] && ! grep -Eq "planted|VERCEL_|https?://|vercel\.app|dpl_|tok_|team_|prj_" <<<"$1"' _ "$e"
+      check "web-app step ($tgt, $mode): no token, team, project or deployment id or API body in the output or the summary" \
+        bash -c '! grep -Eq "$1" <<<"$2$3"' _ "$NOVAL_RE" "$out20" "$sum20"
+      check "web-app step ($tgt, $mode): no summary line naming the fixed origin" bash -c '! grep -Fq "$1" <<<"$2"' _ "$F20_HOST" "$sum20"
+      errs20+="$e"$'\n'
+    done
+    f20_run "$tgt" ok ''
+    check "web-app step ($tgt, origin empty): exits 0 and makes no Vercel API call (step 0 refuses an empty origin)" \
+      bash -c '[ "$1" = 0 ] && ! grep -q "api\.vercel\.com" <<<"$2"' _ "$rc20" "$calls20"
+  done
+  check 'web-app step: the alias ::error:: line is fixed (identical for every cause and for dev and staging)' \
+    test "$(grep -v '^$' <<<"$errs20" | sort -u | grep -c .)" = 1
+  f20_run prod ok "$F20_ORIGIN"
+  check "web-app step (prod, origin set): exits 0 (rc $rc20) and makes no Vercel API call (--prod moves the domain)" \
+    bash -c '[ "$1" = 0 ] && ! grep -q "api\.vercel\.com" <<<"$2"' _ "$rc20" "$calls20"
+  rm -rf "$T20"
 fi
 
 if [ "$fail" -ne 0 ]; then echo "web-app-wiring: FAILURES"; exit 1; fi
