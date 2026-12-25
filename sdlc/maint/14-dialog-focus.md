@@ -34,7 +34,7 @@ No migration, function, workflow, native dependency or `app.json` change; no tes
 
 ## 5. Steps (single loop: one `test:` commit, one red run, one builder pass, one green run (incl. `mobile-e2e` android), one verifier pass)
 - [x] **T1 tester (red).** Tests above; local unit red; push; draft PR + `mobile-e2e` label; red confirmed in CI (`unit`, `web-app e2e`).
-- [ ] **B1 builder.** §2 only, files ⊆ §3 source list.
+- [x] **B1 builder.** §2 only, files ⊆ §3 source list.
 - [ ] **V1 verifier.** Red run failed for the stated reasons; full green run of the last commit incl. `android e2e` and `mobile-native-unchanged`; diff ⊆ §3; only the two approved aligned edits to existing tests.
 
 ## Handoff log
@@ -48,3 +48,13 @@ No migration, function, workflow, native dependency or `app.json` change; no tes
 - **State:** red confirmed for the stated reasons; awaiting builder (B1). Android run for 2bf8ade (label) not needed for red.
 - **Assumptions:** [Likely] the F-2 Playwright case may be timing-sensitive on a fast runner (the race is ~0.3 s); it failed in all 3 projects here. [Certain] the idle Tab walk is skipped in WebKit by design (WebKit skips buttons on Tab). [Certain] no testID needed.
 - **Next:** builder implements §2 only (5 source files); verifier then checks red run 51739067678 (jobs above), a full green run incl. `android e2e` and `mobile-native-unchanged`, diff ⊆ §3, and the two approved aligned edits only.
+
+### 2026-12-25 · builder · B1 (batch W-FOCUS)
+- **Read:** CLAUDE.md, architecture.md, roadmap.md (14-B follow-ups), this file (§2 ruling, §3, tester handoff), the 5 source files, the new/extended tests.
+- **Produced:** commit 898252b `build: 14 maint dialog focus`, exactly the 5 §3 source files: `useWebDialog.web.ts` (`onKey` first line `if (!onTop()) return;`, keyup swallow stays per entry and is set only by the top; returns `true`); `useWebDialog.ts` (native returns `false`, type `boolean`, no React hook); `webProps.ts` `webSheetProps` (shared frozen `{}`); `webProps.web.ts` `webSheetProps` (`visible ? EMPTY : frozen { animationType: 'none' }`, shared objects); `BottomSheet.tsx` (`close` + `webOwnsTitleFocus = useWebDialog(...)` moved above the focus effect, open-branch timer only if `!webOwnsTitleFocus`, close branch unchanged; `{...webSheetProps(visible)}` after `accessibilityLabel` on `<Modal>`). No test path touched, no testID, no accessibility prop, no native dep or `app.json` change.
+- **Local:** `pnpm lint` 0, `pnpm typecheck` 0, mobile jest 70/70 suites, 1117/1117 (a first full run had 123 failures in one suite and passed unchanged on the next two runs; not reproduced, logged as load flake); `scripts/tests/run.sh fast` rc 0.
+- **Green, attempt 1, no re-run:** ci 51747905487 success (all jobs; `unit` 159974904998 incl. `mobile-native-unchanged` ok, fingerprint f52c692 unchanged; `web-app e2e` 159974904951: 353 passed / 20 skipped / 0 failed, incl. the F-1 idle and F-2 staff-cancel cases in all 3 projects); android-e2e 51747905424 success (job 159973802085: 26/26 flows, `#44 summary: … failed=0 phone_input=0 crash_anr=0 relaunch=0 settle_timeout=0`; E2E APK built fresh because the mobile source changed).
+- **Deviations from plan:** none.
+- **State:** B1 done; fix attempts used 0 of 3.
+- **Assumptions:** [Certain] native behaviour identical (native hook returns `false`, so the 150 ms title timer still runs; `webSheetProps` native = shared `{}`). [Likely] the eslint `react-hooks/exhaustive-deps` rule does not flag `webOwnsTitleFocus` (lint 0 with `--max-warnings=0`); it is a per-platform constant.
+- **Next:** verifier V1: red run 51739067678 (jobs `unit` 159945559479, `web-app e2e` 159945559698), green ci 51747905487 + android-e2e 51747905424 on 898252b, diff ⊆ §3, only the two approved aligned test edits.
