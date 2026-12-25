@@ -325,8 +325,9 @@ function QueueWorkspace({
   const keepsOpen = useRef(new Map<string, boolean>());
   /** 11 B9 I-1: card keys whose in-flight or unanswered request ends the token (Mark served, Tea done). */
   const ending = useRef(new Set<string>());
-  /** 11 B9 IR-1 (read-based rule): card key → time of an own ending tap (Mark served, Tea done, cancel) until the
-   *  first good read started after it has landed; that read raises no background notice for the card. */
+  /** 11 B9 IR-1 (read-based rule): card key → the read number (`startedSeq()`, maint F-1) at an own ending tap
+   *  (Mark served, Tea done, cancel) until the first good read started after it has landed (`readSeq > tapSeq`);
+   *  that read raises no background notice for the card. */
   const ownTap = useRef(new Map<string, number>());
 
   const mounted = useRef(true);
@@ -481,7 +482,7 @@ function QueueWorkspace({
         if (step === 'ready' || step === 'served') {
           ending.current.add(cardKey);
           acted.current.set(cardKey, Date.now());
-          ownTap.current.set(cardKey, Date.now());
+          ownTap.current.set(cardKey, queueRef.current.startedSeq());
         } else {
           ending.current.delete(cardKey);
         }
@@ -493,7 +494,7 @@ function QueueWorkspace({
         begin(cardKey);
         if (ending.current.has(cardKey)) {
           acted.current.set(cardKey, Date.now());
-          ownTap.current.set(cardKey, Date.now());
+          ownTap.current.set(cardKey, queueRef.current.startedSeq());
         }
         const outcome = await actions.retry(cardKey);
         afterOutcome(cardKey, outcome);
@@ -626,16 +627,17 @@ function QueueWorkspace({
   // 11 B9 I-1: an own cancel is stamped when it is sent (a read may land before its answer, or after a no answer that
   // committed); the stamp stays on no answer and a definite refusal other than `not_owner`/`state_changed` clears it.
   // IR-1: also re-stamped when the cancel ends with no answer and when the sheet closes in that state.
-  const onCancelSending = useCallback(() => {
+  const onCancelNoAnswer = useCallback(() => {
     const now = Date.now();
     cancelKeys(cancelTarget).forEach((k) => acted.current.set(k, now));
   }, [cancelTarget]);
   // IR-1 read-based rule: only the sends (submit, Try again) count as the own tap.
   const onCancelTap = useCallback(() => {
     const now = Date.now();
+    const tapSeq = queueRef.current.startedSeq();
     cancelKeys(cancelTarget).forEach((k) => {
       acted.current.set(k, now);
-      ownTap.current.set(k, now);
+      ownTap.current.set(k, tapSeq);
     });
   }, [cancelTarget]);
 
@@ -725,9 +727,10 @@ function QueueWorkspace({
           if (node) AccessibilityInfo.sendAccessibilityEvent(node, 'focus');
         });
       // 11 B9 N-6 (ux §2e, §13): closed after a no answer → one read at once (the takeover may have landed), with no
-      // toast, beat or announcement; the retry key dies with the sheet. NR-1: focus is chosen once that read settled.
+      // toast, beat or announcement; the retry key dies with the sheet. NR-1: focus is chosen once a read started
+      // after the close has settled (a poll already in flight is waited for, then read once more).
       if (r?.unconfirmed) {
-        void queueRef.current.refresh().then(
+        void queueRef.current.refresh({ fresh: true }).then(
           () => focusBack(true),
           () => focusBack(true),
         );
@@ -822,16 +825,17 @@ function QueueWorkspace({
 
   // 11 B4 (ux §2h): background changes to this phone's own open token, seen by comparing reads (never its own tap).
   const prevMine = useRef<{ key: string; kind: Kind; tokenNo: number } | null>(null);
-  const readStartedAt = queue.readStartedAt;
+  const readSeq = queue.readSeq;
   useEffect(() => {
     if (!rows) return;
     // 11 B9 IR-1: the first good read started after an own ending tap answers for that tap (it may show the tap's
     // effect however late it lands, e.g. after hung reads on a black-holed link); it is consumed here, so later reads
-    // (a colleague's takeover) raise the notice again. The 10 s rule below still applies as well.
+    // (a colleague's takeover) raise the notice again. The 10 s rule below still applies as well. Maint F-1: "started
+    // after" is by read number (`readSeq > tapSeq`), not by clock, so a read started in the tap's millisecond is not it.
     const ownRead = new Set<string>();
-    if (readStartedAt !== null) {
-      for (const [k, at] of ownTap.current) {
-        if (readStartedAt >= at) {
+    if (readSeq !== null) {
+      for (const [k, tapSeq] of ownTap.current) {
+        if (readSeq > tapSeq) {
           ownRead.add(k);
           ownTap.current.delete(k);
         }
@@ -851,8 +855,8 @@ function QueueWorkspace({
     } else if (!r || stateOf(prev.kind, r) === 'cancelled') {
       showNotice(`Token ${token} is no longer in the queue.`);
     }
-    // rows and readStartedAt change together (one good read, one state update).
-  }, [rows, readStartedAt, showNotice]);
+    // rows and readSeq change together (one good read, one state update).
+  }, [rows, readSeq, showNotice]);
 
   // Per counter tab: the sections of the current filter (ux §2c/§2d), from the shown rows (held ones included).
   const sections = useMemo(() => {
@@ -1348,7 +1352,7 @@ function QueueWorkspace({
           onClose={closeCancel}
           onRefused={onCancelRefused}
           onSending={onCancelTap}
-          onNoAnswer={onCancelSending}
+          onNoAnswer={onCancelNoAnswer}
         />
       ) : null}
       {takeTarget ? (
