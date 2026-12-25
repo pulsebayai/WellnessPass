@@ -92,6 +92,12 @@
 #      `${{ secrets.<NAME> }}` expression; "Web app (Vercel, prebuilt)" keeps exactly its S13 env; no step's run
 #      references one of the three without it in its own env; every step running the supabase CLI holds the access
 #      token; "Database migrations + Edge Functions" and "Web (Vercel)" are otherwise unchanged.
+# maint 14-deploy-hardening C1 (architect ruling 25 Dec, owner default; sdlc/maint/14-deploy-hardening.md):
+#  21. deploy.yml step 0 refuses a VERCEL_WEB_APP_PROJECT_ID that is not `^prj_[A-Za-z0-9]+$` on every target, after
+#      the empty check (an empty id still prints "missing", never "invalid"), with exactly the fixed line
+#      `::error::web-app config invalid for <target>: VERCEL_WEB_APP_PROJECT_ID (expected prj_ + letters/digits)`,
+#      a non-zero exit and no planted value; a valid id exits 0 on every target. Case 8's planted id loses its inner `_`
+#      (approved aligned edit).
 # Never reads or prints a secret value.
 set -uo pipefail
 export LC_ALL=C
@@ -377,7 +383,7 @@ else
       _ "$var" "$expr" "$PRE" "$DJ_ENV"
   done
   T13="$(mktemp -d)"
-  PLANT_PRJ='prj_planted_7f3aZq1'
+  PLANT_PRJ='prj_planted7f3aZq1'   # maint 14-deploy-hardening C1 (approved aligned edit): no `_` after prj_ (case 21 rule)
   PLANT_BYP='bypass_planted_9q2Xw4'
   GOOD_ORIGIN='https://wellnesspass-app-dev.vercel.app'
   # run_pre <target> <origin> <project id> <bypass> → sets PRE_RC, PRE_OUT
@@ -931,6 +937,52 @@ STUB
   check "web-app step (prod, origin set): exits 0 (rc $rc20) and makes no Vercel API call (--prod moves the domain)" \
     bash -c '[ "$1" = 0 ] && ! grep -q "api\.vercel\.com" <<<"$2"' _ "$rc20" "$calls20"
   rm -rf "$T20"
+fi
+
+# 21. maint 14-deploy-hardening C1 (architect ruling 25 Dec, owner default): step 0 validates the project id format.
+echo "# 21. deploy.yml step 0: VERCEL_WEB_APP_PROJECT_ID must match ^prj_[A-Za-z0-9]+\$ (fixed ::error::, no value)"
+mapfile -d $'\036' -t STEPS < <(all_steps <<<"$DJ")
+i_f21=$(only_step 'web-app config missing for')
+if [ "$i_f21" -lt 0 ]; then
+  bad "deploy.yml: step 0 not found once (index $i_f21)"
+else
+  F21_RUN="$(run_of "${STEPS[$i_f21]}")"
+  T21="$(mktemp -d)"
+  f21_run() { # target, project id → sets rc21, out21 (stdout + stderr + summary/output/env files)
+    : > "$T21/summary.md"
+    local byp='bypass_planted21'; [ "$1" = prod ] && byp=''
+    out21="$(cd "$T21" && env -i PATH="$PATH" HOME="$T21" TARGET="$1" WEB_APP_ORIGIN="https://wellnesspass-app-$1.vercel.app" \
+      VERCEL_WEB_APP_PROJECT_ID="$2" VERCEL_WEB_APP_BYPASS="$byp" GITHUB_STEP_SUMMARY="$T21/summary.md" \
+      GITHUB_OUTPUT="$T21/out" GITHUB_ENV="$T21/env" bash --noprofile --norc -e -c "$F21_RUN" 2>&1)"
+    rc21=$?
+    out21="$out21$(cat "$T21/summary.md" "$T21/out" "$T21/env" 2>/dev/null)"
+  }
+  # The ruling's malformed shapes; ids that can carry one hold the marker `planted21` so a printed value is caught.
+  F21_BAD=('prj_' 'prj-planted21' 'PRJ_planted21' 'planted21' ' prj_planted21' 'prj_planted21_1' $'prj_planted21\n')
+  errs21=""
+  for tgt in dev staging prod; do
+    want="::error::web-app config invalid for $tgt: VERCEL_WEB_APP_PROJECT_ID (expected prj_ + letters/digits)"
+    for id in "${F21_BAD[@]}"; do
+      shown="$(printf '%q' "$id")"
+      f21_run "$tgt" "$id"
+      check "step 0 ($tgt, VERCEL_WEB_APP_PROJECT_ID=$shown): exits non-zero (rc $rc21)" test "$rc21" != 0
+      check "step 0 ($tgt, VERCEL_WEB_APP_PROJECT_ID=$shown): prints exactly the fixed line \"$want\"" \
+        bash -c '[ "$(grep -Fxc -- "$1" <<<"$2")" = 1 ]' _ "$want" "$out21"
+      check "step 0 ($tgt, VERCEL_WEB_APP_PROJECT_ID=$shown): no value printed, no \"present\" line" \
+        bash -c '! grep -Eq "planted|web-app config present" <<<"$1"' _ "$out21"
+      errs21+="$(grep -E '^::error::' <<<"$out21" || true)"$'\n'
+    done
+    f21_run "$tgt" 'prj_planted21AbC9'
+    check "step 0 ($tgt, valid id prj_ + letters/digits): exits 0 (rc $rc21), no ::error::, no value printed" \
+      bash -c '[ "$1" = 0 ] && ! grep -Eq "::error::|planted" <<<"$2"' _ "$rc21" "$out21"
+    f21_run "$tgt" ''
+    check "step 0 ($tgt, id empty): still \"missing\" (empty check first), never \"invalid\"" \
+      bash -c '[ "$1" != 0 ] && grep -Fq "web-app config missing for $3: VERCEL_WEB_APP_PROJECT_ID" <<<"$2" &&
+        ! grep -Fq "web-app config invalid" <<<"$2"' _ "$rc21" "$out21" "$tgt"
+  done
+  check 'step 0: the invalid-id ::error:: line is the same for every malformed shape (one per target, 3 in all)' \
+    test "$(grep -v '^$' <<<"$errs21" | sort -u | grep -c .)" = 3
+  rm -rf "$T21"
 fi
 
 if [ "$fail" -ne 0 ]; then echo "web-app-wiring: FAILURES"; exit 1; fi
