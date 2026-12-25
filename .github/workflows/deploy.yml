@@ -47,6 +47,9 @@ jobs:
           origin_re='^https://[a-z0-9-]+(\.[a-z0-9-]+)+$'
           [[ "$WEB_APP_ORIGIN" =~ $origin_re ]] || missing WEB_APP_ORIGIN
           [ -n "$VERCEL_WEB_APP_PROJECT_ID" ] || missing VERCEL_WEB_APP_PROJECT_ID
+          project_re='^prj_[A-Za-z0-9]+$'
+          [[ "$VERCEL_WEB_APP_PROJECT_ID" =~ $project_re ]] || {
+            echo "::error::web-app config invalid for $TARGET: VERCEL_WEB_APP_PROJECT_ID (expected prj_ + letters/digits)"; exit 1; }
           if [ "$TARGET" != prod ]; then
             [ -n "$VERCEL_WEB_APP_BYPASS" ] || missing VERCEL_WEB_APP_BYPASS
           fi
@@ -124,7 +127,9 @@ jobs:
           npx --yes vercel@68.0.0 pull --yes --environment=$VENV --token "$VERCEL_TOKEN"
           npx --yes vercel@68.0.0 build $PROD_FLAG --token "$VERCEL_TOKEN"
           npx --yes vercel@68.0.0 deploy --prebuilt $PROD_FLAG --token "$VERCEL_TOKEN" | tee /tmp/vercel.txt
+          [ "${PIPESTATUS[0]}" -eq 0 ] || { echo "::error::Web deploy: vercel deploy failed"; exit 1; }
           url=$(grep -Eo 'https://[a-z0-9.-]+\.vercel\.app' /tmp/vercel.txt | head -1)
+          [ -n "$url" ] || { echo "::error::Web deploy: no deployment URL captured"; exit 1; }
           echo "Deployed $url" >> "$GITHUB_STEP_SUMMARY"
           if [ -n "$WEB_ALIAS" ] && [ "$TARGET" != prod ]; then
             # REST API (the CLI alias command needs a user-scoped token)

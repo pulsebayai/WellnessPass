@@ -92,6 +92,21 @@
 #      `${{ secrets.<NAME> }}` expression; "Web app (Vercel, prebuilt)" keeps exactly its S13 env; no step's run
 #      references one of the three without it in its own env; every step running the supabase CLI holds the access
 #      token; "Database migrations + Edge Functions" and "Web (Vercel)" are otherwise unchanged.
+# maint 14-deploy-hardening C1 (architect ruling 25 Dec, owner default; sdlc/maint/14-deploy-hardening.md):
+#  21. deploy.yml step 0 refuses a VERCEL_WEB_APP_PROJECT_ID that is not `^prj_[A-Za-z0-9]+$` on every target, after
+#      the empty check (an empty id still prints "missing", never "invalid"), with exactly the fixed line
+#      `::error::web-app config invalid for <target>: VERCEL_WEB_APP_PROJECT_ID (expected prj_ + letters/digits)`,
+#      a non-zero exit and no planted value; a valid id exits 0 on every target. Case 8's planted id loses its inner `_`
+#      (approved aligned edit).
+# maint 14-deploy-hardening C2 (architect ruling 25 Dec, owner default; sdlc/maint/14-deploy-hardening.md):
+#  22. the console step "Web (Vercel)" fails closed, additions only and no pipefail: the line right after
+#      `vercel deploy … | tee /tmp/vercel.txt` is exactly
+#      `[ "${PIPESTATUS[0]}" -eq 0 ] || { echo "::error::Web deploy: vercel deploy failed"; exit 1; }`, the line right after
+#      `url=…` exactly `[ -n "$url" ] || { echo "::error::Web deploy: no deployment URL captured"; exit 1; }`. Behaviour
+#      (stubs as case 19, every target): deploy exits 1 (with or without a URL) → non-zero + the deploy ::error::; exit 0
+#      without a URL → exit 1 + the no-URL ::error::; in both: no "Deployed " summary line, no alias API call, no value
+#      printed; URL printed → exit 0 + "Deployed <url>". Case 18's R39 byte-equality excludes these two lines
+#      (approved aligned edit).
 # Never reads or prints a secret value.
 set -uo pipefail
 export LC_ALL=C
@@ -377,7 +392,7 @@ else
       _ "$var" "$expr" "$PRE" "$DJ_ENV"
   done
   T13="$(mktemp -d)"
-  PLANT_PRJ='prj_planted_7f3aZq1'
+  PLANT_PRJ='prj_planted7f3aZq1'   # maint 14-deploy-hardening C1 (approved aligned edit): no `_` after prj_ (case 21 rule)
   PLANT_BYP='bypass_planted_9q2Xw4'
   GOOD_ORIGIN='https://wellnesspass-app-dev.vercel.app'
   # run_pre <target> <origin> <project id> <bypass> → sets PRE_RC, PRE_OUT
@@ -726,8 +741,12 @@ if [ "$i_db" -ge 0 ]; then
 fi
 if [ "$i_webs" -ge 0 ]; then
   got="$(grep -Fxv -e '          PIN_LOGIN_FORWARD_SECRET: ${{ secrets.PIN_LOGIN_FORWARD_SECRET }}' \
-                  -e '          NEXT_PUBLIC_WP_WEB_APP_URL: ${{ vars.WEB_APP_ORIGIN }}' <<<"${STEPS[$i_webs]}")"
-  check 'R39: "Web (Vercel)" minus the R39 line and the S13 NEXT_PUBLIC_WP_WEB_APP_URL line equals main'"'"'s step' \
+                  -e '          NEXT_PUBLIC_WP_WEB_APP_URL: ${{ vars.WEB_APP_ORIGIN }}' \
+                  -e '          [ "${PIPESTATUS[0]}" -eq 0 ] || { echo "::error::Web deploy: vercel deploy failed"; exit 1; }' \
+                  -e '          [ -n "$url" ] || { echo "::error::Web deploy: no deployment URL captured"; exit 1; }' <<<"${STEPS[$i_webs]}")"
+  # Approved aligned edit (maint 14-deploy-hardening C2, architect ruling 25 Dec): the two ruled fail-closed lines are
+  # excluded too (case 22 pins them); every other line of the step stays byte-equal to main's.
+  check 'R39: "Web (Vercel)" minus the R39 line, the S13 NEXT_PUBLIC_WP_WEB_APP_URL line and the two C2 fail-closed lines equals main'"'"'s step' \
     test "$(norm "$got")" = "$(norm "$(r39_main_step 'Web (Vercel)')")"
 fi
 
@@ -931,6 +950,140 @@ STUB
   check "web-app step (prod, origin set): exits 0 (rc $rc20) and makes no Vercel API call (--prod moves the domain)" \
     bash -c '[ "$1" = 0 ] && ! grep -q "api\.vercel\.com" <<<"$2"' _ "$rc20" "$calls20"
   rm -rf "$T20"
+fi
+
+# 21. maint 14-deploy-hardening C1 (architect ruling 25 Dec, owner default): step 0 validates the project id format.
+echo "# 21. deploy.yml step 0: VERCEL_WEB_APP_PROJECT_ID must match ^prj_[A-Za-z0-9]+\$ (fixed ::error::, no value)"
+mapfile -d $'\036' -t STEPS < <(all_steps <<<"$DJ")
+i_f21=$(only_step 'web-app config missing for')
+if [ "$i_f21" -lt 0 ]; then
+  bad "deploy.yml: step 0 not found once (index $i_f21)"
+else
+  F21_RUN="$(run_of "${STEPS[$i_f21]}")"
+  T21="$(mktemp -d)"
+  f21_run() { # target, project id → sets rc21, out21 (stdout + stderr + summary/output/env files)
+    : > "$T21/summary.md"
+    local byp='bypass_planted21'; [ "$1" = prod ] && byp=''
+    out21="$(cd "$T21" && env -i PATH="$PATH" HOME="$T21" TARGET="$1" WEB_APP_ORIGIN="https://wellnesspass-app-$1.vercel.app" \
+      VERCEL_WEB_APP_PROJECT_ID="$2" VERCEL_WEB_APP_BYPASS="$byp" GITHUB_STEP_SUMMARY="$T21/summary.md" \
+      GITHUB_OUTPUT="$T21/out" GITHUB_ENV="$T21/env" bash --noprofile --norc -e -c "$F21_RUN" 2>&1)"
+    rc21=$?
+    out21="$out21$(cat "$T21/summary.md" "$T21/out" "$T21/env" 2>/dev/null)"
+  }
+  # The ruling's malformed shapes; ids that can carry one hold the marker `planted21` so a printed value is caught.
+  F21_BAD=('prj_' 'prj-planted21' 'PRJ_planted21' 'planted21' ' prj_planted21' 'prj_planted21_1' $'prj_planted21\n')
+  errs21=""
+  for tgt in dev staging prod; do
+    want="::error::web-app config invalid for $tgt: VERCEL_WEB_APP_PROJECT_ID (expected prj_ + letters/digits)"
+    for id in "${F21_BAD[@]}"; do
+      shown="$(printf '%q' "$id")"
+      f21_run "$tgt" "$id"
+      check "step 0 ($tgt, VERCEL_WEB_APP_PROJECT_ID=$shown): exits non-zero (rc $rc21)" test "$rc21" != 0
+      check "step 0 ($tgt, VERCEL_WEB_APP_PROJECT_ID=$shown): prints exactly the fixed line \"$want\"" \
+        bash -c '[ "$(grep -Fxc -- "$1" <<<"$2")" = 1 ]' _ "$want" "$out21"
+      check "step 0 ($tgt, VERCEL_WEB_APP_PROJECT_ID=$shown): no value printed, no \"present\" line" \
+        bash -c '! grep -Eq "planted|web-app config present" <<<"$1"' _ "$out21"
+      errs21+="$(grep -E '^::error::' <<<"$out21" || true)"$'\n'
+    done
+    f21_run "$tgt" 'prj_planted21AbC9'
+    check "step 0 ($tgt, valid id prj_ + letters/digits): exits 0 (rc $rc21), no ::error::, no value printed" \
+      bash -c '[ "$1" = 0 ] && ! grep -Eq "::error::|planted" <<<"$2"' _ "$rc21" "$out21"
+    f21_run "$tgt" ''
+    check "step 0 ($tgt, id empty): still \"missing\" (empty check first), never \"invalid\"" \
+      bash -c '[ "$1" != 0 ] && grep -Fq "web-app config missing for $3: VERCEL_WEB_APP_PROJECT_ID" <<<"$2" &&
+        ! grep -Fq "web-app config invalid" <<<"$2"' _ "$rc21" "$out21" "$tgt"
+  done
+  check 'step 0: the invalid-id ::error:: line is the same for every malformed shape (one per target, 3 in all)' \
+    test "$(grep -v '^$' <<<"$errs21" | sort -u | grep -c .)" = 3
+  rm -rf "$T21"
+fi
+
+# 22. maint 14-deploy-hardening C2 (architect ruling 25 Dec, owner default): the console step "Web (Vercel)" fails closed.
+echo "# 22. deploy.yml console step \"Web (Vercel)\" fails closed (vercel deploy exit status; no URL → fixed ::error::)"
+mapfile -d $'\036' -t STEPS < <(all_steps <<<"$DJ")
+i_f22=$(named_step 'Web (Vercel)')
+F22_PIPE_LINE='[ "${PIPESTATUS[0]}" -eq 0 ] || { echo "::error::Web deploy: vercel deploy failed"; exit 1; }'
+F22_URL_LINE='[ -n "$url" ] || { echo "::error::Web deploy: no deployment URL captured"; exit 1; }'
+F22_ERR_DEPLOY='::error::Web deploy: vercel deploy failed'
+F22_ERR_NOURL='::error::Web deploy: no deployment URL captured'
+if [ "$i_f22" -lt 0 ]; then
+  bad "deploy.yml: step \"Web (Vercel)\" found once (index $i_f22)"
+else
+  F22_RUN="$(run_of "${STEPS[$i_f22]}")"
+  # Next non-blank, non-comment line after the first line matching ERE $2 (run script $1).
+  f22_next_after() { grep -Ev '^[[:space:]]*(#|$)' <<<"$1" | grep -EA1 -- "$2" | sed -n 2p; }
+  check 'console step: the line right after `vercel deploy … | tee /tmp/vercel.txt` is exactly the ruled PIPESTATUS[0] check' \
+    test "$(f22_next_after "$F22_RUN" 'vercel@[^ ]+[[:space:]]+deploy[[:space:]].*\|[[:space:]]*tee[[:space:]]+/tmp/vercel\.txt')" = "$F22_PIPE_LINE"
+  check 'console step: the line right after `url=$(grep … /tmp/vercel.txt …)` is exactly the ruled empty-URL check' \
+    test "$(f22_next_after "$F22_RUN" '^url=\$\(grep .*/tmp/vercel\.txt')" = "$F22_URL_LINE"
+  check 'console step: each ruled line appears exactly once; no pipefail (ruling)' bash -c '
+    [ "$(grep -Fxc -- "$2" <<<"$1")" = 1 ] && [ "$(grep -Fxc -- "$3" <<<"$1")" = 1 ] && ! grep -q pipefail <<<"$1"' _ "$F22_RUN" "$F22_PIPE_LINE" "$F22_URL_LINE"
+  T22="$(mktemp -d)"; mkdir -p "$T22/bin" "$T22/work"
+  # F22_MODE: ok = deploy prints a URL, exits 0; failurl = prints a URL, exits 1; fail = prints an error, exits 1;
+  # nourl = prints an error, exits 0. pull/build exit 0; curl answers the project PATCH, the v13 lookup and the alias POST.
+  for b in npx curl; do
+    cat > "$T22/bin/$b" <<STUB
+#!/usr/bin/env bash
+printf '%s\n' "$b \$*" >> "$T22/calls.log"
+if [ "$b" = npx ]; then
+  case "\$*" in
+    *" deploy "*|*" deploy")
+      case "\$F22_MODE" in
+        ok) echo "https://wellnesspass-planted-x22.vercel.app"; exit 0 ;;
+        failurl) echo "https://wellnesspass-planted-x22.vercel.app"; echo 'Error: deployment planted22 failed' >&2; exit 1 ;;
+        fail) echo 'Error: Project not found ({"VERCEL_PROJECT_ID":"prj_planted22","VERCEL_ORG_ID":"team_planted22"})' >&2; exit 1 ;;
+        nourl) echo 'Error: Project not found ({"VERCEL_PROJECT_ID":"prj_planted22","VERCEL_ORG_ID":"team_planted22"})' >&2; exit 0 ;;
+      esac ;;
+  esac
+fi
+[ "$b" = curl ] && echo '{"id":"dpl_planted22"}'
+exit 0
+STUB
+    chmod +x "$T22/bin/$b"
+  done
+  f22_run() { # target, mode → sets rc22, out22, sum22, calls22
+    : > "$T22/calls.log"; : > "$T22/summary.md"; rm -rf "$T22/work/.vercel"
+    out22="$(cd "$T22/work" && env -i PATH="$T22/bin:$PATH" HOME="$T22" F22_MODE="$2" TARGET="$1" VERCEL_TOKEN=tok_planted22 \
+      VERCEL_ORG_ID=team_planted22 VERCEL_PROJECT_ID=prj_planted22 WEB_ALIAS=wellnesspass-alias-planted22.vercel.app \
+      PIN_LOGIN_FORWARD_SECRET= NEXT_PUBLIC_SUPABASE_URL=https://abcdefghijklmnopqrst.supabase.co \
+      NEXT_PUBLIC_SUPABASE_ANON_KEY=sb_publishable_planted22 NEXT_PUBLIC_WP_ENV="$1" GITHUB_STEP_SUMMARY="$T22/summary.md" \
+      GITHUB_SHA=0000000 GITHUB_WORKSPACE="$T22/work" bash --noprofile --norc -e -c "$F22_RUN" 2>&1)"
+    rc22=$?
+    sum22="$(cat "$T22/summary.md")"
+    calls22="$(cat "$T22/calls.log")"
+  }
+  F22_ALIAS_RE='api\.vercel\.com/(v13/deployments/|v2/deployments/[^ ]*/aliases)'
+  errs22=""
+  for tgt in dev staging prod; do
+    for mode in fail failurl; do
+      f22_run "$tgt" "$mode"
+      check "console step ($tgt, $mode: vercel deploy exits 1 behind the tee): the step fails (rc $rc22)" test "$rc22" -ne 0
+      e="$(grep -E '^::error::' <<<"$out22" || true)"
+      check "console step ($tgt, $mode): exactly one ::error:: line, \"$F22_ERR_DEPLOY\"" test "$e" = "$F22_ERR_DEPLOY"
+      check "console step ($tgt, $mode): no \"Deployed \" summary line" bash -c '! grep -Fq "Deployed " <<<"$1"' _ "$sum22"
+      check "console step ($tgt, $mode): no alias API call (v13 lookup or alias POST)" bash -c '! grep -Eq "$1" <<<"$2"' _ "$F22_ALIAS_RE" "$calls22"
+      check "console step ($tgt, $mode): no planted value in the step summary" bash -c '! grep -q planted <<<"$1"' _ "$sum22"
+      errs22+="$e"$'\n'
+    done
+    f22_run "$tgt" nourl
+    check "console step ($tgt, deploy exits 0 with no URL): exits 1 (rc $rc22)" test "$rc22" = 1
+    e="$(grep -E '^::error::' <<<"$out22" || true)"
+    check "console step ($tgt, no URL): exactly one ::error:: line, \"$F22_ERR_NOURL\"" test "$e" = "$F22_ERR_NOURL"
+    check "console step ($tgt, no URL): the ::error:: line prints no value" \
+      bash -c '[ -n "$1" ] && ! grep -Eq "planted|Project not found|VERCEL_|https?://" <<<"$1"' _ "$e"
+    check "console step ($tgt, no URL): no \"Deployed \" summary line" bash -c '! grep -Fq "Deployed " <<<"$1"' _ "$sum22"
+    check "console step ($tgt, no URL): no alias API call (v13 lookup or alias POST)" bash -c '! grep -Eq "$1" <<<"$2"' _ "$F22_ALIAS_RE" "$calls22"
+    check "console step ($tgt, no URL): no planted value in the step summary" bash -c '! grep -q planted <<<"$1"' _ "$sum22"
+    errs22+="$e"$'\n'
+    f22_run "$tgt" ok
+    check "console step ($tgt, URL printed): exits 0 (rc $rc22), no ::error::" \
+      bash -c '[ "$1" = 0 ] && ! grep -q "::error::" <<<"$2"' _ "$rc22" "$out22"
+    check "console step ($tgt, URL printed): the summary holds \"Deployed https://wellnesspass-planted-x22.vercel.app\"" \
+      grep -Fxq 'Deployed https://wellnesspass-planted-x22.vercel.app' <<<"$sum22"
+  done
+  check 'console step: the ::error:: lines are fixed (two in all over every target and cause: deploy failed, no URL)' \
+    test "$(grep -v '^$' <<<"$errs22" | sort -u | tr '\n' '|')" = "$F22_ERR_NOURL|$F22_ERR_DEPLOY|"  # sort -u order (n < v)
+  rm -rf "$T22"
 fi
 
 if [ "$fail" -ne 0 ]; then echo "web-app-wiring: FAILURES"; exit 1; fi
