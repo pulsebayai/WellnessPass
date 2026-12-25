@@ -44,3 +44,15 @@ Prints no value. Applies on every target (dev, staging, prod).
 - **State:** C1 red; builder next. C2 not started.
 - **Assumptions:** [Certain] the shell suite runs in the `unit` job via `pnpm test:unit` → `scripts/tests/run.sh fast`. [Likely] Vercel project ids are always `prj_` + alphanumerics (the ruling's premise). [Certain] malformed shapes carry the marker `planted21` (except bare `prj_`) instead of the ruling's `x1`, so a printed value is detectable; shapes are the ruling's.
 - **Next:** builder adds the two ruled lines to step 0 of `deploy.yml` (after `[ -n "$VERCEL_WEB_APP_PROJECT_ID" ] || missing …`, before the bypass check); nothing else. No testIDs needed.
+
+### Deviations from plan
+- C1 (builder): the ruled `|| { echo …; exit 1; }` is split after `{` so the `echo` sits on its own line. As one line it fails existing case 12 (`deploy.yml: no echo/printf/tee of $VERCEL_WEB_APP_PROJECT_ID …`, a line-based grep that sees `echo` and `"$VERCEL_WEB_APP_PROJECT_ID"` on the same line). Same bash, same regex, same fixed message; no test edited.
+
+### Builder — C1, 25 Dec
+- **Read:** CLAUDE.md, architecture.md (Environments & deploy, D-71 (h)), this file (ruling C1, tester handoff), `deploy.yml` step 0, `web-app-wiring.test.sh` cases 12 and 21.
+- **Produced:** `.github/workflows/deploy.yml` step 0 only: `project_re='^prj_[A-Za-z0-9]+$'` and the regex check with the fixed `::error::web-app config invalid for $TARGET: VERCEL_WEB_APP_PROJECT_ID (expected prj_ + letters/digits)` line + `exit 1`, after the empty check, before the bypass check; bash and `LC_ALL=C` kept. Commit d2806ce `build: 14 maint deploy precheck project id format`.
+- **Local:** `bash scripts/tests/web-app-wiring.test.sh` → all checks passed (356 ok, 0 FAIL; case 21 incl. the trailing-newline shape on dev/staging/prod; case 12 passes with the split line). `scripts/tests/run.sh fast` → exit 0 (node 293 pass / 0 fail) after `pnpm install --frozen-lockfile` in the worktree (without it, expo/eslint/qrcode-dependent checks fail for missing modules, unrelated).
+- **CI green:** ci run **51747512017** on d2806ce, attempt 1, all 12 jobs success (no mobile flake); android-e2e 51747512020 skipped (no label). No run was in flight on the branch before the push (L-8).
+- **State:** C1 built, green; verifier next (red proof 51739094759 / `unit` 159945976306). C2 not started.
+- **Assumptions:** [Certain] bash `=~` without REG_NEWLINE anchors `$` at end of string, so a trailing newline fails (proven by case 21). [Certain] the line split is behaviour-identical to the ruling.
+- **Next:** verifier checks C1 (script/CI checklist: no value in logs, files ⊆ list, case 12/21 unchanged); then C2 ruling and tests.
