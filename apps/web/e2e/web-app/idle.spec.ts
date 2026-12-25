@@ -602,3 +602,67 @@ test.describe('web Queue Sign out and idle on the Queue (14-B B4; R22, R26; ux Â
     }
   });
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// 14 maint dialog-focus (batch W-FOCUS, F-1; architect ruling 25 Dec, sdlc/maint/14-dialog-focus.md; roadmap 14-B
+// follow-up "stacked web dialogs: Escape closes both, Tab can stick under the idle dialog"): the idle dialog opens on
+// top of the staff Queue's More sheet. One Escape closes only the idle dialog (the More sheet stays open, still a
+// dialog named "More"); while the idle dialog is on top, Tab and Shift+Tab stay inside it. Appended describe only: the
+// cases above are unchanged. Runs in all three projects; the Tab walk is skipped in WebKit (it skips buttons on Tab by
+// default, as in staff-queue.spec's dialog case).
+// Red before the fix: the More sheet's `useWebDialog` also handles the Escape keydown, so both dialogs close.
+// Data (docs/test-data.md, spec T9): fresh pool staff (staff role, no membership) at a fresh throwaway centre; signs in
+// and reads only. Service key only (local stack and hosted dev).
+// ---------------------------------------------------------------------------------------------------------------
+test.describe('web idle dialog over the More sheet: only the top dialog handles keys (maint W-FOCUS F-1) @desktop', () => {
+  test.describe.configure({ timeout: 120_000 });
+
+  test.beforeAll(async () => {
+    // Per project: one sign-in.
+    await pinLoginBudget.prepare(1);
+  });
+
+  test.afterAll(async () => {
+    if (hasServiceKey()) await deactivateThrowawayCenters();
+  });
+
+  test('More sheet open + idle warning: Tab wraps inside the idle dialog; one Escape closes only the idle dialog, More stays', async ({ page, context }, info) => {
+    test.skip(!hasServiceKey(), 'needs a service key for pool staff at a throwaway centre (local stack and hosted dev only)');
+    const center = await staffCenter();
+    const staff = await poolStaffAt([center]);
+    await context.clock.install();
+    await signInToQueue(page, staff, center.name);
+
+    await page.getByRole('button', { name: 'More options', exact: true }).click();
+    const moreDialog = page.getByRole('dialog', { name: 'More', exact: true });
+    await expect(moreDialog, 'the More sheet is open').toBeVisible({ timeout: 10_000 });
+    await expect(page.getByRole('button', { name: 'Not served (refunds)', exact: true })).toBeVisible();
+
+    await context.clock.fastForward('28:30');
+    await expectWarning(page);
+    await expect(moreDialog, 'the More sheet stays open under the idle dialog').toBeVisible();
+
+    // Stop the clock so no idle check runs during the walk (each key is input); resumed before Esc so sheets animate.
+    const now = await page.evaluate(() => Date.now());
+    await context.clock.pauseAt(now + 100);
+    if (info.project.name !== 'web-app-webkit') {
+      for (let i = 0; i < 6; i++) {
+        await page.keyboard.press('Tab');
+        expect(await focusInsideIdleDialog(page), `focus inside the idle dialog after Tab #${i + 1}`).toBe(true);
+      }
+      await page.keyboard.press('Shift+Tab');
+      expect(await focusInsideIdleDialog(page), 'focus inside the idle dialog after Shift+Tab').toBe(true);
+      await page.keyboard.press('Shift+Tab');
+      expect(await focusInsideIdleDialog(page), 'focus inside the idle dialog after a second Shift+Tab').toBe(true);
+    }
+    await context.clock.resume();
+
+    await page.keyboard.press('Escape');
+    await expect(idleWarning(page), 'Esc closes the idle dialog').toBeHidden({ timeout: 10_000 });
+    await page.waitForTimeout(1_000); // past both sheets' slide-out
+    await expect(moreDialog, 'one Escape closes only the top dialog: the More sheet is still open').toBeVisible();
+    await expect(page.getByRole('button', { name: 'Not served (refunds)', exact: true })).toBeVisible();
+    await expect(phoneInput(page)).toHaveCount(0);
+    expect(await authKeys(page), 'still signed in').toHaveLength(1);
+  });
+});
