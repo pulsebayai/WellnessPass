@@ -99,3 +99,9 @@ In `.github/workflows/deploy.yml` step "Web (Vercel)", additions only, no `pipef
 - **State:** `deploy.yml` reverted (clean); nothing pushed (a ci run, 51756240862 on 8241f39, was still in progress; L-8). C2 builder fix attempts used: 0.
 - **Assumptions:** [Certain] the ordering claim (checked with `sort -u` and `LC_ALL=C sort -u`). [Certain] with the order fixed in the test, the two ruled lines pass all of case 22 locally.
 - **Next:** tester fixes the C2-f expected order in case 22 (`test:` commit, re-confirm red); then builder re-applies the two ruled lines.
+
+### Tester — C2 fix to own new check (builder block), 25 Dec
+- **Cause:** case 22's fixed-lines check (C2-f) expected `"$F22_ERR_DEPLOY|$F22_ERR_NOURL|"` after `sort -u`, but `…no deployment URL captured` sorts before `…vercel deploy failed` (`n` < `v`), so the check could never pass. My error in a new check, same step; not an existing-test edit.
+- **Fix:** expect the sorted order `"$F22_ERR_NOURL|$F22_ERR_DEPLOY|"`; still exactly two distinct lines (no loosening).
+- **Local:** `bash scripts/tests/web-app-wiring.test.sh` → exit 1, 367 ok / 47 FAIL, all 47 in case 22, same names and reason as the red of record (the ruled lines are missing from "Web (Vercel)"); cases 1–21 pass. Red of record stays ci run 51753065128 / `unit` 159990318674.
+- **Next:** builder resumes C2 (two ruled lines, unchanged).

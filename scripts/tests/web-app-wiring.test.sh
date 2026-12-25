@@ -1082,7 +1082,7 @@ STUB
       grep -Fxq 'Deployed https://wellnesspass-planted-x22.vercel.app' <<<"$sum22"
   done
   check 'console step: the ::error:: lines are fixed (two in all over every target and cause: deploy failed, no URL)' \
-    test "$(grep -v '^$' <<<"$errs22" | sort -u | tr '\n' '|')" = "$F22_ERR_DEPLOY|$F22_ERR_NOURL|"
+    test "$(grep -v '^$' <<<"$errs22" | sort -u | tr '\n' '|')" = "$F22_ERR_NOURL|$F22_ERR_DEPLOY|"  # sort -u order (n < v)
   rm -rf "$T22"
 fi
 
