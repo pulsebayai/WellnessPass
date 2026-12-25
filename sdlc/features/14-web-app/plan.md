@@ -1480,3 +1480,12 @@ Checked against spec (approved), ux f15d68f, architecture.md, CLAUDE.md, and 11'
 - **State:** red confirmed; ready for the builder.
 - **Assumptions:** [Certain] red run and reason. [Likely] aliasing the fixed host fixes the stale-bundle B8 failures (cause from the orchestrator's analysis, not re-proved here). [Uncertain] whether the alias POST needs the domain to be a project domain of the web-app project (it is the project's own `*.vercel.app` name, like the console's `WEB_ALIAS`).
 - **Next:** builder → full green run → verifier (red 51710562039 / job 159853659949) → dev deploy + dev regression dispatch as the B8 proof.
+
+### Builder — B8 fix-forward (web-app deploy aliases the fixed host), 25 Dec 2026
+- **Read:** CLAUDE.md, architecture.md, this plan (tester handoff above), `web-app-wiring.test.sh` cases 11/12/18/19/20, `deploy.yml` "Web (Vercel)" alias pattern and "Web app (Vercel, prebuilt)".
+- **Produced:** 731e40a `build: 14 fix web-app deploy points WEB_APP_ORIGIN at the new deployment`, `.github/workflows/deploy.yml` only, additions only, in "Web app (Vercel, prebuilt)": env `WEB_APP_ORIGIN: ${{ vars.WEB_APP_ORIGIN }}`; after the `Web app deployed` summary line a block guarded by `[ "$TARGET" != prod ] && [ -n "$WEB_APP_ORIGIN" ]`: `host="${WEB_APP_ORIGIN#https://}"`, v13 lookup → `dep_id` (python3 `["id"]`, stderr dropped), empty-id check, v2 alias POST `{"alias":"$host"}` > /dev/null, each `|| { echo "::error::Web app alias: the fixed host could not be pointed at the new deployment"; exit 1; }` (same fixed text for every cause, on its own line so no echo line names a `$VERCEL_*` value), then `echo "Web app alias $WEB_APP_ORIGIN" >> "$GITHUB_STEP_SUMMARY"`. No `${{` in run; no token/ids/body printed. Local: `web-app-wiring.test.sh` all checks passed, `scripts/tests/run.sh fast` rc 0, `pnpm lint` 0 errors.
+- **Green:** ci **51713566275** on 731e40a, attempt 1, all jobs success (incl. unit, web-app e2e, evidence summary). Waited for 51711156766 (edd154b, red as expected) to finish before pushing (L-8).
+- **Deviations from plan:** none.
+- **State:** ready for the verifier (red 51710562039 / job 159853659949 → green 51713566275).
+- **Assumptions:** [Certain] green run, diff scope. [Uncertain] the alias POST succeeds on hosted dev/staging (fixed host is the project's own `*.vercel.app` name; proven only by the next dev deploy).
+- **Next:** verifier (*script/CI* checklist), merge per fast-track conditions, then dev deploy + dev regression dispatch as the B8 proof.
