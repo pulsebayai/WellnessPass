@@ -10,7 +10,7 @@ Branch `maint/11-queue-polish` (from main 8d4df3d) · R1.1 follow-ups (roadmap L
 
 ## 2. Steps (one loop: tester → builder → verifier)
 - [x] **S1 tester (red).** New tests appended, existing tests unedited.
-- [ ] **S2 builder.** §1 in the two source files only. Unit job green, then a full green run (incl. `android e2e`, label `mobile-e2e`).
+- [x] **S2 builder.** §1 in the two source files only. Unit job green, then a full green run (incl. `android e2e`, label `mobile-e2e`).
 - [ ] **S3 verifier.** Red run failed for the reasons below. Full green run on the last commit. Diff ⊆ §1. No test edited or weakened. `mobile-native-unchanged` green.
 
 ## Handoff — tester, 25 Dec 2026 (S1)
@@ -42,3 +42,26 @@ Branch `maint/11-queue-polish` (from main 8d4df3d) · R1.1 follow-ups (roadmap L
 - [Certain] No testIDs are needed. The tests use the existing `takeover-keep`, `takeover-confirm`, `queue-owner-tea-015`, `queue-card-shake-020`, `queue-action-shake-020` and `queue-notice`.
 
 **Next:** builder S2 (the two source files only), then verifier S3.
+
+## Deviations from plan
+None.
+
+## Handoff — builder, 25 Dec 2026 (S2)
+**Read:** CLAUDE.md, architecture.md (D-53, D-57, D-70), roadmap, this file (ruling §1 + tester handoff), `useStaffQueue.ts`, `QueueScreen.tsx`, the new tests in both test files.
+
+**Produced:** commit a162dbb `build: 11 maint queue polish` (2 files, +81/−45, only the two §1 source files; no test path touched, no testID added).
+- `useStaffQueue.ts` (F-1): `seq` ref incremented when a read starts (a tick or refresh that finds this center's read in flight starts none and takes no number); state `readSeq` set by a good read to its own number (a failed read keeps it; reset to null with the center); `startedSeq()` exposed; `readStartedAt` removed.
+- `useStaffQueue.ts` (NR-1): `refresh(opts?: { fresh?: boolean })`. Without `fresh` unchanged (skip while in flight, resolve at once). With `fresh`: while this center's read is in flight, await it (it never rejects); if that read started after the call, it answers and the promise resolves; otherwise read once more and resolve after it. Held-read failure is covered (tester test 5). The in-flight read's promise and number are kept in a `flight` ref; polling, skip-while-in-flight and every other caller's read count are unchanged.
+- `QueueScreen.tsx`: `ownTap` stores `queueRef.current.startedSeq()` at the tap (send, retry, cancel tap); the own-read rule is `readSeq > tapSeq` (10 s `acted` rule unchanged); only `closeTakeOver({ unconfirmed: true })` calls `refresh({ fresh: true })`, focus is chosen after it settles; F-2 `onCancelSending` → `onCancelNoAnswer` (prop `onNoAnswer` unchanged).
+
+**Local:** `pnpm lint` clean, `pnpm typecheck` 0 errors, mobile jest 69 suites / 1116 tests pass (incl. the 8 red ones and all 11 queue tests).
+
+**CI green (attempt 1, no re-runs):** `ci` 51746803836 on a162dbb: success, every job (unit incl. `mobile-native-unchanged` ok, typecheck, lint, build, db, functions, web e2e, web-app e2e, scripts volume 1/2 + 2/2, evidence summary). `android-e2e` 51746803833 on a162dbb: success, 26/26 flows, `E2E APK: built and stored` (cold build, mobile source changed), `#44 summary: flows=26 failed=0 phone_input=0 crash_anr=0 relaunch=0 settle_timeout=6`.
+
+**State:** S2 done. Fix attempts used: 0.
+
+**Assumptions:**
+- [Certain] The sequence counter is per hook instance, monotonic across centers; `readSeq` resets to null on a center switch, so a tap number never matches a read of another center.
+- [Likely] A poll tick that starts a read between the `fresh` call and the end of the held read counts as "a read that started after the call" (resolves on it, no extra read), which keeps read counts unchanged.
+
+**Next:** verifier S3 (red run 51739166182 / unit 159945867377; green runs 51746803836 + 51746803833).
