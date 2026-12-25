@@ -36,6 +36,7 @@ import {
   expectDialog,
   expectPrimary,
   filter,
+  focusOn,
   focusedInfo,
   isStaffQueueRead,
   ordersByKind,
@@ -123,33 +124,33 @@ test.describe('web staff Queue (14-B B2; Maestro staff-queue, staff-counter-swit
       await expectPrimary(page, 'tea', tokenNo, 'Start preparing');
       c.start();
       for (const next of ['Mark ready', 'Mark served'] as const) {
-        await action(page, 'tea', tokenNo).focus();
+        await focusOn(action(page, 'tea', tokenNo));
         await c.press('Enter', 'state', `tea → ${next}`);
         await expectPrimary(page, 'tea', tokenNo, next);
       }
-      await action(page, 'tea', tokenNo).focus();
+      await focusOn(action(page, 'tea', tokenNo));
       await c.press('Enter', 'state', 'tea served');
       await expect(card(page, 'tea', tokenNo)).toHaveCount(0, { timeout: 15_000 });
       // Tea → Post-serve: one ArrowLeft (wrap-around; order Tea, Shake, Post-serve), R19.
-      await tab(page, 'tea').focus();
+      await focusOn(tab(page, 'tea'));
       await c.press('ArrowLeft', 'switch', 'Tea → Post-serve');
       await expect(tab(page, 'postserve'), 'ArrowLeft selects Post-serve (R19 wrap)').toHaveAttribute('aria-selected', 'true');
       await expect(tab(page, 'postserve'), 'focus follows the selected tab').toBeFocused();
       await expect(postServeAction(page, tokenNo)).toBeVisible({ timeout: 15_000 });
-      await postServeAction(page, tokenNo).focus();
+      await focusOn(postServeAction(page, tokenNo));
       await c.press('Enter', 'state', 'Tea done');
       await expect(postServeCard(page, tokenNo)).toHaveCount(0, { timeout: 15_000 });
       // Post-serve → Shake: one ArrowLeft.
-      await tab(page, 'postserve').focus();
+      await focusOn(tab(page, 'postserve'));
       await c.press('ArrowLeft', 'switch', 'Post-serve → Shake');
       await expect(tab(page, 'shake')).toHaveAttribute('aria-selected', 'true');
       await expectPrimary(page, 'shake', tokenNo, 'Start preparing');
       for (const next of ['Mark ready', 'Mark served'] as const) {
-        await action(page, 'shake', tokenNo).focus();
+        await focusOn(action(page, 'shake', tokenNo));
         await c.press('Enter', 'state', `shake → ${next}`);
         await expectPrimary(page, 'shake', tokenNo, next);
       }
-      await action(page, 'shake', tokenNo).focus();
+      await focusOn(action(page, 'shake', tokenNo));
       await c.press('Enter', 'state', 'shake served');
       await expect(card(page, 'shake', tokenNo)).toHaveCount(0, { timeout: 15_000 });
       c.end();

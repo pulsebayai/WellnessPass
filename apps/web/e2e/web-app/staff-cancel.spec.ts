@@ -92,7 +92,7 @@ test.describe('web staff cancel, refund and Not served (14-B B3; Maestro staff-c
   test.describe.configure({ timeout: 120_000 });
 
   test.beforeAll(async () => {
-    await pinLoginBudget.prepare(7);
+    await pinLoginBudget.prepare(8);
   });
 
   test.afterAll(async () => {
