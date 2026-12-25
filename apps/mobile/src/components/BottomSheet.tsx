@@ -3,6 +3,7 @@ import { AccessibilityInfo, Modal, Pressable, ScrollView, StyleSheet, Text, View
 import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import { colors, radius } from '../lib/theme';
 import { useWebDialog } from '../lib/useWebDialog';
+import { webSheetProps } from '../lib/webProps';
 
 /** Where focus goes when the sheet closes, resolved at close time: a ref, or a getter (e.g. trigger ?? fallback). */
 type FocusTarget = { current: unknown } | (() => unknown);
@@ -51,10 +52,18 @@ export function BottomSheet({
   const returnRef = useRef(returnFocusTo);
   returnRef.current = returnFocusTo;
 
+  const close = () => {
+    if (!busy) onClose();
+  };
+  // 14 S10 (W3): on web every sheet is a dialog (title focus, Tab kept inside, Esc = Close). Native: a no-op.
+  // 14 maint W-FOCUS (F-2): returns true on web, where the hook owns the title focus, so the 150 ms title timer runs on
+  // native only (on web it could steal focus from a control the user had already moved to).
+  const webOwnsTitleFocus = useWebDialog({ open: visible, titleRef, onEscape: close });
+
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     if (visible && !wasVisible.current) {
-      timer = setTimeout(() => focus(titleRef.current), FOCUS_DELAY_MS);
+      if (!webOwnsTitleFocus) timer = setTimeout(() => focus(titleRef.current), FOCUS_DELAY_MS);
     } else if (!visible && wasVisible.current) {
       timer = setTimeout(() => focus(resolve(returnRef.current)), FOCUS_DELAY_MS);
     }
@@ -67,14 +76,8 @@ export function BottomSheet({
   // The provider is ExpoRoot's SafeAreaProvider; without one (bare component renders) the inset is 0.
   const bottomInset = useContext(SafeAreaInsetsContext)?.bottom ?? 0;
 
-  const close = () => {
-    if (!busy) onClose();
-  };
-  // 14 S10 (W3): on web every sheet is a dialog (title focus, Tab kept inside, Esc = Close). Native: a no-op.
-  useWebDialog({ open: visible, titleRef, onEscape: close });
-
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={close} accessibilityLabel={title}>
+    <Modal visible={visible} transparent animationType="slide" onRequestClose={close} accessibilityLabel={title} {...webSheetProps(visible)}>
       <View style={s.root}>
         <Pressable
           testID="bottom-sheet-scrim"
