@@ -327,3 +327,193 @@ describe('useStaffQueue — stale while a read hangs (B9 reviewer I-1, D-57)', (
     expect(result.current.lastOkAt).toBe(T0);
   });
 });
+
+// R1.1 follow-up Track B1 (maint 11-queue-polish; ruling architect 25 Dec, owner default). F-1: the hook numbers its
+// reads. A counter goes up by one each time a read STARTS (a tick that finds a read in flight starts none and does not
+// count); `startedSeq()` returns the number of the latest started read; `readSeq` is the number of the read whose rows
+// are shown (null before the first good read); a failed read keeps it. `readStartedAt` is gone. NR-1:
+// `refresh({ fresh: true })` with a read in flight waits for that read, then reads once more, and resolves only after a
+// read that started after the call; with nothing in flight it is exactly one read. Plain `refresh()` is unchanged
+// (skipped while a read is in flight). The numbers are compared only relative to each other (no fixed start value).
+describe('useStaffQueue — read sequence (F-1) and fresh refresh (NR-1)', () => {
+  type Held = { release: (rows: unknown) => void; fail: (e: unknown) => void };
+  const holdRead = (): Held => {
+    const h: Held = { release: () => undefined, fail: () => undefined };
+    mockFetch.mockImplementationOnce(
+      () =>
+        new Promise((resolve, reject) => {
+          h.release = resolve as (rows: unknown) => void;
+          h.fail = reject;
+        }) as never,
+    );
+    return h;
+  };
+
+  it('F-1: one number per started read; readSeq = the read whose rows are shown; skipped in-flight ticks do not count; readStartedAt removed', async () => {
+    const first = holdRead();
+    const { result } = await mount(2000);
+    expect(reads()).toBe(1);
+    expect(result.current.readSeq).toBeNull(); // no good read yet
+    const s1 = result.current.startedSeq();
+    expect(typeof s1).toBe('number');
+    expect('readStartedAt' in result.current).toBe(false);
+
+    await advance(6_000); // ticks at 2000, 4000, 6000 find read 1 in flight: no read, no number
+    expect(reads()).toBe(1);
+    expect(result.current.startedSeq()).toBe(s1);
+
+    await act(async () => {
+      first.release(R1);
+    });
+    await flush();
+    expect(result.current.rows).toEqual(R1);
+    expect(result.current.readSeq).toBe(s1);
+    expect(result.current.startedSeq()).toBe(s1);
+
+    mockFetch.mockResolvedValueOnce(R2 as never);
+    await advance(2_000); // t = 8000: read 2 starts and lands
+    expect(reads()).toBe(2);
+    expect(result.current.startedSeq()).toBe(s1 + 1);
+    expect(result.current.readSeq).toBe(s1 + 1);
+    expect(result.current.rows).toEqual(R2);
+
+    // A refresh that reads counts too.
+    await act(async () => {
+      await result.current.refresh();
+    });
+    expect(reads()).toBe(3);
+    expect(result.current.startedSeq()).toBe(s1 + 2);
+    expect(result.current.readSeq).toBe(s1 + 2);
+  });
+
+  it('F-1: a failed read takes a number but keeps readSeq (and the rows) of the last good read', async () => {
+    const { result } = await mount(2000);
+    const s1 = result.current.readSeq;
+    expect(s1).not.toBeNull();
+    expect(result.current.startedSeq()).toBe(s1);
+
+    mockFetch.mockRejectedValueOnce(new Error('read failed'));
+    await advance(2_000);
+    expect(reads()).toBe(2);
+    expect(result.current.status).toBe('reconnecting');
+    expect(result.current.startedSeq()).toBe((s1 as number) + 1);
+    expect(result.current.readSeq).toBe(s1);
+    expect(result.current.rows).toEqual(R1);
+
+    await advance(2_000); // the next good read
+    expect(result.current.readSeq).toBe((s1 as number) + 2);
+  });
+
+  it('NR-1: refresh({ fresh: true }) with nothing in flight → exactly one read; resolves after it, with its rows shown', async () => {
+    const { result } = await mount(2000);
+    expect(reads()).toBe(1);
+    const before = result.current.startedSeq();
+    mockFetch.mockResolvedValueOnce(R2 as never);
+    await act(async () => {
+      await result.current.refresh({ fresh: true });
+    });
+    expect(reads()).toBe(2);
+    expect(result.current.startedSeq()).toBe(before + 1);
+    expect(result.current.readSeq).toBe(before + 1);
+    expect(result.current.rows).toEqual(R2);
+    await flush();
+    expect(reads()).toBe(2); // nothing queued behind it
+  });
+
+  it('NR-1: refresh({ fresh: true }) with a read held → no second request until it settles, then exactly one more; the promise waits for that one', async () => {
+    const { result } = await mount(2000);
+    expect(reads()).toBe(1);
+    const held = holdRead();
+    await advance(2_000); // t = 2000: read 2 starts and hangs
+    expect(reads()).toBe(2);
+    const heldSeq = result.current.startedSeq();
+
+    let done = false;
+    let p: Promise<void> = Promise.resolve();
+    await act(async () => {
+      p = result.current.refresh({ fresh: true }).then(() => {
+        done = true;
+      });
+    });
+    await flush();
+    expect(reads()).toBe(2); // one read in flight: no second request
+    expect(done).toBe(false);
+
+    const follow = holdRead();
+    await act(async () => {
+      held.release(R1); // the held read settles (its rows predate the call)
+    });
+    await flush();
+    expect(reads()).toBe(3); // exactly one more, at once (no poll wait)
+    expect(result.current.startedSeq()).toBe(heldSeq + 1);
+    expect(result.current.readSeq).toBe(heldSeq); // the held read's rows are shown meanwhile
+    expect(done).toBe(false); // still waiting for the read that started after the call
+
+    await act(async () => {
+      follow.release(R2);
+    });
+    await act(async () => {
+      await p;
+    });
+    expect(done).toBe(true);
+    expect(result.current.readSeq).toBe(heldSeq + 1);
+    expect(result.current.rows).toEqual(R2);
+    await flush();
+    expect(reads()).toBe(3); // no further read queued
+  });
+
+  it('NR-1: refresh({ fresh: true }) while the held read FAILS → still exactly one more read after it, and the promise waits for it', async () => {
+    const { result } = await mount(2000);
+    const held = holdRead();
+    await advance(2_000);
+    expect(reads()).toBe(2);
+
+    let done = false;
+    await act(async () => {
+      void result.current.refresh({ fresh: true }).then(() => {
+        done = true;
+      });
+    });
+    await flush();
+    expect(reads()).toBe(2);
+
+    const follow = holdRead();
+    await act(async () => {
+      held.fail(new Error('read failed'));
+    });
+    await flush();
+    expect(reads()).toBe(3);
+    expect(done).toBe(false);
+    await act(async () => {
+      follow.release(R2);
+    });
+    await flush();
+    expect(done).toBe(true);
+    expect(result.current.rows).toEqual(R2);
+  });
+
+  it('plain refresh() while a read is in flight still skips: no extra read, now or after the held read settles; resolves without waiting', async () => {
+    const { result } = await mount(2000);
+    const held = holdRead();
+    await advance(2_000);
+    expect(reads()).toBe(2);
+
+    let done = false;
+    await act(async () => {
+      void result.current.refresh().then(() => {
+        done = true;
+      });
+    });
+    await flush();
+    expect(reads()).toBe(2);
+    expect(done).toBe(true); // did not wait for the held read
+
+    await act(async () => {
+      held.release(R2);
+    });
+    await flush();
+    expect(reads()).toBe(2); // nothing queued behind the held read
+    await advance(1_999); // up to just before the next tick (t = 4000 − 1)
+    expect(reads()).toBe(2);
+  });
+});

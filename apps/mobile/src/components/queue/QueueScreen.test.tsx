@@ -3934,4 +3934,132 @@ describe('QueueScreen — 11 B4 takeover, notices, refusals (UX-AC-7..-11, -14, 
       expect(requests()).toBe(1);
     });
   });
+
+  // R1.1 follow-up Track B1 (maint 11-queue-polish; ruling architect 25 Dec, owner default).
+  // NR-1 (logged 11-B follow-up): after an unconfirmed take-over close, the one read at once must be a read that STARTS
+  // after the close. If a poll is in flight when Keep is pressed, that poll predates the close: the screen waits for it,
+  // then reads once more (`refresh({ fresh: true })`), and chooses focus from that follow-up read — the card summary if
+  // the token is now this phone's, otherwise "Take over". F-1: the own-tap rule is read-based by sequence number, not by
+  // clock: a poll that started in the same millisecond as the own Mark served (frozen clock) was sent before the tap and
+  // does not answer for it; the first read started after the tap does (rule `readSeq > tapSeq`; the 10 s rule unchanged).
+  describe('11 maint queue polish: NR-1 poll in flight at the unconfirmed close; F-1 same-millisecond read', () => {
+    const S20 = row(20, {
+      tea_state: 'completed',
+      tea_queued_at: ago(25 * MIN),
+      shake_state: 'ready',
+      shake_queued_at: ago(6 * MIN),
+      shake_preparing_at: ago(4 * MIN),
+      shake_ready_at: ago(MIN),
+      shake_state_changed_at: ago(MIN),
+      shake_owner_id: ME_ID,
+      shake_owner_name: 'E2E Staff',
+      shake_is_mine: true,
+      shake_owner_since: ago(4 * MIN),
+    });
+    const NOTICE_GONE = /is no longer in the queue|was taken over/;
+    const MINE15 = { ...C15, tea_owner_id: ME_ID, tea_owner_name: 'E2E Staff', tea_is_mine: true, tea_owner_since: new Date(T0).toISOString() };
+    const TAKE_LABEL = 'Take over token 0 1 5 from E2E Staff B';
+    const summaryFocused = () => focusNodes().some((n) => /^Token 0 1 5, /.test(nodeLabel(n)));
+    const takeFocused = () => focusNodes().some((n) => nodeLabel(n) === TAKE_LABEL);
+
+    // Takeover of 015 gets no answer; then a poll starts (t = 2000 from mount) and hangs; Keep is pressed while it is in
+    // flight. Returns the held poll and the read count at Keep.
+    const keepWithPollInFlight = async (rowsAfter: Record<string, unknown>[]) => {
+      mockDb.rows = [C15, N16];
+      await mount(); // read 1 at t = 0; ticks at 2000 + k × 2000
+      await all();
+      await advance(100);
+      await press(takeOver('tea', '015'));
+      await advance(200);
+      answerNext(network());
+      await press(screen.getByTestId('takeover-confirm'));
+      expect(screen.getByText(ERROR_RETRY)).toBeOnTheScreen();
+      const poll = holdNextRead();
+      const r0 = reads();
+      await advance(1700); // t = 2000: the poll starts and hangs
+      expect(reads()).toBe(r0 + 1);
+      mockDb.rows = rowsAfter; // what the server holds now
+      sendEvent.mockClear();
+      setFocus.mockClear();
+      say.mockClear();
+      sayOpts.mockClear();
+      const r = reads();
+      await press(screen.getByTestId('takeover-keep'));
+      return { poll, r };
+    };
+
+    it('NR-1: poll in flight when Keep is pressed after a no answer; the follow-up read shows 015 now mine → focus on the card summary, never on "Take over"', async () => {
+      const { poll, r } = await keepWithPollInFlight([MINE15, N16]);
+      expect(reads()).toBe(r); // one read in flight: no second request yet
+      await advance(1000); // past the 150 ms sheet focus delay; the poll still hangs
+      expect(screen.queryByTestId('takeover-title')).toBeNull();
+      expect(takeFocused()).toBe(false); // focus waits for a read started after the close
+      expect(summaryFocused()).toBe(false);
+      await act(async () => {
+        poll.resolve({ data: [{ ...C15 }, { ...N16 }], error: null }); // the old poll: still B's (it predates the close)
+      });
+      await flush();
+      expect(reads()).toBe(r + 1); // exactly one follow-up read, at once
+      await advance(300);
+      expect(textOf(screen.getByTestId('queue-owner-tea-015'))).toBe('You took this over');
+      expect(summaryFocused()).toBe(true);
+      expect(takeFocused()).toBe(false);
+      expect(announced()).toEqual([]);
+      expect(vibrate).not.toHaveBeenCalled();
+      expect(requests()).toBe(1);
+      expect(reads()).toBe(r + 1);
+    });
+
+    it('NR-1: poll in flight when Keep is pressed after a no answer; the follow-up read still shows E2E Staff B → focus on "Take over"', async () => {
+      const { poll, r } = await keepWithPollInFlight([C15, N16]);
+      expect(reads()).toBe(r);
+      await advance(1000);
+      expect(takeFocused()).toBe(false);
+      await act(async () => {
+        poll.resolve({ data: [{ ...C15 }, { ...N16 }], error: null });
+      });
+      await flush();
+      expect(reads()).toBe(r + 1);
+      await advance(300);
+      expect(takeFocused()).toBe(true);
+      expect(summaryFocused()).toBe(false);
+      expect(announced()).toEqual([]);
+      expect(requests()).toBe(1);
+    });
+
+    it('F-1: a poll starts in the same millisecond as the own shake Mark served (frozen clock); reads hang past 10 s; the first read started after the tap shows the visit gone → no notice', async () => {
+      mockDb.rows = [S20];
+      await mount(); // read 1 at t = 0; ticks at 2000 + k × 2000
+      await press(tab('shake'));
+      const a = holdNextRead();
+      const r0 = reads();
+      await advance(2000); // t = 2000: poll A starts and hangs
+      expect(reads()).toBe(r0 + 1);
+      const tapAt = Date.now();
+      holdNext(); // the request never answers (black-holed link)
+      await press(primary('shake', '020')); // same millisecond as poll A's start
+      expect(Date.now()).toBe(tapAt);
+      expect(requests()).toBe(1);
+      expect(bodyOf(0)).toMatchObject({ action: 'step', orderId: shakeId(20), expectedState: 'ready' });
+      await advance(10_000); // t = 12 000: QUEUE_ACTION_TIMEOUT_MS, "no answer" (re-stamp at 12 000)
+      expect(reads()).toBe(r0 + 1); // A still in flight: every tick skipped
+      expect(notice()).toBeNull();
+      await advance(10_100); // t = 22 100: past the 10 s rule from the no-answer stamp
+      await act(async () => {
+        a.resolve({ data: [{ ...S20 }], error: null }); // A was sent before the tap: 020 still ready and mine
+      });
+      await flush();
+      expect(card('shake', '020')).toBeOnTheScreen();
+      expect(notice()).toBeNull();
+      mockDb.rows = []; // the tap had committed: the served shake ended the visit
+      await advance(1900); // t = 24 000: the first read started after the tap
+      expect(reads()).toBe(r0 + 2);
+      expect(screen.queryByTestId('queue-card-shake-020')).toBeNull();
+      expect(notice()).toBeNull();
+      expect(screen.queryByText(NOTICE_GONE)).toBeNull();
+      await advance(9000);
+      expect(notice()).toBeNull();
+      expect(requests()).toBe(1);
+    });
+  });
 });

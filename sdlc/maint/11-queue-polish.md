@@ -1,0 +1,44 @@
+# Maint: 11-queue-polish (R1.1 follow-up Track B1: read sequence, fresh refresh, rename)
+Branch `maint/11-queue-polish` (from main 8d4df3d) · R1.1 follow-ups (roadmap Later, owner cut-off 24 Dec 09:33): 11-B F-1, NR-1, F-2 · Ruling: architect, 25 Dec 2026, owner default (standing instruction 22 Dec 23:09) · No lock needed (no migration, no architecture change) · Status: tests red, waiting for the builder
+
+## 1. Ruling (architect, 25 Dec; owner default)
+- **Files that change (source):** `apps/mobile/src/lib/useStaffQueue.ts`, `apps/mobile/src/components/queue/QueueScreen.tsx`. Tests (tester): `apps/mobile/src/lib/useStaffQueue.test.ts`, `apps/mobile/src/components/queue/QueueScreen.test.tsx` (append only). Docs: this file.
+- **F-1 (per-read sequence number).** The hook keeps a `seq` counter that goes up when a read **starts** (a tick skipped because a read is in flight does not count). State carries `readSeq`, the number of the read whose rows are shown. The hook exposes `readSeq: number | null` and `startedSeq(): number`. `readStartedAt` is removed. `ownTap` stores `startedSeq()` at the tap. The rule is `readSeq > tapSeq`. The 10 s `acted` rule is unchanged.
+- **NR-1 (fresh refresh).** `refresh(opts?: { fresh?: boolean })`. With `fresh`, if a read is in flight, wait for it and then read once more. It resolves after a read that started after the call. Only `closeTakeOver({ unconfirmed: true })` passes `fresh`. Every other caller and every read count stay as they are.
+- **F-2.** Rename `onCancelSending` → `onCancelNoAnswer` (no test).
+- No existing test is edited.
+
+## 2. Steps (one loop: tester → builder → verifier)
+- [x] **S1 tester (red).** New tests appended, existing tests unedited.
+- [ ] **S2 builder.** §1 in the two source files only. Unit job green, then a full green run (incl. `android e2e`, label `mobile-e2e`).
+- [ ] **S3 verifier.** Red run failed for the reasons below. Full green run on the last commit. Diff ⊆ §1. No test edited or weakened. `mobile-native-unchanged` green.
+
+## Handoff — tester, 25 Dec 2026 (S1)
+**Read:** CLAUDE.md, architecture.md (D-53, D-57, D-70), roadmap Later (11-B NR-1/F-1/F-2), `useStaffQueue.ts`, `QueueScreen.tsx` (own-tap and takeover paths), both existing test files (11 B9 IR-1 / NR-1 cases).
+
+**Produced:** commit `test: 11 maint queue polish (red)`. Appended tests only: 318 lines added, 0 changed.
+- `useStaffQueue.test.ts`, new describe `useStaffQueue — read sequence (F-1) and fresh refresh (NR-1)`, 6 tests:
+  1. F-1: one number per started read. `readSeq` is null before the first good read and equals the read whose rows are shown. Skipped in-flight ticks do not count. A refresh that reads counts. `readStartedAt` is absent. — **red**: `readSeq` is `undefined`, expected `null`.
+  2. F-1: a failed read takes a number but keeps `readSeq` and the rows. — **red**: `startedSeq is not a function`.
+  3. NR-1: `fresh` with nothing in flight → exactly one read, and it resolves with that read's rows. — **red**: `startedSeq is not a function`.
+  4. NR-1: `fresh` with a held read → no second request until it settles, then exactly one more, and the promise waits for it. — **red**: `startedSeq is not a function`.
+  5. NR-1: `fresh` while the held read **fails** → still exactly one more read, and the promise waits for it. — **red**: reads expected 3, received 2 (no follow-up read).
+  6. Plain `refresh()` while in flight still skips: no extra read now or after the held read settles, and it resolves without waiting. — **green** today, as a guard.
+- `QueueScreen.test.tsx`, new nested describe `11 maint queue polish: NR-1 poll in flight at the unconfirmed close; F-1 same-millisecond read`, inside the 11 B4 describe so it reuses its fixtures. It is inserted before the file's last `});`, and no existing line changed. 3 tests:
+  1. NR-1: a poll is in flight when Keep is pressed after a no answer. The follow-up read shows 015 as now mine → focus goes to the card summary, never to "Take over". — **red**: "Take over" is focused at 150 ms, before any read that started after the close (`takeFocused()` expected false, received true).
+  2. NR-1: the same, but the follow-up read still shows E2E Staff B → focus goes to "Take over" only after that read. — **red** for the same reason: focus moves before the follow-up read.
+  3. F-1: a poll starts in the same millisecond as the own shake Mark served (frozen clock). The request gets no answer and the poll hangs until t = 22 100, past the 10 s rule. That poll shows 020 still mine. The first read started after the tap (t = 24 000) shows the visit gone → no notice. — **red**: the notice "Token 020 is no longer in the queue." is shown, because today's clock rule `readStartedAt >= at` counts the same-millisecond poll as the tap's read.
+
+**Local runs (L-9):** both files together give 8 failed / 133 passed (the 8 are the new red tests above; every existing test passes). `pnpm lint` is clean. `scripts/tests/test-pitfalls.test.ts` gives 14/14. `pnpm typecheck` gives 24 errors, all in `useStaffQueue.test.ts` and all from the missing API: TS2339 `readSeq` ×10, TS2339 `startedSeq` ×11 and TS2554 `refresh(opts)` ×3. They go away once the builder adds the ruled API, and they are expected in the red run.
+
+**CI red:** PR #PR_NUMBER (draft, label `mobile-e2e`) · run RUN_ID · `unit` job JOB_ID: RED_RESULT.
+
+**State:** S1 done. The builder may start S2.
+
+**Assumptions:**
+- [Likely] The sequence base is not pinned. The tests compare numbers only relative to each other, so a counter starting at 0 or 1 both pass.
+- [Likely] The ruling's "resolves after a read that started after the call" also covers a held read that **fails**: the one follow-up read still runs (test 5).
+- [Certain] F-2 has no test, as ruled.
+- [Certain] No testIDs are needed. The tests use the existing `takeover-keep`, `takeover-confirm`, `queue-owner-tea-015`, `queue-card-shake-020`, `queue-action-shake-020` and `queue-notice`.
+
+**Next:** builder S2 (the two source files only), then verifier S3.
