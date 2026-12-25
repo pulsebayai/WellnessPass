@@ -76,6 +76,18 @@ export async function expectPrimary(page: Page, kind: 'tea' | 'shake', n: number
   await expect(b).toBeEnabled({ timeout: 10_000 });
 }
 
+/**
+ * Moves the keyboard focus to `target` and waits until it holds it. A `focus()` can land while a re-render or the
+ * counter list's `inert` (R23) is still settling after a poll or a tab switch, leaving focus elsewhere so the next key
+ * press activates nothing (run 51579304046, WebKit). Retries the focus only; it never presses a key.
+ */
+export async function focusOn(target: Locator): Promise<void> {
+  await expect(async () => {
+    await target.focus();
+    await expect(target).toBeFocused({ timeout: 500 });
+  }, 'the target takes the keyboard focus').toPass({ timeout: 10_000 });
+}
+
 // ---------- data ----------
 
 export type StaffCenter = WebCheckinCenter | CheckInCenter;
@@ -311,9 +323,21 @@ export async function tabWalk(page: Page, max = 40): Promise<{ seen: { testId: s
  * and Shift+Tab stay inside the role=dialog / aria-modal element, Esc closes it and focus returns to `trigger`.
  */
 export async function expectDialog(page: Page, o: { titleText: string; trigger: Locator; tabs?: number }): Promise<void> {
+  // Wait for focus on the title INSIDE the dialog: a trigger can carry the same text as the title (Queue "More" opens
+  // the sheet titled "More"), so the text alone can match the trigger before the sheet moved focus (run 51579304046).
   await expect
-    .poll(() => page.evaluate(() => (document.activeElement?.textContent ?? '').trim()), { message: `focus on the sheet title "${o.titleText}"`, timeout: 5_000 })
-    .toBe(o.titleText);
+    .poll(
+      () =>
+        page.evaluate(() => {
+          const a = document.activeElement;
+          return {
+            text: (a?.textContent ?? '').trim(),
+            inDialog: !!a && a !== document.body && !!a.closest('[role="dialog"],[aria-modal="true"]'),
+          };
+        }),
+      { message: `focus on the sheet title "${o.titleText}" inside the dialog`, timeout: 5_000 },
+    )
+    .toEqual({ text: o.titleText, inDialog: true });
   const inside = () =>
     page.evaluate(() => {
       const a = document.activeElement;
