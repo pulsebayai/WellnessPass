@@ -105,10 +105,10 @@ No existing test changes (OD-4).
 - Reason picker and guest sheet: the sheet scrolls above the on-screen keyboard; the submit button is reachable without closing the keyboard.
 - No keyboard shortcuts for queue actions in R1.1. Tab, Enter and Space only.
 - No vibration on web: the existing visual and announced confirmations are the only feedback (intent out of scope).
-- **Laptop restatement (OD-5: the counter device is a laptop). Draft, designer review pending.** Copied word for word from the ruled numbers in `plan-14B.md` R21 and R18; adds nothing.
+- **Laptop restatement (OD-5: the counter device is a laptop) (designer, 25 Dec).** Restated from the ruled numbers in `plan-14B.md` R21 and R18; adds nothing.
   - Viewport 1366 × 768 CSS px at 100 % zoom. The header, the second header row (Refresh, Sign out), the status line, the filter, the list heading and the tab bar together take ≤ 384 px (50 % of the height). The list scrolls between them.
   - The 600 px column is centred. The counter tab bar sits inside the column at the bottom of the viewport.
-  - Refresh and Sign out sit in a second header row on web only (R21), so the existing header does not wrap.
+  - Refresh and Sign out sit in a second header row on web only (R21), directly after the existing header, which is unchanged (W-1).
   - No screen wake lock (R18). The laptop's power plan is a set-up step: display and sleep off while plugged in.
 
 ## 5. What the web app does not have
