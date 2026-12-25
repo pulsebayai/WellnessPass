@@ -145,6 +145,7 @@ jobs:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
           VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ secrets.VERCEL_WEB_APP_PROJECT_ID }}
+          WEB_APP_ORIGIN: ${{ vars.WEB_APP_ORIGIN }}
         run: |
           pnpm build:web-app
           # The console step linked this directory to the console project; the web app links by env only.
@@ -155,6 +156,19 @@ jobs:
           url=$(grep -Eo 'https://[a-z0-9.-]+\.vercel\.app' /tmp/vercel-web-app.txt | head -1) || url=""
           if [ -z "$url" ]; then echo "::error::Web app deploy: no deployment URL captured"; exit 1; fi
           echo "Web app deployed $url" >> "$GITHUB_STEP_SUMMARY"
+          # dev/staging deploy a preview: point the fixed host at it (REST API, as "Web (Vercel)"); prod's --prod moves it.
+          if [ "$TARGET" != prod ] && [ -n "$WEB_APP_ORIGIN" ]; then
+            host="${WEB_APP_ORIGIN#https://}"
+            dep_id=$(curl -fsS "https://api.vercel.com/v13/deployments/${url#https://}?teamId=$VERCEL_ORG_ID" -H "Authorization: Bearer $VERCEL_TOKEN" \
+              | python3 -c 'import json,sys;print(json.load(sys.stdin)["id"])' 2>/dev/null) \
+              || { echo "::error::Web app alias: the fixed host could not be pointed at the new deployment"; exit 1; }
+            [ -n "$dep_id" ] \
+              || { echo "::error::Web app alias: the fixed host could not be pointed at the new deployment"; exit 1; }
+            curl -fsS -X POST "https://api.vercel.com/v2/deployments/$dep_id/aliases?teamId=$VERCEL_ORG_ID" \
+              -H "Authorization: Bearer $VERCEL_TOKEN" -H 'content-type: application/json' -d "{\"alias\":\"$host\"}" > /dev/null \
+              || { echo "::error::Web app alias: the fixed host could not be pointed at the new deployment"; exit 1; }
+            echo "Web app alias $WEB_APP_ORIGIN" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Mobile JS update (EAS Update)
         if: vars.EAS_PROJECT_READY == 'true'
